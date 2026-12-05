@@ -29,12 +29,19 @@ first and last mismatch). Their admission measurements are appended to the
 baseline without rewriting the original 53 rows. New baseline rows must
 strictly beat scalar at every width; they cannot enlarge the exception list.
 
-The list currently retains 104 pairs: 39, 33 and 32 at the three widths.
+The list currently retains 94 pairs: 36, 30 and 28 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
-against 152 scalar cycles and left the list. The updated core also recovers
-`memset_256` at VLEN 256. The single-group SHA-256 transfer path removes
-`sha256_block_64` at all three widths. The historical baseline is unchanged.
-The string front ends remove `memcmp_first_256`, `strlen_empty`, and
+against 152 scalar cycles and left the list. The single-group SHA-256 transfer
+path also removes `sha256_block_64` at all three widths. The historical
+baseline is unchanged. The two signed i8 dot-product cases at VLEN 128
+also leave the list: their vector/scalar counts are 336/378 and 307/351.
+At VLEN 256, both 16-bit dot products (337/384 and 314/357), 256-byte
+memcpy (186/189) and 256-byte memset (133/152) also leave the list.
+At VLEN 512, the i32 dot product (384/393), widening-accumulate i32 dot
+product (364/376), 256-byte memcpy (186/189) and i32 add (383/466) also win.
+The merged reservation and memory changes also remove `memcpy_m8_word_256`
+at VLEN 128 (214 vector cycles against 242 scalar cycles).
+The string front ends also remove `memcmp_first_256`, `strlen_empty`, and
 `strcpy_empty` at all three widths by checking the first byte before vector
 configuration.
 
@@ -63,6 +70,9 @@ independent and dependent adds, engine/memory overlap, integer multiply/MAC,
 reductions, and vector-to-scalar results. They report cycles per operation and
 have no scalar kernel counterpart. The original i32 dots and m1 copy also
 retain their `BENCH` output for comparison with earlier reports.
+The legacy memory intervals have no completion fence before the final counter
+read, so posted stores may still await acknowledgement when the interval ends.
+Use the fenced `PAIR` rows below to compare complete-call costs.
 
 The `PAIR` rows compare complete kernels. They cover signed, unsigned, mixed,
 and wrapping integer dots; FP16/32/64 dots; memory and string routines;

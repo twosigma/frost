@@ -5502,3 +5502,43 @@ async def test_hole_reuse_does_not_starve_older_ready_load(dut: Any) -> None:
     res = await wait_for_fu_complete(dut_if, max_cycles=6)
     assert res.valid and res.tag == 4 and res.value == 0xCAFE_4444
     await accept_fu_complete(dut_if)
+
+
+@cocotb.test()
+async def test_nc_io_vector_alias_hold(dut: Any) -> None:
+    """A different-PPN NC/IO alias waits through address maturation for older vectors."""
+    dut_if, model = await setup(dut)
+    tagw = len(dut.i_rob_head_tag)
+    segw = (len(dut.i_vmt) // 4 - 3 - tagw) // 2
+    ppnw = segw - 15
+    segment = (1 << (ppnw + 14)) | (0x80000 << 14) | (2 << 7) | 2
+
+    def entry(retired: bool, tag: int) -> int:
+        header = (1 << (tagw + 2)) | (int(retired) << (tagw + 1)) | (tag << 1) | 1
+        return (header << (2 * segw)) | segment
+
+    for address, mmio, younger in (
+        (0xC000_0040, True, False),
+        (0x4000_0040, True, False),
+        (0xC000_0040, True, True),
+        (0x8000_1040, False, False),
+    ):
+        await dut_if.reset_dut()
+        model = LQModel()
+        dut.i_vmt.value = entry(not younger, 6 if younger else 0)
+        dut_if.drive_rob_head_tag(5)
+        dut_if.drive_sq_all_older_known(True)
+        dut_if.drive_sq_forward(match=False, can_forward=False)
+        await alloc_and_addr(dut_if, model, rob_tag=5, address=address, is_mmio=mmio)
+        if mmio and not younger:
+            for cycle in range(16):
+                assert not dut_if.read_mem_request()["en"], (
+                    f"NC/IO {address:#x} passed older vector during maturation cycle {cycle}"
+                )
+                await dut_if.step()
+            dut.i_vmt.value = 0
+        request = await wait_for_mem_request(dut_if, max_cycles=32)
+        assert request["en"] and request["addr"] == address, (
+            "The alias must issue after the older vector frees; younger and disjoint cached entries do not hold"
+        )
+    dut.i_vmt.value = 0

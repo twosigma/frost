@@ -24,8 +24,8 @@ def check_projection(root: Path) -> None:
     """Reject any executable change between the source and the proof region."""
     source = (root / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv").read_text()
     spans = []
-    for name in ("reg_in_aligned_group", "is_younger"):
-        start = source.index("  function automatic logic " + name + "(")
+    for signature in ("logic [3:0] aligned_group_parts", "logic is_younger"):
+        start = source.index("  function automatic " + signature + "(")
         end = source.index("  endfunction", start) + len("  endfunction\n")
         spans.append(source[start:end])
     start = source.index("  localparam int unsigned Blocks = VLEN / 64;")

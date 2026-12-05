@@ -46,6 +46,14 @@
 
   Two ports serve the memory side (and a bench): a read of one register
   (registered, one cycle) and a byte-enabled write of one register.
+
+  o_wr_mask names every register a group-ALU instruction will still write,
+  through stage W, and o_rd_mask every register a sequenced group-ALU
+  instruction may still read: the caller's i_rd_mask, taken when the
+  sequencer accepts the instruction and held until the read address of its
+  last group has been sampled. The memory side orders its own VRF accesses
+  against both. The caller keeps the auxiliary executors' reservations for
+  as long as they are busy.
 */
 module vec_engine #(
     parameter  int unsigned VLEN        = 256,
@@ -63,6 +71,10 @@ module vec_engine #(
     output logic             o_idle,
     output logic             o_grp_ready,
     output logic [     31:0] o_wr_mask,
+    // Registers the instruction issued on i_valid may read (sources, v0 and
+    // any old destination), and those the sequenced instruction still reads
+    input  logic [     31:0] i_rd_mask = 32'd0,
+    output logic [     31:0] o_rd_mask,
     input  logic [     31:0] i_insn,
     input  logic [      2:0] i_vsew,
     input  logic [      2:0] i_vlmul,
@@ -226,7 +238,7 @@ module vec_engine #(
   logic [3:0] seq_g_q, seq_last_g_q;
   logic [15:0] seq_vl_q, seq_vstart_q;
   logic [63:0] seq_scalar_q;
-  logic [31:0] seq_wr_mask_q;
+  logic [31:0] seq_wr_mask_q, seq_rd_mask_q;
 
   // Pipeline stages aligned with rf_rdata_q and vec_int_lane:
   //   R  -> VRF read address presented (seq_*_q)
@@ -438,6 +450,10 @@ module vec_engine #(
   end
   assign o_wr_mask = pipe_wr_mask | cmp_wr_mask |
       ((seq_valid_q && seq_ok_q && !seq_no_body_q) ? seq_wr_mask_q : 32'd0);
+  // Every source, v0 and old-destination read happens in stage R while the
+  // sequencer holds the instruction; the edge that retires its last group
+  // samples the last read address, so the reservation ends with seq_valid_q.
+  assign o_rd_mask = seq_valid_q ? seq_rd_mask_q : 32'd0;
 
   // Registered source read addresses for the current sequencer group.
   assign int_raddr[0] = r_vs2_addr_q;
@@ -628,6 +644,7 @@ module vec_engine #(
       seq_vstart_q     <= i_vstart;
       seq_scalar_q     <= d_scalar_rep;
       seq_wr_mask_q    <= d_wr_mask;
+      seq_rd_mask_q    <= i_rd_mask;
       seq_g_q          <= d_first_g_raw[3:0];
       seq_on_last_q    <= (d_first_g_raw[3:0] == d_eff_last_g);
       r_vs2_addr_q     <= (d_op == vec_pkg::VI_MV) ? d_vs2 : d_vs2_init;
@@ -765,6 +782,21 @@ module vec_engine #(
             "vec_engine: pipe_tail_wr_mask_q %08x != expected %08x",
             pipe_tail_wr_mask_q,
             exp_tail_wr_mask
+        );
+      // A caller that reserves registers (vec_unit) names every register a
+      // group actually reads in stage R.
+      assert (!seq_issue_fire || (seq_rd_mask_q == 32'd0) ||
+              ((!seq_need_vs2_q || seq_rd_mask_q[r_vs2_addr_q]) &&
+               (!seq_need_vs1_q || seq_rd_mask_q[r_vs1_addr_q]) &&
+               (!seq_need_v0_q || seq_rd_mask_q[0]) &&
+               (!seq_mask_dest_q || seq_rd_mask_q[seq_vd_q])))
+      else
+        $error(
+            "vec_engine: group read outside its reservation %08x (vs2 %0d, vs1 %0d, vd %0d)",
+            seq_rd_mask_q,
+            r_vs2_addr_q,
+            r_vs1_addr_q,
+            seq_vd_q
         );
       assert (!seq_valid_q || !seq_ok_q || seq_no_body_q ||
               (seq_on_last_q == (seq_g_q == seq_last_g_q)))

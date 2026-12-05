@@ -98,6 +98,11 @@ result issued in the flush cycle cannot resurface later. The kill clears only
 consumer must qualify them with `valid`; the arbiter never grants or selects
 an invalid input.
 
+The age comparison uses three parallel unsigned tag comparisons. Tags below
+the ROB head follow tags at or above it; crossing that boundary reverses the
+numeric tag order. This is equivalent to comparing the two unsigned extended
+differences from the head, including equal tags and wraparound.
+
 A full flush (`i_flush`) clears `result_pending` on the next edge but leaves
 the output alone in the flush cycle. The arbiter's `i_kill` suppresses both
 CDB lanes in that cycle.
@@ -123,6 +128,11 @@ flushed tag never reappears until a new input brings it back).
 `fu_cdb_adapter_payload_no_refill` covers `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`;
 its formal target assumes no input arrives while the adapter is pending, which
 the wrapper asserts. The wrapper tests exercise every instance in place.
+`tests/test_fu_cdb_adapter_age.py` proves the production age functions in the
+adapter, vector unit and wrapper equal to the extended-subtraction definition for all tag,
+flush-tag and head values, without assumptions about which tags are live.
+It also checks the vector unit's older-entry predicate against its original
+wrapped-distance comparison for every entry, selected tag and head.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

@@ -28,7 +28,7 @@ module decoded_exception_classes #(
     input riscv_pkg::from_id_to_ex_t i_next
 );
   riscv_pkg::from_id_to_ex_t producer_q, producer_next, packet;
-  logic [2:0] shadow;
+  logic shadow;
   logic full, valid;
   logic armed_q = 1'b0;
   assign producer_next = ((i_stall || i_stall_late) && !i_flush) ? producer_q : i_next;
@@ -37,15 +37,15 @@ module decoded_exception_classes #(
     armed_q <= 1'b1;
     if (!armed_q) assume (i_rst);
     if (armed_q && !i_rst && valid)
-      assert (shadow == riscv_pkg::vector_exception_checks(packet, VECTOR));
+      assert (shadow == riscv_pkg::vector_restart_forbidden(packet, VECTOR));
     cover (armed_q && full && i_pop);
     cover (armed_q && valid && i_flush);
-    cover (armed_q && valid && shadow[2]);
+    cover (armed_q && valid && shadow);
   end
   decoded_bundle_queue #(
       .DEPTH(4),
       .WIDTH($bits(producer_q)),
-      .SHADOW_WIDTH(3),
+      .SHADOW_WIDTH(1),
       .SPLIT_SHADOW_STALL(1'b1)
   ) queue (
       .i_clk(i_clk),
@@ -54,10 +54,10 @@ module decoded_exception_classes #(
       .i_advance(!(i_stall || i_stall_late) || i_flush),
       .i_valid(producer_q.is_real),
       .i_packet(producer_q),
-      .i_shadow(riscv_pkg::vector_exception_checks(producer_q, VECTOR)),
-      .i_shadow_next(riscv_pkg::vector_exception_checks(producer_next, VECTOR)),
-      .i_shadow_next_go(riscv_pkg::vector_exception_checks(i_next, VECTOR)),
-      .i_shadow_next_hold(riscv_pkg::vector_exception_checks(producer_q, VECTOR)),
+      .i_shadow(riscv_pkg::vector_restart_forbidden(producer_q, VECTOR)),
+      .i_shadow_next(riscv_pkg::vector_restart_forbidden(producer_next, VECTOR)),
+      .i_shadow_next_go(riscv_pkg::vector_restart_forbidden(i_next, VECTOR)),
+      .i_shadow_next_hold(riscv_pkg::vector_restart_forbidden(producer_q, VECTOR)),
       .i_stall_early(i_stall),
       .i_stall_late(i_stall_late),
       .i_stall_flush(i_flush),

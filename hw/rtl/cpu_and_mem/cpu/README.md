@@ -781,7 +781,10 @@ parking, committed-store draining and interrupt shielding by the physical
 device quadrant, so these memory loads do not wait for committed stores to
 drain. An interrupt or debug halt can flush an accepted load and cause it
 to perform another read after resumption. All such targets are idempotent
-memory. Alias stores retire after their bus response; NC/IO low-BRAM stores
+memory. Both scalar queues hold NC/IO accesses behind every older live vector memory
+owner, including a cached backing range with a different PPN. Younger vector
+entries do not hold an older scalar access.
+Alias stores retire after their bus response; NC/IO low-BRAM stores
 are buffered and can retire before their response. Device registers retain
 the full device mechanism regardless of PBMT. soc_top sends an
 alias access as one single-beat transfer of the real DDR address through the
@@ -1150,11 +1153,23 @@ already recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
-committed elements sets sticky `vxsat`. Every CSR access waits for the vector
-engine and its retirement queue to drain, so reads and writes observe
-completed vector effects in program order. An interrupt can enter while the
-engine runs, but its handler's first CSR access may wait for all queued work;
-a large vector division can therefore make that wait long.
+committed elements sets sticky `vxsat`. CSR accesses wait for the older vector
+effects they can observe or overwrite: `vxsat` and `vcsr` wait for saturation,
+and `fflags` and `fcsr` wait for FP flags. An `mstatus` or `sstatus` read that
+returns a value, or a full write, waits for both classes because those effects
+can dirty VS or FS and change SD. A set/clear with no result waits only for the
+classes selected by its VS and FS write masks. Unrelated CSR accesses,
+including a no-result set/clear of MIE, can proceed during a long vector
+division. The status-write translation drain and refetch described above still
+apply independently.
+
+The pending-effect mask covers retirement, the registered queue handoff, every
+queued instruction and the active arithmetic instruction through its final
+flag pulse. Retired work retains this protection across a flush. The two vector
+memory contexts and posted stores reserve no saturation or FP effects, so their
+occupancy alone does not hold these CSR accesses. Configuration and rounding
+state are captured at vector retirement; later CSR changes do not alter an
+older instruction's operands.
 
 Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
@@ -1171,13 +1186,15 @@ active elements and, when the instruction finishes, sends them to the CSR file
 in one pulse if any is set; the CSR file ORs them into `fflags`. FS is set
 Dirty by `vfmv.f.s`'s register write and by a flag pulse, also when `fflags`
 already held those flags; a vector FP instruction that raises no flag and
-writes no f register leaves FS as it was, Initial or Clean included. Because
-every CSR access waits for the engine and its queue to drain, a read of
-`fflags` sees the flags of every older vector instruction and none of a
-younger one, in program order with the scalar FP instructions, whose flags
-accrue as they retire. A simulation check in `cpu_ooo` confirms that a flag
-pulse never meets a CSR write. Two choices the specification leaves to the
-implementation differ from Spike: `vfmv.f.s` and `vfmv.s.f` execute with a
+writes no f register leaves FS as it was, Initial or Clean included. The pending
+FP-effect check makes a read of `fflags` see the flags of every older vector
+instruction and none of a younger one, in program order with scalar FP
+instructions, whose flags accrue as they retire. Simulation checks in
+`cpu_ooo` enforce the dependency rules above at CSR commit. Independent CSR
+writes may coincide with a vector flag pulse; `csr_file` checks flag
+accumulation and dirty-state updates for those collisions. Two choices the
+specification leaves to the implementation differ from Spike: `vfmv.f.s` and
+`vfmv.s.f` execute with a
 nonzero `vstart`, where Spike traps them, and with every element masked off,
 `vfredusum` returns its seed unchanged and raises no flag even for a signaling
 NaN, where Spike returns the canonical NaN and raises invalid.
@@ -1199,14 +1216,45 @@ whole-register and the mask forms that way, and the others are illegal there.
 The table lists the vector memory instructions in flight in program order for
 the load and store queues' range holds (including 64-byte block holds on
 Zicbom entries), marks an entry retired on the edge the ROB head passes it, and
-frees entries one cycle after a flush removes them. Its registered
+frees unretired entries one cycle after a flush removes them. Head zero/run
+completion and final VMU service each decode their index into a four-bit mask;
+the OR releases both owners if they finish on the same edge, including an
+entry retiring on that edge. Allocation uses only entries free before the
+edge, so a completion cannot free a reused generation. Its registered
 "no live retired entry" output holds the serializer's FENCE, FENCE.I and
 SFENCE.VMA drain, the store-conditional unit's firing and arming, the
 misaligned-access engine before
 its first access, and interrupt and debug-halt takes (`sq_committed_empty_for_trap`).
-When one reaches the ROB head and older committed vector work has drained,
-`vector/vec_head_mmu.sv` samples the head metadata and head-match predicate in
-local registers. It rechecks the match after admission and before raising the
+At the ROB head, `vector/vec_head_mmu.sv` samples the head metadata and
+head-match predicate in local registers. Ordinary unmasked unit-stride
+loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
+span and translation while older vector work drains. Masked, indexed,
+strided, segment, whole-register, mask and fault-only-first forms keep their
+serialized admission. Preparation does not read `v0`.
+
+A completed preparation waits in `HM_PREPARED` when the backend is busy;
+an already-ready result bypasses that holding state. A prepared span that
+translated to cached DDR without a fault also leaves that state once
+`vec_unit` admits it (`i_span_admit`, registered): the descriptor latch is
+empty, and since only the head fills it, it stays empty for this
+instruction's retirement; and every older arithmetic instruction has left
+the queue, so none waits to be ordered behind the descriptor. The span then
+arms, publishes its range, completes and retires while older vector work
+still executes. Its descriptor waits until the memory unit can accept another
+command and the registered reservations of older executing arithmetic no longer meet its
+register group (read or written for a load, written for a store). The cycle
+after an arithmetic issue is also excluded, because its registers reach the
+registered reservations a cycle later. Prepared success,
+fault and uncached-fallback metadata stays private: no VMT publication,
+CDB completion, shield, fault indication, data request or VRF write. Context
+or vector-configuration changes, pending CSR writes, head replacement,
+interrupt/debug arming, partial/full flush and translation invalidation
+cancel unpublished work throughout preparation. A cancelled walker owner
+remains pending until its response or shared-walker discard, blocking epoch
+reuse even for the same VPN. Faults resume through the guarded fault arm
+and settle states. Uncached/element and partial execution waits for the full
+older backend, including pending VRF writeback, before resuming its original
+service path. It rechecks the match after admission and before raising the
 interrupt shield. Once an element run has started (`run_started_q`), a head
 mismatch without a full flush or fatal stop holds every non-response run state
 (`HM_RUN_SEEK`, `HM_RUN_IDX`, `HM_RUN_IDX_CAP` while preserving the single
@@ -1218,27 +1266,52 @@ rather than advancing without a matching head or returning to idle and replaying
 elements from `vstart`, while states waiting on already-accepted work
 (`HM_WALK_WAIT_P0/P1`, `HM_RUN_WAIT`, `HM_RUN_UNC_WAIT`, `HM_RUN_UNC_WB`,
 `HM_CDB_OK/FAULT`, and `HM_WAIT_RETIRE`) continue to consume accepted responses
-without launching new requests. In `cpu_ooo.sv` (`i_head_safe`, `i_head_tag`,
+without launching new requests or reading the VRF. Preparation cancellation and
+the `HM_PREPARED` park apply only before a run starts, so neither can release a
+held run. A suppressed first launch returns to idle; a suppressed later launch
+waits for the same head and emits its descriptor once. The matching-head path
+gains no service cycle. In `cpu_ooo.sv` (`i_head_safe`, `i_head_tag`,
 `i_rob_empty`, and `mispredict_recovery_pending` in
 `misprediction_flush_controller.sv`), an admitted vector memory op at `tag_q`
 cannot retire ahead of its CDB completion and no branch can commit at the ROB
 head ahead of it, so a mid-run head mismatch before `HM_WAIT_RETIRE` without
 `flush_q` or `fatal_q` stays unreachable (checked by simulation and formal
-assertions). A flush suppresses walks and publications immediately and
-clears the local state on the following edge; the trap's `vstart` sideband
+assertions; the head-control unit bench defines `FROST_TEST_VEC_HEAD_MISMATCH`
+to drive such mismatches directly). A flush suppresses walks and publications
+immediately and clears the local state on the following edge; the trap's `vstart` sideband
 remains available on the trap-taking edge. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement
 or trap wait. The unit reads `rs1` through the integer register file's extra
 read port and checks `vill` (except on whole-register forms), EMUL in
 `[1/8, 8]` and register-group alignment. On masked element loads and stores,
-the data group and any index group must exclude `v0`. On indexed stores, data
+the data group and any index group must exclude `v0`. Unmasked,
+whole-register, and mask transfers do not read `v0`; their integer base read
+does not wait for the vector read-port grant. Port 4 has a registered owner
+shared by head mask/index/uncached-store reads, VMU store gathering, and
+off-head vector-to-scalar reads. A read retains its owner through synchronous
+capture. Retired VMU gathering has priority at the next free boundary;
+nonowners stall. Off-head readers reserve ownership while waiting for operand
+hazards or VMU drain, so releasing a hazard adds no arbitration cycle; the
+actual read still obeys those hazards and the existing head claim. The arbiter samples request priority and the
+previous owner separately, with one registered bit selecting retention after
+a read. This preserves the grant edge and synchronous capture while keeping
+the late hazard verdict on a data input. Older-ROB hazards reduce through
+kept groups of four. Register-group membership compares independent prefix
+parts, and a balanced reduction joins the ROB groups with backend and VL
+checks. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
 from `vl`, `vstart` and `v0`, translates
-the one or two touched pages on the DMMU's walk-request port, waits for older committed scalar stores (`o_sq_committed_empty`), records
+the one or two touched pages on the DMMU's walk-request port, and records
 the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
-nonzero). The head unit receives the registered commit one cycle after the
+nonzero). Translated walk admission first waits for a registered verdict
+that all older committed scalar stores and vector stores have drained. The
+vector summary covers retirement handoff, the descriptor latch and active
+stores through final acknowledgement; unpublished preparation does not count
+as its own predecessor. The final arm also requires committed scalar stores
+to be empty. These checks preserve invalid-to-valid PTE visibility without an
+intervening translation fence. The head unit receives the registered commit one cycle after the
 table retires the entry. A simulation check forbids a full flush in that
 cycle because it would mask the registered commit. While a synchronous vector
 memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
@@ -1258,7 +1331,34 @@ fault-only-first, or uncached element run use the same `vstart` path; a
 partial-load fault in Debug Mode re-parks without that `vstart` update. After retirement,
 `vector/vec_vmu.sv` splits the access into 32-byte sectors across six
 line-client identities (IDs 2..7) to the coherence home, freeing the `vec_vmt`
-entry once all sector responses and VRF writes finish. A failed sector response after retirement, or during a partial
+entry once all sector responses and VRF writes finish. Each command owns one
+of two instruction contexts until it completes, and every identity records
+its context, request kind, sector, byte mask and VRF routing, so a response
+never uses another command's state; contexts complete one per cycle. One
+datapath forms the sectors of one command at a time, in instruction order,
+into a two-entry request queue; a store sector's 32 bytes are copied into
+its entry when the last VRF beat is read, and the entry is free again when
+the line client takes the request. Idle command registers, free context
+payloads and the empty queue entry may sample their inputs before admission;
+ownership and valid flags expose them on the accepting edge. A live context's
+register group stays fixed, with separate flags reporting it through load
+completion or store capture. A retired span may start in the free
+context while the other command drains, once a registered check made a cycle
+after the descriptor appears finds no conflict: its registers must not meet
+a live load's destination group, and its VMT sectors must not meet a live
+store's, or for a store a live load's. The descriptor captures its register
+group mask alongside its other fields; the integrated VMU uses that mask
+directly, with an independent decoder checking the handoff in simulation.
+Standalone VMU users retain the local decoder by default. A store is therefore posted: once
+its payload is captured, the next span starts while the store waits for its
+acknowledgements, and its VMT entry, which holds scalar accesses to its
+sectors and every fence-like drain, stays live until the last of them; the
+Svvptc walk guard waits for it through the unit's store-busy output. Element runs and partial launches start only in an empty
+unit, and uncached accesses wait for the whole unit to drain. The unit reports the
+registers its live loads own until their last write and the registers its
+live stores read until every byte is captured, and the vector unit orders
+younger arithmetic against them, so arithmetic may overwrite a store's
+source while the store waits for its acknowledgements. A failed sector response after retirement, or during a partial
 first-page run ahead of a second-page fault, suppresses any VRF write and
 raises a sticky hart fatal error alongside `o_cache_fatal`.
 
@@ -1297,7 +1397,21 @@ bytes, and then either gives `vec_vmu` a descriptor for that element alone (for
 cached DDR) or issues a single-beat request on the head uncached data port (for
 low BRAM, device windows, and Svpbmt NC/IO pages), waiting for its completion
 before the next element, so the ordered and unordered indexed forms both run in
-element order. A strided form's legality is that of the unit-stride form. An
+element order. Within a translated run, `vec_page_reuse` keeps the two most
+recently used successful cached translations of the instruction as 4 KiB frames
+(each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
+pointer-masked page number and the attempt epoch. An element whose first page
+is in the table takes that frame at its page check, after the canonicality
+check and the older-store drain, instead of walking; its second page is looked
+up again in the cycle that resolves the first, so the first page's fill cannot
+replace a frame the second page then reads. Only a matching cached walk
+response fills the table; faults, invalid PTEs, NC, IO and device leaves and
+their PMA evaluation never do. The start and end of the instruction, flush, a
+change of translation context and translation invalidation empty the table,
+and an invalidation after an element's first-page check and before the element
+arms sends it back to that check, so both of its pages are checked again while
+the elements already performed stay done. Bare runs and span forms do not use
+the table. A strided form's legality is that of the unit-stride form. An
 indexed form's data has EEW SEW and EMUL LMUL and its index group the width
 field's EEW and the matching EMUL, which must lie in `[1/8, 8]`; both groups
 must be aligned, and a load's destination may overlap the index group only with
@@ -1498,10 +1612,18 @@ legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
 Single-width group-ALU instructions stream through the `vec_engine` pipeline
 back to back (stalling on RAW hazards or in-flight mask-destination compares),
-and register-independent group-ALU instructions pop from the VIQ and run in
-`vec_engine` concurrently with an active `vec_vmu` transfer; multi-cycle
-`vec_int_exec`, `vec_fp_exec` and `vec_crypto_exec` instructions wait for
-`vmu_busy_q` and execute in order without overlapping other engine operations.
+and register-independent instructions pop from the VIQ and run in
+`vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
+waits only while it would read or write a load's destination group or write a
+store's source group. The next VIQ head's overlaps with each memory
+context and the context's ownership after retirement are sampled separately
+on the same edge. Their narrow registered verdicts combine for issue, so a
+completed load or captured store releases its registers without another cycle.
+Multi-cycle `vec_int_exec`, `vec_fp_exec` and
+`vec_crypto_exec` instructions keep every register they name reserved while
+they are busy and execute in order without overlapping other engine
+operations. The group pipeline exports the registers it will still write and
+those its sequenced instruction will still read.
 Element results write only active body bytes, preserving tails and inactive
 elements, and element-at-a-time mask results merge one bit into the previous
 destination byte. The packed mask logical path writes each 64-bit beat whole and
