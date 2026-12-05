@@ -610,9 +610,14 @@ async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
     # SEW=32, LMUL=4: older widening FMA occupies the lanes with high latency
     # (EMUL=8 destination v16..23), while the younger short-latency vfmin.vv
     # (v4..7 = min(v12..15, v28..31)) stalls behind the older lane return and
-    # reads v13..15 across multiple register steps. Without the FP read
-    # reservation, the fast-replying vle32.v into v12..15 overwrites v13..15
-    # before vfmin.vv reads them and corrupts v5..7 to -5.0 instead of 10.0.
+    # reads its later sources across multiple register steps. Without the FP
+    # read reservation, the fast-replying vle32.v into v12..15 overwrites them
+    # before vfmin.vv reads them: v14..15 at VLEN 128 and 256 (corrupting
+    # v6..7) and v13..15 at VLEN 512 (corrupting v5..7), to -5.0 instead of
+    # 10.0. The load's writes land about 6 to 16 cycles before those reads, so
+    # the data check catches the missing hold only while a load's VRF writes
+    # follow its line reply by less than about 13 extra cycles; past that the
+    # hold-flag checks below still fail.
     vtype = make_vtype(32, lmul_code=2)
     vl = 4 * (b.vlen // 32)
     fp0 = enc_vfwmacc_vv(vd=16, vs1=24, vs2=8)
