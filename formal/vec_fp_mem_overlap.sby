@@ -7,7 +7,7 @@ queue_cover queue
 [options]
 bmc: mode bmc
 bmc: depth 20
-bmc: timeout 1500
+bmc: timeout 1800
 bmc: aigsmt boolector
 cover: mode cover
 cover: depth 24
@@ -38,7 +38,7 @@ prep -top vec_unit -flatten
 ~queue: select -assert-count 8 t:$check r:FLAVOR=assert %i
 queue: select -assert-count 10 t:$check r:FLAVOR=assert %i
 ~queue: select -assert-count 5 t:$check r:FLAVOR=cover %i
-queue: select -assert-count 10 t:$check r:FLAVOR=cover %i
+queue: select -assert-count 12 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

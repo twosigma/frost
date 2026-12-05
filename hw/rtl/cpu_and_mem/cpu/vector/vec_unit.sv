@@ -1951,6 +1951,9 @@ module vec_unit #(
   wire fc_fp_alloc = fc_start_q == 3;
   wire fc_fp_commit = fc_retired_q == 2 && fc_start_q >= 5 && fc_retire;
   wire [31:0] fc_fp_insn = {6'h20, 1'b1, 5'd10, 5'd11, 3'd1, 5'd8, 7'h57};
+  // Both memory commands are live: the posted store in a context or, once
+  // captured, in the posted-store record, and the load in a context.
+  wire fc_two_live = (u_vmu.ctx_live_q == 2'b11) || (u_vmu.rec_valid_q && (|u_vmu.ctx_live_q));
   always_comb begin
     assume (i_rst == !fc_past_q);
     assume (!i_fatal_stop && !i_flush_en);
@@ -2025,11 +2028,9 @@ module vec_unit #(
               arith_res_wr == (32'd1 << 8) &&
               arith_res_rd == ((32'd1 << 8) | (32'd1 << 10) | (32'd1 << 11))));
       p_posted_source_captured : assert (!pop_fp_exec || !vmu_store_mask[8]);
-      c_two_context_flags : cover (o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
-      c_flushed_two_context_flags :
-      cover (fc_flush_seen_q && o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
-      c_csr_released_before_memory :
-      cover (fc_flags_seen_q && o_csr_pending == 0 && u_vmu.ctx_live_q == 2'b11);
+      c_two_context_flags : cover (o_fp_flags_valid && fc_two_live);
+      c_flushed_two_context_flags : cover (fc_flush_seen_q && o_fp_flags_valid && fc_two_live);
+      c_csr_released_before_memory : cover (fc_flags_seen_q && o_csr_pending == 0 && fc_two_live);
       c_all_drained : cover (fc_flags_seen_q && o_idle && o_csr_pending == 0);
     end
   end
@@ -2052,6 +2053,11 @@ module vec_unit #(
   // while older retired descriptors drain.
   logic f_head_done_q, f_pub_d1_q, f_armed_flushed_q, f_armed_flushed_d1_q;
   logic f_armed_settle_seen, f_armed_cdb_seen, f_armed_two_seen;
+  // A store the memory unit accepted beside a live load of its registers:
+  // it reads them as the load writes them, then may wait in the
+  // posted-store record.
+  logic f_fwd_store_q;
+  logic [VmtIdxW-1:0] f_fwd_idx_q;
   (* keep *) logic f_armed_ok;
   assign f_armed_ok = head_desc_reserved && !f_head_done_q && !f_armed_flushed_q &&
                       (f_retired_count < 4);
@@ -2242,6 +2248,7 @@ module vec_unit #(
       f_armed_settle_seen <= 1'b0;
       f_armed_cdb_seen <= 1'b0;
       f_armed_two_seen <= 1'b0;
+      f_fwd_store_q <= 1'b0;
     end else begin
       if (i_alloc) f_alloc_count <= f_alloc_count + 3'd1;
       if (i_commit_valid) f_retired_count <= f_retired_count + 3'd1;
@@ -2279,6 +2286,10 @@ module vec_unit #(
         end
         if (f_retired_count >= 2 && !f_finished[0] && !f_finished[1]) f_armed_two_seen <= 1'b1;
       end
+      if (vmu_accept && vmem_desc_is_store_q && (|(vmem_desc_mask_q & vmu_load_mask))) begin
+        f_fwd_store_q <= 1'b1;
+        f_fwd_idx_q   <= vmem_desc_vmt_idx_q;
+      end
 
 `ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
       p_h_metadata :
@@ -2308,13 +2319,36 @@ module vec_unit #(
       p_owner_ctx1 :
       assert (!(u_vmu.ctx_live_q[1] || u_vmu.ctx_done_q[1]) ||
           (f_owned[u_vmu.ctx_vmt_idx_q[1]] && !f_finished[u_vmu.ctx_vmt_idx_q[1]]));
+      // The posted-store record holds a retired store of its own entry from
+      // the move until its completion; its busy flag is that state.
+      p_owner_record :
+      assert ((u_vmu.rec_busy_q == (u_vmu.rec_valid_q || u_vmu.rec_done_q)) &&
+          (!u_vmu.rec_busy_q ||
+           (f_owned[u_vmu.rec_vmt_idx_q] && !f_finished[u_vmu.rec_vmt_idx_q])));
       p_owner_distinct :
-      assert (!((u_vmu.ctx_live_q[0] || u_vmu.ctx_done_q[0]) &&
+      assert ((!((u_vmu.ctx_live_q[0] || u_vmu.ctx_done_q[0]) &&
           (u_vmu.ctx_live_q[1] || u_vmu.ctx_done_q[1])) ||
-          u_vmu.ctx_vmt_idx_q[0] != u_vmu.ctx_vmt_idx_q[1]);
-      p_owner_report : assert ((u_vmu.ctx_load_report_q & ~u_vmu.ctx_live_q) == 0);
+          u_vmu.ctx_vmt_idx_q[0] != u_vmu.ctx_vmt_idx_q[1]) &&
+          (!((u_vmu.ctx_live_q[0] || u_vmu.ctx_done_q[0]) &&
+          (u_vmu.rec_valid_q || u_vmu.rec_done_q)) ||
+          u_vmu.ctx_vmt_idx_q[0] != u_vmu.rec_vmt_idx_q) &&
+          (!((u_vmu.ctx_live_q[1] || u_vmu.ctx_done_q[1]) &&
+          (u_vmu.rec_valid_q || u_vmu.rec_done_q)) ||
+          u_vmu.ctx_vmt_idx_q[1] != u_vmu.rec_vmt_idx_q));
+      // A load report belongs to a live load context: a store context, which
+      // the record frees without a completion, never reports a load.
+      p_owner_report :
+      assert ((u_vmu.ctx_load_report_q & ~(u_vmu.ctx_live_q & ~u_vmu.ctx_store_q)) == 0);
+      // The issue datapath runs a live context's command, so only an issuing
+      // context's store moves into the record on its capture edge.
+      p_owner_issue :
+      assert ((u_vmu.ctx_issuing_q & ~u_vmu.ctx_live_q) == 0 &&
+          ((u_vmu.issue_state_q == 4'd0) || u_vmu.ctx_issuing_q[u_vmu.iss_ctx_q]));
+      // One completion at a time: a context's or the record's.
       p_owner_exclusive :
-      assert ((u_vmu.ctx_live_q & u_vmu.ctx_done_q) == 0 && $onehot0(u_vmu.ctx_done_q));
+      assert ((u_vmu.ctx_live_q & u_vmu.ctx_done_q) == 0 && $onehot0(
+          u_vmu.ctx_done_q
+      ) && !(u_vmu.rec_done_q && ((|u_vmu.ctx_done_q) || u_vmu.rec_valid_q)));
       p_owner_clear :
       assert (!(u_vmu.cmd_seen_q && u_vmu.cmd_clear_q && vmu_cmd_valid) || !u_vmu.cmd_conflict);
       p_owner_no_zero : assert (!zero_vmt_done_valid);
@@ -2362,6 +2396,9 @@ module vec_unit #(
       cover (f_armed_settle_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
       c_armed_flush_cdb_drains :
       cover (f_armed_cdb_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
+      // A store accepted beside its load waits in the posted-store record.
+      c_forwarded_record :
+      cover (f_fwd_store_q && u_vmu.rec_valid_q && (u_vmu.rec_vmt_idx_q == f_fwd_idx_q));
       c_armed_flush_behind_two :
       cover (f_armed_two_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
     end

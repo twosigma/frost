@@ -6,6 +6,10 @@
       {
         "seconds": 53.35,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 62.47,
+        "source": "local-vector-forwarding"
       }
     ]
   }

@@ -18,6 +18,10 @@
       {
         "seconds": 85.0,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 84.0,
+        "source": "local-vector-forwarding"
       }
     ]
   }

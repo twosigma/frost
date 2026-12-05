@@ -2557,6 +2557,19 @@ lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace.
 
+In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
+plants each bug of the vector memory unit's load-to-store forwarding design in
+a private staged copy of the RTL or proof code and runs the one task of
+`vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
+that must catch it: forwarding waits that miss a pending write, the
+posted-store record's ownership and completion, response errors, the idle
+comparison of the builds with and without forwarding, an exemption that
+lets an FP reader issue early, and the record left out of the admission
+invariants. A case fails only through its named assertions, with a saved
+trace; assertions that report the same defect earlier are removed from that
+run, and two cases fix a copy loop or a two-register copy so their deeper
+witnesses stay fast.
+
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's
 full-offset assertion. `test_probe_launch_mutations.py` runs four registered

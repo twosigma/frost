@@ -1,6 +1,12 @@
 {
   "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[tail_load_summary]": {
     "seconds": 17.92,
-    "source": "local-vector-admission"
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 16.07,
+        "source": "local-vector-forwarding"
+      }
+    ]
   }
 }

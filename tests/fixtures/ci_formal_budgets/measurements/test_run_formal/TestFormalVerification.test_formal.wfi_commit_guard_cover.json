@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_cover]": {
-    "seconds": 30.0,
-    "source": "local-vector-admission",
+    "seconds": 40.0,
+    "source": "local-vector-forwarding",
     "previous_measurements": [
       {
         "seconds": 11.02,
@@ -10,6 +10,10 @@
       {
         "seconds": 16.36,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 30.0,
+        "source": "local-vector-admission"
       }
     ]
   }

@@ -37,7 +37,10 @@
 // that the head and the off-head read path consume: every retired store
 // keeps the older-store summary set until its write is acknowledged, and
 // every retired load that has not written its register keeps an off-head
-// read of that register blocked.
+// read of that register blocked. Covers reach a store that the memory unit
+// accepted beside its load waiting for the load's write while an FP context
+// is live, and the older-store summary held by a store that only the
+// memory unit's posted-store record still holds.
 module vec_fp_mem_overlap_formal #(
     localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14
 ) (
@@ -134,7 +137,12 @@ module vec_fp_mem_overlap_formal #(
     input logic vhead_cdb_done,
     input logic vhead_retire_vload,
     input logic vhead_retire_vstore,
-    input riscv_pkg::fu_complete_t vhead_complete
+    input riscv_pkg::fu_complete_t vhead_complete,
+    // The memory unit's store waits for a forwarded register, its
+    // posted-store record, and its contexts holding stores.
+    input logic vmu_fwd_wait,
+    input logic vmu_rec_valid,
+    input logic [1:0] vmu_ctx_store_live
 );
   logic past_valid = 1'b0;
   logic [15:0] lc_pending_q;
@@ -335,6 +343,15 @@ module vec_fp_mem_overlap_formal #(
       cover (tail_store_behind_load_q && tail_store_behind_load && store_out_q);
       c_q_tail_load_behind_store :
       cover (tail_load_behind_store_q && tail_load_behind_store && (load_pend_q != 3'd0));
+      // A store accepted beside its load waits for the load's write while an
+      // FP context is live.
+      c_q_forwarded_wait_beside_fp : cover (vmu_fwd_wait && (|u_fp_ctx.valid_q));
+      // The older-store summary is held by a store that only the posted-store
+      // record holds: no store waits in a descriptor entry or a context.
+      c_q_store_summary_record :
+      cover (store_out_q && older_vec_store_busy_q && vmu_rec_valid &&
+             (vmu_ctx_store_live == 2'b00) && !(vmem_desc_valid_q && vmem_desc_is_store_q) &&
+             !(vmem_tail_valid_q && tail_is_store));
     end
   end
 `endif
@@ -385,5 +402,9 @@ bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
     .tail_is_store(vmem_tail_q.is_store),
     .tail_mask(vmem_tail_q.mask),
+    // VMU_ST_ADDR with the registered forwarding verdict clear
+    .vmu_fwd_wait((u_vmu.issue_state_q == 4'd4) && !u_vmu.fwd_ready_q),
+    .vmu_rec_valid(u_vmu.rec_valid_q),
+    .vmu_ctx_store_live(u_vmu.ctx_live_q & u_vmu.ctx_store_q),
     .*
 );

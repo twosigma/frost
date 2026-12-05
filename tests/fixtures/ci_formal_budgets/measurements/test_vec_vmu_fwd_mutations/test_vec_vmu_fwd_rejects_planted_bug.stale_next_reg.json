@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg]": {
+    "seconds": 122.24,
+    "source": "local-vector-forwarding"
+  }
+}

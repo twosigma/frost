@@ -66,7 +66,7 @@ def full_mutation_script(script: str) -> str:
     replacements = {
         "admit_bmc admit full cover": "admit_bmc admit full bmc",
         "admit_bmc: depth 110": "admit_bmc: depth 85",
-        "admit_bmc: timeout 2400": f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
+        "admit_bmc: timeout 2700": f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
         " -DVEC_UNIT_ADMIT_COVER": "",
         "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
     }
@@ -124,7 +124,7 @@ def test_admission_dependency_graph() -> None:
         "admit_metadata_prove": (set(), 5),
         "admit_shape_prove": (metadata, 1),
         "admit_queue_prove": (set(), 14),
-        "admit_owner_prove": (queue, 15),
+        "admit_owner_prove": (queue, 17),
         "admit_cover": (set(), 14),
     }
     substitutions = {}

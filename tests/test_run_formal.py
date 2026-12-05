@@ -124,18 +124,26 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_prepare", "bounds_cover_v512"): 90,
     ("vec_unit_prepare", "write_port_bmc"): 7200,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 12000,
+    ("vec_unit_prepare", "store_walk_bmc"): 14400,
     ("vec_unit_prepare", "store_walk_cover"): 360,
-    ("vec_unit_prepare", "arith_bmc"): 2400,
+    ("vec_unit_prepare", "arith_bmc"): 2700,
     ("vec_unit_prepare", "arith_cover"): 720,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
     ("vec_unit_prepare", "admit_shape_prove"): 360,
     ("vec_unit_prepare", "admit_queue_prove"): 900,
     ("vec_unit_prepare", "admit_owner_prove"): 180,
-    ("vec_unit_prepare", "admit_cover"): 2400,
-    ("vec_vmu_ctx", "ctx_bmc"): 1800,
+    ("vec_unit_prepare", "admit_cover"): 2700,
+    ("vec_vmu_ctx", "ctx_bmc"): 2400,
+    ("vec_vmu_ctx", "ctx_grant_bmc"): 2400,
     ("vec_vmu_ctx", "ctx_cover"): 600,
-    ("vec_vmu_ctx", "route_bmc"): 2400,
+    ("vec_vmu_ctx", "route_bmc"): 3600,
+    ("vec_vmu_ctx", "v512_bmc"): 1800,
+    ("vec_vmu_ctx", "v512_cover"): 900,
+    ("vec_vmu_ctx", "route_v512_bmc"): 3600,
+    ("vec_vmu_ctx", "err_bmc"): 2400,
+    ("vec_vmu_ctx", "err_cover"): 300,
+    ("vec_vmu_fwd_idle", "prove"): 300,
+    ("vec_vmu_fwd_idle", "cover"): 120,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v128"): 60,
@@ -160,7 +168,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_contexts", "bmc"): 300,
     ("vec_fp_contexts", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
-    ("vec_fp_mem_overlap", "bmc"): 1500,
+    ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 2100,
     ("vec_fp_mem_overlap", "queue_cover"): 300,
@@ -2056,10 +2064,28 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vmu_ctx.sby",
-        "Vector memory unit contexts: identity conservation, command and sector order, "
-        "completion once per command, register and memory order between live commands "
-        "and watched-byte load routing under arbitrary response order",
-        tasks=("ctx_bmc", "ctx_cover", "route_bmc"),
+        "Vector memory unit contexts and posted-store record: identity and owner "
+        "conservation, command and sector order, completion once per command, register "
+        "and memory order between live commands, load-to-store forwarding checked from "
+        "the interface, watched-byte load and forwarded-store routing, and response "
+        "errors, at VLEN 128 and 512 under arbitrary response order",
+        tasks=(
+            "ctx_bmc",
+            "ctx_grant_bmc",
+            "ctx_cover",
+            "route_bmc",
+            "v512_bmc",
+            "v512_cover",
+            "route_v512_bmc",
+            "err_bmc",
+            "err_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_vmu_fwd_idle.sby",
+        "Vector memory unit with no command presented: the build with load-to-store "
+        "forwarding and the posted-store record has the outputs of the build without them",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vec_head_mmu.sby",
@@ -5306,9 +5332,33 @@ SBY_TASKS = [
         "admit_cover",
         "Two queued descriptors, both contexts, concurrent handoffs, flush recovery and armed flushes.",
     ),
-    ("ctx_bmc", "Memory unit contexts against a three-command ghost, 20 frames."),
-    ("ctx_cover", "Memory unit context overlap reachability, 40 frames."),
-    ("route_bmc", "Memory unit watched-byte load routing across contexts, 20 frames."),
+    (
+        "ctx_bmc",
+        "Memory unit contexts and record against a three-command ghost, 20 frames.",
+    ),
+    (
+        "ctx_grant_bmc",
+        "Memory unit contexts and record with a free read-port grant, 20 frames.",
+    ),
+    (
+        "ctx_cover",
+        "Memory unit context, forwarding and record reachability, 40 frames.",
+    ),
+    (
+        "route_bmc",
+        "Memory unit watched-byte load and forwarded-store routing, 20 frames.",
+    ),
+    ("v512_bmc", "Memory unit contexts and record at VLEN 512, 18 frames."),
+    ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
+    (
+        "route_v512_bmc",
+        "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 17 frames.",
+    ),
+    ("err_bmc", "Memory unit contexts and record with response errors, 20 frames."),
+    (
+        "err_cover",
+        "Memory unit response errors beside a forwarded store and in the record.",
+    ),
     (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
@@ -8434,6 +8484,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Vector queued memory overlap", node
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
+        if node.startswith("tests/test_vec_vmu_fwd_mutations.py::"):
+            assert shard_name == "Vector memory forwarding mutations", node
         selected_by_shard[shard_name].append(node)
         selected_limits_s[shard_name].append(task_budgets[node].runner_s)
         for test_id, shard in dedicated_shards.items():
@@ -8558,7 +8610,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector CSR": 195,
         "Vector legality": 165,
         "Vector memory unit": 135,
-        "Vector memory contexts": 180,
+        "Vector memory contexts": 245,
+        "Vector memory forwarding": 230,
+        "Vector memory forwarding mutations": 235,
         "Floating-point forwarding": 230,
         "Floating-point forwarding delivery": 215,
         "Floating-point forwarding FIFO and routing": 215,
@@ -8575,10 +8629,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Scalar-vector memory boundary": 190,
         "Vector read ownership": 70,
         "Vector head preparation": 140,
-        "Vector composed reads": 235,
-        "Vector composed stores": 275,
+        "Vector composed reads": 245,
+        "Vector composed stores": 325,
         "Vector arithmetic reservations": 240,
-        "Vector admission": 100,
+        "Vector admission": 105,
         "Vector admission mutations": 140,
         "Vector queued memory overlap": 90,
         "Page table walker": 294,

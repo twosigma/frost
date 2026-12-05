@@ -6,6 +6,10 @@
       {
         "seconds": 31.28,
         "source": "local-vector-fp-mem-overlap"
+      },
+      {
+        "seconds": 33.0,
+        "source": "local-vector-forwarding"
       }
     ]
   }

@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[serial_store_moves]": {
+    "seconds": 68.78,
+    "source": "local-vector-forwarding"
+  }
+}

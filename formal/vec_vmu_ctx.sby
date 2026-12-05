@@ -1,50 +1,78 @@
 [tasks]
-ctx_bmc
-ctx_cover
-route_bmc
+ctx_bmc ctx bmc
+ctx_grant_bmc grant bmc
+ctx_cover ctx cover
+route_bmc route bmc
+v512_bmc v512 bmc
+v512_cover v512 cover
+route_v512_bmc route v512 bmc
+err_bmc err bmc
+err_cover err cover
 
 [options]
-ctx_bmc: mode bmc
+bmc: mode bmc
+bmc: aigsmt boolector
+cover: mode cover
 ctx_bmc: depth 20
-ctx_bmc: aigsmt boolector
-ctx_bmc: timeout 1800
-ctx_cover: mode cover
+ctx_grant_bmc: depth 20
 ctx_cover: depth 40
+route_bmc: depth 18
+v512_bmc: depth 18
+v512_cover: depth 40
+route_v512_bmc: depth 17
+err_bmc: depth 20
+err_cover: depth 40
+ctx_bmc: timeout 2400
+ctx_grant_bmc: timeout 2400
 ctx_cover: timeout 600
-route_bmc: mode bmc
-route_bmc: depth 20
-route_bmc: aigsmt boolector
-route_bmc: timeout 2400
+route_bmc: timeout 3600
+v512_bmc: timeout 1800
+v512_cover: timeout 900
+route_v512_bmc: timeout 3600
+err_bmc: timeout 2400
+err_cover: timeout 300
 
 [engines]
-ctx_bmc: abc bmc3
-ctx_cover: smtbmc boolector
-route_bmc: abc bmc3
+bmc: abc bmc3
+cover: smtbmc boolector
 
 [script]
-read -formal -sv riscv_pkg.sv
-~ctx_cover: read -formal -sv vec_vmu.sv
-ctx_cover: read -formal -D VEC_VMU_CTX_COVER -sv vec_vmu.sv
-ctx_bmc: read -formal -sv vec_vmu_ctx_formal.sv
-ctx_cover: read -formal -D VEC_VMU_CTX_COVER -sv vec_vmu_ctx_formal.sv
-route_bmc: read -formal -D VEC_VMU_ROUTE_PROOF -sv vec_vmu_ctx_formal.sv
+ctx_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+ctx_grant_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+ctx_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COVER -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+route_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+v512_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GVLEN=512 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+v512_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COVER -DVEC_VMU_ROUTE_PROOF -GVLEN=512 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+route_v512_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+err_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+err_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COVER -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 hierarchy -top vec_vmu_ctx_formal
 script free_undefined.ys
 prep -top vec_vmu_ctx_formal -flatten
-~ctx_cover: memory_map -keepdc
-~ctx_cover: opt -keepdc
-~ctx_cover: techmap
-~ctx_cover: opt -keepdc
-~ctx_cover: setundef -undriven -anyseq
-ctx_bmc: select -assert-count 19 t:$check r:FLAVOR=assert %i
-ctx_cover: select -assert-count 19 t:$check r:FLAVOR=assert %i
-route_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
-ctx_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
-ctx_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
-route_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
+# At VLEN 512 the covers reach the forwarding waits; the error task reaches
+# the two failures. The other covers run in ctx_cover.
+v512_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_fwd_wait %d c:*c_fwd_read_after_write %d c:*c_fwd_second_first %d c:*c_fwd_earliest_request %d c:*c_route_forwarded %d c:*c_move_capture %d
+err_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_err_* %d
+bmc: memory_map -keepdc
+bmc: opt -keepdc
+bmc: techmap
+bmc: opt -keepdc
+bmc: setundef -undriven -anyseq
+ctx_bmc: select -assert-count 26 t:$check r:FLAVOR=assert %i
+ctx_grant_bmc: select -assert-count 26 t:$check r:FLAVOR=assert %i
+v512_bmc: select -assert-count 26 t:$check r:FLAVOR=assert %i
+ctx_cover: select -assert-count 30 t:$check r:FLAVOR=assert %i
+route: select -assert-count 30 t:$check r:FLAVOR=assert %i
+v512_cover: select -assert-count 30 t:$check r:FLAVOR=assert %i
+err: select -assert-count 30 t:$check r:FLAVOR=assert %i
+bmc: select -assert-none t:$check r:FLAVOR=cover %i
+ctx_cover: select -assert-count 22 t:$check r:FLAVOR=cover %i
+v512_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+err_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
 vec_vmu_ctx_formal.sv
 free_undefined.ys

@@ -2224,13 +2224,33 @@ jobs:
           - shard: Vector memory unit
             budget_convention: allowances
             pytest_filter: >-
-              (vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker
+              (vec_vmu and not vec_vmu_ctx and not vec_vmu_fwd and not test_vec_vmu_mutations) or
+              vec_vtype_tracker
             timeout_minutes: 135
+          # The memory unit's contexts and posted-store record at VLEN 128, with
+          # the production or a free read grant and with response errors, and the
+          # five context-ordering mutations.
           - shard: Vector memory contexts
             budget_convention: allowances
             pytest_filter: >-
-              vec_vmu_ctx or test_vec_vmu_mutations
-            timeout_minutes: 180
+              vec_vmu_ctx_ctx_ or vec_vmu_ctx_err_ or test_vec_vmu_mutations
+            timeout_minutes: 245
+          # Watched-byte routing through a forwarded store at VLEN 128 and 512,
+          # the contexts at VLEN 512 and the vector-idle comparison of the builds
+          # with and without forwarding.
+          - shard: Vector memory forwarding
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_vmu_ctx_route_ or vec_vmu_ctx_v512_ or vec_vmu_fwd_idle
+            timeout_minutes: 230
+          # The 25 planted forwarding, record, error, idle, FP-overlap and
+          # admission bugs (10,500 s of allowances plus 600 s of setup stay
+          # below 80% of 235 minutes).
+          - shard: Vector memory forwarding mutations
+            budget_convention: allowances
+            pytest_filter: >-
+              test_vec_vmu_fwd_mutations
+            timeout_minutes: 235
           # The payload twin's packet, model and request-cover tasks; its
           # operand group runs in Block proofs. The limit allows at least 2.2
           # times their measured time plus ten minutes of setup, as
@@ -2245,13 +2265,13 @@ jobs:
             pytest_filter: csr_file_vector_bmc
             timeout_minutes: 280
           # Two-context FP ownership and FP/VMU overlap proofs and covers
-          # (2,700 s of allowances plus 600 s of setup stay below 80% of 75 minutes).
+          # (3,000 s of allowances plus 600 s of setup stay below 80% of 80 minutes).
           - shard: Vector floating-point contexts
             budget_convention: allowances
             pytest_filter: >-
               vec_fp_contexts or
               (vec_fp_mem_overlap and not (queue_ or test_vec_fp_mem_overlap_mutations))
-            timeout_minutes: 75
+            timeout_minutes: 80
           # The same overlap with two retired descriptors queued, and its four
           # planted second-entry bug checks.
           - shard: Vector queued memory overlap
@@ -2511,14 +2531,14 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               vec_unit_prepare and not (store_walk or admit_ or test_vec_unit_prepare_mutations)
-            timeout_minutes: 235
+            timeout_minutes: 245
           # Retired descriptor admission: the four unbounded proofs and the
           # cover, and separately the planted ownership mutations.
           - shard: Vector admission
             budget_convention: allowances
             pytest_filter: >-
               vec_unit_prepare_admit_
-            timeout_minutes: 100
+            timeout_minutes: 105
           - shard: Vector admission mutations
             budget_convention: allowances
             pytest_filter: >-
@@ -2528,7 +2548,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               vec_unit_prepare_store_walk
-            timeout_minutes: 275
+            timeout_minutes: 325
           - shard: Vector arithmetic reservations
             budget_convention: allowances
             pytest_filter: >-
@@ -2630,6 +2650,7 @@ jobs:
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
+            tests/test_vec_vmu_fwd_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2647,6 +2668,7 @@ jobs:
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
+            tests/test_vec_vmu_fwd_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks
