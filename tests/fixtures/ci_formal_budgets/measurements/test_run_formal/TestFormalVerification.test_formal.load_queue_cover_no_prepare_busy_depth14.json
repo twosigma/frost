@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_no_prepare_busy_depth14]": {
-    "seconds": 513,
-    "source": "local-eight-holder-load-queue"
+    "seconds": 472.0,
+    "peak_bytes": 970092544,
+    "source": "local-eight-record-peak-refresh"
   }
 }

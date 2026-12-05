@@ -64,7 +64,7 @@ timeout 2400
 # four-record and intervening-load tasks are split by assertion partition
 # (control/flow, value, and fatal) and watched-store / sector case so every
 # partition has an allowance of at most 16,200 s for slower runners.
-bmc_four_control: timeout 3900
+bmc_four_control: timeout 7680
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 6000
 bmc_four_value_0_w2: timeout 14400
@@ -78,18 +78,18 @@ bmc_intervening_other_flow: timeout 13200
 bmc_intervening_same_value: timeout 10800
 bmc_intervening_other_value: timeout 16200
 bmc_intervening_fatal: timeout 1200
-bmc_load_same: timeout 3300
+bmc_load_same: timeout 4020
 bmc_amo_same: timeout 12600
 bmc_amo_other: timeout 6900
-bmc_amo_other_home_state: timeout 780
+bmc_amo_other_home_state: timeout 1080
 bmc_amo_other_home_id: timeout 14700
 bmc_amo_other_c2b: timeout 6900
-bmc_amo_same_owner: timeout 3300
-bmc_amo_same_fatal: timeout 3000
+bmc_amo_same_owner: timeout 5280
+bmc_amo_same_fatal: timeout 3900
 bmc_amo_other_fatal: timeout 4800
 bmc_load_same_probe_launch: timeout 3600
 bmc_probe_kept_same: timeout 6900
-bmc_probe_kept_other_flow: timeout 3480
+bmc_probe_kept_other_flow: timeout 4740
 bmc_probe_kept_other_value: timeout 13500
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
 # times as long.
@@ -99,6 +99,8 @@ sticky: mode prove
 sticky: depth 2
 sticky: timeout 120
 
+bmc_load_other: timeout 2640
+cover_amo: timeout 3480
 [engines]
 regular: abc bmc3 -c
 # Fatal status persists after the initial reset. The induction and frame-139

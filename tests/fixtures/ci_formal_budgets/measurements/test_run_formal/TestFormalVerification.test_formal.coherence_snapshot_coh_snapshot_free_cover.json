@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_snapshot_coh_snapshot_free_cover]": {
-    "seconds": 1214,
-    "source": "local-proof-additions"
+    "seconds": 972.0,
+    "peak_bytes": 5278339072,
+    "source": "local-eight-record-peak-refresh"
   }
 }

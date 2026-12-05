@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_pickg4_bmc]": {
-    "seconds": 31.37,
-    "source": "ci-46807564232"
+    "seconds": 75.59,
+    "peak_bytes": 466259968,
+    "source": "local-eight-record-peak-refresh"
   }
 }

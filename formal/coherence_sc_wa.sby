@@ -30,6 +30,7 @@ sc_wa_s3_cover: timeout 3600
 general_bmc: timeout 3000
 general_cover: timeout 1500
 
+sc_wa_s1_cover: timeout 2220
 [engines]
 proof: smtbmc boolector
 covers: btor btormc

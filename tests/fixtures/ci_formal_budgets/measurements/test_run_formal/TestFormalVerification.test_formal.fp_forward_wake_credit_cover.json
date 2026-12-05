@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_credit_cover]": {
-    "seconds": 31.18,
-    "source": "ci-46749865194"
+    "seconds": 80.0,
+    "peak_bytes": 919277568,
+    "source": "local-eight-record-peak-refresh"
   }
 }

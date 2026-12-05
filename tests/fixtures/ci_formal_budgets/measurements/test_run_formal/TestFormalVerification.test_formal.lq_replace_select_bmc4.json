@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_replace_select_bmc4]": {
-    "seconds": 6.1,
-    "source": "ci-46098319719"
+    "seconds": 13.97,
+    "peak_bytes": 430415872,
+    "source": "local-eight-record-peak-refresh"
   }
 }

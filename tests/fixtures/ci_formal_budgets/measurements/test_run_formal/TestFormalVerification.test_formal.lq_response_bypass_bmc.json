@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_response_bypass_bmc]": {
-    "seconds": 9.12,
-    "source": "ci-46098319719"
+    "seconds": 17.59,
+    "peak_bytes": 439271424,
+    "source": "local-eight-record-peak-refresh"
   }
 }

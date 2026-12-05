@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_forward_normal_probe_launch_cover]": {
-    "seconds": 138.83,
-    "source": "local-current"
+    "seconds": 123.0,
+    "peak_bytes": 593215488,
+    "source": "local-eight-record-peak-refresh"
   }
 }

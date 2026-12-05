@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_conflict_second]": {
-    "seconds": 171.21,
-    "source": "ci-46749865194"
+    "seconds": 339.0,
+    "peak_bytes": 10036621312,
+    "source": "local-eight-record-peak-refresh"
   }
 }

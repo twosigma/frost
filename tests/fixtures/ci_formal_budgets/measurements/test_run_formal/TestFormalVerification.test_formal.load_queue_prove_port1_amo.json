@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_port1_amo]": {
-    "seconds": 53.76,
-    "source": "local-eight-holder-load-queue"
+    "seconds": 72.52,
+    "peak_bytes": 437465088,
+    "source": "local-eight-record-peak-refresh"
   }
 }

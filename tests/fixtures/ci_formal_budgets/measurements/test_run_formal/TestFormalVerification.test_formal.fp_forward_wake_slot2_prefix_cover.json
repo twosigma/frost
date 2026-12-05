@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_prefix_cover]": {
-    "seconds": 68.67,
-    "source": "recorded-local-main"
+    "seconds": 129.0,
+    "peak_bytes": 1332080640,
+    "source": "local-eight-record-peak-refresh"
   }
 }

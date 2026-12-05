@@ -2479,7 +2479,7 @@ The free-input stream control BMC with stores keeps depth 32 and has a
 array BMC has a separate 205-minute job for its 9,000-second allowance.
 Including ten minutes for setup, each job's allowances use less than 80%
 of its limit. The endpoint, store and data partitions of that same depth-32
-stream model retain separate 40-, 230- and 195-minute jobs; together with
+stream model retain separate 40-, 330- and 255-minute jobs; together with
 the control partition they check every non-payload assertion.
 
 The free-input no-store stream model uses the same partition at depth 24.

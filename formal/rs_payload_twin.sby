@@ -18,6 +18,7 @@ bmc_commit_2: timeout 5400
 bmc_operands: timeout 3600
 packet: vcd_sim on
 
+bmc: timeout 3000
 [engines]
 ~packet: smtbmc boolector
 packet: btor btormc

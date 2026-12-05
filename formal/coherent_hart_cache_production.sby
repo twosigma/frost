@@ -15,6 +15,10 @@ cover: vcd_sim on
 cover: timeout 600
 depth 200
 
+bmc_bits0: timeout 1440
+bmc_bits1: timeout 1620
+bmc_bits2: timeout 1500
+bmc_bits3: timeout 1380
 [engines]
 bmc: abc bmc3 -g
 cover: btor btormc

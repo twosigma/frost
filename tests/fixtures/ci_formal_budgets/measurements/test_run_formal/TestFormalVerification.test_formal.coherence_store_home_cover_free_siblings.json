@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_free_siblings]": {
-    "seconds": 727.06,
-    "source": "recorded-local"
+    "seconds": 543.0,
+    "peak_bytes": 5713752064,
+    "source": "local-eight-record-peak-refresh"
   }
 }

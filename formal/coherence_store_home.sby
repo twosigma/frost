@@ -57,6 +57,10 @@ free_pressure: timeout 3600
 bmc: aigsmt boolector
 free_bmc: aigsmt boolector
 
+cover_pressure: timeout 960
+link_bmc_pressure: timeout 960
+link_bmc_pressure_second: timeout 960
+link_cover_pressure: timeout 960
 [engines]
 direct_bmc: abc bmc3
 # Keep both exhaustive watched-byte cases and their 360-frame bound; compact

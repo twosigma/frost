@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_pre_match]": {
-    "seconds": 173,
-    "source": "local-eight-holder-load-queue"
+    "seconds": 188.0,
+    "peak_bytes": 546844672,
+    "source": "local-eight-record-peak-refresh"
   }
 }

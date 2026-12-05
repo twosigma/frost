@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_route_prove]": {
-    "seconds": 7.86,
-    "source": "ci-46807564232"
+    "seconds": 23.0,
+    "peak_bytes": 674246656,
+    "source": "local-eight-record-peak-refresh"
   }
 }

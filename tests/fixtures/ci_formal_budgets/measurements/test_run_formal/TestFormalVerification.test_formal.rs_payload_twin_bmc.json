@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc]": {
-    "seconds": 538.11,
-    "source": "ci-46807564232"
+    "seconds": 1338.0,
+    "peak_bytes": 4280496128,
+    "source": "local-eight-record-peak-refresh"
   }
 }

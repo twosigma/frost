@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_sc_cover]": {
-    "seconds": 617.41,
-    "source": "ci-46749865194"
+    "seconds": 1240.0,
+    "peak_bytes": 5714980864,
+    "source": "local-eight-record-peak-refresh"
   }
 }

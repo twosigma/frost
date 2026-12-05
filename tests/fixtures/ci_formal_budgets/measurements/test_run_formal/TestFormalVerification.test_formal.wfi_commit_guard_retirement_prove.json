@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_retirement_prove]": {
-    "seconds": 7.25,
-    "source": "ci-46098319719"
+    "seconds": 18.0,
+    "peak_bytes": 274624512,
+    "source": "local-eight-record-peak-refresh"
   }
 }

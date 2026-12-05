@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_put_select_prove]": {
-    "seconds": 16.52,
-    "source": "ci-46098319719"
+    "seconds": 34.0,
+    "peak_bytes": 264876032,
+    "source": "local-eight-record-peak-refresh"
   }
 }

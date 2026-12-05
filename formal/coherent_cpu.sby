@@ -50,9 +50,13 @@ coh_lq_selector16_prove: timeout 300
 lq_prove: timeout 660
 lq_cover: timeout 420
 coh_lq_forward_normal_prove: timeout 660
-coh_lq_forward_probe_launch_prove: timeout 660
-coh_lq_reg_sector_prove: timeout 1800
+coh_lq_forward_probe_launch_prove: timeout 720
+coh_lq_reg_sector_prove: timeout 2040
 
+coh_lq_busy_probe_launch_prove: timeout 780
+coh_lq_forward_normal_probe_launch_prove: timeout 840
+coh_lq_normal_fill_probe_launch_prove: timeout 720
+coh_lq_normal_fill_prove: timeout 780
 [engines]
 smtbmc boolector
 

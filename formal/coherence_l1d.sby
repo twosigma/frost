@@ -245,8 +245,8 @@ pdr: mode prove
 # process) with a 1.02 GiB peak; the 1200 s allowance gives a 2.47x margin.
 coh_l1d_stream_free_bmc: timeout 15000
 coh_l1d_stream_free_ep_bmc: timeout 1200
-coh_l1d_stream_free_store_bmc: timeout 10320
-coh_l1d_stream_free_data_bmc: timeout 8700
+coh_l1d_stream_free_store_bmc: timeout 15000
+coh_l1d_stream_free_data_bmc: timeout 11460
 # Before the main merge, control/data measured 378/1028 s. On a4323572d,
 # stores measured 169.11 s (183 s process); 420 s gives at least 2.2 times both.
 coh_l1d_stream_store_prove: timeout 600
@@ -282,7 +282,7 @@ control_multi: timeout 18000
 # times: hold 1,935 s, atomic 4,367 s, store 3,146 s, acquire 3,314 s,
 # path 6,106 s, complement 3,000 s; allowances include execution margin.
 coh_l1d_multi_bmc: timeout 7740
-coh_l1d_multi_hold_bmc: timeout 4260
+coh_l1d_multi_hold_bmc: timeout 4440
 coh_l1d_multi_atomic_bmc: timeout 10740
 coh_l1d_multi_store_bmc: timeout 10800
 coh_l1d_multi_grant_bmc: timeout 16620
@@ -296,9 +296,9 @@ coh_l1d_multi_path_bmc: timeout 15120
 # Single-endpoint data words share an allowance above 2.2 times the largest
 # recorded word result, rounded up to five minutes.
 coh_l1d_data_bmc: timeout 5100
-coh_l1d_data1_bmc: timeout 5100
+coh_l1d_data1_bmc: timeout 5820
 coh_l1d_data2_bmc: timeout 5100
-coh_l1d_data3_bmc: timeout 5100
+coh_l1d_data3_bmc: timeout 5160
 coh_l1d_store_payload_bmc: timeout 1800
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
@@ -371,10 +371,13 @@ bufcover: mode cover
 bufcover: depth 12
 buflemmas: timeout 60
 coh_l1d_stream_prove: timeout 3000
-coh_l1d_local_cover: timeout 660
+coh_l1d_local_cover: timeout 900
 
 controlparts: timeout 16500
 
+coh_l1d_cover: timeout 1260
+coh_l1d_perf_prove: timeout 180
+coh_l1d_zero_progress_cover: timeout 1560
 [engines]
 bufprove: abc pdr
 bufcover: smtbmc boolector

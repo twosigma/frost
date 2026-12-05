@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config]": {
-    "seconds": 1426,
-    "source": "local-eight-holder-load-queue"
+    "seconds": 1336.0,
+    "peak_bytes": 1530925056,
+    "source": "local-eight-record-peak-refresh"
   }
 }

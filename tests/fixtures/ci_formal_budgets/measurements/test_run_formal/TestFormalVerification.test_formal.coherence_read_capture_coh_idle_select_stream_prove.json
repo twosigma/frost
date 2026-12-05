@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_idle_select_stream_prove]": {
-    "seconds": 9.88,
-    "source": "ci-46098319719"
+    "seconds": 17.89,
+    "peak_bytes": 287735808,
+    "source": "local-eight-record-peak-refresh"
   }
 }

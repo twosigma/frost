@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_idle_phase_prove]": {
-    "seconds": 21.57,
-    "source": "ci-46098319719"
+    "seconds": 46.0,
+    "peak_bytes": 596160512,
+    "source": "local-eight-record-peak-refresh"
   }
 }
