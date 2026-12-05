@@ -6,6 +6,10 @@
       {
         "seconds": 82.0,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 54.45,
+        "source": "local-vector-byte-range"
       }
     ]
   }

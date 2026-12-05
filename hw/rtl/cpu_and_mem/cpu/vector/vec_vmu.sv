@@ -73,11 +73,14 @@
   With FORWARD = 1, a retired store may also start while a retired load whose
   destination group meets its source group is live in the other context
   (load-to-store forwarding). Before each VRF beat the store waits until no
-  load identity, writeback beat or registered write still has to write the
-  register that beat reads; the read request rises on the cycle the verdict,
-  computed from next-state values, says the last such write lands, and the
-  read itself is also gated by the registered verdict, so any grant sequence
-  is safe. A load or serial load still conflicts as before, and a store never
+  load identity, writeback beat or registered write still has to write a byte
+  that beat captures: a load identity counts when its registers include the
+  one the beat reads and its 32-byte VRF window meets the store sector's
+  window, so a store sector need not wait for a load sector that writes only
+  other bytes of the register. The read request rises on the cycle the
+  verdict, computed from next-state values, says the last such write lands,
+  and the read itself is also gated by the registered verdict, so any grant
+  sequence is safe. A load or serial load still conflicts as before, and a store never
   forwards from a serial load. A captured retired store that still owns an
   identity moves into a one-entry posted-store record, which frees its context
   at once (no completion) and completes the store, with its VMT release, once
@@ -239,13 +242,17 @@ module vec_vmu #(
   logic [SegW-1:0] rec_seg0_q, rec_seg1_q;
   logic [VmtIdxW-1:0] rec_vmt_idx_q;
 
-  // Forwarding wait: each load identity's absolute register range, the
-  // writeback beat's register, the register the store's next read uses
-  // (st_next_abs_reg_q, with each identity's cover bit for it) and the
-  // registered verdict that also gates the read.
+  // Forwarding wait: each load identity's absolute register range and the
+  // absolute VRF byte of its 32-byte sector window, the writeback beat's
+  // register, the register the store's next read uses (st_next_abs_reg_q,
+  // with each identity's cover bit for it), whether each identity's window
+  // meets the store sector's, and the registered verdict that also gates the
+  // read.
   logic [4:0] buf_abs_lo_q[NumSlots], buf_abs_hi_q[NumSlots];
   logic [4:0] prep_abs_hi_q, wb_abs_reg_q, st_next_abs_reg_q;
-  logic [NumSlots-1:0] cover_q;
+  logic signed [15:0] buf_abs_base_q  [NumSlots];
+  logic signed [15:0] prep_abs_base_q;
+  logic [NumSlots-1:0] cover_q, meet_q;
   logic fwd_ready_q;
 
   // Sector stepping & slot allocation
@@ -343,6 +350,15 @@ module vec_vmu #(
       {2'b00, first_vrf_byte_q}
   );
   assign prep_vrf_end_d = prep_vrf_base_d + 15'sd31;
+  // The window's first byte in the whole register file, for the forwarding
+  // window test: the group's first register's byte plus the window's byte in
+  // the group.
+  logic signed [15:0] prep_abs_base_d;
+  assign prep_abs_base_d = $signed(
+      {prep_vrf_base_d[14], prep_vrf_base_d}
+  ) + $signed(
+      {11'd0, vd_vs3_q} << Log2VlenBytes
+  );
   assign prep_vrf_lo_d = (prep_vrf_base_d < $signed(
       {2'b00, first_vrf_byte_q}
   )) ? first_vrf_byte_q : prep_vrf_base_d[12:0];
@@ -486,7 +502,9 @@ module vec_vmu #(
 
   // Forwarding verdict for the register the store's next read uses: pending
   // after this edge while a load identity covering it stays valid (its last
-  // writeback beat is not on this edge) or the writeback beat is on it. A
+  // writeback beat is not on this edge) or the writeback beat is on it. An
+  // identity covers the read when its registers include it and its window
+  // meets the store sector's, so it writes a byte the beat may capture. A
   // store identity's register fields are stale and never count.
   logic [NumSlots-1:0] slot_pending;
   logic wb_last_beat, pending_next;
@@ -498,7 +516,7 @@ module vec_vmu #(
     end
   end
   assign pending_next = Fwd && ((|slot_pending) ||
-      ((wb_state_q == WB_BEAT) && (wb_abs_reg_q == st_next_abs_reg_q)));
+      ((wb_state_q == WB_BEAT) && (wb_abs_reg_q == st_next_abs_reg_q) && meet_q[wb_slot_q]));
   always_comb begin
     o_load_mask_kept  = 32'd0;
     o_store_mask_kept = 32'd0;
@@ -753,6 +771,7 @@ module vec_vmu #(
 
           VMU_SEC_BASE: begin
             prep_vrf_base_q <= prep_vrf_base_d;
+            prep_abs_base_q <= prep_abs_base_d;
             for (int r = 0; r < 4; r++) begin
               prep_vrf_base_rep_q[r] <= prep_vrf_base_d;
             end
@@ -795,6 +814,7 @@ module vec_vmu #(
                 buf_reg_hi_q[alloc_ptr_q]   <= prep_reg_hi_q;
                 buf_abs_lo_q[alloc_ptr_q]   <= st_next_abs_reg_q;
                 buf_abs_hi_q[alloc_ptr_q]   <= prep_abs_hi_q;
+                buf_abs_base_q[alloc_ptr_q] <= prep_abs_base_q;
                 buf_rec_q[alloc_ptr_q]      <= 1'b0;
                 buf_pa_q[alloc_ptr_q]       <= prep_pa_q;
                 pay_valid_q[pay_wr_q]       <= 1'b1;
@@ -886,25 +906,40 @@ module vec_vmu #(
     end
   end
 
+  // Each identity's window test against the sector in preparation. Two
+  // 32-byte windows share a byte when their first bytes are less than 32
+  // apart; when both also meet the register an identity's cover bit names,
+  // they share a byte of that register.
+  logic [NumSlots-1:0] slot_meet;
+  always_comb begin
+    for (int s = 0; s < NumSlots; s++) begin
+      logic signed [16:0] apart;
+      apart = 17'(buf_abs_base_q[s]) - 17'(prep_abs_base_q);
+      slot_meet[s] = (apart > -17'sd32) && (apart < 17'sd32);
+    end
+  end
+
   // The forwarding verdict, registered for the read enable, and the registers
   // it compares: the store's next read register and each identity's cover bit
-  // for it (from the preparation fields, and advanced past each read), and
-  // the writeback beat's register.
+  // for it (from the preparation fields, and advanced past each read), each
+  // identity's window test, held for the sector's reads, and the writeback
+  // beat's register.
   always_ff @(posedge i_clk) begin
     if (i_rst) fwd_ready_q <= !Fwd;
     else fwd_ready_q <= !pending_next;
     if (issue_state_q == VMU_SEC_MASK) begin
       st_next_abs_reg_q <= vd_vs3_q + 5'(prep_reg_lo_q);
       prep_abs_hi_q     <= vd_vs3_q + 5'(prep_reg_hi_q);
+      meet_q            <= slot_meet;
       for (int s = 0; s < NumSlots; s++) begin
         cover_q[s] <= (buf_abs_lo_q[s] <= (vd_vs3_q + 5'(prep_reg_lo_q))) &&
-            ((vd_vs3_q + 5'(prep_reg_lo_q)) <= buf_abs_hi_q[s]);
+            ((vd_vs3_q + 5'(prep_reg_lo_q)) <= buf_abs_hi_q[s]) && slot_meet[s];
       end
     end else if ((issue_state_q == VMU_ST_ADDR) && i_xr_grant && fwd_ready_q) begin
       st_next_abs_reg_q <= st_next_abs_reg_q + 5'd1;
       for (int s = 0; s < NumSlots; s++) begin
         cover_q[s] <= (buf_abs_lo_q[s] <= (st_next_abs_reg_q + 5'd1)) &&
-            ((st_next_abs_reg_q + 5'd1) <= buf_abs_hi_q[s]);
+            ((st_next_abs_reg_q + 5'd1) <= buf_abs_hi_q[s]) && meet_q[s];
       end
     end
     if ((wb_state_q == WB_IDLE) && wb_pick_valid) wb_abs_reg_q <= buf_abs_lo_q[wb_pick_slot];

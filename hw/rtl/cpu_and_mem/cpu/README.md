@@ -1334,9 +1334,13 @@ Svvptc walk guard waits for it through the unit's store-busy output. A
 retired store may also start while the retired load that writes its source
 registers is live in the other context (load-to-store forwarding): before
 each VRF beat it waits until no load identity, writeback beat or registered
-write still has to write that register, requesting the read port on the
-cycle a next-state verdict says the last write lands, so it reads the
-register on the cycle after. A store never forwards from a serial load. Once
+write still has to write a byte of that register in the store sector's
+32-byte VRF window, requesting the read port on the cycle a next-state
+verdict says the last such write lands, so it reads the register on the
+cycle after. A load sector that writes only other bytes of the register (the
+other half of a VLEN 512 register, or the part of a register past a window
+that starts mid-register) does not hold the read. A store never forwards
+from a serial load. Once
 a retired store has captured every byte while it still waits for an
 acknowledgement, it moves into a one-entry posted-store record, which frees
 its context without completing it and completes the store, with its VMT

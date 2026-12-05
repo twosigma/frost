@@ -41,11 +41,15 @@
 // sharing a destination register, no store request carrying a register an
 // older load sector has not answered, and no load write of a register an
 // older live store has not finished reading. Load-to-store forwarding is
-// checked from the interface: a store reads a register only after every
-// older load sector covering it has answered and every older load write of
-// it has landed (the VRF read returns the value before a write on the same
-// edge), never beside a live serial load, and, when no other owner keeps the
-// read port, on the cycle after the last such write. With
+// checked from the interface, byte by byte: a store sector reads a register
+// only after every older load sector with a byte of it in the sector's VRF
+// window has answered and every older load write of those bytes has landed
+// (the VRF read returns the value before a write on the same edge), never
+// beside a live serial load, and, when no other owner keeps the read port, on
+// the cycle after the last write still to come from an older load identity
+// whose registers include the one read and whose 32-byte window meets the
+// sector's (the unit's wait rule, which ignores where the windows are cut
+// to the commands' bytes). With
 // VEC_VMU_ROUTE_PROOF, a watched byte of one load command must reach its
 // register with the data its sector's response carried, and a watched byte
 // of a later store that reads that register through a one-byte VRF model
@@ -135,6 +139,9 @@ module vec_vmu_ctx_formal #(
   // so a request) and the registers its VRF byte range covers.
   logic [NCmd-1:0][NSec-1:0] c_act;
   logic [NCmd-1:0][NSec-1:0][7:0] c_sec_regs;
+  // Each sector's 32-byte window and the part of it inside the command's
+  // bytes, as bytes of the whole register file (all positive here).
+  logic [NCmd-1:0][NSec-1:0][17:0] c_win, c_win_lo, c_win_hi;
   always_comb begin
     for (int k = 0; k < NCmd; k++) begin
       logic [12:0] last_byte;
@@ -214,6 +221,9 @@ module vec_vmu_ctx_formal #(
         for (int e = 0; e < GrpB; e++) begin
           range[e] = ($signed(18'(e)) >= lo) && ($signed(18'(e)) <= hi);
         end
+        c_win[k][j] = 18'(base) + (18'(c_vd[k]) << LogB);
+        c_win_lo[k][j] = 18'(lo) + (18'(c_vd[k]) << LogB);
+        c_win_hi[k][j] = 18'(hi) + (18'(c_vd[k]) << LogB);
         if (sec <= c_last_sec[k]) begin
           c_sec_regs[k][j] = reg_span(c_vd[k], 2'(lo >>> LogB), 2'(hi >>> LogB));
           c_act[k][j] = |(f_mask[k] & range);
@@ -250,9 +260,6 @@ module vec_vmu_ctx_formal #(
   // frees them.
   logic [5:0] f_attr_q;
   logic [5:0][1:0] f_attr_cmd_q, f_attr_sec_q;
-  // The older live load each register read waits on, until it completes.
-  logic [7:0] f_hold_q;
-  logic [7:0][1:0] f_hold_cmd_q;
   // A store accepted beside a live load that writes its registers.
   logic [NCmd-1:0] f_fwd_q;
   // The reads each store has made of each register.
@@ -435,10 +442,6 @@ module vec_vmu_ctx_formal #(
     for (int j = 0; j < NCmd; j++) f_live_count = f_live_count + 2'(f_live_q[j]);
   end
 
-  // Registers each store must not read yet: the sectors of older loads that
-  // cover them and have not answered. A completed load answered every
-  // sector.
-  logic [NCmd-1:0][7:0] f_unres;
   // Registers of older live loads and of live serial loads
   logic [NCmd-1:0][7:0] f_older_load_regs;
   logic [7:0] f_serial_load_regs, f_live_load_regs;
@@ -452,37 +455,96 @@ module vec_vmu_ctx_formal #(
       end
     end
     for (int s = 0; s < NCmd; s++) begin
-      f_unres[s] = '0;
       f_older_load_regs[s] = '0;
       for (int l = 0; l < NCmd; l++) begin
-        if ((l < s) && !f_store[l]) begin
-          if (f_live_q[l]) f_older_load_regs[s] = f_older_load_regs[s] | c_regs[l];
-          for (int j = 0; j < NSec; j++) begin
-            if (c_act[l][j] && !f_resp_q[l][j]) f_unres[s] = f_unres[s] | c_sec_regs[l][j];
+        if ((l < s) && !f_store[l] && f_live_q[l])
+          f_older_load_regs[s] = f_older_load_regs[s] | c_regs[l];
+      end
+    end
+  end
+
+  // The store sector a read of register dut_xr_addr belongs to: the store's
+  // active sectors whose bytes include that register read it in turn, so it
+  // is the one after as many as have read it already. The part of its window
+  // in the register, as whole-register-file bytes.
+  logic [2:0] rd_r;
+  logic [1:0] rd_j;
+  logic [17:0] rd_reg_lo, rd_lo, rd_hi;
+  always_comb begin
+    logic [1:0] seen;
+    rd_r = dut_xr_addr[2:0];
+    rd_j = '0;
+    seen = '0;
+    for (int j = 0; j < NSec; j++) begin
+      if (c_act[iss_k][j] && (|(c_sec_regs[iss_k][j] & reg_bit(dut_xr_addr)))) begin
+        if (seen == f_nread_q[iss_k][rd_r]) rd_j = 2'(j);
+        seen = seen + 2'd1;
+      end
+    end
+    rd_reg_lo = 18'(dut_xr_addr) << LogB;
+    rd_lo = (c_win_lo[iss_k][rd_j] > rd_reg_lo) ? c_win_lo[iss_k][rd_j] : rd_reg_lo;
+    rd_hi = (c_win_hi[iss_k][rd_j] < (rd_reg_lo + 18'(VlenB - 1))) ? c_win_hi[iss_k][rd_j] :
+        (rd_reg_lo + 18'(VlenB - 1));
+  end
+
+  // The load sector a write of register dut_xw_addr comes from: the live load
+  // that writes the register (live loads share none) and its sector whose
+  // window holds the lowest byte written. A writeback beat writes one
+  // sector's bytes.
+  logic [1:0] wr_l, wr_j;
+  logic wr_found;
+  always_comb begin
+    logic [LogB-1:0] low;
+    logic [17:0] byte_at;
+    low = '0;
+    for (int b = VlenB - 1; b >= 0; b--) begin
+      if (dut_xw_be[b]) low = LogB'(b);
+    end
+    byte_at = (18'(dut_xw_addr) << LogB) + 18'(low);
+    wr_l = '0;
+    wr_j = '0;
+    wr_found = 1'b0;
+    for (int l = 0; l < NCmd; l++) begin
+      if (f_live_q[l] && !f_store[l] && (|(c_regs[l] & reg_bit(dut_xw_addr)))) begin
+        for (int j = 0; j < NSec; j++) begin
+          if (c_act[l][j] && (c_win_lo[l][j] <= byte_at) && (byte_at <= c_win_hi[l][j])) begin
+            wr_l = 2'(l);
+            wr_j = 2'(j);
+            wr_found = 1'b1;
           end
         end
       end
     end
   end
 
-  // Registers with a write still to come from an older live load of the
-  // issuing command: an active sector not yet requested, or an identity the
-  // unit still holds, as attributed by request order.
-  logic [7:0] f_wait_regs;
+  // Two 32-byte windows that share a byte
+  function automatic logic win_meet(input logic [17:0] a, input logic [17:0] b);
+    win_meet = (a < b + 18'd32) && (b < a + 18'd32);
+  endfunction
+
+  // A write still to come to the store's next read under the unit's wait
+  // rule: from an older live load, an active sector not yet requested or one
+  // whose identity the unit still holds (attributed by request order), whose
+  // registers include the one read and whose 32-byte window meets the
+  // reading sector's.
+  logic f_wait_now, f_to_come;
   always_comb begin
-    f_wait_regs = '0;
+    f_wait_now = 1'b0;
     for (int l = 0; l < NCmd; l++) begin
-      if ((2'(l) < iss_k) && (f_acc_q != 2'd0) && f_live_q[l] && !f_store[l]) begin
-        for (int j = 0; j < NSec; j++) begin
-          if (f_unreq[l][j]) f_wait_regs = f_wait_regs | c_sec_regs[l][j];
-        end
+      for (int j = 0; j < NSec; j++) begin
+        f_to_come = f_unreq[l][j];
         for (int s = 0; s < 6; s++) begin
-          if (dut.buf_valid_q[s] && f_attr_q[s] && (f_attr_cmd_q[s] == 2'(l))) begin
-            for (int j = 0; j < NSec; j++) begin
-              if (f_attr_sec_q[s] == 2'(j)) f_wait_regs = f_wait_regs | c_sec_regs[l][j];
-            end
-          end
+          if (dut.buf_valid_q[s] && f_attr_q[s] && (f_attr_cmd_q[s] == 2'(l)) &&
+              (f_attr_sec_q[s] == 2'(j)))
+            f_to_come = 1'b1;
         end
+        if ((2'(l) < iss_k) && (f_acc_q != 2'd0) && f_live_q[l] && !f_store[l] && f_to_come &&
+            (|(c_sec_regs[l][j] & reg_bit(
+                dut_xr_addr
+            ))) && win_meet(
+                c_win[l][j], c_win[iss_k][rd_j]
+            ))
+          f_wait_now = 1'b1;
       end
     end
   end
@@ -490,22 +552,55 @@ module vec_vmu_ctx_formal #(
   // Each rule over the commands, gathered into one violation flag.
   logic v_older_store, v_store_after_load, v_drained, v_loads_shared;
   logic v_write_gather, v_store_busy, v_load_mask, v_owner, v_owner_map, v_gather_pending;
+  logic v_store_dep;
+  logic [1:0] wr_seen;
   logic [NCmd-1:0] f_held;
   always_comb begin
-    // A store reads a register an older load sector covering it has not
-    // answered, or that an older live load writes on this edge; or an older
-    // load writes a register after a store read it.
+    // A store sector reads a register while an older load sector with a byte
+    // of it in the sector's window has not answered, or while an older load
+    // sector sharing a byte with that window writes the register on this
+    // edge; or an older load sector writes a register after a younger store
+    // sector sharing a byte with it read the register (the store's sectors
+    // covering a register read it in turn, so the first as many as have read
+    // it have).
     v_gather_pending = 1'b0;
-    if (dut_xr_en && (((f_unres[iss_k] & reg_bit(
-            dut_xr_addr
-        )) != '0) ||
-            (dut_xw_en && (dut_xw_addr == dut_xr_addr) && (|(f_older_load_regs[iss_k] & reg_bit(
-            dut_xr_addr
-        ))))))
-      v_gather_pending = 1'b1;
-    for (int r = 0; r < 8; r++) begin
-      if (dut_xw_en && reg_bit(dut_xw_addr) [r] && f_hold_q[r] && f_live_q[f_hold_cmd_q[r]])
+    if (dut_xr_en) begin
+      for (int l = 0; l < NCmd; l++) begin
+        if ((2'(l) < iss_k) && !f_store[l]) begin
+          for (int j = 0; j < NSec; j++) begin
+            if (c_act[l][j] && !f_resp_q[l][j] && (c_win_lo[l][j] <= rd_hi) &&
+                (rd_lo <= c_win_hi[l][j]))
+              v_gather_pending = 1'b1;
+          end
+        end
+      end
+      if (dut_xw_en && (dut_xw_addr == dut_xr_addr) && wr_found && (wr_l < iss_k) &&
+          (c_win_lo[wr_l][wr_j] <= rd_hi) && (rd_lo <= c_win_hi[wr_l][wr_j]))
         v_gather_pending = 1'b1;
+    end
+    for (int k = 0; k < NCmd; k++) begin
+      wr_seen = '0;
+      for (int j = 0; j < NSec; j++) begin
+        if (c_act[k][j] && (|(c_sec_regs[k][j] & reg_bit(dut_xw_addr)))) begin
+          if (dut_xw_en && wr_found && (2'(k) > wr_l) && f_store[k] &&
+              (wr_seen < f_nread_q[k][dut_xw_addr[2:0]]) &&
+              (c_win_lo[wr_l][wr_j] <= c_win_hi[k][j]) && (c_win_lo[k][j] <= c_win_hi[wr_l][wr_j]))
+            v_gather_pending = 1'b1;
+          wr_seen = wr_seen + 2'd1;
+        end
+      end
+    end
+    // A store request for a sector an older load sector shares a byte with
+    // before that load sector answered.
+    v_store_dep = 1'b0;
+    for (int l = 0; l < NCmd; l++) begin
+      if ((2'(l) < want_k) && !f_store[l]) begin
+        for (int j = 0; j < NSec; j++) begin
+          if (c_act[l][j] && !f_resp_q[l][j] && (c_win_lo[l][j] <= c_win_hi[want_k][want_j]) &&
+              (c_win_lo[want_k][want_j] <= c_win_hi[l][j]))
+            v_store_dep = 1'b1;
+        end
+      end
     end
     v_older_store = 1'b0;
     v_store_after_load = 1'b0;
@@ -619,7 +714,6 @@ module vec_vmu_ctx_formal #(
       f_out_q <= '0;
       f_resp_q <= '0;
       f_attr_q <= '0;
-      f_hold_q <= '0;
       f_fwd_q <= '0;
       f_nread_q <= '0;
       f_ack_d1_q <= '0;
@@ -661,33 +755,15 @@ module vec_vmu_ctx_formal #(
         f_live_q[dut_vmt_done_idx] <= 1'b0;
         f_done_q[dut_vmt_done_idx] <= 1'b1;
       end
-      // A register read beside an older live load waits on that load until
-      // it completes; the writer of a register is its unique live load.
-      for (int r = 0; r < 8; r++) begin
-        if (f_hold_q[r] && !f_live_q[f_hold_cmd_q[r]]) f_hold_q[r] <= 1'b0;
-      end
       if (dut_xr_en) begin
         for (int r = 0; r < 8; r++) begin
           if (reg_bit(dut_xr_addr) [r]) f_nread_q[iss_k][r] <= f_nread_q[iss_k][r] + 2'd1;
         end
-        for (int l = 0; l < NCmd; l++) begin
-          if ((2'(l) < iss_k) && f_live_q[l] && !f_store[l] && (|(c_regs[l] & reg_bit(
-                  dut_xr_addr
-              )))) begin
-            for (int r = 0; r < 8; r++) begin
-              if (reg_bit(dut_xr_addr) [r]) begin
-                f_hold_q[r] <= 1'b1;
-                f_hold_cmd_q[r] <= 2'(l);
-              end
-            end
-          end
-        end
       end
       // The issuing store waits in the read state for a register with no
       // write to come and has not read it.
-      f_waited_q <= (dut.issue_state_q == StAddr) && !dut_xr_en && !(|(f_wait_regs & reg_bit(
-          dut_xr_addr
-      ))) && !f_err_q && !err_now;
+      f_waited_q <= (dut.issue_state_q == StAddr) && !dut_xr_en && !f_wait_now && !f_err_q &&
+          !err_now;
       f_wait_reg_q <= dut_xr_addr;
 `ifndef VEC_VMU_CTX_FREE_GRANT
       f_other_retained_q <= |(f_port_read & port_grant[1:0]);
@@ -709,11 +785,10 @@ module vec_vmu_ctx_formal #(
           // a store held in the record.
           p_after_older_store : assert (!v_older_store);
           p_store_after_older_load : assert (!v_store_after_load);
-          // A store request carries no register an older load sector that
-          // covers it has not answered.
+          // A store request carries no byte of an older load sector that has
+          // not answered.
           if (lc_req_write) begin
-            p_store_after_dependent_response :
-            assert ((c_sec_regs[want_k][want_j] & f_unres[want_k]) == '0);
+            p_store_after_dependent_response : assert (!v_store_dep);
           end
         end
         // Completion: once per command, after its last request and response.
@@ -751,15 +826,16 @@ module vec_vmu_ctx_formal #(
           // A store never reads a register a live serial load writes.
           p_serial_producer : assert (!(|(f_serial_load_regs & reg_bit(dut_xr_addr))));
         end
-        // A store reads a register only after every older load sector that
-        // covers it has answered and every older load write of it has landed:
-        // none on the read's edge or later.
+        // A store sector reads a register only after every older load sector
+        // with a byte of it in the sector's window has answered and every
+        // older load write of those bytes has landed: none on the read's edge
+        // or later.
         p_gather_after_pending_write : assert (!v_gather_pending);
         if (dut_xw_en) begin
           p_write_after_older_gather : assert (!v_write_gather);
         end
-        // A store waiting for a register with no write to come reads it on the
-        // next fair cycle.
+        // A store waiting for a register with no write to come to it under
+        // the wait rule reads it on the next fair cycle.
         if (f_waited_q && f_fair && !f_err_q && !err_now) begin
           p_fwd_progress : assert (dut_xr_en && (dut_xr_addr == f_wait_reg_q));
         end
@@ -914,6 +990,22 @@ module vec_vmu_ctx_formal #(
   end
   logic f_posted_q, f_both_loads_q;
   logic [NCmd-1:0] f_ooo_q, f_serial_cap_q, f_waited_serial_q;
+  // An older load sector that writes the register read, outside the read's
+  // window, has not answered.
+  logic f_other_bytes_due;
+  always_comb begin
+    f_other_bytes_due = 1'b0;
+    for (int l = 0; l < NCmd; l++) begin
+      if ((2'(l) < iss_k) && !f_store[l]) begin
+        for (int j = 0; j < NSec; j++) begin
+          if (c_act[l][j] && !f_resp_q[l][j] && (|(c_sec_regs[l][j] & reg_bit(
+                  dut_xr_addr
+              ))) && !((c_win_lo[l][j] <= rd_hi) && (rd_lo <= c_win_hi[l][j])))
+            f_other_bytes_due = 1'b1;
+        end
+      end
+    end
+  end
   logic [4:0] f_xw_addr_d1_q, f_xw_addr_d2_q, f_xw_addr_d3_q;
   logic f_xw_d1_q, f_xw_d2_q, f_xw_d3_q;
   logic f_seg_rec;
@@ -994,6 +1086,10 @@ module vec_vmu_ctx_formal #(
       c_fwd_read_after_write :
       cover (dut_xr_en && f_fwd_q[iss_k] && f_xw_d1_q && (f_xw_addr_d1_q == dut_xr_addr));
       c_fwd_second_first : cover (dut_xr_en && f_fwd_q[iss_k] && (|f_ooo_q));
+      // A store sector reads a register while another sector of the load
+      // writing it, with no byte in the store sector's window, has not
+      // answered.
+      c_fwd_byte_range : cover (dut_xr_en && f_fwd_q[iss_k] && f_other_bytes_due);
       c_fwd_earliest_request :
       cover (req_fire && lc_req_write && f_fwd_q[want_k] && f_xw_d3_q && (|(reg_bit(
           f_xw_addr_d3_q

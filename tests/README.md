@@ -1334,7 +1334,11 @@ cycles and answering requests after random delays in random order; registers
 and memory must equal in-order execution, a command that must run alone never
 starts beside another, two commands must have been live at once, a store
 must have released its source registers while waiting for acknowledgements,
-and a later command must have started beside a posted store.
+and a later command must have started beside a posted store. Copies whose
+store windows line up with or straddle their load's, with a register split
+between two load sectors, must have a store sector read a register while the
+load sector of the register's other bytes is still outstanding, and still
+match in-order execution.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
@@ -2563,7 +2567,8 @@ In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
 `vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
-that must catch it: forwarding waits that miss a pending write, the
+that must catch it: forwarding waits that miss a pending write or a byte of
+a store sector's window, or that wait for bytes the sector does not read, the
 posted-store record's ownership and completion, response errors, the idle
 comparison of the builds with and without forwarding, an exemption that
 lets an FP reader issue early, and the record left out of the admission

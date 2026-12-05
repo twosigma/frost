@@ -77,9 +77,12 @@ REC_ENTER_DONE = (
 # and the read-first VRF returns the older byte.
 WB_BEAT_TERM = (
     "  assign pending_next = Fwd && ((|slot_pending) ||\n"
-    "      ((wb_state_q == WB_BEAT) && (wb_abs_reg_q == st_next_abs_reg_q)));",
+    "      ((wb_state_q == WB_BEAT) && (wb_abs_reg_q == st_next_abs_reg_q) && meet_q[wb_slot_q]));",
     "  assign pending_next = Fwd && (|slot_pending);",
 )
+# The window test of each load identity against the store sector.
+WINDOW_MEET = "      slot_meet[s] = (apart > -17'sd32) && (apart < 17'sd32);"
+BEAT_MEET = "(wb_abs_reg_q == st_next_abs_reg_q) && meet_q[wb_slot_q]));"
 # The next read register and cover bits stay at beat 0 through VMU_ST_CAP,
 # so beat 1 of a two-register sector reads before its own register's write.
 STALE_NEXT_REG = (
@@ -96,6 +99,41 @@ COPY_LOOP = """  always_comb begin
       assume (f_store == 3'b010 && f_span == 3'b111 && f_shape == '0 && f_vd == '0);
       assume (f_off == {3'd0, 3'd3, 3'd0} && f_page == '0 && f_mask == '1);
       assume (f_present && f_req_ready && (f_port_req == 2'b00));
+    end
+  end
+"""
+# At VLEN 512: a load of v8 and a retired store of v8 to the other page, both
+# whole registers at page offset 0, then a second load of v8, presented at
+# once. The store's first sector reads v8 while the load sector of its other
+# half may still be writing.
+COPY_512 = """  always_comb begin
+    if (!i_rst) begin
+      assume (f_store == 3'b010 && f_span == 3'b111 && f_shape == '0 && f_vd == '0);
+      assume (f_off == '0 && f_page == 3'b010 && f_mask == '1);
+      assume (f_present && f_req_ready && (f_port_req == 2'b00));
+    end
+  end
+"""
+# At VLEN 512: a load of bytes 70..101 of v12's group (all in v13) at page
+# offset 0x10 and a retired store of the same bytes at page offset 0x10 of the
+# other page: v13's bytes fall in two sectors, and each store sector's window
+# is one load sector's. Presentation, stalls and responses stay free.
+SPLIT_512_COPY = """  always_comb begin
+    if (!i_rst) begin
+      assume (f_store[1:0] == 2'b10 && f_span[1:0] == 2'b11 && f_shape[1:0] == {2'd3, 2'd3});
+      assume (f_vd[1:0] == {2'd2, 2'd2} && f_off[1:0] == {3'd2, 3'd2} && f_page[1:0] == 2'b01);
+      assume (f_mask[1:0] == '1);
+    end
+  end
+"""
+# A load of v8..v9 at page offset 8 and a retired store of v8..v9 at page
+# offset 8 of the other page, presented at once: v9 has bytes in both load
+# sectors, and each store sector's window is one load sector's.
+SPLIT_REGISTER_COPY = """  always_comb begin
+    if (!i_rst) begin
+      assume (f_store[1:0] == 2'b10 && f_span[1:0] == 2'b11 && f_shape[1:0] == {2'd1, 2'd1});
+      assume (f_vd[1:0] == '0 && f_off[1:0] == {3'd1, 3'd1} && f_page[1:0] == 2'b10);
+      assume (f_mask[1:0] == '1 && f_present && f_req_ready && (f_port_req == 2'b00));
     end
   end
 """
@@ -179,6 +217,21 @@ MUTATIONS = {
         ("p_store_after_dependent_response",),
         ("p_gather_after_pending_write",),
     ),
+    # A load identity counts as pending only until its response arrives, so
+    # the store reads before the writeback writes the bytes it captures.
+    "pending_until_response": Mutation(
+        "vec_vmu_ctx",
+        "ctx_bmc",
+        "vec_vmu.sv",
+        (
+            (
+                SLOT_PENDING,
+                "      slot_pending[s] = buf_valid_q[s] && !buf_ready_q[s] && "
+                "!buf_store_q[s] && cover_q[s] &&",
+            ),
+        ),
+        ("p_gather_after_pending_write",),
+    ),
     # A store identity's stale register fields count, so the store waits on
     # its own earlier sector until that sector's acknowledgement.
     "store_identity_pending": Mutation(
@@ -187,6 +240,74 @@ MUTATIONS = {
         "vec_vmu.sv",
         ((SLOT_PENDING, "      slot_pending[s] = buf_valid_q[s] && cover_q[s] &&"),),
         ("p_fwd_progress",),
+    ),
+    # Byte-range waits. The window test drops windows that start after the
+    # store sector's, so a sector reads a register before the load sector
+    # sharing its later bytes has written them.
+    "window_one_sided": Mutation(
+        "vec_vmu_ctx",
+        "ctx_bmc",
+        "vec_vmu.sv",
+        (
+            (
+                WINDOW_MEET,
+                "      slot_meet[s] = (apart >= 17'sd0) && (apart < 17'sd32);",
+            ),
+        ),
+        ("p_gather_after_pending_write",),
+    ),
+    # The window test from the first sector stays for the next one, so a
+    # later sector skips the load sector it shares bytes with.
+    "window_kept_across_sectors": Mutation(
+        "vec_vmu_ctx",
+        "ctx_bmc",
+        "vec_vmu.sv",
+        (
+            (
+                "      meet_q            <= slot_meet;",
+                "      meet_q            <= (|meet_q) ? meet_q : slot_meet;",
+            ),
+        ),
+        ("p_gather_after_pending_write",),
+    ),
+    # The writeback beat counts against the window of whichever identity is
+    # next to allocate, so a read meets the beat that writes its bytes. At
+    # VLEN 512 a store sector's first read can meet a load sector's only beat;
+    # the fixed copy reaches it at step 14.
+    "beat_window_of_other_identity": Mutation(
+        "vec_vmu_ctx",
+        "v512_bmc",
+        "vec_vmu.sv",
+        (
+            (
+                BEAT_MEET,
+                "(wb_abs_reg_q == st_next_abs_reg_q) && meet_q[alloc_ptr_q]));",
+            ),
+        ),
+        ("p_gather_after_pending_write",),
+        harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + COPY_512),),
+        config=(("v512_bmc: depth 18\n", "v512_bmc: depth 16\n"),),
+    ),
+    # Register-granular waits: every identity writing the register counts,
+    # so a store sector waits for the load sector of the register's other
+    # bytes. The fixed copy's second register spans two load sectors.
+    "window_ignored": Mutation(
+        "vec_vmu_ctx",
+        "ctx_bmc",
+        "vec_vmu.sv",
+        ((WINDOW_MEET, "      slot_meet[s] = 1'b1;"),),
+        ("p_fwd_progress",),
+        harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + SPLIT_REGISTER_COPY),),
+    ),
+    # The writeback beat counts for any window, so a store sector waits a
+    # cycle for a beat that writes only the register's other bytes.
+    "beat_window_ignored": Mutation(
+        "vec_vmu_ctx",
+        "v512_bmc",
+        "vec_vmu.sv",
+        ((BEAT_MEET, "(wb_abs_reg_q == st_next_abs_reg_q)));"),),
+        ("p_fwd_progress",),
+        harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + SPLIT_512_COPY),),
     ),
     # The move leaves the store's earlier identities with its freed context.
     "move_keeps_identity_owner": Mutation(

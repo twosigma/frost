@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_v512_bmc]": {
-    "seconds": 585.0,
-    "source": "local-vector-forwarding"
+    "seconds": 1308.16,
+    "source": "local-vector-byte-range",
+    "previous_measurements": [
+      {
+        "seconds": 585.0,
+        "source": "local-vector-forwarding"
+      }
+    ]
   }
 }

@@ -74,7 +74,6 @@
     "layernorm_f32_n64",
     "max_i32_n64",
     "memcpy_8",
-    "memcpy_m1_word_256",
     "popcount_u64_n64",
     "strchr_last_255",
     "strchr_miss_255",

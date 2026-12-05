@@ -4407,8 +4407,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 128"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers, against in-order "
+            "execution at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -4416,8 +4417,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 256"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers, against in-order "
+            "execution at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -4425,8 +4427,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 512"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers, against in-order "
+            "execution at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),

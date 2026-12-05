@@ -134,6 +134,15 @@ home service or writeback, so this is a producer-rate target, not an
 end-to-end copy-cycle estimate. Widen the identity space only after counters
 show that six occupied IDs, rather than production or service, are limiting.
 
+With load-to-store forwarding in place, a row model of the unit and the home
+calibrated on traces ([load-to-store forwarding](vector_load_store_forwarding.md),
+section 3) finds the saving hidden almost everywhere: the home serves the
+hart line client one sector transaction at a time, reads 4 to 5 cycles apart
+and writes 5 apart, and today's issue rate already matches that except for
+the two-word store sectors at VLEN 128. It estimates 12 to 15 cycles on the
+VLEN 128 copies and memset and nothing at VLEN 256 and 512, including the
+m1/512 copy.
+
 **Implementation cost:** pipeline metadata and optional free-ID bookkeeping;
 a deeper payload FIFO adds 256 data bits plus mask/address/control per entry.
 Preserve the six-by-256 response storage and two-by-256 prerequisite payload
@@ -322,7 +331,7 @@ credit needed by demand traffic.
 
 | Design | Paired workloads and limits |
 |---|---|
-| Faster sector issue | `memcpy_256`, `memmove_256`, `memcpy_m8_word_256`, `memset_256` and multi-sector dot/elementwise commands; full m1/512 commands benefit directly. Aligned m1/128 and m1/256 commands have one sector. `stride2_i32_n64` uses element descriptors on the pinned baseline; the prerequisite coalesces aligned stride-8 word loads within a sector, leaving cross-sector overlap open. |
+| Faster sector issue | `memcpy_256`, `memmove_256`, `memcpy_m8_word_256`, `memset_256` and multi-sector dot/elementwise commands; with forwarding, the home's service hides the saving except at VLEN 128 (section 1). Aligned m1/128 and m1/256 commands have one sector. `stride2_i32_n64` uses element descriptors on the pinned baseline; the prerequisite coalesces aligned stride-8 word loads within a sector, leaving cross-sector overlap open. |
 | Line transfers | Full m1/512 portions of `memcpy_m1_word_256`, dots, axpy, GEMV, softmax and layer normalization; m8 memory routines follow the larger-LMUL extension. `gemm_f32_8x8x8` uses eight FP32 columns, only 32 bytes even at VLEN 512. Half-precision and widening dots need their actual VL/EEW counts. |
 | No-read allocation | Cold variants of eligible copies, `add_i32_n64`, `saxpy_f32_n64`, `axpy_f64_n64` and output passes of `softmax_poly6_f32_n64` and `layernorm_f32_n64`. A read-before-write destination may already be resident. Read-only dots have no destination-fill saving. |
 | Probe filter / prefetch | Eligible vector reads in those kernels, plus `memcmp_equal_256`, `memcmp_last_256`, `strlen_255`, `strchr_miss_255`, `strchr_last_255` and `strcpy_255`. Fault-only-first loads are element-serial on the pinned baseline; prerequisite sector coalescing groups aligned loads but still waits at sector boundaries. |

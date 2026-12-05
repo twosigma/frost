@@ -29,7 +29,7 @@ first and last mismatch). Their admission measurements are appended to the
 baseline without rewriting the original 53 rows. New baseline rows must
 strictly beat scalar at every width; they cannot enlarge the exception list.
 
-The list currently retains 78 pairs: 32, 26 and 20 at the three widths.
+The list currently retains 77 pairs: 32, 26 and 19 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and at VLEN 256 measured 154 against 157 and left
 the list. The single-group SHA-256 transfer path also removes `sha256_block_64`
@@ -50,7 +50,9 @@ configuration. Two retired memory descriptor entries, with the next memory
 instruction prepared beside them, remove `dot_su8_n64` at VLEN 128 and
 `gemv_f32_8x64` at VLEN 256. Load-to-store forwarding in the memory unit,
 with its posted-store record, removes `memcpy_256` at VLEN 128 (185 vector
-cycles against 191 scalar).
+cycles against 191 scalar). Byte-range waits, under which a store sector waits
+only for the load sector with its bytes, remove `memcpy_m1_word_256` at VLEN
+512 (213 vector cycles against 217 scalar).
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default

@@ -369,6 +369,7 @@ async def run_program(
         "three_live": 0,
         "store_released": 0,
         "forwarded": 0,
+        "byte_range": 0,
     }
     pending: list[dict[str, int]] = []
     nxt = 0
@@ -455,6 +456,21 @@ async def run_program(
                 )
             delay = rng.choice([1, 3, 8, 17, 30])
             pending.append({"id": rid, "data": payload, "due": cycle + delay})
+        # A store read of a register that a valid load identity still has to
+        # write, in bytes outside the store sector's window.
+        if int(dut.o_xr_en.value):
+            rd = int(dut.o_xr_addr.value)
+            for sl in range(6):
+                if (
+                    int(dut.buf_valid_q.value) >> sl & 1
+                    and not int(dut.buf_store_q.value) >> sl & 1
+                    and int(dut.buf_abs_lo_q[sl].value)
+                    <= rd
+                    <= int(dut.buf_abs_hi_q[sl].value)
+                    and not int(dut.meet_q.value) >> sl & 1
+                ):
+                    stats["byte_range"] += 1
+                    break
         # A read takes the register as it was before this edge's write.
         xr = (
             int.from_bytes(regs[int(dut.o_xr_addr.value)], "little")
@@ -497,6 +513,7 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
         "three_live": 0,
         "store_released": 0,
         "forwarded": 0,
+        "byte_range": 0,
     }
     for _ in range(24):
         cmds = []
@@ -524,3 +541,51 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     assert totals["overlapped"] > 0 and totals["two_live"] > 0, totals
     assert totals["store_released"] > 0 and totals["posted"] > 0, totals
     assert totals["forwarded"] > 0 and totals["three_live"] > 0, totals
+
+
+@cocotb.test()
+async def test_store_gathers_bytes_of_partly_written_register(dut: Any) -> None:
+    """Copies whose load and store share sector windows within a register.
+
+    A register spans two load sectors: two windows per register at VLEN 512,
+    and a window that starts mid-register at VLEN 128 and 256. The store's
+    windows line up with its load's or start up to 24 bytes before or after
+    them. A store sector reads a register once every load sector with bytes
+    in its window has written them, while another load sector of that
+    register may still be outstanding, and the result matches in-order
+    execution.
+    """
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0xB7E + vlen)
+    totals = {
+        "overlapped": 0,
+        "posted": 0,
+        "two_live": 0,
+        "three_live": 0,
+        "store_released": 0,
+        "forwarded": 0,
+        "byte_range": 0,
+    }
+    for _ in range(24):
+        cmds = []
+        for _ in range(rng.randrange(2, 4)):
+            within = rng.choice([0, 8, 16, 24] if vlen == 512 else [8, 16, 24])
+            shift = (
+                rng.choice([0, 0, within])
+                if rng.random() < 0.5
+                else rng.choice([8, 16, 24])
+            )
+            vd = rng.choice([8, 10, 12])
+            cmds.append(
+                command(regbytes, ppnbits, 0, vd, 2, rng.choice([0, 64]) + within, 0)
+            )
+            cmds.append(
+                command(regbytes, ppnbits, 1, vd, 2, rng.choice([256, 512]) + shift, 1)
+            )
+        stats = await run_program(dut, rng, cmds, [1] * len(cmds))
+        for k, v in stats.items():
+            totals[k] += v
+    cocotb.log.info("partly written registers %s", totals)
+    assert totals["forwarded"] > 0 and totals["byte_range"] > 0, totals

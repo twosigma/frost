@@ -10,6 +10,10 @@
       {
         "seconds": 51.47,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 138.58,
+        "source": "local-vector-byte-range"
       }
     ]
   }

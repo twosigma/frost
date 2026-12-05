@@ -2234,7 +2234,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               vec_vmu_ctx_ctx_ or vec_vmu_ctx_err_ or test_vec_vmu_mutations
-            timeout_minutes: 245
+            timeout_minutes: 320
           # Watched-byte routing through a forwarded store at VLEN 128 and 512,
           # the contexts at VLEN 512 and the vector-idle comparison of the builds
           # with and without forwarding.
@@ -2242,15 +2242,15 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               vec_vmu_ctx_route_ or vec_vmu_ctx_v512_ or vec_vmu_fwd_idle
-            timeout_minutes: 230
-          # The 25 planted forwarding, record, error, idle, FP-overlap and
-          # admission bugs (10,500 s of allowances plus 600 s of setup stay
-          # below 80% of 235 minutes).
+            timeout_minutes: 280
+          # The 31 planted forwarding, byte-range, record, error, idle,
+          # FP-overlap and admission bugs (13,020 s of allowances plus 600 s of
+          # setup stay below 80% of 285 minutes).
           - shard: Vector memory forwarding mutations
             budget_convention: allowances
             pytest_filter: >-
               test_vec_vmu_fwd_mutations
-            timeout_minutes: 235
+            timeout_minutes: 285
           # The payload twin's packet, model and request-cover tasks; its
           # operand group runs in Block proofs. The limit allows at least 2.2
           # times their measured time plus ten minutes of setup, as

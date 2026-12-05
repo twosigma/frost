@@ -1,6 +1,12 @@
 {
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[fatal_record_release]": {
     "seconds": 102.57,
-    "source": "local-vector-forwarding"
+    "source": "local-vector-forwarding",
+    "previous_measurements": [
+      {
+        "seconds": 84.77,
+        "source": "local-vector-byte-range"
+      }
+    ]
   }
 }
