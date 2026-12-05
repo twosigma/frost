@@ -2342,16 +2342,46 @@ ports are ignored. Active synchronous clocks are always compared. Matching
 initial contents establish the memory relation, and matching
 transactions preserve it. This avoids expanding large FIFO or cache arrays
 into individual state bits. `memory_share -nosat -nowiden` merges duplicate
-reads and compatible byte writes while preserving array dimensions. Independent
+reads and compatible byte writes while preserving array dimensions. Slang can
+store a two-dimensional unpacked array as one word per outer index, reading
+each element with `$bmux` and enabling its write with `$demux`; native
+`read_verilog` gives each element a word. Before the first `check`, such a
+memory gets the native layout, with every port's data and the stored state
+unchanged. `fetch_provider`'s direct-mapped arrays hold 256 elements per
+word, and the check pass's loop analysis is quadratic in port width. A write
+port whose enables are all constant zero never writes; it is removed, with
+its priority, transparency and collision relations, before the port semantics
+are compared, unless it is part of a wide write, whose parts take their
+address and clock from the first. Native `read_verilog` keeps such a write as
+its own port with an undefined address, where slang merges it into the live
+port. Native `read_verilog` also sizes address ports from the index
+expression, and slang from the array depth; both are zero-extended to the
+wider width, which keeps every address value. These changes apply to copies:
+a memory that is not abstracted is mapped with its own ports. Independent
 ports are aligned by shared address or clock names only when no priority,
-forwarding, collision or wide-port relationships would be reordered. Read
+forwarding, collision or wide-port relationships would be reordered. An
+address bit without a shared name, such as another memory's read data, still
+separates its port from constant-address ports; ports that remain
+indistinguishable keep their order. Any order is sound, because each pair's
+addresses, enables and write data are compared. Read
 and write route mutations verify this alignment. Different layouts use
 explicit memory mapping, including the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
-slang, preserving the bits within each element. These aliases propose a
+slang, preserving the bits within each element. An array assigned whole can
+be one vector in either reader, with element 0 in its most significant word:
+slang keeps `async_fifo`'s two-entry skid array as one register, where native
+`read_verilog` makes one per element. Native flat words that optimization
+removed because nothing reads them leave gaps in the numbering; the words
+that remain are related. These aliases propose a
 state relation whose initial values and complete next-state functions must
 still agree. Memory regressions check read and write addresses, write data
 and enable, clocks and initial contents.
+
+Slang gives `bit`, `int` and enum variables based on them the zero initial
+value that IEEE 1800 specifies for two-state types. Native `read_verilog`,
+the NIC's sv2v conversion and Vivado give them none. A register of such a
+type therefore states its initial value, or the comparison reports
+different initialization.
 
 The proof uses the state and initialization checks described above, then
 `equiv_make`, `equiv_simple -undef`, and `equiv_status -assert` on the
@@ -2361,21 +2391,47 @@ state bit remains compared. This avoids multiplication-heavy Boolean
 preprocessing and needs no temporal induction or reset reachability
 assumption. When every equivalence cell proves, the transition is equivalent.
 Otherwise a SAT miter checks every observable output and paired next-state bit
-with undefined-bit tracking. It proves one output group at a time, selecting
-its complete input cone and the generated defined-input assumptions. Every
-comparison must report a completed proof; `observations.json` maps groups
-back to the original ports. This fallback permits different internal wires
-without accepting a different transition. Neither proof attempt performs
-Boolean technology mapping. Do not add `equiv_simple -short`: the signed
-FMA regression passes incorrectly with that option in the pinned tool.
-Unsupported state layouts, mismatched initialization, tool errors and
-timeouts fail the job.
+with undefined-bit tracking. A synthesis `keep_hierarchy` attribute on the
+module is removed first, so the miter flattens both designs. The miter proves
+one output group at a time, selecting its complete input cone and the
+generated defined-input assumptions. Word-level queries come first: they keep
+shared arithmetic merged and prove most groups quickly. Each query has 20
+seconds. Groups that it leaves open, or that the stage's allowance does not
+reach, go to a second stage that proves the same comparison in two parts,
+on one netlist that holds gold, the gate and a refined copy of the gate and
+gets the miter's passes. First, the gate must be defined wherever gold is,
+as the miter's undefined-bit tracking reads both designs. Second, the refined
+copy, in which every undefined mux input and constant takes a defined value
+(`opt_expr -mux_undef`, `setundef -zero`), must equal gold wherever gold is
+defined. Where the gate is defined, every refinement has its value, so the
+two parts together are the original comparison. That holds only when every
+gate cell propagates undefined values: `$eqx`, `$nex` and `$bweqx` can be
+defined for an undefined input, so a gate with one is compared unrefined.
+Native `read_verilog` makes
+a function's result undefined outside the branch that calls it; in
+`eth10g_mac_rx` and `nic_pause_rx_wire` those undefined values interleave the
+CRC chains, which then share no structure with slang's, and SAT on the
+combined comparison does not finish. Their refined parts prove at word level,
+where the second stage queries each part first, 20 seconds per query within
+120 seconds. Parts still open go to the same netlist reduced to their
+combined input cones, mapped to gates with constants folded and equivalent
+nodes merged by ABC (`techmap`, `opt -fast`, `abc -g simple`), and are
+queried again. Shift and part-select amounts with few run-time bits fold
+there: `coherence_home_engine` writes bytes at a run-time half-line offset,
+and at word level each 32-bit group of its 512-bit line kept every 512-bit
+shift whole. Every comparison must report completed proofs;
+`observations.json` maps groups back to the original ports. This fallback
+permits different internal wires without accepting a different transition.
+Do not add `equiv_simple -short`: the signed FMA regression passes
+incorrectly with that option in the pinned tool. Unsupported state layouts,
+mismatched initialization, tool errors and timeouts fail the job.
 
-Each source view has its own matrix, with at most eight module variants per
+Each source view has its own matrix, with at most five module variants per
 job and pages of at most 256 jobs. Each extraction, collection and optional
 memory mapping has 180 seconds. The ordinary equivalence attempt has 180
-seconds and the SAT fallback has 600 seconds. The eight variants' complete
-allowances plus 600 seconds for setup total 15,480 seconds, below 80% of the
+seconds, the word-level SAT stage 600 seconds and the second stage 1,200
+seconds, its word-level queries included. The five variants' complete
+allowances plus 600 seconds for setup total 15,900 seconds, below 80% of the
 360-minute job limit. Preparation allows 900 seconds for each conversion
 and reader, plus one SRAM pin import: sixteen allowances plus setup total
 15,000 seconds, below 80% of its 330-minute limit. Every Yosys process and
@@ -2399,12 +2455,21 @@ Each restored spelling must fail; each corrected spelling must pass.
 FMA and JALR use the actual modules; the 16-bit test isolates both pending
 executor expressions in a small cut. The local receipt also checks the full
 pending executor, with its real child interfaces, corrected and reverted.
+Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
+indexed read, a dead write port, differing address widths, packed arrays
+with removed words or a whole-array vector, a two-dimensional array that
+slang packs, two-state register initial values, both parts of the second
+stage and a gate that tests for an undefined value; each fails with its fix
+reverted. Unit tests keep the dead parts of a wide write and the ports of a
+memory that is not abstracted, and a bounded check shows that an unpacked
+memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
 completed representative stages and peak memory. A fast test requires
 at least 2.2 times every recorded duration in its process limit. Refresh
 these receipts from hosted results as coverage grows.
-The receipts include complete preparation in all five views and sample
-proofs covering every ASIC variant requiring generate-path normalization.
+The receipts include complete preparation in all five views, sample
+proofs covering every ASIC variant requiring generate-path normalization,
+and the longest second stage of complete local runs.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather

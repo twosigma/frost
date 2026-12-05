@@ -74,6 +74,17 @@
       "canonicalized_module_variants": 0,
       "proven_canonicalized_variants": 0,
       "artifact_root": "tests/sim_build/frontend-r3/vector-prepare"
+    },
+    "complete_local": {
+      "description": "Complete generic, pa37 and xilinx inventories proved locally in the pinned frost image with the frontend-equivalence fixes; the asic and vector runs covered every variant that failed in CI and every variant those views do not share with the other three. The receipt is the longest completed second stage of these runs.",
+      "base": "a789b229c",
+      "yosys": "0.70",
+      "views": [
+        "generic",
+        "pa37",
+        "xilinx"
+      ],
+      "artifact_root": "tests/sim_build/final2"
     }
   },
   "measurements": {
@@ -359,6 +370,13 @@
       "source": "vector_sample",
       "artifact": "vector/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
       "yosys_peak_mb": 39.24
+    },
+    "largest_second_stage": {
+      "seconds": 530.96,
+      "phase": "second_stage",
+      "source": "complete_local",
+      "artifact": "pa37/coherence_home_completions-063f505d91651311/sat_bitlevel.log",
+      "yosys_peak_mb": 4405.63
     }
   },
   "regressions": {
