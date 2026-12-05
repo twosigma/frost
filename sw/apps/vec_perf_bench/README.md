@@ -14,36 +14,24 @@ to scalar fails. A listed pair that now wins also fails: remove its exception
 in the same change. The integer counts decide the result, even when the printed
 ratio rounds to 1.000. Missing, duplicate, incorrect and malformed rows fail.
 
-The corrected [baseline](baseline.json), measured on 2026-11-30 with one
-shared compiled measurement function, records 53 workloads at each width on
-main. It initially loses 43, 38 and 37 pairs at VLEN 128, 256 and 512:
-118 of 159 total. These form the initial exception set; the list may only
-shrink from this baseline. The earlier measurements with an asymmetric counter
-spill are superseded. Retain the corrected historical counts and workload
-coverage when adding future cases. A new workload must pass without adding
-an exception. The baseline stores only the per-width counts consumed by the gate.
+The earlier 2026-11-30 schema-2 baseline (measured with a single untimed call
+before one timed sample) recorded 53 workloads at each width and initially lost
+43, 38 and 37 pairs (118 of 159), later adding 24 short string workloads. Those
+single-warmup schema-2 counts are superseded by the warmed schema-3 [baseline](baseline.json),
+which preserves full workload coverage across all 77 workloads at each width.
 
-The CI roster also includes 24 short string workloads: lengths 16, 32 and 64
-for length, copy, search (miss, first and last hit), and comparison (equal,
-first and last mismatch). Their admission measurements are appended to the
-baseline without rewriting the original 53 rows. New baseline rows must
-strictly beat scalar at every width; they cannot enlarge the exception list.
-
-The list currently retains 94 pairs: 36, 30 and 28 at the three widths.
-After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
-against 152 scalar cycles and left the list. The single-group SHA-256 transfer
-path also removes `sha256_block_64` at all three widths. The historical
-baseline is unchanged. The two signed i8 dot-product cases at VLEN 128
-also leave the list: their vector/scalar counts are 336/378 and 307/351.
-At VLEN 256, both 16-bit dot products (337/384 and 314/357), 256-byte
-memcpy (186/189) and 256-byte memset (133/152) also leave the list.
-At VLEN 512, the i32 dot product (384/393), widening-accumulate i32 dot
-product (364/376), 256-byte memcpy (186/189) and i32 add (383/466) also win.
-The merged reservation and memory changes also remove `memcpy_m8_word_256`
-at VLEN 128 (214 vector cycles against 242 scalar cycles).
-The string front ends also remove `memcmp_first_256`, `strlen_empty`, and
-`strcpy_empty` at all three widths by checking the first byte before vector
-configuration.
+The warmed [baseline](baseline.json) (schema version 3) re-measures all 77
+workloads at each width with predictor and cache warming before timed samples.
+Against the prior `known_slower.json` counts (`95`: `37/30/28`), warmed
+measurements drop `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
+`311`) at VLEN 128 and `dot_i32_vmacc_n64` (`344` vs `342`) and
+`dot_i32_wrap_n64` (`344` vs `340`) at VLEN 512, while `dot_i8_n64` at VLEN 128
+(`286` vs `309`), `memcpy_m8_word_256` at VLEN 256 (`168` vs `169`) and VLEN
+512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
+`dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 move into the losing set once
+cold scalar penalties are removed (`96` total: `36`, `31` and `29` at VLEN 128,
+256 and 512). `memset_256` beats scalar at all three widths once warmed on
+current main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
@@ -125,8 +113,10 @@ The scalar half-precision baseline uses Zfhmin conversions and single-precision
 arithmetic with explicit half rounding; the scalar unit does not implement full
 Zfh arithmetic. Any unexpected trap fails the whole program.
 
-Each side warms once, then one complete call is measured with `cycle`. Both
-sides call the same non-inlined measurement function, so their counter reads,
+Each side runs untimed warmup iterations at a shared indirect call site, scaling
+warmups for shorter kernels so cache lines, indirect targets, and branch history
+come from the kernel itself, and keeps the minimum across timed repetitions.
+Both sides call the same non-inlined measurement function, so their counter reads,
 call sequence and register saves are instruction-identical. A
 `fence rw,rw` before the final counter read charges both sides for completion,
 including outstanding stores. UART output, poisoning, reference copying and
