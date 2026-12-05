@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_cover]": {
-    "seconds": 18.753,
-    "source": "local-complete-fetch-windows-composed"
+    "seconds": 12.23,
+    "source": "local-fetch-grouping-width-proof"
   }
 }

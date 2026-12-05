@@ -38,8 +38,10 @@ module pc_tage_events_formal #(
     input logic               i_extra_flush,
     input logic               i_f1_resteer,
     input logic [   XLEN-1:0] i_f1_resteer_target,
-    input logic               i_entry_protect,
-    input logic               i_redirect_protect,
+    input logic               i_early_entry_protect,
+    input logic               i_f0_entry_protect,
+    input logic               i_ex_redirect_protect,
+    input logic               i_pd_redirect_protect,
     input logic               i_f0_launch,
     input logic               i_f1_collapsed_accept,
     input logic               i_span_btb_fire,
@@ -89,8 +91,10 @@ module pc_tage_events_formal #(
       .i_any_redirect(any_redirect),
       .i_f1_resteer,
       .i_f1_resteer_target,
-      .i_entry_protect,
-      .i_redirect_protect,
+      .i_early_entry_protect,
+      .i_f0_entry_protect,
+      .i_ex_redirect_protect,
+      .i_pd_redirect_protect,
       .i_f0_launch,
       .i_f1_collapsed_accept,
       .i_span_btb_fire,
@@ -179,7 +183,10 @@ module pc_tage_events_formal #(
   logic [XLEN-1:0] prev_next_pc_q = '0;
   logic [XLEN-1:0] prev_pc_q;
   logic prev_realign_q;
-  logic prev_entry_protect_q, prev_redirect_protect_q;
+  logic prev_early_entry_protect_q, prev_f0_entry_protect_q;
+  logic prev_ex_redirect_protect_q, prev_pd_redirect_protect_q;
+  logic prev_collapsed_accept_q;
+  logic prev_any_redirect_q;
   logic prev_collapsed_boundary_retarget_q = 1'b0;
   logic [BimBits-3:0] prev_even_dir_q;
 
@@ -192,10 +199,14 @@ module pc_tage_events_formal #(
     prev_next_pc_q <= ref_next_pc;
     prev_pc_q <= o_pc;
     prev_realign_q <= o_realign_allowed;
-    prev_entry_protect_q <= i_entry_protect;
-    prev_redirect_protect_q <= i_redirect_protect;
-    prev_collapsed_boundary_retarget_q <= i_f1_collapsed_accept && o_realign_allowed && i_entry_protect &&
-        (ref_sel[7] || ref_sel[8]) && (&ref_next_pc[4:2]);
+    prev_early_entry_protect_q <= i_early_entry_protect;
+    prev_f0_entry_protect_q <= i_f0_entry_protect;
+    prev_ex_redirect_protect_q <= i_ex_redirect_protect;
+    prev_pd_redirect_protect_q <= i_pd_redirect_protect;
+    prev_collapsed_accept_q <= i_f1_collapsed_accept;
+    prev_any_redirect_q <= any_redirect;
+    prev_collapsed_boundary_retarget_q <= i_f1_collapsed_accept && o_realign_allowed &&
+        i_early_entry_protect && (ref_sel[7] || ref_sel[8]) && (&ref_next_pc[4:2]);
     prev_even_dir_q <= o_even_dir_idx;
 
     p_npc_sel_matches_ref : assert (o_npc_sel == ref_sel);
@@ -206,11 +217,14 @@ module pc_tage_events_formal #(
       p_pc_register_matches_ref : assert (o_pc == (prev_reset_q ? prev_boot_q : prev_next_pc_q));
       p_realign_run_state :
       assert (o_realign_allowed == (prev_reset_q ? 1'b1 :
-              !prev_update_en_q ? prev_realign_q :
+              !prev_update_en_q ? (prev_any_redirect_q ? 1'b1 : prev_realign_q) :
               (prev_sel_q[1] || prev_sel_q[2]) ? 1'b1 :
-              (prev_sel_q[3] || prev_sel_q[4]) ? !prev_redirect_protect_q :
+              prev_sel_q[3] ? !prev_ex_redirect_protect_q :
+              prev_sel_q[4] ? !prev_pd_redirect_protect_q :
               prev_sel_q[5] ? 1'b0 :
-              (prev_sel_q[7] || prev_sel_q[8]) ? !prev_entry_protect_q :
+              prev_sel_q[7] ? !prev_early_entry_protect_q :
+              prev_sel_q[8] ? !(prev_collapsed_accept_q ? prev_early_entry_protect_q :
+                                                          prev_f0_entry_protect_q) :
               (prev_pc_q[4:2] >= 6) ? 1'b1 : prev_realign_q));
       if (!prev_reset_q && prev_update_en_q && prev_sel_q[13]) begin
         p_sequence_direction_index :
