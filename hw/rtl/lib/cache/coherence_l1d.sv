@@ -3095,7 +3095,31 @@ module coherence_l1d #(
   // let an offered load and its tag check finish before selecting a redundant
   // controller lookup. A refused offer or a hit-port miss remains queued for
   // ordinary selection. Otherwise, selection can overlap an early shadow lookup.
-  assign path_select_owned = path_owned | ((pending_q && pending_miss_q) || store_count == 3'd4 ?
+  // Mirror store-count occupancy into dedicated 1-bit flops so read selection
+  // stays off store_buffer's high-fanout counter net.
+  logic [2:0] path_store_count_next;
+  (* keep = "true" *) logic path_store_nonzero_q;
+  (* keep = "true" *) logic path_store_four_q;
+  (* keep = "true" *) logic path_store_defer;
+  assign path_store_count_next =
+      store_count + 3'((store_push && !store_combined) || store_twin_alloc) - 3'(store_pop);
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      path_store_nonzero_q <= 1'b0;
+      path_store_four_q    <= 1'b0;
+    end else begin
+      path_store_nonzero_q <= path_store_count_next != 3'd0;
+      path_store_four_q    <= path_store_count_next == 3'd4;
+    end
+  end
+`ifdef FROST_SIM_ASSERTIONS
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst)
+      p_path_store_occ_mirror :
+      assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
+`endif
+  assign path_store_defer = (path_store_nonzero_q && pending_miss_q) || path_store_four_q;
+  assign path_select_owned = path_owned | (path_store_defer ?
       ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
        (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
   // A read's first Lookup cycle decides from the stage registers whether its
