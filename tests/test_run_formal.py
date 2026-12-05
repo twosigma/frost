@@ -2419,7 +2419,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "sq_live_result_select.sby",
-        "Store addresses and MMIO flags match reference CDB priority selection",
+        "Store addresses and MMIO flags match the reference fresh, hold and own-answer priority",
         tasks=("prove",),
     ),
     FormalTarget(

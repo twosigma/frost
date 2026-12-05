@@ -326,16 +326,23 @@ registered PMM on the CSR write edge, before a younger store can allocate.
 CSR serialization and full flushes prevent an early-address candidate from
 surviving a mode change.
 
-A store whose base is not ready becomes the slot's repair candidate. It waits
-for its base tag on the done-repair channels (1 through 6) or either CDB lane
-(lane 0 then lane 1), selects the matching base, adds the immediate with one
-adder per slot, and latches the repaired address into the slot's hold register.
-The held address emits on the next cycle that a fresh ready-base store does not
-take the slot's SQ port. A candidate is
-replaced by a newer unready store on the same slot (the old store then gets
-its address at MEM_RS issue), cancelled when MEM_RS issues the store (the
-issue delivers the address anyway), and cleared by any flush. Cancelling at
-issue also keeps a stale candidate from writing into a later store that
+A store whose base is not ready becomes the slot's repair candidate. Dispatch
+asks the ROB about its base, and the answer arrives on the slot's own
+done-repair channel (1 for slot 1, 4 for slot 2) in the next cycle. When the
+answer reports the base done, the match is registered with the store's ROB tag
+and immediate beside the channel's base, and the following cycle adds them the
+way a ready store's base and immediate are added: the address reaches the SQ
+two cycles after dispatch, even if a newer store has replaced the candidate in
+between. Otherwise the candidate watches both CDB lanes (lane 0 first), adds
+the matching value to its immediate, and latches the address with its ROB tag
+into the slot's hold register. A fresh ready-base store takes the slot's SQ
+port first, then the hold, then an own-answer address; an own-answer address
+that finds the port taken moves to the hold when the hold is free. A candidate
+is replaced by a newer unready store on the same slot (the old store then gets
+its address from its own answer or at MEM_RS issue), cancelled when MEM_RS
+issues the store (the issue delivers the address anyway), and cleared by any
+flush; MEM_RS issue also cancels a waiting hold with that ROB tag. Cancelling at
+issue keeps a stale candidate or hold from writing into a later store that
 reuses the ROB tag: a store cannot complete, and so its tag cannot be reused,
 before MEM_RS issues it.
 

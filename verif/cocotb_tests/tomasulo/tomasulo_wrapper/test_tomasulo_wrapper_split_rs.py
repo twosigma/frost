@@ -743,6 +743,99 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
 
 
 @cocotb.test()
+async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
+    """Stores whose base is done at dispatch take their own answers' addresses.
+
+    Two unready stores dispatch on slot 1 in consecutive cycles with the same
+    done base. The second replaces the first as the repair candidate on the
+    cycle the first one's own done-repair answer arrives; each store still gets
+    its address two cycles after its dispatch.
+    """
+    cocotb.log.info("=== Test: Split SQ Own-Answer Repair Timing ===")
+    dut_if = await setup_test(dut)
+    dut_if.set_commit_hold(True)
+    # Keep MEM_RS from issuing the stores, which would also deliver their
+    # addresses.
+    dut_if.set_fu_ready(RS_MEM, False)
+
+    base_value = (0x0000_0001 << 32) | 0x8000_1000
+    producer_tag = await dut_if.dispatch(
+        AllocationRequest(pc=0x6A00, dest_reg=9, dest_valid=True)
+    )
+    dut_if.drive_cdb_write(CDBWrite(tag=producer_tag, value=base_value))
+    await dut_if.step()
+    dut_if.clear_cdb_write()
+    for _ in range(6):
+        await Timer(1, unit="ps")
+        if dut_if.rob_entry_done(producer_tag):
+            break
+        await dut_if.step()
+    assert dut_if.rob_entry_done(producer_tag)
+    assert await dut_if.read_rob_entry_value(producer_tag) == base_value
+
+    store_tags = [
+        await dut_if.dispatch(
+            AllocationRequest(pc=0x6A04 + 4 * index, is_store=True, dest_valid=False)
+        )
+        for index in range(2)
+    ]
+    immediates = (0x18, 0x7F8)
+    expected = [(base_value + imm) & MASK_XLEN for imm in immediates]
+
+    def drive_store(index: int) -> None:
+        dut_if.drive_split_rs_dispatch(
+            RS_MEM,
+            rob_tag=store_tags[index],
+            op=OP_SW,
+            src1_ready=False,
+            src1_tag=producer_tag,
+            src2_ready=True,
+            src2_value=0xD00D_0000 + index,
+            src3_ready=True,
+            imm=immediates[index],
+            use_imm=True,
+            mem_size=2,
+            mem_signed=False,
+        )
+
+    # Dispatch the first store with its base renamed to the done producer.
+    drive_store(0)
+    await step_and_clear_dispatch(dut_if)
+    assert int(dut.u_sq.sq_valid.value) & 1, "the first store must occupy SQ slot 0"
+    assert not read_sq_early_addr_update(dut)[0]
+
+    # Its own answer arrives on channel 1 while the second store replaces it
+    # as the candidate.
+    dut_if.drive_dispatch_bypass(1, producer_tag)
+    drive_store(1)
+    await step_and_clear_dispatch(dut_if)
+    dut_if.clear_dispatch_bypasses()
+    assert (int(dut.u_sq.sq_valid.value) >> 1) & 1, "the second store must occupy SQ slot 1"
+
+    # Two cycles after its dispatch, the first store's address reaches the
+    # SQ port, while the second store's own answer arrives.
+    await Timer(1, unit="ps")
+    assert read_sq_early_addr_update(dut) == (True, store_tags[0], expected[0], False)
+    assert not (int(dut.u_sq.sq_addr_valid.value) & 0b11)
+    dut_if.drive_dispatch_bypass(1, producer_tag)
+    await dut_if.step()
+    dut_if.clear_dispatch_bypasses()
+
+    await Timer(1, unit="ps")
+    assert read_sq_early_addr_update(dut) == (True, store_tags[1], expected[1], False)
+    assert int(dut.u_sq.sq_addr_valid.value) & 1
+    assert not (int(dut.u_sq.sq_addr_valid.value) >> 1) & 1
+    await dut_if.step()
+
+    await Timer(1, unit="ps")
+    assert not read_sq_early_addr_update(dut)[0]
+    assert int(dut.u_sq.sq_addr_valid.value) & 0b11 == 0b11
+    assert not dut_if.read_rs_issue_for(RS_MEM)["valid"]
+
+    cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
 async def test_split_fp_pending_done_repair_survives_recovery_hold(dut: Any) -> None:
     """Production split dispatch retains an FP repair while dequeue is held."""
     cocotb.log.info("=== Test: Split FP Pending Done Repair Under Hold ===")
