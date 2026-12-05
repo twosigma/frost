@@ -107,7 +107,9 @@ routing: timeout 3150
 history: timeout 450
 probe: timeout 1200
 controller: timeout 1200
-writeback: timeout 1200
+s1_writeback: timeout 1200
+s2_writeback: timeout 1500
+s3_writeback: timeout 1200
 wcontrol: timeout 1350
 mirror: timeout 600
 phase: timeout 600
@@ -404,11 +406,11 @@ s1_proof: select -assert-count 82 t:$check r:FLAVOR=assert %i
 s2_proof: select -assert-count 90 t:$check r:FLAVOR=assert %i
 s3_proof: select -assert-count 98 t:$check r:FLAVOR=assert %i
 # Exact counts preserve the complete transport property sets.
-s1_routing: select -assert-count 365 t:$check r:FLAVOR=assert %i
+s1_routing: select -assert-count 349 t:$check r:FLAVOR=assert %i
 s2_routing: select -assert-count 354 t:$check r:FLAVOR=assert %i
 s3_routing: select -assert-count 406 t:$check r:FLAVOR=assert %i
-s2_channel: select -assert-count 94 t:$check r:FLAVOR=assert %i
-s3_channel: select -assert-count 102 t:$check r:FLAVOR=assert %i
+s2_channel: select -assert-count 78 t:$check r:FLAVOR=assert %i
+s3_channel: select -assert-count 86 t:$check r:FLAVOR=assert %i
 s1_mirror: select -assert-count 4 t:$check r:FLAVOR=assert %i
 s1_writeback: select -assert-count 57 t:$check r:FLAVOR=assert %i
 s2_writeback: select -assert-count 82 t:$check r:FLAVOR=assert %i

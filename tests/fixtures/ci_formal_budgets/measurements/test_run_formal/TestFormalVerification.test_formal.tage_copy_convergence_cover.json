@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_copy_convergence_cover]": {
+    "seconds": 2.03,
+    "source": "ci-46749865194"
+  }
+}

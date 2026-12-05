@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pm_mode_select_bmc_ddr31]": {
+    "seconds": 1.76,
+    "source": "ci-46098319719"
+  }
+}

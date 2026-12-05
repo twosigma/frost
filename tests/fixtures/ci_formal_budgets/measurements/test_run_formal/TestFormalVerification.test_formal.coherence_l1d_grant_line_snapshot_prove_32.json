@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove_32]": {
+    "seconds": 732,
+    "source": "local-grant-line-32"
+  }
+}

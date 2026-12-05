@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_queue_twin_sq_twin_cpu]": {
+    "seconds": 40.48,
+    "source": "ci-46749865194"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_committed_empty_bmc]": {
+    "seconds": 2.2,
+    "source": "ci-46807564232"
+  }
+}

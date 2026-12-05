@@ -1,0 +1,6 @@
+{
+  "tests/test_lq_port1_amo_mutations.py::test_lq_port1_amo_exclusive_rejects_fault[issue_block_amo_dropped_l0_hit]": {
+    "seconds": 15.46,
+    "source": "ci-46098319719"
+  }
+}

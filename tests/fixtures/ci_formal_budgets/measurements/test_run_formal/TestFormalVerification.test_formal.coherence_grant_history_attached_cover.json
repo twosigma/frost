@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_attached_cover]": {
+    "seconds": 145,
+    "source": "recorded-local-grant-histories"
+  }
+}

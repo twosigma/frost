@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_dma_ingress_coh_line_client_eight_cover]": {
+    "seconds": 16.43,
+    "source": "ci-46749865194"
+  }
+}

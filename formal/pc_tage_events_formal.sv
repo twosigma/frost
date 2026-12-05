@@ -52,6 +52,8 @@ module pc_tage_events_formal #(
     input logic [BimBits-3:0] i_btb_even_dir_idx
 );
   logic [XLEN-1:0] o_pc;
+  logic o_realign_allowed;
+  logic [BimBits-3:0] o_even_dir_idx;
   logic [XLEN-1:0] o_next_pc;
   logic o_pc_update_en;
   logic o_tage_hist_push;
@@ -98,9 +100,10 @@ module pc_tage_events_formal #(
       .i_btb_target,
       .i_btb_even_dir_idx,
       .o_pc,
+      .o_realign_allowed,
       .o_pc_tage_lookup(),
       .o_pc_even_btb_idx(),
-      .o_pc_even_dir_idx(),
+      .o_pc_even_dir_idx(o_even_dir_idx),
       .o_next_pc,
       .o_pc_update_en,
       .o_f0_self_loop(),
@@ -155,8 +158,12 @@ module pc_tage_events_formal #(
       ref_sel[8]  = 1'b1;
       ref_next_pc = i_f1_collapsed_accept ? i_collapsed_btb_target : i_btb_target;
     end else begin
+      // Sequential fetch steps 8 bytes, except from the last word of a 32-byte
+      // fetch line after the entry line, which steps 4 bytes to the next
+      // line's word 0. The first crossing retains the complete window.
       ref_sel[13] = 1'b1;
-      ref_next_pc = {o_pc[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
+      ref_next_pc = ((&o_pc[4:2]) && o_realign_allowed) ? {o_pc[XLEN-1:2] + (XLEN - 2)'(1), 2'b00} :
+          {o_pc[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
     end
   end
 
@@ -166,14 +173,23 @@ module pc_tage_events_formal #(
   logic [NPcArms-1:0] prev_sel_q = '0;
   logic prev_update_en_q = 1'b0;
   logic [XLEN-1:0] prev_next_pc_q = '0;
+  logic [XLEN-1:0] prev_pc_q;
+  logic prev_realign_q;
+  logic prev_collapsed_boundary_retarget_q = 1'b0;
+  logic [BimBits-3:0] prev_even_dir_q;
 
   always_ff @(posedge i_clk) begin
-    prev_valid_q     <= 1'b1;
-    prev_reset_q     <= i_reset;
-    prev_boot_q      <= i_boot_addr;
-    prev_sel_q       <= ref_sel;
+    prev_valid_q <= 1'b1;
+    prev_reset_q <= i_reset;
+    prev_boot_q <= i_boot_addr;
+    prev_sel_q <= ref_sel;
     prev_update_en_q <= ref_update_en;
-    prev_next_pc_q   <= ref_next_pc;
+    prev_next_pc_q <= ref_next_pc;
+    prev_pc_q <= o_pc;
+    prev_realign_q <= o_realign_allowed;
+    prev_collapsed_boundary_retarget_q <= i_f1_collapsed_accept && o_realign_allowed &&
+        (ref_sel[7] || ref_sel[8]) && (&ref_next_pc[4:2]);
+    prev_even_dir_q <= o_even_dir_idx;
 
     p_npc_sel_matches_ref : assert (o_npc_sel == ref_sel);
     p_update_en_matches_ref : assert (o_pc_update_en == ref_update_en);
@@ -181,13 +197,28 @@ module pc_tage_events_formal #(
 
     if (prev_valid_q) begin
       p_pc_register_matches_ref : assert (o_pc == (prev_reset_q ? prev_boot_q : prev_next_pc_q));
+      p_realign_run_state :
+      assert (o_realign_allowed == (prev_reset_q ? 1'b0 :
+              !prev_update_en_q ? prev_realign_q :
+              !prev_sel_q[13] ? 1'b0 :
+              (prev_pc_q[4:2] >= 6) ? 1'b1 : prev_realign_q));
+      if (!prev_reset_q && prev_update_en_q && prev_sel_q[13]) begin
+        p_sequence_direction_index :
+        assert (o_even_dir_idx == prev_even_dir_q +
+                (BimBits - 2)'(!((&prev_pc_q[4:2]) && prev_realign_q)));
+      end
+      cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && prev_realign_q);
+      cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && !prev_realign_q);
+
       p_tage_events_match_ref :
       assert ((o_tage_hist_restore_arm == (prev_reset_q ? 4'b0 : prev_sel_q[4:1])) &&
               (o_tage_hist_push ==
                (!prev_reset_q && prev_update_en_q && (prev_sel_q[7] || prev_sel_q[8]))));
       p_retarget_pulses_match_ref :
       assert ((o_fetch_redirect == (!prev_reset_q && (|prev_sel_q[5:1]))) &&
-              (o_fetch_cached_retarget == (!prev_reset_q && (|prev_sel_q[5:1]))));
+              (o_fetch_cached_retarget ==
+               (!prev_reset_q &&
+                ((|prev_sel_q[5:1]) || prev_collapsed_boundary_retarget_q))));
 
       c_restore_arm1 :
       cover (!prev_reset_q && o_tage_hist_restore_arm == 4'b0001 && o_fetch_redirect);
@@ -205,6 +236,10 @@ module pc_tage_events_formal #(
       cover (!prev_reset_q && prev_sel_q[8] && o_tage_hist_push && !o_fetch_redirect);
       c_seq_arm13 :
       cover (!prev_reset_q && prev_sel_q[13] && !o_tage_hist_push && !o_fetch_redirect);
+      c_collapsed_boundary_retarget_arm7 :
+      cover (!prev_reset_q && prev_sel_q[7] && o_fetch_cached_retarget && !o_fetch_redirect);
+      c_collapsed_boundary_retarget_arm8 :
+      cover (!prev_reset_q && prev_sel_q[8] && o_fetch_cached_retarget && !o_fetch_redirect);
     end
   end
 endmodule

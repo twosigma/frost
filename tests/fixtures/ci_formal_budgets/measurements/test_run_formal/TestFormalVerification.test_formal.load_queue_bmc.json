@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc]": {
+    "seconds": 558.05,
+    "source": "ci-46807564232"
+  }
+}

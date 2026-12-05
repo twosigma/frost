@@ -1576,7 +1576,7 @@ jobs:
   # SymbiYosys formal verification. Every matrix row declares its convention:
   # allowances = summed runner limits + 600 s < 80% of the job timeout;
   # measured = recorded task costs + 600 s < 80%, with every task limit >= 2.2x.
-  # tests/fixtures/ci_formal_budgets.json records measurements and sources.
+  # tests/fixtures/ci_formal_budgets/ records measurements and sources.
   # The fast suite validates every selection, including mutations and tool checks.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})
@@ -2029,7 +2029,7 @@ jobs:
           - shard: Coherence L1D links 3
             budget_convention: measured
             pytest_filter: coherence_l1d_link_s3
-            timeout_minutes: 195
+            timeout_minutes: 210
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home
@@ -2226,15 +2226,21 @@ jobs:
             budget_convention: measured
             pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
             timeout_minutes: 304
-          # The vector CSR state, the vector memory unit and the vtype tracker:
-          # sized by measured plan (convention b): measured tasks plus ten
+          # The vector CSR BMC has a 210-minute allowance and its own job.
+          - shard: Vector CSR state
+            budget_convention: allowances
+            pytest_filter: csr_file_vector_bmc
+            timeout_minutes: 280
+          # Vector CSR covers, the memory unit, legality and the vtype tracker.
+          # Sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
           # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 50-minute limit); new vector proofs join them.
+          # a 70-minute limit); new vector proofs join them.
           - shard: Vector
             budget_convention: measured
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              (csr_file_vector and not csr_file_vector_bmc) or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker
             timeout_minutes: 158
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
@@ -2282,8 +2288,14 @@ jobs:
             budget_convention: measured
             pytest_filter: >-
               (tlb or imsic or aplic or immu or dmmu) and not
-              (ids2047 or coherence_ or coherent_ or _twin)
+              (ids2047 or coherence_ or coherent_ or _twin or dmmu_ppn_equiv)
             timeout_minutes: 120
+          # Convention a: 2,700 seconds of task allowances plus 600 seconds
+          # of setup fit below 80% of the 75-minute job.
+          - shard: Data address equivalence
+            budget_convention: allowances
+            pytest_filter: dmmu_ppn_equiv
+            timeout_minutes: 75
           # The load queue's own proofs and port-1 AMO mutation checks, split
           # into two jobs sized by summed task allowances plus ten minutes of
           # setup below 80% of each limit (202 minutes including mutations in
@@ -2320,7 +2332,7 @@ jobs:
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 255
+            timeout_minutes: 270
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)

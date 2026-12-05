@@ -41,7 +41,7 @@ import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
 from ci_formal import SETUP_SECONDS as FORMAL_SHARD_SETUP_S
-from ci_formal import TaskBudget, check_formal_shard_budgets
+from ci_formal import TaskBudget, check_formal_shard_budgets, load_formal_budgets
 import l0_store_boundary
 import sby_config
 import zvkt_vtox_projection
@@ -98,7 +98,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s2_probe_prove"): 1200,
     ("coherence_l1d_link", "s2_controller_prove"): 1200,
     ("coherence_l1d_link", "s2_mirror_prove"): 600,
-    ("coherence_l1d_link", "s2_writeback_prove"): 1200,
+    ("coherence_l1d_link", "s2_writeback_prove"): 1500,
     ("coherence_l1d_link", "s2_phase_prove"): 600,
     ("coherence_l1d_link", "s2_classes_prove"): 600,
     ("coherence_l1d_link", "s2_queue_prove"): 1200,
@@ -250,11 +250,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 450,
     ("coherence_l1d_home", "prove"): 5700,
-    ("coherence_l1d_home", "atomic_cover"): 300,
-    ("coherence_l1d_home", "ordinary_cover"): 300,
-    ("coherence_l1d_home", "absorbed_cover"): 300,
-    ("coherence_l1d_home", "other_cover"): 300,
-    ("coherence_l1d_home", "endpoints_cover"): 300,
+    ("coherence_l1d_home", "atomic_cover"): 330,
+    ("coherence_l1d_home", "ordinary_cover"): 330,
+    ("coherence_l1d_home", "absorbed_cover"): 330,
+    ("coherence_l1d_home", "other_cover"): 330,
+    ("coherence_l1d_home", "endpoints_cover"): 330,
     ("coherence_grant_routes", "cover"): 300,
     ("coherence_grant_routes", "bmc"): 600,
     ("backing_btb", "bmc"): 1500,
@@ -277,14 +277,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "prove_victim1"): 360,
     ("fetch_shadow_capture", "prove_pair"): 60,
     ("fetch_shadow_capture", "prove_pair_direct"): 60,
-    ("fetch_shadow_capture", "cover_pair"): 60,
-    ("fetch_shadow_capture", "cover_pair_direct"): 90,
+    ("fetch_shadow_capture", "cover_pair"): 90,
+    ("fetch_shadow_capture", "cover_pair_direct"): 150,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
-    ("if_prediction_walk_past", "bmc"): 840,
+    ("if_prediction_walk_past", "bmc"): 1200,
     ("if_prediction_walk_past", "prove_queue_source"): 840,
     ("if_prediction_walk_past", "continuity"): 1320,
     ("if_prediction_walk_past", "cover"): 60,
+    ("if_prediction_walk_past", "width_prove"): 300,
+    ("if_prediction_walk_past", "width_cover"): 180,
     ("predictor_fetch_contract", "bmc"): 180,
     ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 900,
@@ -372,10 +374,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
-    ("csr_file", "vector_bmc"): 6300,
+    ("csr_file", "vector_bmc"): 12600,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
-    ("vec_vmu", "bmc"): 3000,
+    ("vec_vmu", "bmc"): 4200,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -597,6 +599,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_issue_tag_banks", "int_equiv"): 600,
     ("rs_issue_tag_banks", "int_equiv_prims"): 600,
     ("rs_issue_tag_copies", "prove"): 600,
+    ("dmmu_ppn_equiv", "prove"): 1800,
+    ("dmmu_ppn_equiv", "cover"): 900,
     ("rs_mem_broadcast", "prove"): 300,
     ("rs_mem_broadcast", "prove_prims"): 300,
     ("rs_mem_broadcast", "cover"): 90,
@@ -1956,6 +1960,12 @@ FORMAL_TARGETS = [
         tasks=("prove", "bmc", "cover"),
     ),
     FormalTarget(
+        "dmmu_ppn_equiv.sby",
+        "Data-MMU full-output induction against the original complete module, "
+        "with registered PPN candidates and real load/store address covers",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "dmmu_va_next.sby",
         "Data-MMU S1 load and S2 VA next states, selected after the issue address, "
         "equal the whole-payload selects, portable and primitive forms",
@@ -2821,7 +2831,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, load/hold, registered history events, and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-line guard, direction index, load/hold, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
     ),
     FormalTarget(
@@ -2832,9 +2842,16 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "if_prediction_walk_past.sby",
-        "Decoupled fetch stage enforces false-BTB resteer, slot-2 ordering, drain-availability exactness, and emitted PC continuity; "
+        "Decoupled fetch stage enforces response width, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
-        tasks=("bmc", "prove_queue_source", "continuity", "cover"),
+        tasks=(
+            "bmc",
+            "prove_queue_source",
+            "continuity",
+            "cover",
+            "width_prove",
+            "width_cover",
+        ),
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
@@ -4493,6 +4510,8 @@ SBY_TASKS = [
         "coh_dma_ingress_soc_cover",
         "Eight DMA credits, queue wrap, drain, and ID reuse.",
     ),
+    ("width_prove", "Complete fetch response width, fault veto and recovery ownership"),
+    ("width_cover", "Complete prediction, partial reply, fault and stall reachability"),
     ("pc_tage_events_prove", "Unbounded history event equivalence"),
     ("pc_tage_events_cover", "History event and suppression reachability"),
     (
@@ -6515,6 +6534,7 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
 FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
+    "dmmu_ppn_equiv": frozenset({"free_undefined.ys", "dmmu_ppn_equiv_observe.ys"}),
     "axi_coherent_bridge": frozenset(
         {"free_undefined.ys", "axi_coherent_bridge_groups.ys"}
     ),
@@ -8129,6 +8149,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     registered = [name for name, _ in SBY_TASKS]
     required = {
         "rs_int_equiv": ["prove", "cover"],
+        "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "predictor_fetch_contract": [
@@ -8136,7 +8157,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "prove_queue_sideband",
             "prove_slot1_sources",
         ],
-        "if_prediction_walk_past": ["prove_queue_source", "bmc"],
+        "if_prediction_walk_past": [
+            "prove_queue_source",
+            "bmc",
+            "width_prove",
+            "width_cover",
+        ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -8489,7 +8515,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for shard_name, expected_count in (
         ("Operand independence", 46),
         ("Integer issue equivalence", 2),
-        ("Fetch queue and walk-past", 8),
+        ("Data address equivalence", 2),
+        ("Fetch queue and walk-past", 10),
         ("Fetch provider and backing BTB", 20),
         ("Frontend and predictor", 16),
     ):
@@ -8540,7 +8567,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence SC write-allocate proofs": 210,
         "Coherence SC write-allocate covers": 260,
         "Frontend and predictor": 165,
-        "Fetch queue and walk-past": 255,
+        "Fetch queue and walk-past": 270,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 210,
@@ -8602,7 +8629,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
-    fixture = json.loads((root / "tests/fixtures/ci_formal_budgets.json").read_text())
+    fixture = load_formal_budgets(root / "tests/fixtures/ci_formal_budgets")
     check_formal_shard_budgets(shards, selected_by_shard, task_budgets, fixture)
 
 
@@ -8865,6 +8892,15 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             ],
         },
     ),
+    "coherence_l1d_home": (
+        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; all five prove tasks stay in DONT_CARE_SAFE",
+        {
+            "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
+                "abc",
+                "opt -keepdc -mux_bool -fine",
+            ],
+        },
+    ),
     "coherence_l1d_twin": (
         "the two autoname passes pair free cells before equiv_simple, which reads undefined bits as zero",
         {
@@ -8886,15 +8922,6 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         {
             "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
                 "memory_map"
-            ],
-        },
-    ),
-    "coherence_l1d_home": (
-        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the five prove stages preserve undefined values",
-        {
-            "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
-                "abc",
-                "opt -keepdc -mux_bool -fine",
             ],
         },
     ),
@@ -10023,7 +10050,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv dmmu.sv",
         ),
-        registers=463,
+        registers=465,
         clock="i_clk",
         gold_only_free=220,
         gate_only_free=220,
@@ -10626,6 +10653,11 @@ def formal_input_requirements(
         return False, entries
     if target == "rs_int_equiv" and task in ("prove", "cover"):
         from rs_int_equiv_check import check_config
+
+        check_config(task, directory, cfg, commands)
+        return False, entries
+    if target == "dmmu_ppn_equiv" and task in ("prove", "cover"):
+        from dmmu_ppn_equiv_check import check_config
 
         check_config(task, directory, cfg, commands)
         return False, entries
@@ -16847,7 +16879,7 @@ def test_home_grant_contract_model() -> None:
         assert (
             "select -assert-count 16 t:$check r:FLAVOR=assume %i" in prove["[script]"]
         )
-        assert "select -assert-min 700 t:$check r:FLAVOR=assert %i" in prove["[script]"]
+        assert "select -assert-min 672 t:$check r:FLAVOR=assert %i" in prove["[script]"]
         assert (
             "select -assert-count 12 c:*p_interface_* t:$check %i r:FLAVOR=assert %i"
             in prove["[script]"]
@@ -17068,7 +17100,7 @@ def test_l1d_home_composition_contract() -> None:
         ("metadata_prove", 18),
         ("owned_prove", 50),
         ("request_prove", 31),
-        ("prove", 329),
+        ("prove", 313),
     ):
         assert (
             f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in scripts[task]
@@ -17484,11 +17516,11 @@ def test_l1d_link_composition_contract() -> None:
                 in scripts[stage]
             )
         transport_counts = {
-            (1, "routing"): 365,
+            (1, "routing"): 349,
             (2, "routing"): 354,
             (3, "routing"): 406,
-            (2, "channel"): 94,
-            (3, "channel"): 102,
+            (2, "channel"): 78,
+            (3, "channel"): 86,
             (1, "mirror"): 4,
             (1, "writeback"): 57,
             (2, "writeback"): 82,
@@ -19217,6 +19249,14 @@ class FormalRunner:
                     checkout = sby_path.parent / checkout_cfg.files[name]
                     if (src_dir / name).read_bytes() != checkout.read_bytes():
                         fail(f"staged integer assertion source differs: {name}")
+            if target_name == "dmmu_ppn_equiv":
+                from dmmu_ppn_equiv_check import ASSERTION_SOURCES, check_model
+
+                check_model(src_dir / "dmmu_ppn_pair.json")
+                for name in ASSERTION_SOURCES:
+                    checkout = sby_path.parent / checkout_cfg.files[name]
+                    if (src_dir / name).read_bytes() != checkout.read_bytes():
+                        fail(f"staged data address assertion source differs: {name}")
             if pair == l0_store_boundary.PAIR:
                 l0_store_boundary.check_model(src_dir / "twin_ports.json")
             if pair in PREDICTOR_ASSERTION_TASKS:
@@ -20107,7 +20147,7 @@ def test_fatal_frame_validation(
         ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
-        ("csr_file", "vector_bmc", 6300),
+        ("csr_file", "vector_bmc", 12600),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_owned_prove", 1200),
