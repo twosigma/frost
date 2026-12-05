@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_cover]": {
-    "seconds": 75.34,
-    "source": "ci-46807564232"
+    "seconds": 131.771,
+    "source": "local-vector-retirement"
   }
 }

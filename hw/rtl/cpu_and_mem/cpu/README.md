@@ -1051,7 +1051,7 @@ The vector integer and floating-point instructions listed for `vec_engine`
 below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
 x-register scalar operand), which dispatch sends to INT_RS only to hand the
 scalar operand to the ROB, or as `VARITH_F` with an f-register scalar operand,
-which goes to no reservation station; `vfmv.f.s` is `VTOF`. OP-VE element
+which uses FP_RS to capture its scalar operand; `vfmv.f.s` is `VTOF`. OP-VE element
 groups are `VARITH_C` and take no scalar reservation station. Legality
 that depends on `vtype` (vill, register-group alignment, mask-destination
 overlap, a masked write of v0) is decided at allocation from the `vtype` in
@@ -1126,6 +1126,9 @@ for the rest of the vector backend to empty; they retire alone in slot 1
 because `vec_unit` observes only the slot-1 commit bus for `o_vtox_commit`
 (`vtype` legality is checked at dispatch). Only `vcpop.m` and `vfirst.m` take
 extra cycles to mask, count or scan and combine the 64-bit blocks.
+An early partial flush pauses off-head scalar writeback for its cycle. The
+vector unit removes younger work at the edge and retains an older result for
+the next grant, keeping the circular age comparison outside CDB selection.
 Allocation faults retain the completion path for the `RS_NONE` vector classes
 that can fault at allocation: FP scalar-operand arithmetic (`VARITH_F`), crypto
 element groups (`VARITH_C`), integer scalar results (`VTOX`) and FP scalar
@@ -1160,10 +1163,11 @@ Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
 allocation) and uses `frm`: a reserved rounding mode makes every vector FP
 instruction illegal at allocation, including moves and compares, which the
-specification permits. A `VARITH_F` instruction reads its f-register operand
-at the ROB head, once the unit is idle and the older instructions have
-retired, through the register files' extra read port, and completes on CDB
-slot 6 with that value, which retirement hands to the queue. `vfmv.f.s`
+specification permits. A `VARITH_F` instruction obtains its f-register operand
+through FP_RS, including ordinary producer dependencies and flush handling. The FP engine
+returns the raw scalar bits on CDB slot 4 with zero flags; retirement carries
+that value into the committed vector queue. The vector lane applies NaN boxing
+and raises flags only for active elements. `vfmv.f.s`
 executes off the ROB head like `vmv.x.s` and returns element zero on CDB slot 6,
 NaN-boxed when SEW is 16 or 32; it writes the f register when it retires and
 clears `vstart`. The engine collects the exception flags of an instruction's
@@ -1579,13 +1583,47 @@ visits every source element, including unselected elements, and advances a
 packed destination cursor. Whole-register moves use the encoded register count
 independently of `vl` and LMUL.
 
-`vec_fp_exec` executes the floating-point instructions one element at a time:
-it reads the source registers, extracts the elements, runs `vec_fp_lane` and
-writes the result, each step registered. `vec_fp_lane` holds `vec_fma`,
-`vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate` for each of FP16, FP32 and
-FP64 and a conversion block for each same-width, widening and narrowing pair
-of widths; a widening operation converts its narrow operands exactly before
-the wider operation.
+`vec_fp_exec` snapshots operand registers and streams independent elements
+through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
+beat per cycle, with up to two active elements per beat. A 32-entry destination
+FIFO associates each beat with its instruction context, destination format,
+aligned element index and active slots. Returned elements pack into one write
+through the existing VRF port. Two instruction contexts retain register masks,
+pending writes and accumulated flags through ordered completion. A single
+operand producer releases its snapshots after its final launch, so a register-
+independent FP instruction can enter while older results drain. Admission checks
+RAW, WAW and WAR against both contexts. Decode
+and scalar NaN-box preparation use the initial register-read stages. The lane
+registers each accepted operand set before enabling an arithmetic unit; returned
+tags and results pass through another register before write formatting.
+A per-lane metadata calendar selects each fixed-latency result. The executor
+reserves strictly increasing return positions, preserving FIFO order across
+mixed units and formats while equal-latency streams keep one beat per cycle.
+Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
+`vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
+behind packed arithmetic writes. The final formatting edge can admit an
+independent instruction while the old payload drains. Masked `vfmerge.vfm`,
+slides, mask comparisons and reductions retain sequential
+service. Reductions reuse each source snapshot and wait for each rounded
+accumulator before launching the next element. Ordered and unordered FP32/FP64
+sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
+steps within each source snapshot launch every four/five clocks; widening
+prepends exact conversion. See [ordered accumulation](vector/README.md).
+Each `vec_fp_lane` shares one
+seven-stage scalar `fp_fma_pipe` between FP32 and FP64 through `vec_fd_fma`,
+which boxes raw FP32 inputs and strips result boxing. FP16 retains `vec_fma`.
+Each format has its own `vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate`,
+with a conversion block for each same-width, widening and narrowing pair
+of widths. A widening operation converts its narrow operands exactly before
+the wider operation; the two narrow operands convert in parallel, with
+their flags carried alongside the arithmetic result. Divide and estimates
+reserve the input register while an accepted element enters the iterative unit.
+The standalone broadcast cursor assumes `vstart << log2(EEW/8)` fits in 16 bits.
+The CPU's `vstart` CSR stores only `clog2(VLEN)` bits (at most nine), and dispatch
+rejects nonzero `vstart` for `vfmv.v.f`. Thus the standalone overflow values
+`0x8000`, `0x4000` and `0x2000` for FP16, FP32 and FP64 cannot reach it through
+the CPU. `vec_fp_test` checks CSR truncation and broadcast restart traps at all
+three VLENs, including preserved destinations and flags.
 Both sum reductions use the ordered evaluation, which the unordered form
 permits; the widening reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate` computes `vfrec7` and
@@ -1604,11 +1642,14 @@ store's source group. The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a
 completed load or captured store releases its registers without another cycle.
-Multi-cycle `vec_int_exec`, `vec_fp_exec` and
-`vec_crypto_exec` instructions keep every register they name reserved while
-they are busy and execute in order without overlapping other engine
-operations. The group pipeline exports the registers it will still write and
-those its sequenced instruction will still read.
+Multi-cycle `vec_int_exec` and `vec_crypto_exec` instructions keep every
+register they name reserved while they are busy and execute in order without
+overlapping other engine operations. Independent `vec_fp_exec` instructions
+can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
+exclusive among FP contexts), exporting every live FP context's write and
+read/write masks through `vec_engine` alongside the group pipeline's pending
+write and read reservations so overlapping `vec_vmu` loads and stores preserve
+all RAW, WAW and WAR dependencies.
 Element results write only active body bytes, preserving tails and inactive
 elements, and element-at-a-time mask results merge one bit into the previous
 destination byte. The packed mask logical path writes each 64-bit beat whole and

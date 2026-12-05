@@ -218,6 +218,17 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_scalar_boundary", "vscalar_cached_cover"): 600,
     ("vec_scalar_boundary", "vscalar_younger_bmc"): 600,
     ("vec_scalar_boundary", "vscalar_younger_cover"): 600,
+    ("vec_csr_pending", "prove"): 300,
+    ("vec_csr_pending", "cover"): 300,
+    ("vec_fp_contexts", "bmc"): 300,
+    ("vec_fp_contexts", "prove"): 300,
+    ("vec_fp_contexts", "cover"): 300,
+    ("vec_fp_mem_overlap", "bmc"): 1500,
+    ("vec_fp_mem_overlap", "cover"): 300,
+    ("vec_ordered_add", "add32_bmc"): 600,
+    ("vec_ordered_add", "add64_bmc"): 3600,
+    ("vec_ordered_add", "add32_cover"): 60,
+    ("vec_ordered_add", "add64_cover"): 90,
     ("coherence_l1d", "coh_l1d_local_cover"): 660,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3000,
     ("zvkt_vtox", "move128_prove"): 120,
@@ -254,11 +265,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "crypto256_cover"): 600,
     ("zvkt_exec", "crypto512_prove"): 180,
     ("zvkt_exec", "crypto512_cover"): 600,
-    ("zvkt_exec", "slide128_prove"): 180,
+    ("zvkt_exec", "slide128_prove"): 240,
     ("zvkt_exec", "slide128_cover"): 600,
-    ("zvkt_exec", "slide256_prove"): 180,
+    ("zvkt_exec", "slide256_prove"): 240,
     ("zvkt_exec", "slide256_cover"): 600,
-    ("zvkt_exec", "slide512_prove"): 180,
+    ("zvkt_exec", "slide512_prove"): 240,
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,
@@ -394,6 +405,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file_twin", "csr_twin"): 60,
     ("csr_file_twin", "csr_twin_vector"): 60,
     ("fp_engine_twin", "fp_engine_twin"): 60,
+    ("vec_fp_stream", "prove"): 240,
+    ("vec_fp_stream", "cover"): 120,
+    ("vec_fp_stream", "prove_reg"): 240,
+    ("vec_fp_stream", "cover_reg"): 120,
+    ("vec_fp_stream", "ring_cover"): 300,
+    ("vec_fp_stream", "ring_cover_reg"): 300,
     ("store_queue_twin", "sq_twin"): 120,
     ("store_queue_twin", "sq_twin_cpu"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
@@ -778,7 +795,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_vtox.sby",
-        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, and retain older results across partial flushes",
         tasks=(
             "move128_prove",
             "move128_cover",
@@ -2138,6 +2155,26 @@ FORMAL_TARGETS = [
         tasks=("id_kill_equiv", "id_kill_equiv_vector"),
     ),
     FormalTarget(
+        "vec_csr_pending.sby",
+        "Circular tag ordering, FP encoding, queued overlap classification and head masks stay exact; "
+        "effects remain pending "
+        "across ordered flags, then release after drain and reset",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_contexts.sby",
+        "Two FP owners exclude register hazards, preserve ordered flags and completion, "
+        "and account for every reserved write through simultaneous events and reset",
+        tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_mem_overlap.sby",
+        "Production vec_unit, vec_vmu and vec_fp_contexts prove every live FP context's "
+        "read and write masks exclude conflicting VMU accesses and registered hazard "
+        "gating matches live memory occupancy",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "vec_vtype_tracker.sby",
         "A surviving vector allocation (integer, FP, crypto, vector-to-scalar, load or "
         "store) clears restart state across delayed architectural reload and "
@@ -2211,6 +2248,12 @@ FORMAL_TARGETS = [
             "reuse_inval_cover",
             "reuse_rules_prove",
         ),
+    ),
+    FormalTarget(
+        "vec_ordered_add.sby",
+        "FP32 and FP64 ordered add results, flags and valid schedule against the reference "
+        "vector FMA add operation, with arbitrary operands, legal rounding modes and reset",
+        tasks=("add32_bmc", "add64_bmc", "add32_cover", "add64_cover"),
     ),
     FormalTarget(
         "vec_hold_rows.sby",
@@ -3191,6 +3234,18 @@ FORMAL_TARGETS = [
         tasks=("csr_twin", "csr_twin_vector"),
     ),
     FormalTarget(
+        "vec_fp_stream.sby",
+        "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
+        tasks=(
+            "prove",
+            "cover",
+            "prove_reg",
+            "cover_reg",
+            "ring_cover",
+            "ring_cover_reg",
+        ),
+    ),
+    FormalTarget(
         "fp_engine_twin.sby",
         "FP engine: primitive and portable forms are equivalent.",
         tasks=("fp_engine_twin",),
@@ -3620,6 +3675,16 @@ SBY_TASKS = [
         "csr_memory_cover",
         "FP flags, full flush and CSR release beside two live memory contexts.",
     ),
+    (
+        "add32_bmc",
+        "Compare every FP32 operand pair and rounding mode with the reference FMA add",
+    ),
+    (
+        "add64_bmc",
+        "Compare every FP64 operand pair and rounding mode with the reference FMA add",
+    ),
+    ("add32_cover", "Reach FP32 ordered results, invalid, overflow and negative zero"),
+    ("add64_cover", "Reach FP64 ordered results, invalid, overflow and negative zero"),
     ("bmc_vector", "Bounded check with vector support."),
     ("bmc_vector_registered", "Bounded check with registered vector classes."),
     ("cover_vector", "Reach witnesses with vector support."),
@@ -5933,6 +5998,13 @@ SBY_TASKS = [
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
+    ("prove_reg", "Vector FP ownership with registered VRF read data"),
+    ("cover_reg", "Vector FP reachability with registered VRF read data"),
+    (
+        "ring_cover",
+        "Vector FP full destination ring, searched from just below its depth",
+    ),
+    ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
         "bmc_no_prepare_busy",
@@ -6799,6 +6871,10 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     # One reset clock, 10 pipeline cycles, 16 FIFO fills, and 16 service steps
     # precede the tight 17-service bound on registered CDB broadcast.
     ("fp_forward_wake", "service_cover"): 43,
+    # The 32-entry FP destination ring is full at step 77 (86 with registered
+    # read data): eight registers of four two-lane beats after acceptance.
+    ("vec_fp_stream", "ring_cover"): 76,
+    ("vec_fp_stream", "ring_cover_reg"): 85,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
     # Minimum transaction latency before the target cover becomes reachable.
@@ -8710,6 +8786,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "Store boundary AMO other home"
         ),
         "coherence_store_boundary_bmc_sc": "Store boundary",
+        "vec_fp_stream_prove": "Vector floating-point stream",
+        "vec_fp_stream_cover": "Vector floating-point stream",
+        "vec_fp_stream_prove_reg": "Vector floating-point stream",
+        "vec_fp_stream_cover_reg": "Vector floating-point stream",
+        "vec_fp_stream_ring_cover": "Vector floating-point stream",
+        "vec_fp_stream_ring_cover_reg": "Vector floating-point stream",
     }
     data_prefixes = (
         "coh_l1d_data",
@@ -8791,6 +8873,54 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
+    stream_shard = "Vector floating-point stream"
+    assert len(selected_by_shard[stream_shard]) == 6
+    stream_limits = sby_timeouts["vec_fp_stream"]
+    assert stream_limits == {
+        "prove": 240,
+        "cover": 120,
+        "prove_reg": 240,
+        "cover_reg": 120,
+        "ring_cover": 300,
+        "ring_cover_reg": 300,
+    }
+    # The longest local runs of the k-induction proofs, bounded covers and
+    # full-ring covers through the registered runner, in seconds.
+    for task, measured in (
+        ("prove", 63),
+        ("cover", 15),
+        ("prove_reg", 39),
+        ("cover_reg", 18),
+        ("ring_cover", 32),
+        ("ring_cover_reg", 39),
+    ):
+        assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
+        assert stream_limits[task] >= 2.2 * measured
+    assert 5 * (sum(stream_limits.values()) + FORMAL_SHARD_SETUP_S) < (
+        4 * shard_timeouts_s[stream_shard]
+    )
+    ordered_tasks = {"add32_bmc", "add64_bmc", "add32_cover", "add64_cover"}
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Ordered FP add"]
+    } == {f"vec_ordered_add_{task}" for task in ordered_tasks}
+    ordered_limits = [sby_timeouts["vec_ordered_add"][task] for task in ordered_tasks]
+    for task in ordered_tasks:
+        assert sby_timeouts["vec_ordered_add"][task] == formal_task_timeout_s(
+            "vec_ordered_add", task
+        )
+    ordered_measured = {
+        "add32_bmc": 247,
+        "add64_bmc": 1611,
+        "add32_cover": 16,
+        "add64_cover": 31,
+    }
+    for task, measured in ordered_measured.items():
+        assert sby_timeouts["vec_ordered_add"][task] >= 2.2 * measured
+    assert (
+        5 * (sum(ordered_limits) + FORMAL_SHARD_SETUP_S)
+        < 4 * shard_timeouts_s["Ordered FP add"]
+    )
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant line ownership": (6, 165),
@@ -10559,8 +10689,8 @@ TWIN_COMPARISONS = {
         registers=2,
         clock="i_clk",
         paired_free=1032,
-        gold_only_free=198,
-        gate_only_free=198,
+        gold_only_free=210,
+        gate_only_free=210,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
@@ -10577,8 +10707,8 @@ TWIN_COMPARISONS = {
         registers=2,
         clock="i_clk",
         paired_free=1126,
-        gold_only_free=226,
-        gate_only_free=226,
+        gold_only_free=256,
+        gate_only_free=256,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
@@ -20988,7 +21118,7 @@ def test_formal_runner_include_and_artifact_checks(
         assert expected_reason in str(exc_info.value)
 
 
-def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
+def test_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
     """Refuse CR, NUL, control, and non-ASCII bytes across .sby, .ys, and [files]."""
     formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
     repo = tmp_path / "repo"
@@ -20997,7 +21127,7 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
     for name in ("rs_issue2_selector.sby", "free_undefined.ys"):
         (repo / "formal" / name).write_bytes((formal / name).read_bytes())
 
-    # Exact F1 demonstration payload: backslash + CR inside a comment line in an
+    # Demonstration payload: backslash + CR inside a comment line in an
     # included .ys file, which Python text-mode splitlines read as a comment
     # continuation while Yosys's fgets executed `tee -q setundef -zero ...`.
     f1_helper = repo / "formal/rs_issue2_selector_extra.ys"
@@ -21066,16 +21196,16 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "case_name,mutator",
     [
-        # F2: mode prep reports PASS without running a solver.
-        ("f2_mode_prep", lambda s: s.replace("bmc: mode bmc", "bmc: mode prep")),
+        # Preparation-only mode reports PASS without running a solver.
+        ("mode_prep", lambda s: s.replace("bmc: mode bmc", "bmc: mode prep")),
         # Cross-mode downgrade: registered bmc task switched to mode cover.
         (
             "mode_mismatch_cover",
             lambda s: s.replace("bmc: mode bmc", "bmc: mode cover"),
         ),
-        # F3: smtc constraint file in [options] and [files].
+        # A separate smtc constraint file in [options] and [files].
         (
-            "f3_smtc_option_and_file",
+            "constraint_smtc_option_and_file",
             lambda s: (
                 s.replace(
                     "bmc: depth 1\n",
@@ -21085,34 +21215,34 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
             ),
         ),
         (
-            "f3_inline_smtc",
+            "constraint_inline_smtc",
             lambda s: s + "\n[file hidden.smtc]\nalways\nassume (= [a] #b0)\n",
         ),
         (
-            "f3_engine_extra_args",
+            "constraint_engine_extra_args",
             lambda s: s.replace(
                 "smtbmc boolector", "smtbmc boolector -- --smtc hidden.smtc"
             ),
         ),
         (
-            "f3_engine_basecase_only",
+            "constraint_engine_basecase_only",
             lambda s: s.replace("smtbmc boolector", "smtbmc --basecase boolector"),
         ),
         (
-            "f3_unpinned_skip_bmc",
+            "constraint_unpinned_skip_bmc",
             lambda s: s.replace("bmc: depth 1\n", "bmc: depth 2\nbmc: skip 1\n"),
         ),
-        # N1: expect PASS,TIMEOUT with timeout 1.
+        # Accepting expect PASS,TIMEOUT with timeout 1.
         (
-            "n1_expect_timeout",
+            "expect_timeout",
             lambda s: s.replace(
                 "bmc: depth 1\n",
                 "bmc: depth 1\nbmc: expect PASS,TIMEOUT\nbmc: timeout 1\n",
             ),
         ),
-        # N3: skip_prep on removes SymbiYosys's setundef -undriven -anyseq.
+        # Setting skip_prep on removes SymbiYosys's setundef -undriven -anyseq.
         (
-            "n3_skip_prep_on",
+            "skip_prep_on",
             lambda s: s.replace("bmc: depth 1\n", "bmc: depth 1\nbmc: skip_prep on\n"),
         ),
         # Unpinned start-frame engine on another target.
@@ -21127,7 +21257,7 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
+def test_closed_options_engines_and_task_modes(
     tmp_path: Path, case_name: str, mutator: Any
 ) -> None:
     """Refuse unlisted options/engines, mode mismatches, smtc, expect, skip_prep, and unpinned skip."""
@@ -21158,8 +21288,8 @@ def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
         assert sby_undefined_opening_gaps(sby_path)
         assert dont_care_changes(sby_path)[0]
 
-    # Also check the N3 u_on.sby toy directly.
-    if case_name == "n3_skip_prep_on":
+    # Also check the skip_prep example directly.
+    if case_name == "skip_prep_on":
         u_on = work / "u_on.sby"
         u_on.write_text(
             "[options]\nmode bmc\ndepth 1\nskip_prep on\n[engines]\nsmtbmc boolector\n"
@@ -21169,7 +21299,7 @@ def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
         with pytest.raises(sby_config.ConfigError, match="skip_prep"):
             sby_config.source(u_on)
 
-    # Verify check_for_errors rejects engine-less or non-PASS solver outputs (F2, N1).
+    # Verify check_for_errors rejects engine-less or non-PASS solver outputs with explicit failure cases.
     runner = FormalRunner()
     for bad_out in (
         "SBY 00:00:01 [t] DONE (TIMEOUT, rc=0)\n",
@@ -21184,7 +21314,7 @@ def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
         assert has_err, bad_out
 
 
-def test_a5_n2_header_trace_neither_satisfiable_nor_breakable(tmp_path: Path) -> None:
+def test_header_trace_neither_satisfiable_nor_breakable(tmp_path: Path) -> None:
     """Header-shaped log -stderr commands fail grammar, and RTL $display cannot spoof or break."""
     for spoofed_log in (
         "log -stderr 7. Executing SETUNDEF pass",

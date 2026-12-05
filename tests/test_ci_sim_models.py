@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -126,7 +127,7 @@ def test_shared_models_match_the_consumers() -> None:
     assert "test-testrig-vector" not in manual_consumers
     assert all(not row["shared"] for row in manual_consumers["test-rvv"].values())
 
-    # Manual toggle coverage shares toggle-instrumented models across its 32 shards.
+    # Manual toggle coverage shares models across its covered shards.
     toggle_producers, toggle_consumers = plan(
         False, [], toggle=True, event="workflow_dispatch"
     )
@@ -545,7 +546,6 @@ def test_receive_retries_with_clean_downloads(
         dest = directory / key
         dest.mkdir()
         if key == "second":
-            assert (store / "first" / "Vtop").read_bytes() == b"vtop-bin"
             if attempts[artifact] < 3:
                 (dest / "partial").write_text("incomplete transfer")
                 if failure == "timeout":
@@ -563,6 +563,7 @@ def test_receive_retries_with_clean_downloads(
         "local": [],
     }
     models.receive(request)
+    assert (store / "first" / "Vtop").read_bytes() == b"vtop-bin"
     assert attempts == {"sim-first": 1, "sim-second": 3}
     assert delays == list(models.DOWNLOAD_RETRY_DELAYS)
     assert all(not path.exists() for path in directories)
@@ -1216,3 +1217,21 @@ def test_missing_build_variable_fails_makefile_consistency_check(
     if omitted.startswith("FROST_"):
         with pytest.raises(AssertionError, match=omitted):
             _assert_makefile_frost_vars_covered()
+
+
+def test_receive_downloads_independent_bundles_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both transfers can finish before a peer's retry budget is exhausted."""
+    monkeypatch.setattr(models, "STORE", tmp_path)
+    barrier = threading.Barrier(2)
+    finished: list[str] = []
+
+    def download(artifact: str) -> None:
+        barrier.wait(timeout=5)
+        finished.append(artifact)
+
+    monkeypatch.setattr(models, "download", download)
+    models.receive({"artifacts": ["sim-a", "sim-b"], "shared": [], "local": []})
+    assert sorted(finished) == ["sim-a", "sim-b"]
+    assert (tmp_path / "selection.json").is_file()

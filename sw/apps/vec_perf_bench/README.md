@@ -157,6 +157,27 @@ The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.
 
+For the FP cycle breakdown, set `FROST_VEC_FP_PROFILE` to a CSV output path.
+This selects the 13 FP pairs and the m1/m8 memory references. It additionally
+captures the two actual `cycle` reads, lane/core valid signals, queue register
+masks and scalar FP operand service. The profiler does not modify the program.
+Use the matching executable disassembly and saved UART output when analyzing
+it; instruction mnemonics from a different build can misclassify control work.
+
+Analyze a saved run with:
+
+```bash
+./scripts/frost.py run python3 tests/analyze_vector_fp.py \
+  --trace fp256.csv --disassembly sw/apps/vec_perf_bench/sw.S \
+  --uart fp256.log --vlen 256 --output fp256.json
+```
+
+The analysis requires all FP pairs and both memory references, both sides of
+each pair, consecutive cycle samples, matched lane/memory handshakes, and
+counter intervals equal to the printed counts. Its disjoint occupancy buckets
+and inclusive overlap counts have different meanings; see the
+[FP profile](../../../docs/vector_fp_profile.md) for the accounting rules.
+
 ## Additional FP software methods
 
 Run `./scripts/frost.py cocotb vec_perf_bench_shapes_v128` (and `_v256`,
