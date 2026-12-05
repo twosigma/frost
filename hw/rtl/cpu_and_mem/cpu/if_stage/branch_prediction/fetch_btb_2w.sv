@@ -67,9 +67,12 @@ module fetch_btb_2w #(
     output logic                o_compressed,
     output logic                o_is_call,
     output logic                o_is_return,
+    output logic                o_is_call_raw,          // bank-selected, unqualified by o_taken
+    output logic                o_is_return_raw,        // bank-selected, unqualified by o_taken
     output logic                o_is_jump,
     output logic                o_strong,
     output logic                o_is_span,              // 32-bit branch at W+1 hi half (pos 3)
+    output logic                o_need_word1,           // non-spanning hit requiring W+1
     output logic                o_target_is_cached,
     output logic                o_w0_hit,
     output logic                o_w1_hit,
@@ -79,6 +82,8 @@ module fetch_btb_2w #(
     output logic [BIM_BITS-3:0] o_w1_even_dir_idx,
     output logic                o_w1_is_call,
     output logic                o_w1_is_return,
+    output logic                o_w1_is_jump,
+    output logic                o_w1_strong,
     output logic                o_w0_link_inc,
     output logic                o_w1_link_inc,
     output logic                o_w0_link_hw,
@@ -348,26 +353,36 @@ module fetch_btb_2w #(
   // span qualification with the 3-bit upper-tag reduction without extra keep
   // barriers so late tier/RAS signals enter at the final LUT level.
   logic [1:0] bank_meta_ok;
-  logic [1:0] bank_meta_w0_raw_ok;
+  (* keep = "true" *)logic [1:0] bank_meta_w0_raw_ok;
   logic [1:0] bank_meta_w0_ok;
+  logic [1:0] bank_meta_w0_span_ok;
   logic [1:0] bank_meta_w1_steer_ok;
+  logic [1:0] bank_meta_w1_span_ok;
   logic [1:0] bank_w0_raw_taken;
   logic [1:0] bank_w0_taken;
+  logic [1:0] bank_w0_span_taken;
   logic [1:0] bank_w1_taken;
   logic [1:0] bank_w1_steer;
+  logic [1:0] bank_w1_span_taken;
   for (genvar b = 0; b < 2; b++) begin : gen_bank_taken
     assign bank_meta_ok[b] = bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b];
     assign bank_meta_w0_raw_ok[b] =
         bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_w0_elig[b];
     assign bank_meta_w0_ok[b] =
         bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_w0_elig[b];
+    assign bank_meta_w0_span_ok[b] =
+        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_is_span[b];
     assign bank_meta_w1_steer_ok[b] =
         bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && !bank_is_span[b];
+    assign bank_meta_w1_span_ok[b] =
+        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_is_span[b];
 
     assign bank_w0_raw_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_raw_ok[b];
     assign bank_w0_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_ok[b];
+    assign bank_w0_span_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_span_ok[b];
     assign bank_w1_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_ok[b];
     assign bank_w1_steer[b] = (&bank_upper_eq_l2[b]) && bank_meta_w1_steer_ok[b];
+    assign bank_w1_span_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w1_span_ok[b];
   end
 
   logic w0_is_odd;
@@ -379,10 +394,12 @@ module fetch_btb_2w #(
   // W+1 hit is suppressed when W+1 wraps into the next tag block.
   logic w0_hit;
   logic w1_hit;
-  logic w0_raw_taken;
+  (* keep = "true", max_fanout = 24 *)logic w0_raw_taken;
   (* keep = "true", max_fanout = 24 *)logic w0_taken;
-  logic w1_taken_cand;
-  logic w1_steer_cand;
+  (* keep = "true" *)logic w0_span_taken;
+  (* keep = "true" *)logic w1_taken_cand;
+  (* keep = "true" *)logic w1_steer_cand;
+  (* keep = "true" *)logic w1_span_cand;
   logic w1_taken;
   logic w0_hw;
   logic w1_hw;
@@ -402,8 +419,11 @@ module fetch_btb_2w #(
 
   assign w0_raw_taken = w0_is_odd ? bank_w0_raw_taken[1] : bank_w0_raw_taken[0];
   assign w0_taken = w0_is_odd ? bank_w0_taken[1] : bank_w0_taken[0];
+  assign w0_span_taken = w0_is_odd ? bank_w0_span_taken[1] : bank_w0_span_taken[0];
   assign w1_taken_cand = (w0_is_odd ? bank_w1_taken[0] : bank_w1_taken[1]) && !w1_wraps_block;
   assign w1_steer_cand = (w0_is_odd ? bank_w1_steer[0] : bank_w1_steer[1]) && !w1_wraps_block;
+  assign w1_span_cand = (w0_is_odd ? bank_w1_span_taken[0] : bank_w1_span_taken[1]) &&
+      !w1_wraps_block;
   // W0 keeps strict priority even if W0 crosses tiers (w0_raw_taken blocks W1).
   assign w1_taken = !w0_raw_taken && w1_taken_cand;
 
@@ -412,6 +432,8 @@ module fetch_btb_2w #(
   // and stays free of the late RAS tier check.
   (* keep = "true", max_fanout = 24 *) logic sel_bank1;
   assign sel_bank1 = w0_is_odd ? bank_w0_raw_taken[1] : !bank_w0_raw_taken[0];
+  assign o_is_call_raw = sel_bank1 ? bank_is_call[1] : bank_is_call[0];
+  assign o_is_return_raw = sel_bank1 ? bank_is_ret[1] : bank_is_ret[0];
   assign o_is_jump = bank_payload_lookup[sel_bank1][PayloadBits-1];
   assign o_strong = &bank_counter_lookup[sel_bank1];
 
@@ -423,21 +445,24 @@ module fetch_btb_2w #(
   assign o_w1_even_dir_idx = w0_is_odd ? bank_eff_even_dir[0] : bank_eff_even_dir[1];
   assign o_w1_is_call = w0_is_odd ? bank_is_call[0] : bank_is_call[1];
   assign o_w1_is_return = w0_is_odd ? bank_is_ret[0] : bank_is_ret[1];
+  assign o_w1_is_jump =
+      w0_is_odd ? bank_payload_lookup[0][PayloadBits-1] : bank_payload_lookup[1][PayloadBits-1];
+  assign o_w1_strong = w0_is_odd ? (&bank_counter_lookup[0]) : (&bank_counter_lookup[1]);
   assign o_w0_link_inc = w0_hw || !w0_comp;
   assign o_w1_link_inc = w1_hw || !w1_comp;
   assign o_w0_link_hw = w0_hw ^ w0_comp;
   assign o_w1_link_hw = w1_hw ^ w1_comp;
-  assign o_taken = (w0_is_odd ? bank_w0_taken[1] : bank_w0_taken[0]) || w1_taken;
-  assign o_taken_steer         = (w0_is_odd ? bank_w0_taken[1] : bank_w0_taken[0]) ||
-                                 (!w0_raw_taken && w1_steer_cand);
+  assign o_taken = w0_taken || w1_taken;
+  assign o_taken_steer = w0_taken || (!w0_raw_taken && w1_steer_cand);
   assign o_taken_pos = {!w0_raw_taken, sel_bank1 ? bank_hw_lookup[1] : bank_hw_lookup[0]};
   assign o_target = sel_bank1 ? bank_eff_target[1] : bank_eff_target[0];
   assign o_target_even_dir_idx = sel_bank1 ? bank_eff_even_dir[1] : bank_eff_even_dir[0];
   assign o_target_is_cached = sel_bank1 ? bank_eff_cached[1] : bank_eff_cached[0];
   assign o_compressed = sel_bank1 ? bank_is_comp[1] : bank_is_comp[0];
-  assign o_is_call = o_taken && (sel_bank1 ? bank_is_call[1] : bank_is_call[0]);
-  assign o_is_return = o_taken && (sel_bank1 ? bank_is_ret[1] : bank_is_ret[0]);
-  assign o_is_span = w1_taken && (w0_is_odd ? bank_is_span[0] : bank_is_span[1]);
+  assign o_is_call = o_taken && o_is_call_raw;
+  assign o_is_return = o_taken && o_is_return_raw;
+  assign o_is_span = !w0_raw_taken && w1_span_cand;
+  assign o_need_word1 = w0_span_taken || (!w0_raw_taken && w1_steer_cand);
 
   // ===========================================================================
   // Parallel Early/Late Counter RMW
@@ -566,6 +591,11 @@ module fetch_btb_2w #(
       end
       if (i_update && !$isunknown({update_bank, update_idx, next_counter, ref_next_cnt})) begin
         p_selected_counter_matches_ref : assert (next_counter == ref_next_cnt);
+      end
+      if (!$isunknown({o_taken, o_is_span, o_taken_pos, o_compressed, o_need_word1})) begin
+        p_need_word1_matches_taken :
+        assert (o_need_word1 == (o_taken && !o_is_span &&
+                                 (o_taken_pos[1] || (o_taken_pos == 2'd1 && !o_compressed))));
       end
     end
   end

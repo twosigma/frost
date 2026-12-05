@@ -104,9 +104,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   entries retain a complete first line to preserve useful instruction pairs.
   The source PC's bare PMA class supplies a grouping hint, including under
   translation: conditional branches in the uncached class prefer a complete
-  first line on a stable path; those in the cached class prefer it after path
-  recovery. Calls realign, while return entries use the calling path's recovery
-  state. Reset, traps and instruction fences allow immediate realignment.
+  first line on a stable path; weakly-taken conditional branches in the cached
+  class prefer it after path recovery, leaving strongly-taken hot loops free to
+  realign. Calls realign, while return entries use the calling path's recovery
+  state. Reset, traps, instruction fences, and non-retargeting flushes allow
+  immediate realignment.
   This speculative hint neither selects the physical provider nor certifies
   response bytes or virtual/physical pairing.
   A collapsed transfer that changes a boundary request from short to complete
@@ -127,7 +129,7 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   A short line-end window pushes only the one or two halfwords remaining in
   `W`, carries an incomplete instruction from its upper halfword, and vetoes
   predictions that need `W+1` through the registered `btb_veto` qualifier.
-  A non-spanning jump prediction may retain the complete window when the matching
+  A non-spanning prediction may retain the complete window when the matching
   response certifies word 1. That effective width controls parcel count, carry,
   sequential recovery and drain availability together. Real faults and span
   vetoes still cancel the prediction and restore its RAS checkpoint.
@@ -530,7 +532,7 @@ serves only the positional TestRIG fixture and component tests.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
-crossings and for selected non-spanning jump predictions that need it.
+crossings and for non-spanning F0 predictions that need it.
 Return recovery suppresses optional predicted-word waits. The provider captures this
 requirement with the owed virtual PC, physical word pair and faults; a live
 predictor change cannot change a held request. Such a request waits for both

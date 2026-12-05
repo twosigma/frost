@@ -481,14 +481,19 @@ module if_stage #(
   logic btb_compressed;
   logic btb_is_call;
   logic btb_is_return;
+  logic btb_is_call_raw;
+  logic btb_is_return_raw;
   logic btb_strong;
   logic btb_is_jump;
   logic btb_is_span;
+  logic btb_need_word1;
   logic btb_w0_sel;
   logic [XLEN-1:0] btb_w1_target;
   logic [riscv_pkg::BpDirIdxBits-3:0] btb_w1_even_dir_idx;
   logic btb_w1_is_call;
   logic btb_w1_is_return;
+  logic btb_w1_is_jump;
+  logic btb_w1_strong;
   logic btb_w0_link_inc;
   logic btb_w1_link_inc;
   logic btb_w0_link_hw;
@@ -517,9 +522,12 @@ module if_stage #(
       .o_compressed(btb_compressed),
       .o_is_call(btb_is_call),
       .o_is_return(btb_is_return),
+      .o_is_call_raw(btb_is_call_raw),
+      .o_is_return_raw(btb_is_return_raw),
       .o_is_jump(btb_is_jump),
       .o_strong(btb_strong),
       .o_is_span(btb_is_span),
+      .o_need_word1(btb_need_word1),
       .o_target_is_cached(),
       .o_w0_hit(),
       .o_w1_hit(),
@@ -529,6 +537,8 @@ module if_stage #(
       .o_w1_even_dir_idx(btb_w1_even_dir_idx),
       .o_w1_is_call(btb_w1_is_call),
       .o_w1_is_return(btb_w1_is_return),
+      .o_w1_is_jump(btb_w1_is_jump),
+      .o_w1_strong(btb_w1_strong),
       .o_w0_link_inc(btb_w0_link_inc),
       .o_w1_link_inc(btb_w1_link_inc),
       .o_w0_link_hw(btb_w0_link_hw),
@@ -575,23 +585,63 @@ module if_stage #(
   logic pc_realign_allowed;
   // Width selection is speculative performance state. It never certifies
   // response bytes: F1 still requires the provider's word-1 certificate.
-  // Remember conditional fall-through recovery and indirect-path activity
-  // until a predicted call/return changes the local flow. Correct jumps do
-  // not train the fast-BTB counter; a strong jump therefore records repeated
-  // recovery, while a strong conditional records direction confidence.
+  // Remember conditional fall-through recovery until a predicted call/return
+  // changes the local flow. Correct jumps do not train the fast-BTB counter;
+  // a strong jump therefore records repeated recovery, while a strong
+  // conditional records direction confidence.
   logic path_recovery_q;
   logic call_recovery_q;
   logic return_recovery_q;
-  logic pred_ret_for_entry, pred_call_for_entry, pred_jump_for_entry;
-  logic pred_repeated_for_entry;
-  assign pred_ret_for_entry = span_btb_valid_q ? span_btb_pending_q.is_return :
-      (f1_collapsed_accept_raw ? f1_req_q.btb_is_return : btb_is_return);
-  assign pred_call_for_entry = span_btb_valid_q ? span_btb_pending_q.is_call :
-      (f1_collapsed_accept_raw ? f1_req_q.btb_is_call : btb_is_call);
-  assign pred_jump_for_entry = span_btb_valid_q ? span_btb_pending_q.is_jump :
-      (f1_collapsed_accept_raw ? f1_req_q.btb_is_jump : btb_is_jump);
-  assign pred_repeated_for_entry = span_btb_valid_q ? span_btb_pending_q.counter_strong :
-      (f1_collapsed_accept_raw ? f1_req_q.btb_strong : btb_strong);
+
+  logic early_pred_ret, early_pred_jump, early_pred_strong;
+  assign early_pred_ret = span_btb_valid_q ? span_btb_pending_q.is_return : f1_req_q.btb_is_return;
+  assign early_pred_jump = span_btb_valid_q ? span_btb_pending_q.is_jump : f1_req_q.btb_is_jump;
+  assign early_pred_strong =
+      span_btb_valid_q ? span_btb_pending_q.counter_strong : f1_req_q.btb_strong;
+
+  // Separate early (EX/PD/spanning/collapsed) policy updates from live F0 BTB
+  // steering so live BTB hits cross only one mux behind btb_steer_raw.
+  logic f0_btb_policy_early;
+  logic f0_btb_policy_taken;
+  logic f0_ras_policy_early;
+  logic f0_ras_policy_taken;
+  assign f0_btb_policy_early =
+      !any_redirect && !f1_resteer_raw && f0_launch_raw && !f0_span_btb_fire && f0_pred_en;
+  assign f0_btb_policy_taken = f0_btb_policy_early && btb_steer_raw;
+  assign f0_ras_policy_early =
+      f0_btb_policy_early && !i_from_ex_comb.ras_misprediction && !f1_span_tail_fault;
+  assign f0_ras_policy_taken = f0_ras_policy_early && btb_steer_raw;
+
+  logic early_ras_push, early_ras_pop, early_pred_transfer;
+  assign early_ras_push = !any_redirect && !i_from_ex_comb.ras_misprediction &&
+      !f1_ras_restore_comb && !fetch_fault0_live &&
+      ((f0_launch_raw && f0_span_btb_fire && span_btb_pending_q.is_call) ||
+       (f1_collapsed_btb_steer && f1_req_q.btb_is_call) ||
+       (f1_collapsed_span_fire && span_btb_pending_q.is_call));
+  assign early_ras_pop = !any_redirect && !i_from_ex_comb.ras_misprediction &&
+      !f1_ras_restore_comb && !fetch_fault0_live &&
+      ((f0_launch_raw && f0_span_btb_fire && span_btb_pending_q.is_return) ||
+       (f1_collapsed_btb_steer && f1_req_q.btb_is_return) ||
+       (f1_collapsed_span_fire && span_btb_pending_q.is_return));
+  assign early_pred_transfer = !any_redirect && !f1_resteer_raw &&
+      ((f0_launch_raw && f0_span_btb_fire) ||
+       (f1_collapsed_accept_raw && (f1_collapsed_span_fire_raw || f1_collapsed_btb_steer_raw)));
+
+  (* keep = "true" *)logic call_recovery_early_d;
+  (* keep = "true" *)logic return_recovery_early_d;
+  logic call_recovery_f0_d;
+  logic return_recovery_f0_d;
+  assign call_recovery_early_d =
+      (early_ras_push && !early_ras_pop) ? early_pred_strong : call_recovery_q;
+  assign call_recovery_f0_d =
+      (btb_is_call_raw && !btb_is_return_raw) ? btb_strong : call_recovery_q;
+  assign return_recovery_early_d =
+      i_from_ex_comb.branch_taken ? i_from_ex_comb.btb_update_return :
+      (i_pd_redirect && !i_pipeline_ctrl.stall) ? 1'b0 :
+      early_ras_pop ? early_pred_strong :
+      early_pred_transfer ? 1'b0 : return_recovery_q;
+  assign return_recovery_f0_d = (f0_ras_policy_early && btb_is_return_raw) ? btb_strong : 1'b0;
+
   always_ff @(posedge i_clk) begin
     // A branch recovery and its flush arrive together. Train from that
     // recovery; unrelated flushes discard this speculative policy state.
@@ -601,35 +651,34 @@ module if_stage #(
       call_recovery_q   <= 1'b0;
       return_recovery_q <= 1'b0;
     end else begin
-      if ((i_from_ex_comb.branch_taken && !i_from_ex_comb.btb_update_jump &&
-           !i_from_ex_comb.btb_update_taken) ||
-          ((f0_launch || f1_collapsed_accept) && npc_sel[8] &&
-           pred_jump_for_entry && !pred_call_for_entry && !pred_ret_for_entry &&
-           pred_repeated_for_entry))
+      if (i_from_ex_comb.branch_taken && !i_from_ex_comb.btb_update_jump &&
+          !i_from_ex_comb.btb_update_taken)
         path_recovery_q <= 1'b1;
-      else if (f0_ras_push || f0_ras_pop ||
-          (i_pd_redirect && (i_pd_redirect_ras_push || i_pd_redirect_ras_pop)))
+      else if (f0_ras_push_q || f0_ras_pop_q ||
+          (i_pd_redirect && !i_pipeline_ctrl.stall &&
+           (i_pd_redirect_ras_push || i_pd_redirect_ras_pop)))
         path_recovery_q <= 1'b0;
-      if (f0_ras_push && !f0_ras_pop) call_recovery_q <= pred_repeated_for_entry;
-      if (i_from_ex_comb.branch_taken) return_recovery_q <= i_from_ex_comb.btb_update_return;
-      else if (i_pd_redirect && !i_pipeline_ctrl.stall) return_recovery_q <= 1'b0;
-      else if (f0_ras_pop) return_recovery_q <= pred_repeated_for_entry;
-      else if ((f0_launch || f1_collapsed_accept) && (npc_sel[7] || npc_sel[8]))
-        return_recovery_q <= 1'b0;
+      call_recovery_q   <= f0_ras_policy_taken ? call_recovery_f0_d : call_recovery_early_d;
+      return_recovery_q <= f0_btb_policy_taken ? return_recovery_f0_d : return_recovery_early_d;
     end
   end
-  logic entry_protect;
-  logic redirect_protect;
+
+  (* keep = "true" *)logic early_entry_protect;
+  (* keep = "true" *)logic f0_entry_protect;
+  logic ex_redirect_protect;
+  logic pd_redirect_protect;
   // Use the source PC's bare PMA class as a grouping hint, including under
   // translation; this does not select the provider or certify a physical pair.
-  // The uncached class favors stable conditional grouping, the cached class
-  // favors recovered paths. Returns use the calling path's recovery state.
-  assign entry_protect = (pred_ret_for_entry && call_recovery_q) ||
-      (!pred_jump_for_entry && (pc_is_cached ? path_recovery_q :
-          (!path_recovery_q)));
-  assign redirect_protect = i_from_ex_comb.branch_taken ?
-      (!i_from_ex_comb.btb_update_call || i_from_ex_comb.btb_update_return) :
-      (!i_pd_redirect_ras_push || i_pd_redirect_ras_pop);
+  // The uncached class favors stable conditional grouping; the cached class
+  // favors weakly-taken conditionals on a recovered path without protecting
+  // strongly-taken hot loops. Returns use the calling path's recovery state.
+  assign early_entry_protect = (early_pred_ret && call_recovery_q) ||
+      (!early_pred_jump && (pc_is_cached ? (path_recovery_q && !early_pred_strong) :
+                            !path_recovery_q));
+  assign f0_entry_protect = (btb_is_return_raw && call_recovery_q) ||
+      (!btb_is_jump && (pc_is_cached ? (path_recovery_q && !btb_strong) : !path_recovery_q));
+  assign ex_redirect_protect = !i_from_ex_comb.btb_update_call || i_from_ex_comb.btb_update_return;
+  assign pd_redirect_protect = !i_pd_redirect_ras_push || i_pd_redirect_ras_pop;
   logic f0_btb_steer_now;
   logic [XLEN-1:0] f0_btb_link;
   logic f0_btb_link_cached;
@@ -643,12 +692,11 @@ module if_stage #(
   ));
   assign f0_btb_valid = f0_pred_en && btb_taken_raw;
   // Keep protected entries complete. Other crossings request word 1 for
-  // a launched prediction beyond word 0, avoiding a cancellation and replay.
+  // a launched non-spanning prediction beyond word 0 unless return recovery
+  // suppresses the optional wait.
   assign o_fetch_need_word1 = (&pc[$clog2(
       FETCH_LINE_BYTES
-  )-1:2]) &&
-      (!pc_realign_allowed || (f0_btb_valid && btb_is_jump && !btb_is_span && !return_recovery_q &&
-                               (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed))));
+  )-1:2]) && (!pc_realign_allowed || (f0_pred_en && !return_recovery_q && btb_need_word1));
   assign f0_btb_steer_now = f0_pred_en && btb_steer_raw;
 
   // Precompute word+1, word+2, and per-word candidate link addresses and
@@ -702,8 +750,10 @@ module if_stage #(
       .i_f1_resteer(f1_resteer_raw),
       .i_f1_resteer_target(f1_resteer_target),
       .i_f1_resteer_even_dir_idx(f1_resteer_even_dir_idx),
-      .i_entry_protect(entry_protect),
-      .i_redirect_protect(redirect_protect),
+      .i_early_entry_protect(early_entry_protect),
+      .i_f0_entry_protect(f0_entry_protect),
+      .i_ex_redirect_protect(ex_redirect_protect),
+      .i_pd_redirect_protect(pd_redirect_protect),
       .i_f0_launch(f0_launch_raw),
       .i_f1_collapsed_accept(f1_collapsed_accept_raw),
       .i_span_btb_fire(f1_collapsed_accept_raw ? f1_collapsed_span_fire_raw : f0_span_btb_fire),
@@ -919,13 +969,13 @@ module if_stage #(
 
   assign f0_ras_push = !any_redirect && !i_from_ex_comb.ras_misprediction && !f1_ras_restore_comb &&
       !fetch_fault0_live &&
-      ((f0_launch && ((f0_btb_steer_now && btb_is_call) ||
+      ((f0_launch && ((f0_btb_steer_now && btb_is_call_raw) ||
                       (f0_span_btb_fire && span_btb_pending_q.is_call))) ||
        (f1_collapsed_btb_steer && f1_req_q.btb_is_call) ||
        (f1_collapsed_span_fire && span_btb_pending_q.is_call));
   assign f0_ras_pop = !any_redirect && !i_from_ex_comb.ras_misprediction && !f1_ras_restore_comb &&
       !fetch_fault0_live &&
-      ((f0_launch && ((f0_btb_steer_now && btb_is_return) ||
+      ((f0_launch && ((f0_btb_steer_now && btb_is_return_raw) ||
                       (f0_span_btb_fire && span_btb_pending_q.is_return))) ||
        (f1_collapsed_btb_steer && f1_req_q.btb_is_return) ||
        (f1_collapsed_span_fire && span_btb_pending_q.is_return));
@@ -1314,13 +1364,13 @@ module if_stage #(
   // queue, or PD.
   logic f1_fault0_eff;
   assign f1_fault0_eff = i_instr_fault0 || f1_req_q.span_veto;
-  // A launched jump prediction can retain its complete response when word 1 is
+  // A launched prediction can retain its complete response when word 1 is
   // available. A collapsed response keeps the width selected for sequential
   // progress, because its PC has not yet advanced. The effective width drives
   // packing, carry, recovery and prepared queue availability together.
   logic f1_short_win;
   logic f1_full_pred;
-  assign f1_full_pred = f1_req_valid_q && f1_req_q.btb_taken && f1_req_q.btb_is_jump &&
+  assign f1_full_pred = f1_req_valid_q && f1_req_q.btb_taken &&
       !f1_req_q.btb_is_span && i_instr_word1_ready;
   assign f1_short_win = f1_req_q.short_win && !f1_full_pred;
   assign hw_fault = {i_instr_fault1, i_instr_fault1, f1_fault0_eff, f1_fault0_eff};
@@ -1836,8 +1886,8 @@ module if_stage #(
         span_btb_pending_q.even_dir_idx   <= btb_w1_even_dir_idx;
         span_btb_pending_q.is_call        <= btb_w1_is_call;
         span_btb_pending_q.is_return      <= btb_w1_is_return;
-        span_btb_pending_q.is_jump        <= btb_is_jump;
-        span_btb_pending_q.counter_strong <= btb_strong;
+        span_btb_pending_q.is_jump        <= btb_w1_is_jump;
+        span_btb_pending_q.counter_strong <= btb_w1_strong;
         span_btb_pending_q.link           <= {pc_word_p2, 2'b10};
         span_btb_pending_q.link_cached    <= pc_p2_cached;
       end
@@ -3120,7 +3170,7 @@ module if_stage #(
         assert ({span_btb_pending_q.is_jump, span_btb_pending_q.counter_strong} == $past(
             f1_collapsed_accept_raw ?
                     {f1_req_q.btb_is_jump, f1_req_q.btb_strong} :
-                    {btb_is_jump, btb_strong}
+                    {btb_w1_is_jump, btb_w1_strong}
         ));
       end else begin
         p_width_span_kind_held :

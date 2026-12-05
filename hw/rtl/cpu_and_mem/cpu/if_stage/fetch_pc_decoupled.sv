@@ -71,8 +71,10 @@ module fetch_pc_decoupled #(
     input logic [    XLEN-1:0] i_f1_resteer_target,
     input logic [BIM_BITS-3:0] i_f1_resteer_even_dir_idx = '0,
 
-    input logic i_entry_protect = 1'b0,
-    input logic i_redirect_protect = 1'b0,
+    input logic i_early_entry_protect = 1'b0,
+    input logic i_f0_entry_protect = 1'b0,
+    input logic i_ex_redirect_protect = 1'b0,
+    input logic i_pd_redirect_protect = 1'b0,
     input logic i_f0_launch,
     input logic i_f1_collapsed_accept,
 
@@ -234,35 +236,47 @@ module fetch_pc_decoupled #(
   // behind i_pd_redirect_target and i_btb_target.
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
+  logic early_next_realign_comb;
   always_comb begin
     if (trap_or_mret) begin
-      early_next_pc_comb  = i_trap_target;
-      early_even_dir_comb = arm1_dir;
+      early_next_pc_comb      = i_trap_target;
+      early_even_dir_comb     = arm1_dir;
+      early_next_realign_comb = 1'b1;
     end else if (i_fence_i_flush) begin
-      early_next_pc_comb  = i_fence_i_target;
-      early_even_dir_comb = arm2_dir;
+      early_next_pc_comb      = i_fence_i_target;
+      early_even_dir_comb     = arm2_dir;
+      early_next_realign_comb = 1'b1;
     end else if (i_branch_taken) begin
-      early_next_pc_comb  = i_branch_target;
-      early_even_dir_comb = arm3_dir;
+      early_next_pc_comb      = i_branch_target;
+      early_even_dir_comb     = arm3_dir;
+      early_next_realign_comb = !i_ex_redirect_protect;
     end else if (i_f1_resteer) begin
-      early_next_pc_comb  = i_f1_resteer_target;
-      early_even_dir_comb = arm5_dir;
+      early_next_pc_comb      = i_f1_resteer_target;
+      early_even_dir_comb     = arm5_dir;
+      early_next_realign_comb = 1'b0;
     end else if (i_span_btb_fire) begin
-      early_next_pc_comb  = i_span_btb_target;
-      early_even_dir_comb = i_span_btb_even_dir_idx;
+      early_next_pc_comb      = i_span_btb_target;
+      early_even_dir_comb     = i_span_btb_even_dir_idx;
+      early_next_realign_comb = !i_early_entry_protect;
     end else if (i_f1_collapsed_accept && i_collapsed_btb_taken) begin
-      early_next_pc_comb  = i_collapsed_btb_target;
-      early_even_dir_comb = i_collapsed_btb_even_dir_idx;
+      early_next_pc_comb      = i_collapsed_btb_target;
+      early_even_dir_comb     = i_collapsed_btb_even_dir_idx;
+      early_next_realign_comb = !i_early_entry_protect;
     end else begin
-      early_next_pc_comb  = seq_next_pc;
+      early_next_pc_comb = seq_next_pc;
       early_even_dir_comb = arm13_dir;
+      early_next_realign_comb =
+          (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
+          1'b1 : o_realign_allowed;
     end
   end
 
   (* keep = "true" *) logic [XLEN-1:0] early_next_pc;
   (* keep = "true" *) logic [EvenDirBits-1:0] early_even_dir;
-  assign early_next_pc  = early_next_pc_comb;
-  assign early_even_dir = early_even_dir_comb;
+  (* keep = "true" *) logic early_next_realign;
+  assign early_next_pc      = early_next_pc_comb;
+  assign early_even_dir     = early_even_dir_comb;
+  assign early_next_realign = early_next_realign_comb;
 
   logic f0_btb_qual;
   (* max_fanout = 24 *)logic use_pd_redir;
@@ -274,10 +288,13 @@ module fetch_pc_decoupled #(
 
   logic [XLEN-1:0] next_pc_load;
   logic [EvenDirBits-1:0] next_even_dir_idx;
+  logic next_realign_load;
   assign next_pc_load = use_pd_redir ? i_pd_redirect_target :
                         use_f0_btb   ? i_btb_target : early_next_pc;
   assign next_even_dir_idx = use_pd_redir ? arm4_dir :
                              use_f0_btb   ? i_btb_even_dir_idx : early_even_dir;
+  assign next_realign_load = use_pd_redir ? !i_pd_redirect_protect :
+                             use_f0_btb   ? !i_f0_entry_protect : early_next_realign;
 
   assign next_pc = pc_update_en ? next_pc_load : pc_q;
 
@@ -298,10 +315,13 @@ module fetch_pc_decoupled #(
   // A collapsed-lead predicted transfer onto a fetch-line boundary clears
   // o_realign_allowed without an F1 request in flight; pulse cached retarget
   // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
+  // Evaluated purely from registered collapsed/spanning metadata, off live BTB.
   logic collapsed_boundary_retarget;
-  assign collapsed_boundary_retarget = i_f1_collapsed_accept && o_realign_allowed && i_entry_protect &&
-      ((npc_sel[7] && (&i_span_btb_target[LineOffsetBits-1:2])) ||
-       (npc_sel[8] && (&i_collapsed_btb_target[LineOffsetBits-1:2])));
+  assign collapsed_boundary_retarget = f0_step_qual && i_f1_collapsed_accept &&
+      o_realign_allowed && i_early_entry_protect &&
+      ((i_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
+       (!i_span_btb_fire && i_collapsed_btb_taken &&
+        (&i_collapsed_btb_target[LineOffsetBits-1:2])));
 
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
@@ -316,16 +336,16 @@ module fetch_pc_decoupled #(
       o_fetch_cached_retarget <= 1'b0;
     end else begin
       if (pc_update_en) begin
-        pc_q <= next_pc_load;
-        if (npc_sel[1] || npc_sel[2]) o_realign_allowed <= 1'b1;
-        else if (npc_sel[3] || npc_sel[4]) o_realign_allowed <= !i_redirect_protect;
-        else if (npc_sel[5]) o_realign_allowed <= 1'b0;
-        else if (npc_sel[7] || npc_sel[8]) o_realign_allowed <= !i_entry_protect;
-        else if (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2))
-          o_realign_allowed <= 1'b1;
+        pc_q              <= next_pc_load;
+        o_realign_allowed <= next_realign_load;
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;
+      end else if (i_any_redirect) begin
+        // An unrelated flush or stalled redirect clears any in-flight F1
+        // request without pulsing o_fetch_cached_retarget; drop boundary
+        // protection too so no held short ask is re-armed as complete.
+        o_realign_allowed <= 1'b1;
       end
       o_tage_hist_push        <= pc_update_en && (npc_sel[7] || npc_sel[8]);
       o_tage_hist_restore_arm <= {4{pc_update_en}} & npc_sel[4:1];
