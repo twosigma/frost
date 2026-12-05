@@ -156,11 +156,6 @@ module coherence_d_arbiter #(
   logic sim_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
 `endif
-  for (genvar port_idx = 0; port_idx < PORTS; port_idx++) begin : gen_control_later
-    always_ff @(posedge i_clk)
-      if (sim_reset_seen_q && !i_rst)
-        p_control_later : assert (later_q[port_idx] == (port_idx >= int'(next_q)));
-  end
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst && selected_q && i_valid[selected_port_q])
       p_control_payload : assert (o_payload == i_payload[selected_port_q]);
@@ -170,6 +165,7 @@ module coherence_d_arbiter #(
       p_valid_select :
       assert (o_valid == (bypass_active ? found :
           (selected_q && (HOLD_VALID || i_valid[selected_port_q]))));
+      p_control_later : assert (later_q == ({PORTS{1'b1}} << next_q));
       if (found)
         p_control_pick :
         assert (pick_ports == PORTS'(1) << pick && pick_payload == i_payload[pick]);

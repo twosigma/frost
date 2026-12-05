@@ -88,7 +88,7 @@ proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_faile
 # Retain the original probe-format target as an assertion in the joint proof.
 proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
 proof: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
-proof: select -assert-count 329 t:$check r:FLAVOR=assert %i
+proof: select -assert-count 313 t:$check r:FLAVOR=assert %i
 proof: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
