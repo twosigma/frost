@@ -9532,6 +9532,121 @@ if RVY:
                 assert cdb.value == eff, name
         assert refused == 11, refused
 
+    _CBO_BLOCK = 64
+    _Y_CBO_INVAL_MARK = 1 << 1  # riscv_pkg::YMemCboInvalRmBit
+
+    def _rvy_cbo_ok(addr: int, meta: int, tag: bool, op: str, mark: bool) -> bool:
+        """Apply riscv_pkg::yaccess_block_ok without translation, from the model.
+
+        The block is the 64 bytes containing addr. Every operation needs W and
+        all but CBO.ZERO need R; CBO.ZERO, CBO.INVAL and a cbo.inval executed as
+        a flush (the mark) need every byte in bounds, the others one byte.
+        """
+        d = rvy_cap_model.decode(addr, meta)
+        block = addr & ~(_CBO_BLOCK - 1)
+        end = block + _CBO_BLOCK
+        infinite = not d.malformed and d.base == 0 and d.top >= 1 << 64
+        if op in ("CBO_ZERO", "CBO_INVAL") or mark:
+            bounds_ok = block >= d.base and end <= d.top
+        else:
+            bounds_ok = d.top > d.base and block < d.top and end > d.base
+        return (
+            tag
+            and not (meta >> 27) & 1
+            and not d.malformed
+            and (op == "CBO_ZERO" or bool((meta >> _Y_R) & 1))
+            and bool((meta >> _Y_W) & 1)
+            and (infinite or bounds_ok)
+        )
+
+    @cocotb.test()
+    async def test_rvy_cbo_authority(dut: Any) -> None:
+        """A cache-block operation its base capability refuses is the CHERI store fault.
+
+        The check covers the 64-byte block containing cs1's address: one byte in
+        bounds for CBO.CLEAN and CBO.FLUSH, every byte for CBO.INVAL, CBO.ZERO
+        and a cbo.inval executed as a flush (dispatch's mark on CBO_FLUSH); R
+        and W, or W alone for CBO.ZERO. A refused operation is withheld from the
+        store queue and completes with internal cause 18 and cs1's address.
+        """
+        dut_if, _model = await setup_test(dut)
+        ops = (
+            ("CBO_CLEAN", False),
+            ("CBO_FLUSH", False),
+            ("CBO_INVAL", False),
+            ("CBO_FLUSH", True),
+            ("CBO_ZERO", False),
+        )
+        subjects = [
+            # name, metadata, tag, address
+            ("root", _Y_ROOT, True, 0x8000_1010),
+            ("untagged", _Y_ROOT, False, 0x8000_1010),
+            ("sealed", _Y_ROOT | (1 << 27), True, 0x8000_1010),
+            ("no-write", _Y_NO_W, True, 0x8000_1010),
+            ("no-read", _Y_NO_R, True, 0x8000_1010),
+            ("bounded-part-of-block", _Y_BOUNDED, True, 0x8000_1010),
+            ("bounded-block-above", _Y_BOUNDED, True, 0x8000_1040),
+            ("bounded-block-below", _Y_BOUNDED, True, 0x8000_0FFF),
+        ]
+        tag = 0
+        refused = 0
+        verdicts = set()
+        for name, meta, ctag, addr in subjects:
+            if meta == _Y_BOUNDED:
+                decoded = rvy_cap_model.decode(addr, meta)
+                assert (decoded.base, decoded.top) == (0x8000_1000, 0x8000_1020), name
+            for op, mark in ops:
+                where = f"{name} {op}{' (inval as flush)' if mark else ''}"
+                ok = _rvy_cbo_ok(addr, meta, ctag, op, mark)
+                verdicts.add((op, mark, ok))
+                await dut_if.reset_dut()
+                dut_if.set_fu_ready(RS_MEM, True)
+                dut.i_trap_misaligned_accesses.value = 0
+                dut_if.drive_rs_dispatch(
+                    rs_type=RS_MEM,
+                    rob_tag=tag,
+                    op=_INSTR_OPS[op],
+                    src1_ready=True,
+                    src1_value=rvy_cap_model.pack(addr, meta, ctag),
+                    src2_ready=True,
+                    src2_value=0,
+                    src3_ready=True,
+                    imm=0,
+                    use_imm=True,
+                    mem_needs_sq=True,
+                    mem_size=3,
+                    mem_signed=False,
+                    rm=_Y_CBO_INVAL_MARK if mark else 0,
+                )
+                await dut_if.step()
+                dut_if.clear_rs_dispatch()
+                for _ in range(6):
+                    await Timer(1, unit="ps")
+                    issue = dut_if.read_rs_issue_for(RS_MEM)
+                    if issue["valid"] and issue["rob_tag"] == tag:
+                        break
+                    await dut_if.step()
+                else:
+                    raise TimeoutError(f"{where}: did not issue from MEM_RS")
+                assert int(dut.sq_effective_addr.value) == addr, where
+                assert bool(dut.mem_iss_cheri_fault.value) != ok, where
+                if not ok:
+                    refused += 1
+                    assert bool(dut.store_misalign_issue.value), where
+                    assert not bool(dut.store_issue_fire.value), where
+                    await dut_if.step()
+                    cdb = dut_if.read_cdb_output()
+                    if not cdb.valid:
+                        cdb = await wait_for_cdb(dut_if)
+                    assert cdb.tag == tag and cdb.exception, where
+                    assert cdb.exc_cause == _CHERI_STORE, where
+                    assert cdb.value == addr, where
+                tag = (tag + 1) % 8
+        # Each operation is seen both allowed and refused.
+        for op, mark in ops:
+            assert {(op, mark, True), (op, mark, False)} <= verdicts, (op, mark)
+        assert refused == 32, refused
+
     @cocotb.test()
     async def test_rvy_store_authority_outranks_pma_and_alignment(dut: Any) -> None:
         """A refused store out of the PMA map and misaligned is the CHERI fault."""

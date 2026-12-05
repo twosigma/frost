@@ -2289,3 +2289,31 @@ if RVY:
         for index, (name, word) in enumerate(_RVY_FP_MEM_BASE_X0):
             packet = await _decode(dut, word, slot2=bool(index & 1))
             assert packet["is_illegal_instruction"] is True, name
+
+    # The cache-block operations with base x0, and the
+    # prefetch hints, which stay legal no-ops with base x0.
+    _RVY_CBO_BASE_X0 = (
+        ("cbo.inval (x0)", 0x0000200F),
+        ("cbo.clean (x0)", 0x0010200F),
+        ("cbo.flush (x0)", 0x0020200F),
+        ("cbo.zero (x0)", 0x0040200F),
+    )
+    _PREFETCH_BASE_X0 = (
+        ("prefetch.i 0(x0)", 0x00006013),
+        ("prefetch.r 0(x0)", 0x00106013),
+        ("prefetch.w 0(x0)", 0x00306013),
+    )
+
+    @cocotb.test()
+    async def test_rvy_cbo_with_base_x0_is_illegal(dut: Any) -> None:
+        """CBO.CLEAN, FLUSH, INVAL and ZERO with base x0 are reserved; prefetch is not."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for name, word in _RVY_CBO_BASE_X0:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is True, name
+                packet = await _decode(dut, word | (11 << 15), slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, name
+            for name, word in _PREFETCH_BASE_X0:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, name

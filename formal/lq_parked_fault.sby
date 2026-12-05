@@ -1,0 +1,47 @@
+[tasks]
+prove
+prove_forward forward
+prove_probe_launch probe_launch
+
+[options]
+mode prove
+depth 8
+
+[engines]
+smtbmc boolector
+
+[script]
+# A staged load-queue access with a parked fault (a translation fault, or
+# with RVY its authority's refusal) reads nothing and completes only with its
+# exception (load_queue p_parked_fault_reads_nothing,
+# p_parked_fault_completes_with_exception). The same checks run in
+# coherent_cpu.sby's local proofs; here they are alone, the design read with
+# SYNTHESIS so that its own exactness checks are left out and a mutant must
+# be reported by these two.
+read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv
+read -sv -D SYNTHESIS load_unit.sv lq_l0_cache.sv coherent_l0_flags.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv
+read -sv -D SYNTHESIS coherent_lq_address_store.sv
+read -formal -sv -D SYNTHESIS -D COHERENT_LQ_PARKED_PROOF load_queue.sv
+forward: chparam -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
+probe_launch: chparam -set PROBE_LAUNCH 1 load_queue
+hierarchy -top load_queue
+script free_undefined.ys
+prep -flatten -top load_queue
+# Only the two parked-fault checks stay: every other assertion is removed.
+delete t:$check r:FLAVOR=assert %i n:*p_parked_fault* %d
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+free_undefined.ys

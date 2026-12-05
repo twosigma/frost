@@ -149,6 +149,7 @@ repos:
             tests/test_pa_bridge_mutation\.py|
             tests/test_rvy_cap_mutation\.py|
             tests/test_rvy_options\.py|
+            tests/test_mem_auth_boundary\.py|
             verif/models/rvy_cap_model\.py|
             verif/testrig/compressed_mops\.py|
             verif/testrig/fp_ext\.py|
@@ -230,7 +231,8 @@ repos:
             hw/third_party/.*|
             tests/test_(ddr_width_config|ptw_high_addr)\.sv|
             formal/pointer_masking\.sv|
-            formal/rvy_(cap_reference|bounds_equiv|cap_equiv|inf_equiv|fabric_drain)\.sv|
+            formal/rvy_(cap_reference|bounds_equiv|cap_equiv|inf_equiv|access_equiv|fabric_drain)\.sv|
+            formal/mem_auth_boundary\.sv|
             hw/rtl/cpu_and_mem/cpu/(cpu_ooo/rvy/rvy_pcc|csr/rvy_csr_caps|tomasulo/fu_shims/rvy_cap_unit)\.sv|
             formal/rs_payload_twin_formal\.sv|
             formal/gold_fp_div_unit\.sv|

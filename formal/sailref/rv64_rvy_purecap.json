@@ -18,7 +18,7 @@
       "napot_supported": true
     },
     "misaligned": {
-      "supported": false,
+      "supported": true,
       "byte_by_byte": false,
       "order_decreasing": false,
       "allowed_within_exp": 0
@@ -88,10 +88,10 @@
       "supported": false
     },
     "Zicbom": {
-      "supported": false
+      "supported": true
     },
     "Zicboz": {
-      "supported": false
+      "supported": true
     },
     "Zicond": {
       "supported": true

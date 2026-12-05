@@ -43,6 +43,13 @@ PCC = Path("hw/rtl/cpu_and_mem/cpu/cpu_ooo/rvy/rvy_pcc.sv")
 PCC_PROOF = ROOT / "formal/rvy_pcc.sby"
 INF_HARNESS = Path("formal/rvy_inf_equiv.sv")
 INF_PROOF = ROOT / "formal/rvy_inf_equiv.sby"
+ACCESS_PROOF = ROOT / "formal/rvy_access_equiv.sby"
+BOUNDARY_HARNESS = Path("formal/mem_auth_boundary.sv")
+BOUNDARY_PROOF = ROOT / "formal/mem_auth_boundary.sby"
+DMMU = Path("hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv")
+MMU_RVY_PROOF = ROOT / "formal/mmu_rvy.sby"
+LQ = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv")
+LQ_PARKED_PROOF = ROOT / "formal/lq_parked_fault.sby"
 
 
 def expect_failure(
@@ -359,3 +366,268 @@ def test_inf_proof_rejects_mutation(
     expect_failure(
         tmp_path, INF_PROOF, "bmc", INF_HARNESS, original, mutated, "p_e52_iff_exact"
     )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "assertion"),
+    (
+        # An access ending at the top of the address space counted invalid.
+        (
+            "(end_excl <= {1'b1, {XLEN{1'b0}}}) &&\n        sv39_va_canonical",
+            "(end_excl < {1'b1, {XLEN{1'b0}}}) &&\n        sv39_va_canonical",
+            "p_data_access",
+        ),
+        # A block that starts at the top of the bounds counted as touching them.
+        (
+            "(below_top || (at_top && (top[CboBlockLog2-1:0] != '0)))",
+            "(below_top || at_top)",
+            "p_cbo_block",
+        ),
+        # Empty bounds counted as holding a byte of the block.
+        (
+            "any_ok = (top > {1'b0, base}) &&\n",
+            "any_ok = 1'b1 &&\n",
+            "p_cbo_block",
+        ),
+        # W required only with R: CBO.ZERO without W allowed.
+        (
+            "yaccess_block_ok = c.ok && (!need_read || c.r) && c.w &&",
+            "yaccess_block_ok = c.ok && (!need_read || c.r) && (!need_read || c.w) &&",
+            "p_cbo_block",
+        ),
+        # A block whose index equals the base's counted wholly in bounds of a
+        # base inside it.
+        (
+            "(!at_base || (base[CboBlockLog2-1:0] == '0))",
+            "1'b1",
+            "p_cbo_block",
+        ),
+        # A wrapping access counted in bounds of a top above 2^64.
+        (
+            "range_ok = (c.cand.a_hi ? in1 : in0) && (end_excl <= {1'b1, {XLEN{1'b0}}});",
+            "range_ok = (c.cand.a_hi ? in1 : in0);",
+            "p_data_access",
+        ),
+        # The data range checked against the bound candidates the decode did
+        # not select.
+        (
+            "range_ok = (c.cand.a_hi ? in1 : in0)",
+            "range_ok = (c.cand.a_hi ? in0 : in1)",
+            "p_data_access",
+        ),
+        # The block checked against the bound candidates the decode did not
+        # select.
+        (
+            "in_sel = c.cand.a_hi ? in1 : in0;",
+            "in_sel = c.cand.a_hi ? in0 : in1;",
+            "p_cbo_block",
+        ),
+    ),
+)
+def test_access_proof_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The data-authority proof reports a changed range, block or permission rule."""
+    task = "access_data_bmc" if assertion == "p_data_access" else "access_cbo_bmc"
+    expect_failure(tmp_path, ACCESS_PROOF, task, PKG, original, mutated, assertion)
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "task"),
+    (
+        # A carry of the low 12 bits counted as leaving the window although
+        # the window's bits above them are not all ones.
+        (
+            "de_p = (z[13:12] == 2'b01) && xones;",
+            "de_p = (z[13:12] == 2'b01);",
+            "rel_data_bmc",
+        ),
+        # The top's high part one short when it wraps below zero.
+        (
+            "qt = ((azero && ct_n) ? 7'd2 : 7'd0)",
+            "qt = ((azero && ct_n) ? 7'd1 : 7'd0)",
+            "rel_data_bmc",
+        ),
+        # The top's bit-64 correction dropped.
+        (
+            "flip = 2'({th0w, th0w1} - {1'b0, bh65}) >= 2'd2;",
+            "flip = 1'b0;",
+            "rel_data_bmc",
+        ),
+        # An access ending exactly at the top refused.
+        ("nl_le = (nl <= tsh);", "nl_le = (nl < tsh);", "rel_data_bmc"),
+        # An access below zero that ends at 2^64 or above counted as ending
+        # below it.
+        (
+            "end64 = (!wrap_p && !wrap_n && amax && dn_p) || (wrap_n && !dn_p && !dn_n);",
+            "end64 = (!wrap_p && !wrap_n && amax && dn_p);",
+            "rel_data_bmc",
+        ),
+        # Bounds counted infinite without a zero base.
+        (
+            "infinite = !d.malformed && (bsh == '0) && t65[XLEN];",
+            "infinite = !d.malformed && t65[XLEN];",
+            "rel_data_bmc",
+        ),
+        # The last byte of the access not checked for Sv39 validity.
+        (
+            "va_ok  = sv39_va_canonical(ea) && end_le && sv39_va_canonical(s1);",
+            "va_ok  = sv39_va_canonical(ea) && end_le;",
+            "rel_data_bmc",
+        ),
+        # The candidate choice compared with the representable base inclusively.
+        (
+            "a_hi = (YMW'(authority.addr >> d.e) < d.r);",
+            "a_hi = (YMW'(authority.addr >> d.e) <= d.r);",
+            "rel_old_data_bmc",
+        ),
+        # A block ending exactly at the top refused.
+        (
+            "blk_lt_t = (el[XLEN-1:CboBlockLog2] < tsh[XLEN-1:CboBlockLog2]);",
+            "blk_lt_t = (el[XLEN-1:CboBlockLog2] <= tsh[XLEN-1:CboBlockLog2]);",
+            "rel_cbo_bmc",
+        ),
+        # Empty bounds counted as holding one byte of a block.
+        (
+            "top_gt_base = (!dTB[6] && (dTB != '0)) || ((dTB == '0) && (t > b));",
+            "top_gt_base = (!dTB[6] && (dTB != '0)) || ((dTB == '0) && (t >= b));",
+            "rel_cbo_bmc",
+        ),
+        # A block whose index equals the base's counted wholly in bounds of a
+        # base inside it.
+        (
+            "every  = from_base && (!at_base || (bsh[CboBlockLog2-1:0] == '0)) && below_top;",
+            "every  = from_base && below_top;",
+            "rel_cbo_bmc",
+        ),
+    ),
+)
+def test_access_rel_proof_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, task: str
+) -> None:
+    """The issue-form proofs report a changed carry, wrap, correction or rule."""
+    expect_failure(tmp_path, ACCESS_PROOF, task, PKG, original, mutated, "p_rel")
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "assertion"),
+    (
+        # A refused store left out of the store fault strobe.
+        (
+            "(riscv_pkg::RVY && !i_translation_active &&\n"
+            "       o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && mem_iss_refused) ||",
+            "1'b0 ||",
+            "p_refused_store_faults",
+        ),
+        # A refused store completed at issue.
+        (
+            "!mem_rs_issue_is_sc &&\n      !(riscv_pkg::RVY && mem_iss_refused) &&",
+            "!mem_rs_issue_is_sc &&",
+            "p_refused_store_never_completes",
+        ),
+        # A refused store given its store-queue address and data.
+        (
+            "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&\n"
+            "      !(riscv_pkg::RVY && mem_iss_refused) &&",
+            "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&",
+            "p_refused_store_no_sq_valid",
+        ),
+        # A refused load given a clean load-queue address.
+        (
+            "lq_addr_update.fault_kind = (riscv_pkg::RVY && mem_iss_refused) ?",
+            "lq_addr_update.fault_kind = (1'b0) ?",
+            "p_refused_load_parks",
+        ),
+        # A translated store resolved clean whatever the MMU's fault.
+        (
+            "(dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&\n"
+            "      !(riscv_pkg::RVY && dmmu_out_cap_pma_fault);",
+            "!(riscv_pkg::RVY && dmmu_out_cap_pma_fault);",
+            "p_refused_translated_store_not_ok",
+        ),
+    ),
+)
+def test_mem_auth_boundary_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The issue-boundary proof reports a refused access let into the queues."""
+    expect_failure(
+        tmp_path, BOUNDARY_PROOF, "bmc", BOUNDARY_HARNESS, original, mutated, assertion
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "assertion"),
+    (
+        # A refused op allowed through the issue bypass.
+        (
+            "assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va) || i_iss_cheri;",
+            "assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va);",
+            "p_rvy_refused_no_bypass",
+        ),
+        # A refused op resolved in S1 as if its authority allowed it.
+        (
+            "assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va) || s1_cheri_q;",
+            "assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va);",
+            "p_rvy_refused",
+        ),
+        # The refusal dropped between S1 and S2.
+        (
+            "gen_rvy_auth.s2_cheri_q <= s1_move && gen_rvy_auth.s1_cheri_q;",
+            "gen_rvy_auth.s2_cheri_q <= 1'b0;",
+            "p_rvy_refusal_follows_op",
+        ),
+    ),
+)
+def test_dmmu_refusal_proof_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The data MMU's refusal proof reports a refused op that walks, bypasses or loses it."""
+    expect_failure(
+        tmp_path,
+        MMU_RVY_PROOF,
+        "dmmu_capture_prove",
+        DMMU,
+        original,
+        mutated,
+        assertion,
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "assertion", "task"),
+    (
+        # A staged access with a parked fault allowed a store forward.
+        (
+            "        !coh_launch_hold_q && !coherent_address_fault && !sq_no_older_store &&",
+            "        !coh_launch_hold_q && !sq_no_older_store &&",
+            "p_parked_fault_reads_nothing",
+            "prove_forward",
+        ),
+        # A staged access with a parked fault allowed to launch during its
+        # probe.
+        (
+            "(riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) == riscv_pkg::DFAULT_NONE);",
+            "1'b1;",
+            "p_parked_fault_reads_nothing",
+            "prove_probe_launch",
+        ),
+        # A parked fault completing without its exception.
+        (
+            "cdb_stage_data.exception <= misalign_bypass_data_sel;",
+            "cdb_stage_data.exception <= 1'b0;",
+            "p_parked_fault_completes_with_exception",
+            "prove",
+        ),
+    ),
+)
+def test_lq_parked_fault_proof_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, assertion: str, task: str
+) -> None:
+    """The load queue's parked-fault proof reports a refused load that reads or completes clean."""
+    expect_failure(tmp_path, LQ_PARKED_PROOF, task, LQ, original, mutated, assertion)

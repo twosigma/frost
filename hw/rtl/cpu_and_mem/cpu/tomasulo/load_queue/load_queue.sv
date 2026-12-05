@@ -8478,6 +8478,29 @@ module load_queue #(
 `endif
 `endif
 
+`ifdef COHERENT_LQ_PARKED_PROOF
+  // Checked alone (formal/lq_parked_fault.sby), without the design's own
+  // exactness checks.
+  logic f_parked_past = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_parked_past <= 1'b1;
+    // A staged access whose address carries a parked fault (a translation
+    // fault, or with RVY its authority's refusal) reads nothing while it is
+    // staged: no launch, no probe launch, no L0 hit, no store forward, no
+    // atomic arm. It completes only with its exception, so no value of it
+    // reaches a dependent.
+    if (sq_check_entry_valid &&
+        (riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) != riscv_pkg::DFAULT_NONE))
+      p_parked_fault_reads_nothing : assert (
+          !mem_read_en && !cache_hit_fast_path && !sq_do_forward && !o_coherent_arm_valid);
+    // (A full flush discards the capture.)
+    if (f_parked_past && $past(
+            i_rst_n && misalign_bypass_fire && !i_flush_all &&
+            (riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) != riscv_pkg::DFAULT_NONE)))
+      p_parked_fault_completes_with_exception : assert (cdb_stage_data.exception);
+  end
+`endif
+
 `ifdef COHERENT_LQ_LOCAL_PROOF
   logic [1:0] f_coherent_past = '0;
   always_ff @(posedge i_clk) begin

@@ -872,12 +872,15 @@ module instr_decoder #(
     // atomic encoding with rs1 = x0 is reserved (riscv-cheri, "Capability
     // Checks"; the Sail's valid_mem_base_reg) and decoded as illegal, LY, SY
     // and the capability atomics included. The vector loads and stores share
-    // the FP opcodes.
+    // the FP opcodes. The cache-block operations (MISC-MEM funct3 010:
+    // CBO.CLEAN, CBO.FLUSH, CBO.INVAL and CBO.ZERO) are authorised the same
+    // way; prefetch is a hint on OP-IMM and stays a no-op.
     if (riscv_pkg::RVY && (i_instr.source_reg_1 == 5'd0) &&
         ((i_instr.opcode == riscv_pkg::OPC_LOAD) || (i_instr.opcode == riscv_pkg::OPC_STORE) ||
          (i_instr.opcode == riscv_pkg::OPC_LOAD_FP) ||
          (i_instr.opcode == riscv_pkg::OPC_STORE_FP) ||
          (i_instr.opcode == riscv_pkg::OPC_AMO) ||
+         ((i_instr.opcode == riscv_pkg::OPC_MISC_MEM) && (i_instr.funct3 == 3'b010)) ||
         // LY, SY, LR.Y, SC.Y and AMOSWAP.Y (the test of
         // riscv_pkg::rvy_is_cap_mem, written out: a function call here would
         // exist without RVY).

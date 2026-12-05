@@ -352,8 +352,10 @@ module dispatch #(
   assign is_call_flag     = i_from_id_to_ex.is_ras_call;
   assign is_return_flag   = i_from_id_to_ex.is_ras_return;
 
-  // RVY: the instruction is LY or SY, for each slot (0 without RVY).
-  logic mem_is_cap, mem_is_cap_2;
+  // RVY: the instruction is LY or SY, for each slot (0 without RVY); and
+  // the instruction is a cbo.inval encoding, which CSR state may have
+  // decoded as CBO_FLUSH but whose authority check is still CBO.INVAL's.
+  logic mem_is_cap, mem_is_cap_2, mem_is_cbo_inval, mem_is_cbo_inval_2;
   if (riscv_pkg::RVY) begin : gen_rvy_mem_cap
     assign mem_is_cap = riscv_pkg::rvy_is_cap_mem(
         i_from_id_to_ex.instruction.opcode, i_from_id_to_ex.instruction.funct3
@@ -361,9 +363,13 @@ module dispatch #(
     assign mem_is_cap_2 = riscv_pkg::rvy_is_cap_mem(
         i_from_id_to_ex_2.instruction.opcode, i_from_id_to_ex_2.instruction.funct3
     );
+    assign mem_is_cbo_inval = riscv_pkg::rvy_insn_is_cbo_inval(i_from_id_to_ex.insn_bits);
+    assign mem_is_cbo_inval_2 = riscv_pkg::rvy_insn_is_cbo_inval(i_from_id_to_ex_2.insn_bits);
   end else begin : gen_no_rvy_mem_cap
     assign mem_is_cap   = 1'b0;
     assign mem_is_cap_2 = 1'b0;
+    assign mem_is_cbo_inval   = 1'b0;
+    assign mem_is_cbo_inval_2 = 1'b0;
   end
 
   // Memory operation size and sign
@@ -1935,9 +1941,11 @@ module dispatch #(
     rs_dispatch_base.is_return           = is_return_flag;
 
     // RVY: a memory operation has no rounding mode; its field carries the
-    // capability-width mark of LY and SY to MEM_RS issue (YMemCapRmBit).
+    // capability-width mark of LY and SY to MEM_RS issue (YMemCapRmBit) and
+    // the mark of a cbo.inval encoding (YMemCboInvalRmBit).
     if (riscv_pkg::RVY && (rs_type == riscv_pkg::RS_MEM))
-      rs_dispatch_base.rm = 3'(mem_is_cap) << riscv_pkg::YMemCapRmBit;
+      rs_dispatch_base.rm = (3'(mem_is_cap) << riscv_pkg::YMemCapRmBit) |
+          (3'(mem_is_cbo_inval) << riscv_pkg::YMemCboInvalRmBit);
   end
 
   always_comb begin
@@ -2092,9 +2100,10 @@ module dispatch #(
     rs_dispatch_base_2.is_call             = is_call_flag_2;
     rs_dispatch_base_2.is_return           = is_return_flag_2;
 
-    // RVY: the capability-width mark, as in slot 1.
+    // RVY: the capability-width and cbo.inval marks, as in slot 1.
     if (riscv_pkg::RVY && (rs_type_2 == riscv_pkg::RS_MEM))
-      rs_dispatch_base_2.rm = 3'(mem_is_cap_2) << riscv_pkg::YMemCapRmBit;
+      rs_dispatch_base_2.rm = (3'(mem_is_cap_2) << riscv_pkg::YMemCapRmBit) |
+          (3'(mem_is_cbo_inval_2) << riscv_pkg::YMemCboInvalRmBit);
   end
 
   always_comb begin

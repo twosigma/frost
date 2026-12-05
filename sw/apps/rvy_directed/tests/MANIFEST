@@ -7,6 +7,13 @@
 # the three purecap programs that check purecap-only state are left out, as
 # are the tag round-trip programs tagrt and tagsoak, which test memory, not
 # the pointer mode).
+# Every program is referenced on Sail profiles with Zicbom, Zicboz and
+# misaligned accesses supported, as FROST implements them. The RVY profiles
+# (purecap, hybrid, hybridcap) also set extensions.Zicbom.inval_as_flush (a
+# local model carry), since RVY builds execute cbo.inval as cbo.flush and
+# store 01 for a write of 11 to CBIE; rvy0 does not, as FROST with RVY off
+# keeps the real invalidate. misaligned uses DDR only, where FROST's
+# misaligned engine completes the accesses.
 # The RVY profiles set extensions.Y.invalidate_ddc_with_invalid_addr false:
 # FROST's ddc keeps a capability with an invalid address as written
 # (h_ddc_inva).
@@ -82,3 +89,5 @@ tests/purecap/svyrg_base.S           purecap,hybridcap
 tests/hybrid/h_svyrg_int.S           hybrid
 tests/purecap/tagrt.S                purecap
 tests/purecap/tagsoak.S              purecap
+tests/purecap/cbo.S                  purecap
+tests/purecap/misaligned.S           purecap

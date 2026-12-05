@@ -3717,16 +3717,26 @@ package riscv_pkg;
   // Bounds decode from an address, its metadata and the derived fields
   // ("Format of the Bounds", "Correction Factors", "Top Bound Address MSB
   // Correction"). Both corrections of each bound are computed beside the
-  // address comparison and selected by it.
-  function automatic ybounds_t ybounds(input logic [XLEN-1:0] addr, input logic [YMetaW-1:0] meta,
-                                       input ydrv_t d);
+  // address comparison and selected by it: ybounds_cand gives the two
+  // candidates of each bound and the comparison (a_hi: the bounds are those
+  // of candidate 1), ybounds the selection. A client that compares a bound
+  // with something late can compare it with both candidates and select the
+  // result (yaccess_range_ok, yaccess_block_ok).
+  typedef struct packed {
+    logic [XLEN:0]   top0;
+    logic [XLEN:0]   top1;
+    logic [XLEN-1:0] base0;
+    logic [XLEN-1:0] base1;
+    logic            a_hi;
+  } ycand_t;
+  function automatic ycand_t ybounds_cand(input logic [XLEN-1:0] addr,
+                                          input logic [YMetaW-1:0] meta, input ydrv_t d);
     logic ef;
     logic [YMW-1:0] b, t, a_mid;
     logic a_hi;
     logic [6:0] sh;
     logic [XLEN:0] a_top, inc, b_bits, t_bits;
-    logic [XLEN:0] base0, base1, top0, top1, top_sel;
-    logic [XLEN-1:0] base_sel;
+    logic [XLEN:0] base0, base1, top0, top1;
     logic big;
     ef = meta[YMetaEF];
     b = {meta[13:3], ef ? meta[2:0] : 3'b000};
@@ -3745,13 +3755,24 @@ package riscv_pkg;
     big = (d.e < 6'(YMaxE - 1));
     if (big && ((top0[XLEN:XLEN-1] - {1'b0, base0[XLEN-1]}) > 2'b01)) top0[XLEN] = !top0[XLEN];
     if (big && ((top1[XLEN:XLEN-1] - {1'b0, base1[XLEN-1]}) > 2'b01)) top1[XLEN] = !top1[XLEN];
-    top_sel  = a_hi ? top1 : top0;
-    base_sel = XLEN'(a_hi ? base1 : base0);
-    if (d.malformed) begin
+    ybounds_cand = {top0, top1, XLEN'(base0), XLEN'(base1), a_hi};
+  endfunction
+  // The selected bounds; a malformed capability decodes to base 0, top 0
+  // and valid 0.
+  function automatic ybounds_t ybounds_sel(input ycand_t k, input logic malformed);
+    logic [  XLEN:0] top_sel;
+    logic [XLEN-1:0] base_sel;
+    top_sel  = k.a_hi ? k.top1 : k.top0;
+    base_sel = k.a_hi ? k.base1 : k.base0;
+    if (malformed) begin
       top_sel  = '0;
       base_sel = '0;
     end
-    ybounds = {top_sel, base_sel, !d.malformed};
+    ybounds_sel = {top_sel, base_sel, !malformed};
+  endfunction
+  function automatic ybounds_t ybounds(input logic [XLEN-1:0] addr, input logic [YMetaW-1:0] meta,
+                                       input ydrv_t d);
+    ybounds = ybounds_sel(ybounds_cand(addr, meta, d), d.malformed);
   endfunction
 
   // x + y == z without a carry chain (the carries z implies must match).
@@ -4079,10 +4100,13 @@ package riscv_pkg;
   // yaccess_decode gives what the check needs of the authorising capability:
   // its bounds, whether it may authorise anything (capability tag set,
   // unsealed, passing integrity), its R and W permissions, and whether its
-  // bounds are infinite (base 0 and top at least 2^XLEN).
+  // bounds are infinite (base 0 and top at least 2^XLEN). It also keeps both
+  // candidates of each bound (cand), so that the range checks compare an
+  // access with each and the decode's selection follows the comparison.
   typedef struct packed {
     logic [XLEN:0]   top;
     logic [XLEN-1:0] base;
+    ycand_t          cand;
     logic            ok;
     logic            r;
     logic            w;
@@ -4095,36 +4119,116 @@ package riscv_pkg;
 
   function automatic yacc_t yaccess_decode(input yval_t authority);
     ydrv_t d;
+    ycand_t k;
     ybounds_t b;
     d = ydrv(authority);
-    b = ybounds(authority.addr, authority.meta, d);
+    k = ybounds_cand(authority.addr, authority.meta, d);
+    b = ybounds_sel(k, d.malformed);
     yaccess_decode.top = b.top;
     yaccess_decode.base = b.base;
+    yaccess_decode.cand = k;
     yaccess_decode.ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
     yaccess_decode.r = authority.meta[YMetaApLo+2];
     yaccess_decode.w = authority.meta[YMetaApLo+1];
-    yaccess_decode.infinite = !d.malformed && (b.base == '0) && b.top[XLEN];
+    // b.base == 0 && b.top[XLEN], with the selection after the tests.
+    yaccess_decode.infinite = !d.malformed &&
+        (k.a_hi ? ((k.base1 == '0) && k.top1[XLEN]) : ((k.base0 == '0) && k.top0[XLEN]));
   endfunction
 
-  // yaccess_range_ok says whether the decoded authority allows an access of
-  // `bytes` bytes (at least 1) at effective_addr: R for a read, W for a
-  // write, and every byte in bounds. The range is compared in XLEN+1 bits,
-  // so an access that runs past the top of the address space is in bounds
-  // only of infinite bounds, which contain every access. Under translation
-  // an access that is not wholly at valid (canonical Sv39) addresses also
-  // fails unless the bounds are infinite ("Invalid Virtual Address
-  // Handling": the bounds cannot be decoded there).
+  // yaccess_range_ok says whether the decoded authority allows a data access
+  // of `bytes` bytes (at least 1) at effective_addr: R for a read, W for a
+  // write, and every byte in bounds (inCapBounds). The range is compared in
+  // XLEN+1 bits, and every byte must lie below 2^XLEN (the Sail's min(top,
+  // 2^XLEN)), so an access that wraps past the top of the address space is in
+  // bounds only of infinite bounds, which contain every access. Under
+  // translation an access that is not wholly at valid (canonical Sv39)
+  // addresses also fails unless the bounds are infinite ("Invalid Virtual
+  // Address Handling": the bounds cannot be decoded there). An access may end
+  // at the top of the address space: its last byte, 2^XLEN - 1, is valid.
+  function automatic logic yaccess_va_ok(input logic [XLEN-1:0] effective_addr,
+                                         input logic [XLEN:0] end_excl);
+    yaccess_va_ok = sv39_va_canonical(effective_addr) && (end_excl <= {1'b1, {XLEN{1'b0}}}) &&
+        sv39_va_canonical(XLEN'(end_excl - (XLEN + 1)'(1)));
+  endfunction
   function automatic logic yaccess_range_ok(input yacc_t c, input logic [XLEN-1:0] effective_addr,
                                             input logic [YAccLenW-1:0] bytes, input logic need_read,
                                             input logic need_write, input logic translation_active);
-    logic range_ok, va_ok;
+    logic range_ok, in0, in1;
     logic [XLEN:0] end_excl;
     end_excl = {1'b0, effective_addr} + (XLEN + 1)'(bytes);
-    range_ok = (effective_addr >= c.base) && (end_excl <= c.top);
-    va_ok = sv39_va_canonical(effective_addr) && !end_excl[XLEN] &&
-        sv39_va_canonical(XLEN'(end_excl - (XLEN + 1)'(1)));
+    // Against each candidate of the bounds, then selected as the decode
+    // selects them (c.base, c.top).
+    in0 = (effective_addr >= c.cand.base0) && (end_excl <= c.cand.top0);
+    in1 = (effective_addr >= c.cand.base1) && (end_excl <= c.cand.top1);
+    range_ok = (c.cand.a_hi ? in1 : in0) && (end_excl <= {1'b1, {XLEN{1'b0}}});
     yaccess_range_ok = c.ok && (!need_read || c.r) && (!need_write || c.w) &&
-        (c.infinite || (range_ok && (!translation_active || va_ok)));
+        (c.infinite || (range_ok && (!translation_active || yaccess_va_ok(effective_addr, end_excl))
+        ));
+  endfunction
+
+  // The authority check of a cache-block operation (riscv-cheri
+  // insns/cbo_exceptions.adoc and cbo.zero.adoc; the Sail's ext_data_get_addr
+  // with Cache(CleanFlush), Cache(Inval) or Cache(Zero)): the span is the
+  // whole cache block containing effective_addr. Every operation needs W;
+  // CBO.CLEAN, CBO.FLUSH and CBO.INVAL also need R. With `whole` (CBO.INVAL,
+  // also when CSR state executes it as a flush, and CBO.ZERO) every byte of
+  // the block must be in bounds (inCapBounds); without it (CBO.CLEAN,
+  // CBO.FLUSH) one byte is enough (anyByteInCapBounds: the bounds are not
+  // empty, the block starts below the top and ends above the base).
+  //
+  // The block is aligned, so each test is of its index i (the address above
+  // the block offset) against the bounds' bits at and above the block size,
+  // with the bounds' low bits deciding a tie; no block-end adder:
+  //   every byte: base <= i*B          iff i > base/B, or i == base/B and base % B == 0
+  //               (i+1)*B <= top       iff i < top/B (rounded down)
+  //   one byte:   i*B < top            iff i < top/B, or i == top/B and top % B != 0
+  //               (i+1)*B > base       iff i >= base/B (rounded down)
+  // The block never runs past 2^XLEN (it ends at most at (2^XLEN/B)*B), and
+  // its first and last bytes share every address bit Sv39 validity reads, so
+  // it is at valid addresses exactly when effective_addr is.
+  // The tests are made against each candidate of the bounds and the results
+  // selected as the decode selects the bounds. tomasulo_wrapper checks the
+  // block beside the data access, each with its own comparators.
+  localparam int unsigned CboBlockLog2 = $clog2(CboMgmtBlockBytes);
+  // {every byte, one byte} of the block in [base, top).
+  function automatic logic [1:0] yblock_in(input logic [XLEN:0] top, input logic [XLEN-1:0] base,
+                                           input logic [XLEN-1:0] effective_addr);
+    logic [XLEN-CboBlockLog2:0] idx, top_idx;
+    logic [XLEN-CboBlockLog2-1:0] base_idx;
+    logic below_top, at_top, from_base, at_base, every_ok, any_ok;
+    idx = {1'b0, effective_addr[XLEN-1:CboBlockLog2]};
+    top_idx = top[XLEN:CboBlockLog2];
+    base_idx = base[XLEN-1:CboBlockLog2];
+    below_top = idx < top_idx;
+    at_top = idx == top_idx;
+    from_base = effective_addr[XLEN-1:CboBlockLog2] >= base_idx;
+    at_base = effective_addr[XLEN-1:CboBlockLog2] == base_idx;
+    every_ok = from_base && (!at_base || (base[CboBlockLog2-1:0] == '0)) && below_top;
+    any_ok = (top > {1'b0, base}) &&
+        (below_top || (at_top && (top[CboBlockLog2-1:0] != '0))) && from_base;
+    yblock_in = {every_ok, any_ok};
+  endfunction
+  function automatic logic yaccess_block_ok(input yacc_t c, input logic [XLEN-1:0] effective_addr,
+                                            input logic need_read, input logic whole,
+                                            input logic translation_active);
+    logic [1:0] in0, in1, in_sel;
+    in0 = yblock_in(c.cand.top0, c.cand.base0, effective_addr);
+    in1 = yblock_in(c.cand.top1, c.cand.base1, effective_addr);
+    in_sel = c.cand.a_hi ? in1 : in0;
+    yaccess_block_ok = c.ok && (!need_read || c.r) && c.w &&
+        (c.infinite || ((whole ? in_sel[1] : in_sel[0]) &&
+                   (!translation_active || sv39_va_canonical(effective_addr))));
+  endfunction
+
+  // A cbo.inval, from its instruction bits (MISC-MEM, funct3 010, funct12 0):
+  // the encoding needs ASR in PCC and every byte of its block in bounds even
+  // when CSR state executes it as a flush, which decodes as CBO_FLUSH. The
+  // mark that carries it from dispatch to MEM_RS issue is bit
+  // YMemCboInvalRmBit of the rounding-mode field, beside YMemCapRmBit.
+  localparam int unsigned YMemCboInvalRmBit = 1;
+  function automatic logic rvy_insn_is_cbo_inval(input logic [31:0] insn);
+    rvy_insn_is_cbo_inval = RVY && (insn[6:0] == 7'b0001111) && (insn[14:12] == 3'b010) &&
+        (insn[31:20] == 12'h000);
   endfunction
 
   // Both parts, for a client that checks one range.
@@ -4133,6 +4237,204 @@ package riscv_pkg;
                                       input logic need_write, input logic translation_active);
     yaccess_ok = yaccess_range_ok(yaccess_decode(authority), effective_addr, bytes, need_read,
                                   need_write, translation_active);
+  endfunction
+
+  // The same checks, data range and cache block, in the form the access
+  // issuing from MEM_RS takes:
+  // the authority is the base register and the effective address is its
+  // address plus a 12-bit signed offset. yaccess_rel_ok equals
+  // yaccess_range_ok (is_block clear) or yaccess_block_ok (is_block set) of
+  // yaccess_decode(authority) at authority.addr + offset, for every input
+  // (formal/rvy_access_equiv.sby, tasks rel_*; formal/mem_auth_miter).
+  //
+  // The bounds are never formed. Below the exponent's window, each bound is
+  // the address's bits above the window, A = addr[63:sh] (sh = E + 14),
+  // moved by a correction c in {-1, 0, +1} (ybounds_cand's choice, by a_hi),
+  // with the mantissa (B or T, shifted by E) below. The access's address and
+  // end move A by d in {-1, 0, +1}: the carry of the low 12 bits plus the
+  // offset, through the address bits [sh-1:12] when they are all ones (up) or
+  // all zeros (down). So each comparison of an address with a bound is a
+  // comparison of d with c, made exact at the edges of the address space by
+  // whether A is zero or all ones (q: a whole 2^(64-sh) gained or lost by a
+  // wrap, the top's bit-64 correction included), and only on a tie a
+  // comparison of the low sh bits of the sum with the shifted mantissa: one
+  // adder and one masked comparator in series, where the decode had a bound
+  // adder and a comparator after the shifts. Every other term is of the
+  // authority and the offset alone and runs beside the adder. With E >= 50
+  // the window reaches bit 64: the bounds are the shifted mantissas, and
+  // the top's bit 64 is a function of the metadata and a_hi.
+  //
+  // The offset is 12 bits: every MEM_RS access has a sign-extended I or S
+  // immediate, or none (the caller refuses anything else).
+  //
+  // yaccess_rel_ok_c is the check with the decode's candidate choice (a_hi)
+  // given; yaccess_rel_ok makes it for both choices and selects by a_hi last,
+  // so the address shift and comparison that decide a_hi run beside the rest.
+  function automatic logic yaccess_rel_ok_c(
+      input yval_t authority, input logic [11:0] offset, input logic [4:0] bytes,
+      input logic need_read, input logic need_write, input logic is_block, input logic block_whole,
+      input logic translation_active, input logic a_hi);
+    ydrv_t d;
+    logic ef, ok, wide, e50, kw1;
+    logic [YMW-1:0] b, t;
+    logic [6:0] sh;
+    logic [XLEN-1:0] addr, mask, ea, s, s1, bsh, tsh, el, nl;
+    logic [XLEN:0] t65;
+    logic [12:0] k, k1;
+    logic [13:0] z, z2;
+    logic xones, xzero, ones62, zero62, a63, amax, azero;
+    logic de_p, de_n, dn_p, dn_n, cb_p, cb_n, ct_p, ct_n, wrap_p, wrap_n;
+    logic bh65, th0w, th0w1, flip, top64, end64, infinite;
+    logic [6:0] de, dn, cb, ct, qe, qb, qt, dEB, dNT, dET, dTB;
+    logic el_ge, nl_le, nl_zero, blk_ge_b, blk_eq_b, blk_lt_t, blk_eq_t;
+    logic ge_base, le_top, end_le, from_base, at_base, below_top, at_top, top_gt_base;
+    logic every, any_b, va_ok;
+    d = ydrv(authority);
+    addr = authority.addr;
+    ef = authority.meta[YMetaEF];
+    b = {authority.meta[13:3], ef ? authority.meta[2:0] : 3'b000};
+    t = {d.t_msb, authority.meta[25:17], ef ? authority.meta[16:14] : 3'b000};
+    ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
+    sh = 7'(d.e) + 7'(YMW);
+    // E >= 50: no address bits above the window (sh >= 64).
+    wide = (d.e >= 6'd50);
+    e50 = (d.e == 6'd50);
+    kw1 = (sh == 7'd63);  // one address bit above the window
+    // The window: bits below sh.
+    for (int i = 0; i < XLEN; i++) mask[i] = (7'(i) < sh);
+    // The authority's address: the bits of the window above the low 12 (all
+    // ones, all zeros), and the bits above the window.
+    xones = &(addr[XLEN-1:12] | ~mask[XLEN-1:12]);
+    xzero = ~|(addr[XLEN-1:12] & mask[XLEN-1:12]);
+    ones62 = &(addr[XLEN-2:0] | mask[XLEN-2:0]);
+    zero62 = ~|(addr[XLEN-2:0] & ~mask[XLEN-2:0]);
+    a63 = addr[XLEN-1];
+    amax = a63 && ones62;
+    azero = !a63 && zero62;
+    // The offset and the access's end: the carries of the low 12 bits.
+    k = {offset[11], offset} + 13'(bytes);
+    k1 = k - 13'd1;
+    z = {2'b00, addr[11:0]} + {{2{offset[11]}}, offset};
+    z2 = {2'b00, addr[11:0]} + {k[12], k};
+    de_p = (z[13:12] == 2'b01) && xones;
+    de_n = z[13] && xzero;
+    dn_p = (z2[13:12] == 2'b01) && xones;
+    dn_n = z2[13] && xzero;
+    // The corrections of the bounds (ybounds_cand, selected by a_hi).
+    cb_p = !a_hi && d.b_hi;
+    cb_n = a_hi && !d.b_hi;
+    ct_p = !a_hi && d.t_hi;
+    ct_n = a_hi && !d.t_hi;
+    de = de_p ? 7'd1 : (de_n ? 7'h7f : 7'd0);
+    dn = dn_p ? 7'd1 : (dn_n ? 7'h7f : 7'd0);
+    cb = cb_p ? 7'd1 : (cb_n ? 7'h7f : 7'd0);
+    ct = ct_p ? 7'd1 : (ct_n ? 7'h7f : 7'd0);
+    // Wraps of A: the access's address past 2^64 or below 0; the base's
+    // high part (64 - sh bits) and the top's (65 - sh bits), with the top's
+    // bit-64 correction (ybounds_cand's flip of top[64]).
+    wrap_p = amax && de_p;
+    wrap_n = azero && de_n;
+    qe = wrap_n ? 7'd1 : (wrap_p ? 7'h7f : 7'd0);
+    qb = (azero && cb_n) ? 7'd1 : ((amax && cb_p) ? 7'h7f : 7'd0);
+    bh65 = cb_p ? (a63 ^ ones62) : (cb_n ? (a63 ^ zero62) : a63);
+    th0w1 = ct_p ? (a63 ^ ones62) : (ct_n ? (a63 ^ zero62) : a63);
+    th0w = (amax && ct_p) || (azero && ct_n);
+    flip = 2'({th0w, th0w1} - {1'b0, bh65}) >= 2'd2;
+    qt = ((azero && ct_n) ? 7'd2 : 7'd0) + (flip ? (th0w ? 7'h7f : 7'd1) : 7'd0);
+    // Each difference of high parts: q times 2^(64-sh), read as 2 or 4
+    // (|d - c| <= 2), plus d - c.
+    dEB = (kw1 ? 7'(qe - qb) << 1 : 7'(qe - qb) << 2) + de - cb;
+    dNT = (kw1 ? 7'(qe - qt) << 1 : 7'(qe - qt) << 2) + dn - ct;
+    dET = (kw1 ? 7'(qe - qt) << 1 : 7'(qe - qt) << 2) + de - ct;
+    dTB = (kw1 ? 7'(qt - qb) << 1 : 7'(qt - qb) << 2) + ct - cb;
+    // The adders, and the comparisons of the window bits with the mantissas.
+    ea = addr + {{(XLEN - 12) {offset[11]}}, offset};
+    s = addr + {{(XLEN - 13) {k[12]}}, k};
+    s1 = addr + {{(XLEN - 13) {k1[12]}}, k1};
+    bsh = XLEN'(b) << d.e;
+    tsh = XLEN'(t) << d.e;
+    t65 = (XLEN + 1)'(t) << d.e;
+    el = ea & mask;
+    nl = s & mask;
+    el_ge = (el >= bsh);
+    nl_le = (nl <= tsh);
+    nl_zero = (nl == '0);
+    blk_ge_b = (el[XLEN-1:CboBlockLog2] >= bsh[XLEN-1:CboBlockLog2]);
+    blk_eq_b = (el[XLEN-1:CboBlockLog2] == bsh[XLEN-1:CboBlockLog2]);
+    blk_lt_t = (el[XLEN-1:CboBlockLog2] < tsh[XLEN-1:CboBlockLog2]);
+    blk_eq_t = (el[XLEN-1:CboBlockLog2] == tsh[XLEN-1:CboBlockLog2]);
+    if (!wide) begin
+      top64 = 1'b0;
+      ge_base = (!dEB[6] && (dEB != '0)) || ((dEB == '0) && el_ge);
+      le_top = dNT[6] || ((dNT == '0) && nl_le);
+      end64 = (!wrap_p && !wrap_n && amax && dn_p) || (wrap_n && !dn_p && !dn_n);
+      from_base = (!dEB[6] && (dEB != '0)) || ((dEB == '0) && blk_ge_b);
+      at_base = (dEB == '0) && blk_eq_b;
+      below_top = dET[6] || ((dET == '0) && blk_lt_t);
+      at_top = (dET == '0) && blk_eq_t;
+      top_gt_base = (!dTB[6] && (dTB != '0)) || ((dTB == '0) && (t > b));
+      infinite = 1'b0;
+    end else begin
+      top64 = e50 ? ((a_hi ^ d.t_hi) ^ (2'({a_hi ^ d.t_hi, t[YMW-1]} - {1'b0, b[YMW-1]}) >= 2'd2)) :
+                    t65[XLEN];
+      end64 = (dn_p && !de_p && !de_n) || (!dn_p && !dn_n && de_n);
+      ge_base = el_ge;
+      le_top = (!end64 && top64) || ((end64 == top64) && nl_le);
+      from_base = blk_ge_b;
+      at_base = blk_eq_b;
+      below_top = top64 || blk_lt_t;
+      at_top = !top64 && blk_eq_t;
+      top_gt_base = top64 || (tsh > bsh);
+      // E = 50 never: T << 50 stops below bit 64.
+      infinite = !d.malformed && (bsh == '0) && t65[XLEN];
+    end
+    end_le = !end64 || nl_zero;
+    va_ok  = sv39_va_canonical(ea) && end_le && sv39_va_canonical(s1);
+    every  = from_base && (!at_base || (bsh[CboBlockLog2-1:0] == '0)) && below_top;
+    any_b  = top_gt_base && (below_top || (at_top && (tsh[CboBlockLog2-1:0] != '0))) && from_base;
+    if (is_block)
+      yaccess_rel_ok_c = ok && (!need_read || authority.meta[YMetaApLo+2]) &&
+          authority.meta[YMetaApLo+1] &&
+          (infinite || ((block_whole ? every : any_b) && (!translation_active || sv39_va_canonical(
+          ea
+      ))));
+    else
+      yaccess_rel_ok_c = ok && (!need_read || authority.meta[YMetaApLo+2]) &&
+          (!need_write || authority.meta[YMetaApLo+1]) &&
+          (infinite || (ge_base && le_top && end_le && (!translation_active || va_ok)));
+  endfunction
+  function automatic logic yaccess_rel_ok(input yval_t authority, input logic [11:0] offset,
+                                          input logic [4:0] bytes, input logic need_read,
+                                          input logic need_write, input logic is_block,
+                                          input logic block_whole, input logic translation_active);
+    ydrv_t d;
+    logic a_hi, ok0, ok1;
+    d = ydrv(authority);
+    // ybounds_cand's choice: the bounds are those of candidate 1.
+    a_hi = (YMW'(authority.addr >> d.e) < d.r);
+    ok0 = yaccess_rel_ok_c(
+        authority,
+        offset,
+        bytes,
+        need_read,
+        need_write,
+        is_block,
+        block_whole,
+        translation_active,
+        1'b0
+    );
+    ok1 = yaccess_rel_ok_c(
+        authority,
+        offset,
+        bytes,
+        need_read,
+        need_write,
+        is_block,
+        block_whole,
+        translation_active,
+        1'b1
+    );
+    yaccess_rel_ok = a_hi ? ok1 : ok0;
   endfunction
 
   // ---------------------------------------------------------------------------

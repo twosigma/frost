@@ -3856,6 +3856,37 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "rvy_access_equiv.sby",
+        "RVY data authority: the access check of every 1- to 16-byte data access and "
+        "of every cache-block operation's 64-byte block equals a transcription of "
+        "the Sail's ext_data_get_addr with the specification's invalid-address rule, "
+        "and so does its issue form relative to the authority's address, which also "
+        "equals the decode-then-compare form for every authority value",
+        tasks=(
+            "access_data_bmc",
+            "access_cbo_bmc",
+            "cover",
+            "rel_data_bmc",
+            "rel_cbo_bmc",
+            "rel_old_data_bmc",
+            "rel_old_cbo_bmc",
+            "rel_cover",
+        ),
+    ),
+    FormalTarget(
+        "mem_auth_boundary.sby",
+        "RVY memory authority: an access refused at MEM_RS issue raises its fault, "
+        "never completes, sets no store-queue valid, parks in the load queue as a "
+        "fault and reaches the data MMU refused (the wrapper's own statements)",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "lq_parked_fault.sby",
+        "Load queue: a staged access with a parked fault (a translation fault or an "
+        "RVY authority refusal) reads nothing and completes only with its exception",
+        tasks=("prove", "prove_forward", "prove_probe_launch"),
+    ),
+    FormalTarget(
         "rvy_inf_equiv.sby",
         "RVY infinite bounds: the capability CSRs' E == 52 test equals base 0 and "
         "top at least 2^64 for every capability passing integrity",
@@ -10610,6 +10641,8 @@ SBY_TASKS = [
         "consumer_prove",
         "Check router and load queue response effects for arbitrary idle payloads.",
     ),
+    ("prove_forward", "Prove safety assertions with the store-forward fast path"),
+    ("prove_probe_launch", "Prove safety assertions with the launch during the probe"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
     (
@@ -10884,6 +10917,31 @@ SBY_TASKS = [
     ),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),
+    (
+        "access_data_bmc",
+        "RVY: the data access check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "access_cbo_bmc",
+        "RVY: the cache-block access check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "rel_data_bmc",
+        "RVY: the issue-form data access check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "rel_cbo_bmc",
+        "RVY: the issue-form cache-block check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "rel_old_data_bmc",
+        "RVY: the issue-form data access check equals the decoded-bounds check",
+    ),
+    (
+        "rel_old_cbo_bmc",
+        "RVY: the issue-form cache-block check equals the decoded-bounds check",
+    ),
+    ("rel_cover", "RVY: reach issue-form accesses carried across the bounds' window"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
     (
         "setb",

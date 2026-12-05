@@ -2187,8 +2187,22 @@ module dmmu (
   // capability op through the bypass.
   if (riscv_pkg::RVY) begin : gen_rvy_capture
     iss_y_t f_capture_y_q;
+    logic   f_capture_cheri_q;
     always_ff @(posedge i_clk) begin
       f_capture_y_q <= s1_move ? s1_y : iss_y;
+      f_capture_cheri_q <= s1_move ? gen_rvy_auth.s1_cheri_q : i_iss_cheri;
+      // An op its authority refused (i_iss_cheri) reaches no memory through
+      // the MMU: it takes no bypass, asks for no walk while in S1, and leaves
+      // S2 marked refused, as a fault, with its virtual address.
+      if (f_capture_past_valid) begin
+        if (i_iss_cheri) p_rvy_refused_no_bypass : assert (!iss_can_bypass);
+        if (s1_valid_q && gen_rvy_auth.s1_cheri_q)
+          p_rvy_refused_no_walk : assert (!o_walk_req_valid);
+        if (s2_valid_q) p_rvy_refusal_follows_op : assert (o_iss_out_cheri == f_capture_cheri_q);
+        if (s2_valid_q && o_iss_out_cheri)
+          p_rvy_refused_leaves_as_fault :
+          assert (o_iss_out_fault != riscv_pkg::DFAULT_NONE && o_iss_out_addr == f_capture_op_q.va);
+      end
       if (f_capture_past_valid && s2_valid_q) begin
         p_rvy_bypass_not_cap : assert (!f_bypass_expected_q || !f_capture_y_q.cap);
         if (o_iss_out_y_fault != riscv_pkg::YPTE_FAULT_NONE) begin

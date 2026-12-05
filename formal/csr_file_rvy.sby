@@ -30,6 +30,8 @@ design -reset
 read -formal -sv -D FROST_RVY=1 riscv_pkg.sv
 read -formal -sv -D FROST_RVY=1 rvy_csr_caps.sv csr_file.sv
 design -copy-from caps -as rvy_csr_caps rvy_csr_caps
+# An RVY build executes cbo.inval as cbo.flush (cpu_ooo): CBIE 11 stores 01.
+chparam -set CBO_INVAL_AS_FLUSH 1 csr_file
 hierarchy -top csr_file
 script free_undefined.ys
 prep -top csr_file

@@ -11653,6 +11653,8 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/svyrg_base.S",
         "tests/purecap/tagrt.S",
         "tests/purecap/tagsoak.S",
+        "tests/purecap/cbo.S",
+        "tests/purecap/misaligned.S",
     ),
     "rvy0": (
         "tests/csr/csr_envcfg_y.S",

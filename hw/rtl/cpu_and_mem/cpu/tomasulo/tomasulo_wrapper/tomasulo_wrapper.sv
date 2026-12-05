@@ -5764,9 +5764,11 @@ module tomasulo_wrapper #(
   // and the CHERI store fault for a store, SC or AMO, with the effective
   // address as the trap value, before misalignment, translation and PMA.
   //
-  // The cache-block operations also issue from MEM_RS. Their rule differs
-  // (the whole block, at the base address) and is not applied here: they
-  // are not checked.
+  // The cache-block operations also issue from MEM_RS, as store-queue
+  // residents, and are checked over their 64-byte block
+  // (riscv_pkg::yaccess_block_ok): a
+  // refusal is the CHERI store fault with cs1's address (the immediate is
+  // zero), withheld from the queue and the data MMU as a refused store is.
   //
   // The capability load and store (LY, SY) are the LOAD and STORE operations
   // at capability width: 16 bytes are checked; a misaligned one, or one
@@ -5797,11 +5799,34 @@ module tomasulo_wrapper #(
          (o_mem_rs_issue.op == riscv_pkg::AMOSWAP));
     assign mem_iss_is_cap = mem_iss_is_cap_atomic || (o_mem_rs_issue.rm[riscv_pkg::YMemCapRmBit] &&
         ((o_mem_rs_issue.op == riscv_pkg::LOAD) || (o_mem_rs_issue.op == riscv_pkg::STORE)));
-    assign mem_iss_cheri_fault = !mem_rs_issue_is_cbo && !riscv_pkg::yaccess_ok(
-        mem_authority_cap, lq_effective_addr,
-        mem_iss_is_cap ? riscv_pkg::YAccLenW'(16) :
-                         (riscv_pkg::YAccLenW'(1) << o_mem_rs_issue.mem_size),
-        mem_access_needs_read, mem_access_needs_write, i_translation_active);
+    // A cache-block operation needs W, and R unless it is CBO.ZERO; every
+    // byte of its block is in bounds for CBO.ZERO, CBO.INVAL and a cbo.inval
+    // that CSR state executes as a flush (the dispatch mark), one byte for
+    // CBO.CLEAN and CBO.FLUSH.
+    logic mem_iss_cbo_whole;
+    assign mem_iss_cbo_whole = (o_mem_rs_issue.op == riscv_pkg::CBO_ZERO) ||
+        (o_mem_rs_issue.op == riscv_pkg::CBO_INVAL) ||
+        o_mem_rs_issue.rm[riscv_pkg::YMemCboInvalRmBit];
+    // The check in its issue form (riscv_pkg::yaccess_rel_ok;
+    // the issue form): the access's bytes, or the
+    // cache-block operation's block, compared with the authority's bounds
+    // relative to its address, without decoding the bounds first. It takes
+    // the immediate's low 12 bits; every MEM_RS access's immediate is a
+    // sign-extended 12-bit one or zero, and an access whose immediate is not
+    // is refused (mem_iss_offset_ok), so the check never sees a truncated
+    // offset. The effective address is the authority's address plus the
+    // immediate: the address the queues take (lq_effective_addr) after
+    // pointer masking, which RVY leaves off (csr_file p_rvy_pmm_zero).
+    logic mem_iss_offset_ok, mem_iss_auth_ok;
+    assign mem_iss_offset_ok =
+        (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '0) ||
+        (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '1);
+    assign mem_iss_auth_ok = riscv_pkg::yaccess_rel_ok(
+        mem_authority_cap, o_mem_rs_issue.imm[11:0],
+        mem_iss_is_cap ? 5'd16 : (5'd1 << o_mem_rs_issue.mem_size),
+        mem_rs_issue_is_cbo ? (o_mem_rs_issue.op != riscv_pkg::CBO_ZERO) : mem_access_needs_read,
+        mem_access_needs_write, mem_rs_issue_is_cbo, mem_iss_cbo_whole, i_translation_active);
+    assign mem_iss_cheri_fault = !(mem_iss_auth_ok && mem_iss_offset_ok);
 
     // A capability-width access must be aligned to 16 bytes and, without
     // translation, lie in the memory such an access may use; otherwise it is
@@ -5964,6 +5989,23 @@ module tomasulo_wrapper #(
     always_ff @(posedge i_clk) begin
       if (i_rst_n && u_dmmu.i_iss_valid && u_dmmu.i_iss_y_cap)
         p_rvy_mmu_cap_is_atomic : assert (u_dmmu.i_iss_atomic);
+    end
+    // A capability-width op (LY, SY, LR.Y, SC.Y, AMOSWAP.Y) never completes
+    // with an address-misaligned cause: a misaligned one is an access fault
+    // (riscv-cheri, "Instructions to Load and Store Capability Data"), so the
+    // misaligned-access engine, which takes only causes 4 and 6 at the ROB
+    // head, never emulates one.
+    logic [riscv_pkg::ReorderBufferDepth-1:0] mem_cap_by_tag;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) mem_cap_by_tag <= '0;
+      else if (mem_iss_fire) mem_cap_by_tag[o_mem_rs_issue.rob_tag] <= mem_iss_is_cap;
+      if (i_rst_n && mem_adapter_to_arbiter.valid && mem_adapter_to_arbiter.exception &&
+          mem_cap_by_tag[mem_adapter_to_arbiter.tag])
+        p_rvy_cap_access_never_misaligned_cause :
+        assert ((cdb_arb_in_3.exc_cause != riscv_pkg::exc_cause_t'(
+                     riscv_pkg::ExcLoadAddrMisalign[riscv_pkg::ExcCauseWidth-1:0])) &&
+                (cdb_arb_in_3.exc_cause != riscv_pkg::exc_cause_t'(
+                     riscv_pkg::ExcStoreAddrMisalign[riscv_pkg::ExcCauseWidth-1:0])));
     end
 `endif
 `endif

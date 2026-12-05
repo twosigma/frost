@@ -33,6 +33,9 @@
 `endif
 // A simulation build selects CBO_INVAL_AS_FLUSH with
 // -DFROST_CBO_INVAL_AS_FLUSH=1 (cbo.inval then always executes as cbo.flush).
+// Every RVY build selects it, whatever the define: an invalidate can
+// re-expose capabilities stored before the last write-back, and the CHERI
+// specification's cbo.inval note calls always flushing a sensible choice.
 `ifndef FROST_CBO_INVAL_AS_FLUSH
 `define FROST_CBO_INVAL_AS_FLUSH 0
 `endif
@@ -99,7 +102,8 @@ module cpu_ooo #(
     // Its sector requests leave through the o_ma_line_* port.
     parameter bit MISALIGNED_HW = 1'b0,
     // Zicbom: execute cbo.inval as cbo.flush at every privilege (csr_file).
-    parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH),
+    // Always set with RVY (an elaboration error otherwise).
+    parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH) || riscv_pkg::RVY,
     // Index width of the fast BTB (if_stage): 8 gives 256 entries. 9 gives 512
     // and is experimental: it has not been qualified for timing or hardware.
     parameter int unsigned FAST_BTB_INDEX_BITS = `FROST_FAST_BTB_INDEX_BITS,
@@ -1529,6 +1533,27 @@ module cpu_ooo #(
       id_cbo_inval_flush_q   <= csr_cbo_inval_flush;
     end
   end
+  // RVY: cbo.inval also needs ASR in PCC outside Debug Mode, even when CSR
+  // state executes it as a flush (riscv-cheri insns/cbo.inval.adoc); without
+  // it the instruction is illegal, as with CBIE = 00, so it takes no
+  // store-queue entry and no memory fault can replace its cause. Registered
+  // the same way: the PCC changes at a trap or xRET (a full flush) or at the
+  // commit of a JALR that installs it, whose recovery flushes the front end;
+  // Debug Mode changes only at entry or exit (a full flush).
+  logic id_cbo_inval_asr_q;
+  if (riscv_pkg::RVY && !CBO_INVAL_AS_FLUSH) begin : gen_rvy_cbo_inval_as_flush_check
+    initial $fatal(1, "cpu_ooo: an RVY build needs CBO_INVAL_AS_FLUSH = 1");
+  end
+  if (riscv_pkg::RVY) begin : gen_rvy_cbo_inval_asr
+    logic cbo_inval_asr_denied;
+    assign cbo_inval_asr_denied = !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) id_cbo_inval_asr_q <= 1'b0;
+      else id_cbo_inval_asr_q <= cbo_inval_asr_denied;
+    end
+  end else begin : gen_no_rvy_cbo_inval_asr
+    assign id_cbo_inval_asr_q = 1'b0;
+  end
   // Zawrs: wrs.nto is illegal below M while mstatus.TW is set. TW changes only
   // through an mstatus write (translation class), the privilege only on a trap
   // or xRET; each is a full flush.
@@ -1565,7 +1590,7 @@ module cpu_ooo #(
       .i_wrs_nto_illegal(id_wrs_nto_illegal_q),
       .i_priv_is_u(id_priv_is_u_q),
       .i_cbo_cf_illegal(id_cbo_cf_illegal_q),
-      .i_cbo_inval_illegal(id_cbo_inval_illegal_q),
+      .i_cbo_inval_illegal(id_cbo_inval_illegal_q || id_cbo_inval_asr_q),
       .i_cbo_inval_flush(id_cbo_inval_flush_q),
       .o_from_id_to_ex(decoded_packet),
       .o_from_id_to_ex_next(decoded_packet_next),
@@ -6044,6 +6069,19 @@ module cpu_ooo #(
     end
     if (reset_seen_q && fs_off_checks_armed && !rst_self && (csr_priv_is_u != id_priv_is_u_q)) begin
       p_priv_is_u_gate_change_flushes_decode : assert (flush_all);
+    end
+  end
+  // RVY: the cbo.inval ASR gate changes only under a full flush or one cycle
+  // after the commit of a JALR that installs the PCC, whose recovery flushes
+  // the front end.
+  if (riscv_pkg::RVY) begin : gen_rvy_cbo_inval_asr_check
+    logic jalr_install_q = 1'b0;
+    always_ff @(posedge i_clk) begin
+      jalr_install_q <= !i_rst && mispredict_recovery_pending && rob_commit.valid &&
+          rob_commit.is_jalr;
+      if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+          ((!rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode) != id_cbo_inval_asr_q))
+        p_cbo_inval_asr_gate_change_flushes_decode : assert (flush_all || jalr_install_q);
     end
   end
 `endif
