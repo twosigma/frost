@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[load]": {
+    "seconds": 14.6,
+    "source": "local-vector-merged"
+  }
+}

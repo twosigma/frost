@@ -1,0 +1,5 @@
+{
+  "local-vector-csr-memory": {
+    "description": "Successful container measurements of the composed FP CSR and vector memory ownership checks on 37ff2c851. The checks retain full request backpressure and arbitrary outstanding-response selection."
+  }
+}

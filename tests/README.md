@@ -821,7 +821,7 @@ of its memory and ALU loop.
 | Entries that run once | Reason |
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
-| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256` | Run time |
+| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
@@ -1301,12 +1301,17 @@ vector/DMA requests on shared and separate lines, and balanced completions.
 It distinguishes each pairing of vector loads/stores with DMA reads/writes.
 DMA writes racing vector loads must return a complete old or new sector image;
 the observer requires concurrent requests to a shared sector for this case.
-The reverse race checks the DMA's sector images while a vector store runs.
+The reverse race flushes the DMA source sectors, starts DMA, then issues the
+vector store without an intervening fence and checks complete old or new DMA
+sector images. START precedes the store because scalar NC/IO accesses wait for
+older vector memory owners; placing START afterward would serialize the race.
+The observer requires shared-sector overlap for both race directions.
 The VLEN 256 memory and ordering programs run in the Vector programs, memory and strides CI shard.
 `FROST_VEC_ORDER_CHECK_WAITS=0` disables only the observer's wait assertions
 for negative tests; the program still checks all three architectural results.
 The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
-response reordering, backpressure, fatal errors, two-page translation, and
+response reordering, backpressure, stalled VRF read grants, optional mask-read
+suppression, fatal errors, two-page translation, and
 partial-fault descriptors, including an enabled suffix whose first element
 straddles the faulting page, strided, indexed and segment element runs (one
 descriptor per cached element or segment field in order, index reads, precise
@@ -1323,10 +1328,62 @@ load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
 partial execution. It covers walker-rejected leaves, permissions, PPN range,
 and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
+The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
+registers and sectors through both contexts, holding each command for random
+cycles and answering requests after random delays in random order; registers
+and memory must equal in-order execution, a command that must run alone never
+starts beside another, two commands must have been live at once, a store
+must have released its source registers while waiting for acknowledgements,
+and a later command must have started beside a posted store.
+The head-control bench additionally cancels unpublished preparation across
+span, walk and holding phases on head/configuration/privilege/interrupt/flush
+changes. It delays obsolete replies across cancellation, checks store drain
+before translation and holds prepared faults and uncached/partial fallbacks
+until the older backend drains, while an admitted fault-free cached span arms
+beside it. The composed unit bench checks that an admitted store retires
+while the load before it is still in flight and launches on the first idle
+cycle.
+The `vec_unit_memorder_v*` benches run retired programs of vector loads,
+stores and arithmetic on shared registers through the production unit, with
+stalled requests and responses returned after random delays in random order,
+and compare every stored byte with an in-order reference. They require
+independent multiply-adds to issue while a load is in flight, loads to start
+while older arithmetic on other registers runs, two independent loads to be
+in the memory unit at once, arithmetic to overwrite a store's source
+registers once the store has captured them, and a copy loop's load to start
+beside the previous strip's posted store, with a load of a just-stored
+sector and two stores to one sector in the same program.
+An FP divide case holds both memory contexts live across a flush, checks CSR
+pending through the flag pulse, and verifies both the posted store's captured
+bytes and the subsequent FP result.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
 fault re-parks the hart and leave `mstatus.VS` Dirty.
+
+The `vec_page_reuse` bench drives the head's translation reuse helper with
+directed sequences and random traffic against a cycle model of its two
+entries, registered per-page lookups and least-recently-used replacement: a
+held copy outlives its evicted entry, a fill loses to an invalidation in the
+same cycle, and an epoch change matches nothing. The head bench checks that
+successful cached walks fill normalized 4 KiB frames of a 2 MiB leaf, that an
+Svpbmt NC leaf evaluated in `HM_WALK_EVAL_P0` never fills, and that the
+entries drop when the instruction ends. Every translated strided, indexed and
+segment case of the head bench compares its walks, one by one, with a model of
+the table (page 1 looked up as page 0 resolves, least-recently-used
+replacement), across one, two and three pages, every index width and a third
+element whose first page replaces the entry its second page reads from its
+copy; each launch must use pages answered since the last invalidation, with
+their own frames. Further cases give each 4 KiB page of a 2 MiB leaf its own
+frame, fault on a noncanonical first or second page whose 27-bit page number
+is in the table, and invalidate in a page-0 check holding a hit, in each walk
+wait, after page 0 took a hit and before the arm.
+
+The `vec_vmt` bench checks all six distinct completion pairs, simultaneous
+retirement/completion/flush, pre-edge allocation, generation wrap and random
+lifecycle traffic. The composed formal proof uses the production two-producer
+completion merger; its dropped-completion mutation must produce a safety
+counterexample.
 
 The vector performance goal is a strict win over scalar for every kernel at
 every supported VLEN. `vec_perf_bench_v128`, `vec_perf_bench_v256` and
@@ -1371,6 +1428,20 @@ completion, and frees flushed table entries on the cleanup edge. Both benches
 require an overlapping surviving scalar entry that stays unheld during
 cleanup, a scalar allocation on the cleanup edge, and reuse of a cleaned
 table index on the following edge.
+
+The `vec_page_reuse_test_v128`, `vec_page_reuse_test_v256`, and
+`vec_page_reuse_test_v512` programs run translated strided, indexed and
+segment loads and stores whose element runs reuse earlier page
+translations, under MPRV with MPP = S, and check every loaded element and
+stored byte through scalar accesses: one, two and three pages, a page per
+element, every index width, a third element whose first page replaces the
+entry its second page reads, a 2 MiB leaf, an invalid PTE made valid by a
+store without a fence and retried from `vstart`, a store after write
+permission is removed (which faults and writes nothing), elements
+alternating with an Svpbmt NC page in low BRAM, and an element straddling
+into the noncanonical `0x40_0000_0000` after one at `0xffff_ffc0_0000_0010`
+with the same 27-bit page number. They then print the cycles of five
+back-to-back warm same-page instructions of each form, translated and bare.
 
 The `vec_stride_test_v128`, `vec_stride_test_v256`, and `vec_stride_test_v512`
 programs check strided vector loads and stores: every element width and EMUL
@@ -2002,7 +2073,10 @@ advertising `misa.V=1`.
 source-width traces. `--vector-directed` includes the `misa.V`, vector CSR,
 scalar-result, fractional LMUL, base FP, fused multiply-add, FP comparison,
 FP conversion, cached DDR probe, unit-stride memory, strided memory,
-indexed memory, fault-only-first load, nonzero-`vstart` resumption, integer comparison,
+indexed memory, fault-only-first load, nonzero-`vstart` resumption, uncached memory,
+scalar NC/IO ordering behind cached vector stores, vector PTE publication before
+translated loads without a fence, page translation reuse, posted-store ordering,
+integer comparison,
 widening and narrowing integer, fixed-point, single-width FP, whole-register
 memory, widening FP, permute, reduction, carry/borrow, mask-register,
 integer multiply-add and integer scalar/merge traces. `--vector-segments`
@@ -2383,7 +2457,7 @@ branch flag on the served second slot and requires the packet checker to
 identify that flag. Each anchor must match exactly once, and each case requires
 a counterexample at a named assertion and a saved solver trace.
 
-In the Floating-point and vector memory shard, `test_fp_forward_wake_mutations.py` injects isolated
+In the Floating-point forwarding mutations shard, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
 pipelined scalar FP execution and forward-wake design (`fp_engine_op_class`,
 `fp_forward_wake`, and `rs_divide_gate`). The cases cover opcode-class
@@ -2812,7 +2886,7 @@ and Fast Python Tests jobs locally.
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | BRAM, DDR, and paged DDR |
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |
-| TestRIG vector | Two jobs (`core` and `segment`) at each of VLEN 128, 256, and 512 (six jobs total) on main pushes and pull requests labelled `run-ci`. Across both shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, fused multiply-add, FP comparison, FP conversion, cached DDR probe, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces) against Sail, plus VLEN 128 result-control checks |
+| TestRIG vector | Three jobs (`core`, `segment` and `ext`) at each of VLEN 128, 256, and 512 (nine jobs total) on main pushes and pull requests labelled `run-ci`. Across the three shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, fused multiply-add, FP comparison, FP conversion, cached DDR probe, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, scalar NC/IO ordering behind cached vector stores, vector PTE publication before translated loads without a fence, page translation reuse, posted-store ordering, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces), and all eight RVA23 vector extension traces against Sail, plus VLEN 128 result-control checks |
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) |
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
@@ -3066,9 +3140,9 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The three jobs contain 409 benches and keep the six `cpu_top_*` cases,
+The three jobs contain 413 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
-`directed_traps` in C (215 in A, 180 in B, 14 in C), retaining all 409 tests
+`directed_traps` in C (219 in A, 180 in B, 14 in C), retaining all 413 tests
 exactly once and leaving at least 93 minutes of headroom below the 288-minute
 ceiling in every job.
 
@@ -3079,17 +3153,18 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The
-`vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
+allowance of 60 seconds, pending hosted measurements. The memory-order
+benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
+of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
+60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
-pending hosted measurements. This conservative
-plan changes as follows:
+pending hosted measurements. This conservative plan changes as follows:
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 186.4 | 194.0 | 172.4 |
+| Current (three-way split) | 193.4 | 194.0 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
@@ -3212,6 +3287,16 @@ an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.
 
+The vector head control benches exercise a head mismatch on both the first
+and later cached launch edges, recovery without a duplicate descriptor, and
+completion of an already accepted element while new work remains held. They
+drive the ROB head directly, so they define `FROST_TEST_VEC_HEAD_MISMATCH` to
+drop the system-level check that a started run never sees such a mismatch.
+The five run-hold mutation checks use unrestricted transition witnesses: a
+launch advanced without its head, preparation cancellation or parking without
+the started-run guard, a recaptured index word and a store-data read during a
+hold. The control benches separately reach those launch boundaries from reset.
+
 ### Explicit memory capture groups
 
 The `copy_pair_main_{pairs,steady,chases,dma_cont,dma_periodic,strides}` and
@@ -3228,3 +3313,14 @@ checks write-response occupancy against independent memory handshakes.
 The aggregator bench checks all seven appended counter increments and the
 original indices. The prefetch pause belongs to the cluster event bundle;
 the standalone home reports zero for that field.
+
+The vector memory-order benches also hold a posted store and a second memory
+context through an FP divide and a full flush after retirement. They check
+CSR-pending on every cycle through flag publication, release after completion,
+and byte-exact readback before and after the FP destination overwrite at all
+three supported vector lengths.
+
+The manual coverage matrix gives translation reuse its own vector-program
+part. Its 1,250-second program estimate retains the same allowance as before
+the split, while the state/restart part stays below the 216-minute split
+threshold with room for changes to the other programs.

@@ -143,3 +143,4 @@
 - Added `ldlat_probe`, a load-to-use latency regression over dependent-load rings with translation off and under Sv39
 - Added `GRANT_LAUNCH` and `PREFETCH_PORT` to the coherent L1D: a grant from Idle starts its install lookup in the same cycle, and stream-prefetch residency checks use the hit port
 - Realigned sequential fetch at the fetch-line boundary (`f1_short_win` and F1 word-1 prediction veto) and added the `fetch_align_probe` regression and formal updates
+- Proposed vector memory preparation overlap, successful per-page translation reuse, explicit register reservations, two live memory contexts and posted stores in the vector performance study, which guided their implementation and validation.

@@ -28,16 +28,17 @@
   allocation in its cycle. A table entry younger than that point may stay
   live and unretired for the cycle after the flush and is then freed, as
   the table frees a flushed entry (formal/vec_vmt_formal.sv proves that
-  lifecycle, with the entry keeping its tag). Addresses and
-  ranges are confined to four pages. Each scalar index keeps one address,
-  while a vector range can change until published and after index reuse. The sequence starts anywhere, so tags wrap within a few
-  frames. Two scalar and two table entries (D, V) keep the bounded check
+  lifecycle, with the entry keeping its tag). Scalar addresses and vector
+  page numbers use their full physical widths. An entry's address or range
+  may change until publication and after index reuse. The sequence starts
+  anywhere, so tags wrap within a few frames. Two scalar and two table
+  entries (D, V) keep the bounded check
   tractable; the rule is per pair, and both sizes still give an older and a
   younger neighbour and index reuse.
 
   For every valid scalar entry i and live table entry t older than it in
   program order:
-    p_hold:      atomic, unknown address, unknown range or a shared byte
+    p_hold:      atomic, NC/IO, unknown address, unknown range or a shared byte
                  implies a hold;
   and conversely
     p_no_spurious: a hold has such a cause, with the address and range known
@@ -112,6 +113,10 @@ module vec_hold_rows_formal #(
   wire [PA-1:0] upd_addr = addr_in[upd_idx];
   wire [1:0] upd_size = size_in[upd_idx];
 
+  // NC/IO classification arrives with the address, just as in both scalar queues.
+  (* anyconst *) logic [D-1:0] mmio_c;
+  logic [D-1:0] s_mmio;
+
   // Ghost state
   logic [7:0] gseq, gh;
   logic [D-1:0][7:0] s_seq;
@@ -166,6 +171,7 @@ module vec_hold_rows_formal #(
       gh <= seq_start;
       s_valid <= '0;
       s_ak <= '0;
+      s_mmio <= '0;
       s_valid_p <= '0;
       s_ak_p <= '0;
       s_ak_pp <= '0;
@@ -187,6 +193,7 @@ module vec_hold_rows_formal #(
           s_ak[i] <= 1'b0;
         end else if (upd_mask[i]) begin
           s_ak[i]   <= 1'b1;
+          s_mmio[i] <= mmio_c[i];
           addr_q[i] <= addr_in[i];
           size_q[i] <= size_in[i];
         end
@@ -213,6 +220,7 @@ module vec_hold_rows_formal #(
         end else begin
           s_valid[a1_idx] <= 1'b1;
           s_ak[a1_idx] <= 1'b0;
+          s_mmio[a1_idx] <= 1'b0;
           s_atomic[a1_idx] <= a1_atomic;
           s_block[a1_idx] <= DIRECT_ADDR && a1_block;
           s_seq[a1_idx] <= gseq;
@@ -227,6 +235,7 @@ module vec_hold_rows_formal #(
         end else begin
           s_valid[a2_idx] <= 1'b1;
           s_ak[a2_idx] <= 1'b0;
+          s_mmio[a2_idx] <= 1'b0;
           s_atomic[a2_idx] <= a2_atomic;
           s_block[a2_idx] <= DIRECT_ADDR && a2_block;
           s_seq[a2_idx] <= gseq + 8'd1;
@@ -312,7 +321,7 @@ module vec_hold_rows_formal #(
       .i_rst(rst),
       .i_valid(s_valid),
       .i_tag_flat(tag_flat),
-      .i_atomic(s_atomic),
+      .i_atomic(s_atomic | s_mmio),
       .i_block_flat(s_block),
       .i_head_tag(gh[TW-1:0]),
       .i_upd_valid(!DIRECT_ADDR && upd_en),
@@ -356,9 +365,9 @@ module vec_hold_rows_formal #(
                       rng_hi0[t]) ||
             seg_hit(addr_c[i], size_c[i], s_block[i], rng_v1[t], rng_p1[t], rng_lo1[t], rng_hi1[t]);
         older[i][t] = s_valid[i] && v_live[t] && v_seq[t] < s_seq[i];
-        cause[i][t] = older[i][t] && (s_atomic[i] || !s_ak[i] || !v_known[t] || ovl);
+        cause[i][t] = older[i][t] && (s_atomic[i] || s_mmio[i] || !s_ak[i] || !v_known[t] || ovl);
         cause_settled[i][t] = older[i][t] &&
-            (s_atomic[i] || !ak_settled[i] || !v_known_p[t] || ovl);
+            (s_atomic[i] || s_mmio[i] || !ak_settled[i] || !v_known_p[t] || ovl);
       end
     end
   end
@@ -432,13 +441,20 @@ module vec_hold_rows_formal #(
       // A neighboring sector in the cache block is the sole cause of the hold.
       if (DIRECT_ADDR)
         c_block_neighbor :
-        cover (s_block[0] && hold[0] && !s_atomic[0] && ak_settled[0] && v_known_p[0] &&
+        cover (s_block[0] && hold[0] && !s_atomic[0] && !s_mmio[0] &&
+          ak_settled[0] && v_known_p[0] &&
           older[0][0] && !older[0][1] && rng_v0[0] && !rng_v1[0] &&
           addr_c[0][PA-1:12] == rng_p0[0] &&
           (addr_c[0][11:5] ^ 7'd1) == rng_lo0[0] && rng_lo0[0] == rng_hi0[0] &&
           !seg_hit(
             addr_c[0], size_c[0], 1'b0, rng_v0[0], rng_p0[0], rng_lo0[0], rng_hi0[0]
         ));
+      c_nc_alias_older :
+      cover (s_mmio[0] && ak_settled[0] && v_known_p[0] && v_ret[0] &&
+             older[0][0] && addr_c[0][PA-1:12] != rng_p0[0] && hold[0]);
+      c_nc_younger_only :
+      cover (s_mmio[0] && ak_settled[0] && v_live[0] && !v_ret[0] && !(|older[0]) && !hold[0]);
+      c_nc_address_matures : cover (s_mmio[0] && s_ak[0] && !s_ak_p[0] && older[0][0] && hold[0]);
       // A table entry in slot 1 holds a scalar entry allocated in slot 2.
       c_same_cycle_slot2 : cover (slot2_pair_q && hold[0]);
       // An entry that was held is freed and reallocated behind a younger
@@ -457,7 +473,7 @@ module vec_hold_rows_formal #(
       // whose address has settled, and does not hold it.
       c_late_free :
       cover (rob_order && v_pend[0] && v_known_p[0] && s_valid[0] && ak_settled[0] &&
-             !s_atomic[0] && !hold[0] && (seg_hit(
+             !s_atomic[0] && !s_mmio[0] && !hold[0] && (seg_hit(
           addr_c[0], size_c[0], s_block[0], rng_v0[0], rng_p0[0], rng_lo0[0], rng_hi0[0]
       ) || seg_hit(
           addr_c[0], size_c[0], s_block[0], rng_v1[0], rng_p1[0], rng_lo1[0], rng_hi1[0]
