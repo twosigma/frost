@@ -358,22 +358,24 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 11648,
+      "observed_seconds": 15979,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
         46152220109,
         46209746620
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 11648,
+      "observed_seconds": 12819,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
         46152220109,
         46209746620
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests C": {
       "observed_seconds": 10343,
@@ -382,7 +384,8 @@
         46098319719,
         46152220109,
         46209746620
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Real Programs (Vector crypto interrupts)": {
       "observed_seconds": 9779,
@@ -396,6 +399,16 @@
           }
         }
       ]
+    },
+    "Unit Tests D": {
+      "observed_seconds": 14671,
+      "old_timeout_minutes": 360,
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+    },
+    "Unit Tests E": {
+      "observed_seconds": 15264,
+      "old_timeout_minutes": 360,
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,

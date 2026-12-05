@@ -1,8 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_vector_cover]": {
-    "seconds": 41.0,
-    "source": "local-vector-merged",
+    "seconds": 46.557,
+    "source": "local-vector-retirement",
     "previous_measurements": [
+      {
+        "seconds": 41.0,
+        "source": "local-vector-merged"
+      },
       {
         "seconds": 17.85,
         "source": "ci-46807564232"

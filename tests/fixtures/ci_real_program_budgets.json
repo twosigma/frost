@@ -553,7 +553,7 @@
       "Vector crypto interrupts": 600,
       "Vector programs, scalar comparisons": 500,
       "RVA23 privilege properties": 600,
-      "Vector programs, CSR ordering": 142
+      "Vector programs, CSR ordering": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -592,7 +592,7 @@
       "Zicboz pages": 154,
       "Vector crypto interrupts": 600,
       "RVA23 privilege properties": 600,
-      "Vector programs, CSR ordering": 150
+      "Vector programs, CSR ordering": 600
     }
   },
   "capped_plan_seconds": {

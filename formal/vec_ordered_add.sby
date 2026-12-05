@@ -1,0 +1,33 @@
+[tasks]
+add32_bmc add32 safety
+add64_bmc add64 safety
+add32_cover add32 witness
+add64_cover add64 witness
+
+[options]
+safety: mode bmc
+witness: mode cover
+depth 20
+add32_bmc: timeout 600
+add64_bmc: timeout 3600
+add32_cover: timeout 60
+add64_cover: timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv fp_pipe_lzc.sv vec_ordered_add.sv vec_fma.sv vec_ordered_add_formal.sv
+add64: chparam -set EXP 11 -set FRAC 52 vec_ordered_add_formal
+hierarchy -top vec_ordered_add_formal
+script free_undefined.ys
+prep -top vec_ordered_add_formal
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+vec_ordered_add_formal.sv
+free_undefined.ys
