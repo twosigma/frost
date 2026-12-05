@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_lookup_lookup8_prove]": {
+    "seconds": 0.95,
+    "source": "ci-46807564232"
+  }
+}

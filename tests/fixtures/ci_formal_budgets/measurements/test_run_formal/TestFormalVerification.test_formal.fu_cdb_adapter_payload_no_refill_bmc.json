@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fu_cdb_adapter_payload_no_refill_bmc]": {
+    "seconds": 1.79,
+    "source": "ci-46098319719"
+  }
+}

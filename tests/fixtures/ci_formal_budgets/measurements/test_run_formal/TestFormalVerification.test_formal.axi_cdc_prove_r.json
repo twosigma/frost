@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[axi_cdc_prove_r]": {
+    "seconds": 1.42,
+    "source": "ci-46098319719"
+  }
+}

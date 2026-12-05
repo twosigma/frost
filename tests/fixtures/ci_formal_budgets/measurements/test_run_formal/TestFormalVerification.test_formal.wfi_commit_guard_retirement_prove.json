@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_retirement_prove]": {
+    "seconds": 14.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 7.25,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 9.79,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

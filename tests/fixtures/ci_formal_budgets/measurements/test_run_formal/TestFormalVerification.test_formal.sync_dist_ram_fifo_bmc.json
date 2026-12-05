@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sync_dist_ram_fifo_bmc]": {
+    "seconds": 24.06,
+    "source": "ci-46098319719"
+  }
+}

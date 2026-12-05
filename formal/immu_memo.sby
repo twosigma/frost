@@ -1,11 +1,15 @@
 [tasks]
 bmc
 prove
+cover
 
 [options]
 bmc: mode bmc
+bmc: depth 68
 prove: mode prove
-depth 8
+prove: depth 8
+cover: mode cover
+cover: depth 68
 
 [engines]
 smtbmc boolector
@@ -20,9 +24,11 @@ delete t:dtlb
 hierarchy -top immu
 script free_undefined.ys
 setundef -undriven -anyseq
-opt
+~cover: opt
+cover: opt -keepdc
 prep -top immu
 select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

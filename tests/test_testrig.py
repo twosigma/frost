@@ -86,6 +86,7 @@ wfi = importlib.import_module("testrig.wfi")
 run_stats = importlib.import_module("testrig.run_stats")
 TraceMonitor = run_stats.TraceMonitor
 SAIL_CONFIG = REPO_ROOT / "verif" / "testrig" / "sail_frost.json"
+PRODUCTION_PMA_CONFIG = REPO_ROOT / "verif" / "targets" / "sail_x3_pma.json"
 DEFAULT_VECTOR_LENGTH = 128
 SAVED_TRACES_DIR = REPO_ROOT / "verif" / "testrig" / "traces"
 VECTOR_SOURCE_WIDTH_TRACES = tuple(
@@ -104,6 +105,7 @@ VECTOR_DIRECTED_TRACES = tuple(
         "fp_convert",
         "cached_load",
         "cached_store",
+        "misaligned_ddr",
         "unit_stride",
         "int_compare",
         "strided",
@@ -111,6 +113,10 @@ VECTOR_DIRECTED_TRACES = tuple(
         "fof",
         "vstart_resume",
         "uncached",
+        "scalar_nc_io_order",
+        "prepare_pte_order",
+        "page_reuse",
+        "posted_order",
         "int_widen_narrow",
         "fixed_point",
         "fp_single",
@@ -236,15 +242,21 @@ def write_sail_config(
     sscofpmf: bool = False,
     vlen: int | None = None,
     wfi_mode: bool = False,
+    production_pma: bool = False,
 ) -> Path:
     """Match DDR capacity and apply the selected test-mode overlays.
 
+    `production_pma` selects the declared X3 target's PMAs; it requires its
+    1 GiB aperture and VLEN 256. Injection and device emulation still differ
+    from the physical platform, as the target manifest records.
     `sscofpmf` selects the dedicated Sscofpmf control config filename suffix;
     the vector unit at `vlen` is for the --vector traces, which FROST must be
     built for with -GVECTOR=1 -GVLEN and -GVECTOR_ADVERTISE=1.
     """
     if capacity_log2_bytes not in range(30, 38):
         raise ValueError("DDR capacity must be 1, 2, 4, 8, 16, 32, 64 or 128 GiB")
+    if production_pma and (capacity_log2_bytes != 30 or vlen != 256):
+        raise ValueError("production PMAs require the 1 GiB, VLEN 256 target")
     config = load_sail_json(SAIL_CONFIG)
     if vlen is not None:
         merge_settings(config, load_sail_json(sail_vector_overlay(vlen)))
@@ -252,6 +264,8 @@ def write_sail_config(
         merge_settings(
             config, load_sail_json(SAIL_CONFIG.with_name("sail_frost_wfi.json"))
         )
+    if production_pma:
+        merge_settings(config, load_sail_json(PRODUCTION_PMA_CONFIG))
     ddr_regions = [
         region
         for region in config["memory"]["regions"]
@@ -264,6 +278,8 @@ def write_sail_config(
     suffix = ("_sscofpmf" if sscofpmf else "") + (f"_v{vlen}" if vlen else "")
     if wfi_mode:
         suffix += "_wfi"
+    if production_pma:
+        suffix += "_production"
     path = work_dir / f"sail_frost_ddr{capacity_log2_bytes}{suffix}.json"
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return path
@@ -727,6 +743,7 @@ def run(arguments: argparse.Namespace) -> int:
         sscofpmf=arguments.sscofpmf,
         vlen=arguments.vlen,
         wfi_mode=arguments.wfi,
+        production_pma=arguments.production_pma,
     )
     try:
         plan = prepare_inputs(arguments, work_dir, sail_config)
@@ -977,6 +994,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the command line."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
+        "--production-pma",
+        action="store_true",
+        help="use the declared non-H target's production PMAs (1 GiB, VLEN 256)",
+    )
+    parser.add_argument(
         "--tests",
         type=positive_count,
         default=50,
@@ -1095,7 +1117,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--vector-directed",
         action="store_true",
         help="add directed vector state, scalar-result, fractional LMUL, FP, "
-        "cached DDR, integer comparison, widening/narrowing integer, "
+        "cached DDR, scalar NC/IO ordering, vector PTE ordering, "
+        "integer comparison, widening/narrowing integer, "
         "fixed-point, single-width FP, whole-register memory, "
         "widening FP, permute, reduction, carry/borrow, mask-register, "
         "integer multiply-add and integer scalar/merge traces",
@@ -1162,6 +1185,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="seconds the engine waits for one test's trace (default 600)",
     )
     arguments = parser.parse_args(argv)
+    if arguments.production_pma:
+        if arguments.ddr_capacity_log2_bytes != 30 or arguments.vlen not in (None, 256):
+            parser.error("--production-pma requires 1 GiB DDR and VLEN 256")
+        arguments.vlen = 256
     if arguments.vector_source_widths and arguments.vector is None:
         parser.error("--vector-source-widths requires --vector")
     if arguments.vector_directed and arguments.vector is None:

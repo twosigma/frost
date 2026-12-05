@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result8_prove]": {
+    "seconds": 7.68,
+    "source": "ci-46098319719"
+  }
+}

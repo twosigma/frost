@@ -205,6 +205,13 @@ module vec_hold_rows #(
             ) begin
           p_vhold_new_idx_16_match :
           assert ((new_idx_lo == ref_idx_lo) && (new_idx_hi == ref_idx_hi));
+`ifdef VEC_HOLD_ROWS_NEW_IDX16_COVER
+          c_vhold_new_idx_16_outer_nibbles :
+          cover (new_mask[0] && new_mask[15] && (new_idx_lo == 4'd0) && (new_idx_hi == 4'd15));
+          c_vhold_new_idx_16_mid_nibbles :
+          cover (!(|new_mask[3:0]) && new_mask[6] && new_mask[10] && !(|new_mask[15:12]) &&
+                 (new_idx_lo == 4'd6) && (new_idx_hi == 4'd10));
+`endif
         end
       end
 `endif

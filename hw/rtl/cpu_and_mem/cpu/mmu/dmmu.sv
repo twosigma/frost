@@ -22,7 +22,8 @@
  *
  * Translation uses two registered stages. S1 holds the operation
  * until its DTLB lookup, S1 4 KiB cache lookup, checks, and any walk complete.
- * S2 registers the result and drives every consumer pulse. Hits sustain one
+ * S2 registers the result candidates and drives every consumer pulse. Its PPN
+ * selects from those registered candidates in the same cycle. Hits sustain one
  * operation per cycle. Clean hits on uniform DTLB leaves enter S2 directly
  * from issue; clean 4 KiB leaves that age out of the 16-entry DTLB remain in
  * a 2-way, 128-set (256-entry) distributed-RAM S1 cache that resolves in S1
@@ -154,18 +155,12 @@ module dmmu (
   } s1c_entry_t;
   localparam int unsigned S1cEntryBits = 1 + riscv_pkg::AsidBits + S1cTagBits + PpnBits + 1 + 2 + 5;
 
-  // Partial-flush age test used throughout the back end: entry_tag is younger
-  // than flush_tag, both measured from the ROB head.
+  // Compare tags on each side of the head in parallel. Crossing the head
+  // reverses the unsigned tag order, exactly as the widened age subtraction.
   function automatic logic is_younger(input logic [riscv_pkg::ReorderBufferTagWidth-1:0] entry_tag,
                                       input logic [riscv_pkg::ReorderBufferTagWidth-1:0] flush_tag,
                                       input logic [riscv_pkg::ReorderBufferTagWidth-1:0] head);
-    logic [riscv_pkg::ReorderBufferTagWidth:0] entry_age;
-    logic [riscv_pkg::ReorderBufferTagWidth:0] flush_age;
-    begin
-      entry_age  = {1'b0, entry_tag} - {1'b0, head};
-      flush_age  = {1'b0, flush_tag} - {1'b0, head};
-      is_younger = entry_age > flush_age;
-    end
+    is_younger = (entry_tag > flush_tag) ^ ((entry_tag < head) ^ (flush_tag < head));
   endfunction
 
   // ---------------------------------------------------------------------------
@@ -618,12 +613,14 @@ module dmmu (
       mega_or_giga[e] ? iss_in.va[20:12] : entry_ppn[e][8:0]
     };
   end
-  // Select the lowest-index matching entry's clean, device, and PPN outputs
-  // directly from issue_match via an explicit 3-level priority tree (pairs ->
-  // 3-pair groups -> top) so synthesis never builds a long linear chain.
+  // Select the lowest-index matching entry through pairs, three-pair groups,
+  // and the final group choice. Clean and device verdicts use the whole tree;
+  // S2 captures the PPN groups before their final choice.
   (* keep = "true" *) logic iss_bypass_clean_hit;
   (* keep = "true" *) logic iss_bypass_device_hit;
-  (* keep = "true" *) logic [PpnBits-1:0] bypass_ppn;
+  logic [PpnBits-1:0] bypass_ppn;
+  logic [3*PpnBits-1:0] bypass_ppn_group;
+  logic [2:0] bypass_ppn_select;
   if (Entries == 16) begin : gen_bypass_tree_16
     (* keep = "true" *) logic [7:0] p_any;
     (* keep = "true" *) logic [7:0] p_clean;
@@ -661,6 +658,9 @@ module dmmu (
     assign iss_bypass_device_hit = grp_any[0] ? grp_dev[0] : (grp_any[1] ? grp_dev[1] : grp_dev[2]);
     assign bypass_ppn = grp_any[0] ? grp_ppn[0*PpnBits+:PpnBits] :
         (grp_any[1] ? grp_ppn[1*PpnBits+:PpnBits] : grp_ppn[2*PpnBits+:PpnBits]);
+    assign bypass_ppn_group = grp_ppn;
+    // The final group owns the default PPN even when no entry matches.
+    assign bypass_ppn_select = {!(grp_any[0] || grp_any[1]), !grp_any[0] && grp_any[1], grp_any[0]};
   end else begin : gen_bypass_tree_generic
     logic [Entries-1:0] issue_winner;
     logic [PpnBits-1:0] selected_ppn;
@@ -674,6 +674,8 @@ module dmmu (
       selected_ppn |= {PpnBits{issue_winner[e]}} & entry_eff_ppn[e];
     end
     assign bypass_ppn = selected_ppn;
+    assign bypass_ppn_group = {{(2 * PpnBits) {1'b0}}, selected_ppn};
+    assign bypass_ppn_select = 3'b001;
     assign iss_bypass_clean_hit = |(issue_winner & entry_clean);
     assign iss_bypass_device_hit = |(issue_winner & entry_device);
   end
@@ -792,6 +794,9 @@ module dmmu (
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] s2_tag_q;
   logic [riscv_pkg::XLEN-1:0] s2_va_q;
   logic [PpnBits-1:0] s2_ppn_q;
+  logic [3*PpnBits-1:0] s2_ppn_group_q;
+  logic [PpnBits-1:0] s2_resolve_ppn_q;
+  logic [3:0] s2_ppn_select_q;
   logic s2_pa_q;
   logic s2_is_mmio_q;
   riscv_pkg::data_fault_kind_e s2_fault_q;
@@ -892,6 +897,21 @@ module dmmu (
   end
 `endif
 
+  // Capture each PPN group and its one-hot choice on the same edge. The final
+  // selection follows the registers, so the issue lookup need only select
+  // within a group before capture. S1 resolution is a fourth candidate.
+  // All candidates load even for an empty S2, preserving the output payload
+  // on those cycles as well as the valid load and store packets.
+  assign s2_ppn_q = (s2_resolve_ppn_q & {PpnBits{s2_ppn_select_q[3]}}) |
+      (s2_ppn_group_q[0*PpnBits+:PpnBits] & {PpnBits{s2_ppn_select_q[0]}}) |
+      (s2_ppn_group_q[1*PpnBits+:PpnBits] & {PpnBits{s2_ppn_select_q[1]}}) |
+      (s2_ppn_group_q[2*PpnBits+:PpnBits] & {PpnBits{s2_ppn_select_q[2]}});
+  always_ff @(posedge i_clk) begin
+    s2_ppn_group_q   <= bypass_ppn_group;
+    s2_resolve_ppn_q <= resolve_ppn;
+    s2_ppn_select_q  <= {s1_move, bypass_ppn_select & {3{!s1_move}}};
+  end
+
   // S2 holds an operation for one cycle and its readers wait for s2_valid_q, so
   // the payload loads every cycle and only the valid bit reads the bypass.
   always_ff @(posedge i_clk) begin
@@ -900,7 +920,6 @@ module dmmu (
     else s2_valid_q <= s1_move || iss_can_bypass;
     s2_tag_q <= s1_move ? s1_q.tag : iss_in.tag;
     s2_va_q <= s2_va_next;
-    s2_ppn_q <= s1_move ? resolve_ppn : bypass_ppn;
     s2_pa_q <= s2_pa_next;
     s2_fault_q <= s1_move ? riscv_pkg::data_fault_kind_e'(s2_fault_next) : riscv_pkg::DFAULT_NONE;
     s2_needs_sq_q <= s1_move ? s1_q.needs_sq : iss_in.needs_sq;

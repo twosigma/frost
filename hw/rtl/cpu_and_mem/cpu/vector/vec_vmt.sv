@@ -26,7 +26,10 @@
   freed one cycle after a full flush, or after a partial flush when it is
   younger than the flush tag. The pending per-entry removal is sampled with
   the flush-cycle head and tag; it cannot remove a reused index. Any entry is
-  freed when the memory unit reports it complete. The range is written once,
+  freed by its completion-mask bit. Head completion and a final VMU response
+  may release distinct entries on the same edge; neither takes priority. The
+  producer retains the index until completion, so it cannot name a new
+  generation. The range is written once,
   when it is known, and stays fixed while the entry is live. `gen` advances on
   every allocation of an index.
 
@@ -71,8 +74,8 @@ module vec_vmt #(
     // Each segment as riscv_pkg::vmt_seg_t bits: valid, page, first and last sector
     input  logic                 [SegW-1:0]      i_range_seg0,
     input  logic                 [SegW-1:0]      i_range_seg1,
-    input  logic                                 i_done_valid,
-    input  logic                 [IdxW-1:0]      i_done_idx,
+    // Each bit releases its live owner; independent producers may complete together.
+    input  logic                 [ VMT-1:0]      i_done_mask,
     // The table as the load and store queues see it, and V-O4's term
     output riscv_pkg::vmt_view_t                 o_view,
     output logic                 [ VMT-1:0][1:0] o_gen,
@@ -111,11 +114,10 @@ module vec_vmt #(
       flush_pending_d[t] = live_q[t] && !retired_q[t] && !flush_pending_q[t] &&
           (i_flush_all || (i_flush_en && is_younger(tag_q[t], i_flush_tag, i_head_tag)));
       // Retirement on the flush-sampling edge wins over its pending removal.
-      live_d[t] = live_q[t] && !(flush_pending_q[t] && !retired_q[t]) &&
-                  !(i_done_valid && i_done_idx == IdxW'(t));
+      live_d[t] = live_q[t] && !(flush_pending_q[t] && !retired_q[t]) && !i_done_mask[t];
       // Retired entries cannot be flushed. Quiet depends only on retirement
       // and completion, including a retirement on this edge.
-      retired_d[t] = (retired_q[t] || retiring[t]) && !(i_done_valid && i_done_idx == IdxW'(t));
+      retired_d[t] = (retired_q[t] || retiring[t]) && !i_done_mask[t];
       if (i_alloc_valid && !o_full && o_alloc_idx == IdxW'(t)) begin
         live_d[t] = 1'b1;
       end
@@ -126,10 +128,10 @@ module vec_vmt #(
   // live, unretired and not awaiting cleanup, and carries the commit tag.
   logic [VMT-1:0] held_if_none, held_if_commit;
   for (genvar t = 0; t < VMT; t++) begin : gen_quiet_terms
-    assign held_if_none[t] = retired_q[t] && !(i_done_valid && i_done_idx == IdxW'(t));
+    assign held_if_none[t] = retired_q[t] && !i_done_mask[t];
     assign held_if_commit[t] = (retired_q[t] ||
                                 (live_q[t] && !flush_pending_q[t] && tag_q[t] == i_commit_tag)) &&
-                               !(i_done_valid && i_done_idx == IdxW'(t));
+                               !i_done_mask[t];
   end
   (* keep = "true" *)logic quiet_if_none;
   (* keep = "true" *)logic quiet_if_commit;
@@ -169,6 +171,7 @@ module vec_vmt #(
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !i_rst) begin
+      p_vmt_done_live : assert ((i_done_mask & ~live_q) == '0);
       p_vmt_alloc_not_full : assert (!(i_alloc_valid && o_full));
       p_vmt_alloc_not_flushed : assert (!(i_alloc_valid && i_flush_all));
       p_vmt_quiet_cofactors :
@@ -184,4 +187,22 @@ module vec_vmt #(
   end
   assign o_gen = gen_q;
 
+endmodule
+
+// Shared by the production unit and the table's lifecycle proof. Completion
+// pulses have independent owners; ORing decoded masks preserves both pulses.
+module vec_vmt_completion #(
+    localparam int VMT = riscv_pkg::VmtDepth,
+    localparam int IW  = $clog2(VMT)
+) (
+    input logic i_head_valid,
+    input logic [IW-1:0] i_head_idx,
+    input logic i_mem_valid,
+    input logic [IW-1:0] i_mem_idx,
+    output logic [VMT-1:0] o_done_mask
+);
+  for (genvar t = 0; t < VMT; t++) begin : gen_done
+    assign o_done_mask[t] = (i_head_valid && i_head_idx == IW'(t)) ||
+                            (i_mem_valid && i_mem_idx == IW'(t));
+  end
 endmodule

@@ -1,0 +1,30 @@
+[tasks]
+bmc
+bmc_vector
+bmc_vector_registered
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv
+read_verilog -formal -D SYNTHESIS -D DISPATCH_EXCEPTION_LOCAL_PROOF -sv dispatch.sv
+chparam -set QUEUED_RESTART_CHECK 1 dispatch
+bmc_vector: chparam -set VECTOR 1 dispatch
+bmc_vector_registered: chparam -set VECTOR 1 -set REGISTERED_QUEUE_CLASSES 1 dispatch
+hierarchy -top dispatch
+script free_undefined.ys
+prep -top dispatch
+select -assert-count 1 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 1 t:$check r:FLAVOR=assume %i
+bmc_vector: select -assert-count 1 t:$check r:FLAVOR=assume %i
+bmc_vector_registered: select -assert-count 2 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.sv
+free_undefined.ys

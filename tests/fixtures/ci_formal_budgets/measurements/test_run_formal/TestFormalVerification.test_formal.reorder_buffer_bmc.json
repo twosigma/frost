@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[reorder_buffer_bmc]": {
+    "seconds": 3962.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 2484.5,
+        "source": "ci-46749865194"
+      }
+    ]
+  }
+}

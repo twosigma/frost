@@ -576,6 +576,111 @@ static NOINLINE void popcount_v(void)
 {
     popcount_u64_rvv(output.u64, (const uint64_t *) a64, N);
 }
+
+/* Expose aliases without changing the compiler's original callback layout.
+ * Strong string callbacks live in the appended section. The linker retains
+ * these original slots through their layout aliases. */
+__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v\n"
+        ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout\n"
+        ".set compare_v_layout, compare_v\n"
+        ".set strlen_v_layout, strlen_v\n"
+        ".set strchr_v_layout, strchr_v\n"
+        ".set strcpy_v_layout, strcpy_v\n"
+        ".globl vstr_text, vstr_equal_text, vstr_output, vstr_length\n"
+        ".set vstr_text, text\n"
+        ".set vstr_equal_text, equal_text\n"
+        ".set vstr_output, output\n"
+        ".set vstr_length, length\n");
+
+/* Keep the new cases and their names outside the original code/data slots. */
+static const char short_names[3][8][16] __attribute__((section(".vstr_early.names"))) = {
+    {"strlen_16",
+     "strchr_miss_16",
+     "strcpy_16",
+     "memcmp_equal_16",
+     "memcmp_first_16",
+     "memcmp_last_16",
+     "strchr_last_16",
+     "strchr_first_16"},
+    {"strlen_32",
+     "strchr_miss_32",
+     "strcpy_32",
+     "memcmp_equal_32",
+     "memcmp_first_32",
+     "memcmp_last_32",
+     "strchr_last_32",
+     "strchr_first_32"},
+    {"strlen_64",
+     "strchr_miss_64",
+     "strcpy_64",
+     "memcmp_equal_64",
+     "memcmp_first_64",
+     "memcmp_last_64",
+     "strchr_last_64",
+     "strchr_first_64"},
+};
+
+static __attribute__((noinline, section(".vstr_early.workloads"))) unsigned
+bench_short_workloads(void)
+{
+    length = 16;
+    memset(text, 'a', sizeof text);
+    text[16] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair(short_names[0][0], strlen_s, strlen_v, &output, 8, 0);
+    bench_pair(short_names[0][1], strchr_s, strchr_v, &output, 8, 0);
+    bench_pair(short_names[0][2], strcpy_s, strcpy_v, &output, 17, 0);
+    bench_pair(short_names[0][3], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'b';
+    bench_pair(short_names[0][4], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[15] = 'b';
+    bench_pair(short_names[0][5], compare_s, compare_v, &output, 8, 0);
+    text[15] = 'z';
+    bench_pair(short_names[0][6], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 'z';
+    bench_pair(short_names[0][7], strchr_s, strchr_v, &output, 8, 0);
+
+    length = 32;
+    memset(text, 'a', sizeof text);
+    text[32] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair(short_names[1][0], strlen_s, strlen_v, &output, 8, 0);
+    bench_pair(short_names[1][1], strchr_s, strchr_v, &output, 8, 0);
+    bench_pair(short_names[1][2], strcpy_s, strcpy_v, &output, 33, 0);
+    bench_pair(short_names[1][3], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'b';
+    bench_pair(short_names[1][4], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[31] = 'b';
+    bench_pair(short_names[1][5], compare_s, compare_v, &output, 8, 0);
+    text[31] = 'z';
+    bench_pair(short_names[1][6], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 'z';
+    bench_pair(short_names[1][7], strchr_s, strchr_v, &output, 8, 0);
+
+    length = 64;
+    memset(text, 'a', sizeof text);
+    text[64] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair(short_names[2][0], strlen_s, strlen_v, &output, 8, 0);
+    bench_pair(short_names[2][1], strchr_s, strchr_v, &output, 8, 0);
+    bench_pair(short_names[2][2], strcpy_s, strcpy_v, &output, 65, 0);
+    bench_pair(short_names[2][3], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'b';
+    bench_pair(short_names[2][4], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[63] = 'b';
+    bench_pair(short_names[2][5], compare_s, compare_v, &output, 8, 0);
+    text[63] = 'z';
+    bench_pair(short_names[2][6], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 'z';
+    bench_pair(short_names[2][7], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 0;
+    strchr_v();
+    return bench_failures() + (output.u64[0] != 0);
+}
+
 unsigned bench_workloads(void)
 {
     for (size_t i = 0; i < N; i++) {
@@ -656,7 +761,7 @@ unsigned bench_workloads(void)
     bench_pair("dot_f16_fwma_n64", dot_halfwide_s, dot_halfwide_v, &output, 4, 0);
     bench_pair("dot_f16_widen_n64", dot_halfwide_s, dot_halfconvert_v, &output, 4, 0);
     bench_pair("popcount_u64_n64", popcount_s, popcount_v, &output, N * 8, 0);
-    return bench_failures();
+    return bench_short_workloads();
 }
 
 #ifdef VEC_PERF_FP_SHAPES

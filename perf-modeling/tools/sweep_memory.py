@@ -191,7 +191,9 @@ def controller_probe(
     ideal = min(1.0, channels / interval)
     throughput = (transactions - 1) / (completed[-1] - completed[0])
     return {
-        "configuration": dataclasses.asdict(config),
+        "configuration": model.configuration_record(
+            config, include_null_write_latency=True
+        ),
         "transactions": transactions,
         "measurement": "finite_response_window",
         "cycles": loop.cycle,

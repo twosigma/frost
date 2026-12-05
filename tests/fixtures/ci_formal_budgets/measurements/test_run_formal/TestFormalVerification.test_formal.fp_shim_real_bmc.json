@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_real_bmc]": {
+    "seconds": 9.86,
+    "source": "local-sby-additions"
+  }
+}

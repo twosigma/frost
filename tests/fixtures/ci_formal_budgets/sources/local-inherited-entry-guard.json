@@ -1,0 +1,6 @@
+{
+  "local-inherited-entry-guard": {
+    "description": "Successful unbounded entry-source guard proof in the pinned frost image on 2026-12-03; records the previously missing inherited task measurement.",
+    "sby_sha256": "6ca40c8525935846400ee227242b101c9cf54f6e4de151f3b05b9e88836c130b"
+  }
+}

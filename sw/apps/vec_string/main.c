@@ -18,23 +18,24 @@
  * Vector memcpy, memmove, memset, memcmp, strlen, strchr and strcpy in the
  * style C libraries use (string_rvv.S), checked against scalar references
  * for every length 0..300 at several source and destination alignments,
- * with guard bytes around each destination. The string routines also run
- * on strings whose NUL is the last byte of the last mapped page, which
- * only passes if their over-reads use fault-only-first loads.
+ * with guard bytes around each destination and directed longer tails. The
+ * string routines also run on strings whose NUL is the last byte of the last
+ * mapped page, which only passes if their over-reads use fault-only-first loads. Bounded
+ * comparisons also end at that boundary without reading beyond their count.
  */
 
 #include "vec_test.h"
 
-void *memcpy_rvv(void *dst, const void *src, size_t n);
-void *memmove_rvv(void *dst, const void *src, size_t n);
-void *memset_rvv(void *dst, int c, size_t n);
-int memcmp_rvv(const void *a, const void *b, size_t n);
-size_t strlen_rvv(const char *s);
-char *strchr_rvv(const char *s, int c);
-char *strcpy_rvv(char *dst, const char *src);
+#include "string_rvv.h"
 
-/* Build with -DVT_QUICK for RTL simulation: lengths step by 7 instead of 1
- * (about 60 million instructions become about 18 million). */
+/* Exercise the callable ABI entries as well as the shared inline front end. */
+extern int memcmp_rvv_entry(const void *, const void *, size_t) __asm__("memcmp_rvv");
+extern size_t strlen_rvv_entry(const char *) __asm__("strlen_rvv");
+extern char *strchr_rvv_entry(const char *, int) __asm__("strchr_rvv");
+extern char *strcpy_rvv_entry(char *, const char *) __asm__("strcpy_rvv");
+
+/* Build with -DVT_QUICK for RTL simulation: lengths step by 7 instead of 1.
+ * Directed dispatch and strip-boundary checks run in both selections. */
 #ifdef VT_QUICK
 #define LSTEP 7
 #else
@@ -176,6 +177,65 @@ static void test_strings(void)
     }
 }
 
+/* Keep dispatch and strip boundaries in the quick RTL selection as well. */
+static void test_dispatch_edges(void)
+{
+    static const unsigned lengths[] = {0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   16,  17,
+                                       31,  32,  33,  63,  64,  65,  71,  72,  73,  79,  80,  81,
+                                       119, 120, 121, 127, 128, 129, 255, 256, 257, 258, 259, 260,
+                                       261, 262, 263, 264, 265, 383, 384, 385, 511, 512, 513};
+    for (unsigned li = 0; li < sizeof lengths / sizeof lengths[0]; li++) {
+        unsigned n = lengths[li];
+        for (unsigned off = 0; off < 8; off++) {
+            uint8_t *s = a_ + 16 + off;
+            memset(s, 0x80, n);
+            s[n] = 0;
+            memset(b_, 0x77, sizeof b_);
+            VT_EQ(strlen_rvv((char *) s), n, "strlen dispatch edge");
+            VT_EQ(strlen_rvv_entry((char *) s), n, "strlen callable entry");
+            VT_EQ(strchr_rvv_entry((char *) s, 0x100), s + n, "strchr callable entry");
+            VT_EQ(strchr_rvv((char *) s, 0x100), s + n, "strchr converted NUL");
+            VT_EQ(strchr_rvv((char *) s, -128), n ? s : 0, "strchr unsigned hit");
+            VT_EQ(strchr_rvv((char *) s, 0x181), 0, "strchr unsigned miss");
+            memset(b_, 0x77, sizeof b_);
+            VT_EQ(strcpy_rvv((char *) b_ + 16 + off, (char *) s),
+                  b_ + 16 + off,
+                  "strcpy dispatch return");
+            VT_EQ(memcmp(b_ + 16 + off, s, n + 1), 0, "strcpy dispatch contents");
+            VT_EQ(b_[15 + off], 0x77, "strcpy dispatch leading guard");
+            VT_EQ(b_[17 + off + n], 0x77, "strcpy dispatch trailing guard");
+            VT_EQ(strcpy_rvv_entry((char *) b_ + 16 + off, (char *) s),
+                  b_ + 16 + off,
+                  "strcpy callable return");
+            VT_EQ(memcmp(b_ + 16 + off, s, n + 1), 0, "strcpy callable contents");
+        }
+        memset(a_, 0x80, sizeof a_);
+        memcpy(b_, a_, sizeof a_);
+        b_[n] = 0x7f;
+        VT_EQ(memcmp_rvv(a_, b_, n), 0, "memcmp ignores bytes beyond count");
+        b_[n] = 0x80;
+        for (unsigned pos = 0; pos < n; pos++) {
+            b_[pos] = pos & 1 ? 0 : 0xff;
+            VT_EQ(memcmp_rvv(a_, b_, n),
+                  (unsigned long) (long) (0x80 - b_[pos]),
+                  "memcmp aligned first difference");
+            b_[pos] = 0x80;
+        }
+    }
+    memset(a_, 0x80, sizeof a_);
+    memcpy(b_, a_, sizeof a_);
+    b_[7] = 0;
+    b_[8] = 0xff;
+    VT_EQ(memcmp_rvv(a_, b_, 256), 128, "memcmp first differing word");
+    b_[1] = 0xff;
+    VT_EQ(memcmp_rvv(a_, b_, 256), (unsigned long) -127l, "memcmp first differing byte");
+    /* Zero length must not dereference either argument. */
+    VT_EQ(memcmp_rvv(0, 0, 0), 0, "memcmp zero length");
+    VT_EQ(memcmp_rvv_entry(0, 0, 0), 0, "memcmp callable zero length");
+    b_[0] = 1;
+    VT_EQ(memcmp_rvv_entry(a_, b_, 8), 127, "memcmp callable difference");
+}
+
 /* The NUL is the last byte of the last mapped page: a plain vle8 over-read
  * would fault; fault-only-first must not. */
 static void test_page_end(void)
@@ -192,7 +252,13 @@ static void test_page_end(void)
         VT_EQ(memcmp(b_ + 8, s, len + 1), 0, "strcpy at the page end");
         VT_EQ(b_[8 + len + 1], 0x33, "strcpy guard at the page end");
     }
-    VT_EQ(vt_trap_count, 0, "no trap from string over-reads");
+    static const unsigned counts[] = {
+        0, 1, 7, 8, 9, 127, 128, 129, 255, 256, 257, 264, 384, 512, 513};
+    for (unsigned i = 0; i < sizeof counts / sizeof counts[0]; i++) {
+        uint8_t *s = end - counts[i];
+        VT_EQ(memcmp_rvv(s, s, counts[i]), 0, "memcmp at the page end");
+    }
+    VT_EQ(vt_trap_count, 0, "no trap from bounded or string reads");
 }
 
 int main(void)
@@ -205,6 +271,7 @@ int main(void)
     test_memset();
     test_memcmp();
     test_strings();
+    test_dispatch_edges();
     test_page_end();
 
     return vt_finish("vec_string");

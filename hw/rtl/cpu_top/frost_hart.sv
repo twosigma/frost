@@ -203,6 +203,9 @@ module frost_hart #(
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high, instruction_pc_metadata_served_high;
   logic fetch_replay_consume, fetch_live_claim, pipeline_stall;
+  logic provider_q;
+  logic [1:0] fetch_word1_ready;
+  logic fetch_need_word1;
   logic fence_i_sync_req, fence_i_sync_done, fence_i_flush;
   logic [7:0] high_fetch_pc_metadata_by_parity, bram_fetch_pc_metadata_by_parity;
   logic [3:0] high_fetch_pc_pairability_by_parity, bram_fetch_pc_pairability_by_parity;
@@ -405,6 +408,7 @@ module frost_hart #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
+      .i_instr_word1_ready(fetch_word1_ready[provider_q]),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
       .i_instr_fault1(instruction_fault1),
@@ -412,6 +416,7 @@ module frost_hart #(
       .i_served_high(instruction_served_high),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(fetch_live_claim),
+      .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
@@ -544,17 +549,51 @@ module frost_hart #(
   logic [1:0] fetch_bank, fetch_valid;
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
-  logic provider_q;
+  // Independent select copies keep drain and BTB validation input muxes local.
+  (* max_fanout = 16, keep = "true" *)logic provider_ctl_q;
+  (* max_fanout = 16, keep = "true" *)logic provider_btb_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) provider_q <= 1'b0;
-    else provider_q <= fetch_pa0_is_cached;
+    if (i_rst) begin
+      provider_q <= 1'b0;
+      provider_ctl_q <= 1'b0;
+      provider_btb_q <= 1'b0;
+    end else begin
+      provider_q <= fetch_pa0_is_cached;
+      provider_ctl_q <= fetch_pa0_is_cached;
+      provider_btb_q <= fetch_pa0_is_cached;
+    end
   end
   assign instruction_valid = (provider_q == fetch_pa0_is_cached) &&
       fetch_valid[provider_q] && !i_fatal_error;
-  assign instruction = fetch_instr[provider_q];
+  for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
+    if ((bit_index % 16) < 2) begin : gen_length
+      assign instruction[bit_index] = fetch_instr[provider_ctl_q][bit_index];
+    end else if ((bit_index % 16) <= 6 || (bit_index % 16) >= 13) begin : gen_opcode
+      assign instruction[bit_index] = fetch_instr[provider_btb_q][bit_index];
+    end else begin : gen_payload
+      assign instruction[bit_index] = fetch_instr[provider_q][bit_index];
+    end
+  end
   assign instruction_high = fetch_instr[1];
   assign instruction_window_high = provider_q;
-  assign instruction_sideband = fetch_sideband[provider_q];
+  for (
+      genvar bit_index = 0; bit_index < riscv_pkg::ImemFetchSidebandWidth; bit_index++
+  ) begin : gen_sideband_select
+    localparam int WordBit = bit_index % riscv_pkg::ImemSidebandWidth;
+    if (WordBit == riscv_pkg::ImemSbAllowsSlot2AfterLo ||
+        WordBit == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
+        WordBit == riscv_pkg::ImemSbSlot2StartValidLo ||
+        WordBit == riscv_pkg::ImemSbSlot2StartValidHi) begin : gen_drain
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q][bit_index];
+    end else if (WordBit == riscv_pkg::ImemSbIsCompressedLo ||
+                 WordBit == riscv_pkg::ImemSbIsCompressedHi ||
+                 WordBit == riscv_pkg::ImemSbIsIndirectLo ||
+                 WordBit == riscv_pkg::ImemSbIsIndirectHi) begin : gen_validation
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q][bit_index];
+    end else begin : gen_payload
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_q][bit_index];
+    end
+  end
   assign instruction_pc_metadata = {
     instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbPairableNativeHi],
     instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbPairableCompressedHi],
@@ -580,8 +619,8 @@ module frost_hart #(
   assign {instruction_served_prev_word_high, instruction_served_prev_word_low} = served_prev;
   assign {instruction_served_prev_word_valid_high, instruction_served_prev_word_valid_low} =
       served_prev_valid;
-  assign instruction_fault0 = served_fault0[provider_q];
-  assign instruction_fault1 = served_fault1[provider_q];
+  assign instruction_fault0 = served_fault0[provider_ctl_q];
+  assign instruction_fault1 = served_fault1[provider_ctl_q];
   assign instruction_fault0_page = served_page0[provider_q];
   assign instruction_fault1_page = served_page1[provider_q];
   wire normal_fetch_invalidate = fence_i_flush ||
@@ -600,6 +639,7 @@ module frost_hart #(
       .i_pa0(fetch_pa0),
       .i_pa1(fetch_pa1),
       .i_pa_valid(fetch_pa_valid),
+      .i_need_word1(fetch_need_word1),
       .i_fault0(fetch_fault0),
       .i_fault0_page(fetch_fault0_page),
       .i_fault1(fetch_fault1),
@@ -622,6 +662,7 @@ module frost_hart #(
       .o_served_fault0_page(served_page0[0]),
       .o_served_fault1(served_fault1[0]),
       .o_served_fault1_page(served_page1[0]),
+      .o_instr_word1_ready(fetch_word1_ready[0]),
       .o_instr_valid(fetch_valid[0]),
       .o_instr_valid_next(),
       .i_invalidate(normal_fetch_invalidate),
@@ -652,6 +693,7 @@ module frost_hart #(
       .i_pa0(fetch_pa0),
       .i_pa1(fetch_pa1),
       .i_pa_valid(fetch_pa_valid),
+      .i_need_word1(fetch_need_word1),
       .i_fault0(fetch_fault0),
       .i_fault0_page(fetch_fault0_page),
       .i_fault1(fetch_fault1),
@@ -674,6 +716,7 @@ module frost_hart #(
       .o_served_fault0_page(served_page0[1]),
       .o_served_fault1(served_fault1[1]),
       .o_served_fault1_page(served_page1[1]),
+      .o_instr_word1_ready(fetch_word1_ready[1]),
       .o_instr_valid(fetch_valid[1]),
       .o_instr_valid_next(),
       .i_invalidate(fence_i_flush),

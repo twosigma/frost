@@ -1131,7 +1131,10 @@ def test_optional_predecode_metadata_uses_scalar_overlay() -> None:
         REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
     ).read_text()
     assert "o_fetch_redirect        <= |npc_sel[5:1];" in fetch_pc_decoupled
-    assert "o_fetch_cached_retarget <= |npc_sel[5:1];" in fetch_pc_decoupled
+    assert (
+        "o_fetch_cached_retarget <= (|npc_sel[5:1]) || collapsed_boundary_retarget;"
+        in fetch_pc_decoupled
+    )
     if_stage_files = (
         REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.f"
     ).read_text()
@@ -1600,8 +1603,8 @@ def test_step_arm_state_is_declared_before_first_use() -> None:
     first_uses = {
         "step_armed_q": "csr_debug_mode || step_armed_q",
         "step_armed_rob_q": "widen_commit_ok && !step_armed_rob_q",
-        "step_done_q": "step_done_set || step_done_q",
-        "step_done_set": "step_done_set || step_done_q",
+        "step_done_q": "step_done_set, step_done_q",
+        "step_done_set": "step_done_set, step_done_q",
     }
     for signal, first_use in first_uses.items():
         declarations = list(re.finditer(rf"\blogic\s+{signal}\s*;", cpu))
@@ -3167,13 +3170,13 @@ def test_x3_rejects_disabling_vector(
     assert "--no-vector is only supported for vcu118" in capsys.readouterr().err
 
 
-def test_vcu118_default_build_inputs_unchanged_from_main(
+def test_vcu118_default_build_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Prove the default VCU118 build inputs stay identical to origin/main."""
+    """Check the default VCU118 build inputs and scalar selection."""
     import hashlib
 
-    # Exact SHA-256 digests of the default VCU118 XDC and DTS on origin/main.
+    # Exact SHA-256 digests of the default VCU118 XDC and DTS.
     assert (
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
@@ -3184,7 +3187,7 @@ def test_vcu118_default_build_inputs_unchanged_from_main(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/dts/frost_vcu118.dts").read_bytes()
         ).hexdigest()
-        == "9715afd4bfcdb81cd4dc994e974761742ae5385d06e2002a424172ef6925f694"
+        == "ee272a1a19643ed8d905e5a149cd7d79573c3e4bedaa094f751716a39a7ebda2"
     )
     assert fpga_build.BOARD_CONFIG["vcu118"] == {
         "clock_freq": 200000000,

@@ -57,6 +57,7 @@ module if_prediction_walk_past_formal (
   (* anyseq *) logic [1:0][XLEN-3:0] served_word;
   (* anyseq *) logic provider_q;
   (* anyseq *) logic raw_instr_valid;
+  (* anyseq *) logic i_instr_word1_ready;
   (* anyseq *) logic i_instr_fault0;
   (* anyseq *) logic i_instr_fault0_page;
   (* anyseq *) logic i_instr_fault1;
@@ -192,6 +193,14 @@ module if_prediction_walk_past_formal (
   logic [4:1] restore_arm;
   logic [1:0] backing_hit, backing_return, backing_return_by_size;
   logic [1:0][riscv_pkg::PhysAddrBits-2:0] backing_target, backing_target_by_size;
+  logic [XLEN-1:0] if_pc;
+  logic fetch_replay_consume;
+  logic fetch_need_word1;
+  logic fetch_pa_valid;
+  logic fetch_fault0;
+  logic fetch_redirect;
+  logic fetch_cached_retarget;
+  logic tage_hist_push;
 
 `ifdef PREDICTOR_FETCH_CONTRACT
   predictor_fetch_contract contract (
@@ -240,6 +249,7 @@ module if_prediction_walk_past_formal (
       .i_served_prev_word_high(served_word[1] - 1'b1),
       .i_served_prev_word_valid_high(|served_word[1]),
       .i_instr_valid,
+      .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
       .i_instr_fault1,
@@ -265,19 +275,20 @@ module if_prediction_walk_past_formal (
       .i_pd_redirect_ras_link('0),
       .i_pd_backing_refresh(1'b0),
       .i_pd_backing_refresh_pc('0),
-      .o_pc(),
-      .o_fetch_replay_consume(),
+      .o_pc(if_pc),
+      .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(),
+      .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(),
       .o_fetch_pa1(),
-      .o_fetch_pa_valid(),
-      .o_fetch_fault0(),
+      .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(),
       .o_fetch_fault1(),
       .o_fetch_fault1_page(),
       .o_fetch_line_after_ok(),
-      .o_fetch_redirect(),
-      .o_fetch_cached_retarget(),
+      .o_fetch_redirect(fetch_redirect),
+      .o_fetch_cached_retarget(fetch_cached_retarget),
       .o_fetch_pa_hold(),
       .o_fetch_pa_hold_copy(),
       .i_fetch_translation_active,
@@ -320,7 +331,7 @@ module if_prediction_walk_past_formal (
       .i_tage_train_alt_taken(1'b0),
       .i_tage_train_taken(1'b0),
       .i_tage_train_mispredicted(1'b0),
-      .o_tage_hist_push(),
+      .o_tage_hist_push(tage_hist_push),
       .o_tage_hist_restore_arm(restore_arm),
       .o_tage_fetch_path_bits(),
       .o_tage_slot_valid(),
@@ -329,7 +340,78 @@ module if_prediction_walk_past_formal (
       .o_tage_lookup_hist()
   );
 
+`ifdef IF_FETCH_WIDTH_PROOF
+  // Single-provider harness model of fetch_provider's request logic (ask_load /
+  // retarget_now in fetch_provider.sv) driven directly by if_stage's output
+  // ports, with zero new assumptions. Multi-provider provider_handoff is
+  // omitted and provider valid is tied to i_instr_valid; safety against
+  // uncertified replies is independently enforced for any provider behavior by
+  // p_width_boundary_complete_certified. Whenever if_stage holds a complete
+  // boundary request matching the modeled held ask without an imminent
+  // retarget/reload, the modeled held-width register must already be set.
+  logic [XLEN-1:0] f_prov_ask_q;
+  logic [XLEN-1:0] f_prov_pc_prev_q;
+  logic f_prov_accepted_prev_q;
+  logic f_prov_pa_valid_q;
+  logic f_prov_need_word1_q;
+  logic f_prov_fault0_q;
+  logic f_prov_past_valid = 1'b0;
+
+  logic f_prov_retarget_now;
+  logic f_prov_ask_load;
+  assign f_prov_retarget_now =
+      (!f_prov_accepted_prev_q && !fetch_replay_consume && (if_pc != f_prov_pc_prev_q)) ||
+      fetch_cached_retarget ||
+      (!i_instr_valid && f_prov_fault0_q && (if_pc != f_prov_ask_q));
+  assign f_prov_ask_load = i_instr_valid || f_prov_retarget_now || !f_prov_pa_valid_q;
+
+  always_ff @(posedge i_clk) begin
+    f_prov_past_valid <= 1'b1;
+    if (i_reset) begin
+      f_prov_ask_q           <= '0;
+      f_prov_pc_prev_q       <= '0;
+      f_prov_accepted_prev_q <= 1'b0;
+      f_prov_pa_valid_q      <= 1'b0;
+      f_prov_need_word1_q    <= 1'b0;
+      f_prov_fault0_q        <= 1'b0;
+    end else begin
+      f_prov_pc_prev_q       <= if_pc;
+      f_prov_accepted_prev_q <= i_instr_valid;
+      if (fence_i_flush) f_prov_pa_valid_q <= 1'b0;
+      else if (f_prov_ask_load) f_prov_pa_valid_q <= fetch_pa_valid;
+      if (f_prov_ask_load) begin
+        f_prov_ask_q        <= if_pc;
+        f_prov_need_word1_q <= fetch_need_word1;
+        f_prov_fault0_q     <= fetch_fault0;
+      end
+    end
+
+    if (f_prov_past_valid && !i_reset) begin
+      if (($past(i_reset) || fetch_cached_retarget || tage_hist_push) && (&if_pc[4:2])) begin
+        p_width_entry_boundary_need_word1 : assert (fetch_need_word1);
+      end
+      if ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&
+          (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win &&
+          !i_instr_valid && !f_prov_retarget_now && f_prov_pa_valid_q &&
+          (f_prov_ask_q == u_if_stage.f1_req_q.pc)) begin
+        p_width_provider_held_need_word1 : assert (f_prov_need_word1_q);
+      end
+      c_width_collapsed_boundary_retarget :
+      cover (fetch_cached_retarget && !fetch_redirect && (&if_pc[4:2]) && fetch_need_word1 &&
+             !f_prov_need_word1_q && !i_instr_valid && (f_prov_ask_q == if_pc));
+      c_width_provider_held_need_word1 :
+      cover ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&
+             (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win &&
+             !i_instr_valid && !f_prov_retarget_now && f_prov_pa_valid_q &&
+             (f_prov_ask_q == u_if_stage.f1_req_q.pc) && f_prov_need_word1_q);
+    end
+  end
+`endif
+
 `ifdef PREDICTOR_FETCH_CONTRACT
+  `define FETCH_QUEUE_SOURCE_CHECKS
+`endif
+`ifdef FETCH_QUEUE_SOURCE_CHECKS
   // Relate the parcel bytes and their predecode sideband fields across every
   // occupied entry of the decoupled parcel queue.
   localparam int unsigned FParcelBits =
@@ -379,6 +461,34 @@ module if_prediction_walk_past_formal (
           (u_if_stage.u_parcel_queue.bank_free_q[b] ==
            (5'(wr_off) < (5'd16 - q_cnt)));
     end
+    queue_source_ok = queue_source_ok &&
+        (u_if_stage.u_parcel_queue.q_thermo_q == ((16'h0001 << q_cnt) - 1'b1)) &&
+        (u_if_stage.u_parcel_queue.q_low_oh_q == (4'b0001 << q_cnt));
+    for (int b = 0; b < 4; b++) begin
+      logic [2:0] occupied;
+      occupied = '0;
+      for (int k = 0; k < 16; k++) begin
+        if (k < q_cnt && 2'(q_head + 4'(k)) == 2'(b)) occupied += 3'd1;
+      end
+      queue_source_ok = queue_source_ok &&
+          (u_if_stage.u_parcel_queue.bank_cnt_q[b] == (5'b00001 << occupied));
+    end
+    for (int k = 0; k < 4; k++) begin
+      logic [3:0] idx;
+      logic [FParcelBits:0] entry;
+      logic [4:0] control;
+      idx = q_head + 4'(k);
+      entry = u_if_stage.u_parcel_queue.ring_q[idx[1:0]][idx[3:2]];
+      control = {
+        entry[FParcelBits-16+:2] != 2'b11,
+        entry[riscv_pkg::PhysAddrBits+5],
+        entry[FParcelBits-17],
+        entry[FParcelBits-18],
+        entry[FParcelBits]
+      };
+      if (k < q_cnt)
+        queue_source_ok = queue_source_ok && (u_if_stage.u_parcel_queue.head_ctl_q[k] == control);
+    end
     for (int k = 0; k < 16; k++) begin
       logic [3:0] idx;
       idx = q_head + 4'(k);
@@ -424,6 +534,7 @@ module if_prediction_walk_past_formal (
   end
 `endif
 
+  `undef FETCH_QUEUE_SOURCE_CHECKS
 endmodule : if_prediction_walk_past_formal
 
 // verilog_lint: waive module-filename

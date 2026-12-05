@@ -309,6 +309,18 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),if_fetch_provider_tb)
+# Coupled IF-stage + cached fetch_provider boundary-width integration bench
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_block_ram.sv \
+        $(ROOT)/hw/rtl/lib/stall_capture_reg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode_line.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv
+VERILOG_SOURCES := $(ROOT)/hw/sim/if_fetch_provider_tb.sv
 else ifeq ($(TOPLEVEL),pd_stage)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -522,6 +534,13 @@ COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/cache/cache.f
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_head_mmu)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_page_reuse)
+# The head's translation reuse helper, declared beside the head in its file
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv \

@@ -1,42 +1,77 @@
 [tasks]
-coh_home_control_prove control ctl
-coh_home_control64_prove control ctl wide
-coh_home_control_partition_prove control ctl partition
-coh_home_control_ultra_prove control ultra_ctl ultra_base slang_ctl
-coh_home_control_ultra_fast_prove control ultra_ctl ultra_fast slang_ctl
-coh_home_control_fast_prove control ctl fast
-coh_home_control64_fast_prove control ctl wide fast
-coh_home_control_partition_fast_prove control ctl partition fast
-coh_home_control4_bmc bmc4 ctl four
-coh_home_control4_ultra_bmc bmc4 ctl four ultra
-coh_home_control4_ultra_fast_bmc bmc4 ctl four ultra fast
-coh_home_fill_cover control ctl fill_covers
-coh_home_cmo_cover control ctl cmo_covers cmo_witness cmo_base
-coh_home_cmo_fast_cover control cmo_fast_ctl slang_ctl cmo_covers cmo_witness
-coh_home_wb_prove wb unit
-coh_home_victim_cover covers
-coh_home_error_cover covers error
-coh_home_prefetch_cover pfcover ctl four
-coh_home_dispatch_cover control ctl dispatch_covers four
-coh_home_fast_cover fast_covers ctl four ultra fast
+coh_home_control_prove control ctl legacy_opt
+coh_home_control64_prove control ctl wide legacy_opt
+coh_home_control64_cover ctl_cov ctl64_cov slang_ctl keepdc_opt
+coh_home_control_partition_prove control ctl partition legacy_opt
+coh_home_control_partition_cover ctl_cov ctl_part_cov slang_ctl keepdc_opt
+coh_home_control_ways4_prove control ways4_prove slang_ctl keepdc_opt
+coh_home_control_ways4_cover ctl_cov ways4_cov slang_ctl keepdc_opt
+coh_home_control_ultra_prove control ultra_ctl ultra_base slang_ctl keepdc_opt
+coh_home_control_ultra_cover ctl_cov ultra_cov slang_ctl keepdc_opt
+coh_home_control_ultra_fast_prove control ultra_ctl ultra_fast slang_ctl keepdc_opt
+coh_home_control_fast_prove control ctl fast legacy_opt
+coh_home_control64_fast_prove control ctl wide fast legacy_opt
+coh_home_control_partition_fast_prove control ctl partition fast legacy_opt
+coh_home_control4_bmc bmc4 ctl four keepdc_opt
+coh_home_control4_prove control four_prove slang_ctl keepdc_opt
+coh_home_control4_depth_cover bmc4_cov ctl four keepdc_opt
+coh_home_control4_ultra_bmc bmc4 ctl four ultra keepdc_opt
+coh_home_control4_ultra_prove control four_ultra_prove slang_ctl keepdc_opt
+coh_home_control4_ultra_cover ctl_cov four_ultra_cov slang_ctl keepdc_opt
+coh_home_control4_ultra_fast_bmc bmc4 ctl four ultra fast keepdc_opt
+coh_home_control4_ultra_fast_prove control four_ultra_fast_prove slang_ctl keepdc_opt
+coh_home_control4_ultra_fast_cover ctl_cov four_ultra_fast_cov slang_ctl keepdc_opt
+coh_home_fill_cover control ctl fill_covers legacy_opt
+coh_home_cmo_cover control ctl cmo_covers cmo_witness cmo_base legacy_opt
+coh_home_cmo_fast_cover control cmo_fast_ctl slang_ctl cmo_covers cmo_witness keepdc_opt
+coh_home_wb_prove wb unit legacy_opt
+coh_home_wb_cover wb_cov unit keepdc_opt
+coh_home_victim_cover covers legacy_opt
+coh_home_error_cover covers error legacy_opt
+coh_home_prefetch_cover pfcover ctl four legacy_opt
+coh_home_dispatch_cover control ctl dispatch_covers four legacy_opt
+coh_home_fast_cover fast_covers ctl four ultra fast legacy_opt
 
 [options]
+timeout 180
 control: mode prove
 control: depth 2
+ctl_cov: mode cover
+ctl_cov: depth 30
+ctl_cov: vcd_sim on
+ctl_cov: timeout 900
+ctl_part_cov: timeout 180
+ways4_cov: timeout 300
+ultra_cov: skip 24
+ultra_cov: timeout 2100
 pfcover: mode cover
 pfcover: depth 20
 bmc4: mode bmc
 bmc4: depth 14
+bmc4: aigsmt boolector
+bmc4_cov: mode cover
+bmc4_cov: depth 21
+bmc4_cov: vcd_sim on
+bmc4_cov: timeout 900
 wb: mode prove
 wb: depth 4
+wb_cov: mode cover
+wb_cov: depth 30
+wb_cov: vcd_sim on
+wb_cov: timeout 900
 covers: mode cover
 covers: depth 180
-timeout 180
 control: timeout 1800
+ways4_prove: timeout 900
+four_prove: timeout 1200
+four_ultra_prove: timeout 1800
+four_ultra_fast_prove: timeout 1800
+four_ultra_cov: skip 26
+four_ultra_cov: timeout 2100
+four_ultra_fast_cov: skip 26
+four_ultra_fast_cov: timeout 2100
 ultra_ctl: timeout 900
-bmc4: timeout 1200
-coh_home_control4_bmc: timeout 1500
-coh_home_control4_ultra_fast_bmc: timeout 1500
+bmc4: timeout 1500
 pfcover: timeout 1200
 fill_covers: mode cover
 fill_covers: depth 30
@@ -52,9 +87,12 @@ fast_covers: timeout 600
 
 [engines]
 control: smtbmc boolector
+ctl_cov: btor btormc
 pfcover: smtbmc boolector
-bmc4: smtbmc boolector
+bmc4: abc bmc3 -g
+bmc4_cov: btor btormc
 wb: smtbmc boolector
+wb_cov: btor btormc
 covers: smtbmc boolector
 fast_covers: smtbmc boolector
 
@@ -67,29 +105,46 @@ fill_covers: verilog_defines -D COHERENCE_HOME_FILL_COVER
 dispatch_covers: verilog_defines -D COHERENCE_HOME_DISPATCH_COVER
 cmo_base: verilog_defines -D COHERENCE_HOME_CMO_COVER
 fast_covers: verilog_defines -D COHERENCE_HOME_FAST_COVER
+bmc4_cov: verilog_defines -D COHERENCE_HOME_BMC4_COVER
 # Drive the grant witnesses because the undirected cover search exceeds the task budget.
 cmo_base: verilog_defines -D COHERENCE_HOME_CMO_WITNESS
 ~slang_ctl: read -sv coherence_pkg.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home_endpoint.sv
 wb: read -sv coherence_home_endpoint.sv
+wb_cov: read -sv coherence_home_endpoint.sv
 covers: read -sv coherence_home_endpoint.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_d_arbiter.sv
 wb: read -sv coherence_d_arbiter.sv
+wb_cov: read -sv coherence_d_arbiter.sv
 covers: read -sv coherence_d_arbiter.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home_completions.sv
 wb: read -sv coherence_home_completions.sv
+wb_cov: read -sv coherence_home_completions.sv
 covers: read -sv coherence_home_completions.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home.sv coherence_home_control_harness.sv
 wb: read -formal -sv -D SYNTHESIS -D COHERENCE_HOME_WB_PROOF coherence_home.sv
+wb_cov: read -formal -sv -D SYNTHESIS -D COHERENCE_HOME_WB_PROOF -D COHERENCE_HOME_WB_COVER coherence_home.sv
 covers: read -formal -sv -D COHERENCE_HOME_WB_PROOF -D COHERENCE_HOME_COVER coherence_home.sv coherence_home_harness.sv
 ~slang_ctl: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home_array.sv
 wb: read -sv coherence_home_array.sv
+wb_cov: read -sv coherence_home_array.sv
 covers: read -sv coherence_home_array.sv
 ctl: read -formal -sv -D COHERENCE_HOME_CONTROL coherence_home_engine.sv
 wb: read -sv coherence_home_engine.sv
+wb_cov: read -sv coherence_home_engine.sv
 covers: read -sv coherence_home_engine.sv
+ctl64_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_CTL_COVER -GLINE_BYTES=64 -GWAYS=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+ctl_part_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_PARTITION_COVER -GPREFETCH_SLOTS=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+ways4_prove: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DSNAPSHOT_OWNER_PROOF -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_WAYS4_PROOF -GWAYS=4 -GFILLS=2 -GPREFETCH_RESERVE=1 -GPREFETCH_SLOTS=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+four_prove: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DSNAPSHOT_OWNER_PROOF -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_WAYS4_PROOF -GWAYS=4 -GFILLS=3 -GPREFETCH_RESERVE=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+four_ultra_prove: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DSNAPSHOT_OWNER_PROOF -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_WAYS4_PROOF -DCOHERENCE_HOME_ULTRA_PROOF -GWAYS=4 -GFILLS=3 -GULTRA=1 -GPREFETCH_RESERVE=0 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+four_ultra_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_BMC4_COVER -GWAYS=4 -GFILLS=3 -GULTRA=1 -GPREFETCH_RESERVE=0 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+four_ultra_fast_prove: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DSNAPSHOT_OWNER_PROOF -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_WAYS4_PROOF -DCOHERENCE_HOME_ULTRA_PROOF -GWAYS=4 -GFILLS=3 -GULTRA=1 -GPREFETCH_RESERVE=0 -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+four_ultra_fast_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_BMC4_COVER -GWAYS=4 -GFILLS=3 -GULTRA=1 -GPREFETCH_RESERVE=0 -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+ways4_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_WAYS4_COVER -GWAYS=4 -GFILLS=2 -GPREFETCH_RESERVE=1 -GPREFETCH_SLOTS=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 ultra_base: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_ULTRA_PROOF -GULTRA=1 -GPREFETCH_RESERVE=0 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+ultra_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_ULTRA_PROOF -DCOHERENCE_HOME_ULTRA_COVER -GULTRA=1 -GPREFETCH_RESERVE=0 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 ultra_fast: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_ULTRA_PROOF -GULTRA=1 -GPREFETCH_RESERVE=0 -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 cmo_fast_ctl: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_CMO_COVER -DCOHERENCE_HOME_CMO_FAST_COVER -DCOHERENCE_HOME_CMO_WITNESS -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 unit: chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home
@@ -113,30 +168,49 @@ error: chparam -set FAIL_B 1 coherence_home_harness
 covers: hierarchy -top coherence_home_harness
 covers: script free_undefined.ys
 covers: prep -flatten -top coherence_home_harness
-~slang_ctl: memory_map
-~slang_ctl: opt
-slang_ctl: memory_map -keepdc
-slang_ctl: opt -keepdc
-coh_home_control_prove: select -assert-count 722 t:$check r:FLAVOR=assert %i
-coh_home_fill_cover: select -assert-count 722 t:$check r:FLAVOR=assert %i
-coh_home_cmo_cover: select -assert-count 722 t:$check r:FLAVOR=assert %i
-coh_home_control64_prove: select -assert-count 728 t:$check r:FLAVOR=assert %i
-coh_home_control_partition_prove: select -assert-count 723 t:$check r:FLAVOR=assert %i
-ultra_base: select -assert-count 769 t:$check r:FLAVOR=assert %i
-ultra_fast: select -assert-count 777 t:$check r:FLAVOR=assert %i
-coh_home_control_fast_prove: select -assert-count 730 t:$check r:FLAVOR=assert %i
-coh_home_control64_fast_prove: select -assert-count 736 t:$check r:FLAVOR=assert %i
-coh_home_control_partition_fast_prove: select -assert-count 731 t:$check r:FLAVOR=assert %i
-coh_home_control4_bmc: select -assert-count 822 t:$check r:FLAVOR=assert %i
-coh_home_prefetch_cover: select -assert-count 822 t:$check r:FLAVOR=assert %i
-coh_home_dispatch_cover: select -assert-count 822 t:$check r:FLAVOR=assert %i
-coh_home_control4_ultra_bmc: select -assert-count 855 t:$check r:FLAVOR=assert %i
-coh_home_control4_ultra_fast_bmc: select -assert-count 863 t:$check r:FLAVOR=assert %i
-coh_home_fast_cover: select -assert-count 863 t:$check r:FLAVOR=assert %i
+legacy_opt: memory_map
+legacy_opt: opt
+keepdc_opt: memory_map -keepdc
+keepdc_opt: opt -keepdc
+bmc4: techmap
+bmc4: opt -fast -keepdc
+bmc4: setundef -anyseq
+bmc4: opt_clean
+coh_home_control_prove: select -assert-count 694 t:$check r:FLAVOR=assert %i
+coh_home_fill_cover: select -assert-count 694 t:$check r:FLAVOR=assert %i
+coh_home_cmo_cover: select -assert-count 694 t:$check r:FLAVOR=assert %i
+coh_home_control64_prove: select -assert-count 700 t:$check r:FLAVOR=assert %i
+ctl64_cov: select -assert-count 5 t:$check r:FLAVOR=cover %i
+coh_home_control_partition_prove: select -assert-count 695 t:$check r:FLAVOR=assert %i
+ctl_part_cov: select -assert-count 4 t:$check r:FLAVOR=cover %i
+ways4_prove: select -assert-count 804 t:$check r:FLAVOR=assert %i
+ways4_cov: select -assert-count 3 t:$check r:FLAVOR=cover %i
+ultra_base: select -assert-count 741 t:$check r:FLAVOR=assert %i
+ultra_cov: select -assert-count 741 t:$check r:FLAVOR=assert %i
+ultra_cov: select -assert-count 3 t:$check r:FLAVOR=cover %i
+ultra_fast: select -assert-count 749 t:$check r:FLAVOR=assert %i
+coh_home_control_fast_prove: select -assert-count 702 t:$check r:FLAVOR=assert %i
+coh_home_control64_fast_prove: select -assert-count 708 t:$check r:FLAVOR=assert %i
+coh_home_control_partition_fast_prove: select -assert-count 703 t:$check r:FLAVOR=assert %i
+four_prove: select -assert-count 911 t:$check r:FLAVOR=assert %i
+coh_home_control4_bmc: select -assert-count 789 t:$check r:FLAVOR=assert %i
+coh_home_control4_depth_cover: select -assert-count 789 t:$check r:FLAVOR=assert %i
+coh_home_control4_depth_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+coh_home_prefetch_cover: select -assert-count 789 t:$check r:FLAVOR=assert %i
+coh_home_dispatch_cover: select -assert-count 789 t:$check r:FLAVOR=assert %i
+coh_home_control4_ultra_bmc: select -assert-count 822 t:$check r:FLAVOR=assert %i
+four_ultra_prove: select -assert-count 980 t:$check r:FLAVOR=assert %i
+four_ultra_cov: select -assert-count 5 t:$check r:FLAVOR=cover %i
+coh_home_control4_ultra_fast_bmc: select -assert-count 830 t:$check r:FLAVOR=assert %i
+four_ultra_fast_prove: select -assert-count 988 t:$check r:FLAVOR=assert %i
+four_ultra_fast_cov: select -assert-count 5 t:$check r:FLAVOR=cover %i
+coh_home_fast_cover: select -assert-count 830 t:$check r:FLAVOR=assert %i
 coh_home_fill_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 coh_home_fast_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 cmo_base: select -assert-count 4 t:$check r:FLAVOR=cover %i
 wb: select -assert-count 98 t:$check r:FLAVOR=assert %i
+wb_cov: select -assert-count 98 t:$check r:FLAVOR=assert %i
+wb_cov: select -assert-count 4 t:$check r:FLAVOR=cover %i
 covers: select -assert-count 293 t:$check r:FLAVOR=assert %i
 covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 pfcover: select -assert-count 6 t:$check r:FLAVOR=cover %i

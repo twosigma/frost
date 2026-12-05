@@ -174,3 +174,12 @@ admission equations with `SLOT2_VALID_FROM_BUNDLE` off and on.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.
+
+The decoded queue carries one instruction-only restart check beside its
+control shadow. It includes the fetch-fault and illegal-instruction overrides.
+`QUEUED_RESTART_CHECK` uses this registered bit; direct dispatch computes the
+check locally. The vill and arithmetic-legality classes use the existing
+registered operation, with the fault overrides applied after classification.
+The current `vtype`, arithmetic legality and `vstart` still qualify the classes
+at dispatch. Queue bypass, stalls and pops move the restart check with the
+instruction, so dispatch and allocation retain their existing cycles.

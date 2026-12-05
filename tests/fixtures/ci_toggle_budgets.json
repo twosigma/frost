@@ -57,16 +57,24 @@
       "old_timeout_minutes": 240,
       "parts": [
         {
-          "overhead_seconds": 1208,
+          "name": "memory and ordering",
+          "overhead_seconds": 2150,
           "case_seconds": {
             "vec_state_test": 680,
             "vec_order_test_v256": 1141,
             "vec_mem_test_v256": 1485,
-            "vec_index_test_v256": 1675,
             "vec_ff_test_v256": 476,
+            "vec_debug_partial": 1169
+          }
+        },
+        {
+          "name": "strides, indexed and interrupts",
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "vec_index_test_v256": 1675,
             "vec_segment_test_v256": 1810,
             "vec_stride_test_v256": 2300,
-            "vec_debug_partial": 1169
+            "vec_vstart_irq_test_v256": 1200
           }
         }
       ]
@@ -80,28 +88,34 @@
           "overhead_seconds": 1346,
           "case_seconds": {
             "vec_crypto_exec_test_v128": 677,
-            "vec_state_test_v256": 1249,
             "vec_vsetvl_test_v256": 730,
             "vec_integer_test_v256": 1344,
             "vec_fp_test_v256": 776,
             "vec_crypto_exec_test_v256": 246,
-            "vec_crypto_irq_test_v256": 4500,
             "vec_device_shield_test_v256": 400,
+            "vec_alloc_fault_test_v256": 800,
             "vec_arith_test_v256": 141
           }
         },
         {
-          "name": "reserved forms and restart",
+          "name": "state, reserved forms and restart",
           "overhead_seconds": 2150,
           "case_seconds": {
             "vec_uncached_grant_test_v256": 90,
             "vec_uncached_test_v256": 180,
-            "vec_vstart_irq_test_v256": 1200,
             "vec_vstart_reload_test_v256": 63,
             "vec_vtype_handoff_test_v256": 36,
             "vec_source_eew_test_v256": 42,
             "vec_mem_reserved_forms_test_v256": 7200,
-            "vec_mem_source_eew_test_v256": 561
+            "vec_mem_source_eew_test_v256": 561,
+            "vec_state_test_v256": 1249
+          }
+        },
+        {
+          "name": "translation reuse",
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "vec_page_reuse_test_v256": 1250
           }
         }
       ]
@@ -274,7 +288,8 @@
             "raytrace": 900,
             "walk_past_test": 243,
             "svpbmt_cmo_test_inval_flush": 3327,
-            "ldlat_probe": 750
+            "ldlat_probe": 750,
+            "fetch_align_probe": 180
           }
         },
         {
@@ -343,7 +358,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9931,
+      "observed_seconds": 11648,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -352,7 +367,7 @@
       ]
     },
     "Unit Tests B": {
-      "observed_seconds": 10146,
+      "observed_seconds": 11648,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -367,6 +382,31 @@
         46098319719,
         46152220109,
         46209746620
+      ]
+    },
+    "Real Programs (Vector crypto interrupts)": {
+      "observed_seconds": 9779,
+      "old_timeout_minutes": 240,
+      "parts": [
+        {
+          "overhead_seconds": 600,
+          "case_seconds": {
+            "vec_crypto_irq_test_v256": 4662,
+            "vec_crypto_irq_test_v128": 4517
+          }
+        }
+      ]
+    },
+    "Real Programs (Vector programs, CSR ordering)": {
+      "observed_seconds": 0,
+      "projection_note": "No complete toggle measurement yet; retain the existing 2400-second case estimate and reserve a separate simulator build. Ordinary measurements do not calibrate toggle execution.",
+      "parts": [
+        {
+          "overhead_seconds": 1346,
+          "case_seconds": {
+            "vec_csr_order_test_v256": 2400
+          }
+        }
       ]
     }
   },
@@ -427,7 +467,8 @@
             "wfi_mepc_test": 58,
             "wfi_drain_mepc_test": 220,
             "mret_timer_resume_test": 37,
-            "mtimer_stress": 1290
+            "mtimer_stress": 1290,
+            "ssstateen_test": 1800
           }
         },
         {
@@ -506,5 +547,8 @@
         }
       ]
     }
+  },
+  "projection_notes": {
+    "ssstateen_test": "Reserve 1800 seconds in the DDR controller and timer part for the state-enable CSR matrix; this is a planning estimate pending a hosted toggle run."
   }
 }

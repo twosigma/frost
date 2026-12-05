@@ -31,7 +31,8 @@
  * Control and source fields stay in FFs for parallel wakeup and flush scans.
  * Dispatch payloads have two write ports and are read at issue. Coherent INT
  * port 1 and port 0's opcode use registers; other payload fields use
- * distributed RAM. Valid bits qualify payload use. The INT instance keeps
+ * distributed RAM. MEM look-ahead also keeps a register copy of the load class.
+ * Valid bits qualify payload use. The INT instance keeps
  * the XLEN-wide pc, link address and predicted target in a ROB-tag-indexed
  * side RAM read behind its port-0 stage2 tag (TAG_INDEXED_BRANCH_PAYLOAD), so
  * the per-entry payload and both stage2 banks carry no XLEN branch words.
@@ -41,7 +42,8 @@ module reservation_station #(
     parameter bit PREPARE_ISSUE_CONTROLS = 1'b0,
     parameter int unsigned DEPTH = 8,
     parameter bit HAS_SRC3 = 1'b1,
-    // Precompute lookahead winners for both CDB lane-valid bits.
+    // Precompute lookahead winners for both CDB lane-valid bits and read the
+    // load class directly with the first-ready one-hot mask.
     parameter bit PREISSUE_VALID_COFACTOR = 1'b0,
     // MEM_RS: precompute the winner for each combination of the two raw CDB
     // lane valids and the early-load token (eight candidates).
@@ -2490,7 +2492,44 @@ module reservation_station #(
         i_rst_n && any_ready) assert (o_pre_issue_rob_tag == rs_rob_tag[issue_idx]);
   end
 `endif
-  assign o_pre_issue_needs_lq = issue_fire && pl_mem_needs_lq;
+  if (PREISSUE_VALID_COFACTOR) begin : gen_preissue_load_class
+    // Read the load class directly from the winning ready entry, alongside
+    // the payload address encoder. Both dispatch slots write the same bit as
+    // the payload RAM, with slot 2 winning a simultaneous write to one row.
+    wire [PayloadDepth-1:0] select_load;
+    wire needs_lq;
+    for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_select
+      if (entry == 0) begin : gen_zero
+        assign select_load[entry] = entry_ready[entry];
+      end else if (entry < int'(DEPTH)) begin : gen_entry
+        assign select_load[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
+      end else begin : gen_padding
+        assign select_load[entry] = 1'b0;
+      end
+    end
+    coherent_rs_payload_store #(
+        .ADDR_WIDTH($clog2(DEPTH)),
+        .DATA_WIDTH(1)
+    ) load_class (
+        .i_clk,
+        .i_write_enable({dispatch_fire_2, dispatch_fire}),
+        .i_write_address({alloc_idx_2, free_idx}),
+        .i_write_data({dispatch_mem_needs_lq_2, dispatch_mem_needs_lq}),
+        .i_read_onehot(select_load),
+        .o_read_data(needs_lq)
+    );
+    assign o_pre_issue_needs_lq = issue_fire && needs_lq;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && issue_fire)
+        assert (needs_lq == pl_mem_needs_lq);
+    end
+`endif
+`endif
+  end else begin : gen_preissue_load_class_indexed
+    assign o_pre_issue_needs_lq = issue_fire && pl_mem_needs_lq;
+  end
 
   // --- Issue port assignment ---
   // Payload is driven continuously; valid requires stage2_valid and FU ready.
@@ -2571,6 +2610,14 @@ module reservation_station #(
 
   assign o_issue_writes_cdb_hint = stage2_writes_cdb_hint;
 
+  // INT port 1 with tracked hints and internal lanes. int_rs_writes_cdb is
+  // false only for conditional branches, which are branch class, and port 1
+  // selects only valid nonbranch rows. Its selected hint is therefore its
+  // winner's presence, and each lane-1 copy equals stage2b_valid.
+  // rs_int_equiv proves the row relation from reset rather than assuming it.
+  localparam bit Port1HintIsPresence = PREPARE_ISSUE_CONTROLS && DUAL_ISSUE &&
+      TRACK_INT_WRITEBACK_HINT && B2B_WAKEUP && !B2B_EXTERNAL_LANES;
+
   // ===========================================================================
   // Second Issue Port (DUAL_ISSUE): select, payload copy, stage2b, o_issue_2
   // ===========================================================================
@@ -2604,7 +2651,9 @@ module reservation_station #(
           assign ready_choice[valids] = issue_ready_choice[valids][Issue2Window-1:0];
           assign lower_choice[valids] = issue_ready_choice_b2b[valids][Issue2Window-1:0];
           assign use_imm_choice[valids] = |(rs_use_imm[Issue2Window-1:0] & onehot_choice[valids]);
-          assign hint_choice[valids] =
+          // With Port1HintIsPresence the selected hint is the selector's
+          // presence output, which is also zero when nothing is selected.
+          assign hint_choice[valids] = Port1HintIsPresence ? valid_choice[valids] :
               |(rs_writes_cdb_hint[Issue2Window-1:0] & onehot_choice[valids]);
           always_comb begin
             tag_choice[valids] = '0;
@@ -3012,8 +3061,13 @@ module reservation_station #(
       always_comb begin
         p_coherent_use_imm_exact : assert (coherent_issue2_use_imm == issue2_use_imm_selected);
         p_coherent_tag_exact : assert (coherent_issue2_rob_tag == issue2_rob_tag_selected);
+        // Local state is arbitrary here. With Port1HintIsPresence the hints
+        // agree whenever every valid nonbranch row in the window writes the
+        // CDB, the relation rs_int_equiv proves from reset.
         p_coherent_hint_exact :
-        assert (coherent_issue2_writes_cdb_hint == issue2_writes_cdb_hint_selected);
+        assert (coherent_issue2_writes_cdb_hint == issue2_writes_cdb_hint_selected ||
+            (Port1HintIsPresence && |(rs_valid[Issue2Window-1:0] &
+                ~rs_is_branch_class[Issue2Window-1:0] & ~rs_writes_cdb_hint[Issue2Window-1:0])));
         p_coherent_clear_mask_exact :
         assert (coherent_issue2_clear_mask == ({DEPTH{issue_fire_2}} & issue_sel_2));
       end
@@ -3063,12 +3117,25 @@ module reservation_station #(
       if (B2B_WAKEUP && !B2B_EXTERNAL_LANES) begin : gen_b2b_lane_1
         always_ff @(posedge i_clk) begin
           for (int bank = 0; bank < int'(B2bCopies); bank++) begin
-            if (!i_rst_n || stage2b_should_flush) b2b_valid_bank_1[bank] <= 1'b0;
-            else if (issue_fire_2)
-              b2b_valid_bank_1[bank] <= TRACK_INT_WRITEBACK_HINT &&
-                  (PREPARE_ISSUE_CONTROLS ? coherent_issue2_writes_cdb_hint :
-                   issue2_writes_cdb_hint_selected);
-            else if (stage2b_accept) b2b_valid_bank_1[bank] <= 1'b0;
+            if (Port1HintIsPresence) begin
+              // Every packet port 1 issues writes the CDB, so each copy equals
+              // stage2b_valid. Without FU readiness nothing issues or leaves,
+              // so the copy holds. With it, stage2b is free to load, and the
+              // copy takes the winner's presence unless a flush blocks issue.
+              // A flush of the held packet clears the copy.
+              if (!i_rst_n) b2b_valid_bank_1[bank] <= 1'b0;
+              else
+                b2b_valid_bank_1[bank] <= !stage2b_should_flush &&
+                    ((i_fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
+                     (!i_fu_ready_2 && b2b_valid_bank_1[bank]));
+            end else begin
+              if (!i_rst_n || stage2b_should_flush) b2b_valid_bank_1[bank] <= 1'b0;
+              else if (issue_fire_2)
+                b2b_valid_bank_1[bank] <= TRACK_INT_WRITEBACK_HINT &&
+                    (PREPARE_ISSUE_CONTROLS ? coherent_issue2_writes_cdb_hint :
+                     issue2_writes_cdb_hint_selected);
+              else if (stage2b_accept) b2b_valid_bank_1[bank] <= 1'b0;
+            end
             if (i_fu_ready_2)
               b2b_tag_bank_1[bank] <= PREPARE_ISSUE_CONTROLS ?
                   coherent_issue2_rob_tag : issue2_rob_tag_selected;

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_cover]": {
+    "seconds": 127.08,
+    "source": "recorded-local-main"
+  }
+}

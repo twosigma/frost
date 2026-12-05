@@ -98,6 +98,7 @@
       "fefuzz_7": 43,
       "fencei_bench": 1403,
       "fencei_jit_bench": 3489,
+      "fetch_align_probe": 60,
       "fetch_lead_repro": 12,
       "fetch_stall_repro": 44,
       "fp_dyn_rm_test": 498,
@@ -156,7 +157,7 @@
       "nic_loopback_sram_macros": 1246,
       "nic_rate": 494,
       "nic_sg_loopback": 1657,
-      "node_reuse_test": 3805,
+      "node_reuse_test": 2528,
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
       "odd_halfword_pred_test": 180,
@@ -202,6 +203,7 @@
       "spanning_test": 29,
       "sprintf_test": 536,
       "sscofpmf_test": 430,
+      "ssstateen_test": 900,
       "sstc_test": 130,
       "sstvala_fault_test": 319,
       "sstvala_test": 969,
@@ -229,7 +231,7 @@
       "vec_arith_test_v256": 47,
       "vec_crypto_exec_test_v128": 833,
       "vec_crypto_exec_test_v256": 48,
-      "vec_crypto_irq_test_v256": 240,
+      "vec_crypto_irq_test_v256": 4662,
       "vec_debug_partial": 1400,
       "vec_device_shield_test_v256": 80,
       "vec_ff_test_v256": 187,
@@ -240,12 +242,13 @@
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
       "vec_order_test_v256": 1037,
+      "vec_page_reuse_test_v256": 570,
       "vec_perf_bench_shapes_v128": 2700,
       "vec_perf_bench_shapes_v256": 2760,
       "vec_perf_bench_shapes_v512": 3240,
-      "vec_perf_bench_v128": 1740,
-      "vec_perf_bench_v256": 2100,
-      "vec_perf_bench_v512": 2640,
+      "vec_perf_bench_v128": 1926,
+      "vec_perf_bench_v256": 2344,
+      "vec_perf_bench_v512": 2479,
       "vec_segment_test_v256": 778,
       "vec_source_eew_test_v256": 14,
       "vec_state_test": 768,
@@ -268,7 +271,12 @@
       "writecount_probe": 26,
       "zawrs_test": 209,
       "zicbop_test": 252,
-      "zihpm_test": 108
+      "zihpm_test": 108,
+      "vec_crypto_irq_test_v128": 4517,
+      "vec_alloc_fault_test_v256": 800,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000,
+      "vec_csr_order_test_v256": 2400
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -336,6 +344,7 @@
       "fefuzz_4": 97,
       "fefuzz_7": 26,
       "fencei_bench": 609,
+      "fetch_align_probe": 60,
       "fetch_lead_repro": 8,
       "fetch_stall_repro": 22,
       "fp_dyn_rm_test": 167,
@@ -389,7 +398,7 @@
       "nic_loopback": 381,
       "nic_rate": 111,
       "nic_sg_loopback": 624,
-      "node_reuse_test": 2326,
+      "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
       "odd_halfword_pred_test": 120,
@@ -429,6 +438,7 @@
       "spanning_test": 21,
       "sprintf_test": 930,
       "sscofpmf_test": 255,
+      "ssstateen_test": 1200,
       "sstc_test": 84,
       "sstvala_fault_test": 133,
       "sstvala_test": 329,
@@ -456,7 +466,7 @@
       "vec_arith_test_v256": 24,
       "vec_crypto_exec_test_v128": 247,
       "vec_crypto_exec_test_v256": 46,
-      "vec_crypto_irq_test_v256": 791,
+      "vec_crypto_irq_test_v256": 2874,
       "vec_debug_partial": 1100,
       "vec_device_shield_test_v256": 120,
       "vec_ff_test_v256": 154,
@@ -467,6 +477,7 @@
       "vec_mem_source_eew_test_v256": 87,
       "vec_mem_test_v256": 251,
       "vec_order_test_v256": 307,
+      "vec_page_reuse_test_v256": 430,
       "vec_segment_test_v256": 660,
       "vec_source_eew_test_v256": 9,
       "vec_state_test": 224,
@@ -488,7 +499,12 @@
       "writecount_probe": 16,
       "zawrs_test": 74,
       "zicbop_test": 90,
-      "zihpm_test": 36
+      "zihpm_test": 36,
+      "vec_crypto_irq_test_v128": 2981,
+      "vec_alloc_fault_test_v256": 650,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000,
+      "vec_csr_order_test_v256": 1800
     }
   },
   "job_overhead_seconds": {
@@ -540,7 +556,10 @@
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
       "Zicboz large cache": 129,
-      "Zicboz pages": 225
+      "Zicboz pages": 225,
+      "Vector crypto interrupts": 600,
+      "RVA23 privilege properties": 600,
+      "Vector programs, CSR ordering": 142
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -576,7 +595,10 @@
       "Vector programs, memory and strides": 150,
       "Zicboz": 152,
       "Zicboz eviction": 136,
-      "Zicboz pages": 154
+      "Zicboz pages": 154,
+      "Vector crypto interrupts": 600,
+      "RVA23 privilege properties": 600,
+      "Vector programs, CSR ordering": 150
     }
   },
   "capped_plan_seconds": {
@@ -585,16 +607,175 @@
       "OpenSBI smoke, no misaligned hardware": 10058
     }
   },
+  "local_measurements": [
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v256",
+      "measured_seconds": {
+        "bram": 1486.126,
+        "ddr": 727.971
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "Two-beat SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v128",
+      "measured_seconds": {
+        "bram": 1421.724,
+        "ddr": 618.954
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "a6cf13582dcefc4b66ba50dba8b4eeee34870c67221924cc319916bc4100d298",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "32236bfeaec4d5d9a6ff1df1615981303e226abf1c63f3f9db620da69dc4460e"
+      },
+      "description": "Both SHA widths with interrupts, immediate scalar consumers and younger-exception distances including zero; allowances retain previous maxima and at least 2.2 times container elapsed time.",
+      "program": "vec_crypto_irq_test_v128",
+      "measured_seconds": {
+        "bram": 2052.781,
+        "ddr": 1354.908
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "a6cf13582dcefc4b66ba50dba8b4eeee34870c67221924cc319916bc4100d298",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "32236bfeaec4d5d9a6ff1df1615981303e226abf1c63f3f9db620da69dc4460e"
+      },
+      "description": "Both SHA widths with interrupts, immediate scalar consumers and younger-exception distances including zero; allowances retain previous maxima and at least 2.2 times container elapsed time.",
+      "program": "vec_crypto_irq_test_v256",
+      "measured_seconds": {
+        "bram": 2118.978,
+        "ddr": 1306.198
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "0c1bdd1c5fdc219d615b359d422b4ad46c7e9ae7",
+      "test_source_sha256": {
+        "sw/apps/vec_alloc_fault_test/main.c": "8335df1b97bcfd8b9485337f96f3cb8c19acab6ed90923ddd11e094de73af37b"
+      },
+      "description": "Full-core vector allocation-fault program including the simulator build; BRAM runs twice after reset and DDR runs once. Planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_alloc_fault_test_v256",
+      "measured_seconds": {
+        "bram": 266.36,
+        "ddr": 242.259
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "dc548db4c64bf0f06be18a8e0402168f1efebfa1",
+      "test_source_sha256": {
+        "sw/apps/vec_csr_order_test/main.c": "0aff23f4e9ec94d62736d7542983c38741d7e6c2fd8ffca76c87d042c65ed356"
+      },
+      "description": "Complete container runs including simulator builds, one execution on each memory tier. Planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_csr_order_test_v256",
+      "measured_seconds": {
+        "bram": 1081,
+        "ddr": 818
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
+      "test_source_sha256": {
+        "sw/apps/vec_perf_bench/main.c": "7ee2fd2d912fc43ca483ea61eafd22912b187a1c454950c88becbfc6a18c1277",
+        "sw/apps/vec_perf_bench/bench.c": "55b93360f460a9bbde0f8ca343fdfad31d7567153b2f07a401937769b63fdff7",
+        "sw/apps/vec_perf_bench/workloads.c": "a039f00c2fc2484e274923feb60e081c98134902f7632d554d34f2694ac69544",
+        "sw/apps/vec_perf_bench/string_wrappers.c": "c7f09e25be7de45aaed20e0fd82d440512c58d55e407a5ea6ce93440a5769f5c",
+        "sw/apps/vec_perf_bench/link_ddr.ld": "56a7ed54597b60f2f9e877e2c292d57e395683c85300b58ea97918d193fb252f",
+        "sw/apps/vec_string/string_rvv.h": "d36780252b5abaa9f97dfbd562b133b61a28179f3b6dc7ab2316ec4f500f07b1",
+        "sw/apps/vec_string/string_rvv.S": "3587d59b3fd111485004ab240da54033503ca6fdfbd521c886a5eb7f32413c14",
+        "sw/apps/vec_string/string_copy.inc": "8bd4c811b8d484fc2fd19f92d19a644e6fd970adb4c5b1fe1233f23783128ebe"
+      },
+      "description": "All 77 warmed scalar/vector pairs with adaptive predictor/cache warmups and min-over-samples selection, measured with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_perf_bench_v128",
+      "measured_seconds": {
+        "bram": 875.43
+      },
+      "measured_cycles": {
+        "bram": 1892755
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
+      "test_source_sha256": {
+        "sw/apps/vec_perf_bench/main.c": "7ee2fd2d912fc43ca483ea61eafd22912b187a1c454950c88becbfc6a18c1277",
+        "sw/apps/vec_perf_bench/bench.c": "55b93360f460a9bbde0f8ca343fdfad31d7567153b2f07a401937769b63fdff7",
+        "sw/apps/vec_perf_bench/workloads.c": "a039f00c2fc2484e274923feb60e081c98134902f7632d554d34f2694ac69544",
+        "sw/apps/vec_perf_bench/string_wrappers.c": "c7f09e25be7de45aaed20e0fd82d440512c58d55e407a5ea6ce93440a5769f5c",
+        "sw/apps/vec_perf_bench/link_ddr.ld": "56a7ed54597b60f2f9e877e2c292d57e395683c85300b58ea97918d193fb252f",
+        "sw/apps/vec_string/string_rvv.h": "d36780252b5abaa9f97dfbd562b133b61a28179f3b6dc7ab2316ec4f500f07b1",
+        "sw/apps/vec_string/string_rvv.S": "3587d59b3fd111485004ab240da54033503ca6fdfbd521c886a5eb7f32413c14",
+        "sw/apps/vec_string/string_copy.inc": "8bd4c811b8d484fc2fd19f92d19a644e6fd970adb4c5b1fe1233f23783128ebe"
+      },
+      "description": "All 77 warmed scalar/vector pairs with adaptive predictor/cache warmups and min-over-samples selection, measured with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_perf_bench_v256",
+      "measured_seconds": {
+        "bram": 1065.39
+      },
+      "measured_cycles": {
+        "bram": 1843285
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
+      "test_source_sha256": {
+        "sw/apps/vec_perf_bench/main.c": "7ee2fd2d912fc43ca483ea61eafd22912b187a1c454950c88becbfc6a18c1277",
+        "sw/apps/vec_perf_bench/bench.c": "55b93360f460a9bbde0f8ca343fdfad31d7567153b2f07a401937769b63fdff7",
+        "sw/apps/vec_perf_bench/workloads.c": "a039f00c2fc2484e274923feb60e081c98134902f7632d554d34f2694ac69544",
+        "sw/apps/vec_perf_bench/string_wrappers.c": "c7f09e25be7de45aaed20e0fd82d440512c58d55e407a5ea6ce93440a5769f5c",
+        "sw/apps/vec_perf_bench/link_ddr.ld": "56a7ed54597b60f2f9e877e2c292d57e395683c85300b58ea97918d193fb252f",
+        "sw/apps/vec_string/string_rvv.h": "d36780252b5abaa9f97dfbd562b133b61a28179f3b6dc7ab2316ec4f500f07b1",
+        "sw/apps/vec_string/string_rvv.S": "3587d59b3fd111485004ab240da54033503ca6fdfbd521c886a5eb7f32413c14",
+        "sw/apps/vec_string/string_copy.inc": "8bd4c811b8d484fc2fd19f92d19a644e6fd970adb4c5b1fe1233f23783128ebe"
+      },
+      "description": "All 77 warmed scalar/vector pairs with adaptive predictor/cache warmups and min-over-samples selection, measured with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_perf_bench_v512",
+      "measured_seconds": {
+        "bram": 1126.8
+      },
+      "measured_cycles": {
+        "bram": 1828051
+      },
+      "allowance_multiplier": 2.2
+    }
+  ],
   "projection_notes": {
-    "vec_perf_bench": "Refreshed 2026-12-01 from complete fixed-start cached-DDR container runs. measured_vector_seconds records the larger main/branch elapsed sample at each width, including compilation. Each case allowance is at least 2.2 times that sample, rounded up to a minute. Original comparisons reserve 6980 seconds including 500 seconds overhead; adding 600 seconds remains below 80% of the 240-minute job limit. The original loadable image is unchanged. Coverage and CSV capture are disabled in CI.",
-    "vec_perf_bench_shapes": "New six-method companion at VLEN128/256/512, with 2966 numerical checks per run. Complete measured_vector_seconds samples include the local simulator build. VLEN128 also captured a bounded diagnostic CSV; CI disables capture. Each width has a separate 240-minute BRAM-axis job, forced into cached DDR with coverage off. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout."
+    "vec_perf_bench": "The dedicated comparison shard runs all 77 pairs without coverage collection. Fresh fixed-start simulator builds and complete runs are measured at all three vector widths. Per-width planned seconds retain the previous estimates and at least 2.2 times each complete container run, including its simulator build; 500 seconds of job overhead is separate.",
+    "vec_perf_bench_shapes": "New six-method companion at VLEN128/256/512, with 2966 numerical checks per run. Complete measured_vector_seconds samples include the local simulator build. VLEN128 also captured a bounded diagnostic CSV; CI disables capture. Each width has a separate 240-minute BRAM-axis job, forced into cached DDR with coverage off. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout.",
+    "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
+    "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
   },
   "measured_vector_seconds": {
-    "vec_perf_bench_v128": 786,
+    "vec_perf_bench_v128": 876,
     "vec_perf_bench_shapes_v128": 1222,
-    "vec_perf_bench_v256": 945,
+    "vec_perf_bench_v256": 1066,
     "vec_perf_bench_shapes_v256": 1245,
-    "vec_perf_bench_v512": 1191,
+    "vec_perf_bench_v512": 1127,
     "vec_perf_bench_shapes_v512": 1461
-  }
+  },
+  "hosted_measurements": [
+    {
+      "program": "node_reuse_test",
+      "description": "Maximum successful whole-job durations from six main runs, including setup, retained conservatively as program measurements. Planned seconds round up a 2.2x allowance.",
+      "measured_seconds": {
+        "bram": 1149,
+        "ddr": 658
+      },
+      "allowance_multiplier": 2.2,
+      "source_jobs": {
+        "bram": "https://github.com/twosigma/frost/actions/runs/46250641013/job/141666753050",
+        "ddr": "https://github.com/twosigma/frost/actions/runs/46467959797/job/142052077131"
+      }
+    }
+  ]
 }

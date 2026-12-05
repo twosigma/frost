@@ -21,18 +21,27 @@
  * receive their predecode sideband through imem_predecode_line.
  *
  * The owed request uses the virtual PC as its identity and holds the physical
- * word pair, faults, and prefetch permission. An unresolved request starts no
- * fill and re-samples the live translation result while the core holds its PC.
+ * word pair, required width, faults, and prefetch permission. An unresolved
+ * request starts no fill and re-samples the live PC with its translation result.
  * Faulted words need no fill. Payload, served tags, and readiness register
- * together; publication requires the served tag to match the next owed request.
+ * together; publication requires the served virtual and physical request to
+ * match the next owed request. A held window cannot publish across a retarget,
+ * even when its VA is unchanged. Invalidation expires the saved translation
+ * and suppresses publication on the invalidating cycle itself.
  *
- * i_retarget covers landed recovery, emitted predictions, served-window
- * resteers, and trap, xRET, and FENCE-class flushes. It also re-latches an
- * unchanged VA after translation or cache state changes. A leading slot-1
- * prediction is excluded: its branch window is still owed to pc_reg.
+ * i_retarget covers explicit redirects, served-window resteers, trap, xRET, and
+ * FENCE-class flushes, and collapsed-lead transfers that clear entry-line
+ * realignment onto a fetch-line boundary. It also re-latches an unchanged VA
+ * after translation, cache, or required-width state changes. Other accepted F0
+ * steering advances through ordinary progress; an unresolved ask follows the
+ * live translation sample.
  *
  * Each slot has one fill engine. The window's two lines can fill concurrently;
- * a non-straddling window may prefetch the following line. Retargeted fills
+ * a non-straddling window may prefetch the following line. A straddling
+ * window can publish on word 0 alone when the request permits realignment.
+ * Complete entry or predicted windows require word 1 as well. The registered
+ * word-1 certificate lets F1 retain a complete prediction when both words
+ * are present. Sequential streams realign after their entry line. Retargeted fills
  * complete into their slots because the line port cannot abort. Invalidation
  * discards pending fills so pre-fence.i data cannot revalidate a slot.
  *
@@ -48,6 +57,9 @@
  * cache, read directly when forming a window. Successful fills remain there
  * until conflict replacement or invalidation; there is no copy/eviction step.
  * The two parity engines still track independent fills and their errors.
+ * Errors expire when their candidate window is abandoned, including accepted
+ * branch steering. An error response for an abandoned line drains without
+ * retaining a fault; an owned error remains visible until recovery or progress.
  */
 module fetch_provider #(
     parameter int unsigned LINE_BYTES = 32,
@@ -62,7 +74,11 @@ module fetch_provider #(
     // Victim-store depth, or direct-cache line count with DIRECT_LOOKUP.
     // Zero disables the victim store; the direct cache requires a power of two.
     parameter int unsigned VICTIM_LINES = 6,
-    parameter bit DIRECT_LOOKUP = 1'b0
+    parameter bit DIRECT_LOOKUP = 1'b0,
+    // The front end's realign boundary: a window at the last word of such a
+    // line may publish word 0 alone unless i_need_word1 is set. Must match
+    // fetch_pc_decoupled and if_stage.
+    parameter int unsigned FETCH_LINE_BYTES = 32
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -80,12 +96,16 @@ module fetch_provider #(
     input logic i_fault1,
     input logic i_fault1_page,
     input logic i_line_after_ok,
-    // if_stage's registered retarget pulse (see the header). F0 BTB steering
-    // advances PC through normal progress; explicit redirects and F1 resteers
-    // pulse i_retarget.
+    // if_stage's registered cached-retarget pulse (see the header). Ordinary
+    // F0 BTB steering advances PC through normal progress; explicit redirects,
+    // F1 resteers, and collapsed-lead boundary entry reloads pulse i_retarget.
     input logic i_retarget,
     // Optional replay-consume qualifier (tied low by the decoupled front end).
     input logic i_fetch_replay_consume,
+    // Request both words even at the fetch-line boundary. Capture this with
+    // the VA, physical pair and translation flags; live hints cannot change
+    // the width of a held request.
+    input logic i_need_word1 = 1'b0,
     // Optional pipeline-stall gate (tied low by the decoupled front end, which
     // absorbs back-end stalls in its parcel queue). When asserted, registered
     // stall gates publication without gating fill addresses.
@@ -102,14 +122,21 @@ module fetch_provider #(
     output logic [riscv_pkg::XLEN-3:0] o_served_last_word,
     output logic [riscv_pkg::XLEN-3:0] o_served_prev_word,
     output logic o_served_prev_word_valid,
-    // Per-word fault flags of the served window ({fault, page kind}).
+    // Per-word fault flags of the served window ({fault, page kind}). A
+    // line-end response can omit word 1 when it was not required; consumers
+    // must check o_instr_word1_ready before using that word.
     output logic o_served_fault0,
     output logic o_served_fault0_page,
     output logic o_served_fault1,
     output logic o_served_fault1_page,
+    // Registered with the payload and served identity. A set bit certifies
+    // resident word-1 bytes or a word-1 fault for this response. It is only
+    // consumed with o_instr_valid; a fault is never a usable instruction.
+    output logic o_instr_word1_ready,
     output logic o_instr_valid,
     // Next valid value before reset/invalidate clearing. frost_rvfi_platform
-    // applies those clears to its local registered copy on the same edge.
+    // applies those clears to its local registered copy on the same edge,
+    // and masks that copy with the current invalidate as o_instr_valid does.
     output logic o_instr_valid_next,
     // Passive performance observer: the cache supplies a source-registered
     // "demand miss outstanding" level. This block adds the fetch-progress
@@ -130,7 +157,7 @@ module fetch_provider #(
     input logic [LINE_ID_BITS-1:0] i_line_resp_id,
     input logic [LINE_BYTES*8-1:0] i_line_resp_rdata,
 
-    // Drop both buffer lines and the victim store (the FENCE-class flush;
+    // Drop buffered lines and the saved translation (the FENCE-class flush;
     // reset also invalidates).
     input logic i_invalidate
 );
@@ -156,8 +183,9 @@ module fetch_provider #(
   assign accepted_now = o_instr_valid && !i_pipeline_stall;
 
   // The ask's physical side, latched with the ask and re-sampled every cycle
-  // until the selected-VA result is visible. The core holds o_pc at the ask
-  // until then, so the live pair is the ask's.
+  // until the selected-VA result is visible. Refresh the VA as well: a saved
+  // window can be accepted while its live translation is invalid, then steer
+  // the PC before translation resolves again.
   logic [riscv_pkg::PhysAddrBits-1:0] ask_pa0_q, ask_pa1_q;
   // Straddle and next-line values captured with the physical request.
   logic [LineAddrBits-1:0] ask_line_next_q;
@@ -165,10 +193,14 @@ module fetch_provider #(
   logic ask_pa_valid_q;
   logic ask_fault0_q, ask_fault0_page_q, ask_fault1_q, ask_fault1_page_q;
   logic ask_after_ok_q;
+  logic ask_need_word1_q;
+  logic fetch_need_word1;
+  assign fetch_need_word1 = o_instr_valid ? i_need_word1 : ask_need_word1_q;
   // PC movement after an unaccepted cycle is a redirect unless it follows
-  // replay consumption. Leading slot-1 predictions use this detector; an
-  // explicit pulse could abandon their still-owed branch window. Slot-2 and
-  // served-window movements need i_retarget because they can follow acceptance.
+  // replay consumption. Ordinary accepted F0 steering instead advances the
+  // request through ask_load. Explicit redirects, F1 resteers, and
+  // collapsed-lead boundary entry reloads need i_retarget even after
+  // acceptance.
   //
   // A faulted leading word can belong to the other provider after a resteer.
   // Re-sync that request when the live PC differs. Also take ownership when
@@ -186,16 +218,20 @@ module fetch_provider #(
       i_retarget || provider_handoff || (!o_instr_valid && ask_fault0_q && (i_pc != ask_q));
 
   // Use the same next request for state update and publication matching.
+  // An unresolved physical request re-samples the live translation below.
+  // Its VA must follow that sample even when accepted_prev_q masks movement.
   logic [riscv_pkg::XLEN-1:0] ask_d;
-  assign ask_d = (o_instr_valid || retarget_now) ? i_pc : ask_q;
+  logic ask_load;
+  assign ask_load = o_instr_valid || retarget_now || !ask_pa_valid_q;
+  assign ask_d = ask_load ? i_pc : ask_q;
 
   // The ask presented this cycle. Its window is due next cycle, along with the
   // decision on that window's validity.
   logic [riscv_pkg::XLEN-1:0] fetch_addr;
   // Form the live PC's window on a valid cycle to sustain one window per
   // cycle. Otherwise hold the owed request, including through stalls.
-  // Retarget takes one cycle to reach this mux; if_stage's served-word tag
-  // check and F1 request validity reject that stale window.
+  // A retargeted held request still reaches this mux for one cycle, but cannot
+  // publish: even an unchanged VA may now name a different PA or fault.
   assign fetch_addr = o_instr_valid ? i_pc : ask_q;
 
   // The physical pair of the window being formed (same select as fetch_addr).
@@ -221,16 +257,17 @@ module fetch_provider #(
     end
   end
 
-  logic ask_pa_load;
-  assign ask_pa_load = o_instr_valid || retarget_now || !ask_pa_valid_q;
-
   // Candidate line per parity, captured with the same physical request.
   logic [1:0][LineAddrBits-1:0] cand_line_q;
+  logic [1:0][LineAddrBits-1:0] load_cand_line;
   logic [LineAddrBits-1:0] load_line0, load_line_next, load_line_after;
   assign load_line0 = i_pa0[riscv_pkg::PhysAddrBits-1:OffsetBits];
   assign load_line_next = load_line0 + 1'b1;
   assign load_line_after = (&i_pa0[OffsetBits-1:2]) ?
       i_pa1[riscv_pkg::PhysAddrBits-1:OffsetBits] : load_line_next;
+  for (genvar p = 0; p < 2; p++) begin : gen_load_candidate
+    assign load_cand_line[p] = (load_line0[0] == 1'(p)) ? load_line0 : load_line_after;
+  end
 
   // Positions are {line parity, word index}. Capture word 1 and the even
   // word's positions with the request for the window muxes.
@@ -247,33 +284,40 @@ module fetch_provider #(
       ask_pa1_q         <= riscv_pkg::PhysAddrBits'(4);
       ask_line_next_q   <= LineAddrBits'(1);
       ask_straddle_q    <= 1'b0;
-      ask_pa_valid_q    <= 1'b0;
       ask_fault0_q      <= 1'b0;
       ask_fault0_page_q <= 1'b0;
       ask_fault1_q      <= 1'b0;
       ask_fault1_page_q <= 1'b0;
       ask_after_ok_q    <= 1'b1;
+      ask_need_word1_q  <= 1'b0;
       cand_line_q[0]    <= '0;
       cand_line_q[1]    <= LineAddrBits'(1);
       ask_word1_pos_q   <= WordPosBits'(1);
       ask_even_pos_q    <= '0;
-    end else if (ask_pa_load) begin
+    end else if (ask_load) begin
       ask_pa0_q         <= i_pa0;
       ask_pa1_q         <= i_pa1;
       ask_line_next_q   <= load_line_next;
       ask_straddle_q    <= &i_pa0[OffsetBits-1:2];
-      ask_pa_valid_q    <= i_pa_valid;
       ask_fault0_q      <= i_fault0;
       ask_fault0_page_q <= i_fault0_page;
       ask_fault1_q      <= i_fault1;
       ask_fault1_page_q <= i_fault1_page;
       ask_after_ok_q    <= i_line_after_ok;
+      ask_need_word1_q  <= i_need_word1;
       for (int p = 0; p < 2; p++) begin
-        cand_line_q[p] <= (load_line0[0] == 1'(p)) ? load_line0 : load_line_after;
+        cand_line_q[p] <= load_cand_line[p];
       end
       ask_word1_pos_q <= load_word1_pos;
       ask_even_pos_q  <= load_even_pos;
     end
+  end
+
+  // A flush expires faults as well as data. Retained translation fields are
+  // unusable until a fresh live sample supplies their validity again.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_invalidate) ask_pa_valid_q <= 1'b0;
+    else if (ask_load) ask_pa_valid_q <= i_pa_valid;
   end
 
   // ===========================================================================
@@ -285,6 +329,22 @@ module fetch_provider #(
   logic [1:0][LineAddrBits-1:0] slot_line_q;
   logic [1:0][LineBits-1:0] slot_data_q;
   logic [1:0][LineSbBits-1:0] slot_sb_q;
+
+  // A fault belongs to the owed candidate window, including its next line.
+  // Accepted F0 steering can abandon that window without i_retarget. Clear
+  // the record on the same edge that loads the new request, so an immediate
+  // return through cached hits retries memory. These comparisons feed only
+  // registered slot validity; they add nothing to window publication.
+  logic [1:0][LineAddrBits-1:0] fill_line_q;
+  logic [1:0] slot_error_owned, fill_error_owned;
+  for (genvar p = 0; p < 2; p++) begin : gen_error_owner
+    assign slot_error_owned[p] = ask_load ?
+        i_pa_valid && slot_line_q[p] == load_cand_line[p] :
+        ask_pa_valid_q && slot_line_q[p] == cand_line_q[p];
+    assign fill_error_owned[p] = ask_load ?
+        i_pa_valid && fill_line_q[p] == load_cand_line[p] :
+        ask_pa_valid_q && fill_line_q[p] == cand_line_q[p];
+  end
 
   // The window's two word addresses (current word + next word), physical.
   // Inside one physical page, aligned word 1 is aligned word 0 + 4; across a
@@ -319,16 +379,19 @@ module fetch_provider #(
   logic present0, present1, error_present0, error_present1;
   wire [DirectIndexBits-1:0] direct_idx0 = win_line0[DirectIndexBits-1:0];
   wire [DirectIndexBits-1:0] direct_idx1 = win_line1[DirectIndexBits-1:0];
-  assign error_present0 = slot_valid_q[win_line0[0]] && slot_error_q[win_line0[0]] &&
-      slot_line_q[win_line0[0]] == win_line0;
-  assign error_present1 = slot_valid_q[win_line1[0]] && slot_error_q[win_line1[0]] &&
-      slot_line_q[win_line1[0]] == win_line1;
-  assign present0 = DIRECT_LOOKUP ? error_present0 || (vs_valid_q[direct_idx0] && direct_tag_match(
+  assign error_present0 = !retarget_now && slot_valid_q[win_line0[0]] &&
+      slot_error_q[win_line0[0]] && slot_line_q[win_line0[0]] == win_line0;
+  assign error_present1 = !retarget_now && slot_valid_q[win_line1[0]] &&
+      slot_error_q[win_line1[0]] && slot_line_q[win_line1[0]] == win_line1;
+  // An expiring error record is neither a fault nor a source of clean bytes.
+  assign present0 = error_present0 || (DIRECT_LOOKUP ? (vs_valid_q[direct_idx0] && direct_tag_match(
       vs_line_q[direct_idx0], win_line0
-  )) : slot_valid_q[win_line0[0]] && slot_line_q[win_line0[0]] == win_line0;
-  assign present1 = DIRECT_LOOKUP ? error_present1 || (vs_valid_q[direct_idx1] && direct_tag_match(
+  )) : slot_valid_q[win_line0[0]] && !slot_error_q[win_line0[0]] &&
+      slot_line_q[win_line0[0]] == win_line0);
+  assign present1 = error_present1 || (DIRECT_LOOKUP ? (vs_valid_q[direct_idx1] && direct_tag_match(
       vs_line_q[direct_idx1], win_line1
-  )) : slot_valid_q[win_line1[0]] && slot_line_q[win_line1[0]] == win_line1;
+  )) : slot_valid_q[win_line1[0]] && !slot_error_q[win_line1[0]] &&
+      slot_line_q[win_line1[0]] == win_line1);
 
   // Positions are {line parity, word index}. IMMU preserves page offsets:
   // fetch_pa1[OffsetBits:2] is fetch_pa0[OffsetBits:2] + 1, including across
@@ -404,6 +467,14 @@ module fetch_provider #(
 
 `ifndef SYNTHESIS
   logic ask_line_next_armed_q = 1'b0;
+  logic [riscv_pkg::XLEN-1:0] ask_pa_pc_ref_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) ask_pa_pc_ref_q <= '0;
+    else if (ask_load) ask_pa_pc_ref_q <= i_pc;
+    if (ask_line_next_armed_q && !i_rst) begin
+      p_ask_translation_identity : assert (ask_q == ask_pa_pc_ref_q);
+    end
+  end
   // Reference word selection uses fetch_pa1 and the virtual word parity.
   logic [WordSelBits-1:0] word_sel1_ref;
   logic [SbWidth-1:0] ddr_sb1_ref;
@@ -452,18 +523,51 @@ module fetch_provider #(
 
   // A faulted word needs no line (its bytes are never used); an unresolved
   // pair forms no window at all.
+  //
+  // Sequential realignment can consume only word 0 at a fetch-line boundary.
+  // A request that needs word 1 waits for its bytes or fault as well. The
+  // requirement follows the same live/held selection as both physical words.
+  // Independently report word-1 availability with the response so IF can
+  // retain a predicted window when both words are already resident.
+  // Prefetch still requests the next line for a straddling window.
+  localparam int unsigned RealignOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic window_ready;
   logic window_fault0, window_fault1;
+  logic window_short;
+  assign window_short  = &fetch_pa0[RealignOffsetBits-1:2];
   assign window_fault0 = fetch_fault0 || error_present0;
   assign window_fault1 = fetch_fault1 || error_present1;
-  assign window_ready = fetch_high && fetch_pa_valid &&
-      (window_fault0 || (present0 && (window_fault1 || present1)));
+  if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned
+    assign window_ready = fetch_high && fetch_pa_valid &&
+        (window_fault0 || (present0 && (!fetch_need_word1 || window_fault1 || present1)));
+  end else begin : gen_ready_pair
+    assign window_ready = fetch_high && fetch_pa_valid &&
+        (window_fault0 ||
+         (present0 && ((window_short && !fetch_need_word1) || window_fault1 || present1)));
+  end
 
-  // Registered high-address window. An invalidate kills the in-flight validity
-  // so a pre-invalidate window is never consumed. window_ready_q is the folded
-  // "ready and served tag matches next ask" bit: at the capture edge
-  // served_addr_q becomes fetch_addr and ask_q becomes ask_d, so this is
-  // bit-identical to comparing those two registers a cycle later.
+`ifndef SYNTHESIS
+  // Line-aligned readiness relies on a non-short window's two words sharing
+  // one line (page offsets are preserved, and the line lies inside one page).
+  if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned_check
+    always_ff @(posedge i_clk) begin
+      if (!i_rst && fetch_pa_valid && !$isunknown({fetch_pa0, fetch_pa1})) begin
+        p_window_short_is_straddle :
+        assert (window_short == (win_line1 != win_line0));
+        p_window_word1_follows_word0 :
+        assert (window_short || (present1 == present0 && error_present1 == error_present0));
+      end
+    end
+  end
+`endif
+
+  // A live window samples the same request as ask_load. A held window is
+  // publishable only without retarget, which replaces even an unchanged VA's
+  // translation. Readiness then implies ask_pa_valid_q, so ask_load is false
+  // and the held request remains owed. No address comparison is needed.
+  // Invalidation separately kills the registered window and its translation.
+  logic window_publishable;
+  assign window_publishable = window_ready && (o_instr_valid || !retarget_now);
   logic [63:0] ddr_instr_q;
   logic [2*SbWidth-1:0] ddr_sb_pair_q;
   // Register physical-parity metadata with the payload, for timing.
@@ -481,16 +585,20 @@ module fetch_provider #(
 
   // Registered stall preserves IF's first-cycle capture, then holds the
   // owed window until release. A mid-stall fill remains available.
-  // window_ready_q includes both the tier check and served/owed tag match.
-  assign o_instr_valid = window_ready_q && !pipeline_stall_q;
-  assign o_instr_valid_next = window_ready && (fetch_addr == ask_d) && !i_pipeline_stall;
+  // window_ready_q includes both the tier check and request ownership.
+  // Invalidation must also suppress the current presentation: otherwise F0
+  // can launch the live PC on the edge that expires its saved translation.
+  // Resampling the advanced PC would then abandon the request still owed to
+  // F1, causing an uncached invalidate-on-resteer loop.
+  assign o_instr_valid = window_ready_q && !pipeline_stall_q && !i_invalidate;
+  assign o_instr_valid_next = window_publishable && !i_pipeline_stall;
 
   always_ff @(posedge i_clk) begin
     if (i_rst || i_invalidate) begin
       window_ready_q   <= 1'b0;
       pipeline_stall_q <= 1'b0;
     end else begin
-      window_ready_q   <= window_ready && (fetch_addr == ask_d);
+      window_ready_q   <= window_publishable;
       pipeline_stall_q <= i_pipeline_stall;
     end
     served_addr_q <= fetch_addr;
@@ -498,6 +606,7 @@ module fetch_provider #(
     served_last_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] + 1'b1;
     served_prev_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] - 1'b1;
     served_prev_word_valid_q <= |fetch_addr[riscv_pkg::XLEN-1:2];
+    o_instr_word1_ready <= fetch_pa_valid && (window_fault1 || present1);
     served_fault0_q <= window_fault0;
     served_fault0_page_q <= fetch_fault0_page;
     served_fault1_q <= window_fault1;
@@ -601,7 +710,6 @@ module fetch_provider #(
   logic [1:0] fill_busy_q;
   logic [1:0] fill_sent_q;
   logic [1:0] fill_discard_q;
-  logic [1:0][LineAddrBits-1:0] fill_line_q;
   (* keep = "true" *) logic perf_miss_stall_q;
 
   logic [VictimPtrBits-1:0] vs_wr_ptr_q;
@@ -789,7 +897,8 @@ module fetch_provider #(
       for (int p = 0; p < 2; p++) begin
         // A retry after recovery must ask memory again, not replay a cached
         // failure. Successful buffer lines keep the usual retarget behavior.
-        if (retarget_now && slot_error_q[p]) slot_valid_q[p] <= 1'b0;
+        if (slot_error_q[p] && (retarget_now || (ask_load && !slot_error_owned[p])))
+          slot_valid_q[p] <= 1'b0;
         if (!fill_busy_q[p]) begin
           if (want_fill[p]) begin
             fill_sent_q[p] <= 1'b0;
@@ -800,7 +909,11 @@ module fetch_provider #(
           if (resp_for_slot[p]) begin
             fill_sent_q[p] <= 1'b0;
             if (!fill_discard_q[p] && !i_invalidate) begin
-              slot_valid_q[p] <= 1'b1;
+              // An owned demand error still publishes even on a same-edge
+              // retarget. An abandoned error drains without retaining a
+              // fault for a later visit; successful lines remain cacheable.
+              slot_valid_q[p] <= !ENABLE_RESPONSE_ERRORS || !i_line_resp_error ||
+                  fill_error_owned[p];
               slot_error_q[p] <= ENABLE_RESPONSE_ERRORS && i_line_resp_error;
             end
           end
@@ -988,22 +1101,26 @@ module fetch_provider #(
   end
 
 `ifndef SYNTHESIS
-  // Check registered readiness against raw readiness and the served/owed
-  // tag match, except on the first cycle after reset or invalidation.
+  // Check registered readiness against a retained-window retarget veto and
+  // the full served/owed VA comparison after capture.
   logic window_ready_reference_q;
+  logic window_retarget_reference_q;
   logic publishability_oracle_valid_q;
   always_ff @(posedge i_clk) begin
     if (i_rst || i_invalidate) begin
       window_ready_reference_q      <= 1'b0;
+      window_retarget_reference_q   <= 1'b0;
       publishability_oracle_valid_q <= 1'b0;
     end else begin
       window_ready_reference_q      <= window_ready;
+      window_retarget_reference_q   <= !o_instr_valid && retarget_now;
       publishability_oracle_valid_q <= 1'b1;
     end
 
     if (ask_line_next_armed_q && !i_rst && publishability_oracle_valid_q) begin
       p_folded_publishability_matches_live_tags :
-      assert (window_ready_q == (window_ready_reference_q && (served_addr_q == ask_q)));
+      assert (window_ready_q == (window_ready_reference_q && !window_retarget_reference_q &&
+                                (served_addr_q == ask_q)));
     end
   end
 
@@ -1169,6 +1286,244 @@ module fetch_provider #(
       cover (word0_pos[WordSelBits-1:0] == WordSelBits'(WordsPerLine - 1) &&
              vs_valid_q[direct_idx0] && vs_valid_q[direct_idx1] && o_instr_valid &&
              !window_fault0 && !window_fault1);
+    end
+  end
+`endif
+
+`ifdef FETCH_PAIR_PROOF
+  // Record which VA accompanied each physical sample. The incoming pair's
+  // page offsets follow the IMMU's live-PC wiring even while invalid; upper
+  // address bits, validity, faults, PC movement, and retarget remain free.
+  // Sample the physical pair and translation flags beside the output window.
+  // Only active-request bus errors may augment its faults; clean words must
+  // have resident data, independently of the publication readiness logic.
+  logic f_pair_past_valid = 1'b0;
+  logic [riscv_pkg::XLEN-1:0] f_pair_pa_pc_q, f_pair_served_pc_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] f_pair_served_pa0_q, f_pair_served_pa1_q;
+  logic f_pair_served_valid_q;
+  logic [3:0] f_pair_served_translation_q;
+  logic [1:0] f_pair_error_q, f_pair_data_q;
+  // A boundary window may omit word 1 only when its held request permits it.
+  logic f_pair_short_q;
+  logic f_pair_owed_need1_q, f_pair_served_need1_q;
+  wire f_pair_raw_error0 = slot_valid_q[win_line0[0]] && slot_error_q[win_line0[0]] &&
+      slot_line_q[win_line0[0]] == win_line0;
+  wire f_pair_raw_error1 = slot_valid_q[win_line1[0]] && slot_error_q[win_line1[0]] &&
+      slot_line_q[win_line1[0]] == win_line1;
+  wire f_pair_same_va = retarget_now && !i_invalidate && i_pc == ask_q;
+  wire f_pair_replace = f_pair_same_va && !o_instr_valid && window_ready &&
+      !window_fault0 && !window_fault1 && i_pa_valid && !i_fault0 && !i_fault1 &&
+      (i_pa0 != ask_pa0_q || i_pa1 != ask_pa1_q);
+  logic f_pair_invalidated_fault_q;
+  wire f_pair_fault_retry = f_pair_invalidated_fault_q && f_pair_same_va &&
+      i_pa_valid && !i_fault0 && !i_fault1;
+  wire f_pair_error_retry = f_pair_same_va && (f_pair_raw_error0 || f_pair_raw_error1) &&
+      i_pa_valid && !i_fault0 && !i_fault1;
+  logic f_pair_recovery_q;
+  logic [riscv_pkg::XLEN-1:0] f_pair_recovery_pc_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] f_pair_recovery_pa0_q, f_pair_recovery_pa1_q;
+  logic f_pair_clean_accept_q;
+  logic f_pair_refresh_seen_q;
+  logic [riscv_pkg::XLEN-1:0] f_pair_refresh_pc_q;
+  wire f_pair_refresh = f_pair_clean_accept_q && accepted_prev_q &&
+      !o_instr_valid && !ask_pa_valid_q &&
+      !retarget_now && !i_pa_valid && (i_pc != ask_q);
+  always_ff @(posedge i_clk) begin
+    f_pair_past_valid <= 1'b1;
+    if (!f_pair_past_valid) assume (i_rst);
+    assume (i_pa0[11:0] == i_pc[11:0]);
+    assume (i_pa1[11:2] == 10'(i_pa0[11:2] + 1'b1));
+    // Off a page's last word, the IMMU gives word 1 word 0's page
+    // (immu.sv p_word1_same_page).
+    if (!(&i_pa0[11:2]))
+      assume (i_pa1[riscv_pkg::PhysAddrBits-1:12] == i_pa0[riscv_pkg::PhysAddrBits-1:12]);
+    if (!i_rst && i_line_resp_valid) begin
+      assume (i_line_resp_id <= LINE_ID_BITS'(1));
+      assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+    end
+    if (i_rst) begin
+      f_pair_pa_pc_q <= '0;
+      f_pair_owed_need1_q <= 1'b0;
+    end else if (ask_load) begin
+      f_pair_pa_pc_q <= i_pc;
+      f_pair_owed_need1_q <= i_need_word1;
+    end
+    f_pair_served_pc_q <= o_instr_valid ? i_pc : f_pair_pa_pc_q;
+    f_pair_served_need1_q <= o_instr_valid ? i_need_word1 : f_pair_owed_need1_q;
+    f_pair_served_pa0_q <= fetch_pa0;
+    f_pair_served_pa1_q <= fetch_pa1;
+    f_pair_served_valid_q <= fetch_pa_valid;
+    f_pair_served_translation_q <= {
+      fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page
+    };
+    // Use raw records for the oracle, independently of error_present's veto.
+    f_pair_error_q <= {2{!retarget_now}} & {f_pair_raw_error1, f_pair_raw_error0};
+    f_pair_data_q[0] <= DIRECT_LOOKUP ?
+        vs_valid_q[direct_idx0] && vs_line_q[direct_idx0] == win_line0 :
+        slot_valid_q[win_line0[0]] && !slot_error_q[win_line0[0]] &&
+        slot_line_q[win_line0[0]] == win_line0;
+    f_pair_short_q <= window_short;
+    f_pair_data_q[1] <= DIRECT_LOOKUP ?
+        vs_valid_q[direct_idx1] && vs_line_q[direct_idx1] == win_line1 :
+        slot_valid_q[win_line1[0]] && !slot_error_q[win_line1[0]] &&
+        slot_line_q[win_line1[0]] == win_line1;
+    f_pair_invalidated_fault_q <= !i_rst && i_invalidate && ask_pa_valid_q &&
+        (ask_fault0_q || ask_fault1_q);
+    if (i_rst || i_invalidate) f_pair_recovery_q <= 1'b0;
+    else if (f_pair_replace || f_pair_fault_retry || f_pair_error_retry) begin
+      f_pair_recovery_q <= 1'b1;
+      f_pair_recovery_pc_q <= i_pc;
+      f_pair_recovery_pa0_q <= i_pa0;
+      f_pair_recovery_pa1_q <= i_pa1;
+    end else if (retarget_now || i_pc != f_pair_recovery_pc_q) f_pair_recovery_q <= 1'b0;
+    if (i_rst) f_pair_clean_accept_q <= 1'b0;
+    else f_pair_clean_accept_q <= accepted_now && !i_invalidate && !retarget_now &&
+        !o_served_fault0 && !o_served_fault1 && !i_pa_valid && i_pc == served_addr_q;
+
+    if (i_rst || i_invalidate || retarget_now) f_pair_refresh_seen_q <= 1'b0;
+    else if (f_pair_refresh) begin
+      f_pair_refresh_seen_q <= 1'b1;
+      f_pair_refresh_pc_q <= i_pc;
+    end else if (i_pc != f_pair_refresh_pc_q) f_pair_refresh_seen_q <= 1'b0;
+
+    if (f_pair_past_valid && !i_rst) begin
+      p_pair_owed_identity : assert (ask_q == f_pair_pa_pc_q);
+      p_pair_owed_width : assert (ask_need_word1_q == f_pair_owed_need1_q);
+      p_pair_selected_width :
+      assert (fetch_need_word1 == (o_instr_valid ? i_need_word1 : f_pair_owed_need1_q));
+      p_pair_selected_identity : assert (fetch_addr == (o_instr_valid ? i_pc : f_pair_pa_pc_q));
+      p_pair_page_offset : assert (fetch_addr[11:0] == fetch_pa0[11:0]);
+      p_pair_adjacent_words :
+      assert (fetch_pa1[OffsetBits:2] == WordPosBits'(fetch_pa0[OffsetBits:2] + 1'b1));
+      // Outside a short window, the held word 1 lies in word 0's fetch line.
+      p_pair_held_same_line :
+      assert ((&ask_pa0_q[RealignOffsetBits-1:2]) ||
+              ask_pa1_q[riscv_pkg::PhysAddrBits-1:RealignOffsetBits] ==
+              ask_pa0_q[riscv_pkg::PhysAddrBits-1:RealignOffsetBits]);
+      if (o_instr_valid) begin
+        p_pair_published_identity :
+        assert (o_served_word == f_pair_served_pc_q[riscv_pkg::XLEN-1:2]);
+        p_pair_published_physical :
+        assert ({f_pair_served_pa0_q, f_pair_served_pa1_q} == {ask_pa0_q, ask_pa1_q});
+        p_pair_published_validity : assert (ask_pa_valid_q && f_pair_served_valid_q);
+        p_pair_published_width : assert (f_pair_served_need1_q == ask_need_word1_q);
+        p_pair_published_translation :
+        assert (f_pair_served_translation_q == {
+          ask_fault0_q, ask_fault0_page_q, ask_fault1_q, ask_fault1_page_q
+        });
+        p_pair_published_faults :
+        assert ({o_served_fault0, o_served_fault0_page, o_served_fault1, o_served_fault1_page} == {
+          ask_fault0_q || f_pair_error_q[0], ask_fault0_page_q,
+          ask_fault1_q || f_pair_error_q[1], ask_fault1_page_q
+        });
+        p_pair_published_payload :
+        assert ((o_served_fault0 || f_pair_data_q[0]) &&
+                (o_served_fault0 || o_served_fault1 ||
+                 (f_pair_short_q && !f_pair_served_need1_q) || f_pair_data_q[1]));
+        p_pair_word1_certificate :
+        assert (o_instr_word1_ready ==
+                (f_pair_served_valid_q && (o_served_fault1 || f_pair_data_q[1])));
+        p_pair_required_word1 :
+        assert (!f_pair_served_need1_q || o_served_fault0 || o_instr_word1_ready);
+      end
+      if ($past(i_invalidate))
+        p_pair_invalidate_expires : assert (!ask_pa_valid_q);
+      if ($past(!i_rst && !o_instr_valid && retarget_now))
+        p_pair_retarget_discards_held_window : assert (!o_instr_valid);
+      if (DIRECT_LOOKUP) begin
+        for (int k = 0; k < VICTIM_LINES; k++) begin
+          if (vs_valid_q[k]) assert (vs_line_q[k][DirectIndexBits-1:0] == DirectIndexBits'(k));
+        end
+      end
+      cover (f_pair_refresh && i_pc[2] != ask_q[2]);
+      cover (f_pair_refresh && i_pc[2] == ask_q[2]);
+      cover (f_pair_refresh_seen_q && !i_invalidate && !retarget_now && o_instr_valid &&
+             i_pa_valid && i_pc == f_pair_refresh_pc_q &&
+             o_served_word == f_pair_refresh_pc_q[riscv_pkg::XLEN-1:2] &&
+             !o_served_fault0 && !o_served_fault1);
+      cover (f_pair_replace);
+      cover (o_instr_valid && f_pair_short_q && f_pair_served_need1_q &&
+             o_instr_word1_ready && !o_served_fault0 && !o_served_fault1);
+      cover (o_instr_valid && f_pair_short_q && f_pair_served_need1_q &&
+             !o_served_fault0 && o_served_fault1);
+      cover (o_instr_valid && f_pair_short_q && !f_pair_served_need1_q &&
+             !o_served_fault0 && !o_instr_word1_ready);
+      cover (f_pair_same_va && ask_need_word1_q != i_need_word1);
+      cover (f_pair_fault_retry);
+      cover (f_pair_error_retry && !o_instr_valid);
+      cover (f_pair_error_retry && o_instr_valid);
+      cover (f_pair_recovery_q && !i_invalidate && !retarget_now && o_instr_valid &&
+             o_served_word == f_pair_recovery_pc_q[riscv_pkg::XLEN-1:2] &&
+             f_pair_served_pa0_q == f_pair_recovery_pa0_q &&
+             f_pair_served_pa1_q == f_pair_recovery_pa1_q &&
+             !o_served_fault0 && !o_served_fault1);
+    end
+  end
+`endif
+
+`ifdef FETCH_ERROR_OWNERSHIP_PROOF
+  // Check the fault record against full physical identities independently of
+  // the per-parity candidate registers used by the implementation.
+  function automatic logic f_error_owner(input logic parity,
+                                         input logic [LineAddrBits-1:0] line_addr);
+    logic [riscv_pkg::PhysAddrBits-1:0] pa0, pa1;
+    logic valid_pa;
+    logic [LineAddrBits-1:0] first_line, other_line;
+    begin
+      pa0 = ask_load ? i_pa0 : ask_pa0_q;
+      pa1 = ask_load ? i_pa1 : ask_pa1_q;
+      valid_pa = ask_load ? i_pa_valid : ask_pa_valid_q;
+      first_line = pa0[riscv_pkg::PhysAddrBits-1:OffsetBits];
+      other_line = (&pa0[OffsetBits-1:2]) ?
+          pa1[riscv_pkg::PhysAddrBits-1:OffsetBits] : first_line + 1'b1;
+      f_error_owner = valid_pa && (line_addr ==
+          (parity == first_line[0] ? first_line : other_line));
+    end
+  endfunction
+  // Evaluate reference identities continuously before sampling them with
+  // $past; a function temporary inside a conditional process is not history.
+  logic [1:0] f_fill_owned, f_slot_owned;
+  logic [1:0][LineAddrBits-1:0] f_held_candidate;
+  for (genvar p = 0; p < 2; p++) begin : gen_error_reference
+    assign f_fill_owned[p] = f_error_owner(1'(p), fill_line_q[p]);
+    assign f_slot_owned[p] = f_error_owner(1'(p), slot_line_q[p]);
+    assign f_held_candidate[p] = (ask_pa0_q[OffsetBits] == 1'(p)) ?
+        ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
+        ((&ask_pa0_q[OffsetBits-1:2]) ? ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
+         ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] + 1'b1);
+  end
+  logic f_error_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_error_past_valid <= 1'b1;
+    if (!f_error_past_valid) assume (i_rst);
+    if (!i_rst && i_line_resp_valid) begin
+      assume (i_line_resp_id <= LINE_ID_BITS'(1));
+      assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+    end
+    for (int p = 0; p < 2; p++) begin
+      if (f_error_past_valid) begin
+        assert (cand_line_q[p] == f_held_candidate[p]);
+        if ($past(i_rst || i_invalidate)) assert (!slot_valid_q[p]);
+        if ($past(!i_rst && !i_invalidate && fill_busy_q[p] && resp_for_slot[p] &&
+                  !fill_discard_q[p])) begin
+          assert (slot_valid_q[p] ==
+              !$past(i_line_resp_error && !f_fill_owned[p]));
+          assert (slot_error_q[p] == $past(i_line_resp_error));
+        end
+        if ($past(!i_rst && !i_invalidate && !resp_for_slot[p] && !copy_now[p] &&
+                  slot_error_q[p] && (retarget_now ||
+                    (ask_load && !f_slot_owned[p]))))
+          assert (!slot_valid_q[p]);
+        if ($past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
+                  !resp_for_slot[p] && !copy_now[p] && slot_valid_q[p] && slot_error_q[p]))
+          assert (slot_valid_q[p] && slot_error_q[p]);
+        cover (!i_rst && !retarget_now && accepted_prev_q && ask_load &&
+               slot_valid_q[p] && slot_error_q[p] && !f_slot_owned[p]);
+        cover (!i_rst && !i_invalidate && retarget_now && resp_for_slot[p] &&
+               i_line_resp_error && f_fill_owned[p]);
+        cover (!i_rst && !i_invalidate && resp_for_slot[p] &&
+               i_line_resp_error && !f_fill_owned[p]);
+      end
     end
   end
 `endif

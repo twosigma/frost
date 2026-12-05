@@ -32,9 +32,9 @@ covers training the profiles.
 ## Measuring
 
 A score comes from a run of at least ten seconds that passes every seed, list,
-matrix and state CRC, with both seed sets. At 322 MHz the default 20,000
-iterations take about 14 seconds. CoreMark/MHz is the score divided by the
-clock in MHz.
+matrix and state CRC, with both seed sets. Elapsed time depends on the clock
+setting; adjust `ITERATIONS` so each measured run lasts at least ten seconds.
+CoreMark/MHz is the score divided by the clock in MHz.
 
 On the X3, with the [hardware regression environment](../../../fpga/README.md#hardware-regression)
 set up:

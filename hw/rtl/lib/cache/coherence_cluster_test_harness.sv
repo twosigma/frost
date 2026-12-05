@@ -98,6 +98,8 @@ module coherence_cluster_test_harness #(
     output logic o_cut_inval_valid,
     input logic i_cut_inval_done,
     output logic o_cut_release,
+    // Stall write ingress before an optional link accepts the offer.
+    input logic i_hold_write = 1'b0,
     input logic i_hold_grant,
     input logic i_hold_wa,
     input logic i_hold_release,
@@ -365,8 +367,8 @@ module coherence_cluster_test_harness #(
     assign r_valid = l1d_r_valid;
     assign l1d_r_ready = r_ready;
     assign reply = l1d_reply;
-    assign w_valid = l1d_w_valid;
-    assign l1d_w_ready = w_ready;
+    assign w_valid = l1d_w_valid && !i_hold_write;
+    assign l1d_w_ready = w_ready && !i_hold_write;
     assign put = l1d_put;
     assign l1d_wa_valid = wa_valid && !i_hold_wa;
     assign wa_ready = l1d_wa_ready;
@@ -486,6 +488,8 @@ module coherence_cluster_test_harness #(
         .i_ready  (r_ready),
         .o_payload(reply)
     );
+    logic write_ingress_ready;
+    assign l1d_w_ready = write_ingress_ready && !i_hold_write;
     coherence_link #(
         .WIDTH (ADDR_WIDTH + 260),
         .STAGES(LINK_STAGES),
@@ -494,8 +498,8 @@ module coherence_cluster_test_harness #(
         .i_clk,
         .i_rst,
         .i_stopped(o_fatal),
-        .i_valid  (l1d_w_valid),
-        .o_ready  (l1d_w_ready),
+        .i_valid  (l1d_w_valid && !i_hold_write),
+        .o_ready  (write_ingress_ready),
         .i_payload(l1d_put),
         .o_valid  (w_valid),
         .i_ready  (w_ready),
