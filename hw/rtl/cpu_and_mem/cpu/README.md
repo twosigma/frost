@@ -99,10 +99,17 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   window `{W+1, W}` in parallel. A taken fast-BTB hit steers `o_pc` to the
   predicted target immediately on the launching edge (or steps to `W+2` first
   for a 32-bit branch spanning out of the upper halfword of `W+1`).
-  Sequential fetch steps eight bytes, except after the last word of a
-  32-byte fetch line: that window supplies only `W`, then steps four bytes
-  to the next line. An odd-word entry therefore realigns at its first line
-  crossing, and subsequent sequential windows stay within one line.
+  Sequential fetch advances the word address eight bytes through the entry
+  line after reset or a control transfer. After that first line crossing, a
+  window at the last word of a 32-byte fetch line can supply only `W` and step
+  four bytes to the next line. This retains complete windows in short branch
+  blocks while long odd-entry streams realign at the second crossing. The
+  guard clears on every taken transfer, including a same-PC target; when a
+  collapsed-lead transfer clears it onto a fetch-line boundary,
+  `o_fetch_cached_retarget` pulses so `fetch_provider` immediately reloads its
+  word-1 requirement (in strict uncached mode with `CACHE_NORMAL_MEMORY=0`, the
+  same pulse also invalidates the uncached provider's slots safely on that
+  boundary entry cycle).
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction
@@ -110,12 +117,19 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   validates any F0 fast-BTB prediction against real instruction boundaries,
   size, control-flow opcode class, and fetch faults, and pushes 1 to 4 packed
   halfword parcels plus one window metadata entry into `fetch_parcel_queue`. A
-  served-word mismatch or false fast-BTB hit triggers an F1 resteer.
+  served-word mismatch, an uncertified complete boundary response (lacking
+  both `i_instr_word1_ready` and `i_instr_fault0`), or a false fast-BTB hit
+  triggers an F1 resteer (or rejects a collapsed-lead response and launches F0
+  so the provider reloads word 1).
   A short line-end window pushes only the one or two halfwords remaining in
   `W`, carries an incomplete instruction from its upper halfword, and vetoes
   predictions that need `W+1` through the registered `btb_veto` qualifier.
-  The prepared queue drain uses those same one- or two-halfword availability
-  classes, so it cannot emit or pop parcels beyond the short window.
+  A non-spanning prediction may retain the complete window when the matching
+  response certifies word 1. That effective width controls parcel count, carry,
+  sequential recovery and drain availability together. Real faults and span
+  vetoes still cancel the prediction and restore its RAS checkpoint.
+  The prepared queue drain uses the same effective width, including
+  certified expansion, so it cannot emit or pop unavailable parcels.
 - **Drain**: Drain views the head four parcels of `fetch_parcel_queue` (bypassing
   directly from F1 with zero added cycles when the queue is empty or holds fewer
   than four halfwords), aligns and pairs slot 1 and slot 2 across window
@@ -161,8 +175,11 @@ PD redirect, F1 validation resteer (served-word tag mismatch or false fast-BTB
 hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
 prediction, then the sequential next window: the current word address plus
-eight bytes, or plus four bytes for a short line-end window. F1's sequential
-resteer uses the same rule.
+eight bytes, or plus four bytes for a short line-end window after the entry
+line. F1's sequential resteer advances by the width it actually consumed,
+including certified complete predicted windows. The sequential direction
+index uses that same increment; predicted history and RAS events retain their
+existing transfer and recovery owners.
 
 ### Branch prediction
 
@@ -509,11 +526,17 @@ CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presen
 serves only the positional TestRIG fixture and component tests.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
-boundary (`FETCH_LINE_BYTES`). A short window needs only word 0's data;
-word 1's payload and sideband are unused. Fault flags retain their ordinary
-meaning, and a failure on the following line is consumed when a later
-window first uses that line. With 32-byte provider lines, every full window
-has both words on one line, so readiness can depend on word 0 alone.
+boundary (`FETCH_LINE_BYTES`). IF requests word 1 at the entry-line crossing
+and when a non-spanning F0 prediction needs it. The provider captures this
+requirement with the owed virtual PC, physical word pair and faults; a live
+predictor change cannot change a held request. Such a request waits for both
+words or an owned fault. Other boundary requests may publish word 0 alone.
+The registered `o_instr_word1_ready` certificate accompanies the response
+identity and denotes resident word-1 bytes or its fault. F1 can expand a
+short predicted window only with that certificate. A word-1 fault remains
+attached to word 1 and suppresses any prediction that uses it; an unconsumed
+following-line fault belongs to a later window. Away from a boundary, both
+words of a 32-byte provider window share a line.
 
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
@@ -1686,8 +1709,9 @@ instruction stream before pushing parcels into `fetch_parcel_queue`:
   and triggers an F1 resteer (`arm 5`) to the next sequential window: plus
   eight bytes from the current word, or plus four after a short window
   (or cancels a pending spanning target if `btb_is_span` was set). A short
-  window also rejects positions 2 and 3 and a 32-bit prediction at position 1,
-  since those predictions require the unused second word.
+  window rejects positions 2 and 3 and a 32-bit prediction at position 1
+  unless the response certifies the complete non-spanning predicted window.
+  Expansion clears only the width veto; it never clears a fault or span veto.
 - **Spanning 32-bit branches**: A predicted-taken 32-bit branch starting at
   halfword 3 (`W+1` upper halfword) flags `btb_is_span`. F0 records its target
   and call/return metadata in `span_btb_pending_q` and steps sequentially to
@@ -1895,7 +1919,11 @@ and collapsed-lead acceptance, served-word tag-mismatch resteers, F0 fast-BTB
 prediction and spanning-branch completion, interior-halfword false-BTB resteers,
 RAS call/return/restore, fetch faults and slot-2 fault deferral, PD redirect
 stall gating and trap priority, four-cycle BTB invalidation hold, and backing
-BTB window lookups.
+BTB window lookups. Boundary cases cover compressed jump-table entries,
+return targets followed by a jump, unpredicted native pairs, native
+instructions entered at the last halfword, and complete later-line predictions
+with word-1 faults. Provider benches vary the live width hint during a delayed
+held request and check both partial and complete publication.
 Formal targets cover the decoupled parcel queue (`fetch_parcel_queue`), packet
 and predecode contracts (`predictor_fetch_contract`, `if_slot2_precompute`,
 `if_prediction_walk_past`, `if_fault_ras_veto`), RV64C predecode

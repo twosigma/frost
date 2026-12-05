@@ -1,0 +1,382 @@
+diff --git a/hw/rtl/lib/cache/coherence_home.sv b/hw/rtl/lib/cache/coherence_home.sv
+index 80cdfc549..be4cd255b 100644
+--- a/hw/rtl/lib/cache/coherence_home.sv
++++ b/hw/rtl/lib/cache/coherence_home.sv
+@@ -2262,0 +2263,153 @@ module coherence_home #(
++`ifndef SYNTHESIS
++  // Throwaway mechanism-check probe (never lands): tag decisions, writeback
++  // slot changes, memory requests and responses, and fill detaches.
++  integer probe_fd;
++  longint unsigned probe_cycle_q;
++  logic [NUM_WB-1:0] probe_wb_valid_q, probe_wb_frozen_q, probe_wb_sent_q;
++  initial begin
++    probe_fd = $fopen("home_probe.log", "w");
++    probe_cycle_q = 0;
++    probe_wb_valid_q = '0;
++    probe_wb_frozen_q = '0;
++    probe_wb_sent_q = '0;
++  end
++  always @(posedge i_clk) begin
++    probe_cycle_q <= probe_cycle_q + 64'd1;
++    probe_wb_valid_q <= wb_valid_q;
++    probe_wb_frozen_q <= wb_frozen_q;
++    probe_wb_sent_q <= wb_sent_q;
++    if (!i_rst && probe_fd != 0) begin
++      if (run && array_response && decision_engine)
++        $fwrite(probe_fd, "T %0d %0d %h %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d\n",
++            probe_cycle_q, lookup_prefetch_q, decision_addr, decision_opcode, array_hit,
++            decision_hit, decision_fill, decision_retry, array_state, wb_two_free_q,
++            prefetch_fill_q, array_two_available, wb_free_any, wb_free_index, fill_free_any);
++      if (run && array_response && decision_put)
++        $fwrite(probe_fd, "P %0d %h %0d\n", probe_cycle_q, decision_addr, array_hit);
++      if (wb_valid_q != probe_wb_valid_q || wb_frozen_q != probe_wb_frozen_q ||
++          wb_sent_q != probe_wb_sent_q)
++        $fwrite(probe_fd, "W %0d %b %b %b\n", probe_cycle_q, wb_valid_q, wb_frozen_q, wb_sent_q);
++      if (o_mem_req_valid && i_mem_req_ready)
++        $fwrite(probe_fd, "M %0d %0d %h %0d\n", probe_cycle_q, o_mem_req_write, o_mem_req_addr,
++            o_mem_req_id);
++      if (i_mem_resp_valid) $fwrite(probe_fd, "R %0d %0d\n", probe_cycle_q, i_mem_resp_id);
++      for (int f = 0; f < FILLS; f++)
++        if (fill_phase_q[f] == FillDetach)
++          $fwrite(probe_fd, "X %0d %0d %0d %h\n", probe_cycle_q, f, fill_dirty_q[f],
++              fill_old_addr_q[f]);
++    end
++  end
++  final if (probe_fd != 0) $fclose(probe_fd);
++`endif
++
++`ifndef SYNTHESIS
++  integer r2_fd;
++  fill_phase_t r2_fill[FILLS];
++  recall_phase_t r2_recall[FILLS];
++  coh_p_t r2_p;
++  assign r2_p = o_p;
++  initial r2_fd = $fopen("recall_home.log", "w");
++  always @(posedge i_clk) begin
++    for (int f=0; f<FILLS; f++) begin
++      r2_fill[f] <= fill_phase_q[f];
++      r2_recall[f] <= recall_phase_q[f];
++      if (!i_rst && r2_fd != 0 && (r2_fill[f] != fill_phase_q[f] ||
++          r2_recall[f] != recall_phase_q[f]))
++        $fwrite(r2_fd, "F %0d %0d %0d %0d %h %h %0d %0d %0d %0d %0d\n",
++          probe_cycle_q, f, fill_phase_q[f], recall_phase_q[f], fill_addr_q[f],
++          fill_old_addr_q[f], fill_wb_q[f], fill_sector_q[f], fill_read_done_q[f],
++          fill_dirty_q[f], fill_prefetch_q[f]);
++    end
++    if (!i_rst && r2_fd != 0) begin
++      if (o_p_valid && i_p_ready)
++        $fwrite(r2_fd, "P %0d %0d %h %0d\n", probe_cycle_q, r2_p.tid, r2_p.addr, r2_p.opcode);
++      if (i_r_valid && (|fill_r_ready))
++        $fwrite(r2_fd, "R %0d %0d %h %0d %0d\n", probe_cycle_q, reply.tid,
++          reply.addr, reply.data_valid, reply.absorbed);
++      if (run && array_response && decision_engine)
++        $fwrite(r2_fd, "D %0d %h %0d %0d %0d %0d %0d %b %b\n", probe_cycle_q,
++          decision_addr, lookup_prefetch_q, decision_blocked, decision_fill,
++          prefetch_fill_q, wb_two_free_q, wb_valid_q, wb_frozen_q);
++    end
++  end
++  final if (r2_fd != 0) $fclose(r2_fd);
++`endif
++
++
++
++`ifndef SYNTHESIS
++  integer sched_fd;
++  coh_d_t sched_d;
++  coh_g_t sched_g;
++  coh_c_t sched_c;
++  coh_u_t sched_u;
++  coh_wa_t sched_wa;
++  assign sched_d = i_d;
++  assign sched_g = o_g;
++  assign sched_c = i_c;
++  assign sched_u = o_u;
++  assign sched_wa = o_wa;
++  logic [COMPLETIONS-1:0] sched_live, sched_pin, sched_issued, sched_park;
++  initial sched_fd = $fopen("schedule_home.log", "w");
++  always @(posedge i_clk) begin
++    sched_live <= completions.live;
++    sched_pin <= completions.pin_valid_q;
++    sched_issued <= completions.issued_q;
++    sched_park <= completions.parked_q;
++    if (!i_rst && sched_fd != 0) begin
++      if (i_d_valid && o_d_ready)
++        $fwrite(sched_fd, "D %0d %0d %h %0d %0d %0d %h\n", probe_cycle_q,
++          completions.free_slot_index, sched_d.addr, sched_d.opcode,
++          sched_d.q.src, sched_d.q.id, completions.incoming_orders & completions.live);
++      if (work_offer)
++        $fwrite(sched_fd, "W %0d %0d %0d %h %0d %0d %h %h %h\n", probe_cycle_q,
++          work_tid, work_buffer, work.addr, work.opcode, work_nofill,
++          completions.work_position_eligible, completions.work_position_ready,
++          completions.work_later_q);
++      if (tag_request_valid && tag_request_ready)
++        $fwrite(sched_fd, "T %0d %0d %h\n", probe_cycle_q, tag_request.token, tag_request.addr);
++      if (run && array_response)
++        $fwrite(sched_fd, "L %0d %0d %0d %h %0d %0d %0d %0d %0d %h %h %0d\n",
++          probe_cycle_q, array_token, decision_tid, decision_addr, decision_opcode,
++          decision_hit, decision_fill, decision_retry, decision_blocked,
++          completion_exclude, array_exclude, array_way);
++      if (row_request_valid && row_request_ready)
++        $fwrite(sched_fd, "R %0d %0d %h %0d\n", probe_cycle_q,
++          row_request.token, row_request.addr, row_request.way);
++      if (array_data_valid)
++        $fwrite(sched_fd, "V %0d %0d\n", probe_cycle_q, array_data_token);
++      if (update_request_valid && update_request_ready)
++        $fwrite(sched_fd, "A %0d %0d %h %0d %0d %0d\n", probe_cycle_q,
++          update_request.token, update_request.addr, update_request.way,
++          update_request.state, update_request.has_data);
++      if (array_updated)
++        $fwrite(sched_fd, "Z %0d %0d\n", probe_cycle_q, array_updated_token);
++      if (result_valid && result_ready)
++        $fwrite(sched_fd, "E %0d %0d %h %0d\n", probe_cycle_q,
++          result.tid, result.addr, result.opcode);
++      if (forward_valid && forward_ready)
++        $fwrite(sched_fd, "F %0d %h %h %0d\n", probe_cycle_q,
++          forward_slots, forward_result.addr, forward_way);
++      if (i_w_valid && o_w_ready)
++        $fwrite(sched_fd, "B %0d %h %0d\n", probe_cycle_q, incoming_put.addr, incoming_put.put_id);
++      if (o_wa_valid && i_wa_ready)
++        $fwrite(sched_fd, "K %0d %h %0d\n", probe_cycle_q, sched_wa.addr, sched_wa.put_id);
++      if (o_g_valid && i_g_ready)
++        $fwrite(sched_fd, "G %0d %0d %h %0d %0d %0d\n", probe_cycle_q,
++          sched_g.tid, sched_g.addr, sched_g.q.src, sched_g.q.id, sched_g.opcode);
++      if (i_c_valid && o_c_ready)
++        $fwrite(sched_fd, "C %0d %0d %h %0d %0d\n", probe_cycle_q,
++          sched_c.tid, sched_c.addr, sched_c.q.src, sched_c.q.id);
++      if (o_u_valid && i_u_ready)
++        $fwrite(sched_fd, "U %0d %0d %h %0d %0d\n", probe_cycle_q,
++          sched_u.tid, sched_u.addr, sched_u.q.src, sched_u.q.id);
++      if (sched_live != completions.live || sched_pin != completions.pin_valid_q ||
++          sched_issued != completions.issued_q || sched_park != completions.parked_q)
++        $fwrite(sched_fd, "S %0d %h %h %h %h %h %h\n", probe_cycle_q,
++          completions.live, completions.pin_valid_q, completions.issued_q,
++          completions.parked_q, completions.buffer_live_q, completions.ready_q);
++    end
++  end
++  final if (sched_fd != 0) $fclose(sched_fd);
++`endif
++
+diff --git a/hw/rtl/lib/cache/coherence_l1d.sv b/hw/rtl/lib/cache/coherence_l1d.sv
+index ba353f8f4..d44c78771 100644
+--- a/hw/rtl/lib/cache/coherence_l1d.sv
++++ b/hw/rtl/lib/cache/coherence_l1d.sv
+@@ -3327,0 +3328,127 @@ module coherence_l1d #(
++
++`ifndef SYNTHESIS
++  integer la_fd;
++  longint unsigned la_cycle = 0;
++  initial la_fd = $fopen("l1d_probe.log", "w");
++  always @(posedge i_clk) begin
++    la_cycle <= la_cycle + 64'd1;
++    if (!i_rst && la_fd != 0) begin
++      if (probe_capture)
++        $fwrite(la_fd, "B %0d %h\n", la_cycle, probe_in.addr);
++      if (o_r_valid && i_r_ready)
++        $fwrite(la_fd, "E %0d %h\n", la_cycle, reply_q.addr);
++      if (read_stream.i_demand_valid)
++        $fwrite(la_fd, "S %0d %h %0d %h %0d %h %0d\n", la_cycle, lookup_addr_q,
++          !array_hit, stream_frontier, stream_confirmed, stream_addr, stream_replace);
++      if (stream_consume)
++        $fwrite(la_fd, "H %0d %h %h\n", la_cycle, stream_addr, stream_frontier);
++      if (hint_valid_q && !hint_checked_q && !prefetch_busy)
++        $fwrite(la_fd, "C %0d %h %0d\n", la_cycle, hint_addr_q, hint_conflict);
++      if (active && phase_q == Idle && hint_valid_q && hint_checked_q && hint_eligible_q &&
++          prefetch_ep_free && !prefetch_cancel && !stream_replace && hint_in_window)
++        $fwrite(la_fd, "I %0d %h %0d %0d %0d %0d %0d %0d\n", la_cycle, hint_addr_q,
++          rd_candidate, read_selected, store_head_ready, look_ready, grant_valid && grant_ready,
++          probe_priority || probe_valid_q || probe_capture || grant_read_hold);
++      if (active && phase_q == Lookup && operation_q == PrefetchOp)
++        $fwrite(la_fd, "L %0d %h %h\n", la_cycle, lookup_addr_q, stream_frontier);
++      if (active && phase_q == Acquire && ep_request_valid[acq_ep_q] && acquire_ready)
++        $fwrite(la_fd, "A %0d %h %0d %0d %h %0d %0d\n", la_cycle, lookup_addr_q,
++          operation_q, acq_ep_q, stream_frontier, prefetch_acquire_ok, lookup_in_window);
++    end
++  end
++  final if (la_fd != 0) $fclose(la_fd);
++`endif
++
++`ifndef SYNTHESIS
++  integer r2_fd;
++  logic r2_offer;
++  longint unsigned r2_excluded = 0, r2_violations = 0;
++  initial r2_fd = $fopen("recall_l1d.log", "w");
++  always @(posedge i_clk) begin
++    r2_offer <= i_p_valid;
++    if (!i_rst && r2_fd != 0) begin
++      if (i_p_valid && !r2_offer)
++        $fwrite(r2_fd, "O %0d %h %0d %0d %0d\n", la_cycle, probe_in.addr,
++          phase_q, operation_q, local_turn_q);
++      if (probe_capture)
++        $fwrite(r2_fd, "B %0d %h %0d %0d %0d\n", la_cycle, probe_in.addr,
++          probe_in.opcode, probe_launch, read_probe_count_q);
++      if (o_r_valid && i_r_ready)
++        $fwrite(r2_fd, "E %0d %h %0d %0d %0d %0d %0d %0d %0d %0d\n", la_cycle,
++          reply_q.addr, reply_q.data_valid, reply_q.absorbed, local_ready, grant_valid,
++          store_head_ready, look_ready, rd_candidate, read_probe_count_q);
++      if (phase_q == LookupWait && operation_q == ProbeOp && array_valid)
++        $fwrite(r2_fd, "T %0d %h %0d %0d %0d\n", la_cycle, probe_q.addr,
++          array_hit, array_state, probe_absorbed_q);
++      if (local_turn_q)
++        $fwrite(r2_fd, "Y %0d %0d %0d %0d %0d %0d\n", la_cycle,
++          grant_valid && grant_ready, store_head_ready, look_ready, rd_candidate, grant_read_hold);
++      if (active && phase_q == Idle && (probe_priority || probe_valid_q)) begin
++        r2_excluded <= r2_excluded + 1;
++        if (read_selected || grant_ready || store_seal) r2_violations <= r2_violations + 1;
++      end
++    end
++  end
++  final begin
++    $fwrite(r2_fd, "TOTAL %0d %0d\n", r2_excluded, r2_violations);
++    if (r2_fd != 0) $fclose(r2_fd);
++  end
++`endif
++
++
++
++`ifndef SYNTHESIS
++  integer sched_fd;
++  integer sched_phase = -1;
++  integer sched_op = -1;
++  coh_g_t sched_g;
++  coh_u_t sched_u;
++  coh_w_t sched_w;
++  coh_wa_t sched_wa;
++  assign sched_g = i_g;
++  assign sched_u = i_u;
++  assign sched_w = o_w;
++  assign sched_wa = i_wa;
++  initial sched_fd = $fopen("schedule_l1d.log", "w");
++  always @(posedge i_clk) begin
++    sched_phase <= int'(phase_q);
++    sched_op <= int'(operation_q);
++    if (!i_rst && sched_fd != 0) begin
++      if (sched_phase != int'(phase_q) || sched_op != int'(operation_q))
++        $fwrite(sched_fd, "S %0d %0d %0d %h %0d %0d %0d %0d\n", la_cycle,
++          phase_q, operation_q, lookup_addr_q, acq_ep_q, grant_ep_q,
++          selected_read_q, probe_valid_q);
++      if (active && phase_q == LookupWait && array_valid)
++        $fwrite(sched_fd, "L %0d %0d %h %0d %0d %0d %0d\n", la_cycle,
++          operation_q, lookup_addr_q, array_hit, array_way, array_state, wb_free);
++      if (active && phase_q == Acquire && ep_request_valid[acq_ep_q] && acquire_ready)
++        $fwrite(sched_fd, "A %0d %0d %h %0d\n", la_cycle, operation_q,
++          lookup_addr_q, acq_ep_q);
++      for (int ep = 0; ep < MISSES; ep++) begin
++        coh_d_t d;
++        coh_c_t c;
++        d = o_d[ep];
++        c = o_c[ep];
++        if (o_d_valid[ep] && i_d_ready[ep])
++          $fwrite(sched_fd, "D %0d %0d %h %0d\n", la_cycle, d.q.id, d.addr, d.opcode);
++        if (o_c_valid[ep] && i_c_ready[ep])
++          $fwrite(sched_fd, "C %0d %0d %h\n", la_cycle, c.q.id, c.addr);
++      end
++      if (o_w_valid && i_w_ready)
++        $fwrite(sched_fd, "W %0d %0d %h\n", la_cycle, sched_w.put_id, sched_w.addr);
++      if (i_wa_valid && o_wa_ready)
++        $fwrite(sched_fd, "K %0d %0d %h\n", la_cycle, sched_wa.put_id, sched_wa.addr);
++      if (i_g_valid && o_g_ready)
++        $fwrite(sched_fd, "G %0d %0d %h\n", la_cycle, sched_g.q.id, sched_g.addr);
++      if (grant_valid && grant_ready)
++        $fwrite(sched_fd, "I %0d %h %0d %0d %0d %0d\n", la_cycle,
++          pick_onehot, wb_free, grant_read_hold, store_head_ready, look_ready);
++      if (grant_install)
++        $fwrite(sched_fd, "N %0d %0d %h\n", la_cycle, grant_ep_q, lookup_addr_q);
++      if (i_u_valid && o_u_ready)
++        $fwrite(sched_fd, "U %0d %0d %h\n", la_cycle, sched_u.q.id, sched_u.addr);
++    end
++  end
++  final if (sched_fd != 0) $fclose(sched_fd);
++`endif
++
+diff --git a/hw/rtl/lib/cache/coherence_prefetch_agent.sv b/hw/rtl/lib/cache/coherence_prefetch_agent.sv
+index fdf9446af..a94b606aa 100644
+--- a/hw/rtl/lib/cache/coherence_prefetch_agent.sv
++++ b/hw/rtl/lib/cache/coherence_prefetch_agent.sv
+@@ -465,0 +466,22 @@ module coherence_prefetch_agent #(
++
++`ifndef SYNTHESIS
++  // Throwaway mechanism-check probe (never lands): training and requests.
++  integer probe_fd;
++  longint unsigned probe_cycle_q;
++  coh_d_t probe_d;
++  assign probe_d = o_d;
++  initial begin
++    probe_fd = $fopen("agent_probe.log", "w");
++    probe_cycle_q = 0;
++  end
++  always @(posedge i_clk) begin
++    probe_cycle_q <= probe_cycle_q + 64'd1;
++    if (!i_rst && probe_fd != 0) begin
++      if (i_train_valid)
++        $fwrite(probe_fd, "N %0d %0d %h\n", probe_cycle_q, i_train_opcode, i_train_addr);
++      if (o_d_valid && i_d_ready) $fwrite(probe_fd, "D %0d %h\n", probe_cycle_q, probe_d.addr);
++      if (i_pause) $fwrite(probe_fd, "Z %0d\n", probe_cycle_q);
++    end
++  end
++  final if (probe_fd != 0) $fclose(probe_fd);
++`endif
+diff --git a/tests/test_run_cocotb.py b/tests/test_run_cocotb.py
+index dd365712d..7d376cad0 100755
+--- a/tests/test_run_cocotb.py
++++ b/tests/test_run_cocotb.py
+@@ -581,0 +582,60 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
++    "memprobe_a": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: reads, a write and chases",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x287"),
++            ("COCOTB_MAX_CYCLES", "40000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),
++    "memprobe_b": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: copies and writes",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x178"),
++            ("COCOTB_MAX_CYCLES", "60000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),
++    "memprobe_c": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: steady read and chases",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x204"),
++            ("COCOTB_MAX_CYCLES", "60000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),
++    "memprobe_d": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: steady copy",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x304"),
++            ("COCOTB_MAX_CYCLES", "80000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),

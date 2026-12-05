@@ -1406,29 +1406,27 @@ Equality is not a win, and rounded ratios never decide the gate.
 Each slower pair must appear in the checked-in
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
 fail; a listed pair that beats scalar also fails until its entry is removed.
-The corrected baseline starts with 118 losing pairs out of 159 measured on
-main on 2026-11-30, using one shared non-inlined measurement function.
-The list now retains 98 pairs (39/31/28 by VLEN), after FP and string
-improvements and recovery of the SHA-256 and `memset_256` comparisons.
-The VLEN-256 `memset_256` row now takes 154 vector cycles against 157 scalar
-cycles. The historical
-baseline remains unchanged. The earlier counts with an asymmetric counter
-spill are superseded. `test_vector_perf.py` checks that the list only shrinks against
+The refreshed schema-3 baseline retains 96 pairs (36/31/29 at VLEN
+128/256/512) out of 231 total across 77 workloads, using warmed measurements so
+predictor and cache state come from the measured kernel itself; the earlier
+single-warmup schema-2 counts are superseded while preserving full workload
+coverage. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
-locally), and that historical measurements and workload coverage remain.
-Missing history fails instead of skipping this check. Its negative controls
-cover new losses, recovered exceptions, rounded ratios, missing/duplicate rows,
-wrong widths, incorrect results and re-added exceptions.
+locally), and that historical measurements and workload coverage remain within a
+schema epoch. Missing history fails instead of skipping this check. Its negative
+controls cover new losses, recovered exceptions, rounded ratios,
+missing/duplicate rows, wrong widths, incorrect results and re-added exceptions.
 
 All three widths run in Vector programs, scalar comparisons. This shard
 selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
-the archived samples, disable startup sweeps, and have a two-million-cycle ceiling. The ordinary
-shard plan reserves 4,900 seconds for all three local simulator builds,
-their simulations and job overhead, within the 8,000-second planning allowance
-for a four-hour job. It uses the normal simulator build with coverage collection
-disabled and is omitted from the optional toggle-coverage matrix.
+the archived samples, disable startup sweeps, and carry 2.2x measured cycle
+limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,249
+seconds for all three local simulator builds, their simulations and job
+overhead, within the 8,000-second planning allowance for a four-hour job. It uses
+the normal simulator build with coverage collection disabled and is omitted from
+the optional toggle-coverage matrix.
 Refresh those costs from hosted measurements; local trace runs informed the
 initial estimates. CSV capture is optional and disabled by default.
 

@@ -1,0 +1,275 @@
+{
+  "U04": {
+    "after": {
+      "measured_read_second_half_periodic_increase": 0.08279296170398709,
+      "model_read_second_half_periodic_increase": -0.0010339274272042065,
+      "pause": {
+        "measured": 0.0869329556433739,
+        "model": 0.02448802795806981
+      },
+      "ratio_residual": -0.07741728298572725
+    },
+    "before": {
+      "measured_read_second_half_periodic_increase": 0.08279296170398709,
+      "model_read_second_half_periodic_increase": -0.0010339274272042065,
+      "pause": {
+        "measured": 0.0869329556433739,
+        "model": 0.02448802795806981
+      },
+      "ratio_residual": -0.07741728298572725
+    },
+    "native_replay_repeated": false
+  },
+  "U07": {
+    "after": {
+      "contrasts": {
+        "bank_group": {
+          "measured": 1.0217338217338217,
+          "model": 0.0,
+          "residual": -1.0,
+          "used_to_fit": false
+        },
+        "row_conflict": {
+          "measured": 4.45941162109375,
+          "model": 6.299072265625,
+          "residual": 0.41253438813079124,
+          "used_to_fit": false
+        }
+      },
+      "endpoint_tail_diagnostic": {
+        "comparable_to_sampled_interval": false,
+        "count": 16263,
+        "mode": 41,
+        "tail_rate": 0.02982229600934637
+      },
+      "endpoints": {
+        "read": {
+          "absolute_error": 0.7072495849474265,
+          "absolute_tolerance_cycles": 0.5,
+          "measured": 41.00983828321958,
+          "model": 41.717087868167006,
+          "passed": false
+        },
+        "write": {
+          "absolute_error": 0.6614990234375,
+          "absolute_tolerance_cycles": 0.5,
+          "measured": 28.9730224609375,
+          "model": 29.634521484375,
+          "passed": false
+        }
+      },
+      "sampled_tail": {
+        "cause": "CSR sample interval and histogram writes are not represented.",
+        "measured": 0.0220947265625,
+        "model": null,
+        "passed": false,
+        "relative_tolerance": 0.2
+      }
+    },
+    "before": {
+      "contrasts": {
+        "bank_group": {
+          "measured": 1.0217338217338217,
+          "model": 0.0,
+          "residual": -1.0,
+          "used_to_fit": false
+        },
+        "row_conflict": {
+          "measured": 4.45941162109375,
+          "model": 6.299072265625,
+          "residual": 0.41253438813079124,
+          "used_to_fit": false
+        }
+      },
+      "endpoint_tail_diagnostic": {
+        "comparable_to_sampled_interval": false,
+        "count": 16263,
+        "mode": 41,
+        "tail_rate": 0.02982229600934637
+      },
+      "endpoints": {
+        "read": {
+          "absolute_error": 0.7072495849474265,
+          "absolute_tolerance_cycles": 0.5,
+          "measured": 41.00983828321958,
+          "model": 41.717087868167006,
+          "passed": false
+        },
+        "write": {
+          "absolute_error": 0.6614990234375,
+          "absolute_tolerance_cycles": 0.5,
+          "measured": 28.9730224609375,
+          "model": 29.634521484375,
+          "passed": false
+        }
+      },
+      "sampled_tail": {
+        "cause": "CSR sample interval and histogram writes are not represented.",
+        "measured": 0.0220947265625,
+        "model": null,
+        "passed": false,
+        "relative_tolerance": 0.2
+      }
+    },
+    "native_replay_repeated": false
+  },
+  "U08": {
+    "after": -0.18923387342611464,
+    "before": -0.18923387342611464,
+    "measured_mb_s": 172.3,
+    "model_mb_s": 139.69500360868045,
+    "noise_identified": false,
+    "remaining_if_integer_copy_target": 33.98523821042866,
+    "unattributed_cycles_per_line": 34.67831371606414
+  },
+  "abandoned_validation": "An earlier owned fast-suite run was stopped before accepting results; the complete rerun above is authoritative.",
+  "accuracy_gates": {
+    "endpoint_means": false,
+    "historical_rtl": false,
+    "native_windows": false,
+    "pairs": false,
+    "published_budgets": false,
+    "sampled_interval_supported": false,
+    "sequential_read_tolerance": true,
+    "source_identities": true
+  },
+  "address_observer_noninterference": "All eight cycle, retirement/drain counter, pipeline and frontend results equal the prior uninstrumented execution.",
+  "all_pass_landing_condition": false,
+  "artifact_sha256": {
+    "acceptance.json": "61d0ef577d375f7ddb86d295a6d1bbdaae21e45baac075d9def4d901f8331df0",
+    "calibration.json": "2ef75d15ccd88e4cca53635bc31958a5ba50cdaaa481455e82314895b5b7bc04",
+    "copy_pair.jsonl.gz": "702e0fd4bf0f80ebccf78e0b89eb77e516fe1f194fb236ac55d3bf6a54035817",
+    "copy_pair_instructions.jsonl.gz": "edb8c56fc7a98153cbc3f363365dfb1903f869ec8211ad99ff1f8e9ea80227c6",
+    "gap_audit.json": "0b20e15239ea92ee13233d107125e1274a30b15287a0a1947b8248e534919a33",
+    "instruction_attribution.json": "98977511f97a282ea59f7fefd681f1584b744c253f4bf6a78fb620c60bb10ca9",
+    "instruction_reference.json": "88332604ae552d3c0c56fc4286f73a481b832ff6c212b1bf3d107c534c337889",
+    "model_validation.json": "0915cfe015be834c4a7189f3cf8e2f4079ece3d1920c9a372322769ce756fdaa",
+    "residual_study.json": "40d222886c70c1a65428e7e6deb765d2c109d5ac3ff2df50be08265572e97d91",
+    "rule_scope.json": "0e48f5f7c461cae85c53d14f391fb68501fc977a123baaad3291fc20cf4530c6"
+  },
+  "before_revision": "6e006ad685f7c5ce3c2f6a03b0a5ccf77d03a189",
+  "checks": {
+    "calibration": {
+      "command": "python3 perf-modeling/tools/board_calibration.py --data-set perf-modeling/results/vcu118_sync10i",
+      "exit_code": 0,
+      "log_sha256": "8a2b7815b59ef9580b0edc12c20ed8f9a99359b40a185b22f55cfd3949a1c9d9",
+      "summary": "l2_chain               board    181.9 model    184.5 ns per load  residual   +1.4% (fit)"
+    },
+    "fast_main": {
+      "command": "python3 -m pytest tests -m 'not cocotb and not synthesis and not formal and not slow' -q -p no:cacheprovider",
+      "comparison_before_revision": "6e006ad685f7c5ce3c2f6a03b0a5ccf77d03a189",
+      "exit_code": 1,
+      "implicit_origin_main": "02e6f58414246a07ef257ac40b40ffa92971d9f0",
+      "log_sha256": "06d9252bd0ffdeccd9dc5ebea9558b89d488195b58cda009ff13cbca4d37b5c3",
+      "merge_base": "d9bad88999c6c172e4b0aa5fb59f760e887613b8",
+      "resolution": "Implicit origin/main includes newer, unmerged vector baseline additions. Vector baseline, exceptions and checkers are unchanged from the R5 predecessor. All 37 vector-history tests pass using the explicit predecessor, matching CI push semantics. No clean full-suite rerun is claimed.",
+      "resolved_failures": [
+        "tests/test_vector_perf.py::test_checked_in_exceptions_only_shrink"
+      ],
+      "summary": "1 failed, 5238 passed, 3 skipped, 2318 deselected in 1891.51s (0:31:31)",
+      "unresolved_failures": 0
+    },
+    "fast_trace": {
+      "command": "python3 -m pytest perf-modeling/tests -q -p no:cacheprovider",
+      "exit_code": 0,
+      "log_sha256": "cdf8d13a3f141b449c7d92c9b86d6fd681de17445a1d661236b92f93860eafac",
+      "summary": "2 passed in 0.02s"
+    },
+    "historical_rtl": {
+      "command": "python3 perf-modeling/tools/lookahead_validation.py",
+      "exit_code": 1,
+      "log_sha256": "a0e3a66d48aa34fdfcaea3903041d15fa7fcdb0df33dd3e033068f3fd2b71ee9",
+      "summary": "{\"latency\": 160, \"kernel\": \"chase_dram\", \"cycles\": 448530, \"window_start\": 0, \"prefetch_fills\": 0, \"fills\": 2036, \"demand_fills\": 2036, \"prefetch_declined\": 0, \"dirty_evictions\": 0, \"l2_writebacks\": 0, \"prefetch_fill_share\": 0.0, \"store_lookaheads\": 0, \"store_records\": 0, \"l1d\": {\"bimodal_untouched_allocations\": 1994, \"misses\": 2045, \"controller_busy_cycles\": 36774, \"fills_issued\": 2045, \"recall_probes\": 4072, \"installations\": 2045, \"mru_allocations\": 51, \"hits\": 3}, \"l2\": {\"mru_allocations\": 2036, \"misses\": 2036, \"clean_recall_allocations\": 2036, \"fills_issued\": 2036, \"recall_probes\": 4072, \"recall_detaches\": 2036, \"hits\": 9}, \"prefetcher\": {\"observations\": 2045, \"streams_allocated\": 2045}, \"cycles_per_unit\": 219.0087890625, \"rtl_cycles\": 435826, \"residual\": 0.029149247635524178}"
+    },
+    "instruction_experiment": {
+      "command": "python3 perf-modeling/tools/copy_instruction_attribution.py (the instruction, event and reference artifacts in this directory)",
+      "exit_code": 0,
+      "log_sha256": "ee28f1ffe8fdac587f06d9ab94c3cc971d90f9a9a4314d1a758e83bb0af62508",
+      "summary": "full_line trace_frontend 135432 0.5353883478635482"
+    },
+    "model_tests": {
+      "command": "python3 -m pytest tests/test_perf*.py tests/test_instruction_trace.py tests/test_calibration_trace.py -q -p no:cacheprovider",
+      "exit_code": 0,
+      "log_sha256": "91b0c98703728ec5122de5b797b397c2d485b07003ed78dcdbd74acc335a9db0",
+      "summary": "347 passed in 103.18s (0:01:43)"
+    },
+    "pre_commit": {
+      "command": "pre-commit run --all-files",
+      "exit_code": 0,
+      "log_sha256": "562cd1fec90df4b490304eb818d2323f5184a9c0c178d915e3243c149f4d0402",
+      "summary": "check for added large files..............................................Passed"
+    },
+    "public_text": {
+      "log_sha256": "fae79432c24b4548f6ba44015cb8e630f954ba7362c321005fec94627979062c",
+      "result": "clean",
+      "scope": "Committed branch against origin/main"
+    },
+    "residual_study": {
+      "command": "python3 perf-modeling/tools/residual_study.py --data-set perf-modeling/results/vcu118_sync10i",
+      "exit_code": 0,
+      "log_sha256": "3538c491485ed5284a4a60897671a645f8f28f5e465976aeff3c8cfdfa9e09a7",
+      "summary": "cpu_clock_lookup_and_room_control [('sequential_read', 3.29), ('stride_16', 1.71), ('stride_32', -15.9), ('stride_64', -16.02), ('stride_128', -28.2), ('sequential_write', -12.51), ('memcpy', -24.89), ('memset', -12.43), ('dram_chase', 2.03), ('l2_chain', 2.2)]"
+    },
+    "vector_history": {
+      "command": "FROST_VEC_PERF_BASE=6e006ad685f7c5ce3c2f6a03b0a5ccf77d03a189 python3 -m pytest tests/test_vector_perf.py -q -p no:cacheprovider",
+      "exit_code": 0,
+      "log_sha256": "8dde6dcc576d2d59437a08f2fb8a45aa79901db414c92f94959b9ea7a0c3314b",
+      "summary": "37 passed in 0.35s"
+    }
+  },
+  "default_changed": false,
+  "disposition": "BLOCKED",
+  "environment": {
+    "image": "frost:toolchain-linux",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78"
+  },
+  "explained_discrepancy_closed": false,
+  "failed_counts": {
+    "historical_rtl": 3,
+    "native": 27,
+    "pairs": 7,
+    "published": 4
+  },
+  "independent_options": true,
+  "instruction_experiment": {
+    "attributable_to_historical_u08": false,
+    "instruction_effect_with_full_line": 2342,
+    "instruction_effect_without_full_line": -2008,
+    "interaction_cycles": 4350,
+    "measured_ddr_reads": 1554,
+    "measured_reads_by_region": {
+      "destination": 530,
+      "source": 1024
+    },
+    "remaining_cycles": 47225,
+    "remaining_fraction": 0.9527508221195553,
+    "removed_cycles": 2342,
+    "removed_fraction": 0.04724917788044465,
+    "replay_cycles": 135432,
+    "replay_ddr_reads": 1938,
+    "replay_reads_by_region": {
+      "destination": 914,
+      "source": 1024
+    },
+    "representative_cycles": 137774,
+    "representative_excess": 49567,
+    "rtl_cycles": 88207,
+    "scope": "Conditional model experiment on the newer isolated copy window, with scalar preparation and empty initial CPU queues.",
+    "stages": {
+      "representative": 137774,
+      "trace_execution": 136220,
+      "trace_frontend": 135432,
+      "trace_graph": 135652
+    }
+  },
+  "native_evidence": "Retained R5 predictions with unchanged source and measurement identities, checked by the acceptance report. No fresh native execution claimed.",
+  "source_sha256": {
+    "configs/ddr4_service_experiment.json": "927b6691eb0f1bb892518622aa873a7ac11cdb5994255747f502e86748a0b949",
+    "configs/l1d_full_line_experiment.json": "b564bf86d4fb0c027aa60334f40c35a9fd654a6d9505e9e5909ad5015f004ce3",
+    "frost_perf_model.py": "22fa8b874aebdce7a9e0f18aec75a4e1bdf5053291f09a26c3f0a4b3e18ed016",
+    "memory_service.py": "bb67846909e39c35549e030f2c43014c6ceb9cf09bc0cd6211530b716c7c884b",
+    "tools/copy_instruction_attribution.py": "43325799e5bc61d841e7f0e6c6a6ae13369c67505aab9bda043910b17cc03022",
+    "tools/memory_service_replay.py": "a1c4a1a4f1df93d48daa55cf930b125ba0a09e9b5f4d2d885614f460723478a5",
+    "tools/u08_gap_audit.py": "0c326a61eb9a15bd16d1c1c206ea4c052d1141f796d60a44fbfc70f37330e1e5"
+  }
+}

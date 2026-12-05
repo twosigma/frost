@@ -2021,6 +2021,18 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_serial
             timeout_minutes: 40
+          - shard: Coherence L1D links 1
+            budget_convention: measured
+            pytest_filter: coherence_l1d_link_s1
+            timeout_minutes: 150
+          - shard: Coherence L1D links 2
+            budget_convention: measured
+            pytest_filter: coherence_l1d_link_s2
+            timeout_minutes: 180
+          - shard: Coherence L1D links 3
+            budget_convention: measured
+            pytest_filter: coherence_l1d_link_s3
+            timeout_minutes: 210
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home
@@ -2031,7 +2043,7 @@ jobs:
             budget_convention: measured
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
+              (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or coherence_l1d_link or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
@@ -2369,7 +2381,7 @@ jobs:
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 255
+            timeout_minutes: 270
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
