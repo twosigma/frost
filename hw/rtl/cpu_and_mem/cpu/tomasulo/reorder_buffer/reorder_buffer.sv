@@ -2013,6 +2013,33 @@ module reorder_buffer #(
     end
   end
 
+  // Report the exact next occupancy from a register. Compare each possible
+  // retirement width before selecting it, so external commit backpressure
+  // does not pass through the current pointer comparison. Include accepted
+  // allocations in every case, including simultaneous two-wide retirement.
+  logic [ReorderBufferTagWidth:0] status_count_after_alloc;
+  logic [2:0] status_empty_by_retire_width;
+  logic status_empty_q;
+  assign status_count_after_alloc = count + (alloc_en ?
+      {{ReorderBufferTagWidth - 1{1'b0}}, alloc_en_2, !alloc_en_2} : '0);
+  for (genvar width = 0; width < 3; width++) begin : g_status_empty_width
+    assign status_empty_by_retire_width[width] =
+        status_count_after_alloc == ReorderBufferCountWidth'(width);
+  end
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_flush_all) begin
+      status_empty_q <= 1'b1;
+    end else if (i_flush_en) begin
+      // An ordinary partial flush retains its target, even across wrap.
+      status_empty_q <= flush_after_head_commit;
+    end else if (commit_en) begin
+      status_empty_q <= commit_2_fire ? status_empty_by_retire_width[2] :
+                                      status_empty_by_retire_width[1];
+    end else begin
+      status_empty_q <= status_empty_by_retire_width[0];
+    end
+  end
+
   // Allocation write - tail pointer management
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
@@ -2986,7 +3013,7 @@ module reorder_buffer #(
 
   assign o_full = dispatch_full_q;
   assign o_full_for_2 = dispatch_full_for_2_q;
-  assign o_empty = empty;
+  assign o_empty = status_empty_q;
   assign o_count = count;
 
   // Head entry information for external coordination
@@ -3106,6 +3133,26 @@ module reorder_buffer #(
               (serial_state == riscv_pkg::SERIAL_MRET_EXEC)) && head_ready &&
               !i_commit_hold && !i_early_recovery_en && head_f_is_mret &&
               !head_exception && i_sq_committed_empty));
+    end
+  end
+`endif
+
+`ifdef ROB_EMPTY_STATUS_LOCAL_PROOF
+  // The local proof cuts accepted widths, keeping the production pointers
+  // and status register. These are the width and flush contracts enforced
+  // by alloc_gate, commit_ready_early and commit_2_gate above. No occupancy
+  // bounds are assumed, so the arithmetic also covers pointer wrap.
+  logic f_status_seen_reset = 1'b0;
+  always @(posedge i_clk) begin
+    if (!f_status_seen_reset) assume (!i_rst_n);
+    if (!i_rst_n) f_status_seen_reset <= 1'b1;
+    assume (!alloc_en_2 || alloc_en);
+    assume (!commit_2_fire || commit_en);
+    assume (!(i_flush_all || i_flush_en) || (!alloc_en && !commit_en));
+    if (f_status_seen_reset) begin
+      p_status_empty_exact : assert (o_empty == (head_ptr == tail_ptr));
+      cover (i_rst_n && head_ptr[ReorderBufferTagWidth] && o_empty);
+      cover (i_rst_n && alloc_en_2 && commit_2_fire && !o_empty);
     end
   end
 `endif
@@ -3238,6 +3285,12 @@ module reorder_buffer #(
 `endif
         $error("Reorder Buffer: head_next_clear_mask (0x%08x) != 1 << head_next_idx (%0d)",
                head_next_clear_mask, head_next_idx);
+      end
+      if (o_empty != empty) begin
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0) else
+`endif
+        $error("Reorder Buffer: registered empty status differs from pointers");
       end
       // Allocation-time privilege legality assumes the current mode has a
       // valid architectural encoding.
@@ -3668,6 +3721,7 @@ module reorder_buffer #(
   // ===========================================================================
 
 `ifdef FORMAL
+`ifndef ROB_EMPTY_STATUS_LOCAL_PROOF
 `ifndef ROB_RETIRE_STALL_LOCAL_PROOF
 `ifndef ROB_START_LOCAL_PROOF
 `ifndef ROB_CONTROL_NEXT_LOCAL_PROOF
@@ -3827,7 +3881,7 @@ module reorder_buffer #(
         ((head_ptr[ReorderBufferTagWidth] != tail_ptr[ReorderBufferTagWidth]) &&
          (head_idx == tail_idx)));
 
-      p_empty_matches_ptrs : assert (empty == (head_ptr == tail_ptr));
+      p_empty_matches_ptrs : assert (o_empty == (head_ptr == tail_ptr));
 
       // Registered one-hot head images track the binary pointers exactly.
       // The one-hot reads (onehot_read / mwp_dist_ram_ohread) rely on this.
@@ -4022,6 +4076,7 @@ module reorder_buffer #(
 `endif  // ROB_CONTROL_NEXT_LOCAL_PROOF
 `endif  // ROB_START_LOCAL_PROOF
 `endif  // ROB_RETIRE_STALL_LOCAL_PROOF
+`endif  // ROB_EMPTY_STATUS_LOCAL_PROOF
 `endif  // FORMAL
 
 `ifdef ROB_ALLOC_LVT_LOCAL_PROOF

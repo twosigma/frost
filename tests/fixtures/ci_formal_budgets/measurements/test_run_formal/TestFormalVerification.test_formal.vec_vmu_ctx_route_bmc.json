@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_route_bmc]": {
+    "seconds": 491.18,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 378.59,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 430.32,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

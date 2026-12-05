@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_arith_bmc]": {
+    "seconds": 905.45,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 713.36,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 801.36,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

@@ -291,18 +291,40 @@ class VecUnitBench:
             "cpush_valid": int(dut.cpush_valid_q.value),
             "count": int(dut.count_q.value),
             "flush_spec_d1": int(dut.flush_spec_d1_q.value),
-            "vmu_busy": int(dut.vmu_busy_q.value),
+            "vmu_busy": int(dut.vmu_busy.value),
             "vhead_port_claim": int(dut.vhead_port_claim_q.value),
             "vmu_done": int(dut.vmu_done.value),
             "vmu_idle": int(dut.vmu_idle.value),
             "vmu_cmd_valid": int(dut.vmu_cmd_valid.value),
+            "vmu_accept": int(dut.vmu_accept.value),
             "vmem_desc_valid": int(dut.vmem_desc_valid_q.value),
             "vec_backend_idle_q": int(dut.vec_backend_idle_q.value),
             "hm_state": int(dut.u_head_mmu.state_q.value),
+            "hm_preparing": int(dut.u_head_mmu.preparing_q.value),
+            "hm_effects": int(dut.desc_launch_valid.value)
+            | int(dut.o_vmt_range_valid.value)
+            | int(dut.o_vmem_head_shield.value)
+            | int(dut.o_vmem_head_fault.value),
             "hm_vec_idle": int(dut.u_head_mmu.i_vec_idle.value),
         }
+        grant = int(dut.port4_grant.value)
+        requests = (
+            (int(dut.vmu_xr_req.value) << 2)
+            | (int(dut.vhead_vrf_read_req.value) << 1)
+            | int(dut.ov_port4_req.value)
+        )
+        reads = (
+            (int(dut.vmu_xr_en.value) << 2)
+            | (int(dut.vhead_vrf_read_en.value) << 1)
+            | int(dut.ov_xr_en.value)
+        )
+        assert not (reads & ~grant), "An ungranted producer read port 4"
+        expected = reads or (1 << (requests.bit_length() - 1) if requests else 0)
         await RisingEdge(dut.i_clk)
         await ReadOnly()
+        assert int(dut.port4_grant.value) == (0 if vals["i_rst"] else expected), (
+            "Port ownership changed before capture or missed retired-store priority"
+        )
         return sample
 
     async def reset(self) -> None:
@@ -909,9 +931,9 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
     assert got_sum == 1 + num_adds, f"v12 mismatch: {got_sum} != {1 + num_adds}"
 
     # Part B: Port-4 handoff between u_head_mmu / u_vmu (unit-stride vector store
-    # vse32.v of v19 at tag 0) and masked vcpop.m of v16 at tag 1 (pauses in
+    # masked vse32.v of v19 at tag 0) and masked vcpop.m of v16 at tag 1 (pauses in
     # OV_CHK across vhead_port_claim_q and in OV_RD0 with ov_s2_cap_q == 1
-    # across vmu_busy_q!). Distinct store data in v19 ensures an overwrite of
+    # across vmu_busy!). Distinct store data in v19 ensures an overwrite of
     # ov_s2_q during OV_RD0 changes the popcount.
     v0_pat = 0x5555_AAAA_3333_555F
     v16_pat = 0xFFFF_00FF_0F0F_F0FD
@@ -949,7 +971,7 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
         i_alloc_is_vload=0,
         i_alloc_vmt_idx=0,
         i_alloc_vtype=vtype32,
-        i_alloc_insn=enc_vse32(19),
+        i_alloc_insn=enc_vse32(19) & ~(1 << 25),
     )
     await b.tick(
         i_alloc=1,
@@ -1071,7 +1093,7 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
 
 @cocotb.test()
 async def test_vmu_done_idle_handoff(dut: Any) -> None:
-    """Verify zero-bubble vmu_done -> vec_backend_idle_q handoff and hazard gating."""
+    """Verify admitted-span handoff beside a load and the zero-bubble idle handoff."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = VecUnitBench(dut)
     await b.reset()
@@ -1091,18 +1113,17 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
 
     def _check_invariants(s: dict[str, int]) -> None:
         assert not (s["vmu_done"] and s["vmu_idle"]), "vmu_done overlapped vmu_idle"
-        assert not (s["vmu_done"] and s["vmu_cmd_valid"]), (
-            "vmu_done overlapped vmu_cmd_valid"
-        )
         if s["vec_backend_idle_q"]:
             assert s["vmu_idle"] == 1, "vec_backend_idle_q set while VMU active"
             assert s["vmem_desc_valid"] == 0, (
                 "vec_backend_idle_q set while VMU descriptor pending"
             )
 
-    # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1).
-    # On the cycle after tag 0 pulses vmu_done, vec_backend_idle_q must rise
-    # immediately with vmu_idle so u_head_mmu enters HM_WAIT without a bubble.
+    # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1), with the
+    # load's sector answered after 24 cycles. Tag 1 arms, completes and
+    # retires while tag 0's load is still in the memory unit; its descriptor
+    # waits in the handoff latch and launches on the first cycle the unit is
+    # idle again, with no extra service cycle.
     await b.tick(
         i_alloc=1,
         i_alloc_tag=0,
@@ -1123,6 +1144,7 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     )
 
     lc_pending: list[int] = []
+    lc_due: list[int] = []
     t0_cdb = False
     t0_wait = 0
     t0_ret = False
@@ -1132,7 +1154,7 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     saw_t0_done = False
     after_t0_done = 0
 
-    for _ in range(150):
+    for cycle in range(150):
         pulses: dict[str, int] = {}
         if t0_cdb and not t0_ret:
             t0_wait += 1
@@ -1149,33 +1171,28 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
                 pulses["i_head_tag"] = 2
                 pulses["i_rob_empty"] = 1
                 t1_ret = True
-        if lc_pending:
+        if lc_pending and lc_due[0] <= cycle:
             pulses["i_lc_resp_valid"] = 1
             pulses["i_lc_resp_id"] = lc_pending.pop(0)
             pulses["i_lc_resp_data"] = 0x11223344_55667788
+            lc_due.pop(0)
 
         s = await b.tick(**pulses)
         _check_invariants(s)
         if s["o_lc_req_valid"]:
             lc_pending.append(int(s["o_lc_req_id"]))
+            lc_due.append(cycle + 24)
 
         if saw_t0_done and after_t0_done == 1:
-            assert s["vmu_idle"] == 1
-            assert s["vec_backend_idle_q"] == 1, (
-                "vec_backend_idle_q delayed after vmu_done"
-            )
-            assert s["hm_vec_idle"] == 1
-            assert s["hm_state"] == 0  # HM_IDLE launching transition this edge
-            after_t0_done = 2
-        elif saw_t0_done and after_t0_done == 2:
-            assert s["hm_state"] == 1, (
-                f"expected HM_WAIT (1) on vmu_done+2, got {s['hm_state']}"
-            )
+            assert t1_ret, "admitted store did not retire beside the load"
+            assert s["vmu_idle"] == 1 and s["vmem_desc_valid"] == 1
+            assert s["vmu_accept"] == 1, "waiting descriptor did not launch at once"
             after_t0_done = 3
 
         if t0_ret and not saw_t0_done and s["vmu_done"]:
             assert s["vmu_idle"] == 0
-            assert s["vmu_cmd_valid"] == 0
+            # The store reads the load's destination: it waits for the load.
+            assert s["vmu_accept"] == 0
             assert s["vec_backend_idle_q"] == 0
             saw_t0_done = True
             after_t0_done = 1
@@ -1268,14 +1285,15 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
         if was_t3_commit:
             # On the cycle immediately following (vmu_done && varith_commit_only),
             # vmu_idle is 1 but cpush_valid_q holds tag 3 so vec_backend_idle_q
-            # MUST remain 0 and tag 4 must stay in HM_IDLE.
+            # MUST remain 0. Tag 4 may prepare metadata but cannot publish it.
             if s["cpush_valid"] == 1:
                 assert s["vmu_idle"] == 1
                 assert s["vec_backend_idle_q"] == 0, (
                     "vec_backend_idle_q falsely asserted while varith staged"
                 )
                 assert s["hm_vec_idle"] == 0
-                assert s["hm_state"] == 0
+                assert not s["hm_effects"]
+                assert not (s["comp"]["valid"] and s["comp"]["tag"] == 4)
                 checked_blocked_cycle = True
 
         if s["comp"]["valid"]:
