@@ -537,10 +537,15 @@ def test_filename_conversion_preserves_initialization_and_logic(tmp_path: Path) 
 
 
 @pytest.mark.synthesis
-@pytest.mark.parametrize("fault", ["signed_comparison", "cast_16", "cast_xlen"])
+@pytest.mark.parametrize(
+    "fault",
+    ["signed_comparison", "cast_16", "cast_xlen", "struct_array", "primitive_array"],
+)
 def test_frontend_known_misreads(tmp_path: Path, fault: str) -> None:
     """Reject each original faulty spelling and prove its corrected spelling."""
     sources = []
+    expose: list[str] = []
+    libraries: list[str] = []
     if fault == "signed_comparison":
         module = "vec_fma"
         text = (ROOT / "hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv").read_text()
@@ -557,6 +562,47 @@ def test_frontend_known_misreads(tmp_path: Path, fault: str) -> None:
         text = text.replace("~XLEN'(1)", "~(XLEN'(1))")
         correct, wrong = "~(XLEN'(1))", "~XLEN'(1)"
         assert text.count(correct) == 1
+    elif fault == "struct_array":
+        module = "struct_array"
+        # tomasulo_wrapper's vector-config records: native read_verilog drops
+        # the array dimension of a variable declared with a packed struct type.
+        text = """package struct_array_pkg;
+typedef struct packed { logic [3:0] kind; logic last; } record_t;
+endpackage
+module struct_array(input logic clk, write, input logic [1:0] write_index,
+read_index, input struct_array_pkg::record_t record,
+output struct_array_pkg::record_t selected);
+logic [$bits(record)-1:0] records[4];
+always_ff @(posedge clk) if (write) records[write_index] <= record;
+assign selected = records[read_index];
+endmodule
+"""
+        correct = "logic [$bits(record)-1:0] records[4];"
+        wrong = "struct_array_pkg::record_t records[4];"
+    elif fault == "primitive_array":
+        module = "primitive_array"
+        # coherence_read_select's choice arrays and store_queue's bank write
+        # addresses: native read_verilog drops a parameterized blackbox
+        # primitive's output connected to an element of an unpacked array.
+        primitive = tmp_path / "primitive.v"
+        primitive.write_text(
+            "(* blackbox *)\nmodule PRIMITIVE_AND #(parameter [3:0] INIT = 4'h0)\n"
+            "(input I0, input I1, output O);\nendmodule\n"
+        )
+        # Native reads library cells first, as the platform flow does.
+        sources = [str(primitive)]
+        libraries = [f"read_verilog -lib {primitive}"]
+        text = """module primitive_array(input logic [1:0] a, b, output logic [1:0] y);
+logic [1:0][0:0] choice;
+for (genvar index = 0; index < 2; index++) begin : gen_choice
+  PRIMITIVE_AND #(.INIT(4'h8)) u_and (.I0(a[index]), .I1(b[index]),
+                                      .O(choice[index][0]));
+end
+assign y = {choice[1][0], choice[0][0]};
+endmodule
+"""
+        correct, wrong = "logic [1:0][0:0] choice;", "logic [0:0] choice[2];"
+        expose = ["expose -evert t:PRIMITIVE_AND"]
     else:
         module = "cast_16"
         # Both expressions occur in the pending vector executor correction:
@@ -586,6 +632,8 @@ endmodule
             work.mkdir()
             (work / f"{module}.module").write_text(module)
             files = " ".join([*sources, str(rtl)])
+            if frontend == "native" and libraries:
+                files = str(rtl)
             read = (
                 f"read_slang --no-proc --top {module} "
                 + ("-GEXP=5 -GFRAC=10 " if fault == "signed_comparison" else "")
@@ -597,6 +645,7 @@ endmodule
                 work,
                 "elaborate",
                 [
+                    *(libraries if frontend == "native" else []),
                     read,
                     *(
                         ["chparam -set EXP 5 -set FRAC 10 vec_fma"]
@@ -605,8 +654,11 @@ endmodule
                     ),
                     f"hierarchy -check -top {module}",
                     "proc -norom",
+                    # A primitive is a boundary: its pins become cut ports.
+                    *expose,
                     f"rename {module} frost_equiv_cut",
-                    f"write_rtlil {work / (module + '.il')}",
+                    "select frost_equiv_cut",
+                    f"write_rtlil -selected {work / (module + '.il')}",
                 ],
                 ROOT / "tests",
                 180,

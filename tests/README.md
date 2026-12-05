@@ -2456,6 +2456,11 @@ For a representative local run, use a new output directory:
 
 The regression tests restore the original signed FMA clamp, both vector
 executor `~16'(...)` masks and the JALR `~XLEN'(1)` mask in scratch sources.
+They also cover two declarations that native `read_verilog` misreads: an
+array of a packed struct type loses its dimension (`tomasulo_wrapper`'s
+vector-config records), and a parameterized primitive's output connected to
+an element of an unpacked array is dropped (`coherence_read_select`'s choice
+arrays and `store_queue`'s bank write addresses with Xilinx primitives).
 Each restored spelling must fail; each corrected spelling must pass.
 FMA and JALR use the actual modules; the 16-bit test isolates both pending
 executor expressions in a small cut. The local receipt also checks the full
