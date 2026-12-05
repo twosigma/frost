@@ -28,7 +28,11 @@ import pytest
 from _pytest.mark.expression import Expression
 
 from ci_matrix import WORKFLOW, workflow_jobs
-from ci_sim_models import DOWNLOAD_RETRY_DELAYS, DOWNLOAD_TIMEOUT_SECONDS
+from ci_sim_models import (
+    DOWNLOAD_RETRY_DELAYS,
+    DOWNLOAD_TIMEOUT_SECONDS,
+    DOWNLOAD_WORKERS,
+)
 from ci_sim_plan import plan
 from ci_verilator import TOGGLE_BUDGET_FILE, VERILATOR_MATRIX, job_matrix
 from real_program_limits import real_program_cycle_limit
@@ -42,6 +46,8 @@ from test_run_cocotb import (
     UNIT_TESTS,
     UNIT_TESTS_IN_JOB_B,
     UNIT_TESTS_IN_JOB_C,
+    UNIT_TESTS_IN_JOB_D,
+    UNIT_TESTS_IN_JOB_E,
 )
 
 
@@ -49,9 +55,9 @@ VECTOR_SHARDS = frozenset(
     {
         "Vector programs",
         "Vector programs, memory and strides",
-        "Vector programs, CSR ordering",
         "Vector crypto interrupts",
         "Vector programs, scalar comparisons",
+        "Vector programs, CSR ordering",
     }
 )
 SPLIT_DEFAULT_SHARDS = frozenset(
@@ -60,9 +66,9 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "ISA, NAPOT and pointer masking",
         "Runtime and other",
         "Vector programs, memory and strides",
-        "Vector programs, CSR ordering",
         "Vector programs",
         "Vector programs, scalar comparisons",
+        "Vector programs, CSR ordering",
         "NIC stress",
         "Memory stress",
     }
@@ -496,7 +502,10 @@ def test_simulator_download_retries_fit_setup_budgets(
         )
         allowance = min(600, fetch.get("timeout-minutes", 10) * 60)
         for label, selection in shards.items():
-            worst_case = len(selection.get("artifacts", [])) * per_artifact
+            worst_case = (
+                ceil(len(selection.get("artifacts", [])) / DOWNLOAD_WORKERS)
+                * per_artifact
+            )
             assert worst_case < allowance, (job, label, worst_case, allowance)
 
 
@@ -615,10 +624,19 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests A",
         "Unit Tests B",
         "Unit Tests C",
+        "Unit Tests D",
+        "Unit Tests E",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
+    assert not UNIT_TESTS_IN_JOB_D - set(UNIT_TESTS), "stale job D entries"
+    assert not UNIT_TESTS_IN_JOB_E - set(UNIT_TESTS), "stale job E entries"
     assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
+    assert not (UNIT_TESTS_IN_JOB_D & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C))
+    assert not (
+        UNIT_TESTS_IN_JOB_E
+        & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C | UNIT_TESTS_IN_JOB_D)
+    )
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     for param in UNIT_TEST_PARAMS:
@@ -648,6 +666,24 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     assert all(
         type(seconds) is int and seconds > 0 for seconds in case_seconds.values()
     )
+    refresh = budgets["vec_fp_exec_refresh"]
+    measured = refresh["local_case_seconds"]
+    assert measured.keys() == {
+        name for name in UNIT_TESTS if name.startswith("vec_fp_exec_")
+    }
+    calibration = refresh["local_calibration_seconds"]
+    assert calibration and not (measured.keys() & calibration.keys())
+    assert all(seconds > 0 for seconds in [*measured.values(), *calibration.values()])
+    # Calibrate to the hosted maxima with the slowest reference ratio, then
+    # keep at least 2.2 times that estimate for each expanded FP bench.
+    measured_scale = max(
+        1.0, *(case_seconds[name] / seconds for name, seconds in calibration.items())
+    )
+    scale = refresh["calibration_scale"]
+    margin = refresh["minimum_multiplier"]
+    assert scale >= measured_scale and margin >= 2.2
+    for name, seconds in measured.items():
+        assert case_seconds[name] >= ceil(margin * scale * seconds), name
     overhead = budgets["job_overhead_seconds"]
     assert type(overhead) is int and overhead >= 0
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
@@ -659,6 +695,38 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert planned < timeout * 80 // 100, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
+
+
+def test_vector_fp_coverage_allowances_and_assertions() -> None:
+    """Keep measured coverage costs and executable RTL assertions in the CI plan."""
+    cases = {
+        *(
+            f"vec_fp_exec{variant}_v{width}"
+            for variant in ("", "_reg")
+            for width in (128, 256, 512)
+        ),
+        "vec_fd_fma",
+        "vec_fp_lane",
+        "vec_fp_contexts",
+        *(
+            f"{prefix}_v{width}"
+            for prefix in ("vec_fp_overlap", "vec_fp_vmu")
+            for width in (128, 256, 512)
+        ),
+    }
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurements = budgets["coverage_measurements"]
+    assert measurements["configuration"] == {
+        "FROST_COVERAGE": "1",
+        "FROST_COVERAGE_TOGGLE": "1",
+        "FROST_VERILATOR_THREADS": "1",
+        "assertions": True,
+    }
+    assert measurements["case_seconds"].keys() == cases
+    for name, seconds in measurements["case_seconds"].items():
+        assert seconds > 0
+        assert budgets["case_seconds"][name] >= ceil(2.2 * seconds), name
+        assert "--assert" in TEST_REGISTRY[name].verilator_extra_args, name
 
 
 def test_shard_time_limits_stay_within_github_and_policy(

@@ -2244,6 +2244,12 @@ jobs:
             budget_convention: allowances
             pytest_filter: csr_file_vector_bmc
             timeout_minutes: 280
+          # Two-context FP ownership and FP/VMU overlap proofs and covers
+          # (2,700 s of allowances plus 600 s of setup stay below 80% of 75 minutes).
+          - shard: Vector floating-point contexts
+            budget_convention: allowances
+            pytest_filter: vec_fp_contexts or vec_fp_mem_overlap
+            timeout_minutes: 75
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
           # of each job limit: 218 minutes in 290, 80 minutes in 120, and 115
@@ -2450,6 +2456,20 @@ jobs:
             budget_convention: allowances
             pytest_filter: vec_int_exec_mask
             timeout_minutes: 35
+          # 1,320 s of task allowances plus ten minutes for setup use
+          # 71.1% of this job; both VRF read latencies run prove, cover
+          # and the full-ring cover.
+          - shard: Vector floating-point stream
+            budget_convention: allowances
+            pytest_filter: vec_fp_stream
+            timeout_minutes: 45
+          # Ordered FP32/64 comparisons measured 247/1611 s; covers took 16/31 s.
+          # The 600/3600/60/90 s allowances each exceed 2.2 times those runs.
+          # 4350 s of task allowances plus 600 s setup fits below 80% of 105 min.
+          - shard: Ordered FP add
+            budget_convention: allowances
+            pytest_filter: vec_ordered_add
+            timeout_minutes: 105
           # The measured plan includes 10 minutes for setup. The bounded check
           # has a 60-minute runner allowance; the cover has a 5-minute SBY limit
           # inside the default 40-minute runner allowance.
@@ -2509,7 +2529,7 @@ jobs:
             pytest_filter: >-
               not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_mem_overlap or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or
@@ -2518,7 +2538,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
+              fp_shim or fp_engine_op_class or vec_fp_stream or vec_head_mmu or vec_hold_rows or vec_ordered_add or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 230

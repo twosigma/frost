@@ -24,8 +24,8 @@ move512: read_slang --single-unit --top zvkt_vtox_formal -GVLEN=512 riscv_pkg.sv
 hierarchy -top zvkt_vtox_formal
 script free_undefined.ys
 prep -top zvkt_vtox_formal -flatten
-select -assert-count 19 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-count 22 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
