@@ -3477,6 +3477,58 @@ async def test_conditional_recovery_selects_entry_width(
 
 
 @cocotb.test()
+async def test_cached_strong_conditional_does_not_protect_after_recovery(
+    dut: Any,
+) -> None:
+    """A strongly-taken cached conditional stays short even after path recovery."""
+    region = 0x80000000
+    source = region + 0x80
+    entry = region + 28
+    mem = _SimpleFetchMem(
+        {source: BRANCH_INSTR, entry: ADD_INSTR_A, entry + 4: ADD_INSTR_B}
+    )
+    await _reset_dut(dut, boot_addr=source, enable_bp=True)
+    await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=2)
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    _drive_from_ex(
+        dut,
+        {
+            "branch_taken": 1,
+            "branch_target_address": source,
+            "btb_update_taken": 0,
+            "btb_update_jump": 0,
+        },
+    )
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_from_ex(dut, {})
+    await _settle()
+
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+
+@cocotb.test()
+async def test_non_retargeting_flush_drops_boundary_protection(dut: Any) -> None:
+    """A bare flush without a redirect drops boundary protection."""
+    pc = BASE_PC + 28
+    await _reset_dut(dut, boot_addr=pc)
+    await _recover_to_complete_entry(dut, pc)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    await _settle()
+    assert int(dut.o_pc.value) == pc
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+    assert int(dut.o_fetch_cached_retarget.value) == 0
+
+
+@cocotb.test()
 async def test_return_entry_uses_available_predicted_word0_prefix(dut: Any) -> None:
     """A stable return consumes its compressed prefix without waiting for word 1."""
     call_pc = BASE_PC + 24
