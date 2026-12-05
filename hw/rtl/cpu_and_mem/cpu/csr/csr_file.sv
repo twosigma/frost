@@ -179,6 +179,12 @@ module csr_file #(
     // writes the metadata and the capability tag as well. Its address is
     // i_csr_write_data.
     input  logic [riscv_pkg::ValW-1:0] i_csr_write_yval = '0,
+    // RVY: the CSR instruction at the ROB head, every cycle (address, op and
+    // whole value). The capability CSRs decide their write from it two
+    // cycles before commit (rvy_csr_caps).
+    input  logic [    11:0] i_rvy_head_csr_address = '0,
+    input  logic [     2:0] i_rvy_head_csr_op = '0,
+    input  logic [riscv_pkg::ValW-1:0] i_rvy_head_csr_yval = '0,
     input  logic            i_csr_write_enable,   // Commit the write (not stalled/flushed)
     // CSR read value (registered, 1-cycle latency). With RVY a capability
     // CSR reads as a capability; every other CSR reads with zero metadata
@@ -2988,27 +2994,19 @@ module csr_file #(
         .i_csr_address,
         .i_csr_op,
         .i_csr_write_yval,
-        .i_csr_rmw_keep(csr_rmw_keep),
-        .i_csr_rmw_set(csr_rmw_set),
+        .i_head_csr_address(i_rvy_head_csr_address),
+        .i_head_csr_op(i_rvy_head_csr_op),
+        .i_head_csr_yval(i_rvy_head_csr_yval),
         .i_fetch_translation_active(fetch_translation_active_q),
         .i_mtvec(mtvec),
-        .i_mtvec_next({mtvec_new_value[XLEN-1:2], 1'b0, mtvec_new_value[0]}),
         .i_stvec(stvec),
-        .i_stvec_next({stvec_new_value[XLEN-1:2], 1'b0, stvec_new_value[0]}),
         .i_mepc(mepc),
-        .i_mepc_new_value(mepc_new_value),
         .i_sepc(sepc),
-        .i_sepc_new_value(sepc_new_value),
         .i_dpc(dpc),
-        .i_dpc_new_value(dpc_new_value),
         .i_mscratch(mscratch),
-        .i_mscratch_next(mscratch_new_value),
         .i_sscratch(sscratch),
-        .i_sscratch_next(sscratch_new_value),
         .i_dscratch0(dscratch0),
-        .i_dscratch0_next(dscratch0_new_value),
         .i_dscratch1(dscratch1),
-        .i_dscratch1_next(dscratch1_new_value),
         .i_trap_save_m,
         .i_trap_save_s,
         .i_trap_enter_d,

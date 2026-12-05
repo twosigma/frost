@@ -273,6 +273,9 @@ module tomasulo_wrapper #(
     output riscv_pkg::exc_cause_t                               o_trap_cause,
     output logic                  [        riscv_pkg::XLEN-1:0] o_trap_value,
     output logic                  [                       31:0] o_trap_insn,
+    // RVY: the ROB head's CSR address and value (reorder_buffer port comment).
+    output logic                  [                       11:0] o_rvy_head_csr_addr,
+    output logic                  [        riscv_pkg::ValW-1:0] o_rvy_head_value,
     // The ROB head's exception is a bus-response access fault from the LQ or
     // SQ, and o_head_bus_fault_va is its virtual address (cause 5 or 7 xtval
     // in place of o_trap_value, which is zero for these faults).
@@ -3064,6 +3067,8 @@ module tomasulo_wrapper #(
       .o_trap_cause                   (o_trap_cause),
       .o_trap_value                   (o_trap_value),
       .o_trap_insn                    (o_trap_insn),
+      .o_rvy_head_csr_addr            (o_rvy_head_csr_addr),
+      .o_rvy_head_value               (o_rvy_head_value),
       .i_trap_taken                   (i_trap_taken),
       .o_mret_start                   (o_mret_start),
       .o_mret_start_is_sret           (o_mret_start_is_sret),

@@ -18,8 +18,9 @@
 // every input. One module for each group of helpers; rvy_cap_equiv.sby proves
 // each as its own task.
 
-// Representable Range check for an address increment (yrep_inc, used by the
-// address arithmetic in the integer ALU). The proof is split by exponent so
+// Representable Range check for an address increment (yrep_inc, and yrep_add,
+// its form without the sum that the integer ALU's address arithmetic uses).
+// The proof is split by exponent so
 // that the shifts become wiring: each class from EK_LO to EK_HI assumes a
 // capability passing integrity with that exponent. Class 53 covers every
 // capability failing integrity and checks that the exponent of a capability
@@ -34,10 +35,11 @@ module rvy_rep_inc_equiv #(
 );
   riscv_pkg::ydrv_t d;
   logic [63:0] sum;
-  logic impl, ref_r;
+  logic impl, impl_add, ref_r;
   assign d = riscv_pkg::yderive(meta);
   assign sum = a + inc;
   assign impl = riscv_pkg::yrep_inc(a, inc, sum, d);
+  assign impl_add = riscv_pkg::yrep_add(a, inc, d);
   assign ref_r = rvy_cap_reference::ref_rep(a, sum, meta);
   for (genvar ek = EK_LO; ek <= EK_HI; ek++) begin : gen_class
     if (ek > 52) begin : gen_malformed
@@ -45,12 +47,14 @@ module rvy_rep_inc_equiv #(
         p_exponent_range : assert (d.malformed || d.e <= 6'd52);
         if (d.malformed) begin
           p_malformed_not_representable : assert (!impl && !ref_r);
+          p_add_malformed_not_representable : assert (!impl_add);
         end
       end
     end else begin : gen_exponent
       always_comb begin
         if (!d.malformed && d.e == 6'(ek)) begin
           p_representable : assert (impl == ref_r);
+          p_add_representable : assert (impl_add == ref_r);
         end
       end
     end

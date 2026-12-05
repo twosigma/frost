@@ -4476,7 +4476,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "reorder_buffer.sby",
-        "In-order ROB commit and instruction serialization",
+        "In-order ROB commit and instruction serialization; a retiring CSR was "
+        "the head with the same address, op and value in the cycle before",
+        tasks=("bmc", "cover", "csr_head_bmc"),
     ),
     FormalTarget(
         "rob_retire_successor.sby",
@@ -11777,6 +11779,10 @@ SBY_TASKS = [
     ("zvvm_state_v128_cover", "Zvvm vtype state reachability at VLEN 128"),
     ("zvvm_state_v256_prove", "Zvvm vtype state induction at VLEN 256"),
     ("zvvm_state_v256_cover", "Zvvm vtype state reachability at VLEN 256"),
+    (
+        "csr_head_bmc",
+        "A retiring CSR was the ROB head in the cycle before (bounded).",
+    ),
 ]
 
 # The BF16 profile matrix is local until its bounds and run budgets are established.

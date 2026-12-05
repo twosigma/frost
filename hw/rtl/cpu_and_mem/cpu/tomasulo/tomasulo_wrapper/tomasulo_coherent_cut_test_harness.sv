@@ -506,6 +506,10 @@ module tomasulo_coherent_cut_test_harness #(
       .o_head_mem_fp_store(),
       .o_head_mem_atomic(),
       .o_head_fallthrough_pc(),
+      // RVY: the head's CSR address and value serve only cpu_ooo's
+      // capability CSRs.
+      .o_rvy_head_csr_addr(),
+      .o_rvy_head_value(),
       // RVY (riscv-cheri pte.rvy): no capability field on the walk responses
       // and Svyrg off. Bound here because the wildcard below needs a
       // like-named signal for every port left to it, a defaulted one included.

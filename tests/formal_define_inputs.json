@@ -2102,6 +2102,7 @@
   "register_alias_table:prove": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv"],
   "reorder_buffer:bmc": [],
   "reorder_buffer:cover": [],
+  "reorder_buffer:csr_head_bmc": ["design 0 read 6: read -formal -DROB_CSR_HEAD_PROOF -sv reorder_buffer.sv"],
   "reorder_buffer_reach:bmc": ["design 0 read 6: read -formal -DROB_FILL_PROOF -sv reorder_buffer.sv"],
   "reorder_buffer_reach:bmc_backpressure": ["design 0 read 6: read -formal -DROB_FILL_PROOF -DROB_PRESSURE_PROOF -sv reorder_buffer.sv"],
   "reorder_buffer_reach:bmc_queued_vector": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DDISPATCH_ADMISSION_LOCAL_PROOF -DROB_DISPATCH_PROOF -sv dispatch.sv"],

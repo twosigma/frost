@@ -3779,6 +3779,34 @@ package riscv_pkg;
     yrep_inc = !d.malformed && ((d.e >= 6'd50) || (s[YMW] ? (hi == hi_mask) : (hi == '0)));
   endfunction
 
+  // yrep_inc(a, inc, a + inc, d) from the operands alone, for a check that
+  // must run beside the address adder rather than after it. The one bit of
+  // the sum yrep_inc reads is the carry into bit E, which is whether the
+  // operands' bits below E overflow; that is a comparison of those bits. The
+  // mantissa sum is formed for both values of the carry, which then selects.
+  // Below E = 50, the only exponents where the carry matters, it comes from
+  // bits 48:0.
+  function automatic logic yrep_add(input logic [XLEN-1:0] a, input logic [XLEN-1:0] inc,
+                                    input ydrv_t d);
+    logic [YMaxE-4:0] lo_mask;
+    logic carry_e;
+    logic [XLEN-1:0] hi_mask, hi;
+    logic [YMW-1:0] x_mid, i_mid;
+    logic [YMW:0] s0, s1;
+    logic in0, in1;
+    lo_mask = ~(~(YMaxE - 3)'(0) << d.e);
+    carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));
+    x_mid = YMW'(a >> d.e) - d.r;
+    i_mid = YMW'(inc >> d.e);
+    s0 = {1'b0, x_mid} + {1'b0, i_mid};
+    s1 = s0 + (YMW + 1)'(1);
+    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi = inc & hi_mask;
+    in0 = s0[YMW] ? (hi == hi_mask) : (hi == '0);
+    in1 = s1[YMW] ? (hi == hi_mask) : (hi == '0);
+    yrep_add = !d.malformed && ((d.e >= 6'd50) || (carry_e ? in1 : in0));
+  endfunction
+
   // The same check for replacing address a by address b.
   function automatic logic yrep_set(input logic [XLEN-1:0] a, input logic [XLEN-1:0] b,
                                     input ydrv_t d);

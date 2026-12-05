@@ -211,6 +211,12 @@ module reorder_buffer #(
     // zero-extended), stored at allocation. cpu_ooo writes them to mtval or
     // stval for an illegal-instruction exception, whatever raised it.
     output logic [31:0] o_trap_insn,
+    // RVY: the head entry's CSR address and whole value, read every cycle.
+    // While a CSR waits at the head (from o_csr_start to its retirement) they
+    // are the committing CSR's, and rvy_csr_caps decides its capability write
+    // from them before commit. Zero without RVY.
+    output logic [11:0] o_rvy_head_csr_addr,
+    output logic [riscv_pkg::ValW-1:0] o_rvy_head_value,
     input logic i_trap_taken,  // Trap unit has taken the trap
 
     // xRET coordination. o_mret_start covers MRET, SRET, and DRET;
@@ -2735,6 +2741,8 @@ module reorder_buffer #(
       riscv_pkg::ExcMemReplay[riscv_pkg::ExcCauseWidth-1:0] : head_exc_cause;
   assign o_trap_value = head_value[XLEN-1:0];
   assign o_trap_insn = head_insn_bits;
+  assign o_rvy_head_csr_addr = riscv_pkg::RVY ? head_csr_addr : '0;
+  assign o_rvy_head_value = riscv_pkg::RVY ? head_value : '0;
 
   // These match commit-packet write enables on a raw fire. Slot 2 needs no
   // CSR or exception exclusion here because its retirement gate applies them.
@@ -4211,6 +4219,22 @@ module reorder_buffer #(
         p_csr_start_contract :
         assert ($past(serial_state) == riscv_pkg::SERIAL_IDLE && $past(head_is_csr));
       end
+
+`ifdef ROB_CSR_HEAD_PROOF
+      // A CSR retires from a serializer state entered at an earlier start,
+      // so in the cycle before it retires (its start, or a later cycle of
+      // that state) it was already the head with the address, op and value
+      // it retires with (rvy_csr_caps decides the capability write from that
+      // cycle's head read). Checked by reorder_buffer.sby only.
+      if (o_commit_comb.valid && o_commit_comb.is_csr && !o_commit_comb.exception) begin
+        p_csr_retire_head_stable :
+        assert (($past(o_csr_start) || ($past(serial_state) != riscv_pkg::SERIAL_IDLE)) &&
+                $past(head_idx) == head_idx &&
+                $past(head_csr_addr) == o_commit_comb.csr_addr &&
+                $past(head_csr_op) == o_commit_comb.csr_op &&
+                $past(head_value) == o_commit_comb.value);
+      end
+`endif
 
       // o_mret_start rises only in IDLE or MRET_EXEC, with a ready xRET at the
       // head and committed stores drained.

@@ -36,6 +36,19 @@
  * (fetch check), dispatch (link and AUIPC results) and the ROB read this one
  * copy. cpu_ooo checks the invariant (p_rvy_pcc_changes_at_flush).
  *
+ * The fetch-check operands of a trap, Debug Mode or xRET install are decoded
+ * from the installed PCC and address registers in the cycle after the
+ * install (chk_pend_q), not from the incoming target, so the trap decision
+ * and target do not feed the bounds decode. In that cycle o_chk still holds
+ * the previous PCC's operands, and nothing uses them: every such install is
+ * a trap or xRET take, so the pipeline flush registered from it
+ * (ooo_pipeline_control's flush, through misprediction_flush_controller's
+ * frontend_flush_all_q) discards what PD checks in that cycle, fetch is
+ * redirected only in that cycle (trap_taken_reg), and trap_unit takes no
+ * exception there (trap_taken_prev; an xRET empties the ROB with the same
+ * flush). A JALR install keeps its operands decoded at the install: its
+ * commit-time recovery redirects fetch in the install cycle itself.
+ *
  * A resolving JALR writes its target capability, and whether it changes the
  * PCC, to a side RAM indexed by its ROB tag. The ROB head's entry is read
  * every cycle, a cycle ahead of the registered commit it belongs to.
@@ -132,6 +145,9 @@ module rvy_pcc #(
   riscv_pkg::ypcc_chk_t chk_q, jalr_chk;
   logic [XLEN-1:0] addr_q;
   logic jalr_install;
+  // A trap, Debug Mode or xRET install in the last cycle: chk_q is decoded
+  // from pcc_q and addr_q in this one.
+  logic chk_pend_q;
 
   always_comb begin
     // setCapAddrChecked on the target capability, then the invalid-address
@@ -160,19 +176,30 @@ module rvy_pcc #(
     if (i_rst) begin
       pcc_q  <= riscv_pkg::YPccRoot;
       addr_q <= '0;
-      chk_q  <= riscv_pkg::ypcc_chk('0, riscv_pkg::YPccRoot);
     end else if (i_trap_install || i_debug_install) begin
       pcc_q  <= trap_pcc;
       addr_q <= i_trap_target;
-      chk_q  <= riscv_pkg::ypcc_chk(i_trap_target, trap_pcc);
     end else if (i_mret || i_sret || i_dret) begin
       pcc_q  <= xret_pcc;
       addr_q <= i_xret_target;
-      chk_q  <= riscv_pkg::ypcc_chk(i_xret_target, xret_pcc);
     end else if (jalr_install) begin
       pcc_q  <= jalr_pcc;
       addr_q <= i_jalr_target;
-      chk_q  <= jalr_chk;
+    end
+  end
+
+  // The check operands: decoded at a JALR install as before, and from the
+  // installed registers one cycle after any other install. A JALR install
+  // in the same cycle as a trap is overwritten by the trap's decode in the
+  // next. ypcc_chk(addr_q, pcc_q).ok includes pcc_q's capability tag.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      chk_pend_q <= 1'b0;
+      chk_q      <= riscv_pkg::ypcc_chk('0, riscv_pkg::YPccRoot);
+    end else begin
+      chk_pend_q <= i_trap_install || i_debug_install || i_mret || i_sret || i_dret;
+      if (jalr_install) chk_q <= jalr_chk;
+      else if (chk_pend_q) chk_q <= riscv_pkg::ypcc_chk(addr_q, pcc_q);
     end
   end
 
@@ -199,16 +226,19 @@ module rvy_pcc #(
     end
   end
   // The installed PCC is well formed, its check operands are those of its
-  // metadata at its address, and the core stays in Capability Pointer Mode.
+  // metadata at its address except in the cycle after a trap, Debug Mode or
+  // xRET install, and the core stays in Capability Pointer Mode.
   always_ff @(posedge i_clk) begin
     if (past_valid_q && !i_rst) begin
       p_pcc_wellformed :
       assert ((pcc_q.drv == riscv_pkg::yderive(pcc_q.meta)) &&
               !(pcc_q.ctag && pcc_q.drv.malformed));
-      p_chk_matches_pcc :
-      assert ((chk_q.top == riscv_pkg::ypcc_chk(addr_q, pcc_q).top) &&
-              (chk_q.base == riscv_pkg::ypcc_chk(addr_q, pcc_q).base));
-      p_chk_ok_needs_tag : assert (!chk_q.ok || pcc_q.ctag);
+      if (!chk_pend_q) begin
+        p_chk_matches_pcc :
+        assert ((chk_q.top == riscv_pkg::ypcc_chk(addr_q, pcc_q).top) &&
+                (chk_q.base == riscv_pkg::ypcc_chk(addr_q, pcc_q).base));
+        p_chk_ok_needs_tag : assert (!chk_q.ok || pcc_q.ctag);
+      end
       p_capability_mode : assert (!o_int_mode);
     end
   end
@@ -283,14 +313,21 @@ module rvy_pcc #(
 
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !$past(i_rst) && !i_rst) begin
-      // The PCC, its address and its check operands change only at an
-      // install: trap entry, Debug Mode, xRET, or a committing JALR whose
-      // resolution said it changes the PCC.
+      // The PCC and its address change only at an install: trap entry,
+      // Debug Mode, xRET, or a committing JALR whose resolution said it
+      // changes the PCC. The check operands change only at a JALR install
+      // and in the cycle after any other install.
       p_changes_only_at_install :
-      `RVY_PCC_LEMMA ((pcc_q == $past(pcc_q)) && (addr_q == $past(addr_q)) &&
-                      (chk_q == $past(chk_q)) ||
-                      $past(i_trap_install || i_debug_install || i_mret || i_sret || i_dret ||
-                            (i_jalr_commit && jalr_rd_q.change)));
+      `RVY_PCC_LEMMA (((pcc_q == $past(pcc_q)) && (addr_q == $past(addr_q)) ||
+                       $past(i_trap_install || i_debug_install || i_mret || i_sret || i_dret ||
+                             (i_jalr_commit && jalr_rd_q.change))) &&
+                      ((chk_q == $past(chk_q)) ||
+                       $past((i_jalr_commit && jalr_rd_q.change) || chk_pend_q)));
+      // The check operands are pending exactly in the cycle after a trap,
+      // Debug Mode or xRET install.
+      p_chk_pend_after_install :
+      `RVY_PCC_LEMMA (chk_pend_q == $past(i_trap_install || i_debug_install || i_mret || i_sret ||
+                                          i_dret));
       // The head's side RAM entry, read a cycle earlier, is the last one
       // written for its tag.
       if ($past(f_written) && ($past(i_head_tag) == f_tag) &&
@@ -327,12 +364,17 @@ module rvy_pcc #(
                                               pcc_q.drv))));
       end
       p_wellformed : `RVY_PCC_LEMMA (f_wellformed(pcc_q));
-      p_chk_matches_pcc :
-      `RVY_PCC_LEMMA ((chk_q.top == riscv_pkg::ypcc_chk(addr_q, pcc_q).top) &&
-                      (chk_q.base == riscv_pkg::ypcc_chk(addr_q, pcc_q).base) &&
-                      (chk_q.infinite == riscv_pkg::ypcc_chk(addr_q, pcc_q).infinite));
-      p_chk_ok_is_pcc :
-      `RVY_PCC_LEMMA (chk_q.ok == (pcc_q.ctag && riscv_pkg::ypcc_chk(addr_q, pcc_q).ok));
+      // Outside the cycle after a trap, Debug Mode or xRET install, the check
+      // operands are those of the PCC at its address, every field.
+      if (!chk_pend_q) begin
+        p_chk_matches_pcc :
+        `RVY_PCC_LEMMA ((chk_q.top == riscv_pkg::ypcc_chk(addr_q, pcc_q).top) &&
+                        (chk_q.base == riscv_pkg::ypcc_chk(addr_q, pcc_q).base) &&
+                        (chk_q.infinite == riscv_pkg::ypcc_chk(addr_q, pcc_q).infinite));
+        p_chk_ok_is_pcc :
+        `RVY_PCC_LEMMA (chk_q.ok == (pcc_q.ctag && riscv_pkg::ypcc_chk(addr_q, pcc_q).ok));
+        p_chk_is_pcc_decode : `RVY_PCC_LEMMA (chk_q == riscv_pkg::ypcc_chk(addr_q, pcc_q));
+      end
       p_capability_mode : `RVY_PCC_LEMMA (!o_int_mode);
     end
   end
@@ -345,12 +387,25 @@ module rvy_pcc #(
     end
   end
 
+  // A trap install two cycles ago, out of reset, and the last cycle's
+  // check operands.
+  logic f_trap_q = 1'b0, f_trap_q2 = 1'b0;
+  riscv_pkg::ypcc_chk_t f_chk_prev_q;
+  always_ff @(posedge i_clk) begin
+    f_trap_q <= !i_rst && i_trap_install;
+    f_trap_q2 <= !i_rst && f_trap_q;
+    f_chk_prev_q <= chk_q;
+  end
+
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !i_rst) begin
       c_jalr_install : cover (i_jalr_commit && jalr_rd_q.change && jalr_pcc.ctag);
       c_trap_then_xret : cover ($past(i_trap_install) && i_mret);
       c_jalr_untagged_target : cover (i_jalr_commit && jalr_rd_q.change && jalr_rd_q.ctag &&
                                       !jalr_pcc.ctag);
+      // A trap's check operands settle in the cycle after its install, and
+      // differ from those of the PCC before it.
+      c_trap_chk_settles : cover (f_trap_q2 && !chk_pend_q && (chk_q != f_chk_prev_q));
     end
   end
 `undef RVY_PCC_LEMMA

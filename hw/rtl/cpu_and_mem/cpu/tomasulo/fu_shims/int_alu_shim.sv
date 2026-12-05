@@ -205,8 +205,9 @@ module int_alu_shim #(
         new_addr = src2.addr;
         representable = riscv_pkg::yrep_set(cap.addr, src2.addr, cap_drv);
       end else begin
+        // Formed from the operands, beside the adder, not from the sum.
         new_addr = sum;
-        representable = riscv_pkg::yrep_inc(cap.addr, increment, sum, cap_drv);
+        representable = riscv_pkg::yrep_add(cap.addr, increment, cap_drv);
       end
 
       if (i_rs_issue.op == riscv_pkg::YMV) rvy_value = riscv_pkg::ValW'(src1);

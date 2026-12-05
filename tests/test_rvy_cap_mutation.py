@@ -140,6 +140,13 @@ def test_bounds_proof_rejects_mutation(
             "yrep_inc = ((d.e >= 6'd50) ||",
             "p_malformed_not_representable",
         ),
+        # The operand form's carry into bit E taken one too often.
+        (
+            "rep_inc_e7_13",
+            "carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));",
+            "carry_e = ((a[YMaxE-4:0] & lo_mask) >= (~inc[YMaxE-4:0] & lo_mask));",
+            "p_add_representable",
+        ),
         (
             "rep_set_malformed",
             "yrep_set = !d.malformed && ((d.e >= 6'd50) || same);",
@@ -182,14 +189,14 @@ def test_classifier_proof_rejects_rvy_mutation(tmp_path: Path) -> None:
     (
         # An odd write to mepc keeps the capability tag.
         (
-            "if (ylen_write ? wr_yval.addr[0] : i_mepc_new_value[0]) mepc_wr.ctag = 1'b0;",
-            "if (ylen_write ? 1'b0 : i_mepc_new_value[0]) mepc_wr.ctag = 1'b0;",
+            "s1_odd <= c1_epc && c1_rmw[0];",
+            "s1_odd <= (s0_hot[KSepc] || s0_hot[KDpc]) && c1_rmw[0];",
             "p_mepc_odd_untagged",
         ),
         # An odd write to dpc keeps the capability tag.
         (
-            "if (ylen_write ? wr_yval.addr[0] : i_dpc_new_value[0]) dpc_wr.ctag = 1'b0;",
-            "if (ylen_write ? wr_yval.addr[0] : 1'b0) dpc_wr.ctag = 1'b0;",
+            "s1_odd <= c1_epc && c1_rmw[0];",
+            "s1_odd <= (s0_hot[KMepc] || s0_hot[KSepc]) && c1_rmw[0];",
             "p_dpc_odd_untagged",
         ),
         # A null capability CSR reset with zero derived fields.
@@ -200,14 +207,14 @@ def test_classifier_proof_rejects_rvy_mutation(tmp_path: Path) -> None:
         ),
         # The vectored range checked against cause 11 instead of 13.
         (
-            "top_addr = base_addr + XLEN'(4 * HiCause);",
-            "top_addr = base_addr + XLEN'(44);",
+            "c1_top = {c1_to[XLEN-1:2], 2'b00} + XLEN'(4 * HiCause);",
+            "c1_top = {c1_to[XLEN-1:2], 2'b00} + XLEN'(44);",
             "p_mtvec_vector_range",
         ),
         # The address-set rule without its sealed check.
         (
-            "keep_tag = cap.ctag && !cap.meta[riscv_pkg::YMetaCT] &&",
-            "keep_tag = cap.ctag &&",
+            "wr_keep_tag = s1_cap.ctag && !s1_cap.meta[riscv_pkg::YMetaCT] &&",
+            "wr_keep_tag = s1_cap.ctag &&",
             # Either trap vector's property reports it.
             "tvec_never_sealed",
         ),
@@ -303,6 +310,13 @@ def test_csr_file_rvy_proof_rejects_mutation(
             "jalr_chk = riscv_pkg::ypcc_chk(i_jalr_target, jalr_pcc);",
             "jalr_chk = riscv_pkg::ypcc_chk(addr_q, jalr_pcc);",
             "p_chk_matches_pcc",
+        ),
+        # The check operands not decoded after a trap or xRET install.
+        (
+            PCC,
+            "else if (chk_pend_q) chk_q <= riscv_pkg::ypcc_chk(addr_q, pcc_q);",
+            "else if (1'b0) chk_q <= riscv_pkg::ypcc_chk(addr_q, pcc_q);",
+            "p_chk_is_pcc_decode",
         ),
         # A trap in a JALR's install cycle saves the old PCC.
         (

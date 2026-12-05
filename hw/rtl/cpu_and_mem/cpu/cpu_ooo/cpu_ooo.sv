@@ -2907,6 +2907,9 @@ module cpu_ooo #(
   // or the remapped synchronous exception cause.
   logic [XLEN-1:0] trap_cause_internal;
   logic [XLEN-1:0] rob_trap_value;
+  // RVY: the ROB head's CSR address and value, for csr_file's capability CSRs.
+  logic [11:0] rob_rvy_head_csr_addr;
+  logic [riscv_pkg::ValW-1:0] rob_rvy_head_value;
   logic [31:0] rob_trap_insn;
   // The head's exception is a bus-response access fault, and its virtual
   // address (tomasulo_wrapper).
@@ -3341,6 +3344,8 @@ module cpu_ooo #(
       .o_head_next_retired_next_pc(rob_head_next_retired_next_pc),
       .o_trap_cause(rob_trap_cause),
       .o_trap_value(rob_trap_value),
+      .o_rvy_head_csr_addr(rob_rvy_head_csr_addr),
+      .o_rvy_head_value(rob_rvy_head_value),
       .o_trap_insn(rob_trap_insn),
       .o_head_bus_fault(rob_head_bus_fault),
       .o_head_bus_fault_va(rob_head_bus_fault_va),
@@ -5661,6 +5666,45 @@ module cpu_ooo #(
 `endif
 
 `ifndef SYNTHESIS
+  // RVY: rvy_csr_caps decides a capability CSR write from the ROB head two
+  // cycles before the commit, and from the CSR state one cycle before
+  // to keep the write off the commit path. Its contract, at every CSR
+  // commit: the head then was this CSR with the same address, op and value,
+  // and the previous cycle wrote no CSR state (no CSR commit, no save, no
+  // Debug entry; fetch translation unchanged). Saves come only with a take,
+  // whose flush suppresses the next cycle's commit.
+  if (riscv_pkg::RVY) begin : gen_rvy_csr_head_contract
+    logic [1:0] armed_q = '0;
+    logic [11:0] head_addr_q1, head_addr_q2;
+    logic [2:0] head_op_q1, head_op_q2;
+    logic [riscv_pkg::ValW-1:0] head_value_q1, head_value_q2;
+    logic state_event_q1, fetch_translation_q1;
+    always_ff @(posedge i_clk) begin
+      armed_q <= i_rst ? 2'd0 : {armed_q[0], 1'b1};
+      head_addr_q1 <= rob_rvy_head_csr_addr;
+      head_addr_q2 <= head_addr_q1;
+      head_op_q1 <= rob_head_mem_funct3;
+      head_op_q2 <= head_op_q1;
+      head_value_q1 <= rob_rvy_head_value;
+      head_value_q2 <= head_value_q1;
+      state_event_q1 <= csr_commit_fire || trap_save_m || trap_save_s || trap_enter_d;
+      fetch_translation_q1 <= csr_fetch_translation_active;
+      if (reset_seen_q && !i_rst) begin
+        p_rvy_save_is_take : assert (!(trap_save_m || trap_save_s || trap_enter_d) || trap_taken);
+        if (csr_commit_fire) begin
+          p_rvy_csr_commit_after_reset : assert (armed_q == 2'b11);
+          p_rvy_csr_head_two_before :
+          assert ((head_addr_q2 == rob_commit.csr_addr) && (head_op_q2 == rob_commit.csr_op) &&
+                  (head_value_q2 == rob_commit.value));
+          p_rvy_csr_state_stable :
+          assert (!state_event_q1 && (fetch_translation_q1 == csr_fetch_translation_active));
+        end
+      end
+    end
+  end
+`endif
+
+`ifndef SYNTHESIS
 `ifndef FORMAL
   // Store allocation and memory issue must use the current pointer mode.
   // RS stage 2 can present a packet during full flush; its consumers discard it.
@@ -5812,6 +5856,10 @@ module cpu_ooo #(
       .i_csr_op(rob_commit.csr_op),
       .i_csr_write_data(csr_write_data_from_commit),
       .i_csr_write_yval(rob_commit.value),
+      .i_rvy_head_csr_address(rob_rvy_head_csr_addr),
+      // Tied off without RVY, so the ROB head's op keeps its pre-RVY loads.
+      .i_rvy_head_csr_op(riscv_pkg::RVY ? rob_head_mem_funct3 : 3'b000),
+      .i_rvy_head_csr_yval(rob_rvy_head_value),
       .i_csr_write_enable(csr_commit_fire),
       .o_csr_read_data(csr_read_data),
       .o_csr_read_data_comb(),
