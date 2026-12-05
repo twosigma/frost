@@ -298,6 +298,15 @@ module vec_fp_mem_overlap_formal #(
              vmu_hazard_q && !pop_fp_exec);
     end
   end
+  for (genvar k = 0; k < 2; k++) begin : g_conflict_equiv
+    always_ff @(posedge i_clk) begin
+      if (past_valid && !i_rst && u_fp_ctx.valid_q[k]) begin
+        p_conflict_equiv :
+        assert (u_fp_ctx.conflict_q[k] ==
+            |((e_rw_mask & u_fp_ctx.wr_q[k]) | (e_wr_mask & u_fp_ctx.rw_q[k])));
+      end
+    end
+  end
 endmodule
 
 bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (

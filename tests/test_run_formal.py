@@ -1994,8 +1994,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_csr_pending.sby",
-        "Circular tag ordering, FP encoding, queued overlap classification and head masks stay exact; "
-        "effects remain pending "
+        "Circular tag ordering, FP encoding, queued overlap classification, head masks, "
+        "and registered conflict_q verdicts stay exact; effects remain pending "
         "across ordered flags, then release after drain and reset",
         tasks=("prove", "cover"),
     ),
@@ -2008,8 +2008,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_mem_overlap.sby",
         "Production vec_unit, vec_vmu and vec_fp_contexts prove every live FP context's "
-        "read and write masks exclude conflicting VMU accesses and registered hazard "
-        "gating matches live memory occupancy",
+        "read and write masks exclude conflicting VMU accesses, registered conflict_q "
+        "verdicts match conflicts(...), and registered hazard gating matches live memory occupancy",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
