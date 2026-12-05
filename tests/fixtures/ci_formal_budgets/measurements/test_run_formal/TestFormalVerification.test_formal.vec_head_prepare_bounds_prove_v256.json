@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_prepare_bounds_prove_v256]": {
+    "seconds": 16.0,
+    "source": "local-vector-admission"
+  }
+}

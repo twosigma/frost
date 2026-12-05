@@ -1,6 +1,12 @@
 {
   "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership[flush_clears_retired]": {
-    "seconds": 56.97,
-    "source": "local-vector-merged"
+    "seconds": 60.85,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 56.97,
+        "source": "local-vector-merged"
+      }
+    ]
   }
 }

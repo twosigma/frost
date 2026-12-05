@@ -21,7 +21,7 @@ prepare_cover: timeout 660
 prove: mode prove
 cover: mode cover
 bounds: depth 1
-bounds: timeout 60
+bounds: timeout 90
 
 [engines]
 prepare_bmc: abc bmc3

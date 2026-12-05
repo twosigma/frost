@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_queue_bmc]": {
+    "seconds": 863.0,
+    "source": "local-vector-admission"
+  }
+}

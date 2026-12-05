@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_bmc]": {
-    "seconds": 3203.74,
-    "source": "local-vector-reservations",
+    "seconds": 5122.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 2524.72,
@@ -13,6 +13,10 @@
       },
       {
         "seconds": 2904.63,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 3203.74,
         "source": "local-vector-reservations"
       }
     ]

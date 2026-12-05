@@ -63,6 +63,9 @@ FIXTURE_PROOFS = {
     "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug": (
         ROOT / "formal/vec_unit_prepare.sby"
     ),
+    "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug": (
+        ROOT / "formal/vec_fp_mem_overlap.sby"
+    ),
     **{
         f"tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[{case}]": (
             ROOT / "formal/vec_unit_prepare.sby"

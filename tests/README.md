@@ -2009,7 +2009,13 @@ The `vec_unit_offhead_v128`, `vec_unit_offhead_v256` and
 instruction's head completion. Its CDB result must survive backpressure and
 arrive after older queued execution drains. A divide burst creates queue
 pressure: a following arithmetic head waits, while faulted crypto and scalar
-heads do not. The faulted instruction must never enter the VIQ.
+heads do not. The faulted instruction must never enter the VIQ. A load that
+retires into the second retired descriptor entry, behind a store waiting for
+an older load, must hold a younger off-head `vmv.x.s` of its register until
+the load writes it; the move must return the loaded value. With translation
+on, a store in the second entry, behind a load waiting for an older load to
+the same register, must hold the next instruction's page-table walk until the
+store's write is acknowledged.
 
 The `vec_crypto_exec_v128`, `vec_crypto_exec_v256` and `vec_crypto_exec_v512`
 benches compare carry-less multiply, AES, SHA-2 and GHASH with independent

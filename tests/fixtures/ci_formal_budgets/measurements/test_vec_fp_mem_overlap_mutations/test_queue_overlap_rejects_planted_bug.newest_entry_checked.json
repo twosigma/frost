@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[newest_entry_checked]": {
+    "seconds": 22.05,
+    "source": "local-vector-admission"
+  }
+}

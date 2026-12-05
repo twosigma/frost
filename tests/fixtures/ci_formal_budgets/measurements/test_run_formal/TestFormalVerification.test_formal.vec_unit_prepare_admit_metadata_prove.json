@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_admit_metadata_prove]": {
+    "seconds": 65.0,
+    "source": "local-vector-admission"
+  }
+}

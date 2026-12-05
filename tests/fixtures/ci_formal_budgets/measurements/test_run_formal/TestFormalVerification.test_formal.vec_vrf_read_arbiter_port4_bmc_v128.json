@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vrf_read_arbiter_port4_bmc_v128]": {
-    "seconds": 32.0,
-    "source": "local-vector-merged",
+    "seconds": 49.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 21.75,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 32.0,
+        "source": "local-vector-merged"
       }
     ]
   }

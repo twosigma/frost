@@ -6,6 +6,10 @@
       {
         "seconds": 171.65,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 130.0,
+        "source": "local-vector-admission"
       }
     ]
   }

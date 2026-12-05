@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_stride_cover]": {
-    "seconds": 153.19,
-    "source": "local-vector-reservations",
+    "seconds": 247.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 132.13,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 153.19,
+        "source": "local-vector-reservations"
       }
     ]
   }

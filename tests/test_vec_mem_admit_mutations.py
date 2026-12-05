@@ -25,7 +25,7 @@ import pytest
 from sby_config import read_source, source as sby_source, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 3600
+MUTATION_TIMEOUT_S = 1500
 MUTATIONS = {
     "stolen_credit": (
         "vec_unit.sv",
@@ -50,6 +50,13 @@ MUTATIONS = {
         "if (i_rst || i_fatal_stop || o_vmu_fatal || i_flush_all) begin",
         {"p_queue_conservation", "p_selected_payload_stable"},
     ),
+    # A full flush leaves an armed head in place, holding its reserved entry.
+    "armed_flush_kept": (
+        "vec_head_mmu.sv",
+        "      end else if (flush_q) begin",
+        "      end else if (flush_q && !o_desc_reserved) begin",
+        {"p_armed_flush_released"},
+    ),
 }
 
 
@@ -59,7 +66,7 @@ def full_mutation_script(script: str) -> str:
     replacements = {
         "admit_bmc admit full cover": "admit_bmc admit full bmc",
         "admit_bmc: depth 110": "admit_bmc: depth 85",
-        "admit_bmc: timeout 1800": f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
+        "admit_bmc: timeout 2400": f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
         " -DVEC_UNIT_ADMIT_COVER": "",
         "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
     }
@@ -83,7 +90,7 @@ def test_mutation_uses_full_admission_model() -> None:
     defines = " ".join(commands)
     for flag in ("CONTRACT", "ABSTRACT", "QUEUE", "OWNER", "COVER"):
         assert f"-DVEC_UNIT_ADMIT_{flag}" not in defines
-    assert "select -assert-count 12 t:$check r:FLAVOR=assert %i" in commands
+    assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in commands
 
 
 def test_admission_dependency_graph() -> None:
@@ -110,13 +117,15 @@ def test_admission_dependency_graph() -> None:
         "p_retired_limit",
         "p_enqueued_limit",
         "p_issued_limit",
+        "p_armed_flush_released",
+        "p_armed_flush_inert",
     }
     expected = {
         "admit_metadata_prove": (set(), 5),
         "admit_shape_prove": (metadata, 1),
-        "admit_queue_prove": (set(), 12),
+        "admit_queue_prove": (set(), 14),
         "admit_owner_prove": (queue, 15),
-        "admit_cover": (set(), 12),
+        "admit_cover": (set(), 14),
     }
     substitutions = {}
     for task, (premises, count) in expected.items():

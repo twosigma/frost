@@ -2047,6 +2047,14 @@ module vec_unit #(
   logic [3:0] f_owned, f_finished;
   logic f_full_flush_seen, f_partial_seen, f_config_seen;
   (* anyseq *) logic f_reply, f_flush, f_partial, f_config;
+  // The head has published its range and holds its reserved entry, but has
+  // not completed: a full flush may then discard it and all younger work
+  // while older retired descriptors drain.
+  logic f_head_done_q, f_pub_d1_q, f_armed_flushed_q, f_armed_flushed_d1_q;
+  logic f_armed_settle_seen, f_armed_cdb_seen, f_armed_two_seen;
+  (* keep *) logic f_armed_ok;
+  assign f_armed_ok = head_desc_reserved && !f_head_done_q && !f_armed_flushed_q &&
+                      (f_retired_count < 4);
   logic [4:0] f_alloc_reg;
   (* anyseq *) logic f_same_reg_in;
   logic f_same_reg;
@@ -2164,7 +2172,9 @@ module vec_unit #(
 `ifdef VEC_UNIT_ADMIT_COVER
   // Reach the ownership states with fixed payloads and ordered responses.
   // Response timing stays free; cancel the fourth preparation once per cause.
+  // A full flush may discard an armed third or fourth instruction.
   logic [3:0] f_cover_id;
+  (* anyseq *) logic f_armed_pick;
   always_comb begin
     f_cover_id = '0;
     for (int k = 15; k >= 0; k--) begin
@@ -2176,7 +2186,8 @@ module vec_unit #(
                          u_head_mmu.preparing_q && vmem_desc_valid_q));
     assume (f_partial == (!f_partial_seen && f_config_seen && f_retired_count == 3 &&
                           u_head_mmu.preparing_q && vmem_desc_valid_q));
-    assume (f_flush == (f_retired_count == 4 && vmem_tail_valid_q));
+    assume (f_flush == ((f_retired_count == 4 && vmem_tail_valid_q) ||
+                        (f_armed_pick && f_armed_ok && f_retired_count >= 2)));
   end
 `endif
   always_comb begin
@@ -2189,8 +2200,8 @@ module vec_unit #(
     assume (i_alloc_is_vload == !f_alloc_count[1]);
     assume (i_alloc_insn == {12'h020, 5'd1, 3'd0, f_alloc_reg, f_alloc_count[1] ? 7'h27 : 7'h07});
     assume (i_alloc_vmt_idx == VmtIdxW'(f_alloc_count) && i_alloc_vtype == 0);
-    assume (i_head_safe && i_head_tag == TagW'(3 + f_retired_count) &&
-            i_rob_empty == (f_retired_count == 4));
+    assume (i_head_safe == !i_flush_all && i_head_tag == TagW'(3 + f_retired_count) &&
+            i_rob_empty == (f_retired_count == 4 || f_armed_flushed_q));
     assume (i_commit_valid == f_cdb_d2 && i_commit_tag == f_cdb_tag_d2 && !i_commit_exception);
     assume (i_vl == 1 && i_vtype == 0 && i_vstart == 0 && i_grant);
     assume (i_rf_read_data == 64'h80000100 + (64'(f_retired_count) << 5));
@@ -2199,9 +2210,11 @@ module vec_unit #(
     assume (eng_idle && eng_grp_ready && eng_fp_ready && eng_wr_mask == 0 && eng_rd_mask == 0);
     assume (!i_walk_resp_valid && !i_unc_resp_valid && !i_unc_resp_error);
     assume (!i_lc_resp_error && i_lc_resp_valid == (f_reply && f_pending_ids[i_lc_resp_id]));
-    // A full flush after the four retirements discards only younger work.
-    // Partial flushes retain this head and cancel its private preparation.
-    assume (i_flush_all == (f_flush && f_retired_count == 4));
+    // A full flush after the four retirements discards only younger work;
+    // one while the head is armed discards the head and every younger
+    // instruction. Partial flushes retain this head and cancel its private
+    // preparation.
+    assume (i_flush_all == (f_flush && (f_retired_count == 4 || f_armed_ok)));
     assume (i_flush_spec == i_flush_all);
     assume (i_flush_en == (f_partial && f_alloc_count == 4 &&
                           u_head_mmu.preparing_q) && i_flush_tag == 6);
@@ -2222,6 +2235,13 @@ module vec_unit #(
       f_full_flush_seen <= 1'b0;
       f_partial_seen <= 1'b0;
       f_config_seen <= 1'b0;
+      f_head_done_q <= 1'b0;
+      f_pub_d1_q <= 1'b0;
+      f_armed_flushed_q <= 1'b0;
+      f_armed_flushed_d1_q <= 1'b0;
+      f_armed_settle_seen <= 1'b0;
+      f_armed_cdb_seen <= 1'b0;
+      f_armed_two_seen <= 1'b0;
     end else begin
       if (i_alloc) f_alloc_count <= f_alloc_count + 3'd1;
       if (i_commit_valid) f_retired_count <= f_retired_count + 3'd1;
@@ -2245,6 +2265,20 @@ module vec_unit #(
       if (i_flush_all && vmem_tail_valid_q) f_full_flush_seen <= 1'b1;
       if (i_flush_en && vmem_desc_valid_q) f_partial_seen <= 1'b1;
       if (i_vcfg_commit_valid && vmem_desc_valid_q) f_config_seen <= 1'b1;
+      if (vhead_cdb_done) f_head_done_q <= 1'b1;
+      else if (i_commit_valid) f_head_done_q <= 1'b0;
+      f_pub_d1_q <= o_vmt_range_valid;
+      f_armed_flushed_d1_q <= f_armed_flushed_q;
+      if (i_flush_all && f_armed_ok) begin
+        f_armed_flushed_q <= 1'b1;
+        // The range is published in the settle cycle, the cycle before the
+        // completion is offered.
+        if (f_retired_count >= 2) begin
+          if (f_pub_d1_q) f_armed_cdb_seen <= 1'b1;
+          else f_armed_settle_seen <= 1'b1;
+        end
+        if (f_retired_count >= 2 && !f_finished[0] && !f_finished[1]) f_armed_two_seen <= 1'b1;
+      end
 
 `ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
       p_h_metadata :
@@ -2312,12 +2346,24 @@ module vec_unit #(
       if (f_admit_past && !$past(i_rst) && $past(vmem_desc_valid_q && !vmu_accept)) begin
         p_selected_payload_stable : assert (vmem_head_q == $past(vmem_head_q));
       end
+      // A flushed armed head returns its entry and leaves no completion,
+      // publication or descriptor behind.
+      p_armed_flush_released : assert (!f_armed_flushed_d1_q || !head_desc_reserved);
+      p_armed_flush_inert :
+      assert (!f_armed_flushed_q || (!vhead_complete.valid && !desc_launch_valid &&
+              !o_vmt_range_valid));
       c_two_queued_two_contexts : cover (vmem_tail_valid_q && u_vmu.ctx_live_q == 2'b11);
       c_retire_enqueue_dequeue : cover (i_commit_valid && desc_launch_valid && vmu_accept);
       c_retired_flush_drains : cover (f_full_flush_seen && (&f_finished));
       c_partial_flush_resumes : cover (f_partial_seen && f_retired_count == 4);
       c_config_resumes : cover (f_config_seen && f_retired_count == 4);
       c_credit_with_two_contexts : cover (head_desc_reserved && u_vmu.ctx_live_q == 2'b11);
+      c_armed_flush_settle_drains :
+      cover (f_armed_settle_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
+      c_armed_flush_cdb_drains :
+      cover (f_armed_cdb_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
+      c_armed_flush_behind_two :
+      cover (f_armed_two_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
     end
   end
 `endif

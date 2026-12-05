@@ -19,14 +19,14 @@ admit_queue_prove: depth 1
 admit_owner_prove: depth 12
 admit_metadata_prove: timeout 180
 admit_shape_prove: timeout 360
-admit_queue_prove: timeout 600
+admit_queue_prove: timeout 900
 admit_owner_prove: timeout 180
 bmc: mode bmc
 write_port_bmc: depth 75
 store_walk_bmc: depth 75
 arith_bmc: depth 45
-write_port_bmc: timeout 6600
-store_walk_bmc: timeout 13200
+write_port_bmc: timeout 7200
+store_walk_bmc: timeout 12000
 arith_bmc: timeout 2400
 bmc: aigsmt boolector
 cover: mode cover
@@ -35,9 +35,9 @@ store_walk_cover: depth 90
 arith_cover: depth 50
 admit_cover: depth 110
 write_port_cover: timeout 300
-store_walk_cover: timeout 300
+store_walk_cover: timeout 360
 arith_cover: timeout 720
-admit_cover: timeout 1800
+admit_cover: timeout 2400
 
 [engines]
 write_port_bmc: abc bmc3
@@ -68,24 +68,24 @@ write: select -assert-count 5 t:$check r:FLAVOR=assert %i
 store: select -assert-count 6 t:$check r:FLAVOR=assert %i
 arith: select -assert-count 9 t:$check r:FLAVOR=assert %i
 ~admit: select -assert-count 2 t:$check r:FLAVOR=cover %i
-full: select -assert-count 12 t:$check r:FLAVOR=assert %i
-contract: select -assert-count 18 t:$check r:FLAVOR=assert %i
-queue: select -assert-count 21 t:$check r:FLAVOR=assert %i
-owner: select -assert-count 33 t:$check r:FLAVOR=assert %i
+full: select -assert-count 14 t:$check r:FLAVOR=assert %i
+contract: select -assert-count 20 t:$check r:FLAVOR=assert %i
+queue: select -assert-count 23 t:$check r:FLAVOR=assert %i
+owner: select -assert-count 35 t:$check r:FLAVOR=assert %i
 meta: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_h_* %d
 meta: select -assert-count 5 t:$check r:FLAVOR=assert %i
 shape: chformal -assert2assume c:*p_h_alloc_limit c:*p_h_no_nonmem c:*p_h_idle_arithmetic c:*p_h_cdb_source c:*p_h_metadata
 shape: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_head_shape %d
 shape: select -assert-count 1 t:$check r:FLAVOR=assert %i
 abstract: chformal -assert -remove c:*p_h_* c:*p_head_shape
-queue: select -assert-count 15 t:$check r:FLAVOR=assert %i
-owner: select -assert-count 27 t:$check r:FLAVOR=assert %i
+queue: select -assert-count 17 t:$check r:FLAVOR=assert %i
+owner: select -assert-count 29 t:$check r:FLAVOR=assert %i
 abstract: script vec_mem_admit_bindings.ys
 queue: chformal -assert -remove c:*p_completion_once c:*p_completion_owned c:*p_selected_owner_clear
-queue: select -assert-count 12 t:$check r:FLAVOR=assert %i
-owner: chformal -assert2assume c:*p_queue_conservation c:*p_queue_prefix c:*p_reserved_credit c:*p_published_credit c:*p_queue_capacity c:*p_retired_enqueue c:*p_selected_identity c:*p_second_identity c:*p_selected_payload_stable c:*p_retired_limit c:*p_enqueued_limit c:*p_issued_limit
+queue: select -assert-count 14 t:$check r:FLAVOR=assert %i
+owner: chformal -assert2assume c:*p_queue_conservation c:*p_queue_prefix c:*p_reserved_credit c:*p_published_credit c:*p_queue_capacity c:*p_retired_enqueue c:*p_selected_identity c:*p_second_identity c:*p_selected_payload_stable c:*p_retired_limit c:*p_enqueued_limit c:*p_issued_limit c:*p_armed_flush_released c:*p_armed_flush_inert
 owner: select -assert-count 15 t:$check r:FLAVOR=assert %i
-admit: select -assert-count 6 t:$check r:FLAVOR=cover %i
+admit: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 vec_mem_admit_bindings.ys

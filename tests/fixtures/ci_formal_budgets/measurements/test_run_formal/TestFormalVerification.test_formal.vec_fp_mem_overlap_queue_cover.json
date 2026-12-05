@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_queue_cover]": {
+    "seconds": 89.0,
+    "source": "local-vector-admission"
+  }
+}

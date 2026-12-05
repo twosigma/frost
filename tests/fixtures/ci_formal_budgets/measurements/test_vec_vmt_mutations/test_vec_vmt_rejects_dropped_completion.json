@@ -1,6 +1,12 @@
 {
   "tests/test_vec_vmt_mutations.py::test_vec_vmt_rejects_dropped_completion": {
-    "seconds": 1.32,
-    "source": "local-vector-merged"
+    "seconds": 1.98,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 1.32,
+        "source": "local-vector-merged"
+      }
+    ]
   }
 }
