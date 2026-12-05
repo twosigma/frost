@@ -1,0 +1,5 @@
+{
+  "local-l1d-links-hit-cover": {
+    "description": "Successful complete pinned-container runner invocations (14 GiB limit) for coherence_l1d_link s{1,2,3}_hit_cover, without reuse."
+  }
+}

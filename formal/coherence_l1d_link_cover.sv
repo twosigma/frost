@@ -20,10 +20,10 @@ module coherence_l1d_link_cover #(
     parameter int LINK_STAGES   = 3
 ) (
     input i_clk,
-    input [2:0] i_case
+    input [3:0] i_case
 );
 
-  wire [2:0] selected_case = COVER_PROFILE < 0 ? i_case : 3'(COVER_PROFILE);
+  wire [3:0] selected_case = COVER_PROFILE < 0 ? i_case : 4'(COVER_PROFILE);
   localparam int AddrWidth = 32, AddrBits = 32;
   `FROST_COHERENCE_TYPES(32)
   logic past_q = 0;
@@ -61,9 +61,9 @@ module coherence_l1d_link_cover #(
   wire prefix_read = !rst && prefix_step_q > 0 && prefix_step_q < 8;
   always_ff @(posedge i_clk) begin
     if (rst) begin
-      prefix_step_q <= selected_case == 7 ? 0 : 8;
-      prefix_full_q <= selected_case != 7;
-      prefix_done_q <= selected_case != 7;
+      prefix_step_q <= selected_case == 4'd7 ? 0 : 8;
+      prefix_full_q <= selected_case != 4'd7;
+      prefix_done_q <= selected_case != 4'd7;
     end else begin
       if (prefix_store || prefix_read) prefix_step_q <= prefix_step_q + 1'b1;
       if (&dut.hart.live) prefix_full_q <= 1;
@@ -87,7 +87,7 @@ module coherence_l1d_link_cover #(
   // Primary-input schedules use public handshakes and adjust DMA completion
   // release to the selected link depth. Additional profiles exercise AMO
   // serialization and grants received by all eight request endpoints.
-  logic [2:0] cover_case_q;
+  logic [3:0] cover_case_q;
   logic [3:0] cover_step_q;
   logic [5:0] cover_wait_q;
   wire cover_idle = store_credit_q && o_sc_ready && !o_pending_store && !o_atomic_live;
@@ -160,7 +160,7 @@ module coherence_l1d_link_cover #(
             default: ;
           endcase
         end
-        default: begin
+        4'd7: begin
           case (cover_step_q)
             4'd0: if (ordinary_store_ok) cover_step_q <= 4'd1;
             4'd1: if (dma_phase_q == DmaDemand) cover_step_q <= 4'd2;
@@ -168,6 +168,16 @@ module coherence_l1d_link_cover #(
             default: ;
           endcase
         end
+        4'd8: begin
+          case (cover_step_q)
+            4'd0: if (hart_active) cover_step_q <= 4'd1;
+            4'd1: if (dut.hart.o_read_valid) cover_step_q <= 4'd2;
+            4'd2: if (!(|dut.hart.live) && cover_idle) cover_step_q <= 4'd3;
+            4'd3: cover_step_q <= 4'd4;
+            default: ;
+          endcase
+        end
+        default: ;
       endcase
     end
   end
@@ -285,7 +295,7 @@ module coherence_l1d_link_cover #(
         c_res_valid = 1'b1;
         c_res_addr = 32'h80;
       end
-      default: begin
+      4'd7: begin
         case (cover_step_q)
           4'd0: begin
             c_store_req = cover_idle;
@@ -308,6 +318,11 @@ module coherence_l1d_link_cover #(
           end
         endcase
       end
+      4'd8: begin
+        c_cpu_addr = 32'h40;
+        c_atomic_write_req = 1'b0;
+      end
+      default: ;
     endcase
   end
   wire [AddrWidth-1:0] full_cpu_addr = {{(AddrWidth - AddrBits) {1'b0}}, c_cpu_addr};
@@ -354,10 +369,13 @@ module coherence_l1d_link_cover #(
   ) dut (
       .i_clk(i_clk),
       .i_rst(rst),
-      .i_read_valid(prefix_read || (cover_case_q == 6 && cover_step_q == 2) ||
-          (cover_case_q == 4 && cover_step_q == 0 && hart_active)),
+      .i_read_valid(prefix_read || (cover_case_q == 4'd6 && cover_step_q == 2) ||
+          (cover_case_q == 4'd8 && ((cover_step_q == 0 && hart_active) || cover_step_q == 3)) ||
+          (cover_case_q == 4'd4 && cover_step_q == 0 && hart_active)),
       .i_read_id(prefix_read ? 3'(prefix_step_q - 1) : 3'd0),
-      .i_read_kind(cover_case_q == 6 ? 2'd2 : cover_case_q == 4 ? 2'd1 : 2'd0),
+      .i_read_kind(cover_case_q == 4'd6 ? 2'd2 :
+          cover_case_q == 4'd8 ? (cover_step_q == 3 ? 2'd2 : 2'd0) :
+          cover_case_q == 4'd4 ? 2'd1 : 2'd0),
       .i_read_size(3'd3),
       .i_read_tag(2'b0),
       .i_read_ready(1'b1),
@@ -444,8 +462,8 @@ module coherence_l1d_link_cover #(
     end
   end
 
-  wire  [15:0] cover_events;
-  logic [15:0] cover_seen_q;
+  wire  [16:0] cover_events;
+  logic [16:0] cover_seen_q;
   assign cover_events[0] = &dut.hart.live;  // c_all_endpoints
   assign cover_events[1] = sc_grantm && prefix_done_q;  // c_sc_grantm
   // c_sc_grantfail
@@ -475,6 +493,10 @@ module coherence_l1d_link_cover #(
       dut.dma_c_q.status==coherence_pkg::Error;
   assign cover_events[14] = cover_seen_q[13] && dma_g_hit && dut.dma_g_ready && !dut.home_g.error;
   assign cover_events[15] = cover_seen_q[14] && sc_grantm;
+  // Non-store grant whose lookup hits its sector (LookupWait && GrantOp).
+  assign cover_events[16] = dut.hart.active && dut.hart.phase_q == 4'd2 &&
+      dut.hart.array_valid && dut.hart.operation_q == 4'd2 &&
+      !dut.hart.selected_grant_store && dut.hart.array_hit;
   logic [7:0] grants_seen_q;
   always_ff @(posedge i_clk)
     if (rst) grants_seen_q <= 0;
@@ -501,4 +523,5 @@ module coherence_l1d_link_cover #(
   always_ff @(posedge i_clk) if (!rst) c_history_13 : cover (cover_seen_q[13]);
   always_ff @(posedge i_clk) if (!rst) c_history_14 : cover (cover_seen_q[14]);
   always_ff @(posedge i_clk) if (!rst) c_history_15 : cover (cover_seen_q[15]);
+  always_ff @(posedge i_clk) if (!rst) c_history_16 : cover (cover_seen_q[16]);
 endmodule
