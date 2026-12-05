@@ -85,7 +85,9 @@ descendants and integration ancestors. A register of a two-state type
 starts it at zero, which slang and Verilator apply and native Yosys, sv2v and
 Vivado do not. Connect a parameterized primitive's output to a packed vector,
 not to an element of an unpacked array: native Yosys drops that connection
-and reads the array as undefined.
+and reads the array as undefined. Native Yosys also drops the array dimension
+of a variable declared with a packed struct type, so an array of records
+holds plain vectors.
 Top-level synthesis also rejects implicit nets (`Synth 8-11241`) and
 names used before their declarations (`Synth 8-6901`). These message
 guards are set after vendor IP synthesis runs finish.

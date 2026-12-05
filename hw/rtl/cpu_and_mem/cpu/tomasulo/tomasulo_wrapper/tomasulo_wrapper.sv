@@ -4231,7 +4231,9 @@ module tomasulo_wrapper #(
         .i_flush_tag        (i_flush_tag),
         .i_rob_head_tag     (head_tag)
     );
-    riscv_pkg::vcfg_record_t vcfg_record_q[riscv_pkg::ReorderBufferDepth];
+    // Plain vectors: native Yosys drops the array dimension of a variable
+    // declared with a packed struct type.
+    logic [$bits(vcfg_shim_record)-1:0] vcfg_record_q[riscv_pkg::ReorderBufferDepth];
     logic [riscv_pkg::ReorderBufferDepth-1:0] tag_is_vcfg_q;
     always_ff @(posedge i_clk) begin
       if (vcfg_result_accepted) vcfg_record_q[vcfg_shim_record.tag] <= vcfg_shim_record;
