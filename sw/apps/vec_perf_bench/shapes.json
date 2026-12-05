@@ -6,16 +6,16 @@
       "reference": "gemv_f32_8x64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3576,
-          "vector": 23176
+          "scalar": 3563,
+          "vector": 4196
         },
         "256": {
-          "scalar": 3576,
-          "vector": 20488
+          "scalar": 3563,
+          "vector": 2548
         },
         "512": {
-          "scalar": 3576,
-          "vector": 20736
+          "scalar": 3563,
+          "vector": 1980
         }
       }
     },
@@ -24,16 +24,16 @@
       "reference": "gemm_f32_8x8x8",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 2989,
-          "vector": 18824
+          "scalar": 3248,
+          "vector": 3162
         },
         "256": {
-          "scalar": 2989,
-          "vector": 16856
+          "scalar": 3253,
+          "vector": 1737
         },
         "512": {
-          "scalar": 2989,
-          "vector": 16856
+          "scalar": 3248,
+          "vector": 1737
         }
       }
     },
@@ -42,16 +42,16 @@
       "reference": "softmax_poly6_f32_n64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3348,
-          "vector": 23789
+          "scalar": 3272,
+          "vector": 5747
         },
         "256": {
-          "scalar": 3348,
-          "vector": 21469
+          "scalar": 3271,
+          "vector": 3360
         },
         "512": {
-          "scalar": 3348,
-          "vector": 20694
+          "scalar": 3271,
+          "vector": 2330
         }
       }
     },
@@ -60,16 +60,16 @@
       "reference": "softmax_poly6_f32_n64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3341,
-          "vector": 20750
+          "scalar": 3352,
+          "vector": 3109
         },
         "256": {
-          "scalar": 3307,
-          "vector": 20707
+          "scalar": 3352,
+          "vector": 2592
         },
         "512": {
-          "scalar": 3307,
-          "vector": 20707
+          "scalar": 3352,
+          "vector": 2342
         }
       }
     },
@@ -78,16 +78,16 @@
       "reference": "layernorm_f32_n64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 1635,
-          "vector": 17157
+          "scalar": 1615,
+          "vector": 4540
         },
         "256": {
-          "scalar": 1631,
-          "vector": 15238
+          "scalar": 1613,
+          "vector": 2764
         },
         "512": {
-          "scalar": 1631,
-          "vector": 14494
+          "scalar": 1613,
+          "vector": 2008
         }
       }
     },
@@ -96,16 +96,16 @@
       "reference": "layernorm_f32_n64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 1567,
-          "vector": 14413
+          "scalar": 1558,
+          "vector": 2483
         },
         "256": {
-          "scalar": 1567,
-          "vector": 14420
+          "scalar": 1558,
+          "vector": 2123
         },
         "512": {
-          "scalar": 1567,
-          "vector": 14985
+          "scalar": 1558,
+          "vector": 2505
         }
       }
     }

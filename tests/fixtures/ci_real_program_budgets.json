@@ -246,9 +246,9 @@
       "vec_perf_bench_shapes_v128": 2700,
       "vec_perf_bench_shapes_v256": 2760,
       "vec_perf_bench_shapes_v512": 3240,
-      "vec_perf_bench_v128": 1926,
-      "vec_perf_bench_v256": 2344,
-      "vec_perf_bench_v512": 2479,
+      "vec_perf_bench_v128": 1980,
+      "vec_perf_bench_v256": 2346,
+      "vec_perf_bench_v512": 2700,
       "vec_segment_test_v256": 778,
       "vec_source_eew_test_v256": 14,
       "vec_state_test": 768,
@@ -756,11 +756,11 @@
     "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
   },
   "measured_vector_seconds": {
-    "vec_perf_bench_v128": 876,
+    "vec_perf_bench_v128": 886,
     "vec_perf_bench_shapes_v128": 1222,
     "vec_perf_bench_v256": 1066,
     "vec_perf_bench_shapes_v256": 1245,
-    "vec_perf_bench_v512": 1127,
+    "vec_perf_bench_v512": 1208,
     "vec_perf_bench_shapes_v512": 1461
   },
   "hosted_measurements": [

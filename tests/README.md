@@ -1397,7 +1397,7 @@ Equality is not a win, and rounded ratios never decide the gate.
 Each slower pair must appear in the checked-in
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
 fail; a listed pair that beats scalar also fails until its entry is removed.
-The refreshed schema-3 baseline retains 96 pairs (36/31/29 at VLEN
+The refreshed schema-3 baseline retains 86 pairs (34/29/23 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed measurements so
 predictor and cache state come from the measured kernel itself; the earlier
 single-warmup schema-2 counts are superseded while preserving full workload
@@ -1432,7 +1432,7 @@ This shard selects the BRAM matrix axis once, forces cached DDR and skips the du
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
 the archived samples, disable startup sweeps, and carry 2.2x measured cycle
-limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,249
+limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,526
 seconds for all three local simulator builds, their simulations and job
 overhead, within the 8,000-second planning allowance for a four-hour job. It uses
 the normal simulator build with coverage collection disabled and is omitted from

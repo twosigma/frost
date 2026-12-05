@@ -32,6 +32,11 @@ measurements drop `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
 cold scalar penalties are removed (`96` total: `36`, `31` and `29` at VLEN 128,
 256 and 512). `memset_256` beats scalar at all three widths once warmed on
 current main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
+With the vector floating-point hardware merged on top of schema 3, ten more
+pairs beat scalar and leave `known_slower.json` (`86` total: `34`, `29`, and
+`23` at VLEN 128, 256, and 512): `dot_f16_fwma_n64` and `dot_f16_widen_n64` at
+all three widths, plus `dot_f16_fma_n64`, `dot_f32_fma_n64`, `gemv_f32_8x64`, and
+`softmax_poly6_f32_n64` at VLEN 512.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
