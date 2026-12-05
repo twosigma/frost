@@ -1,0 +1,130 @@
+[
+  {
+    "kernel": "chain1",
+    "loads": 512,
+    "rtl_span": 4599,
+    "rtl_cycles_per_load": 9.0,
+    "model": {
+      "False": {
+        "span": 6132,
+        "cycles": 6146,
+        "stats": {
+          "controller_busy_cycles": 3072,
+          "hits": 512
+        },
+        "l0_hits": 0
+      },
+      "True": {
+        "span": 4599,
+        "cycles": 4610,
+        "stats": {
+          "hit_path_offers": 512,
+          "hit_path_takes": 512,
+          "controller_busy_cycles": 2048,
+          "shadow_lookups": 512,
+          "shadow_skips": 512,
+          "hits": 512,
+          "hit_path_hits": 512,
+          "hit_path_stream_reports": 512
+        },
+        "l0_hits": 0
+      }
+    }
+  },
+  {
+    "kernel": "chain2",
+    "loads": 512,
+    "rtl_span": 2296,
+    "rtl_cycles_per_load": 4.493150684931507,
+    "model": {
+      "False": {
+        "span": 3066,
+        "cycles": 3080,
+        "stats": {
+          "controller_busy_cycles": 3072,
+          "hits": 512
+        },
+        "l0_hits": 0
+      },
+      "True": {
+        "span": 2296,
+        "cycles": 2307,
+        "stats": {
+          "hit_path_offers": 512,
+          "hit_path_takes": 512,
+          "controller_busy_cycles": 1024,
+          "shadow_lookups": 256,
+          "shadow_skips": 256,
+          "hits": 512,
+          "hit_path_hits": 512,
+          "hit_path_stream_reports": 256
+        },
+        "l0_hits": 0
+      }
+    }
+  },
+  {
+    "kernel": "chain4",
+    "loads": 512,
+    "rtl_span": 1146,
+    "rtl_cycles_per_load": 2.2426614481409004,
+    "model": {
+      "False": {
+        "span": 3054,
+        "cycles": 3080,
+        "stats": {
+          "controller_busy_cycles": 3072,
+          "hits": 512
+        },
+        "l0_hits": 0
+      },
+      "True": {
+        "span": 1146,
+        "cycles": 1157,
+        "stats": {
+          "hit_path_offers": 512,
+          "hit_path_takes": 512,
+          "controller_busy_cycles": 1024,
+          "shadow_lookups": 256,
+          "shadow_skips": 256,
+          "hits": 512,
+          "hit_path_hits": 512,
+          "hit_path_stream_reports": 256
+        },
+        "l0_hits": 0
+      }
+    }
+  },
+  {
+    "kernel": "ldrand",
+    "loads": 1024,
+    "rtl_span": 1325,
+    "rtl_cycles_per_load": 1.295210166177908,
+    "model": {
+      "False": {
+        "span": 4016,
+        "cycles": 4059,
+        "stats": {
+          "controller_busy_cycles": 4050,
+          "hits": 675
+        },
+        "l0_hits": 349
+      },
+      "True": {
+        "span": 1090,
+        "cycles": 1100,
+        "stats": {
+          "hit_path_offers": 678,
+          "hit_path_takes": 678,
+          "controller_busy_cycles": 1072,
+          "shadow_lookups": 268,
+          "shadow_skips": 268,
+          "hits": 678,
+          "hit_path_hits": 678,
+          "hit_path_stream_reports": 677
+        },
+        "l0_hits": 346
+      }
+    }
+  }
+]

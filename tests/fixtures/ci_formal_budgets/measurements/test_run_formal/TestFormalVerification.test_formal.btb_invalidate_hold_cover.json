@@ -14,6 +14,10 @@
         "seconds": 6.56,
         "source": "recorded-merged-fetch-cache",
         "memory_peak_bytes": 255385600
+      },
+      {
+        "seconds": 2.435,
+        "source": "local-complete-fetch-windows-composed"
       }
     ]
   }

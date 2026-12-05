@@ -7,6 +7,10 @@
       {
         "seconds": 12.0,
         "source": "recorded-local-main"
+      },
+      {
+        "seconds": 11.35,
+        "source": "local-complete-fetch-windows"
       }
     ]
   }

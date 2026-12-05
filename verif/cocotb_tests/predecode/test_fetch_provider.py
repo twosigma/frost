@@ -85,6 +85,7 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_line_after_ok.value = 1
     dut.i_retarget.value = 0
     dut.i_fetch_replay_consume.value = 0
+    dut.i_need_word1.value = 0
     dut.i_pipeline_stall.value = 0
     dut.i_l1i_miss_outstanding.value = 0
     dut.i_line_req_ready.value = 0

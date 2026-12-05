@@ -9,6 +9,10 @@
       {
         "seconds": 329.77,
         "source": "local-fetch-queue-redesign"
+      },
+      {
+        "seconds": 491.459,
+        "source": "local-complete-fetch-windows-composed"
       }
     ]
   }

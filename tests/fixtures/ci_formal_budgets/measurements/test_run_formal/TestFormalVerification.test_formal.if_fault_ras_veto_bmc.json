@@ -1,9 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_bmc]": {
-    "seconds": 42.73,
-    "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 526569472,
+    "seconds": 56.009,
+    "source": "local-complete-fetch-windows-composed",
     "observations": [
+      {
+        "seconds": 42.73,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 526569472
+      },
       {
         "seconds": 9.29,
         "source": "ci-46807564232"

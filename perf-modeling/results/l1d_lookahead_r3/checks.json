@@ -1,0 +1,45 @@
+{
+  "accuracy_status": "BLOCKED: unchanged literal DDR service conflicts with the DRAM regression budget; scheduler incomplete.",
+  "commands": [
+    "python3 perf-modeling/tools/board_calibration.py --data-set perf-modeling/results/vcu118_sync10i --out <calibration.json>",
+    "python3 perf-modeling/tools/residual_study.py --data-set perf-modeling/results/vcu118_sync10i --out <residual_study.json>",
+    "python3 perf-modeling/tools/lookahead_validation.py --out <model_validation.json>",
+    "python3 -m pytest tests/test_perf*.py tests/test_instruction_trace.py tests/test_calibration_trace.py -q -p no:cacheprovider",
+    "pre-commit run --all-files"
+  ],
+  "model_implementation_unchanged_from": "4da7ca95d8c1d0bf2f767c1a754ee26437c04dae",
+  "model_sha256": "59cf82ba4ea0827a758f2c268d2ef23acbf27ad4c9c1c66ae2bd25e8e6b94198",
+  "model_validation_identical_to_round2": true,
+  "outputs_sha256": {
+    "results/l1d_lookahead_r3/chase_bound.json": "b848d7e8f4a9a43310d8e2bef0d26b640442cfa05e1d4bbab82b23295a024db5",
+    "results/l1d_lookahead_r3/model_validation.json": "16746357214b8adf3d94e2c3a04394d04cca013e8a5b5e1dbacf764a9cf22197",
+    "results/vcu118_sync10i/calibration.json": "854ec515e4dceacc5af863a86b21067e84e0c24e9ca4cac1ab335b1ec7d27288",
+    "results/vcu118_sync10i/residual_study.json": "73b25cef72557f55bdfbd4c3a24e4ad4535430360c401883c87c9375cf1bab7c"
+  },
+  "perf_tests_passed": 262,
+  "pre_commit_all_files_exit_code": 0,
+  "published_calibration_and_study_identical": true,
+  "published_residual_changes": {
+    "dram_chase": 0,
+    "l2_chain": 0,
+    "memcpy": 0,
+    "memset": 0,
+    "sequential_read": 0,
+    "sequential_write": 0,
+    "stride_128": 0,
+    "stride_16": 0,
+    "stride_32": 0,
+    "stride_64": 0
+  },
+  "rtl_comparisons": 10,
+  "rtl_comparisons_outside_5_percent": 3,
+  "simulation_exit_codes": {
+    "copy": 0,
+    "stream": 0
+  },
+  "verification_logs_sha256": {
+    "r3-check.log": "e5cb396894202859a2753d712516325f5bd2f68e12847b6fa5ee92ef9915eca1",
+    "r3-evidence.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "r3-lint.log": "6ed5dd081172eb801222470e78874c3020fde8050b5f0360ee6b7a6a304b62a5"
+  }
+}

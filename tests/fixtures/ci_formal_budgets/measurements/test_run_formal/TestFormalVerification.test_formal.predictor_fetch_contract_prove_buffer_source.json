@@ -9,6 +9,10 @@
       {
         "seconds": 59.33,
         "source": "recorded-local"
+      },
+      {
+        "seconds": 333.951,
+        "source": "local-complete-fetch-windows-composed"
       }
     ]
   }
