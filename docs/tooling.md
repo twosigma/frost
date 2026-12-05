@@ -80,7 +80,10 @@ The [frontend equivalence workflow](../tests/README.md#automatic-frontend-equiva
 also checks the functions and state transitions produced by the native and
 slang readers on the synthesis module variants. Its scheduled pass checks
 the complete inventory; ordinary changes select touched modules, their
-descendants and integration ancestors.
+descendants and integration ancestors. A register of a two-state type
+(`bit`, `int`, or an enum based on them) states its initial value: IEEE 1800
+starts it at zero, which slang and Verilator apply and native Yosys, sv2v and
+Vivado do not.
 Top-level synthesis also rejects implicit nets (`Synth 8-11241`) and
 names used before their declarations (`Synth 8-6901`). These message
 guards are set after vendor IP synthesis runs finish.
