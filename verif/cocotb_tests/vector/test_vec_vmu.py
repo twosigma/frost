@@ -362,7 +362,14 @@ async def run_program(
     await edge(dut)
     await edge(dut)
     put(dut, rst=0)
-    stats = {"overlapped": 0, "posted": 0, "two_live": 0, "store_released": 0}
+    stats = {
+        "overlapped": 0,
+        "posted": 0,
+        "two_live": 0,
+        "three_live": 0,
+        "store_released": 0,
+        "forwarded": 0,
+    }
     pending: list[dict[str, int]] = []
     nxt = 0
     live: dict[int, int] = {}  # vmt index -> command index
@@ -402,17 +409,30 @@ async def run_program(
         await Timer(1, unit="ns")
         # Sample before the edge: acceptance, the request, the VRF ports.
         if inputs["cmd_valid"] and int(dut.o_ready.value):
+            c = cmds[nxt]
             if live:
                 stats["overlapped"] += 1
                 if any(cmds[i]["store"] for i in live.values()):
                     stats["posted"] += 1
-            assert len(live) < 2, "a third command entered the unit"
+            # A store that starts while an older load of its registers is
+            # still live gathers them as that load writes them.
+            def group(k: dict[str, int]) -> set[int]:
+                return set(range(k["vd"], k["vd"] + (k["nbytes"] - 1) // regbytes + 1))
+
+            if c["store"] and any(
+                not cmds[i]["store"] and group(cmds[i]) & group(c) for i in live.values()
+            ):
+                stats["forwarded"] += 1
+            # Two contexts and the posted-store record.
+            assert len(live) < 3, "a fourth command entered the unit"
             if not spans[nxt]:
                 assert not live, "a serial command started beside another"
             live[nxt % 4] = nxt
             nxt += 1
-        if len(live) == 2:
+        if len(live) >= 2:
             stats["two_live"] += 1
+        if len(live) == 3:
+            stats["three_live"] += 1
         # A live store whose source registers are already free for writers.
         if int(dut.o_store_busy.value) and int(dut.o_store_mask.value) == 0:
             stats["store_released"] += 1
@@ -468,7 +488,14 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     regbytes = vlen // 8
     ppnbits = len(dut.i_seg0) - 15
     rng = random.Random(0xC7 + vlen)
-    totals = {"overlapped": 0, "posted": 0, "two_live": 0, "store_released": 0}
+    totals = {
+        "overlapped": 0,
+        "posted": 0,
+        "two_live": 0,
+        "three_live": 0,
+        "store_released": 0,
+        "forwarded": 0,
+    }
     for _ in range(24):
         cmds = []
         spans = []
@@ -494,3 +521,4 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     cocotb.log.info("context overlap %s", totals)
     assert totals["overlapped"] > 0 and totals["two_live"] > 0, totals
     assert totals["store_released"] > 0 and totals["posted"] > 0, totals
+    assert totals["forwarded"] > 0 and totals["three_live"] > 0, totals

@@ -1330,8 +1330,21 @@ therefore posted: once
 its payload is captured, the next span starts while the store waits for its
 acknowledgements, and its VMT entry, which holds scalar accesses to its
 sectors and every fence-like drain, stays live until the last of them; the
-Svvptc walk guard waits for it through the unit's store-busy output. Element runs and partial launches start only in an empty
-unit, and uncached accesses wait for the whole unit to drain. The unit reports the
+Svvptc walk guard waits for it through the unit's store-busy output. A
+retired store may also start while the retired load that writes its source
+registers is live in the other context (load-to-store forwarding): before
+each VRF beat it waits until no load identity, writeback beat or registered
+write still has to write that register, requesting the read port on the
+cycle a next-state verdict says the last write lands, so it reads the
+register on the cycle after. A store never forwards from a serial load. Once
+a retired store has captured every byte while it still waits for an
+acknowledgement, it moves into a one-entry posted-store record, which frees
+its context without completing it and completes the store, with its VMT
+release, after the last acknowledgement; the record counts as a live store
+for the sector check, the store-busy output and the idle outputs, and serial
+stores never move. [Load-to-store forwarding](../../../../docs/vector_load_store_forwarding.md)
+describes the rule and its checks. Element runs and partial launches start only in an empty
+unit (record included), and uncached accesses wait for the whole unit to drain. The unit reports the
 registers its live loads own until their last write and the registers its
 live stores read until every byte is captured, and the vector unit orders
 younger arithmetic against them, so arithmetic may overwrite a store's

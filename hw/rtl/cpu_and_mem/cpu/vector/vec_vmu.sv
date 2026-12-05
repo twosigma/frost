@@ -69,10 +69,26 @@
   live stores until capture; o_store_busy covers a store until its last
   acknowledgement. CONCURRENT = 0 keeps one command in the unit at a time,
   for comparison.
+
+  With FORWARD = 1, a retired store may also start while a retired load whose
+  destination group meets its source group is live in the other context
+  (load-to-store forwarding). Before each VRF beat the store waits until no
+  load identity, writeback beat or registered write still has to write the
+  register that beat reads; the read request rises on the cycle the verdict,
+  computed from next-state values, says the last such write lands, and the
+  read itself is also gated by the registered verdict, so any grant sequence
+  is safe. A load or serial load still conflicts as before, and a store never
+  forwards from a serial load. A captured retired store that still owns an
+  identity moves into a one-entry posted-store record, which frees its context
+  at once (no completion) and completes the store, with its VMT release, once
+  its last acknowledgement has arrived. The record counts as a live store for
+  the sector check, o_store_busy and the idle outputs. Serial stores never
+  move. FORWARD = 0 keeps the unit without forwarding or the record.
 */
 module vec_vmu #(
     parameter int unsigned VLEN = 256,
     parameter bit CONCURRENT = 1'b1,
+    parameter bit FORWARD = 1'b1,
     parameter bit PREDECODED_MASK = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
@@ -213,6 +229,25 @@ module vec_vmu #(
   logic [NumCtx-1:0][31:0] ctx_load_mask_q, ctx_store_mask_q;
   logic [NumCtx-1:0][SegW-1:0] ctx_seg0_q, ctx_seg1_q;
 
+  // Forwarding needs the second context.
+  localparam bit Fwd = FORWARD && CONCURRENT;
+
+  // Posted-store record: one captured retired store waiting for its
+  // acknowledgements. Identities and queued requests it owns carry buf_rec_q
+  // and pay_rec_q instead of their former context.
+  logic rec_valid_q, rec_done_q;
+  logic [SegW-1:0] rec_seg0_q, rec_seg1_q;
+  logic [VmtIdxW-1:0] rec_vmt_idx_q;
+
+  // Forwarding wait: each load identity's absolute register range, the
+  // writeback beat's register, the register the store's next read uses
+  // (st_next_abs_reg_q, with each identity's cover bit for it) and the
+  // registered verdict that also gates the read.
+  logic [4:0] buf_abs_lo_q[NumSlots], buf_abs_hi_q[NumSlots];
+  logic [4:0] prep_abs_hi_q, wb_abs_reg_q, st_next_abs_reg_q;
+  logic [NumSlots-1:0] cover_q;
+  logic fwd_ready_q;
+
   // Sector stepping & slot allocation
   logic [8:0] cur_sec_q, end_sec_q;
   logic [SlotBits-1:0] alloc_ptr_q;
@@ -227,7 +262,7 @@ module vec_vmu #(
 
   // Per-identity sector buffers (slots 0..5 -> hart IDs 2..7), each with the
   // context that owns its request
-  logic [NumSlots-1:0] buf_valid_q, buf_ready_q, buf_ctx_q, buf_store_q;
+  logic [NumSlots-1:0] buf_valid_q, buf_ready_q, buf_ctx_q, buf_store_q, buf_rec_q;
   logic [4:0] buf_vd_q[NumSlots];
   logic [SectorBits-1:0] buf_data_q[NumSlots];
   logic [SectorBytes-1:0] buf_mask_q[NumSlots];
@@ -243,7 +278,7 @@ module vec_vmu #(
   logic [SectorBits-1:0] st_sec_data_q;
 
   // Two-entry request queue, drained in fill order
-  logic [1:0] pay_valid_q, pay_write_q, pay_ctx_q;
+  logic [1:0] pay_valid_q, pay_write_q, pay_ctx_q, pay_rec_q;
   logic pay_wr_q, pay_rd_q;
   logic [1:0][SlotBits-1:0] pay_slot_q;
   logic [1:0][PhysAddrBits-1:0] pay_addr_q;
@@ -402,7 +437,7 @@ module vec_vmu #(
     for (int c = 0; c < NumCtx; c++) begin
       ctx_slot_busy[c] = 1'b0;
       for (int s = 0; s < NumSlots; s++) begin
-        if (buf_valid_q[s] && (buf_ctx_q[s] == 1'(c))) ctx_slot_busy[c] = 1'b1;
+        if (buf_valid_q[s] && !buf_rec_q[s] && (buf_ctx_q[s] == 1'(c))) ctx_slot_busy[c] = 1'b1;
       end
       ctx_wb_busy[c] = ((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c))) ||
                        (xw_en_q && (xw_ctx_q == 1'(c)));
@@ -422,6 +457,48 @@ module vec_vmu #(
   assign capture_last = !fatal_now && (cur_sec_q == end_sec_q) &&
       (((issue_state_q == VMU_SEC_ALLOC) && (prep_byte_any_grp_q == 4'b0000)) ||
        ((issue_state_q == VMU_ST_CAP) && (st_reg_cur_q == st_reg_hi_q)));
+
+  // The record completes once it owns no identity, after any context that
+  // completes on the same edge (one completion per cycle).
+  logic rec_slot_busy, rec_enter_done, rec_free;
+  assign rec_slot_busy = |(buf_valid_q & buf_rec_q);
+  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);
+  assign rec_free = Fwd && !rec_valid_q && !rec_done_q;
+
+  // A captured retired store that still owns an identity moves into a free
+  // record. On the capture edge that identity is the last sector's
+  // (VMU_ST_CAP allocates it on this edge) or an earlier one (an all-inactive
+  // last sector in VMU_SEC_ALLOC); a deferred move, for a store that captured
+  // while the record was busy, uses registered state only. An older waiting
+  // store moves first.
+  logic move_cap, move_any;
+  logic [NumCtx-1:0] move_def;
+  logic move_ctx;
+  assign move_cap = rec_free && capture_last && ctx_store_q[iss_ctx_q] &&
+      ctx_free_vmt_q[iss_ctx_q] &&
+      ((issue_state_q == VMU_ST_CAP) || ctx_slot_busy[iss_ctx_q]);
+  for (genvar c = 0; c < NumCtx; c++) begin : gen_move_def
+    assign move_def[c] = rec_free && !fatal_now && ctx_live_q[c] && ctx_store_q[c] &&
+        ctx_free_vmt_q[c] && ctx_captured_q[c] && !ctx_issuing_q[c] && ctx_slot_busy[c];
+  end
+  assign move_any = move_cap || (|move_def);
+  assign move_ctx = move_def[0] ? 1'b0 : move_def[1] ? 1'b1 : iss_ctx_q;
+
+  // Forwarding verdict for the register the store's next read uses: pending
+  // after this edge while a load identity covering it stays valid (its last
+  // writeback beat is not on this edge) or the writeback beat is on it. A
+  // store identity's register fields are stale and never count.
+  logic [NumSlots-1:0] slot_pending;
+  logic wb_last_beat, pending_next;
+  assign wb_last_beat = (wb_state_q == WB_BEAT) && (wb_reg_cur_q == wb_reg_hi_q);
+  always_comb begin
+    for (int s = 0; s < NumSlots; s++) begin
+      slot_pending[s] = buf_valid_q[s] && !buf_store_q[s] && cover_q[s] &&
+          !(wb_last_beat && (wb_slot_q == SlotBits'(s)));
+    end
+  end
+  assign pending_next = Fwd && ((|slot_pending) ||
+      ((wb_state_q == WB_BEAT) && (wb_abs_reg_q == st_next_abs_reg_q)));
   always_comb begin
     o_load_mask_kept  = 32'd0;
     o_store_mask_kept = 32'd0;
@@ -453,20 +530,33 @@ module vec_vmu #(
   // registered and used a cycle after the command first appears: the
   // command changes only at an acceptance, and otherwise the live set only
   // shrinks, which cannot make a clear verdict wrong.
+  // With forwarding, a retired store's registers may meet those of a live
+  // retired load (the store waits per register before reading); they still
+  // may not meet a live serial load's. The record is a live store.
   logic cmd_conflict, cmd_seen_q, cmd_clear_q;
+  logic [31:0] serial_load_mask;
   always_comb begin
-    cmd_conflict = |(cmd_reg_mask & o_load_mask);
+    serial_load_mask = 32'd0;
+    for (int c = 0; c < NumCtx; c++) begin
+      if (!ctx_free_vmt_q[c]) serial_load_mask = serial_load_mask | ctx_load_mask_q[c];
+    end
+    cmd_conflict = |(cmd_reg_mask &
+        ((Fwd && i_is_store && i_free_vmt_on_done) ? serial_load_mask : o_load_mask));
     for (int c = 0; c < NumCtx; c++) begin
       logic meet0, meet1;
       meet0 = seg_overlap(i_seg0, ctx_seg0_q[c]) || seg_overlap(i_seg0, ctx_seg1_q[c]);
       meet1 = seg_overlap(i_seg1, ctx_seg0_q[c]) || seg_overlap(i_seg1, ctx_seg1_q[c]);
       if (ctx_live_q[c] && (ctx_store_q[c] || i_is_store) && (meet0 || meet1)) cmd_conflict = 1'b1;
     end
+    if (Fwd && rec_valid_q &&
+        (seg_overlap(i_seg0, rec_seg0_q) || seg_overlap(i_seg0, rec_seg1_q) ||
+         seg_overlap(i_seg1, rec_seg0_q) || seg_overlap(i_seg1, rec_seg1_q)))
+      cmd_conflict = 1'b1;
   end
 
   logic alloc_ctx, cmd_accept, unit_empty, overlap_ok;
   assign alloc_ctx = !ctx_free[0];
-  assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q);
+  assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q) && !rec_valid_q && !rec_done_q;
   assign overlap_ok = CONCURRENT && i_free_vmt_on_done && (|ctx_free) && cmd_seen_q && cmd_clear_q;
   assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
   assign cmd_accept = i_cmd_valid && o_ready;
@@ -541,6 +631,10 @@ module vec_vmu #(
       pay_rd_q           <= 1'b0;
       cmd_seen_q         <= 1'b0;
       cmd_clear_q        <= 1'b0;
+      rec_valid_q        <= 1'b0;
+      rec_done_q         <= 1'b0;
+      buf_rec_q          <= '0;
+      pay_rec_q          <= '0;
     end else begin
       cmd_seen_q <= i_cmd_valid && !cmd_accept;
       cmd_clear_q <= !cmd_conflict;
@@ -620,6 +714,13 @@ module vec_vmu #(
             ctx_done_q[c] <= 1'b1;
           end
         end
+        // The record's completion, after the contexts'.
+        if (rec_done_q) begin
+          rec_done_q <= 1'b0;
+        end else if (rec_enter_done) begin
+          rec_valid_q <= 1'b0;
+          rec_done_q  <= 1'b1;
+        end
 
         // 5. Sector issue FSM
         unique case (issue_state_q)
@@ -679,10 +780,14 @@ module vec_vmu #(
                 buf_vrf_base_q[alloc_ptr_q] <= prep_vrf_base_q;
                 buf_reg_lo_q[alloc_ptr_q]   <= prep_reg_lo_q;
                 buf_reg_hi_q[alloc_ptr_q]   <= prep_reg_hi_q;
+                buf_abs_lo_q[alloc_ptr_q]   <= st_next_abs_reg_q;
+                buf_abs_hi_q[alloc_ptr_q]   <= prep_abs_hi_q;
+                buf_rec_q[alloc_ptr_q]      <= 1'b0;
                 buf_pa_q[alloc_ptr_q]       <= prep_pa_q;
                 pay_valid_q[pay_wr_q]       <= 1'b1;
                 pay_write_q[pay_wr_q]       <= 1'b0;
                 pay_ctx_q[pay_wr_q]         <= iss_ctx_q;
+                pay_rec_q[pay_wr_q]         <= 1'b0;
                 pay_slot_q[pay_wr_q]        <= alloc_ptr_q;
                 pay_wr_q                    <= !pay_wr_q;
                 alloc_ptr_q                 <= alloc_ptr_next;
@@ -705,8 +810,9 @@ module vec_vmu #(
           end
 
           VMU_ST_ADDR: begin
-            // o_xr_addr presents vd_vs3_q + st_reg_cur_q on this edge.
-            if (i_xr_grant) issue_state_q <= VMU_ST_CAP;
+            // o_xr_addr presents vd_vs3_q + st_reg_cur_q on this edge, once
+            // no load write of that register is pending.
+            if (i_xr_grant && fwd_ready_q) issue_state_q <= VMU_ST_CAP;
           end
 
           VMU_ST_CAP: begin
@@ -717,10 +823,12 @@ module vec_vmu #(
               buf_ready_q[alloc_ptr_q] <= 1'b0;
               buf_ctx_q[alloc_ptr_q]   <= iss_ctx_q;
               buf_store_q[alloc_ptr_q] <= 1'b1;
+              buf_rec_q[alloc_ptr_q]   <= move_cap && !(|move_def);
               buf_pa_q[alloc_ptr_q]    <= st_sec_pa_q;
               pay_valid_q[pay_wr_q]    <= 1'b1;
               pay_write_q[pay_wr_q]    <= 1'b1;
               pay_ctx_q[pay_wr_q]      <= iss_ctx_q;
+              pay_rec_q[pay_wr_q]      <= move_cap && !(|move_def);
               pay_slot_q[pay_wr_q]     <= alloc_ptr_q;
               pay_wr_q                 <= !pay_wr_q;
               alloc_ptr_q              <= alloc_ptr_next;
@@ -743,8 +851,51 @@ module vec_vmu #(
 
           default: ;  // VMU_FATAL holds until reset
         endcase
+
+        // 6. Move a captured retired store into the record: its context is
+        // free from the next cycle without completing, and the identities and
+        // queued requests it still owns now belong to the record.
+        if (move_any) begin
+          rec_valid_q          <= 1'b1;
+          rec_seg0_q           <= ctx_seg0_q[move_ctx];
+          rec_seg1_q           <= ctx_seg1_q[move_ctx];
+          rec_vmt_idx_q        <= ctx_vmt_idx_q[move_ctx];
+          ctx_live_q[move_ctx] <= 1'b0;
+          for (int s = 0; s < NumSlots; s++) begin
+            if (buf_valid_q[s] && buf_store_q[s] && !buf_rec_q[s] && (buf_ctx_q[s] == move_ctx))
+              buf_rec_q[s] <= 1'b1;
+          end
+          for (int e = 0; e < 2; e++) begin
+            if (pay_valid_q[e] && !pay_rec_q[e] && (pay_ctx_q[e] == move_ctx)) pay_rec_q[e] <= 1'b1;
+          end
+        end
       end
     end
+  end
+
+  // The forwarding verdict, registered for the read enable, and the registers
+  // it compares: the store's next read register and each identity's cover bit
+  // for it (from the preparation fields, and advanced past each read), and
+  // the writeback beat's register.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) fwd_ready_q <= !Fwd;
+    else fwd_ready_q <= !pending_next;
+    if (issue_state_q == VMU_SEC_MASK) begin
+      st_next_abs_reg_q <= vd_vs3_q + 5'(prep_reg_lo_q);
+      prep_abs_hi_q     <= vd_vs3_q + 5'(prep_reg_hi_q);
+      for (int s = 0; s < NumSlots; s++) begin
+        cover_q[s] <= (buf_abs_lo_q[s] <= (vd_vs3_q + 5'(prep_reg_lo_q))) &&
+            ((vd_vs3_q + 5'(prep_reg_lo_q)) <= buf_abs_hi_q[s]);
+      end
+    end else if ((issue_state_q == VMU_ST_ADDR) && i_xr_grant && fwd_ready_q) begin
+      st_next_abs_reg_q <= st_next_abs_reg_q + 5'd1;
+      for (int s = 0; s < NumSlots; s++) begin
+        cover_q[s] <= (buf_abs_lo_q[s] <= (st_next_abs_reg_q + 5'd1)) &&
+            ((st_next_abs_reg_q + 5'd1) <= buf_abs_hi_q[s]);
+      end
+    end
+    if ((wb_state_q == WB_IDLE) && wb_pick_valid) wb_abs_reg_q <= buf_abs_lo_q[wb_pick_slot];
+    else if ((wb_state_q == WB_BEAT) && !wb_last_beat) wb_abs_reg_q <= wb_abs_reg_q + 5'd1;
   end
 
   // --------------------------------------------------------------------------
@@ -752,12 +903,14 @@ module vec_vmu #(
   // --------------------------------------------------------------------------
   logic done_ctx;
   assign done_ctx = ctx_done_q[1];
-  assign o_idle = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !(|ctx_done_q);
-  assign o_idle_next = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) &&
+  assign o_idle = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !(|ctx_done_q) &&
+                  !rec_valid_q && !rec_done_q;
+  assign o_idle_next = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !rec_valid_q &&
                        !i_fatal_stop && !resp_error_now;
-  assign o_done = !i_fatal_stop && !resp_error_now && (issue_state_q != VMU_FATAL) && (|ctx_done_q);
-  assign o_vmt_done_valid = o_done && ctx_free_vmt_q[done_ctx];
-  assign o_vmt_done_idx = ctx_vmt_idx_q[done_ctx];
+  assign o_done = !i_fatal_stop && !resp_error_now && (issue_state_q != VMU_FATAL) &&
+                  ((|ctx_done_q) || rec_done_q);
+  assign o_vmt_done_valid = o_done && (rec_done_q || ctx_free_vmt_q[done_ctx]);
+  assign o_vmt_done_idx = rec_done_q ? rec_vmt_idx_q : ctx_vmt_idx_q[done_ctx];
 
   always_comb begin
     o_load_mask  = 32'd0;
@@ -768,12 +921,23 @@ module vec_vmu #(
       o_store_mask = o_store_mask | ctx_store_mask_q[c];
       if (ctx_live_q[c] && ctx_store_q[c]) o_store_busy = 1'b1;
     end
+    if (rec_valid_q) o_store_busy = 1'b1;
   end
 
-  assign o_xr_req = (issue_state_q == VMU_ST_ADDR) || (issue_state_q == VMU_ST_CAP) ||
-      ((issue_state_q == VMU_SEC_ALLOC) && is_store_q && (|prep_byte_any_grp_q) &&
-       !buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
-  assign o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant;
+  // A request is made a state early, for the read in VMU_ST_ADDR; with
+  // forwarding only when the register it names has no pending load write
+  // after this edge, and not on a sector's last beat.
+  logic xr_req_alloc;
+  assign xr_req_alloc = (issue_state_q == VMU_SEC_ALLOC) && is_store_q && (|prep_byte_any_grp_q) &&
+      !buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q];
+  if (Fwd) begin : gen_fwd_req
+    assign o_xr_req = !pending_next && ((issue_state_q == VMU_ST_ADDR) ||
+        ((issue_state_q == VMU_ST_CAP) && (st_reg_cur_q != st_reg_hi_q)) || xr_req_alloc);
+  end else begin : gen_req
+    assign o_xr_req = (issue_state_q == VMU_ST_ADDR) || (issue_state_q == VMU_ST_CAP) ||
+        xr_req_alloc;
+  end
+  assign o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant && fwd_ready_q;
   assign o_xr_addr = vd_vs3_q + {2'b00, st_reg_cur_q};
 
   assign o_xw_en = xw_en_q && !i_fatal_stop && !resp_error_now && !fatal_q;
@@ -831,8 +995,10 @@ module vec_vmu #(
   end
   riscv_pkg::vmt_seg_t req_seg0, req_seg1;
   logic pa_in_seg0, pa_in_seg1;
-  assign req_seg0 = ctx_seg0_q[pay_ctx_q[pay_rd_q]];
-  assign req_seg1 = ctx_seg1_q[pay_ctx_q[pay_rd_q]];
+  // A request the record owns is checked against the record's segments:
+  // its former context may already hold another command.
+  assign req_seg0 = pay_rec_q[pay_rd_q] ? rec_seg0_q : ctx_seg0_q[pay_ctx_q[pay_rd_q]];
+  assign req_seg1 = pay_rec_q[pay_rd_q] ? rec_seg1_q : ctx_seg1_q[pay_ctx_q[pay_rd_q]];
   assign pa_in_seg0 = req_seg0.valid &&
                       (o_lc_req_addr[12+:VmtPpnBits] == req_seg0.ppn) &&
                       (o_lc_req_addr[11:5] >= req_seg0.s_lo) &&
@@ -866,13 +1032,16 @@ module vec_vmu #(
       assert (!o_lc_req_valid || (o_lc_req_write ? (o_lc_req_mask != '0) : (o_lc_req_mask == '0)));
       // Every sector request falls within the VMT range registered for its command.
       assert (!o_lc_req_valid || pa_in_seg0 || pa_in_seg1);
-      // Identities belong to live contexts of their own request kind, and
-      // completions are one at a time.
+      // Identities belong to live contexts of their own request kind or, for
+      // a moved store, to the record; completions are one at a time.
       for (int s = 0; s < NumSlots; s++) begin
         assert (!buf_valid_q[s] ||
-                (ctx_live_q[buf_ctx_q[s]] && (buf_store_q[s] == ctx_store_q[buf_ctx_q[s]])));
+                (buf_rec_q[s] ? (rec_valid_q && buf_store_q[s]) :
+                 (ctx_live_q[buf_ctx_q[s]] && (buf_store_q[s] == ctx_store_q[buf_ctx_q[s]]))));
       end
       assert ($onehot0(ctx_done_q));
+      assert (!(rec_done_q && ((|ctx_done_q) || rec_valid_q)));
+      assert (Fwd || (!rec_valid_q && !rec_done_q));
       assert ((ctx_live_q & ctx_done_q) == '0);
       assert ((issue_state_q == VMU_IDLE) || (issue_state_q == VMU_FATAL) ||
               (ctx_live_q[iss_ctx_q] && ctx_issuing_q[iss_ctx_q]));

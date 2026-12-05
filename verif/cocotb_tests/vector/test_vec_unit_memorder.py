@@ -280,10 +280,19 @@ class Harness:
         live = int(dut.u_vmu.ctx_live_q.value) & int(dut.u_vmu.ctx_store_q.value)
         masks = int(dut.u_vmu.ctx_mask_q.value)
         wr = int(dut.e_wr_mask.value)
+        # A posted store waits in a context or in the posted-store record.
         self.note(
             "memory_beside_posted_store",
-            bool(int(dut.vmu_accept.value)) and live != 0,
+            bool(int(dut.vmu_accept.value))
+            and (live != 0 or bool(int(dut.u_vmu.rec_valid_q.value))),
         )
+        self.note(
+            "forwarded_store",
+            bool(int(dut.vmu_accept.value))
+            and bool(int(dut.vmem_desc_is_store_q.value))
+            and (int(dut.vmu_load_mask.value) & int(dut.vmem_desc_mask_q.value)) != 0,
+        )
+        self.note("store_in_record", bool(int(dut.u_vmu.rec_valid_q.value)))
         self.note(
             "arith_beside_captured_store",
             bool(int(dut.pop.value))
@@ -581,6 +590,8 @@ async def test_copy_posts_stores(dut: Any) -> None:
     events = await check_program(dut, 0x2C2 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("memory_beside_posted_store", 0) > 0, events
+    assert events.get("forwarded_store", 0) > 0, events
+    assert events.get("store_in_record", 0) > 0, events
 
 
 @cocotb.test()
@@ -625,6 +636,12 @@ class FpDivide(Op):
         )
 
 
+def two_memory_commands(dut: Any) -> bool:
+    """Both contexts live, or one context and a store in the posted-store record."""
+    live = int(dut.u_vmu.ctx_live_q.value)
+    return live == 3 or (live != 0 and bool(int(dut.u_vmu.rec_valid_q.value)))
+
+
 class CsrMemoryHarness(Harness):
     """Hold two memory contexts through FP completion and a full flush."""
 
@@ -649,7 +666,7 @@ class CsrMemoryHarness(Harness):
         if (
             self.bench.state["i_rob_empty"]
             and int(dut.non_grp_busy_q.value)
-            and int(dut.u_vmu.ctx_live_q.value) == 3
+            and two_memory_commands(dut)
             and not self.flushed
         ):
             pulses = {**pulses, "i_flush_all": 1, "i_flush_spec": 1}
@@ -671,7 +688,7 @@ class CsrMemoryHarness(Harness):
                 assert pending & 2, "flags published without FP CSR ownership"
                 assert int(dut.o_fp_flags.value) == 8, "expected divide-by-zero only"
                 self.flags_seen += 1
-                self.two_context_flags |= int(dut.u_vmu.ctx_live_q.value) == 3
+                self.two_context_flags |= two_memory_commands(dut)
             if self.flags_seen and not pending:
                 self.pending_released = True
 
