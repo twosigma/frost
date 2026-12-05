@@ -1686,8 +1686,10 @@ module vec_unit #(
       else $error("vec_unit: registered backend idle disagreed with live backend idle");
       assert (!(vmu_done && vmu_idle))
       else $error("vec_unit: vmu_done and vmu_idle asserted in the same cycle");
-      // The registered issue verdict and busy state match the live ones.
-      assert ((count_q == '0) || (vmu_hazard_q == vmu_hazard))
+      // The registered issue verdict and busy state match the live ones. A
+      // command the memory unit accepted on the edge of a fatal response error
+      // was dropped, so its registered overlap no longer matches a live owner.
+      assert ((count_q == '0) || o_vmu_fatal || (vmu_hazard_q == vmu_hazard))
       else $error("vec_unit: registered memory overlap verdict disagreed with the head");
       assert (vmu_busy_q == vmu_busy)
       else $error("vec_unit: registered memory unit busy state disagreed with its idle output");

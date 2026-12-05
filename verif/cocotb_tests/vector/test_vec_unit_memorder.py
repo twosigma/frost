@@ -824,3 +824,99 @@ async def test_full_retired_queue_survives_flush(dut: Any) -> None:
     ):
         assert h.events.get(event, 0) > 0, h.events
     dut._log.info("Full retired queue events %s", h.events)
+
+
+class AcceptErrorHarness(Harness):
+    """Fail a waiting load's response on the edge the unit accepts another command."""
+
+    def __init__(self, dut: Any, mem: dict[int, int]) -> None:
+        """Hold every response, so the first load still waits at the acceptance."""
+        super().__init__(dut, random.Random(0xE44), mem)
+        self.response_delay = 1000
+        self.kind: dict[int, int] = {}
+        self.addr: dict[int, int] = {}
+        self.error_addr: int | None = None
+
+    def respond(self) -> dict[str, int]:
+        """Return nothing: the only response is the injected error."""
+        return {}
+
+    def accept(self, req: tuple[int, int, int, int, int] | None) -> None:
+        """Remember each identity's kind and sector."""
+        super().accept(req)
+        if req is not None:
+            self.kind[req[0]] = req[2]
+            self.addr[req[0]] = req[1]
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Drive the cycle; on the first acceptance beside a waiting load, fail it."""
+        dut = self.dut
+        b = self.bench
+        await FallingEdge(dut.i_clk)
+        values = {**b.state, **b.pulse_defaults, **pulses}
+        for name, value in values.items():
+            getattr(dut, name).value = value
+        await Timer(1, unit="ns")
+        waiting = [p for p in self.pending if not self.kind[p["id"]]]
+        if self.error_addr is None and int(dut.vmu_accept.value) and waiting:
+            pick = waiting[0]
+            self.pending.remove(pick)
+            self.error_addr = self.addr[pick["id"]]
+            dut.i_lc_resp_valid.value = 1
+            dut.i_lc_resp_id.value = pick["id"]
+            dut.i_lc_resp_error.value = 1
+            await Timer(1, unit="ns")
+            # The unit keeps its accept decision independent of the response.
+            assert int(dut.vmu_accept.value), "the error withdrew the acceptance"
+        s: dict[str, Any] = {
+            "comp": unpack_fu_complete(int(dut.o_vtox_complete.value)),
+            "idle": int(dut.o_idle.value),
+            "commit_hold": int(dut.o_commit_hold.value),
+            "done_mask": int(dut.o_vmt_done_mask.value),
+            "req": None,
+        }
+        if int(dut.o_lc_req_valid.value) and values["i_lc_req_ready"]:
+            s["req"] = (
+                int(dut.o_lc_req_id.value),
+                int(dut.o_lc_req_addr.value),
+                int(dut.o_lc_req_write.value),
+                int(dut.o_lc_req_data.value),
+                int(dut.o_lc_req_mask.value),
+            )
+        await RisingEdge(dut.i_clk)
+        self.cycle += 1
+        return s
+
+
+@cocotb.test()
+async def test_load_error_on_accept_edge(dut: Any) -> None:
+    """A load-response error on the edge another command is accepted stops the unit.
+
+    The accepted command is dropped into the fatal state; the simulation checks
+    on the predicted register reports and the registered overlap verdict must
+    not treat it as live.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    vlen = len(dut.u_engine.o_xr_data)
+    h = AcceptErrorHarness(dut, initial_memory(random.Random(0xE44)))
+    await h.bench.reset()
+    # The second load is accepted beside the first; the add reads only its
+    # register, so the registered verdict holds the add on the dropped load.
+    program = [
+        Op("vle", vd=1, addr=BASE),
+        Op("vle", vd=2, addr=BASE + 2 * stride(vlen)),
+        Op("vadd", vd=3, vs2=2, scalar=1),
+    ]
+    try:
+        await h.run(program, limit=300)
+    except AssertionError as err:
+        assert "program did not drain" in str(err), err
+    else:
+        raise AssertionError("the program drained after a fatal response error")
+    assert h.error_addr is not None, "no acceptance beside a waiting load"
+    assert int(dut.o_vmu_fatal.value) == 1
+    assert int(dut.o_vmu_fatal_addr.value) == h.error_addr
+    # The command accepted on the error edge was dropped: it never requested
+    # its sector.
+    second = (BASE + 2 * stride(vlen)) & ~31
+    assert second not in h.addr.values(), "the dropped load issued a request"

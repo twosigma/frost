@@ -1358,7 +1358,9 @@ pending through the flag pulse, and verifies both the posted store's captured
 bytes and the subsequent FP result. A delayed-response case fills both
 execution contexts and both retired descriptor entries, flushes younger work,
 and checks that both queued stores retain their ownership and loaded source
-bytes through completion.
+bytes through completion. A fatal case fails a waiting load's response on the
+edge another load is accepted, and checks that the unit stops with the failed
+sector's address and never requests the dropped load's sector.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page

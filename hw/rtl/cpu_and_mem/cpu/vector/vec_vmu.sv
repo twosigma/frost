@@ -990,11 +990,15 @@ module vec_vmu #(
   };
   always @(posedge i_clk) cmd_hold_q <= cmd_hold;
   // The reported masks as the context flags define them, and as the kept
-  // masks and the accepted command predicted them a cycle earlier.
+  // masks and the accepted command predicted them a cycle earlier. A command
+  // accepted on the edge of a response error or fatal stop is dropped (the
+  // unit enters VMU_FATAL), so it adds nothing to the prediction.
   logic [31:0] ref_load_mask, ref_store_mask, next_load_mask_q, next_store_mask_q;
   always @(posedge i_clk) begin
-    next_load_mask_q  <= o_load_mask_kept | ((cmd_accept && !i_is_store) ? cmd_reg_mask : 32'd0);
-    next_store_mask_q <= o_store_mask_kept | ((cmd_accept && i_is_store) ? cmd_reg_mask : 32'd0);
+    next_load_mask_q <= o_load_mask_kept |
+        ((cmd_accept && !fatal_now && !i_is_store) ? cmd_reg_mask : 32'd0);
+    next_store_mask_q <= o_store_mask_kept |
+        ((cmd_accept && !fatal_now && i_is_store) ? cmd_reg_mask : 32'd0);
   end
   always_comb begin
     ref_load_mask  = 32'd0;
