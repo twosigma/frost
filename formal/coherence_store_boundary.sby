@@ -277,6 +277,7 @@ probe_parts: select -assert-none t:$assume
 probe_parts: select -assert-none t:$check r:FLAVOR=assume %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 coherence_store_boundary_formal.sv
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

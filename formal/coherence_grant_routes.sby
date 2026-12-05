@@ -40,6 +40,7 @@ opt_clean -purge
 check -assert
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_grant_routes_formal.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_array.sv

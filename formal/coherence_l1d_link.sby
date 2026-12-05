@@ -418,6 +418,7 @@ s3_wcontrol: select -assert-count 96 t:$check r:FLAVOR=assert %i
 check -assert
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv

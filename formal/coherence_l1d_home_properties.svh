@@ -598,8 +598,11 @@ always_comb begin
           2'(2'(slot)-hart.store_head_index) &&
           hart.look_pair_conflict_q[slot][older] !=
           ((hart.store_addr[slot][31:5] == hart.store_addr[older][31:5]) ||
-           ((hart.store_addr[slot][6] == hart.store_addr[older][6]) &&
-            (hart.store_addr[slot][31:6] != hart.store_addr[older][31:6]))))
+           ((hart.l2_set(
+          hart.store_addr[slot]
+      ) == hart.l2_set(
+          hart.store_addr[older]
+      )) && (hart.store_addr[slot][31:6] != hart.store_addr[older][31:6]))))
     sc_look_pair_sample = 1'b0;
 end
 always_ff @(posedge i_clk) if (!rst) p_sc_look_pair_sample : assert (sc_look_pair_sample);

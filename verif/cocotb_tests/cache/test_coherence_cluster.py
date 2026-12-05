@@ -60,6 +60,16 @@ class Cluster:
         """Read an interface signal."""
         return int(getattr(self.dut, name).value)
 
+    def home_alias(self, address: int, candidate: int) -> int:
+        """Adjust the candidate's physical index to share address's home set."""
+        set_bits = len(self.dut.home.array.set_q)
+        way_bits = len(self.dut.home.array_exclude).bit_length() - 1
+        mask = (1 << set_bits) - 1
+        changed = (address ^ candidate) // self.line
+        high = (changed >> (set_bits + way_bits)) & mask
+        row_delta = (changed & mask) ^ int(f"{high:0{set_bits}b}"[::-1], 2)
+        return candidate ^ (row_delta * self.line)
+
     async def set(self, **values: int) -> None:
         """Set inputs and settle combinational logic."""
         for name, value in values.items():

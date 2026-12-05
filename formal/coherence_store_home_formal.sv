@@ -52,7 +52,9 @@ module coherence_store_home_formal #(
     if (cycle_q != 511) cycle_q <= cycle_q + 1'b1;
   end
   localparam logic [31:0] First  = 32'h80000000;
-  localparam logic [31:0] Second = First + (SECTOR_CASE == 0 ? 32 : SECTOR_CASE == 1 ? 64 : 128);
+  // The one-way, two-set home uses address[6] XOR address[7]. Offset 192
+  // preserves the conflict case while exercising different physical indices.
+  localparam logic [31:0] Second = First + (SECTOR_CASE == 0 ? 32 : SECTOR_CASE == 1 ? 64 : 192);
   (* anyconst *) logic watch_second;
   (* anyconst *) logic [7:0] first_byte, second_byte;
   wire [31:0] watched = PRESSURE ? First + (watch_second ? 192 : 128) :

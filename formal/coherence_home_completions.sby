@@ -67,6 +67,7 @@ coh_completions_fast_partition_prove: select -assert-count 195 t:$check r:FLAVOR
 if_pair: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_if_pair_formal.sv
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv

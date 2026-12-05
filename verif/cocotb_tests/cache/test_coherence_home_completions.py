@@ -820,3 +820,32 @@ async def direct_d_select_shortcuts_unblocked_demand(dut: Any) -> None:
     await b.complete(dma)
     await b.release(dma)
     assert b.get("buffer_live_q") == 0
+
+
+@cocotb.test()
+async def pins_follow_hashed_sets_until_release(dut: Any) -> None:
+    """Hold the way for a hash collision, allowing an old direct-index alias."""
+    b = Completions(dut)
+    await b.reset()
+    # Four ways and four 64-byte sets: address bit 10 XORs index bit 1.
+    address, old_alias, collision = 0x80000000, 0x80000400, 0x80000480
+    await b.admit(0, address)
+    item = await b.dispatch()
+    await b.set(i_pin_valid=1, i_pin_tid=item[1], i_pin_way=2)
+    await b.tick()
+    await b.set(i_pin_valid=0)
+
+    async def check_queries() -> None:
+        for query, excluded in ((address, 4), (old_alias, 0), (collision, 4)):
+            await b.set(i_query_addr=query)
+            await b.tick(2)
+            assert b.get("o_exclude") == excluded
+
+    await check_queries()
+    await b.result(item, 0x1234)
+    await b.grant(item, 0x1234)
+    await b.complete(item)
+    await check_queries()
+    await b.release(item)
+    await b.tick(2)
+    assert b.get("o_exclude") == 0

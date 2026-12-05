@@ -15,6 +15,7 @@
  */
 
 `include "coherence_types.svh"
+`include "coherence_l2_index.svh"
 
 // Request identities and way pins survive result delivery through Release.
 module coherence_home_completions #(
@@ -145,6 +146,7 @@ module coherence_home_completions #(
   localparam int unsigned OffsetBits = $clog2(LINE_BYTES);
   localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS);
   localparam int unsigned SetBits = $clog2(Sets);
+  `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, OffsetBits, SetBits, $clog2(WAYS))
   logic [SLOTS-1:0] live, request_ready, work_valid, grant_valid;
   (* keep = "true" *) logic [SLOTS-1:0] completion_ready;
   logic [SLOTS-1:0] release_valid, release_ready, release_fire;
@@ -328,8 +330,7 @@ module coherence_home_completions #(
   logic [SLOTS-1:0] query_set_q;
   always_ff @(posedge i_clk) begin
     for (int slot = 0; slot < SLOTS; slot++)
-    query_set_q[slot] <= work_address[slot][OffsetBits+:SetBits] ==
-        i_query_addr[OffsetBits+:SetBits];
+    query_set_q[slot] <= l2_set(work_address[slot]) == l2_set(i_query_addr);
   end
   // The lowest idle slot of the presented request's partition.
   logic main_free, prefetch_free;
@@ -1225,13 +1226,12 @@ module coherence_home_completions #(
   always_comb begin
     reference_exclude = '0;
     for (int slot = 0; slot < SLOTS; slot++)
-    if (pin_valid_q[slot] &&
-        work_address[slot][OffsetBits+:SetBits] == i_query_addr[OffsetBits+:SetBits])
+    if (pin_valid_q[slot] && l2_set(work_address[slot]) == l2_set(i_query_addr))
       reference_exclude[way_q[slot]] = 1'b1;
   end
   always_ff @(posedge i_clk) begin
-    reference_query_set_q <= i_query_addr[OffsetBits+:SetBits];
-    if (sim_reset_seen_q && !i_rst && reference_query_set_q == i_query_addr[OffsetBits+:SetBits])
+    reference_query_set_q <= l2_set(i_query_addr);
+    if (sim_reset_seen_q && !i_rst && reference_query_set_q == l2_set(i_query_addr))
       assert (o_exclude == reference_exclude);
 `ifdef COHERENCE_HOME_CONTROL
     if (!i_rst && i_query_held) assert (o_exclude == reference_exclude);

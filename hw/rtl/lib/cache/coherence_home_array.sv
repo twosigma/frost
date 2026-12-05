@@ -14,6 +14,8 @@
  *    limitations under the License.
  */
 
+`include "coherence_l2_index.svh"
+
 // Tag decisions, row reads and masked updates have independent service ports.
 // The data array is banked by way. With ULTRA, a lookup that asks for it
 // (i_req_spec) reads every way of its set on the cycle of its acceptance,
@@ -123,6 +125,14 @@ module coherence_home_array #(
 `endif
 `endif
   localparam int unsigned TagBits = ADDR_WIDTH - SetBits - OffsetBits;
+  `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, OffsetBits, SetBits, $clog2(WAYS))
+  // A victim's stored tag and hashed row recover its physical line address.
+  function automatic logic [ADDR_WIDTH-1:0] line_address(
+      input logic [TagBits-1:0] tag, input logic [SetBits-1:0] hashed_set);
+    logic [ADDR_WIDTH-1:0] encoded;
+    encoded = {tag, hashed_set, {OffsetBits{1'b0}}};
+    line_address = {tag, l2_set(encoded), {OffsetBits{1'b0}}};
+  endfunction
   localparam int unsigned TagEntryBits = TagBits + 2;
   localparam int unsigned PlruBits = WAYS > 1 ? WAYS - 1 : 1;
   localparam int unsigned CountBits = $clog2(TAG_READ_LATENCY + 2);
@@ -254,10 +264,10 @@ module coherence_home_array #(
 
 
   assign o_init_done = phase_q != Init && phase_q != InitDrain;
-  assign o_query_addr = {tag_q, set_q, {OffsetBits{1'b0}}};
+  assign o_query_addr = line_address(tag_q, set_q);
   assign o_query_token = token_q;
-  assign tag_raddr = i_req_addr[OffsetBits+:SetBits];
-  assign tag_waddr = phase_q == Init ? init_set_q : i_update_addr[OffsetBits+:SetBits];
+  assign tag_raddr = l2_set(i_req_addr);
+  assign tag_waddr = phase_q == Init ? init_set_q : l2_set(i_update_addr);
   assign tag_wdata = phase_q == Init ? '0 :
       {i_update_state, i_update_addr[ADDR_WIDTH-1:OffsetBits+SetBits]};
   assign tag_set_match = (set_q >> TagGroupBits) == (tag_waddr >> TagGroupBits);
@@ -355,8 +365,8 @@ module coherence_home_array #(
     end
   end
 
-  assign read_set = i_read_addr[OffsetBits+:SetBits];
-  assign write_set = i_update_addr[OffsetBits+:SetBits];
+  assign read_set = l2_set(i_read_addr);
+  assign write_set = l2_set(i_update_addr);
   assign read_row = (RowBits'(i_read_way) << SetBits) | RowBits'(read_set);
   assign write_row = (RowBits'(i_update_way) << SetBits) | RowBits'(write_set);
   // The parallel read takes the acceptance cycle of a lookup that asks for it,
@@ -589,7 +599,7 @@ module coherence_home_array #(
         o_resp_two_available <= $countones(~i_exclude) >= 2;
       end
       if (request_fire) begin
-        set_q <= i_req_addr[OffsetBits+:SetBits];
+        set_q <= l2_set(i_req_addr);
         tag_q <= i_req_addr[ADDR_WIDTH-1:OffsetBits+SetBits];
         token_q <= i_req_token;
         token_onehot_q <= (1 << TOKEN_BITS)'(1) << i_req_token;
@@ -603,7 +613,7 @@ module coherence_home_array #(
   always_ff @(posedge i_clk) begin
     if (selecting) begin
       o_resp_way <= selected;
-      o_resp_addr <= {select_tags[selected][TagBits-1:0], set_q, {OffsetBits{1'b0}}};
+      o_resp_addr <= line_address(select_tags[selected][TagBits-1:0], set_q);
       o_resp_state <= select_tags[selected][TagBits+:2];
     end
   end
@@ -627,7 +637,7 @@ module coherence_home_array #(
       if (update_fire) assert (int'(i_update_way) < WAYS);
       if (o_resp_valid && i_resp_ready && i_resp_claim) assert (o_resp_available);
       if (o_resp_valid)
-        assert (o_resp_addr == {o_resp_tags[o_resp_way], set_q, {OffsetBits{1'b0}}});
+        assert (o_resp_addr == line_address(o_resp_tags[o_resp_way], set_q));
       assert (!(read_fire && update_fire && |i_update_mask && read_row == write_row));
       if (update_fire && i_update_tag) assert (!tag_hazard);
       if (i_update_valid) assert (i_read_offer == i_read_valid);
@@ -824,7 +834,7 @@ module coherence_home_array #(
       f_capture_flags_q <= '0;
     end else if (f_capture_select) begin
       f_capture_way_q <= selected;
-      f_capture_addr_q <= {select_tags[selected][TagBits-1:0], set_q, {OffsetBits{1'b0}}};
+      f_capture_addr_q <= line_address(select_tags[selected][TagBits-1:0], set_q);
       f_capture_state_q <= select_tags[selected][TagBits+:2];
       f_capture_flags_q <= f_capture_flags;
     end

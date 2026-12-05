@@ -883,6 +883,7 @@ single_paths: chformal -assert -remove c:p_atomic_* c:p_local_* c:p_owned_* c:p_
 single_paths: select -assert-count 79 t:$check r:FLAVOR=assert %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv
 ../hw/rtl/lib/ram/sdp_packed_tag_uram.sv

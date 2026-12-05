@@ -337,17 +337,18 @@ module coherence_sc_wa_formal #(
             4'd1: begin
               c_dma_req = cover_idle && dma_phase_q == DmaIdle;
               c_dma_write = 1'b0;
-              c_dma_sector = 3'd4;
+              // Sector six collides with zero in the hashed two-set home.
+              c_dma_sector = 3'd6;
             end
             4'd2: begin
               c_sc_req = dma_phase_q == DmaIdle && cover_idle;
-              c_sc_addr = 8'h80;
+              c_sc_addr = 8'hc0;
               c_res_valid = 1'b1;
-              c_res_addr = 8'h80;
+              c_res_addr = 8'hc0;
             end
             default: begin
               c_res_valid = 1'b1;
-              c_res_addr  = 8'h80;
+              c_res_addr  = 8'hc0;
             end
           endcase
         end
@@ -1163,6 +1164,11 @@ module coherence_sc_wa_formal #(
   assign ep0_grant_pkt = hart.gen_request[0].request.grant_q;
   assign ep0_comp_pkt = hart.gen_request[0].request.completion_q;
 
+  // The two-set home hashes the low tag bit into its one index bit.
+  function automatic logic home_row(input logic [AddrWidth-1:0] addr);
+    home_row = addr[6] ^ addr[7];
+  endfunction
+
   function automatic logic home_block_resident(
       input logic [2:0] arr_phase,
       input logic [26:0] ent0,
@@ -1170,7 +1176,7 @@ module coherence_sc_wa_formal #(
       input logic [AddrWidth-1:0] addr
   );
     logic [26:0] ent;
-    ent = addr[6] ? ent1 : ent0;
+    ent = home_row(addr) ? ent1 : ent0;
     home_block_resident = arr_phase != ArrInit && ent[26:25] != 2'b00 &&
         ent[24:0] == addr[AddrWidth-1:7];
   endfunction
@@ -1629,7 +1635,7 @@ module coherence_sc_wa_formal #(
       if (home.array_way != 1'b0 ||
           home.array_hit != (h_ent[26:25] != 2'b00 && h_ent[24:0] == home.array.tag_q) ||
           home.array_state != h_ent[26:25] ||
-          home.array_addr != {h_ent[24:0], home.array.set_q, 6'b0} ||
+          home.array_addr != {h_ent[24:0], home.array.set_q ^ h_ent[0], 6'b0} ||
           (home.array_hit && !home.array_available) ||
           (!home.array_hit && home.array_available && home.array_exclude[0]))
         inv_home_arr_ok = 1'b0;
@@ -1670,30 +1676,30 @@ module coherence_sc_wa_formal #(
     if (home.array.phase_q == ArrSelect || home.array.phase_q == ArrReply) begin
       if (home.wb_block_q[0] !=
               (home.wb_addr_q[0][AddrWidth-1:6] == home.array_query[AddrWidth-1:6]) ||
-          home.wb_set_q[0] != (home.wb_addr_q[0][6] == home.array_query[6]) ||
+          home.wb_set_q[0] != (home_row(home.wb_addr_q[0]) == home_row(home.array_query)) ||
           home.fill_block_q[0] !=
               (home.fill_addr_q[0][AddrWidth-1:6] == home.array_query[AddrWidth-1:6]) ||
           home.fill_old_block_q[0] !=
               (home.fill_old_addr_q[0][AddrWidth-1:6] == home.array_query[AddrWidth-1:6]) ||
-          home.fill_set_q[0] != (home.fill_addr_q[0][6] == home.array_query[6]))
+          home.fill_set_q[0] != (home_row(home.fill_addr_q[0]) == home_row(home.array_query)))
         inv_home_cmp_ok = 1'b0;
       for (int p = 0; p < 2; p++) begin
         if (!home.put_accepted_q[p] &&
             (home.put_sector_q[p] !=
                 (home_put_pkt[p].addr[AddrWidth-1:5] == home.decision_addr[AddrWidth-1:5]) ||
-             home.put_set_q[p] != (home_put_pkt[p].addr[6] == home.array_query[6])))
+             home.put_set_q[p] != (home_row(home_put_pkt[p].addr) == home_row(home.array_query))))
           inv_home_cmp_ok = 1'b0;
         if (home.put_accepted_q[p] &&
             (!home.put_busy_q[p] || home.put_phase_q[p] != PutLookup ||
              home.held_put_sector_q !=
                 (home_put_pkt[p].addr[AddrWidth-1:5] == home.decision_addr[AddrWidth-1:5]) ||
-             home.held_put_set_q != (home_put_pkt[p].addr[6] == home.array_query[6])))
+             home.held_put_set_q != (home_row(home_put_pkt[p].addr) == home_row(home.array_query))))
           inv_home_cmp_ok = 1'b0;
       end
       for (int slot = 0; slot < 2; slot++) begin
         if (home.completions.pin_valid_q[slot] &&
             home.completions.query_set_q[slot] !=
-                (home.completions.work_address[slot][6] == home.array_query[6]))
+                (home_row(home.completions.work_address[slot]) == home_row(home.array_query)))
           inv_home_cmp_ok = 1'b0;
       end
     end
@@ -1709,16 +1715,17 @@ module coherence_sc_wa_formal #(
           inv_home_cmp_ok = 1'b0;
       end
       if (!home.engine_accepted_q[0] &&
-          (home.engine_set_q[0] != (eng_addr[6] == home.array_query[6]) ||
+          (home.engine_set_q[0] != (home_row(eng_addr) == home_row(home.array_query)) ||
            home.engine_tag_q[0][0] != (eng_addr[AddrWidth-1:7] == home.array_tags[0])))
         inv_home_cmp_ok = 1'b0;
       if (home.engine_accepted_q[0] &&
           (eng_idle ||
-           home.work_set_q != (eng_addr[6] == home.array_query[6]) ||
+           home.work_set_q != (home_row(eng_addr) == home_row(home.array_query)) ||
            home.work_tag_q[0] != (eng_addr[AddrWidth-1:7] == home.array_tags[0])))
         inv_home_cmp_ok = 1'b0;
       if (home.put_selected_q &&
-          (home.held_put_set_q != (home.selected_put_q.addr[6] == home.array_query[6]) ||
+          (home.held_put_set_q !=
+              (home_row(home.selected_put_q.addr) == home_row(home.array_query)) ||
            home.held_put_tag_q[0] !=
                (home.selected_put_q.addr[AddrWidth-1:7] == home.array_tags[0])))
         inv_home_cmp_ok = 1'b0;
@@ -1790,7 +1797,7 @@ module coherence_sc_wa_formal #(
           !(home.fill_phase_q[0] == FillInstallWait || home.fill_phase_q[0] == FillReady))
         inv_home_fill_ok = 1'b0;
       if (home.fill_victim_q[0] &&
-          (home.fill_old_addr_q[0][6] != home.fill_addr_q[0][6] ||
+          (home_row(home.fill_old_addr_q[0]) != home_row(home.fill_addr_q[0]) ||
            home.fill_old_addr_q[0][AddrWidth-1:6] == home.fill_addr_q[0][AddrWidth-1:6]))
         inv_home_fill_ok = 1'b0;
       if (home.fill_phase_q[0] == FillRecall || home.fill_phase_q[0] == FillDetach) begin
@@ -1810,7 +1817,7 @@ module coherence_sc_wa_formal #(
         inv_home_fill_ok = 1'b0;
       if (home.fill_phase_q[0] == FillInvalidateWait ||
           home.fill_phase_q[0] == FillMemory || home.fill_phase_q[0] == FillInstall) begin
-        if ((home.fill_addr_q[0][6] ? home_tag_ent1[26:25] : home_tag_ent0[26:25]) != 2'b00)
+        if ((home_row(home.fill_addr_q[0]) ? home_tag_ent1[26:25] : home_tag_ent0[26:25]) != 2'b00)
           inv_home_fill_ok = 1'b0;
       end
       if (home.fill_phase_q[0] == FillInstallWait || home.fill_phase_q[0] == FillReady) begin

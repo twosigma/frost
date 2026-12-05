@@ -15,6 +15,7 @@
  */
 
 `include "coherence_types.svh"
+`include "coherence_l2_index.svh"
 
 // Independent completions pin their L2 ways through Release. A fill overlaps
 // victim recalls. Detached dirty blocks own their addresses until B.
@@ -116,6 +117,7 @@ module coherence_home #(
   localparam int unsigned OffsetBits = $clog2(LINE_BYTES);
   localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS);
   localparam int unsigned SetBits = $clog2(Sets);
+  `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, OffsetBits, SetBits, $clog2(WAYS))
   localparam int unsigned CompletionBits = COMPLETIONS > 1 ? $clog2(COMPLETIONS) : 1;
   localparam int unsigned ResultBits = RESULTS > 1 ? $clog2(RESULTS) : 1;
   // The completion table's result buffers: the engines' and the forward
@@ -495,7 +497,7 @@ module coherence_home #(
     same_sector = a[ADDR_WIDTH-1:5] == b[ADDR_WIDTH-1:5];
   endfunction
   function automatic logic same_set(input logic [ADDR_WIDTH-1:0] a, input logic [ADDR_WIDTH-1:0] b);
-    same_set = a[OffsetBits+:SetBits] == b[OffsetBits+:SetBits];
+    same_set = l2_set(a) == l2_set(b);
   endfunction
   function automatic logic [TagBits-1:0] block_tag(input logic [ADDR_WIDTH-1:0] addr);
     block_tag = addr[ADDR_WIDTH-1:OffsetBits+SetBits];

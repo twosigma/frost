@@ -15353,6 +15353,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
     ]
     files = (
         [
+            "../hw/rtl/lib/cache/coherence_l2_index.svh",
             "../hw/rtl/lib/cache/coherence_read_stream.sv",
             "../hw/rtl/lib/ram/sdp_block_ram.sv",
             "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
@@ -15668,6 +15669,7 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
     ]
     files = (
         [
+            "../hw/rtl/lib/cache/coherence_l2_index.svh",
             "../hw/rtl/lib/cache/coherence_read_stream.sv",
             "../hw/rtl/lib/ram/sdp_block_ram.sv",
             "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
@@ -15858,6 +15860,7 @@ def test_full_line_safety_models_pinned() -> None:
     ]
     files = (
         [
+            "../hw/rtl/lib/cache/coherence_l2_index.svh",
             "../hw/rtl/lib/cache/coherence_read_stream.sv",
             "../hw/rtl/lib/ram/sdp_block_ram.sv",
             "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
@@ -18540,6 +18543,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "opt_clean",
     ]
     files = [
+        "../hw/rtl/lib/cache/coherence_l2_index.svh",
         "../hw/rtl/lib/cache/coherence_read_stream.sv",
         "../hw/rtl/lib/ram/sdp_block_ram.sv",
         "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
