@@ -111,11 +111,11 @@ compares `i_pre_issue_direct_tag` instead. The DMMU can announce a load before
 its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
 
-With `PREISSUE_READY_ONEHOT=1`, MEM_RS has already selected each candidate's
-winner in either index or allocation-age order. The LQ reduces the matching
-row directly and checks the one-hot contract in simulation. The default
-uses a priority selector for an arbitrary ready vector. Both forms retain
-entry-zero fallback when the vector is empty.
+With `PREISSUE_READY_ONEHOT=1`, the producer (`MEM_RS` with `AGE_ISSUE=1`) has
+already selected each candidate's winner as a one-hot vector. The LQ reduces
+the matching row directly and checks the one-hot contract in simulation. The
+default uses a priority selector for an arbitrary ready vector. Both forms
+retain entry-zero fallback when the vector is empty.
 
 [`lq_issue_selector.sv`](lq_issue_selector.sv) orders entries by registered
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,

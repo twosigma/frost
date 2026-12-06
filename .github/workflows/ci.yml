@@ -2500,8 +2500,8 @@ jobs:
             budget_convention: measured
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
-          # Eight memory issue-policy tasks, with 30-minute backstops each.
-          # Their allowances plus ten minutes of setup fit within this job.
+          # Eight standalone MEM_RS AGE_ISSUE tasks (free i_oldest_ready; wrapper ties it low),
+          # with 30-minute backstops each. Their allowances plus ten minutes of setup fit within this job.
           - shard: Memory issue order
             budget_convention: allowances
             pytest_filter: rs_mem_age

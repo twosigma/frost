@@ -547,8 +547,7 @@ MEM, and MUL stations use ordinary CDB wakeup until the FP station and its
 dispatch buffer, issued packet, engine, pipeline and result FIFO, and both
 result adapters have all been idle for 16 consecutive cycles. Any activity
 clears the saturating idle counter and closes the registered admission bit.
-This also keeps short gaps between FP operations from changing memory issue
-order. Reset starts with admission enabled, so integer-only work does not
+Reset starts with admission enabled, so integer-only work does not
 wait through an initial idle interval. The `tomasulo_b2b_wakeup` regression
 checks CDB delivery while admission is closed, all 16 idle cycles, and
 consecutive dependent issue after admission reopens. INT_RS registers
@@ -564,14 +563,10 @@ carries that word, until the broadcast or a flush that removes the producer.
 
 ## Memory issue order
 
-MEM_RS normally picks the lowest-index ready entry. When the SQ has fewer
-than two free slots, a registered mode selects the oldest ready allocation.
-It stays active until the SQ empties or the registered FP admission guard
-closes. The mode preserves memory issue order through low-row reuse during
-an SQ pressure episode; unready older operations do not block ready younger
-ones. The LQ's pre-issue candidates use the same selection policy. The station
-exports a one-hot winner for each candidate in either mode; the LQ reduces
-the matching row directly and retains entry-zero fallback for an empty mask.
+MEM_RS selects the lowest-index ready entry. It keeps `AGE_ISSUE=1` with
+`i_oldest_ready` tied low so the station exports a one-hot winner for each
+LQ pre-issue candidate; the LQ reduces the matching row directly and retains
+entry-zero fallback for an empty mask.
 
 ## Performance counters
 
@@ -601,9 +596,9 @@ top-level and cache counter blocks. See the
   result of a producer port 0 holds, and partial flushes in the cycle a
   consumer would issue. It also checks CDB wakeup while FP work is pending,
   the pipeline remains active after FP_RS empties, and early issue resumes.
-  Its memory-order cases fill the SQ, reuse a low MEM row, retain the order
-  through a partial flush, restore index order while FP work waits, and
-  clear the pressure episode when a full flush empties the SQ.
+  Its memory-order case fills the SQ, reuses a low MEM row behind older
+  waiting loads, runs a partial flush, and checks that ready loads still issue
+  in index order.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,

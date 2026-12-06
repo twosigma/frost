@@ -520,17 +520,14 @@ async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -
     assert set(results) == computed(resumed)
 
 
-async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
-    """Reuse a low MEM row while older high rows wait on the same result."""
-    from .test_tomasulo_wrapper import RS_FP, make_fp_req
-
+@cocotb.test()
+async def test_memory_issue_keeps_index_order_under_sq_pressure(dut: Any) -> None:
+    """MEM_RS stays in index order through SQ pressure, low-row reuse and a partial flush."""
     iface, _ = await setup_test(dut)
     iface.set_commit_hold(True)
     iface.set_all_fu_ready(True)
     first_source = await iface.dispatch(make_int_req(rd=1))
     shared_source = await iface.dispatch(make_int_req(rd=2))
-    fp_source = await iface.dispatch(make_int_req(rd=3))
-    fp_tag = await iface.dispatch(make_fp_req(fd=4))
     older_stores = [
         await iface.dispatch(make_store_req(pc=0x2000 + 4 * i)) for i in range(8)
     ]
@@ -561,7 +558,6 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
         await iface.step()
     assert bool(iface.sq_full)
     assert iface.rs_count_for(RS_MEM) == 0
-    assert int(dut.mem_oldest_ready_q.value)
     # Keep loads in the LQ while checking station issue order. Fast-memory
     # requests otherwise require a response on the cycle after their launch.
     dut.i_slow_write_inflight.value = 1
@@ -603,36 +599,14 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
 
     # Entry zero is free again, while entries one and two retain older loads.
     await insert_load(3, shared_source)
-    if fp_waiting:
-        iface.drive_rs_dispatch(
-            RS_FP,
-            rob_tag=fp_tag,
-            op=OPS["FADD_D"],
-            src1_ready=False,
-            src1_tag=fp_source,
-            src2_ready=True,
-            src2_value=0x4000_0000_0000_0000,
-            src3_ready=True,
-        )
+    # Remove later SQ allocations, retaining these three ready candidates.
+    iface.drive_flush_en(loads[3])
+    await iface.step()
+    iface.clear_flush_en()
+    for _ in range(3):
         await iface.step()
-        iface.clear_rs_dispatch()
-        for _ in range(4):
-            await iface.step()
-        assert not int(dut.int_b2b_allow_q.value)
-        assert not int(dut.mem_oldest_ready_q.value)
-        expected = [3, 1, 2]
-    else:
-        # Remove later SQ allocations, retaining these three ready candidates.
-        # The episode persists even after capacity becomes available again.
-        iface.drive_flush_en(loads[3])
-        await iface.step()
-        iface.clear_flush_en()
-        for _ in range(3):
-            await iface.step()
-        assert not bool(iface.sq_full)
-        assert not bool(iface.sq_empty)
-        assert int(dut.mem_oldest_ready_q.value)
-        expected = [1, 2, 3]
+    assert not bool(iface.sq_full)
+    assert not bool(iface.sq_empty)
 
     iface.drive_fu_complete(FU_DIV, shared_source, value=0x2400)
     await iface.step()
@@ -645,6 +619,7 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
             observed.append(issue)
         assert not iface.read_lq_mem_request()["en"]
         await iface.step()
+    expected = [3, 1, 2]
     assert [issue["rob_tag"] for issue in observed] == [loads[i] for i in expected], (
         observed
     )
@@ -660,18 +635,3 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
     for _ in range(3):
         await iface.step()
     assert bool(iface.sq_empty)
-    assert not int(dut.mem_oldest_ready_q.value)
-
-
-@cocotb.test()
-async def test_memory_pressure_keeps_allocation_order_after_partial_flush(
-    dut: Any,
-) -> None:
-    """An SQ pressure episode orders ready loads across low-row reuse and a flush."""
-    await check_memory_allocation_order(dut, fp_waiting=False)
-
-
-@cocotb.test()
-async def test_memory_pressure_returns_to_index_order_for_fp(dut: Any) -> None:
-    """Waiting FP work closes early admission and restores index selection."""
-    await check_memory_allocation_order(dut, fp_waiting=True)

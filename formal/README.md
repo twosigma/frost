@@ -1835,7 +1835,7 @@ prepared fetch and load-class changes, had complete process durations of
 Their process and job allowances include these larger measurements.
 
 The wrapper job reserves 9,000 seconds for its twelve tasks. Its ALU-issue
-cover has a separate 9,000-second process limit after the memory issue-order
+cover has a separate 9,000-second process limit after the MEM_RS `AGE_ISSUE`
 changes exceeded the former 2,400-second allowance. The other eleven tasks
 completed in 4,325.38 seconds in the same run; the task and job limits must
 both retain at least 2.2 times each completed measurement. The depth, free
@@ -2269,7 +2269,7 @@ runner allowances are 3,000 seconds, retaining the same 100-cycle bound.
 | `rs_primary_payload` | INT_RS's grouped port-0 payload read, address, and entry clear equal indexed selection at depths 4, 8, and 16; an unbounded proof compares grouped payload RAMs, opcode registers, and a single-bit register copy with a single RAM, including simultaneous writes to the same row |
 | `rs_issue_clear` | The second issue port's one-hot entry clear equals the indexed clear, for single and dual issue at several depths and with the INT station's window |
 | `rs_pretag_cofactor` | The pre-issue ROB tag, computed for each combination of the two CDB valid bits, equals the reference priority select in two station configurations; the export tasks also check the candidate ready vectors |
-| `rs_mem_age` | Eight tasks for the production eight-entry MEM station with allocation-age selection: an unbounded independent allocation-list check with pair-order and occupancy invariants, and four depth-12 covers for reuse, partial flush, dual dispatch and mode changes; three depth-1 raw-wakeup candidate/export checks without assumptions; unbounded held-payload equivalence; and depth-6 early-lane value checks and covers. All priority and early-wakeup admission inputs are free. The Memory issue order job reserves 320 minutes for eight 1,800-second task limits plus 10 minutes of setup. |
+| `rs_mem_age` | Eight tasks for the standalone eight-entry MEM station with `AGE_ISSUE=1`: an unbounded independent allocation-list check with pair-order and occupancy invariants, and four depth-12 covers for reuse, partial flush, dual dispatch and mode changes; three depth-1 raw-wakeup candidate/export checks without assumptions; unbounded held-payload equivalence; and depth-6 early-lane value checks and covers. All priority (`i_oldest_ready`, tied low in `tomasulo_wrapper`) and early-wakeup admission inputs are free. The Memory issue order job reserves 320 minutes for eight 1,800-second task limits plus 10 minutes of setup. |
 | `rs_raw_pretag` | With the real early-wakeup merger and free back-to-back lanes, the MEM station's look-ahead candidates and ready vectors agree with its issue winner |
 | `rs_lq_prematch` | MEM_RS, waking from free back-to-back lanes, and the LQ connected through the real merger and translation select: every candidate match and the registered selected match equal a direct tag CAM; bounded and unbounded |
 | `rs_issue_tag_banks` | INT_RS with four issue-tag copies (`ISSUE_CDB_TAG_BANKS=4`), each bank input driven by its lane's tag, equals INT_RS with the single tags: every output and every next state are the same for any register state and input. `int_equiv` compares the portable builds and `int_equiv_prims` the Xilinx-primitive builds. Both forms open undefined values with `free_undefined.ys`, preserve matching compiled RAM initializers, flatten as in the primitive twins, verify matching compiled ports and initial values in `twin_ports.json`, and cut every flop so its readers take a free input in its place (the state) and its output is compared (the next state). `equiv_make` pairs ports and nets by name, `equiv_struct -icells` adds a point for each pair of matching cells, and unrestricted `equiv_simple` and `equiv_status -assert` must prove every point. A sat check in each build confirms that one entry of each quarter compares against its lane's tag. Each copy equals its tag after one clock edge, which `rs_issue_tag_copies` proves, and a station whose state equals the single-tag station's, with bank inputs equal to the tags, has the same outputs and next state; INT_RS's behavior is therefore unchanged from reset, or from any corresponding initial state. Each task has a 600-second limit in Primitive forms |
@@ -2378,7 +2378,7 @@ after partitioning, and all 56 assumptions before and after cleanup. No
 inputs or internal signals are cut for this reduction.
 Assertions are omitted from these cover searches only; the safety tasks
 retain every assertion. The ALU search has a 9,000-second process allowance
-for the larger memory issue-order model and reaches all three goals at step 5.
+for the `AGE_ISSUE=1` MEM_RS wrapper model and reaches all three goals at step 5.
 The abstract functional unit completion search (`cover_fu_depth6`) also maps
 memory state while preserving undefined values. Its three covers, 57
 assumptions and depth 8 stay unchanged; the multiplier covers reach step 6
@@ -3165,10 +3165,12 @@ The registered early-lane admission target `rs_b2b_admission` proves both lane
 copies equal raw producer validity qualified by the guard sampled on the same
 edge, with no environment assumptions. Its covers reach closed admission,
 reopening on a resident producer, and a port-1 refill. The existing wakeup
-checks retain their scope. The memory-order proof also checks that its winner
-is one-hot. `rs_lq_prematch:age_bmc` and `age_prove` compose the allocation-order
-station with the LQ's direct one-hot reduction, including no-winner fallback
-and translation, without assumptions; the original index-priority tasks remain.
+checks retain their scope. The standalone `rs_mem_age` proof also checks that
+its winner is one-hot for both values of `i_oldest_ready` (`tomasulo_wrapper`
+ties `i_oldest_ready` low and issues in index order). `rs_lq_prematch:age_bmc`
+and `age_prove` compose the `AGE_ISSUE=1` station with the LQ's direct one-hot
+reduction, including no-winner fallback and translation, without assumptions;
+the original index-priority tasks remain.
 
 The wrapper inventories include four admission assertions: two lane-vector
 identities inside INT_RS and two exported-copy identities in the wrapper.
