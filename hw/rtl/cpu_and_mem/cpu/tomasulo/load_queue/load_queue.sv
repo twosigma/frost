@@ -1142,12 +1142,19 @@ module load_queue #(
   // committed stores drained, so they never overlap each other or SQ drains.
   logic l0_inval2_valid;
   logic [XLEN-1:0] l0_inval2_addr;
+  // L0 index bits [2:0] of l0_inval2_addr, selected with it. The AMO's come
+  // registered beside its address; the vector store's fold from its
+  // registered address in the same LUT as the select (one per bit).
+  logic [2:0] l0_inval2_index_lo;
   if (VECTOR) begin : gen_vec_inval2
     assign l0_inval2_valid = amo_cache_inv || i_vec_inval_valid;
     assign l0_inval2_addr  = i_vec_inval_valid ? i_vec_inval_addr : amo_write_addr_q;
+    assign l0_inval2_index_lo = i_vec_inval_valid ?
+        l0_index_lo(i_vec_inval_addr[5:3], i_vec_inval_addr[(3+L0IndexWidth)+:3]) : amo_l0_lo_q;
   end else begin : gen_no_vec_inval2
     assign l0_inval2_valid = amo_cache_inv;
     assign l0_inval2_addr  = amo_write_addr_q;
+    assign l0_inval2_index_lo = amo_l0_lo_q;
   end
   // The hart's AMO write or vector low-BRAM store cancels a reservation in its
   // reservation set, as a scalar store does through i_reservation_snoop_invalidate.
@@ -3192,7 +3199,7 @@ module load_queue #(
                                                  l0_index_lo(
           i_cache_invalidate_addr[5:3], i_cache_invalidate_addr[(3+L0IndexWidth)+:3]
       )),
-      .i_invalidate2_index_lo(amo_l0_lo_q)
+      .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
 
   // AMO serialization (ROB head + SQ committed-empty) guarantees these
