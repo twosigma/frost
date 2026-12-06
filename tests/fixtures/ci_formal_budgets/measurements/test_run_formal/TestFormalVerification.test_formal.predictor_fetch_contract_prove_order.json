@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_order]": {
-    "seconds": 45.63,
-    "source": "recorded-local"
+    "seconds": 31.394,
+    "source": "local-complete-fetch-windows-composed"
   }
 }

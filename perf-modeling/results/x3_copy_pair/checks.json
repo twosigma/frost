@@ -1,0 +1,272 @@
+{
+  "U04": {
+    "after": {
+      "periodic_pause_range": [
+        0.08677385775587691,
+        0.09459053108905667
+      ],
+      "read_second_half_periodic_cycle_increase": 0.08279296170398709
+    },
+    "before": "Pause and workload impact unmeasured; no DMA execution path in the model.",
+    "closed": false
+  },
+  "U07": {
+    "after": {
+      "constant_latency_tail_passed": false,
+      "contrasts": {
+        "bank_group": {
+          "constant_latency_rtl_increment_cycles": 0.6797602626700616,
+          "increment_beyond_control_cycles": 0.34197355906376004,
+          "measured_increment_cycles": 1.0217338217338217
+        },
+        "row_conflict": {
+          "constant_latency_rtl_increment_cycles": 0.007429193578516902,
+          "increment_beyond_control_cycles": 4.451982427515233,
+          "measured_increment_cycles": 4.45941162109375
+        }
+      },
+      "endpoint_calibration": {
+        "application_cycles_used_to_fit": false,
+        "nearest_integer_read_parameter": 41,
+        "nearest_integer_write_parameter": 29,
+        "read_counter_cycles": 53.00983828321958,
+        "read_parameter_cycles": 41.00983828321958,
+        "read_source": "copy_pair/chase_dram: pc[120] / (hpm5 + hpm6)",
+        "scope": "Behavioral RTL endpoint parameters; not a pipeline configuration.",
+        "write_counter_cycles": 33.9730224609375,
+        "write_parameter_cycles": 28.9730224609375,
+        "write_source": "copy_pair/read_dirty: pc[134] / pc[117]"
+      }
+    },
+    "before": "Independent service, bank contrasts and refresh tail unmeasured.",
+    "closed": false
+  },
+  "U08": {
+    "after_residual": -0.18923387342611464,
+    "before_residual": -0.18923387342611464,
+    "closed": false,
+    "store_traffic_gate": {
+      "absolute_errors": [
+        0.9998779296875,
+        0.9998779296875,
+        0.9998779296875
+      ],
+      "absolute_tolerance": 0.02,
+      "measured_reads_per_written_line": 0.0001220703125,
+      "passed": false
+    }
+  },
+  "before_revision": "f81a08b22b1430476cadf57d4cb170aaa1a179ec",
+  "capture_qualification": {
+    "accepted_windows": 190,
+    "groups": 38,
+    "runs_per_group": 5
+  },
+  "checks": {
+    "calibration": {
+      "exit_code": 0,
+      "log_sha256": "8a2b7815b59ef9580b0edc12c20ed8f9a99359b40a185b22f55cfd3949a1c9d9"
+    },
+    "fast_main_suite": {
+      "exit_code": 0,
+      "log_sha256": "4e6f9a00ae6ff0635ce278925d68f4c6a3af46b33914ed40ae53cde304100294",
+      "summary": "5215 passed, 3 skipped, 2318 deselected in 2083.82s (0:34:43)"
+    },
+    "fast_trace_suite": {
+      "exit_code": 0,
+      "log_sha256": "fa9cd0e25dcc1e230610463c80c04cc48c6c326debe3521403b94a8e7f25f4ae",
+      "summary": "2 passed in 0.04s"
+    },
+    "historical_bound": {
+      "exit_code": 0,
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "historical_rtl_validation": {
+      "exit_code": 1,
+      "log_sha256": "a0e3a66d48aa34fdfcaea3903041d15fa7fcdb0df33dd3e033068f3fd2b71ee9"
+    },
+    "perf_model_tests": {
+      "exit_code": 0,
+      "log_sha256": "90c553c5b8eeb57370dd93c37c2b298522eb4230356a00b1179ae53bbdbe253d",
+      "summary": "323 passed in 76.76s (0:01:16)"
+    },
+    "pre_commit_all_files": {
+      "exit_code": 0,
+      "log_sha256": "e2d59db12ea3e18635bdec72eff253a1ff7dace34bfea3dc8def2828fcf3ab05"
+    },
+    "public_text_check": {
+      "comparison_base": "origin/main",
+      "exit_code": 0,
+      "log_sha256": "fae79432c24b4548f6ba44015cb8e630f954ba7362c321005fec94627979062c"
+    },
+    "residual_study": {
+      "exit_code": 0,
+      "log_sha256": "3538c491485ed5284a4a60897671a645f8f28f5e465976aeff3c8cfdfa9e09a7"
+    },
+    "service_reproducer": {
+      "exit_code": 0,
+      "log_sha256": "81f078355a2170d607f13bc6b71f003ccf33079581ed17d802acb54656e7cd57"
+    },
+    "service_tests_and_pre_commit": {
+      "exit_code": 0,
+      "log_sha256": "4c5d182f90b9f943d565c7aed80028a7c6add51c8c5b68457b4e4aa12a31d25b",
+      "summary": "11 passed in 0.24s"
+    }
+  },
+  "commands": [
+    "python3 perf-modeling/tools/memory_service_calibration.py --store-witness --out <service_calibration.json>",
+    "python3 perf-modeling/tools/lookahead_validation.py --out <model_validation.json>",
+    "python3 perf-modeling/tools/board_calibration.py --data-set perf-modeling/results/vcu118_sync10i --out <calibration.json>",
+    "python3 perf-modeling/tools/residual_study.py --data-set perf-modeling/results/vcu118_sync10i --out <residual_study.json>",
+    "python3 -m pytest tests -m 'not cocotb and not synthesis and not formal and not slow' -q -p no:cacheprovider",
+    "python3 -m pytest perf-modeling/tests -q -p no:cacheprovider",
+    "python3 -m pytest tests/test_perf*.py tests/test_instruction_trace.py tests/test_calibration_trace.py -q -p no:cacheprovider",
+    "pre-commit run --all-files",
+    "public_text_check.sh <worktree> origin/main"
+  ],
+  "default_configuration_changed": false,
+  "historical_rtl_failures": [
+    {
+      "kernel": "copy_steady_h2",
+      "latency": 80,
+      "residual": 0.18390948814798347
+    },
+    {
+      "kernel": "read_steady_h2",
+      "latency": 80,
+      "residual": 0.156047274933804
+    },
+    {
+      "kernel": "copy_steady_h2",
+      "latency": 160,
+      "residual": 0.11865143224975871
+    }
+  ],
+  "historical_rtl_passed": false,
+  "merged_main": "d9bad88999c6c172e4b0aa5fb59f760e887613b8",
+  "outputs_sha256": {
+    "results/vcu118_sync10i/calibration.json": "6299fd8c6b426a0e7f9360fc06b57047a141b31ac8cd03bfa92e3c002545a16a",
+    "results/vcu118_sync10i/residual_study.json": "1752734e37ab6c6059faea08e12fdc823f12733af32d8e2825b66ef90e296716",
+    "results/x3_copy_pair/README.md": "88fc8f64ec12972dbb6e94286e368f84f2bd3be1754a605c50d31f0308cb4cd7",
+    "results/x3_copy_pair/historical_service_bound.json": "4b31110d31369eff1dc231f84da682b774d6fefe0143bcdfc83326f9ad4fdef5",
+    "results/x3_copy_pair/manifest.json": "7cba77290bd0f86d2576bd31440319c18c66b01e81d7806fa8fc436b375c62ef",
+    "results/x3_copy_pair/measurements.jsonl": "64369b93106482d689c668ff510ccd11ab40c786d7ce8301096b1504e8a193c1",
+    "results/x3_copy_pair/model_validation.json": "173b84bb4b5635ccd871815b8a7c5cf0a1f85a3078adb4ff429137674d006cb1",
+    "results/x3_copy_pair/refresh_samples.json": "5e9a59fa27b5433a661e350735f6aa8c075b7aca5d55b9b0e2d48af58729edfb",
+    "results/x3_copy_pair/service_calibration.json": "272ff8a5f535584fbe6dcf1bf752fce9966be5677bef5a043df2cc79dbd83150"
+  },
+  "published_residual_cases_unchanged": 10,
+  "published_residuals": {
+    "dram_chase": {
+      "absolute_error_ceiling": 0.05195989302326694,
+      "after": 0.07527204475798488,
+      "before": 0.07527204475798488,
+      "change": 0,
+      "measured": 818.6,
+      "prediction": 880.2176958388865,
+      "regression_passed": false,
+      "unit": "ns per load",
+      "within_ten_percent": true
+    },
+    "l2_chain": {
+      "absolute_error_ceiling": 0.06214512087893072,
+      "after": 0.014421450164670668,
+      "before": 0.014421450164670668,
+      "change": 0,
+      "measured": 181.9,
+      "prediction": 184.5232617849536,
+      "regression_passed": true,
+      "unit": "ns per load",
+      "within_ten_percent": true
+    },
+    "memcpy": {
+      "absolute_error_ceiling": 0.2503539559604077,
+      "after": -0.18923387342611464,
+      "before": -0.18923387342611464,
+      "change": 0,
+      "measured": 172.3,
+      "prediction": 139.69500360868045,
+      "regression_passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "memset": {
+      "absolute_error_ceiling": 0.07996917641755226,
+      "after": -0.33139664557646487,
+      "before": -0.33139664557646487,
+      "change": 0,
+      "measured": 97.6,
+      "prediction": 65.25568739173703,
+      "regression_passed": false,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "sequential_read": {
+      "absolute_error_ceiling": 0.26033341253948467,
+      "after": -0.04603946887475474,
+      "before": -0.04603946887475474,
+      "change": 0,
+      "measured": 132.2,
+      "prediction": 126.11358221475741,
+      "regression_passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": true
+    },
+    "sequential_write": {
+      "absolute_error_ceiling": 0.07904739833476145,
+      "after": -0.33199022303678116,
+      "before": -0.33199022303678116,
+      "change": 0,
+      "measured": 97.7,
+      "prediction": 65.26455520930648,
+      "regression_passed": false,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "stride_128": {
+      "absolute_error_ceiling": 0.2664223494751124,
+      "after": -0.17082776170510683,
+      "before": -0.17082776170510683,
+      "change": 0,
+      "measured": 1108.0,
+      "prediction": 918.7228400307416,
+      "regression_passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "stride_16": {
+      "absolute_error_ceiling": 0.29771504126983145,
+      "after": -0.08225810251639365,
+      "before": -0.08225810251639365,
+      "change": 0,
+      "measured": 209.4,
+      "prediction": 192.1751533330672,
+      "regression_passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": true
+    },
+    "stride_32": {
+      "absolute_error_ceiling": 0.41098073898201454,
+      "after": -0.18642153135875672,
+      "before": -0.18642153135875672,
+      "change": 0,
+      "measured": 327.5,
+      "prediction": 266.44694848000717,
+      "regression_passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "stride_64": {
+      "absolute_error_ceiling": 0.061793659792200376,
+      "after": -0.17084648041324357,
+      "before": -0.17084648041324357,
+      "change": 0,
+      "measured": 518.1,
+      "prediction": 429.58443849789853,
+      "regression_passed": false,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    }
+  },
+  "status": "BLOCKED: service acquisition accepted; pipeline mechanisms and accuracy gates remain incomplete."
+}

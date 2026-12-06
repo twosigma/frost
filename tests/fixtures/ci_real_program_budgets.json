@@ -242,9 +242,10 @@
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
       "vec_order_test_v256": 1037,
-      "vec_perf_bench_v128": 1911,
-      "vec_perf_bench_v256": 1896,
-      "vec_perf_bench_v512": 2200,
+      "vec_page_reuse_test_v256": 570,
+      "vec_perf_bench_v128": 1926,
+      "vec_perf_bench_v256": 2344,
+      "vec_perf_bench_v512": 2479,
       "vec_segment_test_v256": 778,
       "vec_source_eew_test_v256": 14,
       "vec_state_test": 768,
@@ -333,9 +334,9 @@
       "vec_string_prefix_compare_16_23_v128": 900,
       "vec_string_prefix_compare_16_23_v256": 900,
       "vec_string_prefix_compare_16_23_v512": 900,
-      "vec_string_prefix_compare_24_31_v128": 750,
-      "vec_string_prefix_compare_24_31_v256": 750,
-      "vec_string_prefix_compare_24_31_v512": 750,
+      "vec_string_prefix_compare_24_31_v128": 780,
+      "vec_string_prefix_compare_24_31_v256": 780,
+      "vec_string_prefix_compare_24_31_v512": 780,
       "vec_string_prefix_compare_forward_buffer_32_v128": 180,
       "vec_string_prefix_compare_forward_buffer_32_v256": 180,
       "vec_string_prefix_compare_forward_buffer_32_v512": 180,
@@ -1811,6 +1812,7 @@
       "vec_mem_source_eew_test_v256": 87,
       "vec_mem_test_v256": 251,
       "vec_order_test_v256": 307,
+      "vec_page_reuse_test_v256": 430,
       "vec_segment_test_v256": 660,
       "vec_source_eew_test_v256": 9,
       "vec_state_test": 224,
@@ -2063,8 +2065,10 @@
       "allowance_multiplier": 2.2
     },
     {
-      "base_commit": "9aad85e6063d6224bb212feae6a3e724b92ceab6",
+      "base_commit": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
       "test_source_sha256": {
+        "sw/apps/vec_perf_bench/main.c": "7ee2fd2d912fc43ca483ea61eafd22912b187a1c454950c88becbfc6a18c1277",
+        "sw/apps/vec_perf_bench/bench.c": "55b93360f460a9bbde0f8ca343fdfad31d7567153b2f07a401937769b63fdff7",
         "sw/apps/vec_perf_bench/workloads.c": "a039f00c2fc2484e274923feb60e081c98134902f7632d554d34f2694ac69544",
         "sw/apps/vec_perf_bench/string_wrappers.c": "c7f09e25be7de45aaed20e0fd82d440512c58d55e407a5ea6ce93440a5769f5c",
         "sw/apps/vec_perf_bench/link_ddr.ld": "56a7ed54597b60f2f9e877e2c292d57e395683c85300b58ea97918d193fb252f",
@@ -2072,19 +2076,21 @@
         "sw/apps/vec_string/string_rvv.S": "3587d59b3fd111485004ab240da54033503ca6fdfbd521c886a5eb7f32413c14",
         "sw/apps/vec_string/string_copy.inc": "8bd4c811b8d484fc2fd19f92d19a644e6fd970adb4c5b1fe1233f23783128ebe"
       },
-      "description": "All 77 scalar/vector pairs, including 24 short string cases, with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
+      "description": "All 77 warmed scalar/vector pairs with adaptive predictor/cache warmups and min-over-samples selection, measured with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
       "program": "vec_perf_bench_v128",
       "measured_seconds": {
-        "bram": 868.425
+        "bram": 875.43
       },
       "measured_cycles": {
-        "bram": 1672694
+        "bram": 1892755
       },
       "allowance_multiplier": 2.2
     },
     {
-      "base_commit": "9aad85e6063d6224bb212feae6a3e724b92ceab6",
+      "base_commit": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
       "test_source_sha256": {
+        "sw/apps/vec_perf_bench/main.c": "7ee2fd2d912fc43ca483ea61eafd22912b187a1c454950c88becbfc6a18c1277",
+        "sw/apps/vec_perf_bench/bench.c": "55b93360f460a9bbde0f8ca343fdfad31d7567153b2f07a401937769b63fdff7",
         "sw/apps/vec_perf_bench/workloads.c": "a039f00c2fc2484e274923feb60e081c98134902f7632d554d34f2694ac69544",
         "sw/apps/vec_perf_bench/string_wrappers.c": "c7f09e25be7de45aaed20e0fd82d440512c58d55e407a5ea6ce93440a5769f5c",
         "sw/apps/vec_perf_bench/link_ddr.ld": "56a7ed54597b60f2f9e877e2c292d57e395683c85300b58ea97918d193fb252f",
@@ -2092,19 +2098,21 @@
         "sw/apps/vec_string/string_rvv.S": "3587d59b3fd111485004ab240da54033503ca6fdfbd521c886a5eb7f32413c14",
         "sw/apps/vec_string/string_copy.inc": "8bd4c811b8d484fc2fd19f92d19a644e6fd970adb4c5b1fe1233f23783128ebe"
       },
-      "description": "All 77 scalar/vector pairs, including 24 short string cases, with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
+      "description": "All 77 warmed scalar/vector pairs with adaptive predictor/cache warmups and min-over-samples selection, measured with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
       "program": "vec_perf_bench_v256",
       "measured_seconds": {
-        "bram": 861.542
+        "bram": 1065.39
       },
       "measured_cycles": {
-        "bram": 1592243
+        "bram": 1843285
       },
       "allowance_multiplier": 2.2
     },
     {
-      "base_commit": "9aad85e6063d6224bb212feae6a3e724b92ceab6",
+      "base_commit": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
       "test_source_sha256": {
+        "sw/apps/vec_perf_bench/main.c": "7ee2fd2d912fc43ca483ea61eafd22912b187a1c454950c88becbfc6a18c1277",
+        "sw/apps/vec_perf_bench/bench.c": "55b93360f460a9bbde0f8ca343fdfad31d7567153b2f07a401937769b63fdff7",
         "sw/apps/vec_perf_bench/workloads.c": "a039f00c2fc2484e274923feb60e081c98134902f7632d554d34f2694ac69544",
         "sw/apps/vec_perf_bench/string_wrappers.c": "c7f09e25be7de45aaed20e0fd82d440512c58d55e407a5ea6ce93440a5769f5c",
         "sw/apps/vec_perf_bench/link_ddr.ld": "56a7ed54597b60f2f9e877e2c292d57e395683c85300b58ea97918d193fb252f",
@@ -2112,13 +2120,13 @@
         "sw/apps/vec_string/string_rvv.S": "3587d59b3fd111485004ab240da54033503ca6fdfbd521c886a5eb7f32413c14",
         "sw/apps/vec_string/string_copy.inc": "8bd4c811b8d484fc2fd19f92d19a644e6fd970adb4c5b1fe1233f23783128ebe"
       },
-      "description": "All 77 scalar/vector pairs, including 24 short string cases, with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
+      "description": "All 77 warmed scalar/vector pairs with adaptive predictor/cache warmups and min-over-samples selection, measured with a fresh simulator build in the container. The CI selection uses the BRAM axis and cached DDR program placement; planned seconds retain at least a 2.2x allowance.",
       "program": "vec_perf_bench_v512",
       "measured_seconds": {
-        "bram": 999.834
+        "bram": 1126.8
       },
       "measured_cycles": {
-        "bram": 1564126
+        "bram": 1828051
       },
       "allowance_multiplier": 2.2
     }

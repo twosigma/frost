@@ -110,6 +110,13 @@
             "vec_mem_source_eew_test_v256": 561,
             "vec_state_test_v256": 1249
           }
+        },
+        {
+          "name": "translation reuse",
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "vec_page_reuse_test_v256": 1250
+          }
         }
       ]
     },
@@ -351,7 +358,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 11186,
+      "observed_seconds": 11648,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -360,7 +367,7 @@
       ]
     },
     "Unit Tests B": {
-      "observed_seconds": 11642,
+      "observed_seconds": 11648,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,

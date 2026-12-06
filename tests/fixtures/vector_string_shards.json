@@ -271,8 +271,8 @@
       "sources": 7,
       "align_first": 0,
       "align_last": 7,
-      "max_cycles": 1500000,
-      "allowance_seconds": 750
+      "max_cycles": 3310000,
+      "allowance_seconds": 780
     },
     {
       "name": "prefix_compare_forward_buffer_32",

@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]": {
+    "seconds": 5.79,
+    "source": "local-vector-merged"
+  }
+}

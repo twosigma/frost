@@ -195,7 +195,7 @@ def write_policy(root: Path, known: dict[str, list[str]]) -> None:
     directory = root / BASELINE.parent
     directory.mkdir(parents=True, exist_ok=True)
     raw = {
-        "schema_version": 2,
+        "schema_version": 3,
         "measurements_by_vlen": {
             str(w): [
                 {"kernel": "loss", "scalar": 100, "vector": 120},
@@ -299,6 +299,75 @@ def test_new_workload_admission_requires_a_strict_win(
     else:
         with pytest.raises(ValueError, match="new baseline workloads must strictly"):
             check_history(before, root=tmp_path)
+
+
+def test_schema_v2_base_resets_baseline_epoch_while_keeping_coverage(
+    tmp_path: Path,
+) -> None:
+    """Allow refreshed warmed counts from schema 2 while enforcing coverage."""
+    git(tmp_path, "init", "-q")
+    directory = tmp_path / BASELINE.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    v2_raw = {
+        "schema_version": 2,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 130, "vector": 120},
+            ]
+            for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(v2_raw))
+    (tmp_path / KNOWN_SLOWER).write_text(json.dumps({str(w): ["loss"] for w in WIDTHS}))
+    before = commit(tmp_path)
+
+    v3_raw = {
+        "schema_version": 3,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 100, "vector": 110},
+            ]
+            for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(v3_raw))
+    (tmp_path / KNOWN_SLOWER).write_text(
+        json.dumps({str(w): ["loss", "win"] for w in WIDTHS})
+    )
+    check_history(before, root=tmp_path)
+
+    # Dropped workload coverage still fails across the schema transition.
+    dropped = {
+        "schema_version": 3,
+        "measurements_by_vlen": {
+            str(w): [{"kernel": "loss", "scalar": 100, "vector": 120}] for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(dropped))
+    (tmp_path / KNOWN_SLOWER).write_text(json.dumps({str(w): ["loss"] for w in WIDTHS}))
+    with pytest.raises(ValueError, match="workload coverage must be retained"):
+        check_history(before, root=tmp_path)
+
+    # New workloads introduced during the schema transition must still strictly win.
+    added_loss = {
+        "schema_version": 3,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 100, "vector": 110},
+                {"kernel": "added", "scalar": 100, "vector": 110},
+            ]
+            for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(added_loss))
+    (tmp_path / KNOWN_SLOWER).write_text(
+        json.dumps({str(w): ["loss", "win", "added"] for w in WIDTHS})
+    )
+    with pytest.raises(ValueError, match="new baseline workloads must strictly"):
+        check_history(before, root=tmp_path)
 
 
 SHORT_STRING_KERNELS = tuple(

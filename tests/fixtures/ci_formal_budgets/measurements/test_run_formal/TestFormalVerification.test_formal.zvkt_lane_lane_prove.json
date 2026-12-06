@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_lane_lane_prove]": {
-    "seconds": 3,
-    "source": "recorded-local"
+    "seconds": 4.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 3,
+        "source": "recorded-local"
+      }
+    ]
   }
 }

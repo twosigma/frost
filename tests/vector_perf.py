@@ -84,10 +84,16 @@ class Counts:
         return self.vector >= self.scalar
 
 
-def read_baseline(text: str) -> dict[Pair, Counts]:
+BASELINE_SCHEMA = 3
+ADDED_SCHEMA = 2
+
+
+def read_baseline(
+    text: str, *, schema_version: int = BASELINE_SCHEMA
+) -> dict[Pair, Counts]:
     """Read historical counts and admitted workloads used as the gate roster."""
     raw = json.loads(text)
-    if raw.get("schema_version") != 2:
+    if raw.get("schema_version") != schema_version:
         raise ValueError("unsupported vector performance baseline schema")
     widths = raw["measurements_by_vlen"]
     if set(widths) != {str(w) for w in WIDTHS}:
@@ -240,7 +246,9 @@ def check_output(
     """Fail both new losses and stale exceptions for a completed hardware run."""
     if baseline is None:
         baseline = read_baseline((ROOT / BASELINE).read_text())
-        crossovers = read_baseline((ROOT / ADDED_BASELINE).read_text())
+        crossovers = read_baseline(
+            (ROOT / ADDED_BASELINE).read_text(), schema_version=ADDED_SCHEMA
+        )
         if exceptions is None:
             exceptions = read_exceptions((ROOT / KNOWN_SLOWER).read_text(), baseline)
         baseline = combine_rosters(baseline, crossovers)
@@ -332,6 +340,25 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
     previous_text = _blob(root, revision, KNOWN_SLOWER)
     previous_baseline = _blob(root, revision, BASELINE)
     if previous_baseline is not None:
+        prior_schema = json.loads(previous_baseline).get("schema_version")
+        if prior_schema == 2 and BASELINE_SCHEMA == 3:
+            # Warmed measurements supersede the single-warmup schema-2 counts.
+            prior = read_baseline(previous_baseline, schema_version=2)
+            missing = prior.keys() - baseline.keys()
+            if missing:
+                raise ValueError(
+                    "initial measurements and workload coverage must be retained"
+                )
+            new_losses = {
+                pair for pair in baseline.keys() - prior.keys() if baseline[pair].loses
+            }
+            if new_losses:
+                raise ValueError(
+                    "new baseline workloads must strictly beat scalar: "
+                    f"{sorted(new_losses)}"
+                )
+            require_shrink(current, initial_exceptions(baseline))
+            return
         prior = read_baseline(previous_baseline)
         if any(baseline.get(pair) != counts for pair, counts in prior.items()):
             raise ValueError(
@@ -359,11 +386,13 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
     if (root / ADDED_SLOWER).exists():
         raise ValueError("additional known-slower lists are forbidden")
     if (root / ADDED_BASELINE).exists():
-        crossovers = read_baseline((root / ADDED_BASELINE).read_text())
+        crossovers = read_baseline(
+            (root / ADDED_BASELINE).read_text(), schema_version=ADDED_SCHEMA
+        )
         combine_rosters(baseline, crossovers)
         cross_prior = _blob(root, revision, ADDED_BASELINE)
         if cross_prior is not None:
-            prior_rows = read_baseline(cross_prior)
+            prior_rows = read_baseline(cross_prior, schema_version=ADDED_SCHEMA)
             if any(
                 crossovers.get(pair) != counts for pair, counts in prior_rows.items()
             ):

@@ -42,7 +42,7 @@ from test_rvv_ci import job_condition
 from vector_string_shards import STRING_CI_NAMES
 
 EXPECTED_COVERAGE_JOBS = 36
-EXPECTED_TOGGLE_JOBS = 36
+EXPECTED_TOGGLE_JOBS = 37
 
 
 @pytest.mark.parametrize("toggle", (False, True))

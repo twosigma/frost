@@ -33,12 +33,33 @@ ratios and complete coverage are still checked. They cannot enter the
 exception list or relax any admitted string comparison. Future strict
 workloads must win without adding exceptions.
 
-The [baseline](baseline.json) retains the original 53 workloads and the
-24 short-string workloads admitted with strict wins. The original snapshot
-contains 118 losses (43/38/37 by VLEN). The [known-slower list](known_slower.json)
-can only shrink; recoveries leave in the same change.
-The current set contains 102 entries (38/32/32 by VLEN); its string entries
-match the shared library's admitted set.
+The earlier 2026-11-30 schema-2 baseline (measured with a single untimed call
+before one timed sample) recorded 53 workloads at each width and initially lost
+43, 38 and 37 pairs (118 of 159), later adding 24 short string workloads. Those
+single-warmup schema-2 counts are superseded by the warmed schema-3 [baseline](baseline.json),
+which preserves full workload coverage across all 77 workloads at each width.
+
+The warmed [baseline](baseline.json) (schema version 3) re-measures all 77
+workloads at each width with predictor and cache warming before timed samples.
+On main, against the prior `known_slower.json` counts (`95`: `37/30/28`), warmed
+measurements dropped `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
+`311`) at VLEN 128 and `dot_i32_vmacc_n64` (`344` vs `342`) and
+`dot_i32_wrap_n64` (`344` vs `340`) at VLEN 512, while `dot_i8_n64` at VLEN 128
+(`286` vs `309`), `memcpy_m8_word_256` at VLEN 256 (`168` vs `169`) and VLEN
+512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
+`dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 moved into the losing set once
+cold scalar penalties were removed (`96` total: `36`, `31` and `29` at VLEN 128,
+256 and 512). `memset_256` beats scalar at all three widths once warmed on
+main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
+
+The [baseline](baseline.json) retains the 53 original workloads and the
+24 short-string workloads admitted with strict wins under the warmed schema-3
+snapshot (`96` losses on main: `36`, `31` and `29` by VLEN). The
+[known-slower list](known_slower.json) can only shrink; recoveries leave in the
+same change.
+The current set contains 95 entries (35/31/29 by VLEN), dropping `dot_i16_n64`
+at VLEN 128 (`348` scalar vs `292` vector cycles) while retaining main's string
+entries.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
@@ -66,6 +87,9 @@ The instruction probes report four-element `vadd` at m1/m4/m8, independent
 and dependent adds, engine/memory overlap, integer multiply/MAC, reductions,
 and vector-to-scalar results. They have no scalar kernel counterpart. The
 original i32 dots and m1 copy retain their `BENCH` output.
+The legacy memory intervals have no completion fence before the final counter
+read, so posted stores may still await acknowledgement when the interval ends.
+Use the fenced `PAIR` rows below to compare complete-call costs.
 
 The paired rows cover integer and FP dots, memory and strings, strided
 copies, integer sum and maximum, FP32 saxpy and FP64 axpy, FP32 GEMV and GEMM,
@@ -86,13 +110,17 @@ memcmp uses an inline unsigned byte loop. The m1 and m8 copies also compare
 with a 64-bit scalar copy. The half scalar reference uses Zfhmin conversions
 and explicit half rounding. Unexpected traps fail the program.
 
-Each side warms once, then the same non-inlined measurement function measures
-one complete call. Counter reads, call sequences and register saves are
-instruction-identical. A final `fence rw,rw` includes outstanding stores.
-UART output, poisoning, copying references and result comparisons are outside
-the interval. The printed ratio is vector cycles divided by scalar cycles,
-rounded to three decimals; the gate compares integer counts. Setup and call
-costs are included, and equality fails a strict comparison.
+Each side runs untimed warmup iterations at a shared indirect call site, scaling
+warmups for shorter kernels so cache lines, indirect targets, and branch history
+come from the kernel itself, and keeps the minimum across timed repetitions.
+Both sides call the same non-inlined measurement function, so their counter reads,
+call sequence and register saves are instruction-identical. A
+`fence rw,rw` before the final counter read charges both sides for completion,
+including outstanding stores. UART output, poisoning, reference copying and
+correctness comparisons are outside the interval. The printed ratio is vector
+cycles divided by scalar cycles, rounded to three decimals; the gate compares
+integer counts. Setup and call costs are included, and equality fails a strict
+comparison.
 
 The DDR linker retains the admitted program's code and data layout, including
 the measurement function, scalar callbacks, string buffers and

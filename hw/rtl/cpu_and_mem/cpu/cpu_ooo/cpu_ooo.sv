@@ -142,7 +142,7 @@ module cpu_ooo #(
     output logic o_fetch_fault1_page,
     output logic o_fetch_line_after_ok,  // the line after word 0's line is physically next
     output logic o_fetch_redirect,  // registered: retarget the low-BRAM presenter's stale request
-    output logic o_fetch_cached_retarget,  // registered: redirect or FENCE-class flush
+    output logic o_fetch_cached_retarget,  // registered: redirect, flush, or boundary entry reload
     input logic [63:0] i_instr,  // 64-bit fetch: {next_word, current_word}
     // i_instr's sources kept apart: the low BRAM's words in physical bank
     // order ({odd, even}), the cached provider's {next, current} window, and
@@ -175,6 +175,8 @@ module cpu_ooo #(
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_high,
     input logic [riscv_pkg::XLEN-3:0] i_served_prev_word_high,
     input logic i_served_prev_word_valid_high,
+    // Word-1 bytes or fault, certified with the registered served identity.
+    input logic i_instr_word1_ready = 1'b0,
     // Fetch window valid (see if_stage). Low BRAM may withhold it for a
     // metadata fallback miss or a captured-response publication hold.
     input logic i_instr_valid,
@@ -191,6 +193,8 @@ module cpu_ooo #(
     // Live provider response consumed or captured by IF this cycle. Slow low-
     // BRAM responses use this to distinguish publication from a squash.
     output logic o_fetch_live_claim,
+    // Require both words at a boundary; captured with the physical request.
+    output logic o_fetch_need_word1,
     // Front-end stall (pipeline_ctrl.stall) for the fetch providers. The
     // low-BRAM path holds publication on a registered copy, because IF
     // captures the live window on the first stall cycle and replays it once.
@@ -931,6 +935,7 @@ module cpu_ooo #(
       .i_served_prev_word_high,
       .i_served_prev_word_valid_high,
       .i_instr_valid,
+      .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
       .i_instr_fault1,
@@ -938,6 +943,7 @@ module cpu_ooo #(
       .i_served_high,
       .o_fetch_replay_consume,
       .o_fetch_live_claim,
+      .o_fetch_need_word1,
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,
@@ -1194,7 +1200,7 @@ module cpu_ooo #(
   // vec_lmul_legality's classes of the dispatch slot-1 instruction, and
   // slot 2's vector-encoding flag for dispatch's slot-2 interlock
   logic [3:0] dispatch_vec_lmul_illegal;
-  logic [2:0] dispatch_vec_exception_checks;
+  logic dispatch_vec_restart_forbidden;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
@@ -1408,20 +1414,20 @@ module cpu_ooo #(
       // flag beside the shadow slice, from each producer copy's own packet
       logic [3:0] producer_vlc, producer_vlc_next, producer_vlc_next_go, producer_vlc_next_hold;
       logic [3:0] queue_vlc, queue_vlc_next;
-      logic [2:0] producer_vec_exc, producer_vec_exc_next;
-      logic [2:0] producer_vec_exc_next_go, producer_vec_exc_next_hold;
-      logic [2:0] queue_vec_exc;
+      logic producer_vec_exc, producer_vec_exc_next;
+      logic producer_vec_exc_next_go, producer_vec_exc_next_hold;
+      logic queue_vec_exc;
       /* verilator lint_off UNUSEDSIGNAL */
-      logic [2:0] queue_vec_exc_next;
+      logic queue_vec_exc_next;
       /* verilator lint_on UNUSEDSIGNAL */
-      assign producer_vec_exc = riscv_pkg::vector_exception_checks(decoded_packet, VECTOR);
-      assign producer_vec_exc_next = riscv_pkg::vector_exception_checks(
+      assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
+      assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
           decoded_packet_next, VECTOR);
-      assign producer_vec_exc_next_go = riscv_pkg::vector_exception_checks(
+      assign producer_vec_exc_next_go = riscv_pkg::vector_restart_forbidden(
           decoded_packet_next_go, VECTOR);
-      assign producer_vec_exc_next_hold = riscv_pkg::vector_exception_checks(
+      assign producer_vec_exc_next_hold = riscv_pkg::vector_restart_forbidden(
           decoded_packet_next_hold, VECTOR);
-      assign dispatch_vec_exception_checks = queue_vec_exc;
+      assign dispatch_vec_restart_forbidden = queue_vec_exc;
       logic producer_s2_vec, producer_s2_vec_next;
       logic producer_s2_vec_next_go, producer_s2_vec_next_hold;
       /* verilator lint_off UNUSEDSIGNAL */
@@ -1709,7 +1715,7 @@ module cpu_ooo #(
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
-          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4),
+          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2),
           .SPLIT_SHADOW_STALL(1'b1),
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
@@ -1824,7 +1830,7 @@ module cpu_ooo #(
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && !i_rst && queue_valid) begin
           p_queue_exception_classes_exact :
-          assert (queue_vec_exc == riscv_pkg::vector_exception_checks(queue_packet, VECTOR));
+          assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));
         end
       end
       // The shadow moves whole words, so its legality and slot-2 vector bits
@@ -2022,7 +2028,7 @@ module cpu_ooo #(
       assign decoded_queue_indirect_pending = 1'b0;
       assign decoded_queue_valid = 1'b0;
       assign dispatch_slot1_rs_select = '0;
-      assign dispatch_vec_exception_checks = '0;
+      assign dispatch_vec_restart_forbidden = '0;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
       vec_lmul_legality u_vlc (
@@ -3281,7 +3287,7 @@ module cpu_ooo #(
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
       .REGISTERED_QUEUE_CLASSES(VECTOR && DECODED_QUEUE_DEPTH > 0),
-      .QUEUED_EXCEPTION_CLASSES(DECODED_QUEUE_DEPTH > 0),
+      .QUEUED_RESTART_CHECK(DECODED_QUEUE_DEPTH > 0),
       // The int_rf_dispatch_* reads below also feed the RAT's regfile-data
       // inputs, which is the contract RAW_INT_RF_VALUES needs.
       .RAW_INT_RF_VALUES(1'b1)
@@ -3291,7 +3297,7 @@ module cpu_ooo #(
       .i_vec_restart_ok(vec_restart_ok),
       .i_slot1_rs_select(dispatch_slot1_rs_select),
       .i_vec_lmul_illegal(dispatch_vec_lmul_illegal),
-      .i_vec_exception_checks(dispatch_vec_exception_checks),
+      .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
       .i_clk,
@@ -6628,8 +6634,9 @@ module cpu_ooo #(
     logic vec_alloc_is_varith, vec_alloc_is_vtox, vec_alloc_is_vmem;
     logic vec_alloc_is_vload, vec_alloc_is_vcfg;
     logic [VecVmtIdxW-1:0] vec_vmt_alloc_idx;
-    logic vec_vmt_range_valid, vec_vmt_done_valid;
-    logic [VecVmtIdxW-1:0] vec_vmt_range_idx, vec_vmt_done_idx;
+    logic vec_vmt_range_valid;
+    logic [VecVmtIdxW-1:0] vec_vmt_range_idx;
+    logic [riscv_pkg::VmtDepth-1:0] vec_vmt_done_mask;
     logic [VecSegW-1:0] vec_vmt_range_seg0, vec_vmt_range_seg1;
 
     assign vec_alloc = rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready;
@@ -6763,8 +6770,7 @@ module cpu_ooo #(
         .o_vmt_range_idx(vec_vmt_range_idx),
         .o_vmt_range_seg0(vec_vmt_range_seg0),
         .o_vmt_range_seg1(vec_vmt_range_seg1),
-        .o_vmt_done_valid(vec_vmt_done_valid),
-        .o_vmt_done_idx(vec_vmt_done_idx),
+        .o_vmt_done_mask(vec_vmt_done_mask),
         .o_lc_req_valid(vec_lc_req_valid),
         .i_lc_req_ready(vec_lc_req_ready),
         .o_lc_req_write(vec_lc_req_write),
@@ -6830,8 +6836,7 @@ module cpu_ooo #(
         .i_range_idx(vec_vmt_range_idx),
         .i_range_seg0(vec_vmt_range_seg0),
         .i_range_seg1(vec_vmt_range_seg1),
-        .i_done_valid(vec_vmt_done_valid),
-        .i_done_idx(vec_vmt_done_idx),
+        .i_done_mask(vec_vmt_done_mask),
         .o_view(vec_vmt_view),
         .o_gen(),
         .o_quiet_q(vec_vmem_quiet)

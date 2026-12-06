@@ -109,10 +109,13 @@ A drain cursor points at the oldest entry not yet sent. It launches when that
 entry is eligible and has its address and data, and it never skips ahead.
 An entry also waits while an older vector memory instruction that overlaps it,
 or whose range is not known yet, is still live in the vector unit's memory
-table; an SC waits for every older live one (the load queue README, "Vector
+table; SC and NC/IO stores wait for every older live one, including a cached
+backing range whose PPN differs from the NC/IO alias (the load queue README, "Vector
 range holds", describes the rows; the SQ enables `CURSOR_ONLY=1` so every entry
 tracks its older-VMT row while sector derivation and range overlap run only for
-the drain cursor, and registers the hold before the drain check).
+the drain cursor, and registers the hold before the drain check). The unknown
+overlap holds the cursor while its address and `is_mmio` mature; the conservative
+NC/IO hold then continues without changing the forwarding address.
 Cached and buffered Normal entries require commit; precise uncached entries require ROB-head
 permission and the shield.
 Entry, ordering and FIFO checks prepare launch and cursor completion before

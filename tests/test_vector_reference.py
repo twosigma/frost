@@ -413,11 +413,13 @@ def test_crypto_program_negative_control(tmp_path: Path) -> None:
 def test_perf_timer_has_symmetric_compiled_intervals(
     keep_shared_timer: bool, tmp_path: Path
 ) -> None:
-    """Both calls share one compiled interval; removing noinline is detected."""
+    """Both calls share one compiled interval; forcing inline is detected."""
     bench = APPS_DIR / "vec_perf_bench"
     source = (bench / "bench.c").read_text()
     if not keep_shared_timer:
-        source = source.replace("__attribute__((noinline)) ", "")
+        source = source.replace(
+            "__attribute__((noinline)) ", "__attribute__((always_inline)) inline "
+        )
     candidate = tmp_path / "bench.c"
     candidate.write_text(source)
     assembly = tmp_path / "bench.s"

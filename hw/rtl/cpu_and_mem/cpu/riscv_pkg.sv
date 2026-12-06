@@ -2480,8 +2480,8 @@ package riscv_pkg;
     logic is_vmem;
   } id_dispatch_ctrl_t;
 
-  // Instruction-only vector exception classes. Carry these with the decoded
-  // bundle; vill, LMUL legality and vstart are still sampled at dispatch.
+  // Instruction-only vector exception classes used by the equivalence checks.
+  // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
   function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
                                                          input logic vector_enabled);
@@ -2503,6 +2503,15 @@ package riscv_pkg;
     vector_exception_checks = {
       restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
     } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
+  endfunction
+
+  // Only restart eligibility needs instruction-bit classification before the
+  // queue. The vill and arithmetic classes use the registered operation.
+  function automatic logic vector_restart_forbidden(input from_id_to_ex_t d,
+                                                    input logic vector_enabled);
+    logic [2:0] checks;
+    checks = vector_exception_checks(d, vector_enabled);
+    vector_restart_forbidden = checks[2];
   endfunction
 
   // Control-flow feedback consumed by the front-end.
