@@ -137,12 +137,13 @@ owned: depth 8
 streamowned: mode prove
 streamowned: depth 8
 streamsnap: mode prove
-streamsnap: depth 3
+streamsnap: depth 8
 localschedule: depth 80
 ~covermode: timeout 1200
 # Measured locally at 1,105 s at depth 80; allow 3,600 s for slower CI runners.
 coh_l1d_local_control_bmc: timeout 3600
-streamsnap: timeout 600
+streamsnap: timeout 1800
+streamowned: timeout 1320
 covermode: mode cover
 covermode: depth 80
 covermode: timeout 600
@@ -304,6 +305,7 @@ zrequestcover: vcd_sim on
 # stream BMCs are.
 answer: depth 20
 answer: timeout 3600
+coh_l1d_answer_bmc: timeout 6600
 streamanswer: depth 16
 
 perfretime: mode prove
@@ -520,19 +522,22 @@ payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c
 payloadhold: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 payloadhold: select -assert-count 5 t:$check r:FLAVOR=assert %i
 # The snapshot ownership task proves absorbed-PutM ownership disjointness by
-# 3-step induction using only the read ownership lemmas.
+# 8-step induction using the read ownership and array progress lemmas.
 streamsnap: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
 streamsnap: select -assert-count 29 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
 streamsnap: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
+streamsnap: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
+streamsnap: chformal -assert2assume c:p_read_array_*
 streamsnap: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d
 streamsnap: select -assert-count 53 t:$check r:FLAVOR=assert %i
 streamsnap: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
 unbounded: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert2assume c:p_prefetch_conflict_split
 # The stream ownership task proves the read ownership lemmas, the selected
-# read's kind, the hit path's shadow rules and the captured grant class by
-# 8-step induction and assumes nothing from this task. The snapshot ownership
-# task proves absorbed-PutM ownership by 3-step induction using only those facts.
+# read's kind, the hit path's shadow rules, the captured grant class and the
+# four array progress lemmas by 8-step induction and assumes nothing from this
+# task. The snapshot ownership task proves absorbed-PutM ownership by 8-step
+# induction using only those facts.
 # The request endpoints' own checks run in their proofs.
 unbounded: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
 unbounded: select -assert-count 29 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
@@ -542,6 +547,8 @@ unbounded: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadow
 unbounded: select -assert-count 16 c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert2assume c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
 unbounded: chformal -assert -remove c:p_local_*
+unbounded: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
+unbounded: chformal -assert -remove c:p_read_array_*
 unbounded: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert2assume c:p_snapshot_absorbed_clean
 # The same task's array lemmas tie the array's reply to the controller phase,
@@ -671,8 +678,10 @@ local: chformal -assert -remove c:p_local_probe_data
 # owner or sector tasks.
 owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind %u %u %u %u %u %u %u %u %u %u %u %u %d
 owned: select -assert-count 31 t:$check r:FLAVOR=assert %i
-streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
-streamowned: select -assert-count 45 t:$check r:FLAVOR=assert %i
+streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_read_array_* c:p_snap_active_sticky %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamowned: select -assert-count 50 t:$check r:FLAVOR=assert %i
+streamowned: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
+streamowned: select -assert-count 1 c:p_snap_active_sticky t:$check %i r:FLAVOR=assert %i
 streamowned: select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i
 streamowned: select -assert-count 1 c:p_owned_shadow_kind t:$check %i r:FLAVOR=assert %i
 streamowned: select -assert-count 5 c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u t:$check %i r:FLAVOR=assert %i

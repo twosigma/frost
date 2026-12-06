@@ -41,7 +41,10 @@
  * window can publish on word 0 alone when the request permits realignment.
  * Complete entry or predicted windows require word 1 as well. The registered
  * word-1 certificate lets F1 retain a complete prediction when both words
- * are present. Sequential streams realign after their entry line. Retargeted fills
+ * are present. Sequential streams realign after their entry line. A retarget
+ * drops an unstarted demand fill but permits a cached next-line hint from a
+ * ready window when the target window does not need its slot. Victim copies
+ * wait until the redirected ask is registered. Retargeted fills
  * complete into their slots because the line port cannot abort. Invalidation
  * discards pending fills so pre-fence.i data cannot revalidate a slot.
  *
@@ -790,15 +793,23 @@ module fetch_provider #(
   // uncontended. Prioritize the window's own line, then the other parity.
   // A copy waits for its slot's pending eviction. A fill also waits if that
   // eviction holds the wanted line, which can be copied once stored.
-  // Suppress fills and copies on i_retarget (when ask_pa0_q / cand_line_q
-  // still hold the abandoned pre-redirect PC while the new target loads) and
-  // on i_invalidate (when cache validity is clearing at the same edge).
+  // A redirect abandons a missing demand line. A permitted next-line hint
+  // from a ready cached window can still launch in the slot the new window
+  // does not need. This retains useful code for later calls or fall-through
+  // without occupying a slot needed by the target. A straddling target needs both slots.
+  // Victim copies remain suppressed during a redirect. Invalidation suppresses
+  // both demand and speculative fills and copies.
   logic [1:0] want_cand, want_fill, copy_now;
+  logic [1:0] retarget_candidate_ok;
   logic [1:0] copy_reg_ok;
   logic [1:0] copy_base;
   always_comb begin
     for (int p = 0; p < 2; p++) begin
-      want_cand[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
+      retarget_candidate_ok[p] = !i_retarget ||
+          (CACHED_PROVIDER && o_instr_valid && !cand_is_line0[p] && !fill_straddle &&
+           ask_after_ok_q && cand_present[p ^ 1] && i_pa_valid && !i_fault0 &&
+           !(&i_pa0[OffsetBits-1:2]) && i_pa0[OffsetBits] != 1'(p));
+      want_cand[p] = ask_pa_valid_q && retarget_candidate_ok[p] && !i_invalidate &&
           (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !cand_present[p] && !fill_busy_q[p];
       want_fill[p] = want_cand[p] && !vs_hit[p] &&
@@ -822,7 +833,7 @@ module fetch_provider #(
   logic [1:0] copy_now_ref;
   always_comb begin
     copy_now_ref = '0;
-    if (!DIRECT_LOOKUP && !i_line_resp_valid && !i_invalidate) begin
+    if (!DIRECT_LOOKUP && !i_line_resp_valid && !i_invalidate && !i_retarget) begin
       if (want_cand[fill_line0[0]] && vs_hit[fill_line0[0]] && !ev_pending_q[fill_line0[0]])
         copy_now_ref[fill_line0[0]] = 1'b1;
       else if (want_cand[~fill_line0[0]] && vs_hit[~fill_line0[0]] && !ev_pending_q[~fill_line0[0]])

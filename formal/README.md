@@ -213,8 +213,8 @@ remaining-operation parts 70, 15, 5, 15 and 5 minutes, all at depth 31;
 minutes at depths 160 and 170. The full-line hold cover
 (`coh_l1d_full_hold_cover`) has 20 minutes at depth 80, and the store buffer
 contract task (`coh_l1d_buffer_contract_bmc`) 18 minutes at depth 30.
-`coh_l1d_answer_bmc` and `coh_l1d_stream_answer_bmc` have 60 minutes each at
-depths 20 and 16.
+`coh_l1d_answer_bmc` has 110 minutes at depth 20 and `coh_l1d_stream_answer_bmc`
+has 60 minutes at depth 16.
 `coh_l1d_stream_free_bmc` has 250 minutes and `coh_l1d_stream_bmc` 120 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
@@ -590,14 +590,14 @@ For each home-line width (`owned_prove`/`snapshot_prove`/`prove` for 64 bytes
 and `owned_prove_32`/`snapshot_prove_32`/`prove_32` for 32 bytes), three
 proofs read one model, and each assumes only facts that an earlier one proves:
 
-- `owned_prove` (8-step induction) proves the 45 read and local ownership
-  facts of `coh_l1d_stream_owned_prove` and five twin facts: only an owed twin
+- `owned_prove` (8-step induction) proves the 50 read, local ownership and
+  array-progress facts of `coh_l1d_stream_owned_prove` and five twin facts: only an owed twin
   runs `TwinOp`, and in its lookup and update phases; while a twin is owed only
   `TwinOp` or a probe leaves Idle; the owed twin's endpoint is live, installed
   and waiting in Done, and endpoint 0 then holds no atomic grant; local checks
   serve an AMO read or an SC; and only probes absorb or reply.
-- `snapshot_prove` (3-step induction) assumes those 50 facts and proves 79:
-  the 53 snapshot and absorbed-PutM assertions, the head-address and holder-zero
+- `snapshot_prove` (3-step induction) assumes those 55 facts and proves 78:
+  the 52 remaining snapshot and absorbed-PutM assertions, the head-address and holder-zero
   identities and 24 store-record and twin lemmas. The record lemmas restate
   the store buffer's own invariants on the outputs the controller reads (zero,
   twin, upper and full shapes, the last scalar's sector and a waiting twin).

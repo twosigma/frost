@@ -994,3 +994,61 @@ async def test_retarget_without_invalidate_suppresses_victim_copy(dut: Any) -> N
     await _wait_window(dut, new_pc)
     assert old_pc not in reqs, f"abandoned line {old_pc:#x} was fetched: {reqs}"
     assert new_pc in reqs
+
+
+async def _retarget_beside_present_line(
+    dut: Any, new_pc: int, retain: bool, *, source_ready: bool = True
+) -> None:
+    """Reach a permitted next-line hint exactly as the request redirects."""
+    await _setup(dut)
+    reqs: list[int] = []
+    cocotb.start_soon(_line_slave(dut, latency=4, log=reqs))
+    old_pc = DDR_BASE + 0x100
+    dut.i_line_after_ok.value = 0
+    _drive_pc(dut, old_pc)
+    await _wait_window(dut, old_pc)
+    assert int(dut.fill_busy_q.value) == 0
+    assert reqs == [old_pc]
+
+    # Register permission while the source line is present. Before its hint
+    # can occupy a slot, redirect to a window with the selected parity.
+    dut.i_line_after_ok.value = 1
+    if not source_ready:
+        dut.i_pipeline_stall.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 1
+    _drive_pc(dut, new_pc)
+    await Timer(1, unit="ns")
+    assert bool(int(dut.want_fill.value) & 2) == retain
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    dut.i_pipeline_stall.value = 0
+    await _wait_window(dut, new_pc)
+    assert (old_pc + LINE_BYTES in reqs) == retain, reqs
+    assert old_pc not in reqs[1:], reqs
+
+
+@cocotb.test()
+async def test_redirect_retains_next_line_in_spare_slot(dut: Any) -> None:
+    """A cached hint may use the slot the new demand window does not need."""
+    await _retarget_beside_present_line(dut, DDR_BASE + 0x200, retain=True)
+
+
+@cocotb.test()
+async def test_redirect_target_keeps_its_fill_slot(dut: Any) -> None:
+    """An old next-line hint must not delay the redirect target's own line."""
+    await _retarget_beside_present_line(dut, DDR_BASE + 0x220, retain=False)
+
+
+@cocotb.test()
+async def test_redirect_straddle_keeps_both_fill_slots(dut: Any) -> None:
+    """A target crossing a line needs both slots before any old hint."""
+    await _retarget_beside_present_line(dut, DDR_BASE + 0x21C, retain=False)
+
+
+@cocotb.test()
+async def test_redirect_without_ready_window_drops_hint(dut: Any) -> None:
+    """An abandoned presentation cannot start another speculative fill."""
+    await _retarget_beside_present_line(
+        dut, DDR_BASE + 0x200, retain=False, source_ready=False
+    )

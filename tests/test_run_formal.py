@@ -579,7 +579,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_rest_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep2_bmc"): 2700,
-    ("coherence_l1d", "coh_l1d_answer_bmc"): 3600,
+    ("coherence_l1d", "coh_l1d_answer_bmc"): 6600,
     ("coherence_l1d", "coh_l1d_stream_answer_bmc"): 3600,
     ("coherence_store_boundary", "bmc_four_control"): 3900,
     ("coherence_store_boundary", "bmc_four_value_0_w0"): 6300,
@@ -10528,7 +10528,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=9,
-        all_points=31351,
+        all_points=31773,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10538,7 +10538,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=301,
+        registers=302,
         clock="i_clk",
         paired_free=476,
         gold_only_free=109,
@@ -10551,7 +10551,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=12,
-        all_points=40268,
+        all_points=41400,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10561,7 +10561,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=338,
+        registers=339,
         clock="i_clk",
         paired_free=564,
         gold_only_free=52,
@@ -10574,7 +10574,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=14,
-        all_points=62326,
+        all_points=65210,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10584,7 +10584,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=440,
+        registers=441,
         clock="i_clk",
         paired_free=609,
         gold_only_free=56,
@@ -17077,11 +17077,11 @@ def test_l1d_grant_line_induction_contract() -> None:
         if token.startswith("c:")
     }
     stages = {
-        "owned_prove": ("8", 50, []),
-        "snapshot_prove": ("3", 79, ["owned"]),
+        "owned_prove": ("8", 55, []),
+        "snapshot_prove": ("3", 78, ["owned"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
-        "owned_prove_32": ("8", 50, []),
-        "snapshot_prove_32": ("3", 79, ["owned"]),
+        "owned_prove_32": ("8", 55, []),
+        "snapshot_prove_32": ("3", 78, ["owned"]),
         "prove_32": ("2", 26, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
@@ -18683,20 +18683,24 @@ def test_stream_owned_lemma_model_matches() -> None:
         "c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed"
     )
     assert [line for line in owned["[script]"] if assertion_command(line)] == [
-        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable}"
-        + " %u" * 18
-        + " %d",
-        "select -assert-count 45 t:$check r:FLAVOR=assert %i",
+        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable} "
+        "c:p_read_array_* c:p_snap_active_sticky" + " %u" * 20 + " %d",
+        "select -assert-count 50 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i",
+        "select -assert-count 1 c:p_snap_active_sticky t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_owned_shadow_kind t:$check %i r:FLAVOR=assert %i",
         f"select -assert-count 5 {stable} %u %u %u %u t:$check %i r:FLAVOR=assert %i",
     ]
-    # The snapshot ownership task assumes only the read ownership lemmas.
+    # The snapshot ownership task assumes only the read ownership and array
+    # progress lemmas.
     assert [line for line in snapshot["[script]"] if assertion_command(line)] == [
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "a:src=*coherence_request_endpoint.sv:* %i",
         f"select -assert-count 29 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i",
         f"chformal -assert2assume {lemmas}",
+        "select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_read_array_*",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d",
         "select -assert-count 53 t:$check r:FLAVOR=assert %i",
@@ -18737,7 +18741,7 @@ def test_stream_owned_lemma_model_matches() -> None:
     assert owned_options == {
         "mode": "prove",
         "depth": "8",
-        "timeout": "1200",
+        "timeout": "1320",
         "aigsmt": "boolector",
         "expect": "PASS",
     }
@@ -18746,8 +18750,8 @@ def test_stream_owned_lemma_model_matches() -> None:
     snap_options.setdefault("expect", "PASS")
     assert snap_options == {
         "mode": "prove",
-        "depth": "3",
-        "timeout": "600",
+        "depth": "8",
+        "timeout": "1800",
         "aigsmt": "boolector",
         "expect": "PASS",
     }
