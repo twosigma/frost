@@ -146,3 +146,4 @@
 - Proposed vector memory preparation overlap, successful per-page translation reuse, explicit register reservations, two live memory contexts and posted stores in the vector performance study, which guided their implementation and validation.
 - Added a header-only hart demand fast path to the coherent L2 home and an idle result bypass into the L1D grant register, trimming two cycles from L2-hit loads
 - Added `alulat_probe`, a dependent-ALU latency regression covering single-cycle ALU and shift chains and dual independent chains
+- Routed single-pulse profiling events onto `mhpmcounter3`–`mhpmcounter10`, mapped them to Linux `perf` stall and cache events in the device tree, and added `hpm_perf_event_test` and `perf_csr_half` coverage

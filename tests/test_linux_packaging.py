@@ -415,16 +415,29 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     # L1-icache-load-misses, LLC-load-misses and LLC-prefetch-misses events.
     assert "<0x0 0x13 0xffffffff 0xffffffff 0x08>," in dts
     assert "<0x0 0x14 0xffffffff 0xffffffff 0x40>," in dts
-    assert "<0x0 0x15 0xffffffff 0xffffffff 0x20>;" in dts
+    assert "<0x0 0x15 0xffffffff 0xffffffff 0x20>," in dts
     assert "<0x00010009 0x00010009 0x00000008>" in dts
     assert "<0x00010011 0x00010011 0x00000040>" in dts
-    assert "<0x00010015 0x00010015 0x00000020>;" in dts
+    assert "<0x00010015 0x00010015 0x00000020>," in dts
     assert "<0x00010009 0x00000000 0x00000013>" in dts
     assert "<0x00010011 0x00000000 0x00000014>" in dts
-    assert "<0x00010015 0x00000000 0x00000015>;" in dts
+    assert "<0x00010015 0x00000000 0x00000015>," in dts
     assert "0x00020003" not in dts
-    for event in (7, 8, 9, 10):
+    for event in (7, 10):
         assert f"<0x{event:08x} 0x{event:08x}" not in dts
+    # Profiling events (PERF_COUNTERS builds): raw selectors 0x100 + index on
+    # counters 3..10, the generic front-end and back-end stall events on the
+    # front-end bubble (0x102) and dispatch stall (0x101), L1I and L2 accesses
+    # (0x16a, 0x172), and L1D load misses on counter 7's permission misses.
+    assert "<0x0 0x100 0xffffffff 0xffffff00 0x7f8>;" in dts
+    assert "<0x00000008 0x00000008 0x000007f8>" in dts
+    assert "<0x00000009 0x00000009 0x000007f8>" in dts
+    assert "<0x00000008 0x00000000 0x00000102>" in dts
+    assert "<0x00000009 0x00000000 0x00000101>" in dts
+    assert "<0x00010001 0x00010001 0x00000080>" in dts
+    assert "<0x00010001 0x00000000 0x00000007>" in dts
+    assert "<0x00010008 0x00000000 0x0000016a>" in dts
+    assert "<0x00010010 0x00000000 0x00000172>;" in dts
 
 
 def test_both_trees_describe_the_sysreset_syscon_reboot() -> None:
