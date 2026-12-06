@@ -1632,7 +1632,7 @@ replacement jobs use complete task allowances, as listed above.
 
 The frontend jobs use explicit per-task SBY limits, matched by the runner's
 `SBY_TASK_TIMEOUT_OVERRIDES_S`. The following wall-time measurements came
-from container runs on 2026-12-01 through 2026-12-04, including the
+from container runs on 2026-12-01 through 2026-12-06, including the
 complete-window runs in the pinned image on 2026-12-03. Each row gives the
 larger of the recorded measurements; the records under
 `tests/fixtures/ci_formal_budgets/measurements/` keep every observation and
@@ -1659,7 +1659,7 @@ assertion and bounded depth is retained.
 | `fetch_shadow_capture` | `cover` | 21.24 | 60 |
 | `fetch_shadow_capture` | `cover_direct` | 20.89 | 60 |
 | `fetch_shadow_capture` | `prove` | 141.34 | 360 |
-| `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
+| `fetch_shadow_capture` | `prove_direct` | 102.44 | 240 |
 | `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
 | `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
 | `fetch_shadow_capture` | `prove_pair` | 18.49 | 60 |
