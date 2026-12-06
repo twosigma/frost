@@ -44,6 +44,9 @@ module load_queue #(
     // i_cache_invalidate_index_lo (the SQ registers them) instead of from
     // i_cache_invalidate_addr here.
     parameter bit L0_STORE_INDEX_IN = 1'b0,
+    // The L0 writes a store one cycle after its launch, from a registered
+    // tag verdict (lq_l0_cache STORE_DEFER).
+    parameter bit L0_STORE_DEFER = 1'b0,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
     parameter bit ENABLE_SQ_FORWARD_FAST_PATH = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
@@ -3129,7 +3132,8 @@ module load_queue #(
       .DEPTH(L0_CACHE_DEPTH),
       .XLEN(XLEN),
       .HASH(L0_HASH),
-      .PRE_INDEX(L0_HASH)
+      .PRE_INDEX(L0_HASH),
+      .STORE_DEFER(L0_STORE_DEFER)
   ) u_l0_cache (
       .i_clk  (i_clk),
       .i_rst_n(i_rst_n),

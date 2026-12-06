@@ -15,7 +15,10 @@
 """Check the L0 load cache against a direct-mapped Python model.
 
 FROST_TEST_L0_HASH=1 models the HASH index: bits [2:0] of the dword index
-take the three lowest tag bits by XOR.
+take the three lowest tag bits by XOR. FROST_TEST_L0_DEFER=1 models
+STORE_DEFER: the store port registers a verdict (update, clear or nothing)
+and applies it on the next edge, and a lookup misses on a pending store's
+dword.
 """
 
 import os
@@ -35,6 +38,9 @@ def l0_index(address: int, depth: int) -> int:
     return index
 
 
+DEFER = os.environ.get("FROST_TEST_L0_DEFER") == "1"
+
+
 @cocotb.test()
 async def test_capacity_and_coherence(dut: Any) -> None:
     """Fill and read back every index, clear each DMA line, then run random traffic."""
@@ -42,6 +48,8 @@ async def test_capacity_and_coherence(dut: Any) -> None:
     rng = random.Random(0xCA_C4E)
     Clock(dut.i_clk, 10, unit="ns").start()
     entries: dict[int, tuple[int, int]] = {}
+    # STORE_DEFER: the registered verdict (kind, index, dword, data, strobe).
+    pending: list[tuple[str, int, int, int, int] | None] = [None]
     dut.i_rst_n.value = 0
     for name in (
         "i_lookup_addr",
@@ -113,12 +121,16 @@ async def test_capacity_and_coherence(dut: Any) -> None:
         hit = hit and (
             line is None or l0_index(line, depth) // 4 != l0_index(lookup, depth) // 4
         )
+        held = pending[0]
+        hit = hit and (held is None or held[2] != lookup // 8)
         assert bool(dut.o_lookup_hit.value) == hit, f"lookup {lookup:#x}, saved={saved}"
         if hit:
             assert saved is not None
             assert int(dut.o_lookup_data.value) == saved[1]
         await RisingEdge(dut.i_clk)
-        if flush:
+        if DEFER:
+            defer_edge(fill, invalidates, line, flush, store, kill)
+        elif flush:
             entries.clear()
         else:
             if update_store:
@@ -147,6 +159,84 @@ async def test_capacity_and_coherence(dut: Any) -> None:
                     if index // 4 == l0_index(line, depth) // 4:
                         del entries[index]
         await FallingEdge(dut.i_clk)
+
+    def defer_edge(
+        fill: tuple[int, int] | None,
+        invalidates: tuple[int | None, int | None],
+        line: int | None,
+        flush: bool,
+        store: tuple[int, int, int] | None,
+        kill: bool,
+    ) -> None:
+        """Apply one clock edge of the STORE_DEFER cache to the model."""
+        held = pending[0]
+        updating = held is not None and held[0] == "update"
+        clearing = held is not None and held[0] == "clear"
+        fill_now = fill is not None and not kill and not updating
+        verdict = None
+        if invalidates[0] is not None and not flush:
+            address = invalidates[0]
+            strobe = store[2] if store else 0
+            index, dword = l0_index(address, depth), address // 8
+            line_same = line is not None and l0_index(line, depth) // 4 == index // 4
+            inv2_same = (
+                invalidates[1] is not None and l0_index(invalidates[1], depth) == index
+            )
+            fill_same = (
+                fill_now and fill is not None and l0_index(fill[0], depth) == index
+            )
+            unknown = inv2_same or (
+                fill_same and fill is not None and fill[0] // 8 == dword
+            )
+            if held is not None and updating and held[1] == index:
+                known = held[2] == dword
+            elif held is not None and clearing and held[1] == index:
+                known = False
+            else:
+                known = index in entries and entries[index][0] == dword
+            hit = not line_same and not unknown and not fill_same and known
+            update = (
+                not line_same
+                and not inv2_same
+                and (strobe == 255 or (strobe != 0 and hit))
+            )
+            if update:
+                verdict = ("update", index, dword, store[1] if store else 0, strobe)
+            elif unknown or hit:
+                verdict = ("clear", index, dword, 0, 0)
+        if flush:
+            entries.clear()
+        else:
+            if held is not None and updating:
+                _, index, dword, data, strobe = held
+                mask = sum(
+                    255 << (8 * lane) for lane in range(8) if strobe & (1 << lane)
+                )
+                prior = entries.get(index)
+                assert strobe == 255 or (prior is not None and prior[0] == dword)
+                previous = prior[1] if prior is not None and prior[0] == dword else 0
+                entries[index] = (dword, (previous & ~mask) | (data & mask))
+            elif fill_now and fill is not None:
+                entries[l0_index(fill[0], depth)] = (fill[0] // 8, fill[1])
+            if held is not None and clearing:
+                _, index, dword, _, _ = held
+                replaced = (
+                    fill_now
+                    and fill is not None
+                    and l0_index(fill[0], depth) == index
+                    and fill[0] // 8 != dword
+                )
+                if not replaced:
+                    entries.pop(index, None)
+            if invalidates[1] is not None:
+                index = l0_index(invalidates[1], depth)
+                if index in entries and entries[index][0] == invalidates[1] // 8:
+                    del entries[index]
+            if line is not None:
+                for index in list(entries):
+                    if index // 4 == l0_index(line, depth) // 4:
+                        del entries[index]
+        pending[0] = verdict
 
     # No two indexes may alias. At 256 entries this checks that address bit 10,
     # the top index bit, keeps the two halves apart.
@@ -209,6 +299,30 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             kill=rng.randrange(8) == 0,
         )
         await cycle(address)
+    # Back to back on four indexes and their aliases: stores, fills and
+    # invalidations of one entry in consecutive cycles.
+    near = [
+        base + index * 8 + alias * depth * 8
+        for base in (0x8000_0000,)
+        for index in (0, 1, 8, 9)
+        for alias in range(3)
+    ]
+    for _ in range(4000):
+        address = rng.choice(near)
+        other = rng.choice(near)
+        inv2 = rng.choice(near) if rng.randrange(6) == 0 else None
+        await cycle(
+            rng.choice((address, other)),
+            (rng.choice(near), rng.getrandbits(64)) if rng.randrange(2) else None,
+            (None, inv2),
+            None,
+            rng.choice(near) if rng.randrange(10) == 0 else None,
+            flush=rng.randrange(200) == 0,
+            store=(address, rng.getrandbits(64), rng.choice((0, 255, rng.randrange(256))))
+            if rng.randrange(3)
+            else None,
+            kill=rng.randrange(8) == 0,
+        )
 
 
 @cocotb.test()
@@ -281,13 +395,32 @@ async def test_fill_collision_priorities(dut: Any) -> None:
     original = 0x0123456789ABCDEF
     await step(fill_valid=1, fill_write=1, fill_addr=address, fill_data=original)
     await step(fill_addr=address + 8, fill_data=0x11223344)
-    await step(
-        fill_data=0xDEADBEEF,
-        invalidate_valid=1,
-        invalidate_addr=address,
-        store_data=0xFEDCBA9876543210,
-        store_strb=0xA5,
-    )
+    if DEFER:
+        # The deferred write owns the RAM port in the cycle after the launch.
+        await step(
+            fill_valid=0,
+            fill_write=0,
+            invalidate_valid=1,
+            invalidate_addr=address,
+            store_data=0xFEDCBA9876543210,
+            store_strb=0xA5,
+        )
+        assert not int(dut.o_lookup_hit.value), "A pending store's dword must miss"
+        await step(
+            fill_valid=1,
+            fill_write=1,
+            fill_data=0xDEADBEEF,
+            invalidate_valid=0,
+            store_strb=0,
+        )
+    else:
+        await step(
+            fill_data=0xDEADBEEF,
+            invalidate_valid=1,
+            invalidate_addr=address,
+            store_data=0xFEDCBA9876543210,
+            store_strb=0xA5,
+        )
     await step(fill_valid=0, fill_write=0, invalidate_valid=0, store_strb=0)
     assert int(dut.o_lookup_hit.value)
     mask = 0xFF00FF0000FF00FF

@@ -64,6 +64,7 @@ adapter wiring.
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
 | `L0_HASH` | 0 | Hashed LQ L0 index (load queue README, L0 cache); FROST sets it with Normal read caching |
+| `L0_STORE_DEFER` | 0 | Deferred LQ L0 store write (load queue README, L0 cache); FROST sets it with Normal read caching |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |
 | `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, exports `o_vcfg_commit` and `o_vcfg_in_flight`, and passes `VECTOR` to `load_queue` for vector low-BRAM store invalidations (`i_vec_inval_*`) |

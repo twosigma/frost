@@ -8,6 +8,9 @@ cover_256
 bmc_hash
 cover_hash
 bmc_256_hash
+bmc_defer
+cover_defer
+bmc_256_defer
 
 [options]
 bmc: mode bmc
@@ -28,6 +31,12 @@ cover_hash: mode cover
 cover_hash: depth 12
 bmc_256_hash: mode bmc
 bmc_256_hash: depth 8
+bmc_defer: mode bmc
+bmc_defer: depth 8
+cover_defer: mode cover
+cover_defer: depth 12
+bmc_256_defer: mode bmc
+bmc_256_defer: depth 8
 
 [engines]
 smtbmc boolector
@@ -46,6 +55,9 @@ cover_256: chparam -set DEPTH 256 lq_l0_cache
 bmc_hash: chparam -set DEPTH 128 -set HASH 1 lq_l0_cache
 cover_hash: chparam -set DEPTH 128 -set HASH 1 lq_l0_cache
 bmc_256_hash: chparam -set DEPTH 256 -set HASH 1 lq_l0_cache
+bmc_defer: chparam -set DEPTH 128 -set HASH 1 -set STORE_DEFER 1 lq_l0_cache
+cover_defer: chparam -set DEPTH 128 -set HASH 1 -set STORE_DEFER 1 lq_l0_cache
+bmc_256_defer: chparam -set DEPTH 256 -set HASH 1 -set STORE_DEFER 1 lq_l0_cache
 hierarchy -top lq_l0_cache
 script free_undefined.ys
 prep -top lq_l0_cache

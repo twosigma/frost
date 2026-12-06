@@ -17,6 +17,7 @@ prove_port1_amo port1_amo smt_mode
 cover_port1_amo port1_amo smt_mode
 bmc_cut cutq smt_mode
 bmc_l0_hash queue l0_hash smt_mode
+bmc_l0_defer queue l0_defer smt_mode
 
 [options]
 # Allowances are about 2.2 times each task's time on a development host
@@ -28,6 +29,7 @@ bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000
 bmc_cut: timeout 600
 bmc_l0_hash: timeout 1800
+bmc_l0_defer: timeout 1800
 cover: timeout 600
 cover_depth14: timeout 1500
 cover_no_prepare_busy: timeout 600
@@ -61,6 +63,8 @@ bmc_cut: mode bmc
 bmc_cut: depth 10
 bmc_l0_hash: mode bmc
 bmc_l0_hash: depth 10
+bmc_l0_defer: mode bmc
+bmc_l0_defer: depth 10
 prove_pre_match: depth 3
 prove_cached_slots: mode prove
 prove_cached_slots: depth 2
@@ -111,6 +115,7 @@ probe_launch: chparam -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 loa
 core_config: chparam -set MEM_RESPONSE_ERRORS 1 -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set REGISTERED_SECTOR_MATCH 1 -set VECTOR 1 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set PREISSUE_CANDIDATES 1 -set PREISSUE_SEL_WIDTH 3 load_queue
 port1_amo: chparam -set DEPTH 4 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set L0_CACHE_DEPTH 8 load_queue
 l0_hash: chparam -set L0_HASH 1 load_queue
+l0_defer: chparam -set L0_HASH 1 -set L0_STORE_DEFER 1 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
 ~port1_amo: prep -top load_queue

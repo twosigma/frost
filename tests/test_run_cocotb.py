@@ -4015,11 +4015,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for depth in (8, 128, 512)
     },
+    **{
+        f"lq_l0_cache_{depth}_defer": CocotbRunConfig(
+            python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
+            hdl_toplevel_module="lq_l0_cache",
+            description=f"{depth}-entry hashed L0 load cache with the deferred store write",
+            verilator_extra_args=(f"-GDEPTH={depth}", "-GHASH=1", "-GSTORE_DEFER=1"),
+            extra_env=(
+                ("FROST_TEST_L0_DEPTH", str(depth)),
+                ("FROST_TEST_L0_HASH", "1"),
+                ("FROST_TEST_L0_DEFER", "1"),
+            ),
+        )
+        for depth in (8, 128, 512)
+    },
     "load_queue_l0_hash": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description="Load-queue behavior with the hashed L0 index",
         verilator_extra_args=("-GL0_HASH=1",),
+    ),
+    "load_queue_l0_defer": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
+        hdl_toplevel_module="load_queue",
+        description="Load-queue behavior with the hashed L0 index and deferred store write",
+        verilator_extra_args=("-GL0_HASH=1", "-GL0_STORE_DEFER=1"),
     ),
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
@@ -7690,7 +7710,11 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
         "lq_l0_cache_8_hash",
         "lq_l0_cache_128_hash",
         "lq_l0_cache_512_hash",
+        "lq_l0_cache_8_defer",
+        "lq_l0_cache_128_defer",
+        "lq_l0_cache_512_defer",
         "load_queue_l0_hash",
+        "load_queue_l0_defer",
     ):
         if "--assert" not in _config.verilator_extra_args:
             TEST_REGISTRY[_name] = replace(

@@ -2744,6 +2744,7 @@ FORMAL_TARGETS = [
             "cover_core_config",
             "bmc_cut",
             "bmc_l0_hash",
+            "bmc_l0_defer",
         ),
     ),
     FormalTarget(
@@ -2840,7 +2841,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_l0_cache.sby",
         "L0 load-cache data and DMA invalidation at 128 and 256 entries, "
-        "direct-mapped and with the hashed index",
+        "direct-mapped, with the hashed index and with the deferred store write",
         tasks=(
             "bmc",
             "prove",
@@ -2851,6 +2852,9 @@ FORMAL_TARGETS = [
             "bmc_hash",
             "cover_hash",
             "bmc_256_hash",
+            "bmc_defer",
+            "cover_defer",
+            "bmc_256_defer",
         ),
     ),
     FormalTarget(
@@ -5988,6 +5992,7 @@ SBY_TASKS = [
         "Load queue registered cut compare from reset under the L1D's cut contract",
     ),
     ("bmc_l0_hash", "Load queue bounded checking with the hashed L0 index"),
+    ("bmc_l0_defer", "Load queue bounded checking with the deferred L0 store write"),
     ("prove_alignment", "Unbounded mixed-width tracker and physical FU alignment"),
     ("prove_alignment_direct", "Unbounded direct multiply completion alignment"),
     ("prove_direct_fallback", "Unbounded direct full-width fallback control"),
@@ -6138,6 +6143,9 @@ SBY_TASKS = [
     ("bmc_hash", "Bounded checking with a 128-entry hashed-index L0 cache"),
     ("cover_hash", "Cover checking with a 128-entry hashed-index L0 cache"),
     ("bmc_256_hash", "Bounded checking with a 256-entry hashed-index L0 cache"),
+    ("bmc_defer", "Bounded checking with a 128-entry L0 cache and deferred store writes"),
+    ("cover_defer", "Cover checking with a 128-entry L0 cache and deferred store writes"),
+    ("bmc_256_defer", "Bounded checking with a 256-entry L0 cache and deferred store writes"),
     (
         "bmc_trusted",
         "Bounded checking with allocation trusted to dispatch, as the core builds it",

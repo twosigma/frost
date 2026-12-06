@@ -30,6 +30,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `L0_CACHE_DEPTH` | `riscv_pkg::LqL0Depth` (128) | L0 entries (see [L0 cache](#l0-cache)) |
 | `L0_HASH` | 0; 1 in the core with Normal caching | Hashed L0 index (see [L0 cache](#l0-cache)) |
 | `L0_STORE_INDEX_IN` | 0; `L0_HASH` in the core | The store port's hashed index bits come from the SQ (`i_cache_invalidate_index_lo`) |
+| `L0_STORE_DEFER` | 0; 1 in the core with Normal caching | The L0 writes a store one cycle after its launch (see [L0 cache](#l0-cache)) |
 | `ENABLE_L0_FAST_PATH` | 1 | Complete loads from the L0 |
 | `ENABLE_SQ_FORWARD_FAST_PATH` | 0; 1 in the core | Complete loads by store-to-load forwarding. With 0, a load that overlaps an older store waits for it to drain |
 | `PREPARE_LOAD_WHILE_BUSY` | `riscv_pkg::PrepareLoadWhileBusy` (1) | Stage the next load while the memory port is busy |
@@ -518,6 +519,19 @@ the L0 (the staged load, each cached slot and the fast snapshot, the AMO
 write) has a three-bit register beside it with the hashed bits, and the SQ
 registers the store's bits with its write address, so no hash logic sits on
 the lookup, fill or store paths.
+
+With `L0_STORE_DEFER` (the core sets it with Normal caching,
+`riscv_pkg::NormalLqL0StoreDefer`) the L0 writes a store one cycle after its
+launch. The launch cycle reads and compares the store's tag and registers a
+verdict: update (a full dword, or a partial store that hits), clear (a
+same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
+leaves its state unknown) or nothing (the entry holds another dword or none).
+The next cycle applies the verdict through the store port, so every store
+term at an L0 LUTRAM write port or valid bit comes from a register, and the
+store's tag hit no longer selects the write address of every LUTRAM bank. A
+lookup of the store's dword misses in both cycles. A pending update also
+answers the coherence line query, and a cbo.zero block clear stays in the
+launch cycle.
 
 A memory response fills its line with the whole beat, except on a full-flush
 cycle, when the response is being drained (apart from the partial-flush case

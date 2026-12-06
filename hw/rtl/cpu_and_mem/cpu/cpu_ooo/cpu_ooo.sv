@@ -2809,6 +2809,8 @@ module cpu_ooo #(
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
       // Cacheable normal memory (the coherent hierarchy) hashes the L0 index.
       .L0_HASH(CACHE_NORMAL_MEMORY && riscv_pkg::NormalLqL0Hash),
+      // ... and writes a store into the L0 a cycle after its launch.
+      .L0_STORE_DEFER(CACHE_NORMAL_MEMORY && riscv_pkg::NormalLqL0StoreDefer),
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),

@@ -1698,6 +1698,9 @@ package riscv_pkg;
   // bits above the page offset into its dword-in-block bits (lq_l0_cache
   // HASH): one page offset in up to eight pages takes eight entries.
   localparam bit NormalLqL0Hash = 1'b1;
+  // With cacheable normal memory a store writes the L0 one cycle after its
+  // launch, from its registered tag verdict (lq_l0_cache STORE_DEFER).
+  localparam bit NormalLqL0StoreDefer = 1'b1;
 
   // DMA sequencer lock count (frost_cluster_cache NUM_DMA_LOCK), mirrored
   // by lq_coherence_port. A write holds a lock from admission until the

@@ -45,6 +45,8 @@ module tomasulo_wrapper #(
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     // Hashed LQ L0 index (lq_l0_cache HASH).
     parameter bit L0_HASH = 1'b0,
+    // Deferred LQ L0 store write (lq_l0_cache STORE_DEFER).
+    parameter bit L0_STORE_DEFER = 1'b0,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
     // INT_RS issues a dependent operation in the cycle after its ALU producer
     // (reservation station B2B_WAKEUP).
@@ -4401,6 +4403,7 @@ module tomasulo_wrapper #(
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
       .L0_HASH(L0_HASH),
       .L0_STORE_INDEX_IN(L0_HASH),
+      .L0_STORE_DEFER(L0_STORE_DEFER),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
       .CACHED_BASE(CACHED_BASE),
