@@ -1681,10 +1681,16 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast
             timeout_minutes: 290
+          # Keep array progress separate so both sets of runner allowances
+          # fit with setup below 80% of their job limits.
+          - shard: Coherence array progress
+            budget_convention: allowances
+            pytest_filter: coherence_array_progress
+            timeout_minutes: 215
           - shard: Coherence store lookup banks
             budget_convention: measured
-            pytest_filter: coherence_array_progress or coherence_store_bank
-            timeout_minutes: 152
+            pytest_filter: coherence_store_bank
+            timeout_minutes: 250
           # The coherent array's equivalence with its reference array: one-way
           # and hit-port tasks in a 180-minute job; four-way block-RAM tasks
           # (165 minutes of allowances) in a 225-minute job; four-way UltraRAM
@@ -1796,11 +1802,15 @@ jobs:
             budget_convention: measured
             pytest_filter: coh_l1d_multi_store_bmc
             timeout_minutes: 170
-          # Including ten minutes of setup, grant task allowances use 78.00%
-          # of the 200-minute job and 77.58% of the 330-minute job.
+          # Preserve the shared grant task's allowance separately from the
+          # endpoint partitions, with setup below 80% of each job limit.
           - shard: Coherence L1D multi-endpoint grant
             budget_convention: allowances
-            pytest_filter: coh_l1d_multi_grant_ and not coh_l1d_multi_grant_ep1_bmc
+            pytest_filter: coh_l1d_multi_grant_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D grant endpoints
+            budget_convention: allowances
+            pytest_filter: coh_l1d_multi_grant_ep and not coh_l1d_multi_grant_ep1_bmc
             timeout_minutes: 200
           - shard: Coherence L1D grant endpoint 1
             budget_convention: allowances
@@ -1829,12 +1839,19 @@ jobs:
             budget_convention: measured
             pytest_filter: coh_l1d_multi_data2 or coh_l1d_multi_data3
             timeout_minutes: 330
-          # The payload and grant tasks have 276 minutes of allowances in
-          # total and the four-way data task 250 minutes.
+          # The store payload BMC allows 30 minutes; with ten minutes of
+          # setup it stays below 80% of its 55-minute job.
+          - shard: Coherence L1D data store payload
+            budget_convention: allowances
+            pytest_filter: coh_l1d_store_payload_bmc
+            timeout_minutes: 55
+          # The remaining store tasks allow 255 minutes; with ten minutes
+          # of setup they stay below 80% of their 350-minute job.
           - shard: Coherence L1D data stores
             budget_convention: allowances
-            pytest_filter: coh_l1d_store_
-            timeout_minutes: 360
+            pytest_filter: coh_l1d_store_ and not coh_l1d_store_payload_bmc
+            timeout_minutes: 350
+          # The four-way data task allows 250 minutes.
           - shard: Coherence L1D four-way data
             budget_convention: measured
             pytest_filter: coh_l1d_ways_data
@@ -1905,11 +1922,12 @@ jobs:
               coh_l1d_withdraw_full_cover
             timeout_minutes: 340
           # The full-line hold and credit covers and the store buffer contract
-          # check: 35 minutes of allowances.
+          # check: 38 minutes of allowances plus ten minutes of setup stay
+          # below 80% of the 65-minute job limit.
           - shard: Coherence L1D full-line holds
             budget_convention: measured
             pytest_filter: coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc
-            timeout_minutes: 50
+            timeout_minutes: 65
           # The same control and payload checks with absorbed puts withdrawn
           # (WITHDRAW_ABSORBED_W, as MEMORY_LINK_STAGES sets it): each control
           # BMC has a job of its own; both payload BMCs share a third with
@@ -2036,7 +2054,7 @@ jobs:
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home
-            timeout_minutes: 105
+            timeout_minutes: 120
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
@@ -2131,7 +2149,7 @@ jobs:
             pytest_filter: >-
               coherence_store_boundary and
               (bmc_amo_other_c2b or bmc_amo_other_home_state)
-            timeout_minutes: 145
+            timeout_minutes: 180
           - shard: Store boundary AMO other home
             budget_convention: measured
             pytest_filter: coherence_store_boundary and bmc_amo_other_home_id
@@ -2341,19 +2359,26 @@ jobs:
               (load_queue_amo or lq_) and not
               (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)
             timeout_minutes: 105
+          # The backing-hit cover has its own job, including setup headroom.
+          - shard: Backing predictor cover
+            budget_convention: allowances
+            pytest_filter: predictor_fetch_contract_cover_backing
+            timeout_minutes: 35
           # Sum every task allowance plus ten minutes of setup below 80% of
           # each job limit; formal/README.md lists the measured task budgets.
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 270
+            timeout_minutes: 275
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
             timeout_minutes: 150
           - shard: Frontend and predictor
             budget_convention: allowances
-            pytest_filter: predictor_fetch_contract or test_predictor_mutations
+            pytest_filter: >-
+              (predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or
+              test_predictor_mutations
             timeout_minutes: 165
           # Four tasks at 600 seconds plus 600 seconds of setup fit below
           # 80% of this job's allowance.

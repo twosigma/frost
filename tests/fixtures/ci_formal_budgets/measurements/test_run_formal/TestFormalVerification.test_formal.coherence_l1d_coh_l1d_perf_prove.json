@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_perf_prove]": {
-    "seconds": 29.56,
-    "source": "ci-46098319719"
+    "seconds": 73.89,
+    "source": "recorded-local-fetch-cache-overlap",
+    "observations": [
+      {
+        "seconds": 29.56,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

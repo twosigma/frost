@@ -1,6 +1,24 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_cover]": {
-    "seconds": 18.753,
-    "source": "local-complete-fetch-windows-composed"
+    "seconds": 31.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 292995072,
+    "as_run_allowance_seconds": 60,
+    "run": "v1-formal-004",
+    "observations": [
+      {
+        "seconds": 13.14,
+        "source": "recorded-local"
+      },
+      {
+        "seconds": 23.34,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 297234432
+      },
+      {
+        "seconds": 18.753,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
   }
 }

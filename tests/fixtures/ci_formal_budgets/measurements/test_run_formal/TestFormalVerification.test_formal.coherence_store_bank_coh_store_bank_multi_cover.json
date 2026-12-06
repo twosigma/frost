@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_bank_coh_store_bank_multi_cover]": {
+    "seconds": 224.0,
+    "source": "recorded-local-fetch-cache-overlap"
+  }
+}
