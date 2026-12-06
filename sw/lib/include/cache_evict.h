@@ -47,18 +47,48 @@
 #define CACHE_L1D_WAY_BYTES (CACHE_L1D_BYTES / CACHE_L1D_WAYS)
 /* The L2 capacity of the build the program runs on: 2 MiB by default; the
  * VCU118 board build uses 4 MiB (build the program with FROST_L2_CACHE_BYTES
- * set, or -DCACHE_L2_BYTES=...). */
+ * set, or -DFROST_L2_CACHE_BYTES=...). */
 #ifndef CACHE_L2_BYTES
+#ifdef FROST_L2_CACHE_BYTES
+#define CACHE_L2_BYTES FROST_L2_CACHE_BYTES
+#else
 #define CACHE_L2_BYTES (2u * 1024u * 1024u)
 #endif
+#endif
+#if defined(FROST_L2_CACHE_BYTES) && CACHE_L2_BYTES != FROST_L2_CACHE_BYTES
+#error "Conflicting L2 capacities"
+#endif
 #define CACHE_L2_WAYS 4u
-/* Lines this far apart share an L2 set. */
+/* One physical-tag increment. Construct collisions across capacity boundaries. */
 #define CACHE_L2_WAY_BYTES (CACHE_L2_BYTES / CACHE_L2_WAYS)
 /* Lines of a set, not already cached and each touched with
  * cache_touch_line, that evict any line the set held: the first ways - 1
  * may take invalid ways, and then the tree pseudo-LRU replaces every way
  * within `ways` lines. */
 #define CACHE_EVICTING_LINES (2u * CACHE_L1D_WAYS - 1u)
+
+/* Keep candidate's physical tag and byte offset, replacing its set bits so
+ * it shares address's hashed L2 set. These test regions use 32-bit physical
+ * addresses and 64-byte L2 lines. A caller supplies a different tag
+ * within its allocated DDR region; a fixed way stride alone need not collide. */
+static inline uintptr_t frost_l2_collision_addr(uintptr_t address, uintptr_t candidate)
+{
+    uintptr_t index_mask = CACHE_L2_WAY_BYTES - 64u;
+    candidate = (candidate & ~index_mask) | (address & index_mask);
+    uint32_t changed = (uint32_t) (address ^ candidate);
+    for (uint32_t high = CACHE_L2_BYTES, low = CACHE_L2_WAY_BYTES / 2u; high != 0u && low >= 64u;
+         high <<= 1, low >>= 1) {
+        if (changed & high)
+            candidate ^= low;
+    }
+    return candidate;
+}
+
+/* Retain the original helper name for existing eviction fixtures. */
+static inline uintptr_t cache_l2_alias(uintptr_t address, uintptr_t candidate)
+{
+    return frost_l2_collision_addr(address, candidate);
+}
 
 /* Read the 32-byte line holding p, then hit it in the L1D, which makes it
  * its set's most recently used. p is 8-byte aligned and not in the line's
