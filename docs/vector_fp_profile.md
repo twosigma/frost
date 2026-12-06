@@ -24,9 +24,6 @@ seed 1, and zero register initialization. The container is
 GCC 16.2.0, Verilator 5.054, and cocotb 2.1.0. Each cocotb invocation starts
 with a clean build directory; compatible compiled models may be imported.
 
-Accompanying reproducibility metadata is in
-[vector_fp_profile.json](vector_fp_profile.json).
-
 The two-lane validation passed:
 
 - 79,560 SoftFloat executor cases across VLEN 128, 256, and 512 and both VRF

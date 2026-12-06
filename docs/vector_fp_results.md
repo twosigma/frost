@@ -10,9 +10,6 @@ Both retain two lanes and execute the same frozen benchmark image. The
 [implementation design](vector_fp_next.md) describes the shared F/D pipeline,
 the separate FP16 path, and instruction overlap.
 
-Reproducibility metadata is retained in
-[vector_fp_results.json](vector_fp_results.json).
-
 ## Shared arithmetic conclusions
 
 - All FP32, FP64, and widening FP16 workloads improve across VLEN 128, 256, and
