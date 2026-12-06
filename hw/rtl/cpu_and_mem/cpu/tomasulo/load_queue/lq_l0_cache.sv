@@ -174,7 +174,7 @@ module lq_l0_cache #(
   // An index from the address, or with PRE_INDEX its upper bits from the
   // address and bits [2:0] from the caller's register.
   function automatic logic [IndexWidth-1:0] port_index(input logic [XLEN-1:0] addr,
-                                                      input logic [2:0] pre_lo);
+                                                       input logic [2:0] pre_lo);
     port_index = l0_index(addr);
     if (PRE_INDEX) port_index[2:0] = pre_lo;
   endfunction
@@ -423,7 +423,7 @@ module lq_l0_cache #(
     end
   end
 `endif
-  assign lookup_hit_array = valid[lookup_index] && (&lookup_tag_groups);
+  assign lookup_hit_array   = valid[lookup_index] && (&lookup_tag_groups);
   // No same-cycle fill forwarding, for timing. A filled line is visible
   // on the next cycle.
   assign lookup_fill_bypass = 1'b0;
@@ -611,15 +611,18 @@ module lq_l0_cache #(
         && i_lookup_addr[XLEN-1:3] == f_fill_addr_q[XLEN-1:3]
         && !lookup_mmio
         && !(i_lookup_invalidate_valid
-             && l0_index(i_lookup_invalidate_addr) == l0_index(f_fill_addr_q))
-        && !(i_invalidate_line_valid
-             && line_index == (l0_index(f_fill_addr_q) >> 2))
-        && !(i_lookup_invalidate_valid && i_lookup_invalidate_block
-             && (lookup_inv_index >> 3) == (lookup_index >> 3))
-        && !(i_fill_valid
-             && fill_index == l0_index(f_fill_addr_q)
-             && i_fill_addr[(3+IndexWidth)+:TagWidth]
-                != f_fill_addr_q[(3+IndexWidth)+:TagWidth])) begin
+             && l0_index(
+            i_lookup_invalidate_addr
+        ) == l0_index(
+            f_fill_addr_q
+        )) && !(i_invalidate_line_valid && line_index == (l0_index(
+            f_fill_addr_q
+        ) >> 2)) && !(i_lookup_invalidate_valid && i_lookup_invalidate_block &&
+                      (lookup_inv_index >> 3) == (lookup_index >> 3)) &&
+            !(i_fill_valid && fill_index == l0_index(
+            f_fill_addr_q
+        ) &&
+            i_fill_addr[(3+IndexWidth)+:TagWidth] != f_fill_addr_q[(3+IndexWidth)+:TagWidth])) begin
       p_fill_then_hit : assert (o_lookup_hit);
       p_fill_data_preserved : assert (o_lookup_data == f_fill_data_q);
       cover_fill_then_hit : cover (o_lookup_hit && (o_lookup_data == f_fill_data_q));
@@ -663,8 +666,7 @@ module lq_l0_cache #(
   end
 
   always_comb begin
-    if (i_invalidate_line_valid &&
-        (lookup_index[IndexWidth-1:2] == line_index)) begin
+    if (i_invalidate_line_valid && (lookup_index[IndexWidth-1:2] == line_index)) begin
       p_dma_suppresses_same_cycle_lookup : assert (!o_lookup_hit);
     end
   end

@@ -5256,7 +5256,7 @@ module tomasulo_wrapper #(
       // L0 cache invalidation (to LQ)
 `endif
       .o_cache_invalidate_valid(sq_cache_invalidate_valid),
-      .o_cache_invalidate_addr (sq_cache_invalidate_addr),
+      .o_cache_invalidate_addr(sq_cache_invalidate_addr),
       .o_cache_invalidate_index_lo(sq_cache_invalidate_index_lo),
       .o_cache_invalidate_block(sq_cache_invalidate_block),
       .o_cache_store_writethrough(sq_cache_store_writethrough),

@@ -4008,7 +4008,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="lq_l0_cache",
             description=f"{depth}-entry L0 load cache with the hashed index (HASH)",
             verilator_extra_args=(f"-GDEPTH={depth}", "-GHASH=1"),
-            extra_env=(("FROST_TEST_L0_DEPTH", str(depth)), ("FROST_TEST_L0_HASH", "1")),
+            extra_env=(
+                ("FROST_TEST_L0_DEPTH", str(depth)),
+                ("FROST_TEST_L0_HASH", "1"),
+            ),
         )
         for depth in (8, 128, 512)
     },
