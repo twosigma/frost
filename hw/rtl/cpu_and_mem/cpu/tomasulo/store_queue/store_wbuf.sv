@@ -420,6 +420,11 @@ module store_wbuf #(
   always_comb begin
     assume (!i_sq_write_sc && !i_sq_write_is_mmio && i_sq_write_is_cached);
     if (i_sq_write_en) assume (f_ready_q && i_rst_n);
+    // Every write and load lies in the symbolic byte's 128-byte window, so
+    // entries, merges and conflicts meet it (the rest of an address only
+    // selects equal or unequal sectors, which this window covers).
+    if (i_sq_write_en) assume (i_sq_write_addr[XLEN-1:7] == f_addr[XLEN-1:7]);
+    if (i_check_capture_valid) assume (i_check_addr[XLEN-1:7] == f_addr[XLEN-1:7]);
     if (i_sq_write_en && i_sq_write_zero)
       assume (i_sq_write_byte_en == 8'hff && i_sq_write_addr[5:0] == 6'd0);
     assume (i_write_done == f_drain_q);

@@ -456,6 +456,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_error_cover"): 180,
     ("coherence_l1d", "coh_l1d_perf_prove"): 180,
     ("csr_file", "bmc"): 6900,
+    ("store_wbuf", "bmc_deep"): 14400,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 12600,
     ("vec_int_exec_mask", "bmc"): 600,
@@ -1808,7 +1809,7 @@ FORMAL_TARGETS = [
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
         "pending coverage and the L1D credit contract",
-        tasks=("bmc", "cover"),
+        tasks=("bmc", "bmc_deep", "cover"),
     ),
     FormalTarget(
         "sq_next_same.sby",
