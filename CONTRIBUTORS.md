@@ -145,3 +145,4 @@
 - Realigned sequential fetch at the fetch-line boundary (`f1_short_win` and F1 word-1 prediction veto) and added the `fetch_align_probe` regression and formal updates
 - Proposed vector memory preparation overlap, successful per-page translation reuse, explicit register reservations, two live memory contexts and posted stores in the vector performance study, which guided their implementation and validation.
 - Added a header-only hart demand fast path to the coherent L2 home and an idle result bypass into the L1D grant register, trimming two cycles from L2-hit loads
+- Added `alulat_probe`, a dependent-ALU latency regression covering single-cycle ALU and shift chains and dual independent chains

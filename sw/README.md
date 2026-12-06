@@ -288,6 +288,7 @@ can be debugged and where each one first stops.
 
 | App | Description |
 |-----|-------------|
+| `alulat_probe/` | Cycles per operation along chains of dependent adds, subtracts, logic operations, W forms and shifts; with `-DALULAT_LIMITS` (its CI entry) each chain, shifts included, must take at most 1.1 cycles per operation and two independent chains 1.05 |
 | `ad_fault_test/` | Sv39 A/D faults: after a live PTE's A or D bit is cleared and fenced, the next access that needs the bit must page-fault (the walker never sets A or D) |
 | `rva23_priv_test/` | RVA23 Sstvecd BASE patterns and Direct/Vectored dispatch, exact Sstvala trap values, Ssu64xl U-mode arithmetic, and Sscounterenw supervisor writes and counter access gates |
 | `rva23_vm_test/` | RVA23 Svade A/D matrix for S/U loads, stores and fetches, exact Sstvala page faults, and Ssccptr/Svinval ordered data/instruction remaps at all three Sv39 levels |
