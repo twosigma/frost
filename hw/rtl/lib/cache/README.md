@@ -384,8 +384,11 @@ Only the head installs. A Modified hit uses a tag-only lookup and the array's
 byte enables. A buffered successor can start its lookup after the head's
 masked update completes. Registered read demand gives a waiting data read a
 turn between store selections, including permission misses. Eligible demand
-load grants share that turn, as does a speculative grant that answers an
-attached demand load; an unattached speculative grant does not take it. When a
+load grants share that turn. A speculative grant that answers an attached
+demand load clears the turn only when the head store already holds a waiting
+grant and either another load grant is eligible or no read candidate waits;
+store lookups, look-ahead records, and unattached speculative grants leave the
+turn intact. When a
 waiting store grant competes with an eligible demand load grant (including a
 speculative endpoint that already has an attached demand load), a registered
 hold flag (`demand_load_grant_hold_q`) gives demand load grants priority for

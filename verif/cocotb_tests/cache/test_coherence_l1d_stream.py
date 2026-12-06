@@ -3106,8 +3106,8 @@ async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
 
 
 @cocotb.test()
-async def promoted_grant_discharges_read_owed_with_queued_read(dut: Any) -> None:
-    """Attached-load grant service discharges read_owed_q; an unattached prefetch does not."""
+async def promoted_grant_keeps_read_debt_without_waiting_store_grant(dut: Any) -> None:
+    """Keep read debt and store turn intact when no head store grant is waiting."""
     for attached in (True, False):
         b = AttachedMemory(dut)
         if b.endpoints < 4:
@@ -3172,11 +3172,13 @@ async def promoted_grant_discharges_read_owed_with_queued_read(dut: Any) -> None
         await b.set(i_r_ready=0)
 
         # Deliver the speculative grant while store_a installs so pf_ep runs
-        # next while read_owed_q and rd_candidate are both high.
+        # next while read_owed_q and rd_candidate are high and no head store
+        # grant is waiting. Neither attached nor unattached prefetch clears
+        # store_read_turn_q or read_owed_q, so hot beats store_b in both cases.
         await b.send_grant(pf_idx)
         saw_grant = False
         saw_attached_service = False
-        second_store_before_hot = None
+        hot_before_second_store = None
         hot_done = False
         second_store_done = False
         for _ in range(200):
@@ -3185,29 +3187,23 @@ async def promoted_grant_discharges_read_owed_with_queued_read(dut: Any) -> None
             if op == 2 and phase in (1, 2) and not saw_grant:
                 assert b.get("grant_ep_q") == pf_ep
                 assert b.get("read_owed_q") and b.get("rd_candidate")
+                assert not b.get("store_grant_head_waiting")
                 saw_grant = True
             if b.get("grant_attached_service"):
                 assert attached
                 assert not b.get("read_fill")
                 saw_attached_service = True
             if phase == 1 and op == 1 and b.get("lookup_addr_q") == store_b:
-                if second_store_before_hot is None:
-                    second_store_before_hot = not hot_done
+                if hot_before_second_store is None:
+                    hot_before_second_store = hot_done
                 second_store_done = True
             if b.get("completed_read_selection") and op == 0:
                 hot_done = True
             attached_edge = bool(b.get("grant_attached_service"))
             await b.tick()
             if attached_edge:
-                assert not b.get("read_owed_q")
-                assert not b.get("store_read_turn_q")
-            if (
-                saw_grant
-                and not attached
-                and op == 2
-                and phase == 6
-                and b.get("rd_candidate")
-            ):
+                assert b.get("read_owed_q") and b.get("store_read_turn_q")
+            if saw_grant and op == 2 and phase == 6 and b.get("rd_candidate"):
                 assert b.get("read_owed_q") and b.get("store_read_turn_q")
             if hot_done and second_store_done and not b.get("o_pending_store"):
                 break
@@ -3219,13 +3215,207 @@ async def promoted_grant_discharges_read_owed_with_queued_read(dut: Any) -> None
             )
         assert saw_grant and hot_done and second_store_done
         assert saw_attached_service == attached
-        assert second_store_before_hot is attached, (
-            f"attached={attached}: expected store_b before hot = {attached}, "
-            f"got {second_store_before_hot}"
+        assert hot_before_second_store is True, (
+            f"attached={attached}: queued read must beat store_b without a waiting store grant"
         )
         await b.complete(pf_idx)
         await b.checked()
         assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def promoted_grant_preserves_queued_read_without_competing_load_grant(
+    dut: Any,
+) -> None:
+    """Preserve a queued read lookup ahead of a waiting store grant when no other load grant waits."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    hot = 0x80050040
+    # Warm hot so its queued read completes on its lookup without acquiring.
+    hot_req = len(b.requests)
+    await b.store(hot, 0xD0D0D0D0D0D0D0D0)
+    await b.requests_at_least(hot_req + 1)
+    await b.send_grant(hot_req)
+    await b.complete(hot_req)
+
+    base = 0x80030020
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    pf_idx = next(i for i, (_, req) in enumerate(b.requests) if req[2] == base + 64)
+    pf_ep = b.requests[pf_idx][0]
+    assert (b.get("ld_prefetch_q") >> pf_ep) & 1
+    for idx in range(len(b.requests)):
+        if idx != pf_idx:
+            await b.send_grant(idx)
+            await b.complete(idx)
+    await b.set(i_read_ready=1)
+    for _ in range(40):
+        if 0 not in b.expected and 1 not in b.expected:
+            break
+        await b.tick()
+    await b.issue(2, base + 64)
+    await b.attached(1 << 2, pf_ep, merged=False)
+    assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
+
+    store_idx = len(b.requests)
+    await b.store(0x80050000, 0x135724689ABCDEF0)
+    await b.requests_at_least(store_idx + 1)
+    store_ep = b.requests[store_idx][0]
+    assert b.get("store_read_turn_q")
+
+    # Hold on a probe while delivering both the waiting head store grant and
+    # the promoted speculative grant alongside a queued read candidate (and no
+    # other load grant). The promoted grant leaves store_read_turn_q set so hot
+    # runs before the store grant.
+    await _hold_on_probe(b, 0x80058000)
+    await b.send_grant(store_idx)
+    await b.send_grant(pf_idx)
+    await b.issue(3, hot)
+    await b.tick(2)
+    assert b.get("store_read_turn_q") and b.get("rd_candidate")
+    await b.set(i_r_ready=1)
+    saw_attached_service = False
+    hot_before_store_grant = None
+    hot_done = False
+    store_grant_seen = False
+    for _ in range(160):
+        op = b.get("operation_q")
+        if b.get("grant_attached_service"):
+            assert b.get("grant_ep_q") == pf_ep
+            assert b.get("store_grant_head_waiting")
+            assert b.get("rd_candidate") and not b.get("load_grant_eligible")
+            saw_attached_service = True
+        if (
+            b.get("grant_valid")
+            and b.get("grant_accept")
+            and b.get("grant_pick") == store_ep
+        ):
+            if hot_before_store_grant is None:
+                hot_before_store_grant = hot_done
+            store_grant_seen = True
+        if b.get("completed_read_selection") and op == 0:
+            hot_done = True
+        attached_edge = bool(b.get("grant_attached_service"))
+        await b.tick()
+        if attached_edge:
+            assert b.get("store_read_turn_q")
+        if hot_done and store_grant_seen and not b.get("o_pending_store"):
+            break
+    else:
+        raise AssertionError(
+            f"Did not complete: saw_attached={saw_attached_service} "
+            f"hot_done={hot_done} store_grant_seen={store_grant_seen}"
+        )
+    assert saw_attached_service and hot_done and store_grant_seen
+    assert hot_before_store_grant is True, (
+        "Queued read candidate must keep its turn ahead of the waiting store grant "
+        "when no other load grant competes"
+    )
+    for idx in (pf_idx, store_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def promoted_grant_releases_store_grant_ahead_of_competing_load_with_queued_read(
+    dut: Any,
+) -> None:
+    """Release a waiting store grant ahead of a competing load grant even when a read candidate waits."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    hot = 0x80050040
+    hot_req = len(b.requests)
+    await b.store(hot, 0xE0E0E0E0E0E0E0E0)
+    await b.requests_at_least(hot_req + 1)
+    await b.send_grant(hot_req)
+    await b.complete(hot_req)
+
+    # Train the stream prefetcher so pf_ep holds base+64 with an attached load,
+    # while other_ep and store_ep wait for their grants.
+    base = 0x80030020
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    pf_idx = next(i for i, (_, req) in enumerate(b.requests) if req[2] == base + 64)
+    pf_ep = b.requests[pf_idx][0]
+    assert (b.get("ld_prefetch_q") >> pf_ep) & 1
+    for idx in range(len(b.requests)):
+        if idx != pf_idx:
+            await b.send_grant(idx)
+            await b.complete(idx)
+    await b.set(i_read_ready=1)
+    for _ in range(40):
+        if 0 not in b.expected and 1 not in b.expected:
+            break
+        await b.tick()
+    await b.issue(2, base + 64)
+    await b.attached(1 << 2, pf_ep, merged=False)
+    assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
+
+    other_idx = len(b.requests)
+    await b.issue(4, 0x80054000)
+    await b.requests_at_least(other_idx + 1)
+    other_ep = b.requests[other_idx][0]
+    store_idx = len(b.requests)
+    await b.store(0x80050000, 0x135724689ABCDEF0)
+    await b.requests_at_least(store_idx + 1)
+    store_ep = b.requests[store_idx][0]
+    assert b.get("store_read_turn_q")
+
+    # Hold on a probe while delivering store_ep and pf_ep grants alongside a
+    # queued read candidate (hot). Deliver other_ep's grant on the exact Idle
+    # edge that launches pf_ep into LookupWait, so load_grant_eligible is high
+    # on pf_ep's grant_attached_service cycle even while rd_candidate is high.
+    await _hold_on_probe(b, 0x80058000)
+    await b.send_grant(store_idx)
+    await b.send_grant(pf_idx)
+    await b.issue(5, hot)
+    await b.tick(2)
+    assert b.get("store_read_turn_q") and b.get("rd_candidate")
+    await b.set(i_r_ready=1)
+    order: list[int] = []
+    other_granted = False
+    saw_attached_service = False
+    cleared_turn = False
+    for _ in range(160):
+        if b.get("grant_attached_service"):
+            assert b.get("grant_ep_q") == pf_ep
+            assert b.get("store_grant_head_waiting")
+            assert b.get("load_grant_eligible") and b.get("rd_candidate")
+            saw_attached_service = True
+        if b.get("grant_valid") and b.get("grant_accept"):
+            pick = b.get("grant_pick")
+            order.append(pick)
+            if len(order) == 3:
+                break
+            if pick == pf_ep and not other_granted:
+                await b.send_grant(other_idx)
+                other_granted = True
+                continue
+        attached_edge = bool(b.get("grant_attached_service"))
+        await b.tick()
+        if attached_edge:
+            assert not b.get("store_read_turn_q")
+            cleared_turn = True
+    assert saw_attached_service and cleared_turn
+    assert order == [pf_ep, store_ep, other_ep], (
+        f"Expected {[pf_ep, store_ep, other_ep]} with competing load grant and "
+        f"queued read, got {order}"
+    )
+    if b.endpoints == 4:
+        assert order == [3, 0, 1]
+    for idx in (pf_idx, store_idx, other_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")
 
 
 @cocotb.test()

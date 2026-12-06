@@ -334,7 +334,7 @@ module coherence_l1d #(
   logic store_continue, atomic_done_q;
   logic store_read_turn_q, read_waiting_q, grant_store_turn_q, demand_load_grant_hold_q;
   logic read_service_waiting, load_grant_eligible, demand_load_grant_eligible,
-      grant_store_turn_next;
+      store_grant_head_waiting, grant_store_turn_next;
   logic [31:0] update_mask_q;
   logic array_skip_data, array_no_bank, array_resp_no_bank, array_data_valid, array_home_current;
 `ifdef STORE_BANK_PROOF
@@ -2783,9 +2783,10 @@ module coherence_l1d #(
   // Read demand is registered before store selection and continuation.
   // A continuation uses a resident tail and a comparison from the preceding
   // cycle. Freeze and probe service cannot run beside a StoreOp update.
+  assign store_grant_head_waiting = |(ep_grant_valid & ep_store & store_grant_head_q);
   always_comb begin
     grant_store_turn_next = grant_store_turn_q;
-    if (!(|(ep_grant_valid & ep_store & store_grant_head_q)))
+    if (!store_grant_head_waiting)
       grant_store_turn_next = 1'b0;
     else if (active && phase_q != Idle && operation_q == GrantOp) begin
       if (selected_grant_store) grant_store_turn_next = 1'b0;
@@ -2812,7 +2813,8 @@ module coherence_l1d #(
       if (active && ((phase_q == Lookup && operation_q == ReadOp) ||
           ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
            !selected_grant_store && !grant_prefetch_q) ||
-          grant_attached_service))
+          (grant_attached_service && store_grant_head_waiting &&
+           (load_grant_eligible || !rd_candidate))))
         store_read_turn_q <= 1'b0;
       grant_store_turn_q <= grant_store_turn_next;
       demand_load_grant_hold_q <= demand_load_grant_eligible && !grant_store_turn_next;
@@ -4529,10 +4531,9 @@ module coherence_l1d #(
       insert_lookup_way_q <= '0;
     end else begin
       store_launch_ready_q <= o_store_ready;
-      // Read lookups, read fills and attached-load grant answers discharge
-      // the service debt.
+      // Read lookups and completed read grants discharge the service debt.
       if (!rd_candidate || (phase_q == Lookup && operation_q == ReadOp) ||
-          read_fill || grant_attached_service) read_owed_q <= 1'b0;
+          read_fill) read_owed_q <= 1'b0;
       if (store_pop && operation_q == StoreOp && read_waiting_q && rd_candidate)
         read_owed_q <= 1'b1;
       if (active && phase_q == LookupWait && array_valid) begin
