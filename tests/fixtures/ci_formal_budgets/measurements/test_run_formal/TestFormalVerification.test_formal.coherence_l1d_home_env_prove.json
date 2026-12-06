@@ -24,6 +24,10 @@
         "memory_peak_bytes": 1395294208,
         "as_run_allowance_seconds": 300,
         "run": "merge-formal-000"
+      },
+      {
+        "seconds": 104,
+        "source": "local-l2-set-hash"
       }
     ]
   }

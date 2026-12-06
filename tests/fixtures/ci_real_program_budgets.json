@@ -6,6 +6,7 @@
   "case_seconds": {
     "bram": {
       "ad_fault_test": 84,
+      "alulat_probe": 100,
       "amo_irq_torture_sim": 1943,
       "aplic_test": 151,
       "asid_test": 331,
@@ -279,6 +280,7 @@
     },
     "ddr": {
       "ad_fault_test": 67,
+      "alulat_probe": 60,
       "amo_irq_torture_sim": 2357,
       "aplic_test": 100,
       "asid_test": 260,
