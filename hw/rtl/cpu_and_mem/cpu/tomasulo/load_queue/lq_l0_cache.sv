@@ -41,13 +41,15 @@
  * A store update owns the RAM write port over a coincident read fill. AMO and
  * DMA invalidation still win over both kinds of write.
  *
- * HASH places a dword at index bits [2:0] = addr[5:3] ^ addr[T+2:T], where
- * T = 3 + log2(DEPTH) is the lowest tag bit; the upper index bits stay
- * addr[T-1:6]. Each 64-byte block keeps its eight entries (a permutation
- * within them), so block and line groups, bank selects and contiguous data
- * map as without HASH, while the same page offset in up to eight pages
- * (DEPTH 512) takes eight different entries. Index and tag still name one
- * address. With PRE_INDEX the lookup, fill, store and AMO ports take those
+ * The index is hashed: a dword sits at index bits [2:0] = addr[5:3] ^
+ * addr[T+2:T], where T = 3 + log2(DEPTH) is the lowest tag bit; the upper
+ * index bits stay addr[T-1:6]. Each 64-byte block keeps its eight entries (a
+ * permutation within them), so block and line groups, bank selects and
+ * contiguous data map as with addr[T-1:3], while the same page offset in up
+ * to eight pages (DEPTH 512) takes eight different entries. Index and tag
+ * still name one address. A stride of one page plus one dword maps every
+ * node of up to eight pages to one entry, where addr[T-1:3] would keep them
+ * apart. With PRE_INDEX the lookup, fill, store and AMO ports take those
  * three index bits from i_*_index_lo, registered by the caller beside the
  * address, so no hash logic sits on those paths.
  *
@@ -66,7 +68,6 @@
 module lq_l0_cache #(
     parameter int unsigned DEPTH = riscv_pkg::LqL0Depth,
     parameter int unsigned XLEN = riscv_pkg::XLEN,
-    parameter bit HASH = 1'b0,
     parameter bit PRE_INDEX = 1'b0,
     parameter bit STORE_DEFER = 1'b0
 ) (
@@ -157,15 +158,14 @@ module lq_l0_cache #(
       $fatal(1, "L0 DEPTH must be a power of two in [8, 2**28]");
     if (XLEN < riscv_pkg::PhysAddrBits)
       $fatal(1, "L0 XLEN must cover the configured physical address width");
-    if (HASH && TagWidth < 3) $fatal(1, "L0 HASH needs three tag bits");
-    if (PRE_INDEX && !HASH) $fatal(1, "L0 PRE_INDEX applies only with HASH");
+    if (TagWidth < 3) $fatal(1, "L0 index hash needs three tag bits");
   end
 
-  // Index of an address: addr[3 +: IndexWidth], with HASH folding the three
-  // lowest tag bits into the three lowest index bits.
+  // Index of an address: addr[3 +: IndexWidth] with the three lowest tag bits
+  // folded into the three lowest index bits.
   function automatic logic [IndexWidth-1:0] l0_index(input logic [XLEN-1:0] addr);
     l0_index = addr[3+:IndexWidth];
-    if (HASH) l0_index[2:0] = addr[5:3] ^ addr[(3+IndexWidth)+:3];
+    l0_index[2:0] = addr[5:3] ^ addr[(3+IndexWidth)+:3];
   endfunction
 
   // ===========================================================================
@@ -180,8 +180,8 @@ module lq_l0_cache #(
   // ===========================================================================
   // Address decomposition
   // ===========================================================================
-  // Dword-granule: addr[2:0] ignored, index = l0_index(addr) (addr[3 +:
-  // IndexWidth] without HASH), tag = addr[(3+IndexWidth) +: TagWidth]
+  // Dword-granule: addr[2:0] ignored, index = l0_index(addr), tag =
+  // addr[(3+IndexWidth) +: TagWidth]
 
   // An index from the address, or with PRE_INDEX its upper bits from the
   // address and bits [2:0] from the caller's register.
@@ -212,10 +212,9 @@ module lq_l0_cache #(
   wire [IndexWidth-1:0] inv2_index = port_index(i_invalidate2_addr, i_invalidate2_index_lo);
   wire [TagWidth-1:0] inv2_tag = i_invalidate2_addr[(3+IndexWidth)+:TagWidth];
 
-  // Only the block compare (index >> 3, which HASH leaves alone) and the
-  // unhashed dword compare below read the same-cycle invalidation's index.
+  // Only the block compare (index >> 3, which the hash leaves alone) reads
+  // the same-cycle invalidation's index.
   wire [IndexWidth-1:0] lookup_inv_index = i_lookup_invalidate_addr[3+:IndexWidth];
-  wire [TagWidth-1:0] lookup_inv_tag = i_lookup_invalidate_addr[(3+IndexWidth)+:TagWidth];
   logic invalidate_fill_entry;
   logic invalidate_existing_entry;
   logic invalidate2_fill_entry;
@@ -544,19 +543,13 @@ module lq_l0_cache #(
   // No same-cycle fill forwarding, for timing. A filled line is visible
   // on the next cycle.
   assign lookup_fill_bypass = 1'b0;
-  // Index and tag equal is address equal, so HASH compares the dword
-  // addresses themselves (as many bits) and needs no hashed index here.
-  if (HASH) begin : gen_hash_lookup_invalidated
-    assign lookup_invalidated =
-        i_lookup_invalidate_valid &&
-        (i_lookup_invalidate_addr[3+:(IndexWidth+TagWidth)] ==
-         i_lookup_addr[3+:(IndexWidth+TagWidth)]);
-  end else begin : gen_lookup_invalidated
-    assign lookup_invalidated =
-        i_lookup_invalidate_valid &&
-        (lookup_inv_index == lookup_index) &&
-        (lookup_inv_tag == lookup_tag);
-  end
+  // Index and tag equal is address equal, so the same-cycle invalidation
+  // compares the dword addresses themselves (as many bits) and needs no
+  // hashed index.
+  assign lookup_invalidated =
+      i_lookup_invalidate_valid &&
+      (i_lookup_invalidate_addr[3+:(IndexWidth+TagWidth)] ==
+       i_lookup_addr[3+:(IndexWidth+TagWidth)]);
   // STORE_DEFER: a pending store write or clear of the looked-up dword. It
   // compares two registered addresses, beside lookup_invalidated.
   logic lookup_pending;

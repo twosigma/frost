@@ -37,7 +37,9 @@ module store_queue #(
 `ifdef L0_STORE_BOUNDARY_PROOF
 // Inputs to the write stage, including the two launch/complete selectors.
     parameter bit CACHE_NORMAL_MEMORY = 1,
-    parameter bit PRECISE_UNCACHED = 1
+    parameter bit PRECISE_UNCACHED = 1,
+    // The core's 512-entry L0.
+    parameter int unsigned L0_HASH_LSB = 3 + $clog2(riscv_pkg::NormalLqL0Depth)
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -85,9 +87,9 @@ module store_queue #(
     // memory (clean, flush) or dropped it (inval). 0 keeps every CMO an
     // ordered no-op, for benches without the hierarchy.
     parameter bit CMO_HOME = 1'b0,
-    // Lowest tag bit of a hashed LQ L0 (3 + log2 of its depth), whose three
-    // bits fold into o_cache_invalidate_index_lo; 0 for an unhashed L0.
-    parameter int unsigned L0_HASH_LSB = 0
+    // Lowest tag bit of the LQ L0 (3 + log2 of its depth), whose three bits
+    // fold into o_cache_invalidate_index_lo.
+    parameter int unsigned L0_HASH_LSB = 3 + $clog2(riscv_pkg::NormalLqL0Depth)
 ) (
     // The Zicbom request: the real 64-byte block, its kind
     // (riscv_pkg::cmo_kind_e), held until i_cmo_ready; i_cmo_done pulses when
@@ -1679,8 +1681,6 @@ module store_queue #(
 
     o_mem_write_addr <= mem_write_addr_next;
     o_cache_store_writethrough <= mem_write_writethrough_next;
-    o_cache_invalidate_index_lo <= L0_HASH_LSB == 0 ? mem_write_addr_next[5:3] :
-        mem_write_addr_next[5:3] ^ mem_write_addr_next[L0_HASH_LSB+:3];
     o_mem_write_data <= mem_write_data_next;
     o_mem_write_byte_en <= mem_write_byte_en_next;
     o_mem_write_size <= mem_write_size_next;
@@ -1695,6 +1695,24 @@ module store_queue #(
       mem_write_completes_stg <= mem_write_completes_next;
     end
   end
+
+  // The store's L0 index bits [2:0]: its dword bits with the L0's three
+  // lowest tag bits folded in, from the registered write address (one XOR
+  // per bit, no state of its own).
+  assign o_cache_invalidate_index_lo = o_mem_write_addr[5:3] ^
+      o_mem_write_addr[L0_HASH_LSB+:3];
+`ifdef VERILATOR
+  // The bits equal a register loaded with the same fold of the next write
+  // address on every edge (the form they replace).
+  logic [2:0] sim_index_lo_q;
+  logic sim_index_lo_seen_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    sim_index_lo_q <= mem_write_addr_next[5:3] ^ mem_write_addr_next[L0_HASH_LSB+:3];
+    sim_index_lo_seen_q <= 1'b1;
+    if (sim_index_lo_seen_q && !$isunknown(sim_index_lo_q))
+      p_index_lo_registered_form : assert (o_cache_invalidate_index_lo == sim_index_lo_q);
+  end
+`endif
 
 `ifndef L0_STORE_BOUNDARY_PROOF
   logic [DEPTH-1:0] flush_kill_base;

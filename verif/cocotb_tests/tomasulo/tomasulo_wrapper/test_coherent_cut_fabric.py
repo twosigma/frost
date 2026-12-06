@@ -390,8 +390,10 @@ async def clean_cut_and_aliasing_l0_entry(dut: Any) -> None:
     assert not int(dut.core.u_rob.rob_replay.value)
     # A load of another line with the same L0 indices fills the L0; the
     # tag-blind presence check then keeps the next cut full, with no replay.
+    # At 128 entries the index is PA[9:6] with PA[5:3] ^ PA[12:10], so the
+    # alias differs from WORD only above PA[12].
     alias = await b.dispatch(make_int_req(pc=0x5000, rd=9))
-    await issue(b, alias, OP_LW, WORD + 4096)
+    await issue(b, alias, OP_LW, WORD + 0x2000)
     req = await request(b)
     await b.step()
     b.drive_lq_mem_response(0x0BADF00D, cached=True, slot=req["id"])

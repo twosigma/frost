@@ -37,12 +37,10 @@ module load_queue #(
     parameter bit PREISSUE_READY_PICK = 1'b0,
     parameter int unsigned PREISSUE_RS_DEPTH = riscv_pkg::MemRsDepth,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
-    // Hashed L0 index (lq_l0_cache HASH): the LQ registers each port's three
-    // low index bits beside its address.
-    parameter bit L0_HASH = 1'b0,
-    // With L0_HASH: the store port's low index bits come from
-    // i_cache_invalidate_index_lo (the SQ registers them) instead of from
-    // i_cache_invalidate_addr here.
+    // The L0 index is hashed (lq_l0_cache); the LQ registers each port's
+    // three low index bits beside its address. The store port's low index
+    // bits come from i_cache_invalidate_index_lo (the SQ registers them) with
+    // L0_STORE_INDEX_IN, else from i_cache_invalidate_addr here.
     parameter bit L0_STORE_INDEX_IN = 1'b0,
     // The L0 writes a store one cycle after its launch, from a registered
     // tag verdict (lq_l0_cache STORE_DEFER).
@@ -382,7 +380,7 @@ module load_queue #(
   localparam int unsigned L0IndexWidth = $clog2(L0_CACHE_DEPTH);
   // From an address's bits [5:3] and its three lowest L0 tag bits.
   function automatic logic [2:0] l0_index_lo(input logic [2:0] dword, input logic [2:0] tag_lo);
-    l0_index_lo = L0_HASH ? dword ^ tag_lo : dword;
+    l0_index_lo = dword ^ tag_lo;
   endfunction
   localparam int unsigned XLEN = riscv_pkg::XLEN;
   localparam int unsigned FLEN = riscv_pkg::FLEN;
@@ -3141,8 +3139,7 @@ module load_queue #(
   lq_l0_cache #(
       .DEPTH(L0_CACHE_DEPTH),
       .XLEN(XLEN),
-      .HASH(L0_HASH),
-      .PRE_INDEX(L0_HASH),
+      .PRE_INDEX(1'b1),
       .STORE_DEFER(L0_STORE_DEFER)
   ) u_l0_cache (
       .i_clk  (i_clk),
@@ -3192,7 +3189,7 @@ module load_queue #(
       .i_invalidate_line_valid(i_coh_inval_valid),
       .i_invalidate_line_addr (i_coh_inval_addr),
 
-      // Registered index bits [2:0] beside each address (L0_HASH).
+      // Registered index bits [2:0] beside each address.
       .i_lookup_index_lo(sq_check_l0_lo_q),
       .i_fill_index_lo(issued_l0_lo),
       .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo :

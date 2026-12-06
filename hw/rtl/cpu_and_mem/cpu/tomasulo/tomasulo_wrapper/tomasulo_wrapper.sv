@@ -43,8 +43,6 @@ module tomasulo_wrapper #(
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
-    // Hashed LQ L0 index (lq_l0_cache HASH).
-    parameter bit L0_HASH = 1'b0,
     // Deferred LQ L0 store write (lq_l0_cache STORE_DEFER).
     parameter bit L0_STORE_DEFER = 1'b0,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
@@ -4438,8 +4436,7 @@ module tomasulo_wrapper #(
       .PREISSUE_READY_PICK(EARLY_LOAD_WAKEUP),
       .PREISSUE_RS_DEPTH(riscv_pkg::MemRsDepth),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
-      .L0_HASH(L0_HASH),
-      .L0_STORE_INDEX_IN(L0_HASH),
+      .L0_STORE_INDEX_IN(1'b1),
       .L0_STORE_DEFER(L0_STORE_DEFER),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
@@ -5201,7 +5198,7 @@ module tomasulo_wrapper #(
       .PRECISE_UNCACHED(MEM_RESPONSE_ERRORS),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
-      .L0_HASH_LSB(L0_HASH ? 3 + $clog2(L0_CACHE_DEPTH) : 0),
+      .L0_HASH_LSB(3 + $clog2(L0_CACHE_DEPTH)),
       // sq_alloc_req.valid derives from mem_rs_dispatch_valid(_2), which
       // dispatch gates on the SQ's registered conservative room flags, so the
       // local re-checks are redundant (see the parameter comment).
@@ -5363,7 +5360,7 @@ module tomasulo_wrapper #(
     logic [2:0] wbuf_drain_index_lo;
     logic wbuf_drain_writethrough;
     store_wbuf #(
-        .L0_HASH_LSB(L0_HASH ? 3 + $clog2(L0_CACHE_DEPTH) : 0)
+        .L0_HASH_LSB(3 + $clog2(L0_CACHE_DEPTH))
     ) u_wbuf (
         .i_clk,
         .i_rst_n,

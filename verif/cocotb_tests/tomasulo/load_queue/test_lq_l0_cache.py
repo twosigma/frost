@@ -14,8 +14,8 @@
 
 """Check the L0 load cache against a direct-mapped Python model.
 
-FROST_TEST_L0_HASH=1 models the HASH index: bits [2:0] of the dword index
-take the three lowest tag bits by XOR. FROST_TEST_L0_DEFER=1 models
+The model's index is the hashed one: bits [2:0] of the dword index take the
+three lowest tag bits by XOR. FROST_TEST_L0_DEFER=1 models
 STORE_DEFER: the store port registers a verdict (update, clear or nothing)
 and applies it on the next edge, and a lookup misses on a pending store's
 dword.
@@ -33,8 +33,7 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 def l0_index(address: int, depth: int) -> int:
     """Return the L0 index of a byte address (lq_l0_cache l0_index)."""
     index = (address // 8) % depth
-    if os.environ.get("FROST_TEST_L0_HASH") == "1":
-        index ^= (address >> (3 + depth.bit_length() - 1)) & 7
+    index ^= (address >> (3 + depth.bit_length() - 1)) & 7
     return index
 
 

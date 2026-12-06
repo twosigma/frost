@@ -48,8 +48,9 @@ module store_wbuf #(
     parameter int unsigned GATHER = 1,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,
-    // The LQ L0's index fold (store_queue L0_HASH_LSB): o_drain_index_lo.
-    parameter int unsigned L0_HASH_LSB = 0
+    // The LQ L0's lowest tag bit (3 + log2 of its depth), whose three bits
+    // fold into o_drain_index_lo (store_queue L0_HASH_LSB).
+    parameter int unsigned L0_HASH_LSB = 3 + $clog2(riscv_pkg::NormalLqL0Depth)
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -316,8 +317,7 @@ module store_wbuf #(
       dr_zero_q <= d_zero;
       dr_more_q <= !d_zero && (!fire_last || more_behind);
       dr_buffered_q <= buffered_q[dptr_q];
-      o_drain_index_lo <= L0_HASH_LSB == 0 ? fire_l0_addr[5:3] :
-          fire_l0_addr[5:3] ^ fire_l0_addr[L0_HASH_LSB+:3];
+      o_drain_index_lo <= fire_l0_addr[5:3] ^ fire_l0_addr[L0_HASH_LSB+:3];
       o_drain_writethrough <= riscv_pkg::pma_writethrough_ok(fire_l0_addr);
     end
   end

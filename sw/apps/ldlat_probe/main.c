@@ -158,7 +158,7 @@ static void check(const char *what, unsigned long v, unsigned long limit)
 #define LIMIT_L1D 910 /* L1D hit, translation off */
 #endif
 #ifndef L0_PAGES
-#define L0_PAGES 1 /* pages that one page offset spans in the L0 (8 when hashed) */
+#define L0_PAGES 8 /* pages that one page offset spans in the hashed 512-entry L0 */
 #endif
 
 static unsigned long limit_for(unsigned layout, unsigned pages, unsigned sv39)
