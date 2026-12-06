@@ -12,15 +12,24 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// Memory routines use e8/m8. String entries check their first byte before
-// vector setup and use bounded fault-only-first chunks for unknown lengths.
+// Memory routines: memset_rvv and backward overlapping memmove_rvv use e8/m8
+// vector loops. memcpy_rvv (and forward memmove_rvv) copies 64-bit doublewords
+// for naturally aligned 8..64-byte inputs (with any 1..7-byte remainder via
+// e8/m8), overlaps an e8/m8 vector bulk pass with a 128-byte scalar doubleword
+// tail for naturally aligned copies of at least 256 bytes (and any 0..63-byte
+// remainder via e8/m8), and uses the e8/m8 vector loop for unaligned inputs
+// and all other sizes. String entries check their first byte before vector
+// setup, probe short inputs in scalar code (with a 256-byte aligned doubleword
+// prefix in memcmp_rvv_bulk), and use bounded fault-only-first chunks for
+// unknown lengths.
 
     .text
 
-// void *memcpy_rvv(void *dst, const void *src, size_t n)
-    .globl  memcpy_rvv
-    .type   memcpy_rvv, @function
-memcpy_rvv:
+#ifdef VSTR_STABLE_LAYOUT
+// Original benchmark code slots retain the addresses of the other kernels.
+    .globl  memcpy_rvv_layout
+    .type   memcpy_rvv_layout, @function
+memcpy_rvv_layout:
     mv      a3, a0
 1:  vsetvli t0, a2, e8, m8, ta, ma
     vle8.v  v0, (a1)
@@ -30,15 +39,14 @@ memcpy_rvv:
     add     a3, a3, t0
     bnez    a2, 1b
     ret
-    .size   memcpy_rvv, . - memcpy_rvv
+    .size   memcpy_rvv_layout, . - memcpy_rvv_layout
 
-// void *memmove_rvv(void *dst, const void *src, size_t n)
-    .globl  memmove_rvv
-    .type   memmove_rvv, @function
-memmove_rvv:
+    .globl  memmove_rvv_layout
+    .type   memmove_rvv_layout, @function
+memmove_rvv_layout:
     sub     t1, a0, a1
-    bgeu    t1, a2, memcpy_rvv      // dst - src >= n (unsigned): a forward copy is safe
-    add     t2, a0, a2              // overlapping with dst above src: copy backward
+    bgeu    t1, a2, memcpy_rvv_layout
+    add     t2, a0, a2
     add     t3, a1, a2
 1:  vsetvli t0, a2, e8, m8, ta, ma
     sub     t2, t2, t0
@@ -48,7 +56,8 @@ memmove_rvv:
     sub     a2, a2, t0
     bnez    a2, 1b
     ret
-    .size   memmove_rvv, . - memmove_rvv
+    .size   memmove_rvv_layout, . - memmove_rvv_layout
+#endif
 
 // void *memset_rvv(void *dst, int c, size_t n)
     .globl  memset_rvv
@@ -377,3 +386,89 @@ strcpy_rvv:
     bnez    t0, strcpy_rvv_bulk
     ret
     .size   strcpy_rvv, . - strcpy_rvv
+
+// void *memcpy_rvv(void *dst, const void *src, size_t n)
+#ifdef VSTR_STABLE_LAYOUT
+    .section .vstr_early.mem,"ax",@progbits
+#endif
+    .balign 64
+    .globl  memcpy_rvv
+    .type   memcpy_rvv, @function
+memcpy_rvv:
+    mv      a3, a0
+    srli    a5, a2, 8
+    beqz    a5, .Lcopy_small
+    or      a4, a0, a1
+    addi    a5, a2, -128
+    andi    a4, a4, 7
+    andi    a5, a5, -64
+    bnez    a4, .Lcopy_vec
+    sub     a2, a2, a5
+.Lcopy_vbulk:
+    vsetvli a4, a5, e8, m8, ta, ma
+    vle8.v  v0, (a1)
+    add     a1, a1, a4
+    sub     a5, a5, a4
+    vse8.v  v0, (a3)
+    add     a3, a3, a4
+    bnez    a5, .Lcopy_vbulk
+    // Run the 128-byte aligned scalar tail concurrently with the posted vector store.
+    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
+    ld      a4, (\off+0)(a1)
+    ld      a5, (\off+8)(a1)
+    sd      a4, (\off+0)(a3)
+    sd      a5, (\off+8)(a3)
+    .endr
+    addi    a2, a2, -128
+    bnez    a2, .Lcopy_tail
+    ret
+.Lcopy_tail:
+    addi    a1, a1, 128
+    addi    a3, a3, 128
+.Lcopy_vec:
+    vsetvli a4, a2, e8, m8, ta, ma
+    vle8.v  v0, (a1)
+    add     a1, a1, a4
+    sub     a2, a2, a4
+    vse8.v  v0, (a3)
+    add     a3, a3, a4
+    bnez    a2, .Lcopy_vec
+    ret
+.Lcopy_small:
+    li      a4, 64
+    bgtu    a2, a4, .Lcopy_vec
+    or      a4, a0, a1
+    andi    a4, a4, 7
+    bnez    a4, .Lcopy_vec
+    li      a4, 8
+    bltu    a2, a4, .Lcopy_vec
+.Lcopy_words:
+    ld      a5, 0(a1)
+    addi    a2, a2, -8
+    sd      a5, 0(a3)
+    beqz    a2, .Lcopy_small_done
+    addi    a1, a1, 8
+    addi    a3, a3, 8
+    bgeu    a2, a4, .Lcopy_words
+    j       .Lcopy_vec
+.Lcopy_small_done:
+    ret
+    .size   memcpy_rvv, . - memcpy_rvv
+
+// void *memmove_rvv(void *dst, const void *src, size_t n)
+    .globl  memmove_rvv
+    .type   memmove_rvv, @function
+memmove_rvv:
+    sub     t1, a0, a1
+    bgeu    t1, a2, memcpy_rvv      // dst - src >= n (unsigned): a forward copy is safe
+    add     t2, a0, a2              // overlapping with dst above src: copy backward
+    add     t3, a1, a2
+1:  vsetvli t0, a2, e8, m8, ta, ma
+    sub     t2, t2, t0
+    sub     t3, t3, t0
+    vle8.v  v0, (t3)
+    vse8.v  v0, (t2)
+    sub     a2, a2, t0
+    bnez    a2, 1b
+    ret
+    .size   memmove_rvv, . - memmove_rvv
