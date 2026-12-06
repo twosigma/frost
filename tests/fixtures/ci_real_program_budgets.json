@@ -751,17 +751,17 @@
   ],
   "projection_notes": {
     "vec_perf_bench": "The dedicated comparison shard runs all 77 pairs without coverage collection. Fresh fixed-start simulator builds and complete runs are measured at all three vector widths. Per-width planned seconds retain the previous estimates and at least 2.2 times each complete container run, including its simulator build; 500 seconds of job overhead is separate.",
-    "vec_perf_bench_shapes": "New six-method companion at VLEN128/256/512, with 2966 numerical checks per run. Complete measured_vector_seconds samples include the local simulator build. VLEN128 also captured a bounded diagnostic CSV; CI disables capture. Each width has a separate 240-minute BRAM-axis job, forced into cached DDR with coverage off. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout.",
+    "vec_perf_bench_shapes": "Two-method FP companion at VLEN128/256/512, with 1025 numerical checks per run. measured_vector_seconds records fresh-build container runs. Each width has a separate 240-minute BRAM-axis job, forced into cached DDR with coverage off. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout.",
     "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
     "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
   },
   "measured_vector_seconds": {
     "vec_perf_bench_v128": 886,
-    "vec_perf_bench_shapes_v128": 1222,
+    "vec_perf_bench_shapes_v128": 401,
     "vec_perf_bench_v256": 1066,
-    "vec_perf_bench_shapes_v256": 1245,
+    "vec_perf_bench_shapes_v256": 434,
     "vec_perf_bench_v512": 1208,
-    "vec_perf_bench_shapes_v512": 1461
+    "vec_perf_bench_shapes_v512": 521
   },
   "hosted_measurements": [
     {

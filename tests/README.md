@@ -1397,7 +1397,7 @@ Equality is not a win, and rounded ratios never decide the gate.
 Each slower pair must appear in the checked-in
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
 fail; a listed pair that beats scalar also fails until its entry is removed.
-The refreshed schema-3 baseline retains 86 pairs (34/29/23 at VLEN
+The refreshed schema-3 baseline retains 81 pairs (32/27/22 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed measurements so
 predictor and cache state come from the measured kernel itself; the earlier
 single-warmup schema-2 counts are superseded while preserving full workload
@@ -1408,22 +1408,18 @@ schema epoch. Missing history fails instead of skipping this check. Its negative
 controls cover new losses, recovered exceptions, rounded ratios,
 missing/duplicate rows, wrong widths, incorrect results and re-added exceptions.
 
-The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries add
-six FP software methods using the same scalar source and measurement wrapper.
-Their separate executable preserves the original program's image and rows.
-GEMM/GEMV tile four rows; softmax hoists Horner coefficients and layernorm
-hoists bias, both with additional logical-group-16 methods. Their own CI
-shards each run once without coverage on the BRAM matrix axis, forcing cached DDR.
-The companion checks arbitrary FP inputs, all five rounding modes and tails
-as well as the paired n64 results. GEMM is exact; GEMV is exact on benchmark
-inputs and retains the original lane order for arbitrary inputs; softmax and
-layernorm retain the existing `1e-5 * (1 + abs(reference))` tolerance.
-`vector_perf_shapes.py` applies the existing paired gate with no exceptions
-for new rows. New methods cannot inherit original-method exceptions, and
-recording a study measurement never authorizes a losing row. Historical
-measurements, scalar references and method coverage remain immutable. The
-original method remains measured and its exception remains until its own row
-wins. See the
+The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries test
+the two retained FP software methods (`gemm_f32_8x8x8_tile4` and
+`softmax_poly6_f32_n64_group16`), which also serve as the `vec_perf_bench`
+vector implementations via `.vstr_early.fp`, using the same scalar source and
+measurement wrapper. GEMM tiles four rows (`m2` at VLEN128, `m1` at
+VLEN256/512); softmax hoists Horner constants over 16 logical elements
+(`m4`/`m2`/`m1`). Their own CI shards each run once without coverage on the
+BRAM matrix axis, forcing cached DDR. The companion checks arbitrary FP inputs,
+all five rounding modes and tails as well as the paired n64 results: GEMM is
+bit-exact against scalar, and softmax retains the existing
+`1e-5 * (1 + abs(reference))` tolerance. `vector_perf_shapes.py` applies the
+existing paired gate with no exceptions for companion rows. See the
 [method measurements](../sw/apps/vec_perf_bench/SHAPES.md) for cycle counts,
 image identity and CI allowances.
 

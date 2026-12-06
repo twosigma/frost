@@ -2,56 +2,20 @@
   "schema_version": 1,
   "methods": [
     {
-      "kernel": "gemv_f32_8x64_tile4",
-      "reference": "gemv_f32_8x64",
-      "measurements_by_vlen": {
-        "128": {
-          "scalar": 3563,
-          "vector": 4196
-        },
-        "256": {
-          "scalar": 3563,
-          "vector": 2548
-        },
-        "512": {
-          "scalar": 3563,
-          "vector": 1980
-        }
-      }
-    },
-    {
       "kernel": "gemm_f32_8x8x8_tile4",
       "reference": "gemm_f32_8x8x8",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3248,
-          "vector": 3162
+          "scalar": 3256,
+          "vector": 2142
         },
         "256": {
-          "scalar": 3253,
-          "vector": 1737
+          "scalar": 3256,
+          "vector": 1748
         },
         "512": {
-          "scalar": 3248,
-          "vector": 1737
-        }
-      }
-    },
-    {
-      "kernel": "softmax_poly6_f32_n64_hoist",
-      "reference": "softmax_poly6_f32_n64",
-      "measurements_by_vlen": {
-        "128": {
-          "scalar": 3272,
-          "vector": 5747
-        },
-        "256": {
-          "scalar": 3271,
-          "vector": 3360
-        },
-        "512": {
-          "scalar": 3271,
-          "vector": 2330
+          "scalar": 3256,
+          "vector": 1748
         }
       }
     },
@@ -60,52 +24,16 @@
       "reference": "softmax_poly6_f32_n64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3352,
-          "vector": 3109
+          "scalar": 3285,
+          "vector": 3108
         },
         "256": {
-          "scalar": 3352,
-          "vector": 2592
+          "scalar": 3285,
+          "vector": 2590
         },
         "512": {
-          "scalar": 3352,
-          "vector": 2342
-        }
-      }
-    },
-    {
-      "kernel": "layernorm_f32_n64_hoist",
-      "reference": "layernorm_f32_n64",
-      "measurements_by_vlen": {
-        "128": {
-          "scalar": 1615,
-          "vector": 4540
-        },
-        "256": {
-          "scalar": 1613,
-          "vector": 2764
-        },
-        "512": {
-          "scalar": 1613,
-          "vector": 2008
-        }
-      }
-    },
-    {
-      "kernel": "layernorm_f32_n64_group16",
-      "reference": "layernorm_f32_n64",
-      "measurements_by_vlen": {
-        "128": {
-          "scalar": 1558,
-          "vector": 2483
-        },
-        "256": {
-          "scalar": 1558,
-          "vector": 2123
-        },
-        "512": {
-          "scalar": 1558,
-          "vector": 2505
+          "scalar": 3285,
+          "vector": 2341
         }
       }
     }

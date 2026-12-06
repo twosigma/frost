@@ -37,12 +37,16 @@ STRING_ENTRIES = {
     "strlen_v",
     "strchr_v",
     "strcpy_v",
+    "gemm_v",
+    "softmax_v",
 }
 STRINGS = STRING_ENTRIES | {
     "memcmp_rvv_bulk",
     "strlen_rvv_bulk",
     "strchr_rvv_bulk",
     "strcpy_rvv_bulk",
+    "gemm_f32_tile4",
+    "softmax_f32_group16_n64",
 }
 RETAINED_STRINGS = {name + "_layout" for name in STRING_ENTRIES}
 

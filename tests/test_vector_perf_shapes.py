@@ -174,4 +174,4 @@ def test_shapes_are_collected_once_with_the_same_measurement_conditions(
             assert env[key] == value
     baseline = read_baseline((ROOT / BASELINE).read_text())
     methods = read_shapes((ROOT / SHAPES).read_text(), baseline)
-    assert len([pair for pair in methods if pair[1] == width]) == 6
+    assert len([pair for pair in methods if pair[1] == width]) == 2

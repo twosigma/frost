@@ -4,7 +4,7 @@
  * data addresses, the stack top, and heap bounds remain unchanged. */
 INCLUDE ../../common/link_ddr.ld
 
-EXTERN(compare_v_layout strlen_v_layout strchr_v_layout strcpy_v_layout)
+EXTERN(compare_v_layout strlen_v_layout strchr_v_layout strcpy_v_layout gemm_v_layout softmax_v_layout)
 SECTIONS
 {
     .text.vstr_early : {
@@ -16,6 +16,8 @@ SECTIONS
         . = ALIGN(16);
         *(.vstr_early.workloads)
         *(.vstr_early.names)
+        . = ALIGN(16);
+        *(.vstr_early.fp)
         . = ALIGN(16);
     } > DDR
 }
