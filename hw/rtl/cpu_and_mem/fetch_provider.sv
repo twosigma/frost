@@ -56,7 +56,11 @@
  * DIRECT_LOOKUP instead uses that storage as a direct-mapped instruction
  * cache, read directly when forming a window. Successful fills remain there
  * until conflict replacement or invalidation; there is no copy/eviction step.
- * The two parity engines still track independent fills and their errors.
+ * Ordinary fills remain parity-mapped. After a published xRET and its
+ * retarget, registered priority lets a missing cached demand use the idle
+ * opposite engine while an unrelated fill drains. Direct fault records are
+ * indexed by physical parity and retain only owned errors; a late unrelated
+ * success or abandoned failure cannot overwrite a live demand fault.
  * Errors expire when their candidate window is abandoned, including accepted
  * branch steering. An error response for an abandoned line drains without
  * retaining a fault; an owned error remains visible until recovery or progress.
@@ -341,9 +345,10 @@ module fetch_provider #(
     assign slot_error_owned[p] = ask_load ?
         i_pa_valid && slot_line_q[p] == load_cand_line[p] :
         ask_pa_valid_q && slot_line_q[p] == cand_line_q[p];
+    wire owner_parity = DIRECT_LOOKUP ? fill_line_q[p][0] : 1'(p);
     assign fill_error_owned[p] = ask_load ?
-        i_pa_valid && fill_line_q[p] == load_cand_line[p] :
-        ask_pa_valid_q && fill_line_q[p] == cand_line_q[p];
+        i_pa_valid && fill_line_q[p] == load_cand_line[owner_parity] :
+        ask_pa_valid_q && fill_line_q[p] == cand_line_q[owner_parity];
   end
 
   // The window's two word addresses (current word + next word), physical.
@@ -796,13 +801,59 @@ module fetch_provider #(
   logic [1:0] want_cand, want_fill, copy_now;
   logic [1:0] copy_reg_ok;
   logic [1:0] copy_base;
+  logic [1:0] direct_cand_inflight;
+  logic [1:0][LineAddrBits-1:0] fill_alloc_line;
+  logic borrow_demand;
+  logic published_xret;
+  logic xret_seen_q, xret_refill_priority_q;
+  function automatic logic is_xret(input logic [31:0] instruction);
+    is_xret = instruction == 32'h30200073 || instruction == 32'h10200073 ||
+        instruction == 32'h7b200073;
+  endfunction
+  assign published_xret = o_instr_valid &&
+      (is_xret(ddr_instr_q[31:0]) ||
+       (o_instr_word1_ready && (is_xret(ddr_instr_q[47:16]) || is_xret(ddr_instr_q[63:32]))));
+  // A locally published return may redirect behind an unrelated fill.
+  // Remember that hint in registers; it does not gate window publication.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_invalidate || !CACHED_PROVIDER || !DIRECT_LOOKUP) begin
+      xret_seen_q <= 1'b0;
+      xret_refill_priority_q <= 1'b0;
+    end else begin
+      if (published_xret) xret_seen_q <= 1'b1;
+      if (i_retarget) begin
+        xret_refill_priority_q <= xret_seen_q || published_xret;
+        xret_seen_q <= 1'b0;
+      end else if (o_instr_valid && served_addr_q == ask_q) begin
+        xret_refill_priority_q <= 1'b0;
+      end
+    end
+  end
   always_comb begin
+    for (int p = 0; p < 2; p++) begin
+      direct_cand_inflight[p] =
+          (fill_busy_q[0] && fill_line_q[0] == cand_line_q[p]) ||
+          (fill_busy_q[1] && fill_line_q[1] == cand_line_q[p]);
+    end
+    borrow_demand = CACHED_PROVIDER && DIRECT_LOOKUP && xret_refill_priority_q &&
+        ask_pa_valid_q && !i_retarget && !i_invalidate &&
+        (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
+        cand_fetchable[fill_line0[0]] && !cand_present[fill_line0[0]] &&
+        !direct_cand_inflight[fill_line0[0]] && fill_busy_q[fill_line0[0]] &&
+        !fill_busy_q[~fill_line0[0]];
+
     for (int p = 0; p < 2; p++) begin
       want_cand[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
           (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !cand_present[p] && !fill_busy_q[p];
       want_fill[p] = want_cand[p] && !vs_hit[p] &&
+          (!DIRECT_LOOKUP || !direct_cand_inflight[p]) &&
           !((VICTIM_LINES > 0) && ev_pending_q[p] && (ev_line_q[p] == cand_line_q[p]));
+      fill_alloc_line[p] = cand_line[p];
+      if (borrow_demand && fill_line0[0] != 1'(p)) begin
+        want_fill[p] = 1'b1;
+        fill_alloc_line[p] = fill_line0;
+      end
       copy_reg_ok[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
           (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !fill_busy_q[p] && !ev_pending_q[p];
@@ -905,13 +956,13 @@ module fetch_provider #(
         if (!fill_busy_q[p]) begin
           if (want_fill[p]) begin
             fill_sent_q[p] <= 1'b0;
-            fill_line_q[p] <= cand_line[p];
+            fill_line_q[p] <= fill_alloc_line[p];
           end
         end else begin
           if (o_line_req_valid && i_line_req_ready && (req_sel == 1'(p))) fill_sent_q[p] <= 1'b1;
           if (resp_for_slot[p]) begin
             fill_sent_q[p] <= 1'b0;
-            if (!fill_discard_q[p] && !i_invalidate) begin
+            if (!DIRECT_LOOKUP && !fill_discard_q[p] && !i_invalidate) begin
               // An owned demand error still publishes even on a same-edge
               // retarget. An abandoned error drains without retaining a
               // fault for a later visit; successful lines remain cacheable.
@@ -927,6 +978,16 @@ module fetch_provider #(
           slot_valid_q[p] <= 1'b1;
           slot_error_q[p] <= 1'b0;
         end
+      end
+      // Direct-cache fault records remain indexed by physical line parity,
+      // independently of the engine serving a borrowed demand.
+      if (DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS && i_line_resp_valid &&
+          fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] && !i_invalidate &&
+          i_line_resp_error && fill_error_owned[resp_slot]) begin
+        // An unrelated success or abandoned error must not overwrite a live
+        // demand fault when both engines happen to carry the same parity.
+        slot_valid_q[fill_line_q[resp_slot][0]] <= 1'b1;
+        slot_error_q[fill_line_q[resp_slot][0]] <= 1'b1;
       end
     end
   end
@@ -970,10 +1031,13 @@ module fetch_provider #(
               fill_sideband[w*SbWidth+:SbWidth] : vs_sb_q[vs_hit_idx[p]][w*SbWidth+:SbWidth];
         end
       end
-      if (grp_install[p][TagGroup]) begin
+      if (!DIRECT_LOOKUP && grp_install[p][TagGroup]) begin
         slot_line_q[p] <= grp_busy_q[p][TagGroup] ? fill_line_q[p] : cand_line[p];
       end
     end
+    if (DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS && grp_install[resp_slot][TagGroup] &&
+        i_line_resp_error && fill_error_owned[resp_slot])
+      slot_line_q[fill_line_q[resp_slot][0]] <= fill_line_q[resp_slot];
   end
 
 `ifndef SYNTHESIS
@@ -1189,6 +1253,12 @@ module fetch_provider #(
       end
     end
     if (f_shadow_past_valid && !i_rst) begin
+      if (i_retarget || i_invalidate) begin
+        assert (want_fill == '0);
+        assert (copy_now == '0);
+      end
+      if ($past(!i_rst && (i_retarget || i_invalidate)))
+        assert ((fill_busy_q & ~$past(fill_busy_q)) == '0);
       cover (!i_invalidate && ev_pending_q[0] && slot_write[1]);
       cover (!i_invalidate && ev_pending_q[1] && slot_write[0]);
       cover (i_invalidate && (|ev_pending_q));
@@ -1252,6 +1322,14 @@ module fetch_provider #(
       f_direct_ref_payload <= {fill_line_q[resp_slot], i_line_resp_rdata, fill_sideband};
     end
     if (f_direct_past_valid) begin
+      if (i_retarget || i_invalidate) begin
+        assert (want_fill == '0);
+        assert (copy_now == '0);
+      end
+      if (!i_rst && $past(!i_rst && (i_retarget || i_invalidate)))
+        assert ((fill_busy_q & ~$past(fill_busy_q)) == '0);
+      cover (!i_rst && i_retarget && |(fill_busy_q & ~fill_sent_q));
+      cover (!i_rst && i_retarget && i_line_resp_valid && fill_sent_q[resp_slot]);
       assert (vs_valid_q[f_direct_index] == f_direct_ref_valid);
       // Full stored tags are the lookup reference. A valid entry's low
       // line bits identify its write index.
@@ -1488,12 +1566,36 @@ module fetch_provider #(
   logic [1:0] f_fill_owned, f_slot_owned;
   logic [1:0][LineAddrBits-1:0] f_held_candidate;
   for (genvar p = 0; p < 2; p++) begin : gen_error_reference
-    assign f_fill_owned[p] = f_error_owner(1'(p), fill_line_q[p]);
+    assign f_fill_owned[p] = f_error_owner(
+        DIRECT_LOOKUP ? fill_line_q[p][0] : 1'(p), fill_line_q[p]);
     assign f_slot_owned[p] = f_error_owner(1'(p), slot_line_q[p]);
     assign f_held_candidate[p] = (ask_pa0_q[OffsetBits] == 1'(p)) ?
         ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
         ((&ask_pa0_q[OffsetBits-1:2]) ? ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
          ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] + 1'b1);
+  end
+  // Independent direct-mode fault-record oracle. Engine ids need not be
+  // line parity after borrowing, so only a currently owned failed response
+  // may replace the record for that physical parity. Successful cache fills
+  // and abandoned failures leave other owned records intact.
+  logic [1:0] f_direct_error_valid;
+  logic [1:0][LineAddrBits-1:0] f_direct_error_line;
+  always_ff @(posedge i_clk) begin
+    for (int p = 0; p < 2; p++) begin
+      if (i_rst || i_invalidate) begin
+        f_direct_error_valid[p] <= 1'b0;
+      end else begin
+        if (f_direct_error_valid[p] && (retarget_now ||
+            (ask_load && !f_error_owner(1'(p), f_direct_error_line[p]))))
+          f_direct_error_valid[p] <= 1'b0;
+        if (i_line_resp_valid && fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] &&
+            i_line_resp_error && fill_line_q[resp_slot][0] == 1'(p) &&
+            f_fill_owned[resp_slot]) begin
+          f_direct_error_valid[p] <= 1'b1;
+          f_direct_error_line[p] <= fill_line_q[resp_slot];
+        end
+      end
+    end
   end
   logic f_error_past_valid = 1'b0;
   always_ff @(posedge i_clk) begin
@@ -1503,21 +1605,57 @@ module fetch_provider #(
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
     end
+    if (f_error_past_valid && DIRECT_LOOKUP) begin
+      assert (error_present0 == (!retarget_now && f_direct_error_valid[win_line0[0]] &&
+              f_direct_error_line[win_line0[0]] == win_line0));
+      assert (error_present1 == (!retarget_now && f_direct_error_valid[win_line1[0]] &&
+              f_direct_error_line[win_line1[0]] == win_line1));
+    end
     for (int p = 0; p < 2; p++) begin
       if (f_error_past_valid) begin
         assert (cand_line_q[p] == f_held_candidate[p]);
+        if (DIRECT_LOOKUP) begin
+          assert (slot_valid_q[p] == f_direct_error_valid[p]);
+          if (slot_valid_q[p])
+            assert (ask_pa_valid_q && slot_line_q[p] == f_held_candidate[p]);
+          if (f_direct_error_valid[p])
+            assert (slot_error_q[p] && slot_line_q[p] == f_direct_error_line[p]);
+          if ($past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
+                    slot_valid_q[p] && slot_error_q[p] && f_slot_owned[p]))
+            assert (slot_valid_q[p] && slot_error_q[p] &&
+                    slot_line_q[p] == $past(LineAddrBits'(slot_line_q[p])));
+          if ($past(!i_rst && !i_invalidate && i_line_resp_valid &&
+                    fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] &&
+                    i_line_resp_error && fill_line_q[resp_slot][0] == 1'(p) &&
+                    f_fill_owned[resp_slot])) begin
+            assert (slot_valid_q[p] && slot_error_q[p]);
+            assert (slot_line_q[p] == $past(LineAddrBits'(fill_line_q[resp_slot])));
+          end
+          if ($past(!i_rst && !i_invalidate && i_line_resp_valid &&
+                    fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] &&
+                    i_line_resp_error && fill_line_q[resp_slot][0] == 1'(p) &&
+                    !f_fill_owned[resp_slot]))
+            assert (!slot_valid_q[p] ||
+                    slot_line_q[p] != $past(LineAddrBits'(fill_line_q[resp_slot])));
+          cover (!i_rst && resp_for_slot[p] && i_line_resp_error &&
+                 fill_line_q[p][0] != 1'(p) && f_fill_owned[p]);
+          cover (!i_rst && slot_valid_q[p] && slot_error_q[p] &&
+                 i_line_resp_valid && !i_line_resp_error &&
+                 fill_line_q[resp_slot][0] == 1'(p) &&
+                 fill_line_q[resp_slot] != slot_line_q[p]);
+        end
         if ($past(i_rst || i_invalidate)) assert (!slot_valid_q[p]);
-        if ($past(!i_rst && !i_invalidate && fill_busy_q[p] && resp_for_slot[p] &&
+        if (!DIRECT_LOOKUP && $past(!i_rst && !i_invalidate && fill_busy_q[p] && resp_for_slot[p] &&
                   !fill_discard_q[p])) begin
           assert (slot_valid_q[p] ==
               !$past(i_line_resp_error && !f_fill_owned[p]));
           assert (slot_error_q[p] == $past(i_line_resp_error));
         end
-        if ($past(!i_rst && !i_invalidate && !resp_for_slot[p] && !copy_now[p] &&
+        if (!DIRECT_LOOKUP && $past(!i_rst && !i_invalidate && !resp_for_slot[p] && !copy_now[p] &&
                   slot_error_q[p] && (retarget_now ||
                     (ask_load && !f_slot_owned[p]))))
           assert (!slot_valid_q[p]);
-        if ($past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
+        if (!DIRECT_LOOKUP && $past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
                   !resp_for_slot[p] && !copy_now[p] && slot_valid_q[p] && slot_error_q[p]))
           assert (slot_valid_q[p] && slot_error_q[p]);
         cover (!i_rst && !retarget_now && accepted_prev_q && ask_load &&

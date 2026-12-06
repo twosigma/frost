@@ -705,7 +705,8 @@ module frost_hart #(
   fetch_provider #(
       .LINE_BYTES(32),
       .LINE_ID_BITS(4),
-      .VICTIM_LINES(6),
+      .VICTIM_LINES(64),
+      .DIRECT_LOOKUP(1'b1),
       .ENABLE_RESPONSE_ERRORS(1'b1),
       .CACHED_PROVIDER(1'b1)
   ) cached_fetch (

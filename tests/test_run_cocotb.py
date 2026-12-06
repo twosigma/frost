@@ -837,7 +837,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Flushed BTB entries survive same-side traps and status writes with "
-            "cycle-only effect, walk-past delivers overlapped 32-bit instructions "
+            "checked cycle ordering and retired mispredictions, walk-past delivers overlapped instructions "
             "unchanged, SFENCE.VMA and satp clear the BTB, and stale backing BTB "
             "entries stay safe after FENCE.I"
         ),
@@ -6387,7 +6387,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct fetch physical identity, retries, fault ownership, conflicts and invalidation progress",
+        description="Direct fetch physical identity, retries, return demand priority, borrowed fault ownership, conflicts and invalidation progress",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",

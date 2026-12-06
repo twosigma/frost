@@ -1519,6 +1519,11 @@ class FastBtbContractCoverage:
             _packed_struct(dut, base + name, IF_TO_PD_FIELDS, "fast_btb_contract")
             for name in ("i_from_if_to_pd", "i_from_if_to_pd_2")
         ]
+        commit_base = "cpu_and_memory_subsystem.cpu.hart.cpu_inst."
+        self.commit_packets = [
+            _packed_struct(dut, commit_base + name, COMMIT_FIELDS, "fast_btb_contract")
+            for name in ("rob_commit_comb", "rob_commit_comb_2")
+        ]
         elf = (
             Path(__file__).resolve().parents[2]
             / "sw/apps/fast_btb_contract_test/sw.elf"
@@ -1539,6 +1544,7 @@ class FastBtbContractCoverage:
     def clear(self) -> None:
         """Reset every reach counter for a new run."""
         self._await_c4_clear = False
+        self.retired_cases: dict[str, list[int]] = {"hit": [], "stale": []}
         self.counts = dict.fromkeys(
             (
                 "c1_early_train_hit",
@@ -1595,6 +1601,21 @@ class FastBtbContractCoverage:
             ) and int(self.ifs.f0_btb_valid.value)
             btb_hit_pc = (f0_pc & ~3) + 2 * int(self.ifs.btb_taken_pos.value)
             btb_tgt = int(self.ifs.f0_btb_eff_target.value)
+            # Observe retirement without inserting instructions into the
+            # software's original cycle-measurement interval or its layout.
+            for commit in self.commit_packets:
+                raw = commit.read()
+                if raw is None or not commit.field(raw, "valid"):
+                    continue
+                pc = commit.field(raw, "pc")
+                for case, symbol, mret_count in (
+                    ("hit", "fbc_mh_jalr", "c1_mret_keeps_hit"),
+                    ("stale", "fbc_mm_jalr", "c1_mret_keeps_miss"),
+                ):
+                    if self.counts[mret_count] and pc == s[symbol]:
+                        self.retired_cases[case].append(
+                            commit.field(raw, "misprediction")
+                        )
             f1_btb_pc = (int(self.ifs.f1_win_pc.value) & ~3) + 2 * int(
                 self.ifs.f1_btb_pos.value
             )
@@ -1753,6 +1774,16 @@ class FastBtbContractCoverage:
         assert not missing, (
             f"fast_btb_contract_test run {run_number} missed reach events: "
             f"{', '.join(missing)}"
+        )
+        cocotb.log.info(
+            "Run %d fast_btb_contract retired mispredictions: hit=%s stale=%s",
+            run_number,
+            self.retired_cases["hit"],
+            self.retired_cases["stale"],
+        )
+        assert self.retired_cases == {"hit": [0], "stale": [1]}, (
+            f"fast_btb_contract_test run {run_number} retired recovery counts: "
+            f"{self.retired_cases}"
         )
 
 
