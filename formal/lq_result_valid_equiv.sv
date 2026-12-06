@@ -110,6 +110,7 @@ module lq_result_valid_equiv #(
   ) dut (
       .i_coherent_cut_hold(i_coherent_cut_hold),
       .i_coherent_cut_addr(i_coherent_cut_addr),
+      .i_coherent_cut_capture_addr(i_coherent_cut_addr),
       .i_coherent_block_valid(i_coherent_block_valid),
       .i_coherent_block_addr(i_coherent_block_addr),
       .i_coherent_atomic_protected(i_coherent_atomic_protected),

@@ -15,6 +15,7 @@ prove_pre_match smt_mode
 prove_cached_slots cached_slots smt_mode
 prove_port1_amo port1_amo smt_mode
 cover_port1_amo port1_amo smt_mode
+bmc_cut cutq smt_mode
 
 [options]
 # Allowances are about 2.2 times each task's time on a development host
@@ -24,6 +25,7 @@ bmc_no_prepare_busy: timeout 2100
 bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000
+bmc_cut: timeout 600
 cover: timeout 600
 cover_depth14: timeout 1500
 cover_no_prepare_busy: timeout 600
@@ -53,6 +55,8 @@ d14_cover: mode cover
 d14_cover: depth 14
 d14_cover: vcd_sim on
 prove_pre_match: mode prove
+bmc_cut: mode bmc
+bmc_cut: depth 10
 prove_pre_match: depth 3
 prove_cached_slots: mode prove
 prove_cached_slots: depth 2
@@ -82,6 +86,10 @@ age_order: read -sv coherent_lq_issue_selector.sv
 age_order: read -sv coherent_lq_candidate_select.sv
 age_order: read -formal -sv coherent_lq_address_store.sv
 age_order: read -formal -DF_LQ_AGE_ORDER_PROOF -sv load_queue.sv
+cutq: read -sv coherent_lq_issue_selector.sv
+cutq: read -sv coherent_lq_candidate_select.sv
+cutq: read -formal -sv coherent_lq_address_store.sv
+cutq: read -formal -D F_LQ_CUT_CONTRACT -D F_LQ_CUT_REGISTER_PROOF -sv load_queue.sv
 prove_pre_match: read -sv coherent_lq_issue_selector.sv
 prove_pre_match: read -sv coherent_lq_candidate_select.sv
 prove_pre_match: read -formal -sv coherent_lq_address_store.sv

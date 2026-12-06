@@ -353,6 +353,8 @@ module tomasulo_wrapper #(
     input  logic                                       i_coh_admit_valid,
     input  logic [riscv_pkg::DmaCoherenceLockBits-1:0] i_coh_admit_slot,
     input  logic [                riscv_pkg::XLEN-1:0] i_coh_admit_addr,
+    // The cut's address in its capture cycle (the L1D's probe channel).
+    input  logic [                riscv_pkg::XLEN-1:0] i_coh_cut_capture_addr = '0,
     output logic                                       o_coh_admit_ready,
     output logic                                       o_coh_admit_clean,
     input  logic                                       i_coh_inval_valid,
@@ -4404,6 +4406,7 @@ module tomasulo_wrapper #(
   ) u_lq (
       .i_coherent_cut_hold(i_coherent_cut_hold),
       .i_coherent_cut_addr(i_coh_admit_addr),
+      .i_coherent_cut_capture_addr(i_coh_cut_capture_addr),
       .i_coherent_block_valid(i_coherent_block_valid),
       .i_coherent_block_addr(i_coherent_block_addr),
       .i_coherent_store_push(i_coherent_store_push),

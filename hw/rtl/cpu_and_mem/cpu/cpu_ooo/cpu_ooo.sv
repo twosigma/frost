@@ -292,6 +292,8 @@ module cpu_ooo #(
     input logic i_coh_admit_valid,
     input logic [riscv_pkg::DmaCoherenceLockBits-1:0] i_coh_admit_slot,
     input logic [XLEN-1:0] i_coh_admit_addr,
+    // The cut's address in its capture cycle (the L1D's probe channel).
+    input logic [XLEN-1:0] i_coh_cut_capture_addr = '0,
     output logic o_coh_admit_ready,
     output logic o_coh_admit_clean,
     input logic i_coh_inval_valid,
@@ -3009,6 +3011,7 @@ module cpu_ooo #(
       .i_coh_admit_valid(i_coh_admit_valid),
       .i_coh_admit_slot(i_coh_admit_slot),
       .i_coh_admit_addr(i_coh_admit_addr),
+      .i_coh_cut_capture_addr(i_coh_cut_capture_addr),
       .o_coh_admit_ready(o_coh_admit_ready),
       .o_coh_admit_clean(o_coh_admit_clean),
       .i_coh_inval_valid(i_coh_inval_valid),

@@ -428,7 +428,8 @@ module lq_l0_cache #(
     ) flags (
         .i_clk,
         .i_valid(valid),
-        .i_fill(i_fill_valid),
+        .i_fill_write(i_fill_write),
+        .i_fill_kill(i_fill_kill),
         .i_fill_index(fill_index),
         .i_fill_tag(fill_tag),
         .i_store_update(store_update),

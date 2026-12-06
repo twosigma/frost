@@ -140,6 +140,7 @@ module coherence_store_boundary_formal #(
   logic [Misses-1:0][AddrWidth+17:0] l1_c;
   logic [Misses-1:0] l1_c_valid;
   logic [AddrWidth-1:0] l1_cut_address;
+  logic [AddrWidth-1:0] l1_cut_capture_address;
   logic l1_cut_hold;
   logic l1_cut_inval_valid;
   logic [Misses-1:0][AddrWidth+311:0] l1_d;
@@ -960,6 +961,7 @@ module coherence_store_boundary_formal #(
       }),
       .i_coherent_atomic_live(l1_atomic_live),
       .i_coherent_cut_addr({32'b0, l1_cut_address}),
+      .i_coherent_cut_capture_addr({32'b0, l1_cut_capture_address}),
       .i_coherent_block_valid(l1_block_valid),
       .i_coherent_block_addr({
         32'b0,
@@ -1293,6 +1295,7 @@ module coherence_store_boundary_formal #(
       .i_cut_admit_ready(LOCAL_PROGRESS),
       .i_cut_admit_clean(LOCAL_PROGRESS),
       .o_cut_address(l1_cut_address),
+      .o_cut_capture_address(l1_cut_capture_address),
       .o_cut_inval_valid(l1_cut_inval_valid),
       .i_cut_inval_done(LOCAL_PROGRESS),
       .o_cut_release(l1_cut_release),

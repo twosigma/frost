@@ -2742,6 +2742,7 @@ FORMAL_TARGETS = [
             "cover_probe_launch_depth14",
             "bmc_core_config",
             "cover_core_config",
+            "bmc_cut",
         ),
     ),
     FormalTarget(
@@ -5969,6 +5970,10 @@ SBY_TASKS = [
     (
         "bmc_age_order",
         "Load queue registered-age order and oldest-eligible issue selection",
+    ),
+    (
+        "bmc_cut",
+        "Load queue registered cut compare from reset under the L1D's cut contract",
     ),
     ("prove_alignment", "Unbounded mixed-width tracker and physical FU alignment"),
     ("prove_alignment_direct", "Unbounded direct multiply completion alignment"),

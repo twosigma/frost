@@ -70,6 +70,9 @@ module load_queue #(
 ) (
     input logic i_coherent_cut_hold = 1'b0,
     input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_addr = '0,
+    // The cut's address in the hold's first cycle (the L1D's probe capture):
+    // the probe channel's address, which i_coherent_cut_addr equals then.
+    input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_capture_addr = '0,
     input logic [3:0] i_coherent_block_valid = '0,
     input logic [3:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
     // The L1D's write port as it pushes a store into the store buffer, and
@@ -1005,13 +1008,78 @@ module load_queue #(
   logic coh_reservation_inval;
   logic issued_lr_suppressed;
   assign coh_staged_amo_lr = sq_check_pending && (sq_check_is_amo_q || sq_check_is_lr_q);
+  // The cut's line compare per cached slot. The hold's first cycle is the
+  // L1D's probe capture, and its line is the probe channel's address
+  // (i_coherent_cut_capture_addr). The hold then stays high on the same line
+  // until the cut is done, and no cached slot launches or takes an address
+  // under it (launch_permitted), so later cycles use the first cycle's
+  // compare, registered. A cut's hold always falls before the next one rises.
+  // cut_eq_q loads on every cycle outside a hold and is read only under one.
+  logic cut_hold_q;
+  logic [CachedSlots-1:0] cut_eq_capture, cut_eq_q, cs_cut_now;
+  wire cut_first = i_coherent_cut_hold && !cut_hold_q;
+  wire cut_later = i_coherent_cut_hold && cut_hold_q;
+  always_comb begin
+    for (int sl = 0; sl < int'(CachedSlots); sl++) begin
+      cut_eq_capture[sl] =
+          i_coherent_cut_capture_addr[XLEN-1:CohLineLsb] == cs_addr[sl][XLEN-1:CohLineLsb];
+      cs_cut_now[sl] = (cut_first && cut_eq_capture[sl]) || (cut_later && cut_eq_q[sl]);
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) cut_hold_q <= 1'b0;
+    else cut_hold_q <= i_coherent_cut_hold;
+  end
+  always_ff @(posedge i_clk) begin
+    if (!cut_hold_q) cut_eq_q <= cut_eq_capture;
+  end
+`ifndef SYNTHESIS
+  // The registered cut compare equals the live compare on every live slot.
+  logic cut_compare_exact;
+  always_comb begin
+    cut_compare_exact = 1'b1;
+    for (int sl = 0; sl < int'(CachedSlots); sl++)
+      if (cs_valid[sl] && i_coherent_cut_hold && cs_cut_now[sl] !=
+          (i_coherent_cut_addr[XLEN-1:CohLineLsb] == cs_addr[sl][XLEN-1:CohLineLsb]))
+        cut_compare_exact = 1'b0;
+  end
+`ifndef FORMAL
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && i_rst_n) p_cut_compare_exact : assert (cut_compare_exact);
+`endif
+`endif
+`ifdef FORMAL
+`ifdef F_LQ_CUT_CONTRACT
+  // The L1D's cut contract: the capture address is the cut's line in the
+  // hold's first cycle, and the line holds for the rest of the hold.
+  logic [XLEN-1:0] f_cut_addr_q;
+  always_ff @(posedge i_clk) f_cut_addr_q <= i_coherent_cut_addr;
+  always_comb begin
+    if (cut_first)
+      assume (i_coherent_cut_capture_addr[XLEN-1:CohLineLsb] ==
+          i_coherent_cut_addr[XLEN-1:CohLineLsb]);
+    if (cut_later)
+      assume (i_coherent_cut_addr[XLEN-1:CohLineLsb] == f_cut_addr_q[XLEN-1:CohLineLsb]);
+  end
+`endif
+`ifdef F_LQ_CUT_REGISTER_PROOF
+  // From reset, under the contract, the registered compare is exact on every
+  // later cycle, in reset or not (reset only clears cut_hold_q).
+  logic f_cut_past = 1'b0;
+  always_ff @(posedge i_clk) f_cut_past <= 1'b1;
+  always_comb if (f_cut_past) p_cut_compare_exact : assert (cut_compare_exact);
+`elsif COHERENT_LQ_LOCAL_PROOF
+  // The free-state local proofs take the registered compare's invariant,
+  // which bmc_cut in load_queue.sby proves from reset.
+  always_comb assume (cut_compare_exact);
+`endif
+`endif
   always_comb begin
     for (int sl = 0; sl < int'(CachedSlots); sl++) begin
       cs_coh_inval_now[sl] = cs_valid[sl] &&
           ((i_coh_inval_valid &&
             i_coh_inval_addr[XLEN-1:CohLineLsb] == cs_addr[sl][XLEN-1:CohLineLsb]) ||
-           (i_coherent_cut_hold &&
-            i_coherent_cut_addr[XLEN-1:CohLineLsb] == cs_addr[sl][XLEN-1:CohLineLsb]));
+           cs_cut_now[sl]);
     end
     coh_block_hit = 1'b0;
     for (int k = 0; k < int'(riscv_pkg::DmaCoherenceLocks); k++) begin
@@ -1101,6 +1169,31 @@ module load_queue #(
     end
   end
 
+  // The response slot's store, DMA and cut compares, formed once on the
+  // slot's address (selected by the response id, ahead of the late compare
+  // inputs) rather than selected from the per-slot compares.
+  logic [XLEN-1:0] resp_cs_addr;
+  logic resp_inval_now, resp_coh_inval_now;
+  assign resp_cs_addr = cs_addr[resp_slot];
+  assign resp_inval_now = cs_valid[resp_slot] && i_cache_invalidate_valid &&
+      (i_cache_invalidate_addr[XLEN-1:6] == resp_cs_addr[XLEN-1:6]) &&
+      (i_cache_invalidate_block || i_cache_invalidate_addr[5:3] == resp_cs_addr[5:3]);
+  assign resp_coh_inval_now = cs_valid[resp_slot] &&
+      ((i_coh_inval_valid &&
+        i_coh_inval_addr[XLEN-1:CohLineLsb] == resp_cs_addr[XLEN-1:CohLineLsb]) ||
+       (cut_first &&
+        i_coherent_cut_capture_addr[XLEN-1:CohLineLsb] == resp_cs_addr[XLEN-1:CohLineLsb]) ||
+       (cut_later && cut_eq_q[resp_slot]));
+`ifndef SYNTHESIS
+  wire resp_compare_exact = resp_inval_now == cs_inval_now[resp_slot] &&
+      resp_coh_inval_now == cs_coh_inval_now[resp_slot];
+`ifndef FORMAL
+  always @(posedge i_clk) if (sim_reset_seen_q) p_resp_compare_exact : assert (resp_compare_exact);
+`elsif F_LQ_CUT_REGISTER_PROOF
+  always_comb p_resp_compare_exact : assert (resp_compare_exact);
+`endif
+`endif
+
   // Select this cycle's response tracker.
   assign resp_from_slot = i_mem_read_valid && i_mem_read_is_cached;
   assign resp_slot = i_mem_read_id;
@@ -1121,12 +1214,12 @@ module load_queue #(
   assign issued_amo_rs2 = resp_from_slot ? cs_amo_rs2[resp_slot] : fast_amo_rs2;
   assign issued_cached_line_invalidated = resp_from_slot && cs_inval[resp_slot];
   assign issued_cached_line_invalidate_now =
-      resp_from_slot && (cs_inval_now[resp_slot] || cs_coh_inval_now[resp_slot]);
+      resp_from_slot && (resp_inval_now || resp_coh_inval_now);
   // Including the invalidation applied this very cycle: an LR whose response
   // lands on that edge would otherwise set its reservation while the clear
   // below only sees reservations that already exist.
   assign issued_lr_suppressed =
-      resp_from_slot && (cs_lr_suppress[resp_slot] || cs_coh_inval_now[resp_slot]);
+      resp_from_slot && (cs_lr_suppress[resp_slot] || resp_coh_inval_now);
 
   // ===========================================================================
   // Count, Full, Empty
@@ -3625,18 +3718,15 @@ module load_queue #(
     // Prepare permission and invalidation independently for every slot;
     // the response id selects their single-bit results.
     (* keep = "true" *) logic [CachedSlots-1:0] slot_permission;
-    (* keep = "true" *) logic [CachedSlots-1:0] slot_cut;
     for (genvar slot = 0; slot < CachedSlots; slot++) begin : gen_slot
       assign slot_permission[slot] = cs_valid[slot] && !cs_drop[slot] && !cs_spec[slot] &&
           lq_valid[cs_idx[slot]] && !cs_is_lr[slot] && !cs_is_amo[slot] && !cs_inval[slot];
-      assign slot_cut[slot] = cs_inval_now[slot] || cs_coh_inval_now[slot];
     end
     assign cache_fill_pre_slot = !i_flush_all && slot_permission[resp_slot];
-    assign cache_fill_if_slot = cache_fill_pre_slot && !cs_inval_now[resp_slot] &&
-        !cs_coh_inval_now[resp_slot];
-    // Reuse the slot invalidation compares, including whole zero blocks.
-    // The L0 applies the selected kill at its write enables' last gate.
-    assign cache_fill_cut = i_mem_read_is_cached ? slot_cut[resp_slot] :
+    assign cache_fill_if_slot = cache_fill_pre_slot && !resp_inval_now && !resp_coh_inval_now;
+    // The response slot's invalidation compares, including whole zero blocks.
+    // The L0 applies the kill at its write enables' last gate.
+    assign cache_fill_cut = i_mem_read_is_cached ? (resp_inval_now || resp_coh_inval_now) :
         (!CACHE_UNCACHED_DATA && fast_line_invalidate_now);
     assign cache_fill_pre = i_mem_read_valid && !mem_response_error &&
         (i_mem_read_is_cached ? cache_fill_pre_slot : cache_fill_pre_fast);

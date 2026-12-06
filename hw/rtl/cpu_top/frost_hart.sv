@@ -291,6 +291,7 @@ module frost_hart #(
   logic coherent_sc_commit;
   logic cut_admit, cut_admit_ready, cut_admit_clean, cut_inval, cut_inval_done, cut_release;
   logic [riscv_pkg::PhysAddrBits-1:0] cut_addr;
+  logic [riscv_pkg::PhysAddrBits-1:0] cut_capture_addr;
   logic [3:0][riscv_pkg::PhysAddrBits-1:0] block_addr;
   for (genvar holder = 0; holder < 4; holder++)
     assign coherent_block_addr[holder] = riscv_pkg::XLEN'(block_addr[holder]);
@@ -491,6 +492,7 @@ module frost_hart #(
       .i_coh_admit_valid(cut_admit),
       .i_coh_admit_slot('0),
       .i_coh_admit_addr(riscv_pkg::XLEN'(cut_addr)),
+      .i_coh_cut_capture_addr(riscv_pkg::XLEN'(cut_capture_addr)),
       .o_coh_admit_ready(cut_admit_ready),
       .o_coh_admit_clean(cut_admit_clean),
       .i_coh_inval_valid(cut_inval),
@@ -817,6 +819,7 @@ module frost_hart #(
         .i_cut_admit_ready(cut_admit_ready),
         .i_cut_admit_clean(cut_admit_clean),
         .o_cut_address(cut_addr),
+        .o_cut_capture_address(cut_capture_addr),
         .o_cut_inval_valid(cut_inval),
         .i_cut_inval_done(cut_inval_done),
         .o_cut_release(cut_release),
@@ -1031,6 +1034,7 @@ module frost_hart #(
     assign cut_inval = '0;
     assign cut_release = '0;
     assign cut_addr = '0;
+    assign cut_capture_addr = '0;
   end
 
   cpu_uncached_adapter #(
