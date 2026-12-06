@@ -12,9 +12,15 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// Memory routines use e8/m8; aligned copies of at least 256 bytes overlap a
-// vector bulk pass with a 128-byte scalar tail. String entries check their
-// first byte before vector setup and use bounded fault-only-first chunks for
+// Memory routines: memset_rvv and backward overlapping memmove_rvv use e8/m8
+// vector loops. memcpy_rvv (and forward memmove_rvv) copies 64-bit doublewords
+// for naturally aligned 8..64-byte inputs (with any 1..7-byte remainder via
+// e8/m8), overlaps an e8/m8 vector bulk pass with a 128-byte scalar doubleword
+// tail for naturally aligned copies of at least 256 bytes (and any 0..63-byte
+// remainder via e8/m8), and uses the e8/m8 vector loop for unaligned inputs
+// and all other sizes. String entries check their first byte before vector
+// setup, probe short inputs in scalar code (with a 256-byte aligned doubleword
+// prefix in memcmp_rvv_bulk), and use bounded fault-only-first chunks for
 // unknown lengths.
 
     .text
