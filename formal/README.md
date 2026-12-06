@@ -16,7 +16,13 @@ connect several modules or compare two instances of one. Targets elaborated
 through `read_slang` compile RTL with `SYNTHESIS` defined and `FORMAL`
 undefined unless `-D FORMAL` is passed explicitly, so inline `ifdef FORMAL`
 blocks (such as `async_fifo`'s reset-contract assumptions)
-are omitted unless requested.
+are omitted unless requested. Because `read_slang` keeps `(* anyconst *)`
+as an attribute on an undriven wire and `free_undefined.ys` (`setundef -anyseq`)
+turns it into a per-cycle free input, `read_slang` harnesses that need a
+trace-constant value must sample an `(* anyseq *)` input during reset into a
+held register. A fast check rejects any active `(* anyconst *)` in a `.sv`
+file under `formal/` elaborated by `read_slang` unless that line or the line
+before it carries `// anyconst-free-input-ok: <reason>`.
 
 The [operand-independence proofs](operand_independence.md) enumerate the
 implemented Zkt/Zvkt instructions, their execution paths, the shared public
