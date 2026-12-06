@@ -279,7 +279,7 @@ module vec_vmu #(
   logic [4:0] l_abs_lo_q, l_abs_hi_q, l_abs_lo_p1_q, l_abs_lo_p2_q;
   logic [PhysAddrBits-1:0] l_pa_q;
   logic [SectorBytes-1:0] l_byte_mask_q;
-  logic [3:0] l_byte_any_grp_q;
+  logic l_empty_q;
   logic [NumSlots-1:0] l_meet_q, l_cover0_q, l_cover1_q, l_cover2_q;
 
   // Per-identity sector buffers (slots 0..5 -> hart IDs 2..7), each with the
@@ -293,7 +293,7 @@ module vec_vmu #(
   logic [PhysAddrBits-1:0] buf_pa_q[NumSlots];
 
   // Stage G: streaming store-gather & request staging registers
-  logic g_rd_valid_q, g_cap_valid_q;
+  logic g_rd_valid_q, g_cap_valid_q, g_last_cap_q;
   logic [2:0] g_rd_reg_q, g_cap_reg_q, g_reg_hi_q;
   logic [4:0] g_rd_abs_q, g_rd_abs_p1_q;
   logic [NumSlots-1:0] g_meet_q, g_cover_cur_q, g_cover_next_q, g_cover_next2_q;
@@ -466,13 +466,11 @@ module vec_vmu #(
   // Issue pipeline advance & hand-off control
   // --------------------------------------------------------------------------
   logic g_last_cap, l_empty, l_skip, l_load_alloc, l_handoff_slot_ok, l_handoff;
-  logic l_adv, l_can_accept, m_can_accept;
-  (* max_fanout = 32 *)logic m_adv;
-  (* max_fanout = 32 *)logic a_adv;
+  logic l_adv, l_can_accept, m_adv, m_can_accept, a_adv;
   logic g_rd_fire, l_stream_rd_fire;
 
-  assign g_last_cap = g_valid_q && g_cap_valid_q && (g_cap_reg_q == g_reg_hi_q);
-  assign l_empty = (l_byte_any_grp_q == 4'b0000);
+  assign g_last_cap = g_last_cap_q;
+  assign l_empty = l_empty_q;
   // An empty last sector clears the command only once stage G has emptied.
   assign l_skip = l_valid_q && l_empty && (!l_last_q || !g_valid_q);
   assign l_load_alloc = l_valid_q && !is_store_q && !l_empty &&
@@ -484,7 +482,7 @@ module vec_vmu #(
   assign l_adv = l_skip || l_load_alloc || l_handoff;
   assign l_can_accept = !l_valid_q || l_adv;
   assign m_adv = m_valid_q && l_can_accept;
-  assign m_can_accept = !m_valid_q || m_adv;
+  assign m_can_accept = !m_valid_q || l_can_accept;
   assign a_adv = a_valid_q && m_can_accept;
 
   // VRF read fires: stage G reads its current register, or stage L streams
@@ -724,6 +722,7 @@ module vec_vmu #(
       g_valid_q          <= 1'b0;
       g_rd_valid_q       <= 1'b0;
       g_cap_valid_q      <= 1'b0;
+      g_last_cap_q       <= 1'b0;
       buf_valid_q        <= '0;
       buf_ready_q        <= '0;
       xw_en_q            <= 1'b0;
@@ -760,6 +759,7 @@ module vec_vmu #(
         g_valid_q     <= 1'b0;
         g_rd_valid_q  <= 1'b0;
         g_cap_valid_q <= 1'b0;
+        g_last_cap_q  <= 1'b0;
         if (resp_error_now && !fatal_q) begin
           fatal_q      <= 1'b1;
           fatal_addr_q <= buf_pa_q[resp_slot];
@@ -880,6 +880,7 @@ module vec_vmu #(
             end
           end
 
+          g_last_cap_q <= 1'b0;
           if (l_handoff) begin
             g_valid_q     <= 1'b1;
             g_last_q      <= l_last_q;
@@ -890,6 +891,7 @@ module vec_vmu #(
             g_meet_q      <= l_meet_q;
             if (l_stream_rd_fire) begin
               g_cap_valid_q   <= 1'b1;
+              g_last_cap_q    <= (l_reg_lo_q == l_reg_hi_q);
               g_cap_reg_q     <= l_reg_lo_q;
               g_rd_valid_q    <= (l_reg_lo_q != l_reg_hi_q);
               g_rd_reg_q      <= l_reg_lo_q + 3'd1;
@@ -915,6 +917,7 @@ module vec_vmu #(
           end else if (g_valid_q) begin
             if (g_rd_fire) begin
               g_cap_valid_q   <= 1'b1;
+              g_last_cap_q    <= (g_rd_reg_q == g_reg_hi_q);
               g_cap_reg_q     <= g_rd_reg_q;
               g_rd_valid_q    <= (g_rd_reg_q != g_reg_hi_q);
               g_rd_reg_q      <= g_rd_reg_q + 3'd1;
@@ -977,10 +980,8 @@ module vec_vmu #(
             l_abs_lo_p2_q <= m_abs_r2;
             l_pa_q        <= m_pa_q;
             l_byte_mask_q <= prep_byte_mask_d;
-            for (int g = 0; g < 4; g++) begin
-              l_byte_any_grp_q[g] <= |prep_byte_mask_d[8*g+:8];
-            end
-            l_meet_q <= slot_meet;
+            l_empty_q     <= (prep_byte_mask_d == '0);
+            l_meet_q      <= slot_meet;
             for (int s = 0; s < NumSlots; s++) begin
               l_cover0_q[s] <= (buf_abs_lo_q[s] <= m_abs_lo) && (m_abs_lo <= buf_abs_hi_q[s]) &&
                   slot_meet[s];
@@ -1006,7 +1007,7 @@ module vec_vmu #(
             m_reg_hi_q <= prep_reg_hi_d;
             m_pa_q     <= prep_pa_d;
             if (cur_sec_q == end_sec_q) a_valid_q <= 1'b0;
-            else cur_sec_q <= cur_sec_q + 9'd1;
+            cur_sec_q <= cur_sec_q + 9'd1;
           end else if (m_adv) begin
             m_valid_q <= 1'b0;
           end
@@ -1206,6 +1207,8 @@ module vec_vmu #(
               (!a_valid_q && !m_valid_q && !l_valid_q && !g_valid_q));
       assert (g_valid_q == (g_rd_valid_q || g_cap_valid_q));
       assert (!(g_last_cap && g_rd_valid_q));
+      assert (g_last_cap_q == (g_valid_q && g_cap_valid_q && (g_cap_reg_q == g_reg_hi_q)));
+      assert (!l_valid_q || (l_empty_q == (l_byte_mask_q == '0)));
       assert (!g_valid_q || (!buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q]));
       assert (alloc_ptr_next_q ==
               ((alloc_ptr_q == SlotBits'(NumSlots - 1)) ? '0 : (alloc_ptr_q + 3'd1)));
@@ -1321,15 +1324,7 @@ module vec_vmu #(
         if ($past(f_alloc_stall)) begin
           p_prepare_stable :
           assert ($stable(
-              {
-                l_last_q,
-                l_vrf_base_q,
-                l_reg_lo_q,
-                l_reg_hi_q,
-                l_pa_q,
-                l_byte_mask_q,
-                l_byte_any_grp_q
-              }
+              {l_last_q, l_vrf_base_q, l_reg_lo_q, l_reg_hi_q, l_pa_q, l_byte_mask_q, l_empty_q}
           ));
         end
         if ($past(f_m_stall)) begin

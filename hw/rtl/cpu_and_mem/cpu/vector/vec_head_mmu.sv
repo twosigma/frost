@@ -334,6 +334,8 @@ module vec_head_mmu #(
   // registers per field, and the segment's last byte offset (EEW - 1 when
   // nf = 0)
   logic [2:0] nf_q, field_q;
+  logic [ 4:0] field_vd_q;
+  logic [12:0] field_off_q;
   // Fault-only-first: the form, whether the run stopped at a fault, and the
   // element it stopped at (the new vl)
   logic ff_q, trim_q;
@@ -653,8 +655,8 @@ module vec_head_mmu #(
   // whether it starts on the segment's second page.
   logic [12:0] field_off, next_field_off;
   logic next_field_is_cached;
-  assign field_off = {1'b0, va_first_q[11:0]} + (13'(field_q) << eew_log2_q);
-  assign next_field_off = {1'b0, va_first_q[11:0]} + (13'(field_q + 3'd1) << eew_log2_q);
+  assign field_off = field_off_q;
+  assign next_field_off = field_off_q + (13'd1 << eew_log2_q);
   assign next_field_is_cached = (has_p1_q && next_field_off[12]) ? p1_cached_q : p0_cached_q;
 
   // An indexed element's index: byte offset i * EEW_index into the index
@@ -697,8 +699,7 @@ module vec_head_mmu #(
   logic [VlenBytes-1:0] unc_load_wbe;
 
   assign elem_byte = run_elem_q << eew_log2_q;
-  assign elem_vrf_reg = (vd_vs3_q + (5'(field_q) << emul_regs_log2_q)) +
-                        {2'b00, elem_byte[Log2VlenBytes+:3]};
+  assign elem_vrf_reg = field_vd_q + {2'b00, elem_byte[Log2VlenBytes+:3]};
   assign elem_vrf_byte = elem_byte[Log2VlenBytes-1:0];
   assign unc_field_pa = {field_off[12] ? ppn1_q : ppn0_q, field_off[11:0]};
   assign unc_field_va = va_first_q + (XLEN'(field_q) << eew_log2_q);
@@ -1235,47 +1236,46 @@ module vec_head_mmu #(
             if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
             end else begin
-              rs1_q            <= (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
-              is_store_q       <= dec_is_store;
-              is_whole_q       <= dec_is_whole;
-              is_mask_q        <= dec_is_mask;
-              vm_q             <= dec_vm;
-              vd_vs3_q         <= dec_vd_vs3;
-              eew_log2_q       <= dec_eew_log2;
-              evl_q            <= dec_evl;
-              active_mask_q    <= dec_active_mask;
-              run_q            <= dec_strided || dec_indexed || dec_unit_seg;
-              run_started_q    <= 1'b0;
-              idx_q            <= dec_indexed;
-              ff_q             <= dec_ff;
-              trim_q           <= 1'b0;
-              vs2_q            <= dec_umop;
-              ieew_log2_q      <= dec_weew_log2;
-              nf_q             <= dec_seg ? dec_nf : 3'd0;
-              emul_regs_log2_q <= dec_emul_regs_log2;
-              seg_last_q       <= XLEN'(dec_seg_bytes - 7'd1);
+              rs1_q              <= (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+              is_store_q         <= dec_is_store;
+              is_whole_q         <= dec_is_whole;
+              is_mask_q          <= dec_is_mask;
+              vm_q               <= dec_vm;
+              vd_vs3_q           <= dec_vd_vs3;
+              eew_log2_q         <= dec_eew_log2;
+              evl_q              <= dec_evl;
+              active_mask_q      <= dec_active_mask;
+              run_q              <= dec_strided || dec_indexed || dec_unit_seg;
+              run_started_q      <= 1'b0;
+              idx_q              <= dec_indexed;
+              ff_q               <= dec_ff;
+              trim_q             <= 1'b0;
+              vs2_q              <= dec_umop;
+              ieew_log2_q        <= dec_weew_log2;
+              nf_q               <= dec_seg ? dec_nf : 3'd0;
+              emul_regs_log2_q   <= dec_emul_regs_log2;
+              seg_last_q         <= XLEN'(dec_seg_bytes - 7'd1);
               // Preload the element/segment byte step (EEW when nf = 0) so
               // unit-stride span fallback reuses stride_q without an extra
               // write cone; a strided form overwrites stride_q in HM_STRIDE_CAP.
-              stride_q         <= XLEN'(dec_seg_bytes);
+              stride_q           <= XLEN'(dec_seg_bytes);
+              // Preload ordinary-span bounds and clear the segment metadata
+              // unconditionally here; fault paths ignore them, and later
+              // states overwrite them for every non-ordinary or active form.
+              zero_active_q      <= (vl_q == 16'd0);
+              first_p0_elem_q    <= 16'd0;
+              last_active_elem_q <= dec_span_last;
+              run_elem_q         <= 16'd0;
+              has_p1_q           <= 1'b0;
+              seg0_q             <= '0;
+              seg1_q             <= '0;
               if (dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
               end else if (dec_ordinary_span) begin
                 // Bounds come directly from vl; the next two states still
                 // register the address sums and the page-boundary checks.
-                zero_active_q      <= (vl_q == 16'd0);
-                first_p0_elem_q    <= 16'd0;
-                last_active_elem_q <= dec_span_last;
-                run_elem_q         <= 16'd0;
-                if (vl_q == 16'd0) begin
-                  has_p1_q <= 1'b0;
-                  seg0_q   <= '0;
-                  seg1_q   <= '0;
-                  state_q  <= HM_COMMIT_ARM;
-                end else begin
-                  state_q <= HM_SPAN1_ADD;
-                end
+                state_q <= (vl_q == 16'd0) ? HM_COMMIT_ARM : HM_SPAN1_ADD;
               end else begin
                 state_q <= dec_strided ? HM_STRIDE_RD : HM_SPAN0;
               end
@@ -1766,6 +1766,8 @@ module vec_head_mmu #(
           HM_RUN_ADDR: begin
             if (!midrun_mismatch_hold) begin
               field_q             <= '0;
+              field_vd_q          <= vd_vs3_q;
+              field_off_q         <= {1'b0, run_va_d[11:0]};
               va_first_q          <= run_va_d;
               va_last_end_q       <= run_va_last_d;
               first_p0_elem_q     <= run_elem_q;
@@ -1841,6 +1843,8 @@ module vec_head_mmu #(
             if (i_vmu_done && (field_q != nf_q)) begin
               // The segment's next field, under the shield already up.
               field_q <= field_q + 3'd1;
+              field_vd_q <= field_vd_q + (5'd1 << emul_regs_log2_q);
+              field_off_q <= next_field_off;
               unc_bus_hold_q <= !next_field_is_cached;
               state_q        <= next_field_is_cached ? HM_RUN_LAUNCH :
                                 is_store_q ? HM_RUN_UNC_RD : HM_RUN_UNC_PRE;
@@ -1966,6 +1970,8 @@ module vec_head_mmu #(
                 state_q        <= HM_RUN_UNC_WB;
               end else if (field_q != nf_q) begin
                 field_q        <= field_q + 3'd1;
+                field_vd_q     <= field_vd_q + (5'd1 << emul_regs_log2_q);
+                field_off_q    <= next_field_off;
                 unc_bus_hold_q <= !next_field_is_cached;
                 state_q        <= next_field_is_cached ? HM_RUN_LAUNCH : HM_RUN_UNC_RD;
               end else if (run_elem_q == last_active_elem_q) begin
@@ -1985,6 +1991,8 @@ module vec_head_mmu #(
           HM_RUN_UNC_WB: begin
             if (field_q != nf_q) begin
               field_q        <= field_q + 3'd1;
+              field_vd_q     <= field_vd_q + (5'd1 << emul_regs_log2_q);
+              field_off_q    <= next_field_off;
               unc_bus_hold_q <= !next_field_is_cached;
               state_q        <= next_field_is_cached ? HM_RUN_LAUNCH : HM_RUN_UNC_PRE;
             end else if (run_elem_q == last_active_elem_q) begin
@@ -2163,7 +2171,7 @@ module vec_head_mmu #(
   assign o_desc_eew_log2 = eew_log2_q;
   assign o_desc_active_mask = active_mask_q;
   assign o_desc_is_store = is_store_q;
-  assign o_desc_vd_vs3 = run_q ? (vd_vs3_q + (5'(field_q) << emul_regs_log2_q)) : vd_vs3_q;
+  assign o_desc_vd_vs3 = run_q ? field_vd_q : vd_vs3_q;
   assign o_desc_vmt_idx = vmt_idx_q;
   assign o_desc_free_vmt_on_done = !partial_launch && !run_q;
   assign o_desc_seg0 = seg0_q;
@@ -3063,7 +3071,8 @@ module vec_head_mmu #(
         `VHM_LEMMA(l_address,
             (va_first_q == f_l_va) && (va_last_end_q == f_l_va_last) &&
             (first_p0_elem_q == run_elem_q) && (first_p1_elem_q == run_elem_q) &&
-            !has_p0_only_elems_q && (field_q == 3'd0))
+            !has_p0_only_elems_q && (field_q == 3'd0) &&
+            (field_vd_q == vd_vs3_q) && (field_off_q == {1'b0, f_l_va[11:0]}))
       end
       if (f_l_checked) begin
         `VHM_LEMMA(l_split, (has_p1_q == f_l_strad) && (p1_tval_q == f_l_p1_tval))

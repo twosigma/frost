@@ -158,7 +158,7 @@ async def test_sectors_and_writeback(dut: Any) -> None:
                     "l_reg_hi_q",
                     "l_pa_q",
                     "l_byte_mask_q",
-                    "l_byte_any_grp_q",
+                    "l_empty_q",
                 )
             )
             if previous_prep is not None:

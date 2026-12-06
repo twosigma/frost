@@ -271,7 +271,7 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                "            l_meet_q <= slot_meet;\n"
+                "            l_meet_q      <= slot_meet;\n"
                 "            for (int s = 0; s < NumSlots; s++) begin\n"
                 "              l_cover0_q[s] <= (buf_abs_lo_q[s] <= m_abs_lo) && "
                 "(m_abs_lo <= buf_abs_hi_q[s]) &&\n"

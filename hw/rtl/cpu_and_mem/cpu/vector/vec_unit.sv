@@ -592,20 +592,26 @@ module vec_unit #(
     logic [SegW-1:0] seg1;
     logic [31:0] mask;
   } vmem_desc_t;
+  vmem_desc_t vmem_q[2];
   vmem_desc_t vmem_head_q, vmem_tail_q, desc_launch_payload;
-  assign vmem_desc_ppn0_q = vmem_head_q.ppn0;
-  assign vmem_desc_ppn1_q = vmem_head_q.ppn1;
+  (* max_fanout = 64 *)logic vmem_rd_q;
+  logic vmem_wr;
+  assign vmem_wr                 = vmem_rd_q ^ vmem_desc_valid_q ^ vmem_tail_valid_q;
+  assign vmem_head_q             = vmem_q[vmem_rd_q];
+  assign vmem_tail_q             = vmem_q[!vmem_rd_q];
+  assign vmem_desc_ppn0_q        = vmem_head_q.ppn0;
+  assign vmem_desc_ppn1_q        = vmem_head_q.ppn1;
   assign vmem_desc_page_offset_q = vmem_head_q.page_offset;
-  assign vmem_desc_first_elem_q = vmem_head_q.first_elem;
-  assign vmem_desc_last_elem_q = vmem_head_q.last_elem;
-  assign vmem_desc_eew_log2_q = vmem_head_q.eew_log2;
+  assign vmem_desc_first_elem_q  = vmem_head_q.first_elem;
+  assign vmem_desc_last_elem_q   = vmem_head_q.last_elem;
+  assign vmem_desc_eew_log2_q    = vmem_head_q.eew_log2;
   assign vmem_desc_active_mask_q = vmem_head_q.active_mask;
-  assign vmem_desc_is_store_q = vmem_head_q.is_store;
-  assign vmem_desc_vd_vs3_q = vmem_head_q.vd_vs3;
-  assign vmem_desc_vmt_idx_q = vmem_head_q.vmt_idx;
-  assign vmem_desc_free_vmt_q = vmem_head_q.free_vmt;
-  assign vmem_desc_seg0_q = vmem_head_q.seg0;
-  assign vmem_desc_seg1_q = vmem_head_q.seg1;
+  assign vmem_desc_is_store_q    = vmem_head_q.is_store;
+  assign vmem_desc_vd_vs3_q      = vmem_head_q.vd_vs3;
+  assign vmem_desc_vmt_idx_q     = vmem_head_q.vmt_idx;
+  assign vmem_desc_free_vmt_q    = vmem_head_q.free_vmt;
+  assign vmem_desc_seg0_q        = vmem_head_q.seg0;
+  assign vmem_desc_seg1_q        = vmem_head_q.seg1;
 
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
   logic vmu_store_busy;
@@ -1432,15 +1438,31 @@ module vec_unit #(
   // The descriptor's register group is formed as it enters the queue. Older
   // arithmetic may still be executing when it launches: a load waits while
   // its group is read or written there, a store while its group is written.
-  logic [4:0] desc_first_r, desc_last_r;
-  logic [31:0] desc_launch_mask, vmem_desc_mask_q;
+  logic [4:0] desc_first_off, desc_last_off, desc_first_r;
+  logic [3:0] desc_reg_cnt;
+  logic [31:0] desc_cnt_mask, desc_launch_mask, vmem_desc_mask_q;
+  logic [63:0] desc_rot_mask;
   logic desc_arith_hazard;
   assign vmem_desc_mask_q = vmem_head_q.mask;
-  assign desc_first_r = desc_launch_vd_vs3 +
-      5'((desc_launch_first_elem << desc_launch_eew_log2) >> ByteBits);
-  assign desc_last_r = desc_launch_vd_vs3 +
-      5'((desc_launch_last_elem << desc_launch_eew_log2) >> ByteBits);
-  assign desc_launch_mask = vec_grp_mask(desc_first_r, 4'(desc_last_r - desc_first_r) + 4'd1);
+  assign desc_first_off = 5'((desc_launch_first_elem << desc_launch_eew_log2) >> ByteBits);
+  assign desc_last_off = 5'((desc_launch_last_elem << desc_launch_eew_log2) >> ByteBits);
+  assign desc_first_r = desc_launch_vd_vs3 + desc_first_off;
+  assign desc_reg_cnt = 4'(desc_last_off - desc_first_off) + 4'd1;
+  always_comb begin
+    unique case (desc_reg_cnt)
+      4'd0:    desc_cnt_mask = 32'h0000_0000;
+      4'd1:    desc_cnt_mask = 32'h0000_0001;
+      4'd2:    desc_cnt_mask = 32'h0000_0003;
+      4'd3:    desc_cnt_mask = 32'h0000_0007;
+      4'd4:    desc_cnt_mask = 32'h0000_000F;
+      4'd5:    desc_cnt_mask = 32'h0000_001F;
+      4'd6:    desc_cnt_mask = 32'h0000_003F;
+      4'd7:    desc_cnt_mask = 32'h0000_007F;
+      default: desc_cnt_mask = 32'h0000_00FF;
+    endcase
+  end
+  assign desc_rot_mask = {desc_cnt_mask, desc_cnt_mask} << desc_first_r;
+  assign desc_launch_mask = desc_rot_mask[63:32];
   assign desc_arith_hazard = |(vmem_desc_mask_q & (vmem_desc_is_store_q ? arith_res_wr_q :
                                                    (arith_res_rd_q | arith_res_wr_q)));
   // The memory unit takes the descriptor when it is ready for it (o_ready:
@@ -1518,13 +1540,16 @@ module vec_unit #(
     if (i_rst || i_fatal_stop || o_vmu_fatal) begin
       vmem_desc_valid_q <= 1'b0;
       vmem_tail_valid_q <= 1'b0;
+      vmem_rd_q         <= 1'b0;
     end else begin
       vmem_desc_valid_q <= vmem_desc_valid_d;
       vmem_tail_valid_q <= vmem_tail_valid_d;
+      if (vmu_accept) vmem_rd_q <= !vmem_rd_q;
     end
   end
 
-  // Reset-free routing payload. Only the ownership bits need reset.
+  // Reset-free two-entry circular storage. Only the write pointer and
+  // enqueue edge enable payload writes; dequeue advances vmem_rd_q.
   assign desc_launch_payload.ppn0 = desc_launch_ppn0;
   assign desc_launch_payload.ppn1 = desc_launch_ppn1;
   assign desc_launch_payload.page_offset = desc_launch_page_offset;
@@ -1540,9 +1565,8 @@ module vec_unit #(
   assign desc_launch_payload.seg1 = desc_launch_seg1;
   assign desc_launch_payload.mask = desc_launch_mask;
   always_ff @(posedge i_clk) begin
-    if (vmu_accept && vmem_tail_valid_q) vmem_head_q <= vmem_tail_q;
-    else if (!vmem_desc_valid_q || vmu_accept) vmem_head_q <= desc_launch_payload;
-    if (!vmem_tail_valid_q || vmu_accept) vmem_tail_q <= desc_launch_payload;
+    if (desc_launch_valid && !vmem_wr) vmem_q[0] <= desc_launch_payload;
+    if (desc_launch_valid && vmem_wr) vmem_q[1] <= desc_launch_payload;
   end
 
   vec_vmu #(
