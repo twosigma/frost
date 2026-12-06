@@ -302,6 +302,14 @@
             "served_window_resteer_fetch_fuzz": 2232,
             "wfi_seed_recovery": 2700
           }
+        },
+        {
+          "name": "HPM profiling events",
+          "overhead_seconds": 2800,
+          "case_seconds": {
+            "hpm_perf_event_test": 690,
+            "hpm_perf_event_off_test": 690
+          }
         }
       ]
     },
