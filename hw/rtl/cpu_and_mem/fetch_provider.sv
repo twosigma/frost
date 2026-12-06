@@ -613,12 +613,14 @@ module fetch_provider #(
   if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned
     assign window_ready = fetch_high && fetch_pa_valid &&
         (window_fault0 ||
-         (clean_present0 && (!fetch_need_word1 || fetch_fault1 || error_present1 || clean_present1)));
+         (clean_present0 &&
+          (!fetch_need_word1 || fetch_fault1 || error_present1 || clean_present1)));
   end else begin : gen_ready_pair
     assign window_ready = fetch_high && fetch_pa_valid &&
         (window_fault0 ||
          (clean_present0 &&
-          ((window_short && !fetch_need_word1) || fetch_fault1 || error_present1 || clean_present1)));
+          ((window_short && !fetch_need_word1) ||
+           fetch_fault1 || error_present1 || clean_present1)));
   end
 
 `ifndef SYNTHESIS

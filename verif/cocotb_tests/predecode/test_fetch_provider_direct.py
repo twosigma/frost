@@ -76,6 +76,8 @@ async def abandoned_ask_starts_no_fill(dut: Any, parity: int, stalled: bool) -> 
     assert old_pc not in requests
     assert old_pc + LINE_BYTES not in requests
     assert new_pc in requests
+
+
 async def respond(dut: Any, request_id: int, pc: int, *, error: bool = False) -> None:
     """Return one accepted line request on the next active edge."""
     dut.i_line_resp_id.value = request_id
