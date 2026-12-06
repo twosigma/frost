@@ -7454,11 +7454,11 @@ for _vlen in (128, 256, 512):
         ),
     )
 
-# Measured 77-row runs, with a 2.2x cycle allowance.
+# Measured 77-row warmed runs, with a 2.2x cycle allowance.
 _VECTOR_PERF_CYCLE_LIMITS = {
-    128: 3_679_927,
-    256: 3_502_935,
-    512: 3_441_078,
+    128: 4_164_061,
+    256: 4_055_227,
+    512: 4_021_713,
 }
 for _vlen in (128, 256, 512):
     TEST_REGISTRY[f"vec_stream_bench_v{_vlen}"] = CocotbRunConfig(

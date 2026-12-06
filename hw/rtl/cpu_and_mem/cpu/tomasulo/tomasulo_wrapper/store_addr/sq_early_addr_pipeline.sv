@@ -20,16 +20,28 @@
 // Compute early store addresses for both dispatch slots. Register each ready
 // base and immediate, then add them in the next cycle for timing.
 //
-// Each slot retains one unready-base store for repair. Captured done-repair
-// channels cover bases already done at dispatch; live CDB lanes cover later
-// completions. A match selects the winning base, adds the immediate with one
-// adder per slot, and latches the repaired address into the hold register,
-// sending it to the SQ on the next free-port cycle.
+// A store whose base is not ready becomes the slot's repair candidate. Its
+// base reaches it in one of two ways:
 //
-// A newer unready store replaces the slot's candidate; the old store gets
-// its address at MEM_RS issue. Issue cancels a matching candidate before
-// its ROB tag can be reused: the store cannot commit until issue supplies
-// its data. Any flush clears the candidate.
+// - Own answer. Dispatch asks the ROB about the base, and the answer arrives
+//   on the slot's own done-repair channel (1 for slot 1, 4 for slot 2) in the
+//   cycle after dispatch. When it reports the base done, the match and the
+//   store's ROB tag and immediate are registered beside the channel's base,
+//   and the next cycle adds them like a ready store's base and immediate:
+//   the address reaches the SQ two cycles after dispatch. Replacing the
+//   candidate in the meantime does not cancel it.
+// - Live CDB. Otherwise the candidate watches both registered CDB lanes. A
+//   match adds the lane's value to the immediate and latches the address,
+//   with the store's ROB tag, into the hold register, which sends it on the
+//   next cycle the slot's SQ port is free.
+//
+// Each slot's SQ port takes a fresh (ready-base) address first, then the
+// hold, then an own-answer address; an own-answer address that finds the
+// port taken moves to the hold when it is free. A newer unready store
+// replaces the candidate; the old store gets its address from its own answer,
+// or else at MEM_RS issue. Issue cancels a candidate or hold with that ROB
+// tag before the tag can be reused: the store cannot commit until issue
+// supplies its data. Any flush clears every stage.
 // =============================================================================
 module sq_early_addr_pipeline (
     input logic i_clk,
@@ -40,36 +52,25 @@ module sq_early_addr_pipeline (
     input logic i_flush_en,
 
     // Live CDB lanes (the wrapper's registered copies). A candidate's base
-    // can complete any number of cycles after dispatch, but the done-repair
-    // channels below answer only the just-dispatched bundle's queries.
+    // can complete any number of cycles after dispatch.
     input riscv_pkg::cdb_broadcast_t i_cdb,
     input riscv_pkg::cdb_broadcast_t i_cdb_2,
 
-    // MEM_RS issue of an SQ-bound op: cancels the candidate with that ROB tag,
-    // since the issue delivers the store's address to the SQ (i_addr_update).
+    // MEM_RS issue of an SQ-bound op: cancels the candidate or hold with that
+    // ROB tag, since the issue delivers the store's address to the SQ
+    // (i_addr_update).
     input logic i_mem_rs_issue_valid,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_mem_rs_issue_rob_tag,
 
-    // Done-repair channels (1-3: slot-1 sources, 4-6: slot-2 sources): valid,
-    // queried tag, and value
+    // Each slot's own done-repair channel (1: slot 1's first source, 4: slot
+    // 2's first source, a store's base): valid, queried tag, and value, one
+    // cycle after the dispatch that registered the query.
     input logic i_done_repair_valid_1,
-    input logic i_done_repair_valid_2,
-    input logic i_done_repair_valid_3,
     input logic i_done_repair_valid_4,
-    input logic i_done_repair_valid_5,
-    input logic i_done_repair_valid_6,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
-    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
-    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
-    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
-    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
     input logic [riscv_pkg::FLEN-1:0] i_bypass_value_1,
-    input logic [riscv_pkg::FLEN-1:0] i_bypass_value_2,
-    input logic [riscv_pkg::FLEN-1:0] i_bypass_value_3,
     input logic [riscv_pkg::FLEN-1:0] i_bypass_value_4,
-    input logic [riscv_pkg::FLEN-1:0] i_bypass_value_5,
-    input logic [riscv_pkg::FLEN-1:0] i_bypass_value_6,
 
     // Dispatch packets + SQ alloc requests / full status
     input riscv_pkg::rs_dispatch_t i_mem_rs_dispatch,
@@ -85,9 +86,8 @@ module sq_early_addr_pipeline (
     // Early-address update packets to the store queue
     output riscv_pkg::sq_addr_update_t o_sq_early_addr_update,
     output riscv_pkg::sq_addr_update_t o_sq_early_addr_update_2,
-    // Payload-only enables. A waiting repair candidate may refresh its
-    // still-hidden SQ address before its source matches; packet.valid alone
-    // sets sq_addr_valid.
+    // Payload enables. Every source is a register, so each equals its
+    // packet's valid.
     output logic o_sq_early_addr_capture_valid,
     output logic o_sq_early_addr_capture_valid_2,
     // The store queue's copies of the two packets' address and MMIO flag,
@@ -101,21 +101,8 @@ module sq_early_addr_pipeline (
 );
 
   // ---------------------------------------------------------------------------
-  // Input aliases with the wrapper's signal names (i_clk, i_rst_n, i_flush_*,
-  // and i_bypass_tag_* already match).
+  // Input aliases with the wrapper's signal names.
   // ---------------------------------------------------------------------------
-  wire done_repair_valid_1 = i_done_repair_valid_1;
-  wire done_repair_valid_2 = i_done_repair_valid_2;
-  wire done_repair_valid_3 = i_done_repair_valid_3;
-  wire done_repair_valid_4 = i_done_repair_valid_4;
-  wire done_repair_valid_5 = i_done_repair_valid_5;
-  wire done_repair_valid_6 = i_done_repair_valid_6;
-  wire [riscv_pkg::FLEN-1:0] bypass_value_1 = i_bypass_value_1;
-  wire [riscv_pkg::FLEN-1:0] bypass_value_2 = i_bypass_value_2;
-  wire [riscv_pkg::FLEN-1:0] bypass_value_3 = i_bypass_value_3;
-  wire [riscv_pkg::FLEN-1:0] bypass_value_4 = i_bypass_value_4;
-  wire [riscv_pkg::FLEN-1:0] bypass_value_5 = i_bypass_value_5;
-  wire [riscv_pkg::FLEN-1:0] bypass_value_6 = i_bypass_value_6;
   wire o_sq_full = i_sq_full;
   wire o_sq_full_for_2 = i_sq_full_for_2;
   riscv_pkg::rs_dispatch_t mem_rs_dispatch;
@@ -137,6 +124,7 @@ module sq_early_addr_pipeline (
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_base_q;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_imm_q;
   logic sq_early_addr_repair_valid_q;
+  logic sq_early_addr_repair_new_q;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_repair_rob_tag_q;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_repair_src1_tag_q;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_imm_q;
@@ -147,131 +135,34 @@ module sq_early_addr_pipeline (
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_base_2_q;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_imm_2_q;
   logic sq_early_addr_repair_valid_2_q;
+  logic sq_early_addr_repair_new_2_q;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_repair_rob_tag_2_q;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_repair_src1_tag_2_q;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_imm_2_q;
 
-  // -------------------------------------------------------------------------
-  // Capture done-repair channels for timing. An already-done base repairs at
-  // dispatch+2; live CDB snooping covers completions during or after that gap.
-  // Capture tags with valid bits to keep each value paired with its query. A
-  // stale tag cannot alias a new candidate because ROB tags cannot be reused
-  // within two cycles. Any flush clears both captured valids and candidates.
-  // -------------------------------------------------------------------------
-  logic done_repair_valid_1_q, done_repair_valid_2_q, done_repair_valid_3_q;
-  logic done_repair_valid_4_q, done_repair_valid_5_q, done_repair_valid_6_q;
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0] done_repair_tag_1_q, done_repair_tag_2_q;
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0] done_repair_tag_3_q, done_repair_tag_4_q;
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0] done_repair_tag_5_q, done_repair_tag_6_q;
-  logic [riscv_pkg::XLEN-1:0] done_repair_base_1_q, done_repair_base_2_q, done_repair_base_3_q;
-  logic [riscv_pkg::XLEN-1:0] done_repair_base_4_q, done_repair_base_5_q, done_repair_base_6_q;
-
-  always_ff @(posedge i_clk) begin
-    if (!i_rst_n || i_flush_all || i_flush_en) begin
-      done_repair_valid_1_q <= 1'b0;
-      done_repair_valid_2_q <= 1'b0;
-      done_repair_valid_3_q <= 1'b0;
-      done_repair_valid_4_q <= 1'b0;
-      done_repair_valid_5_q <= 1'b0;
-      done_repair_valid_6_q <= 1'b0;
-    end else begin
-      done_repair_valid_1_q <= done_repair_valid_1;
-      done_repair_valid_2_q <= done_repair_valid_2;
-      done_repair_valid_3_q <= done_repair_valid_3;
-      done_repair_valid_4_q <= done_repair_valid_4;
-      done_repair_valid_5_q <= done_repair_valid_5;
-      done_repair_valid_6_q <= done_repair_valid_6;
-    end
-    done_repair_tag_1_q  <= i_bypass_tag_1;
-    done_repair_tag_2_q  <= i_bypass_tag_2;
-    done_repair_tag_3_q  <= i_bypass_tag_3;
-    done_repair_tag_4_q  <= i_bypass_tag_4;
-    done_repair_tag_5_q  <= i_bypass_tag_5;
-    done_repair_tag_6_q  <= i_bypass_tag_6;
-    done_repair_base_1_q <= bypass_value_1[riscv_pkg::XLEN-1:0];
-    done_repair_base_2_q <= bypass_value_2[riscv_pkg::XLEN-1:0];
-    done_repair_base_3_q <= bypass_value_3[riscv_pkg::XLEN-1:0];
-    done_repair_base_4_q <= bypass_value_4[riscv_pkg::XLEN-1:0];
-    done_repair_base_5_q <= bypass_value_5[riscv_pkg::XLEN-1:0];
-    done_repair_base_6_q <= bypass_value_6[riscv_pkg::XLEN-1:0];
-  end
-
-  // Repaired addresses, selected by the match trees (see the adders below).
-  logic [riscv_pkg::XLEN-1:0] sq_early_repair_effective_addr;
-  logic [riscv_pkg::XLEN-1:0] sq_early_repair_effective_addr_2;
+  // Live CDB matches. Lane 0 wins when both lanes carry the tag. Both slots
+  // may match one broadcast when stores share a source tag; each adds its own
+  // immediate to that base.
   logic sq_early_addr_repair_match;
   logic sq_early_addr_repair_fire;
-  // Preserve per-channel tag matches for timing.
-  (* keep = "true" *) logic [7:0] sq_early_addr_repair_cond;
-  logic [3:0] sq_early_addr_repair_pair_match;
-  logic [1:0] sq_early_addr_repair_half_match;
-  always_comb begin
-    // The left child wins each tree level: channels 1-6, then i_cdb, then
-    // i_cdb_2. A candidate may legally match the preceding dispatch bundle
-    // when both use the same source tag. The same tree selects the address.
-    sq_early_addr_repair_cond[0] = done_repair_valid_1_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_1_q);
-    sq_early_addr_repair_cond[1] = done_repair_valid_2_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_2_q);
-    sq_early_addr_repair_cond[2] = done_repair_valid_3_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_3_q);
-    sq_early_addr_repair_cond[3] = done_repair_valid_4_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_4_q);
-    sq_early_addr_repair_cond[4] = done_repair_valid_5_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_5_q);
-    sq_early_addr_repair_cond[5] = done_repair_valid_6_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_6_q);
-    sq_early_addr_repair_cond[6] = i_cdb.valid && (sq_early_addr_repair_src1_tag_q == i_cdb.tag);
-    sq_early_addr_repair_cond[7] = i_cdb_2.valid &&
-        (sq_early_addr_repair_src1_tag_q == i_cdb_2.tag);
-
-    sq_early_addr_repair_pair_match[0] = |sq_early_addr_repair_cond[1:0];
-    sq_early_addr_repair_pair_match[1] = |sq_early_addr_repair_cond[3:2];
-    sq_early_addr_repair_pair_match[2] = |sq_early_addr_repair_cond[5:4];
-    sq_early_addr_repair_pair_match[3] = |sq_early_addr_repair_cond[7:6];
-    sq_early_addr_repair_half_match[0] = |sq_early_addr_repair_pair_match[1:0];
-    sq_early_addr_repair_half_match[1] = |sq_early_addr_repair_pair_match[3:2];
-    sq_early_addr_repair_match = |sq_early_addr_repair_half_match;
-  end
-
+  (* keep = "true" *) logic [1:0] sq_early_addr_repair_cond;
+  assign sq_early_addr_repair_cond[0] = i_cdb.valid &&
+      (sq_early_addr_repair_src1_tag_q == i_cdb.tag);
+  assign sq_early_addr_repair_cond[1] = i_cdb_2.valid &&
+      (sq_early_addr_repair_src1_tag_q == i_cdb_2.tag);
+  assign sq_early_addr_repair_match = |sq_early_addr_repair_cond;
   assign sq_early_addr_repair_fire = sq_early_addr_repair_valid_q &&
                                      sq_early_addr_repair_match &&
                                      !i_flush_all && !i_flush_en;
 
-  // Both slots may match one broadcast when stores share a source tag. Each
-  // adds its own immediate to that base.
   logic sq_early_addr_repair_match_2;
   logic sq_early_addr_repair_fire_2;
-  (* keep = "true" *) logic [7:0] sq_early_addr_repair_cond_2;
-  logic [3:0] sq_early_addr_repair_pair_match_2;
-  logic [1:0] sq_early_addr_repair_half_match_2;
-  always_comb begin
-    sq_early_addr_repair_cond_2[0] = done_repair_valid_1_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_1_q);
-    sq_early_addr_repair_cond_2[1] = done_repair_valid_2_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_2_q);
-    sq_early_addr_repair_cond_2[2] = done_repair_valid_3_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_3_q);
-    sq_early_addr_repair_cond_2[3] = done_repair_valid_4_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_4_q);
-    sq_early_addr_repair_cond_2[4] = done_repair_valid_5_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_5_q);
-    sq_early_addr_repair_cond_2[5] = done_repair_valid_6_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_6_q);
-    sq_early_addr_repair_cond_2[6] = i_cdb.valid &&
-        (sq_early_addr_repair_src1_tag_2_q == i_cdb.tag);
-    sq_early_addr_repair_cond_2[7] = i_cdb_2.valid &&
-        (sq_early_addr_repair_src1_tag_2_q == i_cdb_2.tag);
-
-    sq_early_addr_repair_pair_match_2[0] = |sq_early_addr_repair_cond_2[1:0];
-    sq_early_addr_repair_pair_match_2[1] = |sq_early_addr_repair_cond_2[3:2];
-    sq_early_addr_repair_pair_match_2[2] = |sq_early_addr_repair_cond_2[5:4];
-    sq_early_addr_repair_pair_match_2[3] = |sq_early_addr_repair_cond_2[7:6];
-    sq_early_addr_repair_half_match_2[0] = |sq_early_addr_repair_pair_match_2[1:0];
-    sq_early_addr_repair_half_match_2[1] = |sq_early_addr_repair_pair_match_2[3:2];
-    sq_early_addr_repair_match_2 = |sq_early_addr_repair_half_match_2;
-  end
-
+  (* keep = "true" *) logic [1:0] sq_early_addr_repair_cond_2;
+  assign sq_early_addr_repair_cond_2[0] = i_cdb.valid &&
+      (sq_early_addr_repair_src1_tag_2_q == i_cdb.tag);
+  assign sq_early_addr_repair_cond_2[1] = i_cdb_2.valid &&
+      (sq_early_addr_repair_src1_tag_2_q == i_cdb_2.tag);
+  assign sq_early_addr_repair_match_2 = |sq_early_addr_repair_cond_2;
   assign sq_early_addr_repair_fire_2 = sq_early_addr_repair_valid_2_q &&
                                        sq_early_addr_repair_match_2 &&
                                        !i_flush_all && !i_flush_en;
@@ -286,23 +177,6 @@ module sq_early_addr_pipeline (
                                    ((sq_alloc_req.valid && !o_sq_full) ?
                                     !o_sq_full_for_2 : !o_sq_full);
 
-  // Repair hold state. Every matched candidate latches its repaired address
-  // into these registers and sends it on the next cycle when the slot's SQ
-  // update port is not taken by a fresh (ready-base) update. Keeping repair
-  // registered removes the eight-source repair mux and adder tree from the
-  // store-queue address path. The candidate's immediate cannot change while it
-  // is held: only a newer unready store writes it, and that store evicts the
-  // held candidate on the same edge.
-  //
-  // Hold addresses are read only while repair_ready is set. Load on every edge
-  // while it is clear, including the edge that sets it, then hold while set.
-  // Other writes remain hidden. This makes the payload enable depend only on
-  // registered repair_ready.
-  logic sq_early_addr_repair_ready_q;
-  logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_addr_hold_q;
-  logic sq_early_addr_repair_ready_2_q;
-  logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_addr_hold_2_q;
-
   logic slot1_new_ready_store, slot1_new_unready_store;
   logic slot2_new_ready_store, slot2_new_unready_store;
   assign slot1_new_ready_store   = sq_alloc_req.valid && !o_sq_full && mem_rs_dispatch.src1_ready;
@@ -310,10 +184,23 @@ module sq_early_addr_pipeline (
   assign slot2_new_ready_store   = slot2_sq_alloc_accepted && mem_rs_dispatch_2.src1_ready;
   assign slot2_new_unready_store = slot2_sq_alloc_accepted && !mem_rs_dispatch_2.src1_ready;
 
-  // A fresh update takes the slot's SQ port in its single emission cycle.
-  logic slot1_port_taken_by_fresh, slot2_port_taken_by_fresh;
-  assign slot1_port_taken_by_fresh = sq_early_addr_valid_q;
-  assign slot2_port_taken_by_fresh = sq_early_addr_valid_2_q;
+  // ---------------------------------------------------------------------------
+  // Own-answer stage. A candidate loaded on the previous edge is the store
+  // whose base query the slot's own channel answers this cycle. When the
+  // answer reports its base done, register the match with the store's ROB
+  // tag and immediate; the channel's base is registered on the same edge.
+  // The registered match emits on the next cycle; that sum then has only
+  // registers as operands, as a fresh update's has. A newer unready store
+  // may replace the candidate on this edge without cancelling the answer.
+  // A live match on this cycle cannot occur together with a done answer for
+  // the same tag (the ROB records the broadcast's done bit on its edge), but
+  // it is excluded anyway, as is MEM_RS issue of the store.
+  // ---------------------------------------------------------------------------
+  logic sq_early_addr_own_match_q, sq_early_addr_own_match_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_own_rob_tag_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_own_rob_tag_2_q;
+  logic [riscv_pkg::XLEN-1:0] sq_early_addr_own_imm_q, sq_early_addr_own_imm_2_q;
+  logic [riscv_pkg::XLEN-1:0] done_repair_base_1_q, done_repair_base_4_q;
 
   logic slot1_mem_rs_issue_kill, slot2_mem_rs_issue_kill;
   assign slot1_mem_rs_issue_kill = i_mem_rs_issue_valid &&
@@ -321,40 +208,105 @@ module sq_early_addr_pipeline (
   assign slot2_mem_rs_issue_kill = i_mem_rs_issue_valid &&
                                    (i_mem_rs_issue_rob_tag == sq_early_addr_repair_rob_tag_2_q);
 
+  logic slot1_own_answer, slot2_own_answer;
+  assign slot1_own_answer = sq_early_addr_repair_valid_q && sq_early_addr_repair_new_q &&
+      i_done_repair_valid_1 && (i_bypass_tag_1 == sq_early_addr_repair_src1_tag_q) &&
+      !sq_early_addr_repair_fire && !slot1_mem_rs_issue_kill;
+  assign slot2_own_answer = sq_early_addr_repair_valid_2_q && sq_early_addr_repair_new_2_q &&
+      i_done_repair_valid_4 && (i_bypass_tag_4 == sq_early_addr_repair_src1_tag_2_q) &&
+      !sq_early_addr_repair_fire_2 && !slot2_mem_rs_issue_kill;
+
+  // ---------------------------------------------------------------------------
+  // SQ port use. A fresh update lives for one cycle only, so it always wins.
+  // The hold sends next. An own-answer address takes a free port in its one
+  // cycle, or else moves to the hold when the hold is free; with neither it is
+  // dropped and the store gets its address at MEM_RS issue.
+  // ---------------------------------------------------------------------------
+  logic sq_early_addr_repair_ready_q, sq_early_addr_repair_ready_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_hold_rob_tag_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_hold_rob_tag_2_q;
+  logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_addr_hold_q;
+  logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_addr_hold_2_q;
+
+  logic slot1_port_taken_by_fresh, slot2_port_taken_by_fresh;
+  assign slot1_port_taken_by_fresh = sq_early_addr_valid_q;
+  assign slot2_port_taken_by_fresh = sq_early_addr_valid_2_q;
+
+  // The hold is free when it is empty or sends this cycle. An own-answer
+  // address is blocked when the fresh update or the hold takes the port.
+  logic slot1_hold_free, slot2_hold_free;
+  logic slot1_own_blocked, slot2_own_blocked;
+  assign slot1_hold_free = !sq_early_addr_repair_ready_q || !slot1_port_taken_by_fresh;
+  assign slot2_hold_free = !sq_early_addr_repair_ready_2_q || !slot2_port_taken_by_fresh;
+  assign slot1_own_blocked = sq_early_addr_own_match_q &&
+      (slot1_port_taken_by_fresh || sq_early_addr_repair_ready_q);
+  assign slot2_own_blocked = sq_early_addr_own_match_2_q &&
+      (slot2_port_taken_by_fresh || sq_early_addr_repair_ready_2_q);
+
+  // MEM_RS issue cancels a blocked own-answer address or a waiting hold.
+  logic slot1_own_issue_kill, slot2_own_issue_kill;
+  logic slot1_hold_issue_kill, slot2_hold_issue_kill;
+  assign slot1_own_issue_kill = i_mem_rs_issue_valid &&
+                                (i_mem_rs_issue_rob_tag == sq_early_addr_own_rob_tag_q);
+  assign slot2_own_issue_kill = i_mem_rs_issue_valid &&
+                                (i_mem_rs_issue_rob_tag == sq_early_addr_own_rob_tag_2_q);
+  assign slot1_hold_issue_kill = i_mem_rs_issue_valid &&
+                                 (i_mem_rs_issue_rob_tag == sq_early_addr_hold_rob_tag_q);
+  assign slot2_hold_issue_kill = i_mem_rs_issue_valid &&
+                                 (i_mem_rs_issue_rob_tag == sq_early_addr_hold_rob_tag_2_q);
+
+  // Hold loads: a blocked own-answer address (the older store) wins over a
+  // live match on the same edge. A live match always consumes the candidate,
+  // so a candidate never waits on a broadcast it has already seen.
+  logic slot1_hold_take_own, slot2_hold_take_own;
+  logic slot1_hold_take_live, slot2_hold_take_live;
+  assign slot1_hold_take_own = slot1_hold_free && slot1_own_blocked && !slot1_own_issue_kill;
+  assign slot2_hold_take_own = slot2_hold_free && slot2_own_blocked && !slot2_own_issue_kill;
+  assign slot1_hold_take_live = slot1_hold_free && !slot1_own_blocked &&
+      sq_early_addr_repair_fire && !slot1_mem_rs_issue_kill;
+  assign slot2_hold_take_live = slot2_hold_free && !slot2_own_blocked &&
+      sq_early_addr_repair_fire_2 && !slot2_mem_rs_issue_kill;
+
+  // The own-answer stage names the candidate while no newer store replaced
+  // it, so a done answer also retires the candidate.
+  logic slot1_own_retires_candidate, slot2_own_retires_candidate;
+  assign slot1_own_retires_candidate = sq_early_addr_own_match_q && !sq_early_addr_repair_new_q;
+  assign slot2_own_retires_candidate = sq_early_addr_own_match_2_q &&
+                                       !sq_early_addr_repair_new_2_q;
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all || i_flush_en) begin
       sq_early_addr_valid_q <= 1'b0;
       sq_early_addr_repair_valid_q <= 1'b0;
+      sq_early_addr_repair_new_q <= 1'b0;
       sq_early_addr_repair_ready_q <= 1'b0;
+      sq_early_addr_own_match_q <= 1'b0;
       sq_early_addr_valid_2_q <= 1'b0;
       sq_early_addr_repair_valid_2_q <= 1'b0;
+      sq_early_addr_repair_new_2_q <= 1'b0;
       sq_early_addr_repair_ready_2_q <= 1'b0;
+      sq_early_addr_own_match_2_q <= 1'b0;
     end else begin
       sq_early_addr_valid_q <= slot1_new_ready_store;
       sq_early_addr_rob_tag_q <= mem_rs_dispatch.rob_tag;
       sq_early_addr_base_q <= mem_rs_dispatch.src1_value[riscv_pkg::XLEN-1:0];
       sq_early_addr_imm_q <= mem_rs_dispatch.imm;
 
-      // A newer unready store replaces the candidate, which either emits this
-      // cycle or falls back to MEM_RS. MEM_RS issue must beat a simultaneous
-      // match because it already delivers the address.
+      // A newer unready store replaces the candidate. MEM_RS issue must beat
+      // a simultaneous match because it already delivers the address.
+      sq_early_addr_repair_new_q <= slot1_new_unready_store;
       if (slot1_new_unready_store) begin
         sq_early_addr_repair_valid_q <= 1'b1;
-        sq_early_addr_repair_ready_q <= 1'b0;
         sq_early_addr_repair_rob_tag_q <= mem_rs_dispatch.rob_tag;
         sq_early_addr_repair_src1_tag_q <= mem_rs_dispatch.src1_tag;
         sq_early_addr_repair_imm_q <= mem_rs_dispatch.imm;
-      end else if (slot1_mem_rs_issue_kill) begin
+      end else if (slot1_mem_rs_issue_kill || sq_early_addr_repair_fire ||
+                   slot1_own_retires_candidate) begin
         sq_early_addr_repair_valid_q <= 1'b0;
-        sq_early_addr_repair_ready_q <= 1'b0;
-      end else begin
-        if (sq_early_addr_repair_fire) begin
-          sq_early_addr_repair_valid_q <= 1'b0;
-          sq_early_addr_repair_ready_q <= 1'b1;
-        end else if (sq_early_addr_repair_ready_q && !slot1_port_taken_by_fresh) begin
-          sq_early_addr_repair_ready_q <= 1'b0;
-        end
       end
+      sq_early_addr_own_match_q <= slot1_own_answer;
+      sq_early_addr_repair_ready_q <= slot1_hold_take_own || slot1_hold_take_live ||
+          (!slot1_hold_free && !slot1_hold_issue_kill);
 
       // Slot-2: same structure.
       sq_early_addr_valid_2_q <= slot2_new_ready_store;
@@ -362,55 +314,46 @@ module sq_early_addr_pipeline (
       sq_early_addr_base_2_q <= mem_rs_dispatch_2.src1_value[riscv_pkg::XLEN-1:0];
       sq_early_addr_imm_2_q <= mem_rs_dispatch_2.imm;
 
+      sq_early_addr_repair_new_2_q <= slot2_new_unready_store;
       if (slot2_new_unready_store) begin
         sq_early_addr_repair_valid_2_q <= 1'b1;
-        sq_early_addr_repair_ready_2_q <= 1'b0;
         sq_early_addr_repair_rob_tag_2_q <= mem_rs_dispatch_2.rob_tag;
         sq_early_addr_repair_src1_tag_2_q <= mem_rs_dispatch_2.src1_tag;
         sq_early_addr_repair_imm_2_q <= mem_rs_dispatch_2.imm;
-      end else if (slot2_mem_rs_issue_kill) begin
+      end else if (slot2_mem_rs_issue_kill || sq_early_addr_repair_fire_2 ||
+                   slot2_own_retires_candidate) begin
         sq_early_addr_repair_valid_2_q <= 1'b0;
-        sq_early_addr_repair_ready_2_q <= 1'b0;
-      end else begin
-        if (sq_early_addr_repair_fire_2) begin
-          sq_early_addr_repair_valid_2_q <= 1'b0;
-          sq_early_addr_repair_ready_2_q <= 1'b1;
-        end else if (sq_early_addr_repair_ready_2_q && !slot2_port_taken_by_fresh) begin
-          sq_early_addr_repair_ready_2_q <= 1'b0;
-        end
       end
+      sq_early_addr_own_match_2_q <= slot2_own_answer;
+      sq_early_addr_repair_ready_2_q <= slot2_hold_take_own || slot2_hold_take_live ||
+          (!slot2_hold_free && !slot2_hold_issue_kill);
     end
   end
 
-  // Address hold loads (see the repair hold state note above).
+  // Payload registers of the own-answer stage: the candidate's ROB tag and
+  // immediate and the own channel's base, loaded on every edge. Only a
+  // registered match reads them.
+  //
+  // Each packet's ROB tag is also a register: on every edge it loads the tag
+  // of the source that takes the port on the next cycle (a fresh update, else
+  // the hold, else the own-answer stage), so the store queue's tag compare
+  // starts from a single register. Only a valid packet reads it.
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_packet_rob_tag_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_packet_rob_tag_2_q;
   always_ff @(posedge i_clk) begin
-    if (!sq_early_addr_repair_ready_q)
-      sq_early_addr_repair_addr_hold_q <= sq_early_repair_effective_addr;
-    if (!sq_early_addr_repair_ready_2_q)
-      sq_early_addr_repair_addr_hold_2_q <= sq_early_repair_effective_addr_2;
+    sq_early_addr_own_rob_tag_q <= sq_early_addr_repair_rob_tag_q;
+    sq_early_addr_own_imm_q <= sq_early_addr_repair_imm_q;
+    sq_early_addr_own_rob_tag_2_q <= sq_early_addr_repair_rob_tag_2_q;
+    sq_early_addr_own_imm_2_q <= sq_early_addr_repair_imm_2_q;
+    done_repair_base_1_q <= i_bypass_value_1[riscv_pkg::XLEN-1:0];
+    done_repair_base_4_q <= i_bypass_value_4[riscv_pkg::XLEN-1:0];
+    sq_early_addr_packet_rob_tag_q <= slot1_new_ready_store ? mem_rs_dispatch.rob_tag :
+        (!slot1_hold_free && !slot1_hold_issue_kill) ? sq_early_addr_hold_rob_tag_q :
+        slot1_hold_take_own ? sq_early_addr_own_rob_tag_q : sq_early_addr_repair_rob_tag_q;
+    sq_early_addr_packet_rob_tag_2_q <= slot2_new_ready_store ? mem_rs_dispatch_2.rob_tag :
+        (!slot2_hold_free && !slot2_hold_issue_kill) ? sq_early_addr_hold_rob_tag_2_q :
+        slot2_hold_take_own ? sq_early_addr_own_rob_tag_2_q : sq_early_addr_repair_rob_tag_2_q;
   end
-
-`ifndef SYNTHESIS
-  // Reference registers load only on an accepted repair. The hold registers
-  // must match them whenever repair_ready permits a read.
-  logic reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
-  logic [riscv_pkg::XLEN-1:0] f_ref_hold_q, f_ref_hold_2_q;
-  always_ff @(posedge i_clk) begin
-    if (i_rst_n && !i_flush_all && !i_flush_en) begin
-      if (!slot1_new_unready_store && !slot1_mem_rs_issue_kill && sq_early_addr_repair_fire)
-        f_ref_hold_q <= sq_early_repair_effective_addr;
-      if (!slot2_new_unready_store && !slot2_mem_rs_issue_kill && sq_early_addr_repair_fire_2)
-        f_ref_hold_2_q <= sq_early_repair_effective_addr_2;
-    end
-    if (reset_seen_q && i_rst_n && sq_early_addr_repair_ready_q) begin
-      p_repair_hold_load_exact : assert (sq_early_addr_repair_addr_hold_q == f_ref_hold_q);
-    end
-    if (reset_seen_q && i_rst_n && sq_early_addr_repair_ready_2_q) begin
-      p_repair_hold_load_2_exact : assert (sq_early_addr_repair_addr_hold_2_q == f_ref_hold_2_q);
-    end
-  end
-`endif
 
   // The device-quadrant test of a sum a + b, given its low half's 33-bit sum.
   // With the FROST map the sum is in the quadrant when its bits above 31 are
@@ -456,75 +399,132 @@ module sq_early_addr_pipeline (
     sum_device_quadrant(sq_early_addr_base_q, sq_early_addr_imm_q, sq_early_effective_low)
   };
 
-  // A held candidate drains its latched address.
-  logic [riscv_pkg::XLEN-1:0] sq_early_hold_effective_addr;
-  logic [riscv_pkg::XLEN-1:0] sq_early_hold_effective_addr_2;
-  assign sq_early_hold_effective_addr   = sq_early_addr_repair_addr_hold_q;
-  assign sq_early_hold_effective_addr_2 = sq_early_addr_repair_addr_hold_2_q;
-
-  // Select the matching repair base first, then add the immediate once per
-  // slot and latch into the hold register. With no match, use zero as the
-  // base, giving the immediate.
-  logic [7:0][riscv_pkg::XLEN-1:0] repair_bases;
-  logic [1:0][riscv_pkg::XLEN-1:0] repair_immediates;
-  logic [1:0][7:0] repair_conditions;
-  logic [1:0][3:0] repair_pair_matches;
-  logic [1:0][1:0] repair_half_matches;
-  logic [1:0][3:0][riscv_pkg::XLEN-1:0] repair_pair_bases;
-  logic [1:0][1:0][riscv_pkg::XLEN-1:0] repair_half_bases;
-  logic [1:0][riscv_pkg::XLEN-1:0] repair_selected_bases;
-  logic [1:0][riscv_pkg::XLEN-1:0] repair_addresses;
-  logic [1:0] repair_is_mmio;
-  assign repair_bases = {
-    i_cdb_2.value[riscv_pkg::XLEN-1:0],
-    i_cdb.value[riscv_pkg::XLEN-1:0],
-    done_repair_base_6_q,
-    done_repair_base_5_q,
-    done_repair_base_4_q,
-    done_repair_base_3_q,
-    done_repair_base_2_q,
-    done_repair_base_1_q
-  };
-  assign repair_immediates = {sq_early_addr_repair_imm_2_q, sq_early_addr_repair_imm_q};
-  assign repair_conditions = {sq_early_addr_repair_cond_2, sq_early_addr_repair_cond};
-  assign repair_pair_matches = {sq_early_addr_repair_pair_match_2, sq_early_addr_repair_pair_match};
-  assign repair_half_matches = {sq_early_addr_repair_half_match_2, sq_early_addr_repair_half_match};
-  for (genvar slot = 0; slot < 2; slot++) begin : gen_repair
-    for (genvar pair = 0; pair < 3; pair++) begin : gen_pair
-      assign repair_pair_bases[slot][pair] = repair_conditions[slot][2*pair] ?
-          repair_bases[2*pair] : repair_bases[2*pair+1];
-    end
-    assign repair_pair_bases[slot][3] = repair_conditions[slot][6] ? repair_bases[6] :
-        repair_conditions[slot][7] ? repair_bases[7] : '0;
-    assign repair_half_bases[slot][0] = repair_pair_matches[slot][0] ?
-        repair_pair_bases[slot][0] : repair_pair_bases[slot][1];
-    assign repair_half_bases[slot][1] = repair_pair_matches[slot][2] ?
-        repair_pair_bases[slot][2] : repair_pair_bases[slot][3];
-    assign repair_selected_bases[slot] = repair_half_matches[slot][0] ?
-        repair_half_bases[slot][0] : repair_half_bases[slot][1];
-    wire [32:0] low = {1'b0, repair_selected_bases[slot][31:0]} +
-        {1'b0, repair_immediates[slot][31:0]};
-    assign repair_addresses[slot] = sum_from_low(
-        repair_selected_bases[slot], repair_immediates[slot], low
-    );
-    assign repair_is_mmio[slot] = sum_device_quadrant(
-        repair_selected_bases[slot], repair_immediates[slot], low
-    );
-  end
-  assign sq_early_repair_effective_addr   = repair_addresses[0];
-  assign sq_early_repair_effective_addr_2 = repair_addresses[1];
+  // Own-answer sums: the own channel's registered base plus the registered
+  // immediate, with the device flag beside the adder, as for a fresh update.
+  logic [1:0][riscv_pkg::XLEN-1:0] own_addresses;
+  logic [1:0] own_is_mmio;
+  wire [32:0] own_low = {1'b0, done_repair_base_1_q[31:0]} +
+      {1'b0, sq_early_addr_own_imm_q[31:0]};
+  wire [32:0] own_low_2 = {1'b0, done_repair_base_4_q[31:0]} +
+      {1'b0, sq_early_addr_own_imm_2_q[31:0]};
+  assign own_addresses[0] = sum_from_low(done_repair_base_1_q, sq_early_addr_own_imm_q, own_low);
+  assign own_addresses[1] = sum_from_low(
+      done_repair_base_4_q, sq_early_addr_own_imm_2_q, own_low_2
+  );
+  assign own_is_mmio[0] = sum_device_quadrant(
+      done_repair_base_1_q, sq_early_addr_own_imm_q, own_low
+  );
+  assign own_is_mmio[1] = sum_device_quadrant(
+      done_repair_base_4_q, sq_early_addr_own_imm_2_q, own_low_2
+  );
 `ifdef SQ_REPAIR_MMIO_LOCAL_PROOF
   always_comb begin
-    p_repair_mmio_exact :
-    assert (repair_is_mmio[0] == riscv_pkg::pma_device_quadrant(sq_early_repair_effective_addr));
-    p_repair_mmio_2_exact :
-    assert (repair_is_mmio[1] == riscv_pkg::pma_device_quadrant(sq_early_repair_effective_addr_2));
+    p_own_mmio_exact : assert (own_is_mmio[0] == riscv_pkg::pma_device_quadrant(own_addresses[0]));
+    p_own_mmio_2_exact :
+    assert (own_is_mmio[1] == riscv_pkg::pma_device_quadrant(own_addresses[1]));
   end
 `endif
 
-  // Port arbitration. A fresh (ready-base) update lives for one cycle only,
-  // so it always wins. A repaired candidate always latches into its hold
-  // register first and emits on the next cycle the port is free.
+  // Live repair sums: the matching lane's value plus the candidate's
+  // immediate, selected before the add (lane 0 first) and registered in the
+  // hold. With no match, lane 1's value is added; the sum is then unused.
+  logic [1:0][riscv_pkg::XLEN-1:0] live_bases;
+  logic [1:0][riscv_pkg::XLEN-1:0] live_addresses;
+  assign live_bases[0] = sq_early_addr_repair_cond[0] ? i_cdb.value[riscv_pkg::XLEN-1:0] :
+      i_cdb_2.value[riscv_pkg::XLEN-1:0];
+  assign live_bases[1] = sq_early_addr_repair_cond_2[0] ? i_cdb.value[riscv_pkg::XLEN-1:0] :
+      i_cdb_2.value[riscv_pkg::XLEN-1:0];
+  wire [32:0] live_low = {1'b0, live_bases[0][31:0]} + {1'b0, sq_early_addr_repair_imm_q[31:0]};
+  wire [32:0] live_low_2 = {1'b0, live_bases[1][31:0]} +
+      {1'b0, sq_early_addr_repair_imm_2_q[31:0]};
+  assign live_addresses[0] = sum_from_low(live_bases[0], sq_early_addr_repair_imm_q, live_low);
+  assign live_addresses[1] = sum_from_low(live_bases[1], sq_early_addr_repair_imm_2_q, live_low_2);
+
+  // Hold loads. The address and ROB tag load on every edge on which the hold
+  // is free, and keep while it waits: the enable and select read registers
+  // only. Other loads stay hidden because only repair_ready reads them.
+  always_ff @(posedge i_clk) begin
+    if (slot1_hold_free) begin
+      sq_early_addr_repair_addr_hold_q <= slot1_own_blocked ? own_addresses[0] :
+          live_addresses[0];
+      sq_early_addr_hold_rob_tag_q <= slot1_own_blocked ? sq_early_addr_own_rob_tag_q :
+          sq_early_addr_repair_rob_tag_q;
+    end
+    if (slot2_hold_free) begin
+      sq_early_addr_repair_addr_hold_2_q <= slot2_own_blocked ? own_addresses[1] :
+          live_addresses[1];
+      sq_early_addr_hold_rob_tag_2_q <= slot2_own_blocked ? sq_early_addr_own_rob_tag_2_q :
+          sq_early_addr_repair_rob_tag_2_q;
+    end
+  end
+
+`ifndef SYNTHESIS
+  // Reference registers load only on an accepted hold. The hold registers
+  // must match them whenever repair_ready permits a read.
+  logic reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
+  logic [riscv_pkg::XLEN-1:0] f_ref_hold_q, f_ref_hold_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_ref_hold_tag_q, f_ref_hold_tag_2_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst_n && !i_flush_all && !i_flush_en) begin
+      if (slot1_hold_take_own || slot1_hold_take_live) begin
+        f_ref_hold_q <= slot1_hold_take_own ? own_addresses[0] : live_addresses[0];
+        f_ref_hold_tag_q <= slot1_hold_take_own ? sq_early_addr_own_rob_tag_q :
+            sq_early_addr_repair_rob_tag_q;
+      end
+      if (slot2_hold_take_own || slot2_hold_take_live) begin
+        f_ref_hold_2_q <= slot2_hold_take_own ? own_addresses[1] : live_addresses[1];
+        f_ref_hold_tag_2_q <= slot2_hold_take_own ? sq_early_addr_own_rob_tag_2_q :
+            sq_early_addr_repair_rob_tag_2_q;
+      end
+    end
+    if (reset_seen_q && i_rst_n && sq_early_addr_repair_ready_q) begin
+      p_repair_hold_load_exact :
+      assert ({sq_early_addr_repair_addr_hold_q, sq_early_addr_hold_rob_tag_q} ==
+              {f_ref_hold_q, f_ref_hold_tag_q});
+    end
+    if (reset_seen_q && i_rst_n && sq_early_addr_repair_ready_2_q) begin
+      p_repair_hold_load_2_exact :
+      assert ({sq_early_addr_repair_addr_hold_2_q, sq_early_addr_hold_rob_tag_2_q} ==
+              {f_ref_hold_2_q, f_ref_hold_tag_2_q});
+    end
+  end
+
+  // The registered own-answer match equals the comparison of the registered
+  // channel with the store that was a new candidate on the previous cycle.
+  logic f_own_store_q, f_own_store_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_own_src1_tag_q, f_own_src1_tag_2_q;
+  logic f_own_valid_q, f_own_valid_4_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_own_tag_q, f_own_tag_4_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_flush_all || i_flush_en) begin
+      f_own_store_q   <= 1'b0;
+      f_own_store_2_q <= 1'b0;
+    end else begin
+      f_own_store_q <= sq_early_addr_repair_valid_q && sq_early_addr_repair_new_q &&
+          !sq_early_addr_repair_fire && !slot1_mem_rs_issue_kill;
+      f_own_store_2_q <= sq_early_addr_repair_valid_2_q && sq_early_addr_repair_new_2_q &&
+          !sq_early_addr_repair_fire_2 && !slot2_mem_rs_issue_kill;
+    end
+    f_own_src1_tag_q <= sq_early_addr_repair_src1_tag_q;
+    f_own_src1_tag_2_q <= sq_early_addr_repair_src1_tag_2_q;
+    f_own_valid_q <= i_done_repair_valid_1;
+    f_own_valid_4_q <= i_done_repair_valid_4;
+    f_own_tag_q <= i_bypass_tag_1;
+    f_own_tag_4_q <= i_bypass_tag_4;
+    if (reset_seen_q && i_rst_n) begin
+      p_own_match_exact :
+      assert (sq_early_addr_own_match_q ==
+              (f_own_store_q && f_own_valid_q && (f_own_tag_q == f_own_src1_tag_q)));
+      p_own_match_2_exact :
+      assert (sq_early_addr_own_match_2_q ==
+              (f_own_store_2_q && f_own_valid_4_q && (f_own_tag_4_q == f_own_src1_tag_2_q)));
+    end
+  end
+`endif
+
+  // Packet arbitration, by the priority stated in the header: fresh, then
+  // hold, then the own-answer address.
   riscv_pkg::sq_addr_update_t sq_early_addr_update;
   always_comb begin
     sq_early_addr_update = '0;
@@ -536,9 +536,15 @@ module sq_early_addr_pipeline (
       sq_early_addr_update.is_mmio = riscv_pkg::pma_device_quadrant(sq_early_effective_addr);
     end else if (sq_early_addr_repair_ready_q) begin
       sq_early_addr_update.valid   = 1'b1;
-      sq_early_addr_update.rob_tag = sq_early_addr_repair_rob_tag_q;
-      sq_early_addr_update.address = sq_early_hold_effective_addr;
-      sq_early_addr_update.is_mmio = riscv_pkg::pma_device_quadrant(sq_early_hold_effective_addr);
+      sq_early_addr_update.rob_tag = sq_early_addr_hold_rob_tag_q;
+      sq_early_addr_update.address = sq_early_addr_repair_addr_hold_q;
+      sq_early_addr_update.is_mmio =
+          riscv_pkg::pma_device_quadrant(sq_early_addr_repair_addr_hold_q);
+    end else if (sq_early_addr_own_match_q) begin
+      sq_early_addr_update.valid   = 1'b1;
+      sq_early_addr_update.rob_tag = sq_early_addr_own_rob_tag_q;
+      sq_early_addr_update.address = own_addresses[0];
+      sq_early_addr_update.is_mmio = riscv_pkg::pma_device_quadrant(own_addresses[0]);
     end
   end
 
@@ -553,47 +559,62 @@ module sq_early_addr_pipeline (
       sq_early_addr_update_2.is_mmio = riscv_pkg::pma_device_quadrant(sq_early_effective_addr_2);
     end else if (sq_early_addr_repair_ready_2_q) begin
       sq_early_addr_update_2.valid = 1'b1;
-      sq_early_addr_update_2.rob_tag = sq_early_addr_repair_rob_tag_2_q;
-      sq_early_addr_update_2.address = sq_early_hold_effective_addr_2;
+      sq_early_addr_update_2.rob_tag = sq_early_addr_hold_rob_tag_2_q;
+      sq_early_addr_update_2.address = sq_early_addr_repair_addr_hold_2_q;
       sq_early_addr_update_2.is_mmio =
-          riscv_pkg::pma_device_quadrant(sq_early_hold_effective_addr_2);
+          riscv_pkg::pma_device_quadrant(sq_early_addr_repair_addr_hold_2_q);
+    end else if (sq_early_addr_own_match_2_q) begin
+      sq_early_addr_update_2.valid   = 1'b1;
+      sq_early_addr_update_2.rob_tag = sq_early_addr_own_rob_tag_2_q;
+      sq_early_addr_update_2.address = own_addresses[1];
+      sq_early_addr_update_2.is_mmio = riscv_pkg::pma_device_quadrant(own_addresses[1]);
     end
   end
 
-  // Output selection between the fresh ready-base sum and the registered
-  // repair hold flop. Two explicit address copies per slot serve the lower
-  // and upper halves of the store queue.
+  // Output selection between the fresh sum, the registered hold, and the
+  // own-answer sum, with registered take terms. Two explicit address copies
+  // per slot serve the lower and upper halves of the store queue.
   wire [1:0] address_fresh = {sq_early_addr_valid_2_q, sq_early_addr_valid_q};
   wire [1:0] address_held = {sq_early_addr_repair_ready_2_q, sq_early_addr_repair_ready_q};
+  wire [1:0] address_own = {sq_early_addr_own_match_2_q, sq_early_addr_own_match_q};
   wire [1:0] address_waiting = {sq_early_addr_repair_valid_2_q, sq_early_addr_repair_valid_q};
+  wire [1:0][1:0] repair_conditions = {sq_early_addr_repair_cond_2, sq_early_addr_repair_cond};
   wire [1:0][riscv_pkg::XLEN-1:0] address_fresh_data = {
     sq_early_effective_addr_2, sq_early_effective_addr
   };
   wire [1:0][riscv_pkg::XLEN-1:0] address_held_data = {
-    sq_early_hold_effective_addr_2, sq_early_hold_effective_addr
+    sq_early_addr_repair_addr_hold_2_q, sq_early_addr_repair_addr_hold_q
   };
   logic [1:0][riscv_pkg::XLEN-1:0] address_final;
   logic [1:0] mmio_final;
   for (genvar slot = 0; slot < 2; slot++) begin : gen_live_address_final
     wire held_mmio = riscv_pkg::pma_device_quadrant(address_held_data[slot]);
     assign address_final[slot] = address_fresh[slot] ? address_fresh_data[slot] :
-        address_held[slot] ? address_held_data[slot] : '0;
+        address_held[slot] ? address_held_data[slot] :
+        address_own[slot] ? own_addresses[slot] : '0;
     assign mmio_final[slot] = address_fresh[slot] ? sq_early_effective_mmio[slot] :
-        address_held[slot] ? held_mmio : 1'b0;
-    (* keep = "true", dont_touch = "true" *)logic [1:0] sq_take_lo;
-    (* keep = "true", dont_touch = "true" *)logic [1:0] sq_take_hi;
+        address_held[slot] ? held_mmio : address_own[slot] ? own_is_mmio[slot] : 1'b0;
+    (* keep = "true", dont_touch = "true" *)logic [2:0] sq_take_lo;
+    (* keep = "true", dont_touch = "true" *)logic [2:0] sq_take_hi;
     assign sq_take_lo[0] = address_fresh[slot] && !i_translation_active;
     assign sq_take_lo[1] = !address_fresh[slot] && address_held[slot] && !i_translation_active;
+    assign sq_take_lo[2] = !address_fresh[slot] && !address_held[slot] && address_own[slot] &&
+        !i_translation_active;
     assign sq_take_hi[0] = address_fresh[slot] && !i_translation_active;
     assign sq_take_hi[1] = !address_fresh[slot] && address_held[slot] && !i_translation_active;
+    assign sq_take_hi[2] = !address_fresh[slot] && !address_held[slot] && address_own[slot] &&
+        !i_translation_active;
     assign o_sq_early_sq_is_mmio[slot] =
-        (sq_early_effective_mmio[slot] && sq_take_lo[0]) || (held_mmio && sq_take_lo[1]);
+        (sq_early_effective_mmio[slot] && sq_take_lo[0]) || (held_mmio && sq_take_lo[1]) ||
+        (own_is_mmio[slot] && sq_take_lo[2]);
     assign o_sq_early_sq_address[slot] =
         (address_fresh_data[slot] & {riscv_pkg::XLEN{sq_take_lo[0]}}) |
-        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_lo[1]}});
+        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_lo[1]}}) |
+        (own_addresses[slot] & {riscv_pkg::XLEN{sq_take_lo[2]}});
     assign o_sq_early_sq_address_hi[slot] =
         (address_fresh_data[slot] & {riscv_pkg::XLEN{sq_take_hi[0]}}) |
-        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_hi[1]}});
+        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_hi[1]}}) |
+        (own_addresses[slot] & {riscv_pkg::XLEN{sq_take_hi[2]}});
 `ifndef SYNTHESIS
 `ifdef FORMAL
     always_comb begin
@@ -652,20 +673,36 @@ module sq_early_addr_pipeline (
         cover (i_rst_n && address_waiting[slot] && (|repair_conditions[slot]) && i_flush_all);
         cover (i_rst_n && address_waiting[slot] && (|repair_conditions[slot]) && i_flush_en);
         cover (i_rst_n && address_held[slot] && (f_translation_q != i_translation_active));
+        cover (i_rst_n && !address_fresh[slot] && !address_held[slot] && address_own[slot] &&
+               (f_translation_q != i_translation_active));
         cover (i_rst_n && mmio_final[slot] && !i_translation_active);
         cover (!i_rst_n && (f_translation_q != i_translation_active));
       end
     end
   end
 `endif
+  // The packets take the registered tags; the arbitration above checks them.
   always_comb begin
     o_sq_early_addr_update = sq_early_addr_update;
+    o_sq_early_addr_update.rob_tag = sq_early_addr_packet_rob_tag_q;
     o_sq_early_addr_update.address = address_final[0];
     o_sq_early_addr_update.is_mmio = mmio_final[0];
     o_sq_early_addr_update_2 = sq_early_addr_update_2;
+    o_sq_early_addr_update_2.rob_tag = sq_early_addr_packet_rob_tag_2_q;
     o_sq_early_addr_update_2.address = address_final[1];
     o_sq_early_addr_update_2.is_mmio = mmio_final[1];
   end
+`ifndef SYNTHESIS
+  always @(posedge i_clk) begin
+    if (reset_seen_q && i_rst_n && sq_early_addr_update.valid) begin
+      p_packet_tag_exact : assert (sq_early_addr_packet_rob_tag_q == sq_early_addr_update.rob_tag);
+    end
+    if (reset_seen_q && i_rst_n && sq_early_addr_update_2.valid) begin
+      p_packet_tag_2_exact :
+      assert (sq_early_addr_packet_rob_tag_2_q == sq_early_addr_update_2.rob_tag);
+    end
+  end
+`endif
 `ifdef SQ_LIVE_LAST_LOCAL_PROOF
   always_comb begin
     p_slot1_mmio_exact : assert (mmio_final[0] == sq_early_addr_update.is_mmio);
@@ -674,99 +711,59 @@ module sq_early_addr_pipeline (
     p_slot2_address_exact : assert (address_final[1] == sq_early_addr_update_2.address);
   end
 `endif
-  assign o_sq_early_addr_capture_valid = sq_early_addr_valid_q || sq_early_addr_repair_ready_q;
+  assign o_sq_early_addr_capture_valid = sq_early_addr_valid_q || sq_early_addr_repair_ready_q ||
+      sq_early_addr_own_match_q;
   assign o_sq_early_addr_capture_valid_2 = sq_early_addr_valid_2_q ||
-      sq_early_addr_repair_ready_2_q;
+      sq_early_addr_repair_ready_2_q || sq_early_addr_own_match_2_q;
 
 `ifndef SYNTHESIS
-  // Check tree selection against a serial priority reference for known inputs.
-  // The selected base defaults to zero and is added to the candidate immediate.
-  logic sq_early_addr_repair_match_reference;
+  // Check each live sum against a serial lane-priority reference for known
+  // inputs: lane 0, then lane 1, plus the candidate's immediate.
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_base_reference;
-  logic sq_early_addr_repair_match_2_reference;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_base_2_reference;
   always_comb begin
-    sq_early_addr_repair_match_reference = 1'b1;
-    if (sq_early_addr_repair_cond[0]) sq_early_addr_repair_base_reference = done_repair_base_1_q;
-    else if (sq_early_addr_repair_cond[1])
-      sq_early_addr_repair_base_reference = done_repair_base_2_q;
-    else if (sq_early_addr_repair_cond[2])
-      sq_early_addr_repair_base_reference = done_repair_base_3_q;
-    else if (sq_early_addr_repair_cond[3])
-      sq_early_addr_repair_base_reference = done_repair_base_4_q;
-    else if (sq_early_addr_repair_cond[4])
-      sq_early_addr_repair_base_reference = done_repair_base_5_q;
-    else if (sq_early_addr_repair_cond[5])
-      sq_early_addr_repair_base_reference = done_repair_base_6_q;
-    else if (sq_early_addr_repair_cond[6])
+    if (sq_early_addr_repair_cond[0])
       sq_early_addr_repair_base_reference = i_cdb.value[riscv_pkg::XLEN-1:0];
-    else if (sq_early_addr_repair_cond[7])
-      sq_early_addr_repair_base_reference = i_cdb_2.value[riscv_pkg::XLEN-1:0];
-    else begin
-      sq_early_addr_repair_match_reference = 1'b0;
-      sq_early_addr_repair_base_reference  = '0;
-    end
-
-    sq_early_addr_repair_match_2_reference = 1'b1;
+    else sq_early_addr_repair_base_reference = i_cdb_2.value[riscv_pkg::XLEN-1:0];
     if (sq_early_addr_repair_cond_2[0])
-      sq_early_addr_repair_base_2_reference = done_repair_base_1_q;
-    else if (sq_early_addr_repair_cond_2[1])
-      sq_early_addr_repair_base_2_reference = done_repair_base_2_q;
-    else if (sq_early_addr_repair_cond_2[2])
-      sq_early_addr_repair_base_2_reference = done_repair_base_3_q;
-    else if (sq_early_addr_repair_cond_2[3])
-      sq_early_addr_repair_base_2_reference = done_repair_base_4_q;
-    else if (sq_early_addr_repair_cond_2[4])
-      sq_early_addr_repair_base_2_reference = done_repair_base_5_q;
-    else if (sq_early_addr_repair_cond_2[5])
-      sq_early_addr_repair_base_2_reference = done_repair_base_6_q;
-    else if (sq_early_addr_repair_cond_2[6])
       sq_early_addr_repair_base_2_reference = i_cdb.value[riscv_pkg::XLEN-1:0];
-    else if (sq_early_addr_repair_cond_2[7])
-      sq_early_addr_repair_base_2_reference = i_cdb_2.value[riscv_pkg::XLEN-1:0];
-    else begin
-      sq_early_addr_repair_match_2_reference = 1'b0;
-      sq_early_addr_repair_base_2_reference  = '0;
-    end
+    else sq_early_addr_repair_base_2_reference = i_cdb_2.value[riscv_pkg::XLEN-1:0];
 
 `ifndef FORMAL
   end
   // The hold checks capture these shared references on the same edge.
   always @(posedge i_clk) begin
 `endif
-    if (!$isunknown(sq_early_addr_repair_cond)) begin
+    if (!$isunknown(sq_early_addr_repair_cond) && sq_early_addr_repair_fire) begin
       p_repair_priority_exact :
-      assert (sq_early_addr_repair_match == sq_early_addr_repair_match_reference &&
-              (sq_early_repair_effective_addr ===
-               (sq_early_addr_repair_base_reference + sq_early_addr_repair_imm_q)));
+      assert (live_addresses[0] ===
+              riscv_pkg::XLEN'(sq_early_addr_repair_base_reference + sq_early_addr_repair_imm_q));
     end
-    if (!$isunknown(sq_early_addr_repair_cond_2)) begin
+    if (!$isunknown(sq_early_addr_repair_cond_2) && sq_early_addr_repair_fire_2) begin
       p_repair_priority_2_exact :
-      assert (sq_early_addr_repair_match_2 == sq_early_addr_repair_match_2_reference &&
-              (sq_early_repair_effective_addr_2 ===
-               (sq_early_addr_repair_base_2_reference + sq_early_addr_repair_imm_2_q)));
+      assert (live_addresses[1] === riscv_pkg::XLEN'(sq_early_addr_repair_base_2_reference +
+                                                      sq_early_addr_repair_imm_2_q));
     end
   end
 
-  // A held address is the reference base captured on the fire edge plus the
-  // candidate's immediate, which cannot change while the candidate is held.
-  logic [riscv_pkg::XLEN-1:0] f_hold_base, f_hold_base_2;
+  // A held address is the reference sum captured on the accepting edge: an
+  // own-answer channel base or a live lane's value plus the store's
+  // immediate.
+  logic [riscv_pkg::XLEN-1:0] f_hold_sum, f_hold_sum_2;
   always @(posedge i_clk) begin
-    if (i_rst_n && !slot1_new_unready_store && !slot1_mem_rs_issue_kill &&
-        sq_early_addr_repair_fire)
-      f_hold_base <= sq_early_addr_repair_base_reference;
-    if (i_rst_n && !slot2_new_unready_store && !slot2_mem_rs_issue_kill &&
-        sq_early_addr_repair_fire_2)
-      f_hold_base_2 <= sq_early_addr_repair_base_2_reference;
+    if (i_rst_n && (slot1_hold_take_own || slot1_hold_take_live))
+      f_hold_sum <= slot1_hold_take_own ?
+          riscv_pkg::XLEN'(done_repair_base_1_q + sq_early_addr_own_imm_q) :
+          riscv_pkg::XLEN'(sq_early_addr_repair_base_reference + sq_early_addr_repair_imm_q);
+    if (i_rst_n && (slot2_hold_take_own || slot2_hold_take_live))
+      f_hold_sum_2 <= slot2_hold_take_own ?
+          riscv_pkg::XLEN'(done_repair_base_4_q + sq_early_addr_own_imm_2_q) :
+          riscv_pkg::XLEN'(sq_early_addr_repair_base_2_reference + sq_early_addr_repair_imm_2_q);
     if (reset_seen_q && i_rst_n && sq_early_addr_repair_ready_q) begin
-      p_repair_hold_exact :
-      assert (sq_early_addr_repair_addr_hold_q ==
-              riscv_pkg::XLEN'(f_hold_base + sq_early_addr_repair_imm_q));
+      p_repair_hold_exact : assert (sq_early_addr_repair_addr_hold_q == f_hold_sum);
     end
     if (reset_seen_q && i_rst_n && sq_early_addr_repair_ready_2_q) begin
-      p_repair_hold_2_exact :
-      assert (sq_early_addr_repair_addr_hold_2_q ==
-              riscv_pkg::XLEN'(f_hold_base_2 + sq_early_addr_repair_imm_2_q));
+      p_repair_hold_2_exact : assert (sq_early_addr_repair_addr_hold_2_q == f_hold_sum_2);
     end
   end
 `endif

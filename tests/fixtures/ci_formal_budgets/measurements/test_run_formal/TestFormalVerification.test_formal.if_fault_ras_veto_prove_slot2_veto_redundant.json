@@ -1,6 +1,24 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove_slot2_veto_redundant]": {
-    "seconds": 21.724,
-    "source": "local-complete-fetch-windows-composed"
+    "seconds": 30.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 255365120,
+    "as_run_allowance_seconds": 2400,
+    "run": "v1-formal-007",
+    "observations": [
+      {
+        "seconds": 5.25,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 28.89,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 254935040
+      },
+      {
+        "seconds": 21.724,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
   }
 }

@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[l0_store_boundary_twin_boundary_twin]": {
-    "seconds": 1.68,
-    "source": "ci-46749865194"
+    "seconds": 7.81,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 255627264,
+    "observations": [
+      {
+        "seconds": 1.68,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

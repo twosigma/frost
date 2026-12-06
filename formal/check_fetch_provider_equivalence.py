@@ -15,6 +15,7 @@
 """Check the provider selector replicas at every hart child boundary."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -32,6 +33,7 @@ from check_fetch_queue_refinement import (  # noqa: E402
     run_yosys,
     top_cases,
     UNROLL_LIMIT,
+    REFERENCE_BY_PATH,
 )
 
 HART = "hw/rtl/cpu_top/frost_hart.sv"
@@ -191,6 +193,11 @@ def prove(mutation=False):
     else:
         assert rc == 0 and not witness.exists(), tail
     record = dict(
+        reference=REFERENCE_BY_PATH[HART],
+        source_sha256={
+            kind: hashlib.sha256((work / f"{kind}.sv").read_bytes()).hexdigest()
+            for kind in ("gold", "gate")
+        },
         proved=not mutation,
         mutation_caught=mutation,
         paired_state_bits=len(paired),
