@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_intervening_same_value]": {
-    "seconds": 4683.88,
-    "source": "ci-46098319719"
+    "seconds": 8986.0,
+    "peak_bytes": 2519359488,
+    "source": "local-r3-merge-refresh"
   }
 }

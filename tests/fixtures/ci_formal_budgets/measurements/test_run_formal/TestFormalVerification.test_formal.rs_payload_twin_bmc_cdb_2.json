@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc_cdb_2]": {
-    "seconds": 1653.83,
-    "source": "recorded-local"
+    "seconds": 2601.0,
+    "peak_bytes": 4311048192,
+    "source": "local-r3-merge-refresh"
   }
 }

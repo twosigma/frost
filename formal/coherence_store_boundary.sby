@@ -66,34 +66,34 @@ timeout 2400
 # partition has an allowance of at most 16,200 s for slower runners.
 bmc_four_control: timeout 7680
 bmc_four_value_0_w0: timeout 6300
-bmc_four_value_0_w1: timeout 6000
+bmc_four_value_0_w1: timeout 7140
 bmc_four_value_0_w2: timeout 14400
-bmc_four_value_0_w3: timeout 15000
+bmc_four_value_0_w3: timeout 15660
 bmc_four_value_1: timeout 15000
-bmc_four_value_2: timeout 8400
-bmc_four_value_3: timeout 3900
+bmc_four_value_2: timeout 20220
+bmc_four_value_3: timeout 8460
 cover_four: timeout 7200
-bmc_intervening_same_flow: timeout 9000
+bmc_intervening_same_flow: timeout 10500
 bmc_intervening_other_flow: timeout 13200
-bmc_intervening_same_value: timeout 10800
+bmc_intervening_same_value: timeout 19800
 bmc_intervening_other_value: timeout 16200
 bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 4020
 bmc_amo_same: timeout 12600
-bmc_amo_other: timeout 6900
+bmc_amo_other: timeout 14400
 bmc_amo_other_home_state: timeout 1080
 bmc_amo_other_home_id: timeout 14700
-bmc_amo_other_c2b: timeout 6900
+bmc_amo_other_c2b: timeout 12000
 bmc_amo_same_owner: timeout 5280
 bmc_amo_same_fatal: timeout 3900
-bmc_amo_other_fatal: timeout 4800
-bmc_load_same_probe_launch: timeout 3600
-bmc_probe_kept_same: timeout 6900
+bmc_amo_other_fatal: timeout 8160
+bmc_load_same_probe_launch: timeout 8580
+bmc_probe_kept_same: timeout 12660
 bmc_probe_kept_other_flow: timeout 4740
 bmc_probe_kept_other_value: timeout 13500
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
 # times as long.
-bmc_sc: timeout 6000
+bmc_sc: timeout 9780
 bmc: aigsmt boolector
 sticky: mode prove
 sticky: depth 2

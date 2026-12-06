@@ -239,7 +239,7 @@ and `coh_l1d_stream_free_data_bmc` (read, grant, probe and hit-path checks,
 (store limits and exclusion, 10 minutes) and `coh_l1d_stream_data_prove`
 (grant, read, probe, snapshot and atomic checks, 39 minutes) partition
 the unbounded stream PDR assertions;
-`coh_l1d_local_cover` has 15 minutes and `coh_l1d_turn_cover` 20 minutes;
+`coh_l1d_local_cover` has 18 minutes and `coh_l1d_turn_cover` 20 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -483,55 +483,55 @@ the listed L1D store-data BMCs keep depth 40.
 | --- | --- | --- |
 | `coherence_l1d` | `coh_l1d_multi_hold_bmc` | 4,440 / 74 |
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
-| `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 7,980 / 133 |
-| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 10,800 / 180 |
+| `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 14,640 / 244 |
 | `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,620 / 277 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep0_bmc` | 1,920 / 32 |
-| `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 14,760 / 246 |
-| `coherence_l1d` | `coh_l1d_multi_grant_ep2_bmc` | 6,060 / 101 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 17,940 / 299 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep2_bmc` | 7,020 / 117 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 180 / 3 |
-| `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
-| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 10,800 / 180 |
-| `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
+| `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 18,840 / 314 |
+| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 20,700 / 345 |
+| `coherence_l1d` | `coh_l1d_multi_path_bmc` | 18,660 / 311 |
 | `coherence_l1d` | `coh_l1d_zero_bmc`, `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc`, `coh_l1d_withdraw_zero_bmc`, and each model's `_stores_bmc` and `_grants_bmc` companions | 16,500 / 275 each |
 | `coherence_l1d` | `coh_l1d_zero_buffer_prove`, `coh_l1d_zero_buffer_cover` | 60 / 1 each |
 | `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data2_bmc` | 5,100 / 85 each |
 | `coherence_l1d` | `coh_l1d_data1_bmc` | 5,820 / 97 |
 | `coherence_l1d` | `coh_l1d_data3_bmc` | 5,160 / 86 |
-| `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 9,300 / 155 each |
+| `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data2_bmc` | 9,300 / 155 each |
+| `coherence_l1d` | `coh_l1d_multi_data3_bmc` | 9,540 / 159 |
 | `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,800 / 30 |
 | `coherence_l1d` | `coh_l1d_store_grant_bmc` | 3,600 / 60 |
 | `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 2,100 / 35 |
-| `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 9,600 / 160 |
+| `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 12,780 / 213 |
 | `coherence_l1d` | `coh_l1d_ways_data_bmc` | 15,000 / 250 |
 | `coherence_l1d` | `coh_l1d_local_control_bmc` | 3,600 / 60 |
 | `coherence_store_boundary` | `bmc_four_control` | 7,680 / 128 |
-| `coherence_store_boundary` | `bmc_four_value_3` | 3,900 / 65 |
+| `coherence_store_boundary` | `bmc_four_value_3` | 8,460 / 141 |
 | `coherence_store_boundary` | `bmc_four_value_0_w0` | 6,300 / 105 |
-| `coherence_store_boundary` | `bmc_four_value_0_w1` | 6,000 / 100 |
+| `coherence_store_boundary` | `bmc_four_value_0_w1` | 7,140 / 119 |
 | `coherence_store_boundary` | `bmc_four_value_0_w2` | 14,400 / 240 |
-| `coherence_store_boundary` | `bmc_four_value_0_w3` | 15,000 / 250 |
+| `coherence_store_boundary` | `bmc_four_value_0_w3` | 15,660 / 261 |
 | `coherence_store_boundary` | `bmc_four_value_1` | 15,000 / 250 |
-| `coherence_store_boundary` | `bmc_four_value_2` | 8,400 / 140 |
+| `coherence_store_boundary` | `bmc_four_value_2` | 20,220 / 337 |
 | `coherence_store_boundary` | `bmc_intervening_fatal` | 1,200 / 20 |
-| `coherence_store_boundary` | `bmc_intervening_same_flow` | 9,000 / 150 |
+| `coherence_store_boundary` | `bmc_intervening_same_flow` | 10,500 / 175 |
 | `coherence_store_boundary` | `bmc_intervening_other_flow` | 13,200 / 220 |
-| `coherence_store_boundary` | `bmc_intervening_same_value` | 10,800 / 180 |
+| `coherence_store_boundary` | `bmc_intervening_same_value` | 19,800 / 330 |
 | `coherence_store_boundary` | `bmc_intervening_other_value` | 16,200 / 270 |
 | `coherence_store_boundary` | `bmc_load_same` | 4,020 / 67 |
 | `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
-| `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_amo_other_c2b` | 6,900 / 115 |
+| `coherence_store_boundary` | `bmc_amo_other` | 14,400 / 240 |
+| `coherence_store_boundary` | `bmc_amo_other_c2b` | 12,000 / 200 |
 | `coherence_store_boundary` | `bmc_amo_other_home_state` | 1,080 / 18 |
 | `coherence_store_boundary` | `bmc_amo_other_home_id` | 14,700 / 245 |
 | `coherence_store_boundary` | `bmc_amo_same_owner` | 5,280 / 88 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,900 / 65 |
-| `coherence_store_boundary` | `bmc_amo_other_fatal` | 4,800 / 80 |
-| `coherence_store_boundary` | `bmc_load_same_probe_launch` | 3,600 / 60 |
-| `coherence_store_boundary` | `bmc_probe_kept_same` | 6,900 / 115 |
+| `coherence_store_boundary` | `bmc_amo_other_fatal` | 8,160 / 136 |
+| `coherence_store_boundary` | `bmc_load_same_probe_launch` | 8,580 / 143 |
+| `coherence_store_boundary` | `bmc_probe_kept_same` | 12,660 / 211 |
 | `coherence_store_boundary` | `bmc_probe_kept_other_flow` | 4,740 / 79 |
 | `coherence_store_boundary` | `bmc_probe_kept_other_value` | 13,500 / 225 |
-| `coherence_store_boundary` | `bmc_sc` | 6,000 / 100 |
+| `coherence_store_boundary` | `bmc_sc` | 9,780 / 163 |
 
 Each bounded store-home case allows at least 2.2 times its measured time.
 
@@ -1035,11 +1035,11 @@ the wrapper's one-second clock resolution.
 
 | Composition task | Prior recorded seconds | Earlier merge seconds | Current runner seconds | Allowance seconds |
 | --- | --- | --- | --- | --- |
-| `env_prove` | 92 | 99 | 121 | 300 |
-| `metadata_prove` | 94 | 103 | 112 | 330 |
+| `env_prove` | 92 | 99 | 154 | 360 |
+| `metadata_prove` | 94 | 103 | 182 | 420 |
 | `owned_prove` | 619 | 778 | 927 | 2,400 |
-| `request_prove` | 106 | 101 | 131 | 450 |
-| `prove` | 2,488 | 2,238 | 2,932 | 6,600 |
+| `request_prove` | 106 | 101 | 195 | 450 |
+| `prove` | 2,488 | 2,238 | 3,632 | 8,040 |
 | `atomic_cover` | 116 | 105 | 121 | 360 |
 | `ordinary_cover` | 135 | 118 | 131 | 360 |
 | `absorbed_cover` | 135 | 137 | 137 | 360 |
@@ -1047,8 +1047,8 @@ the wrapper's one-second clock resolution.
 | `endpoints_cover` | 116 | 127 | 117 | 360 |
 
 Every allowance is at least 2.2 times every retained observation.
-The dedicated 120-minute CI job uses the measured-budget convention:
-4,984 task seconds plus 600 for setup is below its 5,760-second
+The dedicated 145-minute CI job uses the measured-budget convention:
+5,816 task seconds plus 600 for setup is below its 6,960-second
 budget at 80%. Its duration also includes the largest individual allowance
 and setup. The current peak across these successful invocations is
 5,264,420,864 bytes, below 14 GB.

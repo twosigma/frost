@@ -29,11 +29,11 @@ profile3: depth 191
 profile3: skip 190
 profile7: depth 51
 profile7: skip 50
-env: timeout 300
-metadata: timeout 330
+env: timeout 360
+metadata: timeout 420
 owned: timeout 2400
 request: timeout 450
-proof: timeout 7140
+proof: timeout 8040
 covers: timeout 360
 
 [engines]

@@ -56,6 +56,8 @@ bounded: aigsmt boolector
 coh_hart_maint_free_prove: timeout 13500
 
 coh_hart_maint_free_owned_prove: timeout 8400
+coh_hart_maint_four_free_bmc: timeout 4740
+
 [engines]
 proof: abc pdr -r
 owned: smtbmc boolector

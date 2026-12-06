@@ -283,16 +283,16 @@ control_multi: timeout 18000
 # path 6,106 s, complement 3,000 s; allowances include execution margin.
 coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4440
-coh_l1d_multi_atomic_bmc: timeout 10740
-coh_l1d_multi_store_bmc: timeout 10800
+coh_l1d_multi_atomic_bmc: timeout 18840
+coh_l1d_multi_store_bmc: timeout 20700
 coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_grant_ep0_bmc: timeout 1920
-coh_l1d_multi_grant_ep1_bmc: timeout 14760
-coh_l1d_multi_grant_ep2_bmc: timeout 6060
+coh_l1d_multi_grant_ep1_bmc: timeout 17940
+coh_l1d_multi_grant_ep2_bmc: timeout 7020
 # The padded case measured 80.41 s including the runner; retain 2.2x margin.
 coh_l1d_multi_grant_ep3_bmc: timeout 180
-coh_l1d_multi_acquire_bmc: timeout 7980
-coh_l1d_multi_path_bmc: timeout 15120
+coh_l1d_multi_acquire_bmc: timeout 14640
+coh_l1d_multi_path_bmc: timeout 18660
 # Single-endpoint data words share an allowance above 2.2 times the largest
 # recorded word result, rounded up to five minutes.
 coh_l1d_data_bmc: timeout 5100
@@ -315,11 +315,11 @@ coh_l1d_store_multi_payload_bmc: timeout 2100
 # 4,352 s (store grant), 4,215 s (the slowest data word) and 6,771 s (ways)
 # beside one other formal job. Each gets about 2.2 times that, rounded up to
 # five minutes; the data words share the slowest word's allowance.
-coh_l1d_store_multi_grant_bmc: timeout 9600
+coh_l1d_store_multi_grant_bmc: timeout 12780
 coh_l1d_multi_data0_bmc: timeout 9300
 coh_l1d_multi_data1_bmc: timeout 9300
 coh_l1d_multi_data2_bmc: timeout 9300
-coh_l1d_multi_data3_bmc: timeout 9300
+coh_l1d_multi_data3_bmc: timeout 9540
 coh_l1d_ways_data_bmc: timeout 15000
 # The zero-write BMC with three endpoints stops short of the control BMC's
 # depth to stay inside its allowance with the extra write kind. With streaming
