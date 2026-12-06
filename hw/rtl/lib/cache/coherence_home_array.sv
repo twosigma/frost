@@ -84,6 +84,9 @@ module coherence_home_array #(
     input logic [TOKEN_BITS-1:0] i_read_token,
     output logic o_read_valid,
     output logic [TOKEN_BITS-1:0] o_read_token,
+    // o_read_valid for each token, registered: one-hot with o_read_token
+    // while o_read_valid is set, else zero.
+    output logic [(1 << TOKEN_BITS)-1:0] o_read_valid_onehot,
     output logic [8*LINE_BYTES-1:0] o_read_data,
     input logic i_update_valid,
     output logic o_update_ready,
@@ -199,6 +202,11 @@ module coherence_home_array #(
   // one way by its lookup's response.
   logic [DATA_READ_LATENCY:0] read_valid_q, read_open_q;
   logic [TOKEN_BITS-1:0] read_token_q[DATA_READ_LATENCY+1];
+  // The token of the stage before the output as a one-hot register, and
+  // o_read_valid per token registered beside o_read_valid from it, so a
+  // reader of one token's data valid reads one flop rather than a token
+  // comparison.
+  logic [(1 << TOKEN_BITS)-1:0] read_token_onehot_q, read_valid_onehot_q;
   logic [SetBits-1:0] read_set_q[DATA_READ_LATENCY+1];
   logic [WayBits-1:0] read_way_q[DATA_READ_LATENCY+1];
   // Parallel reads, with UltraRAM on the FPGA. The first response cycle meets
@@ -294,6 +302,17 @@ module coherence_home_array #(
   always_ff @(posedge i_clk) if (i_rst) token_reset_seen <= 1'b1;
 `endif
   always_comb if (token_reset_seen) assert (token_onehot_q == (1 << TOKEN_BITS)'(1) << token_q);
+  // A valid stage before the output carries its token's one-hot (both load
+  // on every edge outside reset), so each token's registered data valid is
+  // o_read_valid for that token.
+  always_comb
+    if (token_reset_seen) begin
+      if (read_valid_q[DATA_READ_LATENCY-1])
+        assert (read_token_onehot_q ==
+            (1 << TOKEN_BITS)'(1) << read_token_q[DATA_READ_LATENCY-1]);
+      assert (o_read_valid_onehot ==
+          (o_read_valid ? (1 << TOKEN_BITS)'(1) << o_read_token : '0));
+    end
 `endif
   // The replacement and tag RAMs have no reset.
   assign plru_we = !i_rst && (phase_q == Init || (o_resp_valid && i_resp_ready && i_resp_claim));
@@ -403,6 +422,7 @@ module coherence_home_array #(
   assign o_read_ready = read_ready_node;
   assign read_fire = i_read_valid && o_read_ready;
   assign o_read_token = read_token_q[DATA_READ_LATENCY];
+  assign o_read_valid_onehot = read_valid_onehot_q;
   assign o_updated = write_valid_q[DATA_WRITE_LATENCY];
   assign o_updated_token = write_token_q[DATA_WRITE_LATENCY];
   if (SpecRead) begin : gen_banked
@@ -493,6 +513,7 @@ module coherence_home_array #(
       read_valid_q  <= '0;
       read_open_q   <= '0;
       o_read_valid  <= 1'b0;
+      read_valid_onehot_q <= '0;
       write_valid_q <= '0;
       write_data_q  <= '0;
       read_turn_q   <= 1'b0;
@@ -507,6 +528,12 @@ module coherence_home_array #(
       // only if its response keeps the way by this edge.
       o_read_valid <= read_valid_q[DATA_READ_LATENCY-1] &&
           (!read_open_q[DATA_READ_LATENCY-1] || (resolve && i_resp_keep));
+      read_valid_onehot_q <= read_token_onehot_q & {(1 << TOKEN_BITS){
+          read_valid_q[DATA_READ_LATENCY-1] &&
+          (!read_open_q[DATA_READ_LATENCY-1] || (resolve && i_resp_keep))}};
+      read_token_onehot_q <= (1 << TOKEN_BITS)'(1) << (DATA_READ_LATENCY >= 2 ?
+          read_token_q[DATA_READ_LATENCY >= 2 ? DATA_READ_LATENCY-2 : 0] :
+          (spec_cycle ? i_req_token : i_read_token));
       // The response keeps its open stage for its way or drops it.
       for (int stage = 1; stage <= DATA_READ_LATENCY; stage++) begin
         read_valid_q[stage] <= read_valid_q[stage-1] &&

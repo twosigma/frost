@@ -32,6 +32,16 @@ class Completions(Bench):
         self.images: dict[int, int] = {}
         self.buffers: dict[int, int] = {}
 
+    async def set(self, **values: int) -> None:
+        """Drive inputs, then take an offered result as the home does.
+
+        The home takes an offered result on its engine's registered match,
+        which equals the result's comparison with the slot table, so the bench
+        takes the comparison itself (o_result_ready).
+        """
+        await super().set(**values)
+        await super().set(i_result_take=self.get("o_result_ready"))
+
     async def tick(self, count: int = 1) -> None:
         """Supply the selected image bank before each clock edge."""
         for _ in range(count):

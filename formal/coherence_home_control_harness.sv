@@ -27,12 +27,18 @@ module coherence_home_control_harness #(
     parameter bit ULTRA = 1'b0,
     parameter int unsigned PREFETCH_SLOTS = 0,
     parameter bit FAST_TAG_LAUNCH = 1'b0,
+    // The home's fast D port (and its late write data). A demand the
+    // environment presents with i_fast set goes to the fast port instead of
+    // the D port, under the fast port's contract: a legal hart demand, never
+    // DMAWrite, whose identity no live slot holds.
+    parameter bit FAST_D = 1'b0,
     localparam int unsigned AddressBits = $clog2(8 * LINE_BYTES * WAYS)
 ) (
     input logic i_clk,
     input logic i_rst,
     input logic i_stop,
     input logic i_d_valid,
+    input logic i_fast,
     input logic [343:0] i_d,
     input logic i_p_ready,
     input logic i_r_valid,
@@ -51,6 +57,7 @@ module coherence_home_control_harness #(
 );
   `FROST_COHERENCE_TYPES(32)
   coh_d_t demand;
+  wire fast_offer = FAST_D && i_fast;
   coh_r_t reply;
   coh_w_t put;
   coh_c_t completion;
@@ -180,14 +187,19 @@ module coherence_home_control_harness #(
       .CACHE_BYTES(2 * LINE_BYTES * WAYS),
       .WAYS(WAYS),
       .ULTRA(ULTRA),
-      .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH)
+      .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH),
+      .D_DATA_LATE(FAST_D),
+      .FAST_D(FAST_D)
   ) home (
       .i_clk,
       .i_rst,
       .i_fatal_stop(i_stop),
-      .i_d_valid,
+      .i_d_valid(i_d_valid && !fast_offer),
       .o_d_ready(`FROST_CMO_OBSERVE(witness_d_ready)),
       .i_d(demand),
+      .i_fast_valid(i_d_valid && fast_offer),
+      .o_fast_ready(),
+      .i_fast_d(demand),
       .o_p_valid(`FROST_CMO_OBSERVE(witness_p_valid)),
       .i_p_ready,
       .o_p(`FROST_CMO_OBSERVE(witness_p)),
@@ -231,6 +243,18 @@ module coherence_home_control_harness #(
       .o_fatal_addr()
   );
   `undef FROST_CMO_OBSERVE
+  if (FAST_D) begin : gen_fast_contract
+    always_comb
+      if (!i_rst && i_d_valid && fast_offer) begin
+        assume (demand.q.src == 2'd0 && demand.q.epoch == 1'b0 && coherence_pkg::legal_q(
+            demand.q
+        ) && coherence_pkg::legal_opcode(
+            demand.q, demand.opcode
+        ) && demand.opcode != coherence_pkg::DMAWrite && demand.addr[4:0] == 0);
+        for (int slot = 0; slot < 3; slot++)
+        if (home.completions.live[slot]) assume (home.completions.work_identity[slot] != demand.q);
+      end
+  end
 
 `ifdef COHERENCE_HOME_CMO_FAST_COVER
   // Track a CleanBlock or FlushBlock that enters through FAST_TAG_LAUNCH

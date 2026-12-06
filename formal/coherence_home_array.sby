@@ -172,8 +172,11 @@ opt -keepdc
 proof: techmap
 proof: opt -keepdc
 proof: setundef -undriven -anyseq
-~uram_cover: select -assert-count 23 t:$check r:FLAVOR=assert %i
-uram_cover: select -assert-count 26 t:$check r:FLAVOR=assert %i
+bram: select -assert-count 25 t:$check r:FLAVOR=assert %i
+uram: select -assert-count 25 t:$check r:FLAVOR=assert %i
+bram_covers: select -assert-count 25 t:$check r:FLAVOR=assert %i
+uram_cover: select -assert-count 28 t:$check r:FLAVOR=assert %i
+uram4: select -assert-count 23 t:$check r:FLAVOR=assert %i
 bram: select -assert-count 2 t:$check r:FLAVOR=cover %i
 bram_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 uram: select -assert-count 3 t:$check r:FLAVOR=cover %i
