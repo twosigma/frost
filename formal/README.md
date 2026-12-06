@@ -590,13 +590,14 @@ For each home-line width (`owned_prove`/`snapshot_prove`/`prove` for 64 bytes
 and `owned_prove_32`/`snapshot_prove_32`/`prove_32` for 32 bytes), three
 proofs read one model, and each assumes only facts that an earlier one proves:
 
-- `owned_prove` (8-step induction) proves the 50 read, local ownership and
-  array-progress facts of `coh_l1d_stream_owned_prove` and five twin facts: only an owed twin
-  runs `TwinOp`, and in its lookup and update phases; while a twin is owed only
-  `TwinOp` or a probe leaves Idle; the owed twin's endpoint is live, installed
-  and waiting in Done, and endpoint 0 then holds no atomic grant; local checks
-  serve an AMO read or an SC; and only probes absorb or reply.
-- `snapshot_prove` (3-step induction) assumes those 55 facts and proves 78:
+- `owned_prove` (8-step induction) proves the 52 read, local ownership,
+  array-progress and hit-path load-kind facts of `coh_l1d_stream_owned_prove`
+  and five twin facts: only an owed twin runs `TwinOp`, and in its lookup and
+  update phases; while a twin is owed only `TwinOp` or a probe leaves Idle; the
+  owed twin's endpoint is live, installed and waiting in Done, and endpoint 0
+  then holds no atomic grant; local checks serve an AMO read or an SC; and only
+  probes absorb or reply.
+- `snapshot_prove` (3-step induction) assumes those 57 facts and proves 78:
   the 52 remaining snapshot and absorbed-PutM assertions, the head-address and holder-zero
   identities and 24 store-record and twin lemmas. The record lemmas restate
   the store buffer's own invariants on the outputs the controller reads (zero,
@@ -634,8 +635,10 @@ Three cover tasks start the same model from reset. Each removes the
 assertions and ties some public inputs to constants: no probes, maintenance
 or fatal stop, and every consumer ready. The ties narrow only the witness
 search; the proofs keep every input free. `cover` (22 frames) reaches the
-scalar load, LR, AMO and SC installation witnesses at steps 16, 16, 17 and 20
-and a pending GetMZero pair beside another live endpoint at step 17.
+scalar load, LR, AMO and SC installation witnesses at steps 16, 16, 17 and 20,
+a pending GetMZero pair beside another live endpoint at step 17, and the
+stage-1 and stage-2 hit-path load witnesses (`c_read_path_req_load` and
+`c_read_path_s2_load`) at steps 3 and 8.
 `zero_cover` (28 frames) also issues no reads, atomic writes or SCs, and
 reaches a twin installation at step 25. `hit_cover` (32 frames) uses one
 address, writes only atomically and issues no SCs or write-back
@@ -646,15 +649,15 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 
 | Task | Measured seconds | Allowance seconds |
 | --- | --- | --- |
-| `owned_prove` | 227 | 600 |
-| `snapshot_prove` | 970 | 2,400 |
-| `prove` | 469 | 1,200 |
-| `owned_prove_32` | 290 | 900 |
-| `snapshot_prove_32` | 732 | 2,400 |
-| `prove_32` | 297 | 1,200 |
-| `cover` | 213 | 600 |
-| `zero_cover` | 182 | 600 |
-| `hit_cover` | 750 | 1,800 |
+| `owned_prove` | 171 | 600 |
+| `snapshot_prove` | 868 | 2,400 |
+| `prove` | 340 | 1,200 |
+| `owned_prove_32` | 187 | 900 |
+| `snapshot_prove_32` | 427 | 2,400 |
+| `prove_32` | 219 | 1,200 |
+| `cover` | 270 | 600 |
+| `zero_cover` | 270 | 600 |
+| `hit_cover` | 682 | 1,800 |
 
 Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute
 64-byte CI job (`Coherence grant line ownership`) reserves 7,200 seconds for
@@ -1266,17 +1269,23 @@ lemma on the identical stream model using only the read ownership lemmas from
 `coh_l1d_stream_owned_prove`, and `coh_l1d_snapshot_cover` exercises the
 StoreConditional grant ordering constraint and snapshot probe paths.
 The unbounded stream control proof retains 163 assertions. On the identical
-stream model, the ownership proof retains 45 assertions: 29 read ownership
-lemmas and 16 local facts, including the five
-`p_local_{addr,tag,size,way,read}_stable` checks. Its grant-lookup lemma proves
-that the captured prefetch class matches the endpoint's current acquisition.
-An active shadow lookup awaiting a hit-path answer retains its load kind.
-The control proof consumes all 45 facts; the snapshot proof consumes the 29
-read ownership lemmas and retains 53 assertions. Exact property counts guard
-these selections, the five stability checks and both additional ownership lemmas.
-`coh_l1d_stream_owned_cover` reaches an active, unanswered shadow lookup in
-`LookupWait` on the eight-endpoint ownership model with free inputs. It retains
-one cover at depth 80 with a 600-second allowance. The matching
+stream model, the ownership proof retains 52 assertions: 29 read ownership
+lemmas, 16 local facts (including the five
+`p_local_{addr,tag,size,way,read}_stable` checks), four array-progress facts
+(`p_read_array_*`), two hit-path load-kind facts (`p_read_path_req_load` and
+`p_read_path_s2_load`), and `p_snap_active_sticky`. Its grant-lookup lemma
+proves that the captured prefetch class matches the endpoint's current
+acquisition. An active shadow lookup awaiting a hit-path answer retains its
+load kind, and active hit-path stage-1 and stage-2 slots hold ordinary loads.
+The control proof consumes the read/local facts and removes `p_read_array_*`
+and `p_read_path_*`; the snapshot proof consumes the 29 read ownership lemmas,
+`p_read_array_*` and `p_read_path_*` and retains 53 assertions. Exact property
+counts guard these selections, the five stability checks and the additional
+ownership lemmas. `coh_l1d_stream_owned_cover` reaches an active, unanswered
+shadow lookup in `LookupWait` together with active, unanswered stage-1 and
+stage-2 hit-path loads on the eight-endpoint ownership model with free inputs
+(at steps 9, 3 and 8). It retains three covers at depth 80 with a 600-second
+allowance. The matching
 `coh_l1d_stream_prefetch_cover` uses the existing hint driver to train a stream
 and answer its requests, reaching a grant lookup with `grant_prefetch_q` set on
 that same eight-endpoint geometry. Its one cover queries from frame 64 with

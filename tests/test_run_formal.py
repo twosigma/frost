@@ -17005,7 +17005,7 @@ def test_l1d_grant_line_induction_contract() -> None:
     target = "coherence_l1d_grant_line"
     proofs_64 = ("owned_prove", "snapshot_prove", "prove")
     proofs_32 = ("owned_prove_32", "snapshot_prove_32", "prove_32")
-    covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1}
+    covers = {"cover": 7, "zero_cover": 1, "hit_cover": 1}
     configs = {
         task: formal_task_config(target, task)
         for task in (*proofs_64, *proofs_32, *covers)
@@ -17077,10 +17077,10 @@ def test_l1d_grant_line_induction_contract() -> None:
         if token.startswith("c:")
     }
     stages = {
-        "owned_prove": ("8", 55, []),
+        "owned_prove": ("8", 57, []),
         "snapshot_prove": ("3", 78, ["owned"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
-        "owned_prove_32": ("8", 55, []),
+        "owned_prove_32": ("8", 57, []),
         "snapshot_prove_32": ("3", 78, ["owned"]),
         "prove_32": ("2", 26, ["owned", "snapshot"]),
     }
@@ -17134,15 +17134,15 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 227),
-        ("snapshot_prove", 970),
-        ("prove", 469),
-        ("owned_prove_32", 290),
-        ("snapshot_prove_32", 732),
-        ("prove_32", 297),
-        ("cover", 213),
-        ("zero_cover", 182),
-        ("hit_cover", 750),
+        ("owned_prove", 171),
+        ("snapshot_prove", 868),
+        ("prove", 340),
+        ("owned_prove_32", 187),
+        ("snapshot_prove_32", 427),
+        ("prove_32", 219),
+        ("cover", 270),
+        ("zero_cover", 270),
+        ("hit_cover", 682),
     ):
         task_options = dict(
             line.split(maxsplit=1) for line in configs[task]["[options]"]
@@ -18619,11 +18619,26 @@ def test_stream_owned_cover_model_matches() -> None:
         for section in owned.keys() - {"[options]", "[engines]", "[script]"}:
             assert owned[section] == cover[section]
         selection = f"c:c_owned_{label}"
-        assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
-            f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
-            f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} %d",
-        ]
-        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+        if name == "owned":
+            assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
+                f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
+                f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} c:c_read_path_* %u %d",
+            ]
+            assert (
+                "select -assert-count 2 c:c_read_path_* t:$check %i r:FLAVOR=cover %i"
+                in cover["[script]"]
+            )
+            assert (
+                "select -assert-count 3 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+            )
+        else:
+            assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
+                f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
+                f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} %d",
+            ]
+            assert (
+                "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+            )
         assert cover["[script]"].count("delete -output w:*") == 1
         assert not any(
             "assert2assume" in line or "-assume" in line or "cutpoint" in line
@@ -18684,9 +18699,10 @@ def test_stream_owned_lemma_model_matches() -> None:
     )
     assert [line for line in owned["[script]"] if assertion_command(line)] == [
         f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable} "
-        "c:p_read_array_* c:p_snap_active_sticky" + " %u" * 20 + " %d",
-        "select -assert-count 50 t:$check r:FLAVOR=assert %i",
+        "c:p_read_array_* c:p_read_path_* c:p_snap_active_sticky" + " %u" * 21 + " %d",
+        "select -assert-count 52 t:$check r:FLAVOR=assert %i",
         "select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i",
+        "select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_snap_active_sticky t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_owned_shadow_kind t:$check %i r:FLAVOR=assert %i",
@@ -18701,6 +18717,8 @@ def test_stream_owned_lemma_model_matches() -> None:
         f"chformal -assert2assume {lemmas}",
         "select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_read_array_*",
+        "select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_read_path_*",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d",
         "select -assert-count 53 t:$check r:FLAVOR=assert %i",

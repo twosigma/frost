@@ -528,6 +528,8 @@ streamsnap: select -assert-count 29 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_
 streamsnap: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
 streamsnap: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
 streamsnap: chformal -assert2assume c:p_read_array_*
+streamsnap: select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i
+streamsnap: chformal -assert2assume c:p_read_path_*
 streamsnap: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d
 streamsnap: select -assert-count 53 t:$check r:FLAVOR=assert %i
 streamsnap: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
@@ -549,6 +551,8 @@ unbounded: chformal -assert2assume c:p_local_failed_owned c:p_local_write_pendin
 unbounded: chformal -assert -remove c:p_local_*
 unbounded: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert -remove c:p_read_array_*
+unbounded: select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i
+unbounded: chformal -assert -remove c:p_read_path_*
 unbounded: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert2assume c:p_snapshot_absorbed_clean
 # The same task's array lemmas tie the array's reply to the controller phase,
@@ -593,8 +597,9 @@ hintcovers: select -assert-count 1 c:p_hint_resident_then_absent t:$check %i r:F
 hintcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:p_hint_resident_then_absent %d
 hintcovers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 ownedcovers: select -assert-count 1 c:c_owned_shadow_kind t:$check %i r:FLAVOR=cover %i
-ownedcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owned_shadow_kind %d
-ownedcovers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+ownedcovers: select -assert-count 2 c:c_read_path_* t:$check %i r:FLAVOR=cover %i
+ownedcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owned_shadow_kind c:c_read_path_* %u %d
+ownedcovers: select -assert-count 3 t:$check r:FLAVOR=cover %i
 ownedcovers: delete -output w:*
 ownedprefetch: select -assert-count 1 c:c_owned_grant_prefetch t:$check %i r:FLAVOR=cover %i
 ownedprefetch: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owned_grant_prefetch %d
@@ -678,9 +683,10 @@ local: chformal -assert -remove c:p_local_probe_data
 # owner or sector tasks.
 owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind %u %u %u %u %u %u %u %u %u %u %u %u %d
 owned: select -assert-count 31 t:$check r:FLAVOR=assert %i
-streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_read_array_* c:p_snap_active_sticky %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
-streamowned: select -assert-count 50 t:$check r:FLAVOR=assert %i
+streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_read_array_* c:p_read_path_* c:p_snap_active_sticky %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamowned: select -assert-count 52 t:$check r:FLAVOR=assert %i
 streamowned: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
+streamowned: select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i
 streamowned: select -assert-count 1 c:p_snap_active_sticky t:$check %i r:FLAVOR=assert %i
 streamowned: select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i
 streamowned: select -assert-count 1 c:p_owned_shadow_kind t:$check %i r:FLAVOR=assert %i
