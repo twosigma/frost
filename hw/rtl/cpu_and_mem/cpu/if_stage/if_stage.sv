@@ -339,6 +339,7 @@ module if_stage #(
   logic f1_cancel_span;
   logic f1_resteer_raw;
   logic f1_resteer;
+  logic f1_btb_ok;
   logic [XLEN-1:0] f1_resteer_target;
   logic f1_span_tail_fault;
 
@@ -711,6 +712,23 @@ module if_stage #(
   )-1:2]) && (!pc_realign_allowed || (f0_pred_en && !return_recovery_q && btb_need_word1));
   assign f0_btb_steer_now = f0_pred_en && btb_steer_raw;
 
+  // Resolve the PC's lower-priority span and prediction controls without the
+  // served-word comparison. With a valid F1 request and instruction, a tag
+  // mismatch selects the higher-priority F1 resteer. Otherwise this cancel
+  // condition equals f1_cancel_span_raw whenever the PC can use these arms.
+  // Keep the original qualifiers above for request capture and RAS updates.
+  logic f1_cancel_span_pc;
+  logic f0_span_btb_fire_pc;
+  logic f0_pred_en_pc;
+  assign f1_cancel_span_pc = f1_req_valid_q && i_instr_valid &&
+      !f1_req_q.span_tail && f1_req_q.btb_taken && f1_req_q.btb_is_span && !f1_btb_ok;
+  assign f0_span_btb_fire_pc = span_btb_valid_q && !f1_cancel_span_pc && !fetch_fault0_live;
+  assign f0_pred_en_pc = !i_disable_branch_prediction && !fetch_fault0_live &&
+      !f1_resteer_nopred_q && !ras_restore_pure_pop_q && !f0_span_btb_fire_pc &&
+      (i_fetch_translation_active || riscv_pkg::pma_fetch_ok(
+      pc
+  ));
+
   // Precompute word+1, word+2, and per-word candidate link addresses and
   // cached-region flags in parallel with BTB tag compare so only one 2:1 LUT3
   // mux controlled by btb_w0_taken sits on the F0 link path.
@@ -768,13 +786,13 @@ module if_stage #(
       .i_pd_redirect_protect(pd_redirect_protect),
       .i_f0_launch(f0_launch_raw),
       .i_f1_collapsed_accept(f1_collapsed_accept_raw),
-      .i_span_btb_fire(f1_collapsed_accept_raw ? f1_collapsed_span_fire_raw : f0_span_btb_fire),
+      .i_span_btb_fire(f1_collapsed_accept_raw ? f1_collapsed_span_fire_raw : f0_span_btb_fire_pc),
       .i_span_btb_target(span_btb_pending_q.target),
       .i_span_btb_even_dir_idx(span_btb_pending_q.even_dir_idx),
       .i_collapsed_btb_taken(f1_collapsed_btb_steer_raw),
       .i_collapsed_btb_target(f1_req_q.btb_target),
       .i_collapsed_btb_even_dir_idx(f1_req_q.btb_even_dir_idx),
-      .i_btb_en(f0_pred_en),
+      .i_btb_en(f0_pred_en_pc),
       .i_btb_taken(btb_steer_raw),
       .i_btb_target(f0_btb_eff_target),
       .i_btb_even_dir_idx(f0_btb_even_dir_idx),
@@ -800,6 +818,7 @@ module if_stage #(
   // ===========================================================================
   // Instruction MMU (decoupled from PD/ID: fetch_pa_valid gates F0 launch only)
   // ===========================================================================
+  logic immu_line_after_ok;
   immu #(
       .XLEN(XLEN),
       .NUM_ENTRIES(16),
@@ -823,7 +842,7 @@ module if_stage #(
       .o_fault0_page(o_fetch_fault0_page),
       .o_fault1(o_fetch_fault1),
       .o_fault1_page(o_fetch_fault1_page),
-      .o_line_after_ok(o_fetch_line_after_ok),
+      .o_line_after_ok(immu_line_after_ok),
       .o_walk_req_valid(o_walk_req_valid),
       .i_walk_req_ready(i_walk_req_ready),
       .o_walk_vpn(o_walk_vpn),
@@ -835,6 +854,7 @@ module if_stage #(
   assign o_fetch_pa1 = fetch_pa1_live;
   assign o_fetch_pa_valid = fetch_pa_valid;
   assign o_fetch_fault0 = fetch_fault0_live;
+  assign o_fetch_line_after_ok = immu_line_after_ok && !i_fetch_trap_hold;
   assign o_fetch_pa_hold = 1'b0;
   assign o_fetch_pa_hold_copy = '0;
 
@@ -1439,7 +1459,6 @@ module if_stage #(
   logic btb_hw_indirect;
   logic btb_ctrl_comp;
   logic btb_ctrl_nat;
-  logic f1_btb_ok;
   logic f1_btb_taken_raw;
   logic f1_valid_btb_taken;
   logic f1_false_btb;

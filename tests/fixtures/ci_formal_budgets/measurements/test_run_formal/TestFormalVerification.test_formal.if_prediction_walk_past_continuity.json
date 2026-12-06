@@ -1,6 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_continuity]": {
-    "seconds": 457.05,
-    "source": "local-fetch-grouping-width-proof"
+    "seconds": 506.65,
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 415.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 520019968,
+        "as_run_allowance_seconds": 1320,
+        "run": "v1-formal-024"
+      },
+      {
+        "seconds": 489.835,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
   }
 }

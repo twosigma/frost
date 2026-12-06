@@ -333,8 +333,9 @@ module coherence_l1d #(
   logic [ADDR_WIDTH-1:0] tail_addr;
   logic tail_wb_blocked, tail_wb_blocked_q, tail_checked_q;
   logic store_continue, atomic_done_q;
-  logic store_read_turn_q, read_waiting_q;
-  logic read_service_waiting, load_grant_eligible;
+  logic store_read_turn_q, read_waiting_q, grant_store_turn_q, demand_load_grant_hold_q;
+  logic read_service_waiting, load_grant_eligible, demand_load_grant_eligible,
+      grant_store_turn_next;
   logic [31:0] update_mask_q;
   logic array_skip_data, array_no_bank, array_resp_no_bank, array_data_valid, array_home_current;
 `ifdef STORE_BANK_PROOF
@@ -458,6 +459,7 @@ module coherence_l1d #(
   logic [EpSlots-1:0] ep_release, ep_failed, ep_failed_q, ep_install, ep_wait_install, ep_accept;
   logic [3:0] retry_credit;
   logic [EpBits-1:0] same_line_ep, load_ep_index;
+  logic [EpSlots-1:0] ld_granted_q, ld_pf_attached_q;
   logic [7:0] rd_wait_q, rd_wait_release_q, rd_waiting, rd_owned, rd_ep_owned, rd_miss_retry;
   logic [7:0] rd_atomic_retry_q, rd_owned_q, rd_owner_set, rd_owner_clear;
   logic fail_owner_q;
@@ -484,7 +486,11 @@ module coherence_l1d #(
   // looked up.
   logic [1:0] selected_kind_q;
   // The hit path (see its section below the array).
-  logic path_req_q, path_offer, path_ready, path_take, path_blocked, path_hit;
+  logic path_req_q, path_offer, path_ready, path_take, path_blocked, path_hit, path_attach;
+  logic path_acquire_match, acquire_merge_attach;
+  logic [EpSlots-1:0] path_attach_match;
+  logic [EpBits-1:0] path_attach_ep;
+  logic [7:0] path_attach_slots;
   logic [2:0] path_id_q;
   logic [ADDR_WIDTH-1:0] path_addr_q;
   logic s2_valid_q, s3_valid_q, s4_valid_q;
@@ -679,9 +685,10 @@ module coherence_l1d #(
   logic [3:0] perf_owed_hit_q, perf_owed_miss_q, perf_merge_hits, perf_merge_misses;
   cache_perf_pkg::cache_instance_perf_events_t perf_raw, perf_sample_q;
   logic perf_emit_hit, perf_emit_miss;
-  assign perf_merge_new = (merge_hit_slots | merge_attach_slots) & ~perf_read_seen_q;
+  assign perf_merge_new =
+      (merge_hit_slots | merge_attach_slots | path_attach_slots) & ~perf_read_seen_q;
   assign perf_merge_hit_new = merge_hit_slots & ~perf_read_seen_q;
-  assign perf_merge_miss_new = merge_attach_slots & ~perf_read_seen_q;
+  assign perf_merge_miss_new = (merge_attach_slots | path_attach_slots) & ~perf_read_seen_q;
   always_comb begin
     perf_merge_hits = '0;
     perf_merge_misses = '0;
@@ -732,8 +739,8 @@ module coherence_l1d #(
       assign seen_choice[allocated] = !clear_slot &&
           (perf_read_seen_q[slot] || lookup || perf_merge_new[slot]);
       assign miss_choice[allocated] = !clear_slot &&
-          (lookup ? !perf_hit : perf_merge_new[slot] ? merge_attach_slots[slot] :
-           perf_read_miss_q[slot]);
+          (lookup ? !perf_hit : perf_merge_new[slot] ?
+           (merge_attach_slots[slot] || path_attach_slots[slot]) : perf_read_miss_q[slot]);
     end
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
@@ -879,7 +886,8 @@ module coherence_l1d #(
         assert (perf_read_miss_q[slot] == $past(
             !i_rst && !(i_read_valid && i_read_id == 3'(slot)) &&
             ((perf_lookup && operation_q == ReadOp && selected_read_q == 3'(slot)) ?
-             !perf_hit : perf_merge_new[slot] ? merge_attach_slots[slot] :
+             !perf_hit : perf_merge_new[slot] ?
+             (merge_attach_slots[slot] || path_attach_slots[slot]) :
              perf_read_miss_q[slot])));
       end
     end
@@ -1741,18 +1749,26 @@ module coherence_l1d #(
           ((pending_q && store_acquired[store_head_index]) ?
            (EpSlots'(1) << store_ep[store_head_index]) : '0));
 `endif
+  // Demand load grants (including a speculative endpoint with an attached
+  // demand load) take one turn ahead of a waiting store grant, then yield to
+  // the store grant through grant_store_turn_q so store grants cannot starve.
+  // The hold flag registers ahead of grant selection, as read_waiting_q does.
   always_comb begin
     load_grant_eligible = 1'b0;
+    demand_load_grant_eligible = 1'b0;
     for (int ep = 0; ep < EpSlots; ep++)
       if (ep_grant_valid[ep] && !ep_store[ep] &&
-          (ep == 0 ? wb_reserved_q : wb_free)) load_grant_eligible = 1'b1;
+          (ep == 0 ? wb_reserved_q : wb_free)) begin
+        load_grant_eligible = 1'b1;
+        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep]) demand_load_grant_eligible = 1'b1;
+      end
   end
   always_comb begin
     for (int ep = 0; ep < EpSlots; ep++) begin
       grant_offer[ep] = ep_grant_valid[ep];
       if (ep_store[ep])
         grant_offer[ep] &= store_grant_head_q[ep] &&
-            !(store_read_turn_q && read_waiting_q);
+            !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
     end
   end
   coherence_grant_select #(
@@ -1982,6 +1998,7 @@ module coherence_l1d #(
       wire clear_slot = allocated != 0 && i_read_id == 3'(slot);
       assign wait_choice[allocated] = Multi ? !clear_slot &&
           ((rd_wait_q[slot] && !wait_ended) || merge_attach_slots[slot] ||
+           path_attach_slots[slot] ||
            (wait_attach && wait_attach_live && selected_read_q == 3'(slot))) : rd_wait_q[slot];
     end
     always_ff @(posedge i_clk) begin
@@ -2010,9 +2027,11 @@ module coherence_l1d #(
     for (int slot = 0; slot < 8; slot++)
     if (i_rst) rd_wait_ref_q[slot] <= 1'b0;
     else rd_wait_ref_q[slot] <= !(i_read_valid && i_read_id == 3'(slot)) &&
-        (rd_wait_ref[slot] || (Multi && wait_attach && (selected_read_q == 3'(slot) ||
-         (wait_attach_live && selected_kind_q == ReadLoad && !merge_blocked_q &&
-          merge_slot[slot]))));
+        (rd_wait_ref[slot] || path_attach_slots[slot] ||
+         (acquire_merge_attach && merge_slot[slot]) ||
+         (Multi && wait_attach && (selected_read_q == 3'(slot) ||
+          (wait_attach_live && selected_kind_q == ReadLoad && !merge_blocked_q &&
+           merge_slot[slot]))));
     if (sim_reset_seen_q && !i_rst) begin
       p_read_wait_exact : assert (rd_wait_q == rd_wait_ref);
       p_load_ep_free_exact : assert (load_ep_free == load_ep_free_ref);
@@ -2025,6 +2044,8 @@ module coherence_l1d #(
       ld_done_q <= '0;
       ld_store_q <= '0;
       ld_prefetch_q <= '0;
+      ld_granted_q <= '0;
+      ld_pf_attached_q <= '0;
       drain_q <= 1'b0;
       installed_q <= '0;
       same_line_q <= '0;
@@ -2049,6 +2070,8 @@ module coherence_l1d #(
           store_same_line_q <= 1'b1;
         if (ep_request_valid[ep] && !live[ep]) begin
           installed_q[ep] <= 1'b0;
+          ld_granted_q[ep] <= 1'b0;
+          ld_pf_attached_q[ep] <= 1'b0;
           if (ep > 0) begin
             ld_prefetch_q[ep] <= StreamEnabled && operation_q == PrefetchOp;
             ld_line_q[ep] <= lookup_addr_q[ADDR_WIDTH-1:5];
@@ -2060,6 +2083,8 @@ module coherence_l1d #(
             ld_status_q[ep] <= coherence_pkg::Consumed;
           end
         end
+        if (ep_grant_ready[ep]) ld_granted_q[ep] <= 1'b1;
+        if (wait_attach && same_line_q[ep]) ld_pf_attached_q[ep] <= 1'b1;
         if (ep_install[ep]) installed_q[ep] <= 1'b1;
         if (ep_failed[ep] && ep > 0) begin
           ld_done_q[ep] <= 1'b1;
@@ -2077,6 +2102,12 @@ module coherence_l1d #(
             (selected_kind_q == ReadLoad && merge_slot[slot]))) begin
           rd_wait_ep_q[slot] <= same_line_ep;
           rd_wait_release_q[slot] <= installed_q[same_line_ep];
+        end else if (acquire_merge_attach && merge_slot[slot]) begin
+          rd_wait_ep_q[slot] <= acq_ep_q;
+          rd_wait_release_q[slot] <= 1'b0;
+        end else if (path_attach_slots[slot]) begin
+          rd_wait_ep_q[slot] <= path_attach_ep;
+          rd_wait_release_q[slot] <= 1'b0;
         end
       end
     end
@@ -2366,8 +2397,14 @@ module coherence_l1d #(
   end
   assign merge_hit = read_hit && phase_q == LookupWait && selected_kind_q == ReadLoad &&
       !merge_blocked_q;
-  assign merge_attach = wait_attach && wait_attach_live && selected_kind_q == ReadLoad &&
-      !merge_blocked_q;
+  // A demand load entering Acquire on a nonzero endpoint attaches merged
+  // same-sector loads on the acceptance edge (excluding grant_retry_q, where
+  // load_acquire_block could defer acceptance) so they avoid a second lookup.
+  assign acquire_merge_attach = Multi && active && phase_q == Acquire &&
+      operation_q == ReadOp && acq_ep_q != '0 && !grant_retry_q &&
+      acquire_ready && !merge_blocked_q;
+  assign merge_attach = (wait_attach && wait_attach_live && selected_kind_q == ReadLoad &&
+      !merge_blocked_q) || acquire_merge_attach;
   assign merge_hit_slots = merge_hit ? merge_slot : '0;
   assign merge_attach_slots = merge_attach ? merge_slot : '0;
 
@@ -2758,10 +2795,22 @@ module coherence_l1d #(
   // Read demand is registered before store selection and continuation.
   // A continuation uses a resident tail and a comparison from the preceding
   // cycle. Freeze and probe service cannot run beside a StoreOp update.
+  always_comb begin
+    grant_store_turn_next = grant_store_turn_q;
+    if (!(|(ep_grant_valid & ep_store & store_grant_head_q)))
+      grant_store_turn_next = 1'b0;
+    else if (active && phase_q != Idle && operation_q == GrantOp) begin
+      if (selected_grant_store) grant_store_turn_next = 1'b0;
+      else if (!grant_prefetch_q || ld_pf_attached_q[grant_ep_q]) grant_store_turn_next = 1'b1;
+    end else if (read_failure)
+      grant_store_turn_next = 1'b1;
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       tail_wb_blocked_q <= 1'b0;
       store_read_turn_q <= 1'b0;
+      grant_store_turn_q <= 1'b0;
+      demand_load_grant_hold_q <= 1'b0;
       read_waiting_q <= 1'b0;
       tail_checked_q <= 1'b0;
     end else begin
@@ -2776,6 +2825,8 @@ module coherence_l1d #(
           ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
            !selected_grant_store && !grant_prefetch_q)))
         store_read_turn_q <= 1'b0;
+      grant_store_turn_q <= grant_store_turn_next;
+      demand_load_grant_hold_q <= demand_load_grant_eligible && !grant_store_turn_next;
       tail_checked_q <= tail_q && !store_pop;
     end
   end
@@ -2787,8 +2838,9 @@ module coherence_l1d #(
       (operation_q == StoreOp || operation_q == LookaheadOp) &&
       !probe_launch;
 
-  assign array_no_bank = array_skip_data && operation_q == StoreOp &&
-      !store_zero[store_head_index] && !store_twin[store_head_index];
+  assign array_no_bank = array_skip_data &&
+      ((operation_q == StoreOp && !store_zero[store_head_index] && !store_twin[store_head_index]) ||
+       operation_q == LookaheadOp);
 
   // Classification consumes registered lookup results. A conflicting
   // endpoint or frozen sector requires a fresh lookup.
@@ -3067,8 +3119,40 @@ module coherence_l1d #(
     for (int slot = 0; slot < 2; slot++)
       path_blocked |= wb_live[slot] && path_addr_q[5+:18] == wb_addr[slot][5+:18];
   end
+  // Stage-1 early same-line attachment: while the controller is busy
+  // (phase_q != Idle, so read selection cannot launch path_id_q on the same
+  // cycle), a newly arriving unblocked load whose sector already has a pending
+  // pre-grant non-store endpoint (or a demand load acquiring that sector on
+  // this cycle) attaches directly instead of entering the hit port or running
+  // a redundant controller lookup. Speculative endpoints wait for their first
+  // lookup attachment (ld_pf_attached_q) so the stream detector still sees
+  // demand on the sector. As merging does, the attachment leaves out the slot
+  // of the read under service: once the hit path answers a shadow lookup's
+  // read, that slot can take a new read before the lookup ends.
+  assign path_acquire_match = Multi && active && phase_q == Acquire &&
+      operation_q == ReadOp && acq_ep_q != '0 && !grant_retry_q && acquire_ready &&
+      path_addr_q[ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5];
+  always_comb begin
+    path_attach_match = '0;
+    path_attach_ep = path_acquire_match ? acq_ep_q : '0;
+    if (Multi) begin
+      for (int ep = 1; ep < MISSES; ep++) begin
+        if (live[ep] && !ep_store[ep] && !ld_granted_q[ep] && !ep_grant_valid[ep] &&
+            (!ld_prefetch_q[ep] || ld_pf_attached_q[ep]) &&
+            path_addr_q[ADDR_WIDTH-1:5] == ld_line_q[ep]) begin
+          path_attach_match[ep] = 1'b1;
+          path_attach_ep = EpBits'(ep);
+        end
+      end
+    end
+  end
+  assign path_attach = Multi && path_req_q && active && phase_q != Idle &&
+      !probe_valid_q && !rd_owned[path_id_q] && !path_blocked &&
+      !(operation_q == ReadOp && path_id_q == selected_read_q) &&
+      ((|path_attach_match) || path_acquire_match);
+  assign path_attach_slots = path_attach ? 8'd1 << path_id_q : 8'd0;
   assign path_offer = path_req_q && active && !probe_valid_q && !rd_owned[path_id_q] &&
-      !path_blocked;
+      !path_blocked && !path_attach;
   assign path_take = path_offer && path_ready;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -4074,7 +4158,10 @@ module coherence_l1d #(
                 end else if (load_ep_free && !load_block && !load_acquire_block &&
                     !(look_available && !look_read_turn_q)) begin
                   phase_q <= Acquire;
-                end else phase_q <= Idle;
+                end else begin
+                  if (read_yield_look) rd_rr_q <= selected_read_q;
+                  phase_q <= Idle;
+                end
               end
             endcase
           end else if (prefetch_fast) begin
@@ -4558,7 +4645,7 @@ module coherence_l1d #(
         p_shadow_tags_only : assert (!array_data_valid);
       if (active && phase_q == LookupWait && array_valid && !array_data_valid) begin
         p_skipped_array_data_unused : assert (
-            (operation_q == StoreOp && array_resp_no_bank) ||
+            ((operation_q == StoreOp || operation_q == LookaheadOp) && array_resp_no_bank) ||
             ((operation_q == StoreOp || operation_q == LookaheadOp) && array_hit) ||
             (operation_q == ReadOp && (!array_hit || shadow_q)) ||
             ((operation_q == GrantOp || operation_q == TwinOp) &&
@@ -5168,14 +5255,18 @@ module coherence_l1d #(
 `ifdef FORMAL
 `ifdef STORE_BANK_PROOF
   always_ff @(posedge i_clk) if (!i_rst) begin
-    if (array_ready && ((active && phase_q == Lookup) || probe_launch)) begin
-      p_store_no_bank_exact : assert (array_no_bank == (phase_q == Lookup &&
-          operation_q == StoreOp && !probe_launch &&
-          !store_zero[store_head_index] && !store_twin[store_head_index]));
-      if (array_no_bank)
+    if (array_ready && ((active && phase_q == Lookup) || probe_launch || grant_launch)) begin
+      p_store_no_bank_exact : assert (array_no_bank == (phase_q == Lookup && !probe_launch &&
+          ((operation_q == StoreOp &&
+            !store_zero[store_head_index] && !store_twin[store_head_index]) ||
+           operation_q == LookaheadOp)));
+      if (array_no_bank && operation_q == StoreOp)
         p_store_no_bank_sealed : assert (pending_q && store_valid[store_head_index] &&
             store_sealed[store_head_index] && array_request_addr == pending_addr_q &&
             pending_addr_q == store_addr[store_head_index]);
+      if (array_no_bank && operation_q == LookaheadOp)
+        p_look_no_bank_valid : assert (store_valid[store_selected_q] &&
+            array_request_addr == lookup_addr_q);
     end
     if (|f_array_capture) p_store_taint_array_capture : assert (!f_row_tainted);
     if ((|f_local_capture) && f_store_lane[4:3] == atomic_addr_q[4:3])
@@ -5185,12 +5276,18 @@ module coherence_l1d #(
     if (o_r_valid && reply_q.data_valid)
       p_store_taint_probe_reply : assert (!f_reply_tainted);
     if (active && phase_q == LookupWait && array_valid && array_resp_no_bank)
-      p_store_no_bank_response : assert (operation_q == StoreOp && !array_data_valid);
+      p_store_no_bank_response : assert ((operation_q == StoreOp || operation_q == LookaheadOp) &&
+          !array_data_valid);
     c_store_taint_miss : cover (active && phase_q == LookupWait && array_valid &&
         array_resp_no_bank && !array_hit && f_row_tainted);
     c_store_taint_image : cover (f_image_tainted);
     c_store_probe_after_store : cover (probe_launch && operation_q == StoreOp && !array_no_bank);
     c_store_no_bank_take : cover (path_take && f_store_tags);
+    c_look_no_bank_take : cover (active && operation_q == LookaheadOp && path_take && f_store_tags);
+    c_look_no_bank_miss : cover (active && phase_q == LookupWait && array_valid &&
+        operation_q == LookaheadOp && array_resp_no_bank && !array_hit && f_row_tainted);
+    c_look_no_bank_hint_port : cover (active && phase_q == Lookup &&
+        operation_q == LookaheadOp && array_no_bank && hint_port_take);
   end
 `endif
 `ifdef STORE_DATA_PROOF
@@ -5431,9 +5528,10 @@ module coherence_l1d #(
       if (operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait ||
                                     phase_q == LocalCheck || phase_q == Acquire))
         p_owned_selected : assert (!rd_owned_q[selected_read_q]);
-      // The read selector passes over waiting slots, merging leaves out the
-      // selected one, and an attachment returns the controller to Idle, so the
-      // read under lookup is not waiting either.
+      // The read selector passes over waiting slots, merging and the hit
+      // path's early attachment leave out the selected one, and an attachment
+      // returns the controller to Idle, so the read under lookup is not
+      // waiting either.
       if (operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait ||
                                     phase_q == LocalCheck || phase_q == Acquire))
         p_owned_selected_no_wait : assert (!rd_wait_q[selected_read_q]);

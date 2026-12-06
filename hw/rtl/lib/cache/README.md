@@ -340,14 +340,16 @@ Response data is meaningful only with `o_resp_data_valid`. A tag-only or
 skipped read keeps the prior response data without reading the data array.
 A lookup marked `i_req_tags_only` reads no data and replies after the tag
 read, so it leaves the banks to the hit port.
-An ordinary buffered store sets `i_req_no_bank` when checking ownership.
-The array registers bank ownership at acceptance. The store leaves the data
+An ordinary buffered store or a lookahead store sets `i_req_no_bank` when
+checking ownership.
+The array registers bank ownership at acceptance. The lookup leaves the data
 address available to the hit port and returns no valid row. A miss still
 spends the ordinary data-read cycles before its reply. The scratch register
 can then hold another set's row. The installed store supplies its own bytes
-and mask. A visit or a request for hit, Modified or victim data retains the
-banks. DMA, cache-block operations and the L2 stream prefetcher reach the
-L1D through home probes, which retain their existing ownership.
+and mask, and a lookahead lookup uses only the tag state. A visit or a request
+for hit, Modified or victim data retains the banks. DMA, cache-block operations
+and the L2 stream prefetcher reach the L1D through home probes, which retain
+their existing ownership.
 A lookup marked `i_req_data_if_hit` needs data only on a hit, and one
 marked `i_req_data_if_victim_modified` only when it misses and its selected
 victim is Modified and owes bytes to the home. A maintenance visit always
@@ -386,8 +388,12 @@ Only the head installs. A Modified hit uses a tag-only lookup and the array's
 byte enables. A buffered successor can start its lookup after the head's
 masked update completes. Registered read demand gives a waiting data read a
 turn between store selections, including permission misses. Eligible demand
-load grants share that turn; a speculative grant does not take it. Lookahead
-lookups and store grant
+load grants share that turn; a speculative grant does not take it. When a
+waiting store grant competes with an eligible demand load grant (including a
+speculative endpoint that already has an attached demand load), a registered
+hold flag (`demand_load_grant_hold_q`) gives demand load grants priority for
+one turn and then yields to the waiting store grant through
+`grant_store_turn_q`. Lookahead lookups and store grant
 installations also yield to waiting reads. Probes and atomic operations have
 priority. A selected array operation completes before probe capture; queued
 bytes and held grants are excluded from probe replies.
@@ -502,7 +508,9 @@ store borrowing when no eligible load miss waits. Miss demand qualifies ordinary
 loads separately from AMO selection, so it is independent of the atomic guard.
 It applies the same ownership, waiting, retry and address-blocking conditions.
 A read miss can finish a lookup
-before yielding endpoint allocation to lookahead. A lookahead Modified hit
+before yielding endpoint allocation to lookahead; when it yields, the circular
+read pointer is restored to that read's slot so it keeps the next ordinary
+selection. A lookahead Modified hit
 consumes no endpoint and yields its allocation turn. A yielded read miss reserves
 lookahead service ahead of head-store hits. The reservation ends after lookahead
 service, endpoint allocation, record promotion or removal, or an atomic or
@@ -523,7 +531,21 @@ arrives beside them.
 An ordinary load's lookup also serves the other ordinary loads of its sector
 that are unanswered, unowned and not waiting, and that held their reads on
 the cycle before the response: a hit answers each from its own dword of the
-row, and an attachment attaches each to the same endpoint. The sector and
+row, and an attachment attaches each to the same endpoint. When a demand load
+miss enters `Acquire` on a nonzero endpoint (`!grant_retry_q`), those merged
+same-sector loads attach to the newly acquired endpoint on the acceptance edge
+as well (`acquire_merge_attach`), so they do not spend another controller
+lookup after the endpoint goes live. In addition, while the controller is busy
+(`phase_q != Idle`), hit-path stage 1 checks a newly arriving unblocked
+ordinary load (`path_req_q`) against the pending nonzero non-store endpoints
+that have not yet received or accepted a grant (for speculative endpoints, once
+at least one demand lookup has attached) and against a demand load acquiring
+the same sector on that cycle; on a match (`path_attach`), stage 1 suppresses
+the array hit-port offer and attaches the slot directly to that endpoint so its
+grant answers it without a controller lookup. Like a merge, the early
+attachment leaves out the slot of the read under service: once the hit path has
+answered a shadow lookup's read, that slot can take a new read before the
+lookup ends, and the read under lookup never waits. The sector and
 hold comparisons register on that cycle, while the lookup's address holds. A
 store record, the atomic or a frozen write-back that holds the sector index,
 as in read selection, excludes every merge. A store that arrives on the
@@ -532,9 +554,9 @@ see it. A merge takes no slot that the hit path holds in stages 2 to 4: the
 sampled comparison leaves out the slots it will hold on the response cycle,
 so the hit path answers those slots itself. A shadow lookup's row answers
 nothing; its attachment, when both lookups miss, attaches the merged loads as
-any lookup's does. A grant answers only attached loads, which attached on a
-lookup at least three cycles after allocation, so the hit path has finished
-with them.
+any lookup's does. A grant answers only attached loads, none of which are held
+by the hit path (lookup and acquire merges exclude hit-path slots, and stage-1
+early attachments suppress the hit-port offer).
 
 A fatal stop reaches the L1D controller through one flop and takes effect on
 the cycle after it rises, so no selection or capture enable starts at the

@@ -20,7 +20,7 @@ import cocotb
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
-from cocotb_tests.cache.test_coherence_l1d import Private
+from cocotb_tests.cache.test_coherence_l1d import Private, put_ack
 
 
 class StreamPrivate(Private):
@@ -397,6 +397,22 @@ class AttachedMemory(StreamPrivate):
                             self.get("same_line_ep"),
                             1 << self.get("selected_read_q"),
                             self.get("merge_attach_slots"),
+                        )
+                    )
+                if self.get("acquire_merge_attach") and self.get("merge_attach_slots"):
+                    self.attachments.append(
+                        (
+                            self.get("acq_ep_q"),
+                            0,
+                            self.get("merge_attach_slots"),
+                        )
+                    )
+                if self.get("path_attach"):
+                    self.attachments.append(
+                        (
+                            self.get("path_attach_ep"),
+                            0,
+                            self.get("path_attach_slots"),
                         )
                     )
                 self.grant_answers |= self.get("grant_answer_slots")
@@ -2304,3 +2320,702 @@ async def invalidation_preserves_held_attached_answers(dut: Any) -> None:
     await b.complete(1)
     await b.checked()
     assert len(b.responses) == 5 and len(b.requests) == 2
+
+
+@cocotb.test()
+async def acquire_and_stage1_attach_avoid_second_lookup(dut: Any) -> None:
+    """Attach same-sector loads on Acquire and stage 1 without extra lookups."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 2:
+        return
+    await b.reset()
+    base = 0x80010000
+    b.write(base, int.from_bytes(bytes(range(1, 33)), "little"), 0xFFFFFFFF, home=True)
+    b.write(base, int.from_bytes(bytes(range(1, 33)), "little"), 0xFFFFFFFF)
+    read_lookups = 0
+    saw_acquire_merge = False
+    saw_path_attach = False
+    await b.issue(0, base)
+    # Issue slot 1 immediately so it is in rd_valid_q before slot 0 reaches
+    # LookupWait and therefore merges on slot 0's Acquire edge.
+    await b.issue(1, base + 8)
+    for _ in range(40):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 0 and b.get("array_ready"):
+            read_lookups += 1
+        if b.get("acquire_merge_attach") and (b.get("merge_attach_slots") & (1 << 1)):
+            saw_acquire_merge = True
+        if b.requests:
+            break
+        await b.tick()
+    assert b.requests and saw_acquire_merge
+    assert b.get("rd_wait_q") & (1 << 1)
+    # Issue slot 2 while the demand endpoint is live and the controller is busy
+    # with an unrelated store lookup (phase_q != Idle): hit-path stage 1 must
+    # attach it directly without running a second ReadOp controller lookup.
+    other = base + 128
+    await b.store(other, 0x1122334455667788)
+    await b.issue(2, base + 16)
+    for _ in range(10):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 0 and b.get("array_ready"):
+            read_lookups += 1
+        if b.get("path_attach") and (b.get("path_attach_slots") & (1 << 2)):
+            assert not b.get("path_offer")
+            saw_path_attach = True
+        if b.get("rd_wait_q") & (1 << 2):
+            break
+        await b.tick()
+    assert saw_path_attach and (b.get("rd_wait_q") & (1 << 2))
+    assert read_lookups == 1, f"Expected 1 ReadOp lookup, saw {read_lookups}"
+    await b.requests_at_least(2)
+    req_by_addr = {req[2]: idx for idx, (_, req) in enumerate(b.requests)}
+    await b.send_grant(req_by_addr[base])
+    await b.complete(req_by_addr[base])
+    await b.send_grant(req_by_addr[other])
+    await b.complete(req_by_addr[other])
+    await b.checked()
+    assert b.grant_answers & 0x7 == 0x7 and len(b.requests) == 2
+
+
+@cocotb.test()
+async def demand_load_grant_precedes_store_grant_without_starvation(dut: Any) -> None:
+    """Serve one demand load grant ahead of a store grant, then yield to the store."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 3:
+        return
+    await b.reset()
+    store_addr = 0x80012000
+    load_a = 0x80012040
+    load_b = 0x80012080
+    probe_addr = 0x800120C0
+    await b.store(store_addr, 0xCAFEBABE11223344)
+    await b.issue(0, load_a)
+    await b.issue(1, load_b)
+    await b.requests_at_least(3)
+    req_by_addr = {req[2]: (idx, ep) for idx, (ep, req) in enumerate(b.requests)}
+    store_idx, store_ep = req_by_addr[store_addr]
+    load_a_idx, load_a_ep = req_by_addr[load_a]
+    load_b_idx, load_b_ep = req_by_addr[load_b]
+    assert store_ep == 0 and load_a_ep != 0 and load_b_ep != 0
+    # Hold the controller on an unrelated probe reply while all three grants arrive.
+    await b.set(
+        i_r_ready=0,
+        i_p_valid=1,
+        i_p=pack((2, 0), (6, 7), (1, 0), (b.p, probe_addr), (2, 0), (9, 0)),
+    )
+    await b.wait("o_p_ready")
+    await b.tick()
+    await b.set(i_p_valid=0)
+    await b.wait("o_r_valid")
+    await b.send_grant(store_idx)
+    await b.send_grant(load_a_idx)
+    await b.send_grant(load_b_idx)
+    assert b.get("ep_grant_valid") & (
+        (1 << store_ep) | (1 << load_a_ep) | (1 << load_b_ep)
+    ) == ((1 << store_ep) | (1 << load_a_ep) | (1 << load_b_ep))
+    # Release the probe reply and observe the order of accepted GrantOp lookups.
+    await b.set(i_r_ready=1)
+    grant_order: list[int] = []
+    for _ in range(120):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            grant_order.append(b.get("grant_pick"))
+            if len(grant_order) == 3:
+                break
+        await b.tick()
+    assert len(grant_order) == 3, f"Only saw grants {grant_order}"
+    assert grant_order[0] in (load_a_ep, load_b_ep), (
+        f"Expected demand load first: {grant_order}"
+    )
+    assert grant_order[1] == store_ep, f"Expected store grant second: {grant_order}"
+    assert grant_order[2] in (load_a_ep, load_b_ep) and grant_order[2] != grant_order[0]
+    for idx in (store_idx, load_a_idx, load_b_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")
+
+
+async def _hold_on_probe(b: AttachedMemory, probe_addr: int) -> None:
+    """Capture an unrelated probe and hold its reply so grants queue together."""
+    await b.set(
+        i_r_ready=0,
+        i_p_valid=1,
+        i_p=pack((2, 0), (6, 7), (1, 0), (b.p, probe_addr), (2, 0), (9, 0)),
+    )
+    await b.wait("o_p_ready")
+    await b.tick()
+    await b.set(i_p_valid=0)
+    await b.wait("o_r_valid")
+
+
+async def _drive_sustained_grant_contention(
+    b: AttachedMemory,
+    *,
+    next_grant_idx: int,
+    unreleased: list[int],
+    store_addrs: list[int],
+    load_addrs: list[int],
+    probe_addr: int,
+    min_wave_loads: int = 2,
+    max_inflight_stores: int | None = None,
+    max_cycles: int = 3600,
+) -> dict[str, Any]:
+    """Drive sustained multi-wave simultaneous store/load grant contention.
+
+    While both stores and loads remain, hold home grants briefly until at least
+    one store request and ``min_wave_loads`` load requests are in flight (or
+    until one load is in flight alongside a borrowed store when MISSES == 3),
+    briefly gate Idle with an unrelated probe while clocking the wave's grants
+    into their endpoints, then release the probe so store and load grants
+    compete simultaneously on every wave.
+    """
+    pending_stores = list(store_addrs)
+    pending_loads = list(load_addrs)
+    pending_u: list[int] = []
+    pending_wa: list[tuple[int, ...]] = []
+    ready_grants: list[int] = []
+    grant_log: list[tuple[int, bool, bool, bool]] = []
+    borrowed_store_grants = 0
+    store_grants_under_load = 0
+    load_grants_under_store = 0
+    consec_loads_while_store = 0
+    consec_stores_while_load = 0
+    max_consec_loads_while_store = 0
+    max_consec_stores_while_load = 0
+    consec_loads_while_ep01_store = 0
+    max_consec_loads_while_ep01_store = 0
+    prefer_store = True
+    wave_wait = 0
+    wave_probe_state = 0  # 0=idle, 1=sending probe, 2=holding probe reply for wave
+
+    await b.set(i_read_ready=1, i_w_ready=1)
+    for _ in range(max_cycles):
+        # 1. Sample a valid grant handshake and waiting contenders before the edge.
+        ep_grant_valid = b.get("ep_grant_valid")
+        ep_store = b.get("ep_store")
+        store_head = b.get("store_grant_head_q")
+        ld_pf = b.get("ld_prefetch_q")
+        ld_pf_att = b.get("ld_pf_attached_q")
+        store_head_waiting = ep_grant_valid & ep_store & store_head
+        store_waiting = bool(store_head_waiting)
+        ep01_store_waiting = bool(store_head_waiting & 0x3)
+        load_waiting = bool(ep_grant_valid & ~ep_store & (~ld_pf | ld_pf_att))
+        if b.get("grant_valid") and b.get("grant_accept"):
+            ep = b.get("grant_pick")
+            is_store = bool((ep_store >> ep) & 1)
+            grant_log.append((ep, is_store, store_waiting, load_waiting))
+            if is_store:
+                if ep != 0:
+                    borrowed_store_grants += 1
+                consec_loads_while_store = 0
+                consec_loads_while_ep01_store = 0
+                if load_waiting:
+                    store_grants_under_load += 1
+                    consec_stores_while_load += 1
+                    max_consec_stores_while_load = max(
+                        max_consec_stores_while_load, consec_stores_while_load
+                    )
+            else:
+                consec_stores_while_load = 0
+                if store_waiting:
+                    load_grants_under_store += 1
+                    consec_loads_while_store += 1
+                    max_consec_loads_while_store = max(
+                        max_consec_loads_while_store, consec_loads_while_store
+                    )
+                if ep01_store_waiting:
+                    consec_loads_while_ep01_store += 1
+                    max_consec_loads_while_ep01_store = max(
+                        max_consec_loads_while_ep01_store,
+                        consec_loads_while_ep01_store,
+                    )
+
+        # 2. Capture any dirty writeback PutM and queue its WA.
+        if b.get("o_w_valid"):
+            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+            b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+            pending_wa.append(put)
+
+        # 3. Release a batch of grants together behind a brief probe hold so store
+        #    and load endpoints become valid simultaneously on every contention wave.
+        if (
+            not ready_grants
+            and wave_probe_state == 0
+            and next_grant_idx < len(b.requests)
+        ):
+            ungranted = list(range(next_grant_idx, len(b.requests)))
+            n_store = sum(1 for i in ungranted if b.requests[i][1][0] in (1, 3, 4))
+            n_load = len(ungranted) - n_store
+            both_have_more = bool(pending_stores or n_store) and bool(
+                pending_loads or n_load
+            )
+            need_loads = (
+                1
+                if (b.endpoints == 3 and n_store >= 2)
+                else min(min_wave_loads, b.endpoints - 1)
+            )
+            wave_ready = (
+                not both_have_more
+                or (n_store >= 1 and n_load >= need_loads)
+                or wave_wait >= 30
+            )
+            if wave_ready:
+                ready_grants.extend(ungranted)
+                next_grant_idx = len(b.requests)
+                wave_wait = 0
+                if n_store >= 1 and n_load >= 1 and not b.get("o_r_valid"):
+                    wave_probe_state = 1
+            else:
+                wave_wait += 1
+        elif ready_grants:
+            wave_wait = 0
+
+        # Drive brief probe hold for multi-contender waves.
+        p_accepted = False
+        if wave_probe_state == 1:
+            await b.set(
+                i_r_ready=0,
+                i_p_valid=1,
+                i_p=pack((2, 0), (6, 7), (1, 0), (b.p, probe_addr), (2, 0), (9, 0)),
+            )
+            p_accepted = bool(b.get("o_p_ready"))
+        elif wave_probe_state == 2:
+            await b.set(i_p_valid=0)
+            if not ready_grants and b.get("o_r_valid"):
+                await b.set(i_r_ready=1)
+                wave_probe_state = 0
+            else:
+                await b.set(i_r_ready=0)
+        else:
+            await b.set(i_p_valid=0, i_r_ready=1)
+
+        # 4. Drive WA, G, C, and U concurrently with exact ready handshakes.
+        wa_sent = False
+        if pending_wa:
+            await b.set(i_wa_valid=1, i_wa=put_ack(b, pending_wa[0], False))
+            wa_sent = bool(b.get("o_wa_ready"))
+        else:
+            await b.set(i_wa_valid=0)
+
+        g_sent = False
+        if ready_grants and wave_probe_state != 1:
+            ep, req = b.requests[ready_grants[0]]
+            opcode = 2 if req[0] in (1, 3, 4) else 0
+            await b.set(
+                i_g_valid=1,
+                i_g=pack(
+                    (3, opcode),
+                    (9, req[1]),
+                    (6, ep),
+                    (b.p, req[2]),
+                    (256, b.image(req[2], 32, home=True)),
+                    (1, 0),
+                ),
+            )
+            g_sent = bool(b.get("o_g_ready"))
+        else:
+            await b.set(i_g_valid=0)
+
+        c_ready_mask = 0
+        c_valid = b.get("o_c_valid")
+        c_accepted: list[int] = []
+        for idx in unreleased:
+            ep, _ = b.requests[idx]
+            if (c_valid >> ep) & 1:
+                c_ready_mask |= 1 << ep
+                c_accepted.append(idx)
+        await b.set(i_c_ready=c_ready_mask)
+
+        u_sent = False
+        if pending_u:
+            ep, req = b.requests[pending_u[0]]
+            await b.set(
+                i_u_valid=1,
+                i_u=pack((9, req[1]), (6, ep), (b.p, req[2])),
+            )
+            u_sent = bool(b.get("o_u_ready"))
+        else:
+            await b.set(i_u_valid=0)
+
+        # 5. Feed at most one new CPU store or load (shared i_address bus).
+        store_cap_ok = (
+            max_inflight_stores is None or b.get("store_count") < max_inflight_stores
+        )
+        store_can = (
+            bool(pending_stores)
+            and bool(b.get("store_launch_ready_q"))
+            and store_cap_ok
+        )
+        rd_busy = b.get("rd_valid_q")
+        free_slot = next(
+            (
+                slot
+                for slot in range(8)
+                if slot not in b.expected and not ((rd_busy >> slot) & 1)
+            ),
+            None,
+        )
+        load_can = bool(pending_loads) and free_slot is not None
+        if store_can and (prefer_store or not load_can):
+            addr = pending_stores.pop(0)
+            data = 0xA5A5000000000000 | (addr & 0xFFFFFFFF)
+            b.write(addr, data, 255)
+            await b.set(
+                i_address=addr, i_write_mask=255, i_write_data=data, i_read_valid=0
+            )
+            prefer_store = False
+        elif load_can:
+            assert free_slot is not None
+            addr = pending_loads.pop(0)
+            b.expected[free_slot] = b.image(addr & ~7, 8)
+            await b.set(
+                i_read_valid=1,
+                i_read_id=free_slot,
+                i_address=addr,
+                i_read_kind=0,
+                i_read_size=3,
+                i_write_mask=0,
+            )
+            prefer_store = True
+        else:
+            await b.set(i_write_mask=0, i_read_valid=0)
+
+        await b.tick()
+        await b.set(
+            i_write_mask=0,
+            i_read_valid=0,
+            i_g_valid=0,
+            i_c_ready=0,
+            i_u_valid=0,
+            i_wa_valid=0,
+            i_p_valid=0,
+        )
+        if p_accepted:
+            wave_probe_state = 2
+        if wa_sent:
+            pending_wa.pop(0)
+        if g_sent:
+            unreleased.append(ready_grants.pop(0))
+        if c_accepted:
+            for idx in c_accepted:
+                unreleased.remove(idx)
+                b.completion_accepted.add(idx)
+                pending_u.append(idx)
+        if u_sent:
+            done_idx = pending_u.pop(0)
+            b.completed.add(done_idx)
+
+        if (
+            not pending_stores
+            and not pending_loads
+            and not ready_grants
+            and wave_probe_state == 0
+            and not b.get("o_r_valid")
+            and next_grant_idx == len(b.requests)
+            and not unreleased
+            and not pending_u
+            and not pending_wa
+            and not b.expected
+            and not b.get("pending_q")
+            and not b.get("live")
+            and not b.get("wb_live")
+        ):
+            return {
+                "grant_log": grant_log,
+                "borrowed_store_grants": borrowed_store_grants,
+                "store_grants_under_load": store_grants_under_load,
+                "load_grants_under_store": load_grants_under_store,
+                "max_consec_loads_while_store": max_consec_loads_while_store,
+                "max_consec_stores_while_load": max_consec_stores_while_load,
+                "max_consec_loads_while_ep01_store": max_consec_loads_while_ep01_store,
+            }
+
+    raise AssertionError(
+        "Sustained grant contention did not drain (possible starvation): "
+        f"pending_stores={len(pending_stores)} pending_loads={len(pending_loads)} "
+        f"ungranted={len(b.requests) - next_grant_idx} ready_grants={len(ready_grants)} "
+        f"unreleased={len(unreleased)} pending_u={len(pending_u)} "
+        f"expected={len(b.expected)} live={b.get('live'):#x} "
+        f"ep_grant_valid={b.get('ep_grant_valid'):#x} grant_log={grant_log[-12:]}"
+    )
+
+
+@cocotb.test()
+async def sustained_contention_load_and_store_grants_never_starve(dut: Any) -> None:
+    """Keep store and load grants continuously competing without starving either side."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 3:
+        return
+    await b.reset()
+    # Stride +0xA0 (5 sectors) spreads across all sets without triggering +32B prefetch.
+    store_addrs = [0x80020000 + 0xA0 * i for i in range(10)]
+    # Keep demand traffic pending across at least four store-grant turns even
+    # when grants launch directly from Idle and eight endpoints drain loads.
+    load_addrs = [0x80040000 + 0xA0 * i for i in range(36)]
+    probe_addr = 0x80060000
+
+    # Seed simultaneous contention with store_read_turn_q == 0.
+    await b.store(store_addrs[0], 0xCAFE000000000001)
+    await b.issue(0, load_addrs[0])
+    await b.issue(1, load_addrs[1])
+    await b.requests_at_least(3)
+    assert not b.get("store_read_turn_q")
+
+    await _hold_on_probe(b, probe_addr)
+    for idx in range(3):
+        await b.send_grant(idx)
+    assert b.get("ep_grant_valid") & 0x7 == 0x7
+    await b.set(i_r_ready=1)
+
+    stats = await _drive_sustained_grant_contention(
+        b,
+        next_grant_idx=3,
+        unreleased=[0, 1, 2],
+        store_addrs=store_addrs[1:],
+        load_addrs=load_addrs[2:],
+        probe_addr=probe_addr,
+        max_inflight_stores=1 if b.endpoints == 3 else None,
+    )
+    cocotb.log.info("Sustained grant contention: %s", stats)
+    grant_log = stats["grant_log"]
+    # Initial turn gives demand load priority ahead of the waiting endpoint-0 store,
+    # then immediately yields to the store on the next grant turn.
+    assert not grant_log[0][1], f"Expected demand load grant first: {grant_log[:4]}"
+    assert grant_log[1][1] and grant_log[1][0] == 0, (
+        f"Expected endpoint-0 store grant second: {grant_log[:4]}"
+    )
+    assert stats["store_grants_under_load"] >= 4, stats
+    assert stats["load_grants_under_store"] >= 4, stats
+    assert stats["max_consec_loads_while_ep01_store"] <= 1, stats
+    assert stats["max_consec_stores_while_load"] <= 1, stats
+    await b.checked()
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def borrowed_store_grant_priority_and_no_starvation(dut: Any) -> None:
+    """Verify demand priority and starvation freedom for borrowed-store endpoints."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 3:
+        return
+
+    # Part A: borrowed store on endpoint 1 competing with higher-index demand loads
+    # under sustained multi-round traffic.
+    await b.reset()
+    head_store = 0x80028000
+    borrowed_store = 0x800280A0
+    extra_stores = [0x80028140 + 0xA0 * i for i in range(10)]
+    load_addrs = [0x80048000 + 0xA0 * i for i in range(18)]
+    probe_addr = 0x80068000
+
+    await b.store(head_store, 0x1111222233334444)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 0
+    await b.store(borrowed_store, 0x5555666677778888)
+    await b.requests_at_least(2)
+    borrowed_ep = b.requests[1][0]
+    assert borrowed_ep == 1 and ((b.get("ld_store_q") >> borrowed_ep) & 1)
+
+    # Complete endpoint-0 head so the borrowed store on endpoint 1 becomes store head.
+    await b.send_grant(0)
+    await b.complete(0)
+    assert b.get("store_grant_head_q") == (1 << borrowed_ep)
+
+    # Issue demand loads on endpoints >= 2; ReadOp clears store_read_turn_q to 0.
+    init_loads = 2 if b.endpoints >= 4 else 1
+    for slot in range(init_loads):
+        await b.issue(slot, load_addrs[slot])
+    await b.requests_at_least(2 + init_loads)
+    assert not b.get("store_read_turn_q")
+
+    await _hold_on_probe(b, probe_addr)
+    for idx in range(1, 2 + init_loads):
+        await b.send_grant(idx)
+    await b.set(i_r_ready=1)
+
+    stats_a = await _drive_sustained_grant_contention(
+        b,
+        next_grant_idx=2 + init_loads,
+        unreleased=list(range(1, 2 + init_loads)),
+        store_addrs=extra_stores,
+        load_addrs=load_addrs[init_loads:],
+        probe_addr=probe_addr,
+    )
+    log_a = stats_a["grant_log"]
+    assert not log_a[0][1] and log_a[0][0] >= 2, (
+        f"Expected higher-index demand load ahead of borrowed ep 1 store: {log_a[:4]}"
+    )
+    assert log_a[1][1] and log_a[1][0] == borrowed_ep, (
+        f"Expected borrowed ep 1 store grant second: {log_a[:4]}"
+    )
+    assert stats_a["borrowed_store_grants"] >= 3, stats_a
+    assert stats_a["load_grants_under_store"] >= 3, stats_a
+    if b.endpoints >= 4:
+        assert stats_a["store_grants_under_load"] >= 3, stats_a
+    assert stats_a["max_consec_loads_while_ep01_store"] <= 1, stats_a
+    assert stats_a["max_consec_stores_while_load"] <= 1, stats_a
+    await b.checked()
+    assert not b.get("o_fatal")
+
+    if b.endpoints < 4:
+        return
+
+    # Part B (MISSES >= 4): borrowed store on endpoint 2 competing with sustained
+    # demand loads on both a lower-index endpoint (1) and higher-index endpoint (3).
+    await b.reset()
+    load_low = 0x8004C000
+    load_high = 0x8004C0A0
+    extra_loads_b = [0x8004C140 + 0xA0 * i for i in range(16)]
+    store_head_b = 0x8002C000
+    store_borrowed_b = 0x8002C0A0
+    extra_stores_b = [0x8002C140 + 0xA0 * i for i in range(8)]
+
+    await b.issue(0, load_low)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 1
+    await b.store(store_head_b, 0x9999AAAABBBBCCCC)
+    await b.requests_at_least(2)
+    assert b.requests[1][0] == 0
+    await b.store(store_borrowed_b, 0xDDDDEEEEFFFF0000)
+    await b.requests_at_least(3)
+    borrowed_ep_b = b.requests[2][0]
+    assert borrowed_ep_b == 2 and ((b.get("ld_store_q") >> borrowed_ep_b) & 1)
+
+    await b.send_grant(1)
+    await b.complete(1)
+    assert b.get("store_grant_head_q") == (1 << borrowed_ep_b)
+
+    await b.issue(1, load_high)
+    await b.requests_at_least(4)
+    assert b.requests[3][0] == 3
+    assert not b.get("store_read_turn_q")
+
+    await _hold_on_probe(b, probe_addr)
+    for idx in (0, 2, 3):
+        await b.send_grant(idx)
+    await b.set(i_r_ready=1)
+
+    stats_b = await _drive_sustained_grant_contention(
+        b,
+        next_grant_idx=4,
+        unreleased=[0, 2, 3],
+        store_addrs=extra_stores_b,
+        load_addrs=extra_loads_b,
+        probe_addr=probe_addr,
+    )
+    log_b = stats_b["grant_log"]
+    assert not log_b[0][1] and log_b[0][0] == 1, (
+        f"Expected ep 1 demand load first: {log_b[:4]}"
+    )
+    assert log_b[1][1] and log_b[1][0] == borrowed_ep_b, (
+        f"Expected borrowed ep 2 store second ahead of ep 3 load: {log_b[:4]}"
+    )
+    assert stats_b["borrowed_store_grants"] >= 1, stats_b
+    assert stats_b["store_grants_under_load"] >= 3, stats_b
+    assert stats_b["load_grants_under_store"] >= 3, stats_b
+    assert stats_b["max_consec_loads_while_store"] <= 2, stats_b
+    await b.checked()
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def stage1_attach_and_speculative_grant_priority_without_starvation(
+    dut: Any,
+) -> None:
+    """Attach stage-1 loads to a promoted prefetch endpoint and arbitrate fairly with stores."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    base = 0x80030020
+    store_addr = 0x80050000
+    other_load = 0x80054000
+    probe_addr = 0x80058000
+
+    # Train stream prefetcher to launch a speculative endpoint for base + 64.
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    pf_idx = next(i for i, (_, req) in enumerate(b.requests) if req[2] == base + 64)
+    pf_ep = b.requests[pf_idx][0]
+    assert (b.get("ld_prefetch_q") >> pf_ep) & 1
+
+    # Complete the two seed demand loads so pf_ep remains live and ungranted.
+    for idx in range(len(b.requests)):
+        if idx != pf_idx:
+            await b.send_grant(idx)
+            await b.complete(idx)
+    await b.set(i_read_ready=1)
+    for _ in range(40):
+        if 0 not in b.expected and 1 not in b.expected:
+            break
+        await b.tick()
+
+    # First demand load attaches via lookup, setting ld_pf_attached_q[pf_ep].
+    await b.issue(2, base + 64)
+    await b.attached(1 << 2, pf_ep, merged=False)
+    assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
+
+    # Issue a store and, while the controller is busy with StoreOp, issue a second
+    # demand load to the same sector so hit-path stage 1 attaches directly to pf_ep.
+    store_req_idx = len(b.requests)
+    await b.store(store_addr, 0x135724689ABCDEF0)
+    await b.issue(3, base + 64 + 8)
+    saw_path_attach = False
+    for _ in range(15):
+        if (
+            b.get("path_attach")
+            and b.get("path_attach_ep") == pf_ep
+            and (b.get("path_attach_slots") & (1 << 3))
+        ):
+            assert not b.get("path_offer")
+            saw_path_attach = True
+        if b.get("rd_wait_q") & (1 << 3):
+            break
+        await b.tick()
+    assert saw_path_attach and (b.get("rd_wait_q") & (1 << 3))
+    await b.requests_at_least(store_req_idx + 1)
+    store_ep = b.requests[store_req_idx][0]
+    assert store_ep == 0
+
+    # Issue one more unrelated demand load (also clears store_read_turn_q to 0).
+    other_req_idx = len(b.requests)
+    await b.issue(4, other_load)
+    await b.requests_at_least(other_req_idx + 1)
+    other_ep = b.requests[other_req_idx][0]
+    assert other_ep not in (0, pf_ep)
+    assert not b.get("store_read_turn_q")
+
+    # Hold controller on probe and deliver only store_0 + promoted pf_ep first.
+    await _hold_on_probe(b, probe_addr)
+    await b.send_grant(store_req_idx)
+    await b.send_grant(pf_idx)
+    await b.set(i_r_ready=1)
+
+    grant_order: list[int] = []
+    other_granted = False
+    for _ in range(160):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            picked = b.get("grant_pick")
+            grant_order.append(picked)
+            if len(grant_order) == 3:
+                break
+        # As soon as pf_ep is accepted into GrantOp, deliver other_ep's grant so it
+        # competes directly with store_0 on the next grant turn.
+        if grant_order and not other_granted and b.get("phase_q") != 0:
+            await b.send_grant(other_req_idx)
+            other_granted = True
+            continue
+        await b.tick()
+    assert len(grant_order) == 3, f"Expected 3 grants, saw {grant_order}"
+    assert grant_order[0] == pf_ep, (
+        f"Expected promoted speculative ep {pf_ep} ahead of store ep 0: {grant_order}"
+    )
+    assert grant_order[1] == store_ep, (
+        f"Expected store ep 0 second after promoted speculative grant: {grant_order}"
+    )
+    assert grant_order[2] == other_ep, f"Expected other load third: {grant_order}"
+    assert b.grant_answers & (1 << 3), "Stage-1 attached load was not answered by grant"
+    for idx in (pf_idx, store_req_idx, other_req_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")
