@@ -49,12 +49,12 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
     config = proof.read_text(encoding="utf-8")
     assert config.count("bmc: abc bmc3") == 1
     assert config.count("bmc: timeout 1500") == 1
-    assert config.count("select -assert-count 8 t:$check r:FLAVOR=assert %i") == 1
+    assert config.count("select -assert-count 10 t:$check r:FLAVOR=assert %i") == 1
     config = config.replace("bmc: abc bmc3", "bmc: smtbmc boolector")
     config = config.replace("bmc: timeout 1500", f"bmc: timeout {MUTATION_TIMEOUT_S}")
     config = config.replace(
-        "select -assert-count 8 t:$check r:FLAVOR=assert %i",
-        "select -assert-count 7 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 10 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 9 t:$check r:FLAVOR=assert %i",
     )
     proof.write_text(config, encoding="utf-8")
 
