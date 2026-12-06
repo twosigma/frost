@@ -318,7 +318,11 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             None,
             rng.choice(near) if rng.randrange(10) == 0 else None,
             flush=rng.randrange(200) == 0,
-            store=(address, rng.getrandbits(64), rng.choice((0, 255, rng.randrange(256))))
+            store=(
+                address,
+                rng.getrandbits(64),
+                rng.choice((0, 255, rng.randrange(256))),
+            )
             if rng.randrange(3)
             else None,
             kill=rng.randrange(8) == 0,

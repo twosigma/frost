@@ -6143,9 +6143,18 @@ SBY_TASKS = [
     ("bmc_hash", "Bounded checking with a 128-entry hashed-index L0 cache"),
     ("cover_hash", "Cover checking with a 128-entry hashed-index L0 cache"),
     ("bmc_256_hash", "Bounded checking with a 256-entry hashed-index L0 cache"),
-    ("bmc_defer", "Bounded checking with a 128-entry L0 cache and deferred store writes"),
-    ("cover_defer", "Cover checking with a 128-entry L0 cache and deferred store writes"),
-    ("bmc_256_defer", "Bounded checking with a 256-entry L0 cache and deferred store writes"),
+    (
+        "bmc_defer",
+        "Bounded checking with a 128-entry L0 cache and deferred store writes",
+    ),
+    (
+        "cover_defer",
+        "Cover checking with a 128-entry L0 cache and deferred store writes",
+    ),
+    (
+        "bmc_256_defer",
+        "Bounded checking with a 256-entry L0 cache and deferred store writes",
+    ),
     (
         "bmc_trusted",
         "Bounded checking with allocation trusted to dispatch, as the core builds it",

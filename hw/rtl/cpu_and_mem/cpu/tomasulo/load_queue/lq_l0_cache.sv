@@ -314,8 +314,7 @@ module lq_l0_cache #(
         if (!update_q && !clear_q) p_defer_nothing_absent : assert (!lookup_hit_array);
         if (update_q && !(&strb_q)) p_defer_update_present : assert (lookup_hit_array);
       end
-      if (i_rst_n && f_clear_q &&
-          i_lookup_addr[3+:(IndexWidth+TagWidth)] == f_clear_dword_q)
+      if (i_rst_n && f_clear_q && i_lookup_addr[3+:(IndexWidth+TagWidth)] == f_clear_dword_q)
         p_defer_clear_absent : assert (!lookup_hit_array);
       if (i_rst_n) begin
         c_defer_partial_update : cover (update_q && !(&strb_q));
@@ -507,8 +506,7 @@ module lq_l0_cache #(
   wire inv2_read_fill = fill_at_inv2 && fill_tag == inv2_tag;
   wire inv2_store_replaces = store_at_inv2 && s_tag != inv2_tag;
   wire inv2_read_replaces = fill_at_inv2 && fill_tag != inv2_tag;
-  assign invalidate_fill_entry = s_clear && !store_update &&
-      fill_at_inv && fill_tag == s_tag;
+  assign invalidate_fill_entry = s_clear && !store_update && fill_at_inv && fill_tag == s_tag;
   assign invalidate_existing_entry = s_clear && !store_update &&
       valid[s_index] && s_clear_match && !(fill_at_inv && fill_tag != s_tag);
   assign invalidate2_fill_entry = i_invalidate2_valid &&
@@ -745,9 +743,8 @@ module lq_l0_cache #(
                       (lookup_inv_index >> 3) == (lookup_index >> 3)) &&
             !(i_fill_valid && fill_index == l0_index(
             f_fill_addr_q
-        ) &&
-            i_fill_addr[(3+IndexWidth)+:TagWidth] != f_fill_addr_q[(3+IndexWidth)+:TagWidth]) &&
-        !lookup_pending) begin
+        ) && i_fill_addr[(3+IndexWidth)+:TagWidth] != f_fill_addr_q[(3+IndexWidth)+:TagWidth]) &&
+            !lookup_pending) begin
       p_fill_then_hit : assert (o_lookup_hit);
       p_fill_data_preserved : assert (o_lookup_data == f_fill_data_q);
       cover_fill_then_hit : cover (o_lookup_hit && (o_lookup_data == f_fill_data_q));
@@ -958,7 +955,8 @@ module lq_l0_lookup_permission #(
   end
   assign selected_valid = selected[Levels][0];
   // The fifth input costs no level: one LUT6 site takes five inputs.
-  (* dont_touch = "true" *) LUT5 #(
+  (* dont_touch = "true" *)
+  LUT5 #(
       .INIT(32'h0000_0100)
   ) u_permission (
       .I0(i_mmio),
