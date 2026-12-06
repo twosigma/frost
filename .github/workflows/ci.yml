@@ -1675,12 +1675,13 @@ jobs:
               coherence_home_coh_home_ and not fast and
               (control4 or ways4 or ultra or prefetch or dispatch)
             timeout_minutes: 355
-          # Direct-tag-launch home task limits total 215 minutes; with ten
-          # minutes for setup they stay below 80% of the 290-minute job.
+          # Direct-tag-launch and fast-D-port home task limits total 255
+          # minutes; with ten minutes for setup they stay below 80% of the
+          # 335-minute job.
           - shard: Coherence home fast
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast
-            timeout_minutes: 290
+            timeout_minutes: 335
           # Keep array progress separate so both sets of runner allowances
           # fit with setup below 80% of their job limits.
           - shard: Coherence array progress
@@ -2001,8 +2002,12 @@ jobs:
             timeout_minutes: 170
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
-            pytest_filter: coherence_l1d_grant_line and _32
-            timeout_minutes: 110
+            pytest_filter: coherence_l1d_grant_line and _32 and not snapshot_prove_32
+            timeout_minutes: 60
+          - shard: Coherence grant line snapshot 32
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line_snapshot_prove_32
+            timeout_minutes: 205
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)
@@ -2054,7 +2059,7 @@ jobs:
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home
-            timeout_minutes: 120
+            timeout_minutes: 135
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges

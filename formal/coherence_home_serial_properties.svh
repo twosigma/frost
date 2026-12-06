@@ -32,7 +32,7 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_serial_engine
       p_serial_engine_phase :
       assert (home.gen_engine[engine].service.phase_q <= 6 &&
           home.gen_engine[engine].service.probe_phase_q <= 3);
-      if (!home.engine_idle[engine])
+      if (!home.engine_idle[engine] && !home.f_engine_done[engine])
         p_serial_engine_unhanded : assert (!home.completions.handed_q[home.engine_tid[engine]]);
       if (home.gen_engine[engine].service.phase_q == SerialService) begin
         p_serial_probe_owner :

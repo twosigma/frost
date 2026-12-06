@@ -23,7 +23,8 @@ twin_covers: depth 28
 hit_covers: depth 32
 owned_prove: timeout 600
 owned_prove_32: timeout 900
-snapshot: timeout 2400
+snapshot_prove: timeout 2400
+snapshot_prove_32: timeout 9000
 theorem: timeout 1200
 basic_covers: timeout 900
 twin_covers: timeout 600
@@ -115,6 +116,7 @@ opt_clean -purge
 check -assert
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_l1d_grant_schedule.svh
 coherence_l1d_grant_properties.svh
 coherence_l1d_line_properties.svh
