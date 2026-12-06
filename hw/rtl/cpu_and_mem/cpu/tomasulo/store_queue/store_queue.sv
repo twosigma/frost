@@ -113,6 +113,10 @@ module store_queue #(
     // may grant credit for it as a combining write. Registered every cycle
     // from the cursor entry after that cycle's launch.
     output logic o_coherent_next_same,
+    // The drain cursor holds a store that waits for every buffered store to
+    // install (an SC, an uncached, MMIO or Svpbmt NC/IO store, or a Zicbom
+    // entry): the post-commit write buffer then drains without delay.
+    output logic o_cursor_waits_drain,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_coherent_write_tag,
     input logic i_clk,
     input logic i_rst_n,
@@ -1200,6 +1204,9 @@ module store_queue #(
       address_is_normal_buffered = CACHE_NORMAL_MEMORY && riscv_pkg::pma_writethrough_ok(addr);
     end
   endfunction
+  assign o_cursor_waits_drain = sq_valid[drain_idx_q] && sq_addr_valid[drain_idx_q] &&
+      !sq_sent[drain_idx_q] &&
+      (!sq_cached_class[drain_idx_q] || sq_is_sc[drain_idx_q] || sq_is_cmo[drain_idx_q]);
   for (genvar slot = 0; slot < DEPTH; slot++) begin : gen_cached_class
     // Cached and buffered-Normal class bits are computed when each entry's
     // address is written (sq_is_cached_q / sq_normal_buf_q), avoiding

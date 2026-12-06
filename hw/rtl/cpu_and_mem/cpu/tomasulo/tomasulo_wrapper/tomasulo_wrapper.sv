@@ -1705,6 +1705,7 @@ module tomasulo_wrapper #(
   logic sq_wr_sc, sq_wr_zero, sq_wr_more, sq_wr_next_same;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_wr_tag;
   logic sq_store_ready, sq_store_pending;
+  logic sq_waits_drain;
   // The LQ's "no older store" shortcut needs the write buffer empty too.
   logic lq_sq_empty;
   logic lq_mem_launch_blocked;
@@ -5219,6 +5220,7 @@ module tomasulo_wrapper #(
       .i_cmo_done(i_cmo_done),
       .o_coherent_write_more(sq_wr_more),
       .o_coherent_next_same(sq_wr_next_same),
+      .o_cursor_waits_drain(sq_waits_drain),
       .o_coherent_write_tag(sq_wr_tag),
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -5377,6 +5379,7 @@ module tomasulo_wrapper #(
         .i_sq_write_zero      (sq_wr_zero),
         .i_sq_write_more      (sq_wr_more),
         .i_sq_write_tag       (sq_wr_tag),
+        .i_sq_waits_drain     (sq_waits_drain),
         .o_sq_write_done      (sq_wr_done),
         .o_sq_write_error     (sq_wr_error),
         .o_sq_store_ready     (sq_store_ready),
@@ -5460,7 +5463,7 @@ module tomasulo_wrapper #(
     assign l0_inv_block = sq_cache_invalidate_block;
     assign l0_store_writethrough = sq_cache_store_writethrough;
     logic unused_wbuf;
-    assign unused_wbuf = ^{lq_mem_launch_blocked, wbuf_forward};
+    assign unused_wbuf = ^{lq_mem_launch_blocked, wbuf_forward, sq_waits_drain};
   end
 
   // ===========================================================================

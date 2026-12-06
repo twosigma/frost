@@ -67,6 +67,9 @@ module store_wbuf #(
     input logic                                        i_sq_write_zero,
     input logic                                        i_sq_write_more,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_write_tag,
+    // The SQ's cursor store waits for the buffer to drain (store_queue
+    // o_cursor_waits_drain): drain at once, ahead of gathering and loads.
+    input logic                                        i_sq_waits_drain = 1'b0,
     output logic                                       o_sq_write_done,
     output logic                                       o_sq_write_error,
     // The SQ's cached-write credit and its pending-store status.
@@ -166,7 +169,7 @@ module store_wbuf #(
   logic [1:0] last_fifo_q;  // last-write flag per outstanding drain, oldest in bit 0
   logic zero_inflight_q;
   logic [2:0] pt_inflight_q;  // pass-through writes on the bus or awaiting done
-  logic lq_blocked_q, fwd_wait_q;
+  logic lq_blocked_q, fwd_wait_q, sq_waits_q;
   logic [AgeW-1:0] head_wait_q;
   logic [IdleW-1:0] idle_q;
   logic dr_en_q;
@@ -177,10 +180,12 @@ module store_wbuf #(
 
   wire d_avail = v_q[dptr_q] && pend_q[dptr_q] != 4'd0;
   wire d_zero = zero_q[dptr_q];
-  // Forced: the drain entry has waited AGE_MAX cycles or a load waits on the
-  // buffer; it then drains even the youngest entry, ahead of merging stores.
+  // Forced: the drain entry has waited AGE_MAX cycles, a load waits on the
+  // buffer, or the SQ's next store waits for it to drain (an SC, uncached or
+  // Zicbom store); it then drains even the youngest entry, ahead of merging
+  // stores.
   // Urgent: forced, or the buffer is nearly full; either overrides yielding.
-  assign drain_now = head_wait_q >= AgeW'(AGE_MAX) || fwd_wait_q;
+  assign drain_now = head_wait_q >= AgeW'(AGE_MAX) || fwd_wait_q || sq_waits_q;
   assign urgent = count_q >= CntW'(DEPTH - 1) || drain_now;
   wire open_youngest = dptr_is_yng && !sealed_q[dptr_q] && !d_zero &&
       idle_q < IdleW'(GATHER) && !drain_now;
@@ -226,6 +231,7 @@ module store_wbuf #(
       zero_inflight_q <= 1'b0;
       pt_inflight_q <= '0;
       lq_blocked_q <= 1'b0;
+      sq_waits_q <= 1'b0;
       head_wait_q <= '0;
       idle_q <= '0;
       dr_en_q <= 1'b0;
@@ -234,6 +240,7 @@ module store_wbuf #(
       for (int i = 0; i < DEPTH; i++) pend_q[i] <= '0;
     end else begin
       lq_blocked_q <= i_lq_launch_blocked;
+      sq_waits_q <= i_sq_waits_drain;
       absorb_done_q <= absorb;
       dr_en_q <= fire;
       if (absorb) idle_q <= '0;
