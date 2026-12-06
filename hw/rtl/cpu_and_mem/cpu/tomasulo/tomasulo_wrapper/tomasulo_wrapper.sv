@@ -4479,9 +4479,14 @@ module tomasulo_wrapper #(
       // write port. The router's one-entry hold is reserved for device reads.
       .i_mem_bus_busy  (o_sq_mem_write_en || o_amo_mem_write_en || i_backend_recovery_hold ||
                         i_slow_write_inflight || i_uncached_read_busy || i_lq_mem_request_pending),
+      // Allow L0 hits and SQ-probe load launches during a plain cached store
+      // drain (non-SC, non-cbo.zero): cached stores target the coherent tier
+      // rather than the L0/uncached bus and remain in SQ disambiguation until
+      // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered) || o_amo_mem_write_en ||
-            i_backend_recovery_hold || i_lq_mem_request_pending)),
+          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+             !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
+            o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
 
       // CDB result (to MEM adapter; back-pressured when SC or store uses the slot)
@@ -4684,29 +4689,18 @@ module tomasulo_wrapper #(
       .i_flush_all                    (i_flush_all),
       .i_flush_en                     (i_flush_en),
       // The SQ-local registered CDB lanes for the persistent-repair snoop, and
-      // the MEM_RS issue tap that cancels a candidate whose store is issuing.
+      // the MEM_RS issue tap that cancels a candidate or hold whose store is
+      // issuing.
       .i_cdb                          (sq_cdb_bus),
       .i_cdb_2                        (sq_cdb_bus_2),
       .i_mem_rs_issue_valid           (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq),
       .i_mem_rs_issue_rob_tag         (o_mem_rs_issue.rob_tag),
       .i_done_repair_valid_1          (done_repair_valid_1),
-      .i_done_repair_valid_2          (done_repair_valid_2),
-      .i_done_repair_valid_3          (done_repair_valid_3),
       .i_done_repair_valid_4          (done_repair_valid_4),
-      .i_done_repair_valid_5          (done_repair_valid_5),
-      .i_done_repair_valid_6          (done_repair_valid_6),
       .i_bypass_tag_1                 (i_bypass_tag_1),
-      .i_bypass_tag_2                 (i_bypass_tag_2),
-      .i_bypass_tag_3                 (i_bypass_tag_3),
       .i_bypass_tag_4                 (i_bypass_tag_4),
-      .i_bypass_tag_5                 (i_bypass_tag_5),
-      .i_bypass_tag_6                 (i_bypass_tag_6),
       .i_bypass_value_1               (bypass_value_1),
-      .i_bypass_value_2               (bypass_value_2),
-      .i_bypass_value_3               (bypass_value_3),
       .i_bypass_value_4               (bypass_value_4),
-      .i_bypass_value_5               (bypass_value_5),
-      .i_bypass_value_6               (bypass_value_6),
       .i_mem_rs_dispatch              (mem_rs_dispatch),
       .i_mem_rs_dispatch_2            (mem_rs_dispatch_2),
       .i_sq_alloc_req                 (sq_early_alloc_req),

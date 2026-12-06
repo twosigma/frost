@@ -1,6 +1,13 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[wrapper_fresh_tag]": {
-    "seconds": 31.32,
-    "source": "ci-46807564232"
+    "seconds": 53.94,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 911740928,
+    "observations": [
+      {
+        "seconds": 31.32,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

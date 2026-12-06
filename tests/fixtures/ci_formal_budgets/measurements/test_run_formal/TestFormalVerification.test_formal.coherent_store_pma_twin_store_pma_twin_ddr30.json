@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_store_pma_twin_store_pma_twin_ddr30]": {
-    "seconds": 1.41,
-    "source": "ci-46749865194"
+    "seconds": 5.15,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 255164416,
+    "observations": [
+      {
+        "seconds": 1.41,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

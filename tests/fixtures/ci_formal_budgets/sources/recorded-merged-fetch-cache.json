@@ -1,0 +1,50 @@
+{
+  "recorded-merged-fetch-cache": {
+    "description": "Successful task invocations after merging the fetch suppression and cache overlap changes with the compact fetch queue. Each task retains its earlier observations and the largest successful measured duration.",
+    "rtl_revision": "692f56e95c59ba16841420b0df93b48d76070990",
+    "configuration_snapshot_revision": "692f56e95c59ba16841420b0df93b48d76070990",
+    "merged_main": "12e2a45977cb72b4f585b88895163edd97ee673b",
+    "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "memory_limit_bytes": 13958643712,
+    "measurement": "pytest JUnit testcase wall seconds, rounded upward to hundredths",
+    "configuration_note": "The snapshot includes merged allowances; proof scripts, engines, depths and hardware were unchanged during these invocations.",
+    "sby_sha256": {
+      "formal/btb_invalidate_hold.sby": "f7a35dd10fef8bb9eb58c44912dc273898ea24440f80df3bb28d0c5f036e6d0b",
+      "formal/coherence_l1d.sby": "ec9be8aae5054cc1d7bf000af7a0c61be63b03f1c140f0f98d0ae2be34ed9291",
+      "formal/coherence_l1d_lookup.sby": "4df9468bcdac473242a9cf8e89924edf13b121868ec27eed0c68cef5515b86cf",
+      "formal/coherence_l1d_zero_index.sby": "8e2c4d8878fa0850a4cee77cd47f71a2e293f0c4be2f2b10e2f3ade2db5706fe",
+      "formal/coherence_read_capture.sby": "259d19f427d608d18144c5abbd90b3f0eba10d4131ac4f65d94f324576e0bf92",
+      "formal/coherence_store_boundary.sby": "bbd63ecba0f3b7118af2dc72555c08f773c71c2a29e44c728a5c2adcdbea4681",
+      "formal/coherent_local_atomic.sby": "4c5bcc699cfb5a451ef7f3b4552d845ad4a703bb47bc32ab12dda07f397ff8a8",
+      "formal/coherent_store_pma_twin.sby": "2b645cdb930f8766bbca0602a0a582558c261f44981aaf02f972f56ebd1468c8",
+      "formal/fetch_error_ownership.sby": "15fbb12f702e5672cdd182a8330705cc8ec2c96130b1028fd7f114a5820725d9",
+      "formal/fetch_shadow_capture.sby": "d8002ecdbdc66bdc07442cd1882e6cac1a3fd548aeb9803498e4885a3db68bb0",
+      "formal/fp_forward_wake.sby": "4abd40d92c73c26aa89f1d374bdd984cd29262cd35398dd42f84708a3ae19833",
+      "formal/if_fault_ras_veto.sby": "f0d0daac0314a06434b182889294dbd06df6a0cef8457c23aafe4386c30c14db",
+      "formal/if_prediction_walk_past.sby": "57bd04cd9f9c96bd75a5ad1ebaf7bbd4891130444436ca13a016c0988cad260d",
+      "formal/if_slot2_precompute.sby": "3bf837a991b06461160f8c79fec4d846420a68773f9956e063d2902d1e102094",
+      "formal/l0_store_boundary_twin.sby": "793501c47e33023ba1dd70d31836d9194d3b115f79fbeae6ae3f0b1ff2714de2",
+      "formal/pm_mode_select.sby": "de0dc8ae2af8e3376e228a227c8b5051ae7121758f3cfd836df70b2c6f7d68b2",
+      "formal/predictor_fetch_contract.sby": "fbd64848d4dc5f7ee2d7e79e511cb01cff451d333d3ea9dad66050727a5a24ac",
+      "formal/sq_early_sq_copy.sby": "8800eae499fc8927f8ca087f619b36a30facc2132dd949666c31715e0049a5be",
+      "formal/store_completion_cofactor.sby": "ee26bb6c79dc1603cfb90f7ab89c27856e651f909e56caaff84aa9d62c566ecd",
+      "formal/wfi_commit_guard.sby": "6b4f4af04769ae2bdd457edc6e1605d85cd32c8967a2ee0424570191cea3184e"
+    },
+    "rtl_sha256": {
+      "hw/rtl/cpu_and_mem/cpu/cpu_ooo/commit/commit_actions.sv": "687af47cfeefb172cdd1e7129cac9f025579187d0a82424dc9bc6f970f571b1b",
+      "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv": "26302b8f540b43ae1090a4d77cc6f3ebf4981b86701cc22d29ae23f755bad30e",
+      "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "c4052dfda8420beaa5e1091228d265aee5750ad394162c120f16baa62bbf4237",
+      "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv": "9e68547163d23c603c6d135d1313a5f3715fde994124de1910f015e13413dd17",
+      "hw/rtl/cpu_and_mem/fetch_provider.sv": "9b2cb31e6fb839ed38df84da03b54e5203d8fdce655e6646dc3c081d70348d81",
+      "hw/rtl/cpu_top/cpu_memory_fabric.sv": "b5f7d9ce785bf61dc936d994afa515b062cecca2cdf4cda63a15f88bfc04f06f",
+      "hw/rtl/cpu_top/frost_hart.sv": "c1a3e54651afbf67cebd26c01e1c09fa6b84b3797d8192645f30f6f84a876bb4",
+      "hw/rtl/lib/cache/coherence_l1d.sv": "ce1b59140552d86ac8426744d06d107c101d2bd4cf0501c8774c3cdd39b6ac25"
+    },
+    "test_source_sha256": {
+      "tests/test_fp_forward_wake_mutations.py": "01debeb02d95629aad44d8dfbb725d62a888958fd56647c4f2c1bbf0b895fc56",
+      "tests/test_predictor_mutations.py": "1869e172a0692b081bedb48b5c67e0fb4d890c220c0688b48ebe93f2c7c19494",
+      "tests/test_probe_launch_mutations.py": "0d43d97932062a344c1a5d1da0b561fcf604962d40d6fcf37fd907db8ce6c856",
+      "tests/test_run_formal.py": "6bebe5f66d18df34b894e9ed4b156b4db0dcd65539f257b1b889ae0093f92c23"
+    }
+  }
+}

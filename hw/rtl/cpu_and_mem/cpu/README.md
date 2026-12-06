@@ -181,6 +181,12 @@ including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
 
+The PC's span and prediction qualifiers omit the served-word comparison from
+span cancellation. When that comparison fails on a valid F1 response, the
+higher-priority resteer selects the PC instead. Request capture and RAS updates
+retain the complete cancellation condition. This keeps the same state updates
+and fetch cycles while computing the lower-priority PC arms independently.
+
 ### Branch prediction
 
 | Structure | Size | Predicts | Trained by |
@@ -545,7 +551,15 @@ parcels from `fetch_parcel_queue` (emitting NOP bubbles only once the queue is
 empty). A collapsed-lead fetch (when a miss arrives while `f1_req_valid_q` is
 clear) arms `collapsed_armed_q` and accepts the returning window without adding
 a launch cycle. Redirects and F1 resteers retarget the provider via
-`o_fetch_redirect` / `o_fetch_cached_retarget`.
+`o_fetch_redirect` / `o_fetch_cached_retarget`. On an `i_retarget` or
+`i_invalidate` cycle, `fetch_provider` suppresses miss fills and victim copies
+from its stale registered ask so abandoned pre-redirect lines do not occupy
+fill slots ahead of the recovery target. Once `cpu_ooo` accepts an
+unconditional trap, xRET, or fence-class instruction (`FENCE.I`, `SFENCE.VMA`,
+`satp`, or a write to `mstatus`/`sstatus`) into PD or decodes one in ID, it
+asserts `i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
+fetch-ahead, parcel-queue drain, and next-line prefetch
+(`o_fetch_line_after_ok`).
 
 Every 32-bit word carries 80 bits of predecode metadata: 12 fetch-control
 bits (instruction size, pairing, and slot-2 eligibility) and, for each
@@ -867,11 +881,12 @@ as the engine, so neither dispatch slot allocates in that terminal state.
 sectors.
 
 A fatal stop holds issue, commit, the front end, interrupt entry, and debug
-halt in every configuration, with or without the misaligned-access engine. A
-halt or step request after the stop is ignored, and the debug module reports
+halt in every configuration, with or without the misaligned-access engine.
+Frontend admission uses a local copy of the stop and closes one clock later.
+A halt or step request after the stop is ignored, and the debug module reports
 the hart as unavailable until the reset that clears the stop. An exception
 latched in the cycle before the stop may still enter its handler state once;
-nothing retires and no request leaves the hart afterwards.
+nothing retires and no new data-side request leaves the hart afterwards.
 
 ## Debug Mode
 

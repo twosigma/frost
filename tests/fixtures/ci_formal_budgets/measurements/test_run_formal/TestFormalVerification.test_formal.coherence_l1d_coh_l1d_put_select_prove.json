@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_put_select_prove]": {
-    "seconds": 16.52,
-    "source": "ci-46098319719"
+    "seconds": 40.0,
+    "source": "recorded-merge-closure-coherence_l1d-7bec8132d",
+    "memory_peak_bytes": 255971328,
+    "as_run_allowance_seconds": 600,
+    "run": "closure-formal-205",
+    "observations": [
+      {
+        "seconds": 16.52,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 31.91,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 255705088
+      }
+    ]
   }
 }

@@ -1,6 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_bmc]": {
-    "seconds": 41.872,
-    "source": "local-complete-fetch-windows-composed"
+    "seconds": 64.78,
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 49.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 656605184,
+        "as_run_allowance_seconds": 180,
+        "run": "v1-formal-017"
+      },
+      {
+        "seconds": 41.872,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
   }
 }
