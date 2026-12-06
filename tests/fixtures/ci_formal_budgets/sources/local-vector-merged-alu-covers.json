@@ -1,0 +1,5 @@
+{
+  "local-vector-merged-alu-covers": {
+    "description": "Successful pinned-container SymbiYosys elapsed times for the wrapper's three ALU-issue cover tasks, one cover each, on the merge of main into vector load-to-store forwarding, measured through pytest on a loaded host beside six other proof runs."
+  }
+}
