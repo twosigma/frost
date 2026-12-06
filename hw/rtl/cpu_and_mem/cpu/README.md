@@ -1331,11 +1331,19 @@ entry once all sector responses and VRF writes finish. Each command owns one
 of two instruction contexts until it completes, and every identity records
 its context, request kind, sector, byte mask and VRF routing, so a response
 never uses another command's state; contexts complete one per cycle. One
-datapath forms the sectors of one command at a time, in instruction order,
-into a two-entry request queue; a store sector's 32 bytes are copied into
-its entry when the last VRF beat is read, and the entry is free again when
-the line client takes the request. Idle command registers, free context
-payloads and the empty queue entry may sample their inputs before admission;
+pipelined datapath forms the sectors of one command at a time, in instruction
+order, across address, mask, allocation and store-gather stages into a
+two-entry request queue: loads issue up to one sector per cycle, and stores
+stream VRF reads across beats of a sector and overlap the next sector's word-0
+read with the previous sector's final capture once that sector has spent a
+cycle in stage L (back-to-back across multi-word sectors at VLEN 128; two
+cycles of three for one-word sectors at VLEN 256 and 512). A store sector's 32 bytes are
+copied into its queue entry when the last VRF beat is captured, and the entry
+is free again when the line client takes the request. Forwarding cover masks
+for up to three VRF registers per sector are computed in the mask stage and
+shifted as reads advance in the gather stage. Idle command registers, free
+context payloads and the empty queue entry may sample their inputs before
+admission;
 ownership and valid flags expose them on the accepting edge. A live context's
 register group stays fixed, with separate flags reporting it through load
 completion or store capture. A retired span may start in the free

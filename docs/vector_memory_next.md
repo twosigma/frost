@@ -141,7 +141,11 @@ hart line client one sector transaction at a time, reads 4 to 5 cycles apart
 and writes 5 apart, and today's issue rate already matches that except for
 the two-word store sectors at VLEN 128. It estimates 12 to 15 cycles on the
 VLEN 128 copies and memset and nothing at VLEN 256 and 512, including the
-m1/512 copy.
+m1/512 copy. Combining pipelined sector production with streaming store gather
+(back-to-back VRF reads across multi-word sectors at VLEN 128, and two cycles
+of three for one-word sectors at VLEN 256 and 512) shortens `memset_256` and
+the m8 copies at VLEN 128 under the warmed benchmark, removing `memset_256` at
+VLEN 128 from `known_slower.json` ([load-to-store forwarding](vector_load_store_forwarding.md), section 4).
 
 **Implementation cost:** pipeline metadata and optional free-ID bookkeeping;
 a deeper payload FIFO adds 256 data bits plus mask/address/control per entry.

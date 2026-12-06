@@ -33,6 +33,7 @@ from test_probe_launch_mutations import BOUNDARY_PROOF as PROBE_BOUNDARY_PROOF
 from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
 from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
 from test_vec_vmu_fwd_mutations import MUTATIONS as VMU_FWD_MUTATIONS
+from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
@@ -96,6 +97,12 @@ FIXTURE_PROOFS = {
             ROOT / "formal" / f"{mutation.proof}.sby"
         )
         for case, mutation in VMU_FWD_MUTATIONS.items()
+    },
+    **{
+        f"tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[{case}]": (
+            ROOT / "formal" / f"{mutation.proof}.sby"
+        )
+        for case, mutation in VMU_PIPE_MUTATIONS.items()
     },
     **{
         f"tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[{case}]": (

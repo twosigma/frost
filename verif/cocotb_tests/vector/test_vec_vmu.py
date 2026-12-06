@@ -150,21 +150,25 @@ async def test_sectors_and_writeback(dut: Any) -> None:
             prep = tuple(
                 int(getattr(dut, n).value)
                 for n in (
-                    "prep_vrf_base_q",
-                    "prep_vrf_base_rep_q",
-                    "prep_reg_lo_q",
-                    "prep_reg_hi_q",
-                    "prep_pa_q",
-                    "prep_byte_mask_q",
-                    "prep_byte_any_grp_q",
+                    "l_last_q",
+                    "l_vrf_base_q",
+                    "l_abs_base_q",
+                    "l_reg_lo_q",
+                    "l_reg_hi_q",
+                    "l_pa_q",
+                    "l_byte_mask_q",
+                    "l_byte_any_grp_q",
                 )
             )
             if previous_prep is not None:
                 assert prep == previous_prep, (
-                    "sector preparation changed while its slot was full"
+                    "stage L preparation changed while its slot was full"
                 )
+            l_stalled = bool(int(dut.l_valid_q.value)) and not bool(
+                int(dut.l_adv.value)
+            )
             full = int(dut.buf_valid_q.value) >> int(dut.alloc_ptr_q.value) & 1
-            previous_prep = prep if int(dut.issue_state_q.value) == 3 and full else None
+            previous_prep = prep if l_stalled and full else None
             stalled_slots += previous_prep is not None
             request = tuple(
                 int(getattr(dut, "o_lc_req_" + n).value)
@@ -370,10 +374,15 @@ async def run_program(
         "store_released": 0,
         "forwarded": 0,
         "byte_range": 0,
+        "stream_reads": 0,
+        "three_reg_handoffs": 0,
+        "b2b_reads": 0,
+        "all_stages_busy": 0,
     }
     pending: list[dict[str, int]] = []
     nxt = 0
     live: dict[int, int] = {}  # vmt index -> command index
+    cur_vmt: int | None = None
     xr = 0
     for cycle in range(20000):
         inputs: dict[str, int] = {
@@ -383,6 +392,8 @@ async def run_program(
             "xr_data": xr,
         }
         if nxt < len(cmds) and rng.random() < 0.8:
+            if cur_vmt is None:
+                cur_vmt = next(i for i in range(4) if i not in live)
             c = cmds[nxt]
             inputs.update(
                 cmd_valid=1,
@@ -392,7 +403,7 @@ async def run_program(
                 last_elem=c["nbytes"] - 1,
                 is_store=c["store"],
                 vd_vs3=c["vd"],
-                vmt_idx=nxt % 4,
+                vmt_idx=cur_vmt,
                 free_vmt_on_done=spans[nxt],
                 seg0=c["seg0"],
                 seg1=c["seg1"],
@@ -430,7 +441,9 @@ async def run_program(
             assert len(live) < 3, "a fourth command entered the unit"
             if not spans[nxt]:
                 assert not live, "a serial command started beside another"
-            live[nxt % 4] = nxt
+            assert cur_vmt is not None and cur_vmt not in live
+            live[cur_vmt] = nxt
+            cur_vmt = None
             nxt += 1
         if len(live) >= 2:
             stats["two_live"] += 1
@@ -456,10 +469,32 @@ async def run_program(
                 )
             delay = rng.choice([1, 3, 8, 17, 30])
             pending.append({"id": rid, "data": payload, "due": cycle + delay})
+        # Stage occupancy and streaming stats.
+        if int(dut.l_stream_rd_fire.value):
+            stats["stream_reads"] += 1
+        if (
+            int(dut.l_handoff.value)
+            and ((int(dut.l_reg_hi_q.value) - int(dut.l_reg_lo_q.value)) & 7) == 2
+        ):
+            stats["three_reg_handoffs"] += 1
+        if int(dut.g_rd_fire.value) and int(dut.g_cap_valid_q.value):
+            stats["b2b_reads"] += 1
+        if (
+            int(dut.a_valid_q.value)
+            and int(dut.m_valid_q.value)
+            and int(dut.l_valid_q.value)
+            and int(dut.g_valid_q.value)
+        ):
+            stats["all_stages_busy"] += 1
         # A store read of a register that a valid load identity still has to
         # write, in bytes outside the store sector's window.
         if int(dut.o_xr_en.value):
             rd = int(dut.o_xr_addr.value)
+            meet_bits = (
+                int(dut.g_meet_q.value)
+                if int(dut.g_rd_valid_q.value)
+                else int(dut.l_meet_q.value)
+            )
             for sl in range(6):
                 if (
                     int(dut.buf_valid_q.value) >> sl & 1
@@ -467,7 +502,7 @@ async def run_program(
                     and int(dut.buf_abs_lo_q[sl].value)
                     <= rd
                     <= int(dut.buf_abs_hi_q[sl].value)
-                    and not int(dut.meet_q.value) >> sl & 1
+                    and not meet_bits >> sl & 1
                 ):
                     stats["byte_range"] += 1
                     break
@@ -514,6 +549,10 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
         "store_released": 0,
         "forwarded": 0,
         "byte_range": 0,
+        "stream_reads": 0,
+        "three_reg_handoffs": 0,
+        "b2b_reads": 0,
+        "all_stages_busy": 0,
     }
     for _ in range(24):
         cmds = []
@@ -567,6 +606,10 @@ async def test_store_gathers_bytes_of_partly_written_register(dut: Any) -> None:
         "store_released": 0,
         "forwarded": 0,
         "byte_range": 0,
+        "stream_reads": 0,
+        "three_reg_handoffs": 0,
+        "b2b_reads": 0,
+        "all_stages_busy": 0,
     }
     for _ in range(24):
         cmds = []
@@ -589,3 +632,351 @@ async def test_store_gathers_bytes_of_partly_written_register(dut: Any) -> None:
             totals[k] += v
     cocotb.log.info("partly written registers %s", totals)
     assert totals["forwarded"] > 0 and totals["byte_range"] > 0, totals
+
+
+@cocotb.test()
+async def test_pipeline_streaming_and_directed_edges(dut: Any) -> None:
+    """Directed checks for pipelined issue, streaming gather, and empty skips.
+
+    Covers:
+    1. Multi-sector store (8 sectors at VLEN 256/512, 4+4 sectors at VLEN 128)
+       filling all six identities while streaming reads every cycle.
+    2. Forwarded store whose hand-off into stage G meets an active forwarding
+       wait on the next sector's first register.
+    3. Masked store with an empty sector between active sectors and an empty
+       final sector while stage G gathers an earlier sector.
+    """
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0x2A01 + vlen)
+
+    # 1. Eight-sector store filling all 6 identities (at VLEN 128: two m8
+    #    128-byte stores back-to-back; at VLEN 256/512: one 256-byte store).
+    nregs_full = min(8, 256 // regbytes)
+    n_cmds = 256 // (nregs_full * regbytes)
+    regs = [bytearray(rng.randbytes(regbytes)) for _ in range(32)]
+    mem: dict[int, int] = {}
+    put(
+        dut,
+        clk=0,
+        rst=1,
+        fatal_stop=0,
+        cmd_valid=0,
+        row_stride=0,
+        row_count=1,
+        eew_log2=0,
+        first_elem=0,
+        active_mask=(1 << vlen) - 1,
+        xr_data=0,
+        lc_req_ready=1,
+        lc_resp_valid=0,
+        lc_resp_id=2,
+        lc_resp_data=0,
+        lc_resp_error=0,
+        xr_grant=1,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+
+    cmds = [
+        command(regbytes, ppnbits, 1, 8, nregs_full, i * nregs_full * regbytes, 0)
+        for i in range(n_cmds)
+    ]
+    pending: list[dict[str, int]] = []
+    nxt = 0
+    done_count = 0
+    max_inflight = 0
+    stream_reads = 0
+    b2b_reads = 0
+    req_cycles: list[int] = []
+    xr = 0
+    for cycle in range(500):
+        inputs: dict[str, int] = {
+            "lc_req_ready": 1,
+            "lc_resp_valid": 0,
+            "xr_grant": 1,
+            "xr_data": xr,
+        }
+        if nxt < len(cmds):
+            c = cmds[nxt]
+            inputs.update(
+                cmd_valid=1,
+                ppn0=c["ppn0"],
+                ppn1=c["ppn1"],
+                page_offset=c["offset"],
+                last_elem=c["nbytes"] - 1,
+                is_store=1,
+                vd_vs3=c["vd"],
+                vmt_idx=nxt,
+                free_vmt_on_done=1,
+                seg0=c["seg0"],
+                seg1=c["seg1"],
+            )
+        else:
+            inputs["cmd_valid"] = 0
+        # Hold responses for 27 cycles so all 6 identities fill.
+        due = [p for p in pending if p["due"] <= cycle]
+        if due:
+            pick = due[0]
+            pending.remove(pick)
+            inputs.update(lc_resp_valid=1, lc_resp_id=pick["id"], lc_resp_data=0)
+        put(dut, **inputs)
+        await Timer(1, unit="ns")
+        if inputs["cmd_valid"] and int(dut.o_ready.value):
+            nxt += 1
+        if int(dut.l_stream_rd_fire.value):
+            stream_reads += 1
+        if int(dut.g_rd_fire.value) and int(dut.g_cap_valid_q.value):
+            b2b_reads += 1
+        if int(dut.o_lc_req_valid.value):
+            rid = int(dut.o_lc_req_id.value)
+            addr = int(dut.o_lc_req_addr.value)
+            data = int(dut.o_lc_req_data.value)
+            mask = int(dut.o_lc_req_mask.value)
+            assert mask == 0xFFFFFFFF
+            for b in range(32):
+                mem[addr + b] = (data >> (8 * b)) & 255
+            req_cycles.append(cycle)
+            pending.append({"id": rid, "due": cycle + 27})
+            max_inflight = max(max_inflight, len(pending))
+        xr = (
+            int.from_bytes(regs[int(dut.o_xr_addr.value)], "little")
+            if int(dut.o_xr_en.value)
+            else 0
+        )
+        if int(dut.o_done.value):
+            done_count += 1
+        await edge(dut)
+        if nxt == len(cmds) and done_count == len(cmds) and int(dut.o_idle.value):
+            break
+    else:
+        raise AssertionError("8-sector store did not finish")
+    assert max_inflight == 6, f"expected 6 live identities, got {max_inflight}"
+    assert stream_reads > 0, "expected streaming hand-off reads"
+    if vlen == 128:
+        assert b2b_reads > 0, "expected back-to-back intra-sector reads at VLEN 128"
+        # First 4 sectors of m8 store at VLEN 128 stream 2 cycles apart.
+        diffs = [req_cycles[i + 1] - req_cycles[i] for i in range(3)]
+        assert diffs == [2, 2, 2], f"expected 2-cycle streaming spacing, got {diffs}"
+    for c in cmds:
+        for b in range(c["nbytes"]):
+            want = regs[c["vd"] + b // regbytes][b % regbytes]
+            assert mem[pa_of(c, b)] == want
+
+    # 2. Forwarded store whose hand-off meets an active forwarding wait:
+    #    load 4 sectors (2..8 regs), return sector 0 promptly and delay
+    #    sector 1..3 so the store's sector 1 waits at hand-off.
+    nregs_fwd = min(8, 128 // regbytes)
+    ld_cmd = command(regbytes, ppnbits, 0, 8, nregs_fwd, 0, 0)
+    st_cmd = command(regbytes, ppnbits, 1, 8, nregs_fwd, 0, 1)
+    src_mem = {pa_of(ld_cmd, b): rng.randrange(256) for b in range(ld_cmd["nbytes"])}
+    dst_mem: dict[int, int] = {}
+    regs2 = [bytearray(regbytes) for _ in range(32)]
+    put(dut, rst=1, cmd_valid=0, lc_resp_valid=0, xr_data=0)
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+    fwd_cmds = [ld_cmd, st_cmd]
+    nxt = 0
+    done_count = 0
+    pending2: list[dict[str, int]] = []
+    handoff_wait_seen = 0
+    xr = 0
+    for cycle in range(400):
+        inputs = {
+            "lc_req_ready": 1,
+            "lc_resp_valid": 0,
+            "xr_grant": 1,
+            "xr_data": xr,
+        }
+        if nxt < len(fwd_cmds):
+            c = fwd_cmds[nxt]
+            inputs.update(
+                cmd_valid=1,
+                ppn0=c["ppn0"],
+                ppn1=c["ppn1"],
+                page_offset=c["offset"],
+                last_elem=c["nbytes"] - 1,
+                is_store=c["store"],
+                vd_vs3=c["vd"],
+                vmt_idx=nxt,
+                free_vmt_on_done=1,
+                seg0=c["seg0"],
+                seg1=c["seg1"],
+            )
+        else:
+            inputs["cmd_valid"] = 0
+        due = [p for p in pending2 if p["due"] <= cycle]
+        if due:
+            pick = due[0]
+            pending2.remove(pick)
+            inputs.update(
+                lc_resp_valid=1, lc_resp_id=pick["id"], lc_resp_data=pick["data"]
+            )
+        put(dut, **inputs)
+        await Timer(1, unit="ns")
+        if inputs["cmd_valid"] and int(dut.o_ready.value):
+            nxt += 1
+        if int(dut.l_handoff.value) and int(dut.l_pending0.value):
+            handoff_wait_seen += 1
+        if int(dut.o_lc_req_valid.value):
+            rid = int(dut.o_lc_req_id.value)
+            addr = int(dut.o_lc_req_addr.value)
+            if int(dut.o_lc_req_write.value):
+                data = int(dut.o_lc_req_data.value)
+                mask = int(dut.o_lc_req_mask.value)
+                for b in range(32):
+                    if mask >> b & 1:
+                        dst_mem[addr + b] = (data >> (8 * b)) & 255
+                pending2.append({"id": rid, "data": 0, "due": cycle + 5})
+            else:
+                sec_idx = (addr - pa_of(ld_cmd, 0)) >> 5
+                payload = int.from_bytes(
+                    bytes(src_mem[addr + b] for b in range(32)), "little"
+                )
+                delay = 2 if sec_idx == 0 else 20 + sec_idx * 4
+                pending2.append({"id": rid, "data": payload, "due": cycle + delay})
+        xr = (
+            int.from_bytes(regs2[int(dut.o_xr_addr.value)], "little")
+            if int(dut.o_xr_en.value)
+            else 0
+        )
+        if int(dut.o_xw_en.value):
+            addr = int(dut.o_xw_addr.value)
+            be = int(dut.o_xw_be.value)
+            data = int(dut.o_xw_data.value)
+            for b in range(regbytes):
+                if be >> b & 1:
+                    regs2[addr][b] = (data >> (8 * b)) & 255
+        if int(dut.o_done.value):
+            done_count += 1
+        await edge(dut)
+        if nxt == len(fwd_cmds) and done_count == 2 and int(dut.o_idle.value):
+            break
+    else:
+        raise AssertionError("forwarded hand-off store did not finish")
+    assert handoff_wait_seen > 0, "expected hand-off with forwarding wait active"
+    for b in range(ld_cmd["nbytes"]):
+        assert dst_mem[pa_of(st_cmd, b)] == src_mem[pa_of(ld_cmd, b)]
+
+    # 3. Masked store with an empty middle sector and an empty final sector:
+    #    4 sectors (128 bytes): active in sector 0 and sector 2, all-zero mask
+    #    in sector 1 and sector 3 (checks empty skip in L while G gathers, and
+    #    empty last sector waiting for G to finish).
+    mask_128 = 0
+    for b in range(32):
+        mask_128 |= 1 << b
+        mask_128 |= 1 << (64 + b)
+    # Use eew=0 (bytes): elements 0..127 fit in active_mask for all VLEN >= 128.
+    put(
+        dut,
+        rst=1,
+        cmd_valid=0,
+        lc_resp_valid=0,
+        xr_data=0,
+        active_mask=mask_128,
+        eew_log2=0,
+        first_elem=0,
+        last_elem=127,
+        page_offset=0,
+        ppn0=0x83000,
+        ppn1=0x83100,
+        is_store=1,
+        vd_vs3=8,
+        vmt_idx=1,
+        free_vmt_on_done=1,
+        seg0=seg_bits(ppnbits, 0x83000, 0, 3),
+        seg1=0,
+        lc_req_ready=1,
+        xr_grant=1,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0, cmd_valid=1)
+    await edge(dut)
+    put(dut, cmd_valid=0)
+    skip_with_g = 0
+    seen_addrs: list[int] = []
+    pending3: list[dict[str, int]] = []
+    xr = 0
+    for cycle in range(200):
+        inputs = {"lc_req_ready": 1, "lc_resp_valid": 0, "xr_grant": 1, "xr_data": xr}
+        due = [p for p in pending3 if p["due"] <= cycle]
+        if due:
+            pick = due[0]
+            pending3.remove(pick)
+            inputs.update(lc_resp_valid=1, lc_resp_id=pick["id"], lc_resp_data=0)
+        put(dut, **inputs)
+        await Timer(1, unit="ns")
+        if int(dut.l_skip.value) and int(dut.g_valid_q.value):
+            skip_with_g += 1
+        if int(dut.o_lc_req_valid.value):
+            rid = int(dut.o_lc_req_id.value)
+            addr = int(dut.o_lc_req_addr.value)
+            data = int(dut.o_lc_req_data.value)
+            mask = int(dut.o_lc_req_mask.value)
+            assert mask == 0xFFFFFFFF
+            seen_addrs.append(addr)
+            off = addr - (0x83000 << 12)
+            for b in range(32):
+                vb = off + b
+                want = regs[8 + vb // regbytes][vb % regbytes]
+                assert ((data >> (8 * b)) & 255) == want
+            pending3.append({"id": rid, "due": cycle + 4})
+        xr = (
+            int.from_bytes(regs[int(dut.o_xr_addr.value)], "little")
+            if int(dut.o_xr_en.value)
+            else 0
+        )
+        if int(dut.o_done.value):
+            assert seen_addrs == [(0x83000 << 12) + 0, (0x83000 << 12) + 64]
+            break
+        await edge(dut)
+    else:
+        raise AssertionError(
+            "masked store with empty middle/last sectors did not finish"
+        )
+    assert skip_with_g > 0, "expected empty sector skipped in L while G gathered"
+    cocotb.log.info(
+        "directed pipeline stats: max_inflight=%d stream_reads=%d b2b_reads=%d "
+        "handoff_wait=%d skip_with_g=%d",
+        max_inflight,
+        stream_reads,
+        b2b_reads,
+        handoff_wait_seen,
+        skip_with_g,
+    )
+
+
+@cocotb.test()
+async def test_three_register_store_sectors(dut: Any) -> None:
+    """Exercise 4- and 8-register copies at VLEN 128 whose store sectors span three registers."""
+    vlen = len(dut.i_active_mask)
+    if vlen != 128:
+        return
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0x3A9)
+    forwarded = 0
+    three_reg_handoffs = 0
+    for _ in range(32):
+        cmds = []
+        for _ in range(rng.randrange(1, 3)):
+            nregs = rng.choice([4, 8])
+            vd = rng.choice([8, 16]) if nregs == 8 else rng.choice([8, 12, 16, 20])
+            ld_off = rng.choice([0, 5, 13, 19, 24, 27]) + 64 * rng.randrange(3)
+            st_off = rng.choice([2, 8, 14, 18, 24, 30]) + 64 * rng.randrange(3)
+            cmds.append(command(regbytes, ppnbits, 0, vd, nregs, ld_off, 0))
+            cmds.append(command(regbytes, ppnbits, 1, vd, nregs, 512 + st_off, 1))
+        stats = await run_program(dut, rng, cmds, [1] * len(cmds))
+        forwarded += stats["forwarded"]
+        three_reg_handoffs += stats["three_reg_handoffs"]
+    cocotb.log.info(
+        "three-register hand-offs %d, forwarded stores %d",
+        three_reg_handoffs,
+        forwarded,
+    )
+    assert forwarded > 0, "expected forwarded stores across three-register sectors"
+    assert three_reg_handoffs > 0, "expected three-register sector hand-offs"

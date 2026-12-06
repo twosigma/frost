@@ -74,9 +74,8 @@ module vec_vmu_ctx_formal #(
   localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14;
   localparam int unsigned PaW = riscv_pkg::PhysAddrBits;
   // vec_vmu issue states
-  localparam logic [3:0] StIdle = 4'd0;
-  localparam logic [3:0] StAddr = 4'd4;
-  localparam logic [3:0] StCap = 4'd5;
+  localparam logic [1:0] StIdle = 2'd0;
+  localparam logic [1:0] StFatal = 2'd2;
 
   initial begin
     if (VLEN != 128 && VLEN != 512) $fatal(1, "vec_vmu_ctx_formal: VLEN must be 128 or 512");
@@ -271,6 +270,8 @@ module vec_vmu_ctx_formal #(
   logic [4:0] f_wait_reg_q;
   logic f_err_q;
   logic [PaW-1:0] f_err_addr_q;
+  // Formal-only sector indices tracking the pipelined stages A, M, L, G.
+  logic [8:0] f_m_sec_q, f_l_sec_q, f_g_sec_q;
 
   logic f_cmd_present;
   logic [1:0] k, iss_k;
@@ -551,7 +552,14 @@ module vec_vmu_ctx_formal #(
 
   // Each rule over the commands, gathered into one violation flag.
   logic v_older_store, v_store_after_load, v_drained, v_loads_shared;
-  logic v_write_gather, v_store_busy, v_load_mask, v_owner, v_owner_map, v_gather_pending;
+  logic
+      v_write_gather,
+      v_store_busy,
+      v_load_mask,
+      v_store_mask,
+      v_owner,
+      v_owner_map,
+      v_gather_pending;
   logic v_store_dep;
   logic [1:0] wr_seen;
   logic [NCmd-1:0] f_held;
@@ -609,6 +617,13 @@ module vec_vmu_ctx_formal #(
     v_write_gather = 1'b0;
     v_store_busy = 1'b0;
     v_load_mask = 1'b0;
+    v_store_mask = 1'b0;
+    for (int c = 0; c < 2; c++) begin
+      if (dut.ctx_store_report_q[c] &&
+          (!dut.ctx_live_q[c] || !dut.ctx_store_q[c] || dut.ctx_captured_q[c]))
+        v_store_mask = 1'b1;
+    end
+    if (dut_idle && (dut_store_mask != 32'd0)) v_store_mask = 1'b1;
     for (int j = 0; j < NCmd; j++) begin
       // A request to a sector of an older live command.
       if ((2'(j) < want_k) && f_live_q[j] && in_segs(c_seg0[j], c_seg1[j], lc_req_addr)) begin
@@ -720,7 +735,15 @@ module vec_vmu_ctx_formal #(
       f_waited_q <= 1'b0;
       f_other_retained_q <= 1'b0;
       f_err_q <= 1'b0;
+      f_m_sec_q <= '0;
+      f_l_sec_q <= '0;
+      f_g_sec_q <= '0;
     end else begin
+      if (!f_err_q && !err_now) begin
+        if (dut.a_adv) f_m_sec_q <= dut.cur_sec_q;
+        if (dut.m_adv) f_l_sec_q <= f_m_sec_q;
+        if (dut.l_handoff) f_g_sec_q <= f_l_sec_q;
+      end
       if (accept) begin
         f_acc_q <= f_acc_q + 2'd1;
         f_live_q[k] <= 1'b1;
@@ -760,10 +783,9 @@ module vec_vmu_ctx_formal #(
           if (reg_bit(dut_xr_addr) [r]) f_nread_q[iss_k][r] <= f_nread_q[iss_k][r] + 2'd1;
         end
       end
-      // The issuing store waits in the read state for a register with no
-      // write to come and has not read it.
-      f_waited_q <= (dut.issue_state_q == StAddr) && !dut_xr_en && !f_wait_now && !f_err_q &&
-          !err_now;
+      // The issuing store waits in stage G for a register with no write to
+      // come and has not read it.
+      f_waited_q   <= dut.g_rd_valid_q && !dut_xr_en && !f_wait_now && !f_err_q && !err_now;
       f_wait_reg_q <= dut_xr_addr;
 `ifndef VEC_VMU_CTX_FREE_GRANT
       f_other_retained_q <= |(f_port_read & port_grant[1:0]);
@@ -791,6 +813,9 @@ module vec_vmu_ctx_formal #(
             p_store_after_dependent_response : assert (!v_store_dep);
           end
         end
+        p_pipe_handoff_slot_free :
+        assert (!dut.g_valid_q ||
+                (!dut.buf_valid_q[dut.alloc_ptr_q] && !dut.pay_valid_q[dut.pay_wr_q]));
         // Completion: once per command, after its last request and response.
         if (dut_done) begin
           p_done_live : assert (dut_vmt_done_idx < f_acc_q && f_live_q[dut_vmt_done_idx]);
@@ -845,7 +870,20 @@ module vec_vmu_ctx_formal #(
         end
         p_store_busy : assert (!v_store_busy);
         p_load_mask : assert (!v_load_mask);
+        p_store_mask : assert (!v_store_mask);
       end
+      // Pipeline stage ordering holds on every cycle, including after a fatal
+      // response error when every stage must be empty.
+      p_pipe_stage_order :
+      assert ((!dut.a_valid_q || !dut.m_valid_q || (dut.cur_sec_q == f_m_sec_q + 9'd1)) &&
+              (!dut.m_valid_q || !dut.l_valid_q || (f_m_sec_q == f_l_sec_q + 9'd1)) &&
+              (!dut.l_valid_q || !dut.g_valid_q || (f_l_sec_q > f_g_sec_q)) &&
+              (!dut_ready || (!dut.a_valid_q && !dut.m_valid_q && !dut.l_valid_q &&
+                              !dut.g_valid_q)) &&
+              ((dut.issue_state_q != StFatal) ||
+               (!dut.a_valid_q && !dut.m_valid_q && !dut.l_valid_q && !dut.g_valid_q)) &&
+              (dut.g_valid_q == (dut.g_rd_valid_q || dut.g_cap_valid_q)) &&
+              !(dut.g_last_cap && dut.g_rd_valid_q));
 `ifdef VEC_VMU_CTX_ERROR
       // After a response error nothing leaves the unit: no request, no VRF
       // read or write, no completion or VMT release; the fatal address names
@@ -870,16 +908,19 @@ module vec_vmu_ctx_formal #(
   (* anyseq *) logic [1:0] f_wk_in, f_ws_in;
   (* anyseq *) logic f_ws_en_in;
   (* anyseq *) logic [GrpW-1:0] f_wv_in;
+  (* anyseq *) logic [4:0] f_zbyte_in;
   (* anyseq *) logic [7:0] f_cell_init;
   logic [1:0] f_wk, f_ws;
   logic f_ws_en;
   logic [GrpW-1:0] f_wv;
+  logic [4:0] f_zbyte;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       f_wk <= f_wk_in;
       f_ws <= f_ws_in;
       f_ws_en <= f_ws_en_in;
       f_wv <= f_wv_in;
+      f_zbyte <= f_zbyte_in;
     end
   end
   logic [12:0] w_lin, ws_lin;
@@ -953,6 +994,11 @@ module vec_vmu_ctx_formal #(
         assert (lc_req_mask[ws_sec_byte] && f_w_data_valid_q &&
                 (lc_req_data[8*ws_sec_byte+:8] == f_w_data_q));
       end
+      // Any masked-off byte of a store request carries zero, never stale
+      // gather data from an earlier sector.
+      if (req_fire && lc_req_write && !lc_req_mask[f_zbyte]) begin
+        p_store_masked_zero : assert (lc_req_data[8*f_zbyte+:8] == 8'd0);
+      end
     end
   end
 
@@ -988,7 +1034,7 @@ module vec_vmu_ctx_formal #(
     assume (f_cell_init == 8'd0);
 `endif
   end
-  logic f_posted_q, f_both_loads_q;
+  logic f_posted_q, f_both_loads_q, f_prev_load_req_q;
   logic [NCmd-1:0] f_ooo_q, f_serial_cap_q, f_waited_serial_q;
   // An older load sector that writes the register read, outside the read's
   // window, has not answered.
@@ -1029,6 +1075,7 @@ module vec_vmu_ctx_formal #(
     if (i_rst) begin
       f_posted_q <= 1'b0;
       f_both_loads_q <= 1'b0;
+      f_prev_load_req_q <= 1'b0;
       f_ooo_q <= '0;
       f_serial_cap_q <= '0;
       f_waited_serial_q <= '0;
@@ -1037,6 +1084,7 @@ module vec_vmu_ctx_formal #(
       f_xw_d3_q <= 1'b0;
     end else begin
       f_xw_d1_q <= dut_xw_en;
+      f_prev_load_req_q <= req_fire && !lc_req_write;
       f_xw_addr_d1_q <= dut_xw_addr;
       f_xw_d2_q <= f_xw_d1_q;
       f_xw_addr_d2_q <= f_xw_addr_d1_q;
@@ -1068,7 +1116,7 @@ module vec_vmu_ctx_formal #(
       // identity.
       if (dut.capture_last && dut.ctx_store_q[dut.iss_ctx_q] &&
           !dut.ctx_free_vmt_q[dut.iss_ctx_q] && dut.rec_free &&
-          ((dut.issue_state_q == StCap) || dut.ctx_slot_busy[dut.iss_ctx_q]))
+          (dut.g_last_cap || dut.ctx_slot_busy[dut.iss_ctx_q]))
         f_serial_cap_q[iss_k] <= 1'b1;
       c_two_live : cover (f_live_count == 2'd2);
       // The third command takes a context a completed command freed.
@@ -1082,7 +1130,7 @@ module vec_vmu_ctx_formal #(
       // after the load's write, and reads after the load's second sector
       // answered first; its request is offered two edges and accepted three
       // edges after the load's last write of its first register.
-      c_fwd_wait : cover (f_fwd_q[iss_k] && (dut.issue_state_q == StAddr) && !dut_xr_req);
+      c_fwd_wait : cover (f_fwd_q[iss_k] && dut.g_rd_valid_q && !dut_xr_req);
       c_fwd_read_after_write :
       cover (dut_xr_en && f_fwd_q[iss_k] && f_xw_d1_q && (f_xw_addr_d1_q == dut_xr_addr));
       c_fwd_second_first : cover (dut_xr_en && f_fwd_q[iss_k] && (|f_ooo_q));
@@ -1096,6 +1144,12 @@ module vec_vmu_ctx_formal #(
       ) & c_sec_regs[want_k][want_j])) && !$past(
           lc_req_valid
       ));
+      // Pipelined issue and streaming gather covers.
+      c_pipe_consec_loads : cover (req_fire && !lc_req_write && f_prev_load_req_q);
+      c_pipe_b2b_read : cover (dut.g_rd_fire && dut.g_cap_valid_q);
+      c_pipe_stream_store : cover (dut.l_stream_rd_fire);
+      c_pipe_handoff_fwd_wait : cover (dut.l_handoff && dut.l_pending0 && f_fwd_q[iss_k]);
+      c_pipe_empty_in_l_with_g : cover (dut.l_valid_q && dut.l_empty && dut.g_valid_q);
       // The record: a move on the capture edge, a deferred move beside a new
       // load, and a move with the last request queued while a new command
       // takes the freed context.
@@ -1125,7 +1179,7 @@ module vec_vmu_ctx_formal #(
       cover (accept && !f_store[k] && (k != 2'd0) && f_store[k-2'd1] && f_fwd_q[k-2'd1] &&
              (|(c_regs[k] & f_read_regs[k-2'd1])) &&
              $past(
-          dut.capture_last && (dut.issue_state_q == StCap)
+          dut.capture_last && dut.g_last_cap
       ));
       // A retired store waits for a serial load of its registers.
       c_serial_load_then_store : cover (accept && f_waited_serial_q[k]);
@@ -1140,8 +1194,7 @@ module vec_vmu_ctx_formal #(
       // A load sector fails while a forwarded store waits for it, and an
       // acknowledgement of the record fails.
       c_err_forwarded_wait :
-      cover (err_now && !f_store[f_out_cmd_q[f_resp_slot]] && f_fwd_q[iss_k] &&
-             (dut.issue_state_q == StAddr));
+      cover (err_now && !f_store[f_out_cmd_q[f_resp_slot]] && f_fwd_q[iss_k] && dut.g_rd_valid_q);
       c_err_record : cover (err_now && dut.buf_rec_q[f_resp_slot] && dut.rec_valid_q);
 `endif
     end

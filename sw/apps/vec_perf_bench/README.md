@@ -34,13 +34,15 @@ cold scalar penalties are removed (`96` total: `36`, `31` and `29` at VLEN 128,
 current main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
 
 With the vector floating-point datapath and the vector memory changes
-(overlapped admission and load-to-store forwarding), the warmed runs remove 15
-more entries, and the list retains 81 pairs: 32, 28 and 21 at the three widths.
-The widening half-precision dots (`dot_f16_fwma_n64`, `dot_f16_widen_n64`) and
-`memcpy_m8_word_256` leave at every width; the copy takes 167 vector cycles
-against 168 scalar at VLEN 128 and 142 against 168 at VLEN 256 and 512.
-`memcpy_256` leaves at VLEN 128 (168 against 173). At VLEN 512,
-`dot_f16_fma_n64`, `dot_f32_fma_n64`, `saxpy_f32_n64`, `gemv_f32_8x64` and
+(overlapped admission, load-to-store forwarding, and pipelined sector
+production with streaming store gather), the warmed runs remove 16 more
+entries, and the list retains 80 pairs: 31, 28 and 21 at the three widths.
+The widening half-precision dots (`dot_f16_fwma_n64`, `dot_f16_widen_n64`),
+`memcpy_m8_word_256` and `memset_256` beat scalar at every width, and
+`memcpy_256` leaves at VLEN 128 (pipelined sector production with streaming
+store gather shortens `memset_256` and the m8 copies further at VLEN 128,
+removing `memset_256` at VLEN 128). At VLEN 512, `dot_f16_fma_n64`,
+`dot_f32_fma_n64`, `saxpy_f32_n64`, `gemv_f32_8x64` and
 `softmax_poly6_f32_n64` also leave. `memcpy_m1_word_256` stays listed at every
 width: warming brings the scalar word copy to 168 cycles, and the vector copy
 takes 598, 294 and 205.

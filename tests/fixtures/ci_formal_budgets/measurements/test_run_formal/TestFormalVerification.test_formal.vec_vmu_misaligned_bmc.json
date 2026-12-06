@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_misaligned_bmc]": {
+    "seconds": 1192.19,
+    "source": "local-vector-pipeline"
+  }
+}

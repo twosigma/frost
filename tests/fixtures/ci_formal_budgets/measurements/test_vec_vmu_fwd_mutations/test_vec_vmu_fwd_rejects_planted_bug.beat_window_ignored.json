@@ -1,6 +1,12 @@
 {
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[beat_window_ignored]": {
-    "seconds": 150.36,
-    "source": "local-vector-byte-range"
+    "seconds": 163.95,
+    "source": "local-vector-pipeline",
+    "previous_measurements": [
+      {
+        "seconds": 150.36,
+        "source": "local-vector-byte-range"
+      }
+    ]
   }
 }

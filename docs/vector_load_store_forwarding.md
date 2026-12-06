@@ -125,57 +125,71 @@ register conflict.
 
 ### What the store waits for
 
-The store runs `VMU_SEC_BASE`, `VMU_SEC_MASK` and `VMU_SEC_ALLOC` at once.
-Before each VRF beat it waits until no live load still has to write a byte of
-the register that beat reads inside the store sector's 32-byte VRF window.
-The register the next read will use, `next_r`, is:
+The store prepares each sector across the four-stage issue pipeline (address
+stage A, mask stage M, allocation stage L and streaming store-gather stage G;
+see the `vec_vmu.sv` header). Before each VRF beat it waits until no live load
+still has to write a byte of the register that beat reads inside the store
+sector's 32-byte VRF window.
 
-| State | Condition | `next_r` |
-|---|---|---|
-| `VMU_SEC_ALLOC` | store, sector has active bytes, slot and queue entry free (today's early-request condition) | `vd_vs3_q + prep_reg_lo_q` |
-| `VMU_ST_ADDR` | waiting for or holding the grant | `vd_vs3_q + st_reg_cur_q` |
-| `VMU_ST_CAP` | `st_reg_cur_q != st_reg_hi_q` | `vd_vs3_q + st_reg_cur_q + 1` |
-
-There is no early request in `VMU_ST_CAP` on a sector's last beat; the next
-read is at least three cycles away and is requested again from
-`VMU_SEC_ALLOC`. In `vec_unit` no other port-4 owner requests while the VMU
-is busy, so removing that request changes no schedule.
-
-`next_r` is held in a pre-added register, `st_next_abs_reg_q`, loaded one
-state ahead of its use. Each load identity records its absolute register range
+Each load identity records its absolute register range
 `[buf_abs_lo_q[s], buf_abs_hi_q[s]]` and the first byte of its 32-byte VRF
 window in the whole register file, `buf_abs_base_q[s]`, at allocation from the
-registered preparation fields (`prep_abs_base_q`, `vd` times VLENB plus the
-window's first byte in the group, added in `VMU_SEC_BASE`). In `VMU_SEC_MASK`
-each identity's window is tested against the store sector's:
-`meet_q[s] = |buf_abs_base_q[s] - prep_abs_base_q| < 32`, held for the
-sector's reads. The writeback machine records its absolute register,
-`wb_abs_reg_q`, when it picks a slot and increments it per beat. From these,
-with per-slot cover bits `cover_q[s] = (buf_abs_lo_q[s] <= next_r <=
-buf_abs_hi_q[s]) && meet_q[s]` registered with `st_next_abs_reg_q`:
+stage-L preparation fields (`l_abs_base_q`, latched from `m_abs_base_q` on the
+stage-M to stage-L edge, which holds `vd` times VLENB plus the window's first
+byte in the group). When a store sector advances from stage M into stage L,
+each identity's window is tested against `m_abs_base_q`:
+`l_meet_q[s] = |buf_abs_base_q[s] - m_abs_base_q| < 32`. Stage M also forms
+the up to three consecutive absolute registers a sector can span (`m_abs_lo`,
+`m_abs_r1`, `m_abs_r2`), registers them into stage L (`l_abs_lo_q`,
+`l_abs_lo_p1_q`, `l_abs_lo_p2_q`), and registers three per-slot cover vectors:
+`l_cover0/1/2_q[s] = (buf_abs_lo_q[s] <= abs_reg <= buf_abs_hi_q[s]) && slot_meet[s]`.
+The writeback machine records its absolute register, `wb_abs_reg_q`, when it
+picks a slot and increments it per beat.
+
+For any stage register `target_r` with its registered cover vector `cover` and
+window-meeting mask `meet`, a load write is still pending when:
 
 ```text
-pending_next = OR over identities s of
-                   buf_valid_q[s] && !buf_store_q[s] && cover_q[s]
-                   && !(wb_state_q == WB_BEAT && wb_slot_q == s && last beat)
-             || (wb_state_q == WB_BEAT && wb_abs_reg_q == next_r && meet_q[wb_slot_q])
+pending(target_r, cover, meet) =
+    OR over identities s of
+        buf_valid_q[s] && !buf_store_q[s] && cover[s]
+        && !(wb_state_q == WB_BEAT && wb_slot_q == s && last beat)
+  || (wb_state_q == WB_BEAT && wb_abs_reg_q == target_r && meet[wb_slot_q])
 ```
 
 `!buf_store_q[s]` is required: a store identity keeps the register fields of
-whichever load used that slot before (`VMU_ST_CAP` does not rewrite them), and
-without the qualifier a store could wait on its own stale entry. Only the
-other context can hold a live load, and that load has queued all its sectors
-before the store is accepted, so no new pending write appears while the store
-waits.
+whichever load used that slot before, and without the qualifier a store could
+wait on its own stale entry. Only the other context can hold a live load, and
+that load has queued all its sectors before the store is accepted, so no new
+pending write appears while the store waits.
 
-- `o_xr_req` is today's request, qualified by the table above and by
-  `!pending_next`.
-- `fwd_ready_q <= !pending_next` is registered on the same edge on which the
-  port-4 arbiter registers its priority.
-- `o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant && fwd_ready_q`, and
-  `VMU_ST_ADDR` advances to `VMU_ST_CAP` on the same condition. The VMU is then
+Two registered read verdicts gate store reads:
+
+- In stage L, `l_fwd_ready_q` clears on every entry from M into L and
+  otherwise registers `!l_pending0` (against `l_abs_lo_q`, `l_cover0_q`,
+  `l_meet_q`). On a non-empty store hand-off into stage G (`l_handoff`), if
+  `l_fwd_ready_q` is set and `i_xr_grant` is high, word 0 streams on that edge
+  (`l_stream_rd_fire`).
+- In stage G, the sector keeps `g_meet_q` and shifts `l_cover0/1/2_q` through
+  `g_cover_cur_q`, `g_cover_next_q` and `g_cover_next2_q` as beats read. At
+  hand-off, `g_fwd_ready_q` registers `!l_pending1` when word 0 streamed and
+  the sector spans more than one register, or `!l_pending0` when word 0 did
+  not stream; on subsequent cycles in G it registers `!g_pending_next` when a
+  read fires (`g_rd_fire`) and `!g_pending_cur` otherwise.
+- `o_xr_req` requests when active for stage G's current register
+  (`g_rd_valid_q && !g_pending_cur`) or for word 0 of a sector handed off on
+  this edge (`l_handoff && !l_pending0`). An active read retains the arbiter's
+  grant for the next cycle, so streamed reads need no separate request.
+- `o_xr_en = g_rd_fire || l_stream_rd_fire`, with
+  `g_rd_fire = (issue_state_q == VMU_ACTIVE) && g_rd_valid_q && i_xr_grant && g_fwd_ready_q`
+  and `o_xr_addr = g_rd_valid_q ? g_rd_abs_q : l_abs_lo_q`. The VMU is then
   locally safe for any grant sequence, including an unconstrained grant in a
   proof harness.
+
+Because `l_fwd_ready_q` clears on entry to L, a sector cannot stream word 0 on
+its first cycle in L: multi-word sectors at VLEN 128 still read back to back
+across sectors (one VRF read per cycle), while one-word sectors (every aligned
+sector at VLEN 256 and 512) read on two cycles of three.
 
 The verdict is computed from next-state values: an identity whose last beat
 issues on this edge and the registered write that lands on this edge no
@@ -310,7 +324,8 @@ all-inactive sectors, nonzero first elements and multi-register groups, so
 every producer form above is exercised. The harness instantiates the
 production `vec_vrf_read_arbiter` with free requests on its other two ports,
 so `o_xr_req` is checked through the real grant timing; a second task keeps an
-unconstrained grant to check the local `fwd_ready_q` gate. Its route mode
+unconstrained grant to check the registered read gates `g_fwd_ready_q` and
+`l_fwd_ready_q`. Its route mode
 gains a one-byte VRF model that returns the last write of a watched byte on a
 read of that register, read-first on the write's edge, with all other read
 data free. Responses stay arbitrary in order and timing; safety assumes no
@@ -319,7 +334,7 @@ tie-off.
 
 | Property | Target | Covers | Planted bug and the property that must catch it |
 |---|---|---|---|
-| `p_gather_after_pending_write` (replaces `p_gather_after_older_load`), from interface observations only and byte by byte: when the VMU reads `r` for a store sector, every older load sector with a byte of `r` in that sector's window has had its response, and no older load writes one of those bytes on that edge or later | `vec_vmu_ctx` | store waits beside its load; read on the edge after the last write; second load sector answered first; a read while the load sector of the register's other bytes is still outstanding (VLEN 128 and 512) | omit the `WB_BEAT` term, so the read collides with the write and returns the old byte; keep beat 0's `next_r` and cover bits through `VMU_ST_CAP`, so beat 1 of a two-register sector reads early; compare `reg_lo`/`reg_hi` without `vd`; test only windows that start at or after the store sector's; keep the first sector's window test for the next sector; count a load identity as pending only until its response arrives, so the store reads before the writeback; test the writeback beat against the window of the identity next to allocate |
+| `p_gather_after_pending_write` (replaces `p_gather_after_older_load`), from interface observations only and byte by byte: when the VMU reads `r` for a store sector, every older load sector with a byte of `r` in that sector's window has had its response, and no older load writes one of those bytes on that edge or later | `vec_vmu_ctx` | store waits beside its load; read on the edge after the last write; second load sector answered first; a read while the load sector of the register's other bytes is still outstanding (VLEN 128 and 512) | omit the `WB_BEAT` term, so the read collides with the write and returns the old byte; beat 1 reads with beat 0's cover vector and verdict in stage G, so beat 1 of a two-register sector reads early; compare `reg_lo`/`reg_hi` without `vd`; test only windows that start at or after the store sector's; keep the first sector's window test for the next sector; count a load identity as pending only until its response arrives, so the store reads before the writeback; test the writeback beat against the window of the identity next to allocate |
 | `p_fwd_route_data`: a watched destination byte of a store request equals the byte the load's response carried for the watched source byte | `vec_vmu_ctx` route mode, VLEN 128 and 512 | byte delivered end to end with the store accepted before the load's response | the two bugs above, through the read-first VRF model |
 | `p_store_after_dependent_response`: a store request follows the response of every older load sector that shares a byte with it | `vec_vmu_ctx` | store request offered two edges and accepted three edges after the load's last write of the store's first register | count an identity as pending only once its response has arrived |
 | `p_fwd_progress` (fairness stated: the arbiter grants each request a cycle later): a waiting store reads its register within two cycles once no write to it is still to come from an older load identity whose 32-byte window meets the store sector's (the unit's rule, on ghost state) | `vec_vmu_ctx` | store reads on the cycle after the write | omit `!buf_store_q[s]`, so the store waits on its own stale identity; wait by register, ignoring the windows; count the writeback beat for any window |
@@ -406,10 +421,16 @@ well, `memset_256` at VLEN 128 reaches about 142 against 145 (**E**).
 Byte-range waits (section 1) are what moves the m1 copy at VLEN 512: the store
 sector reads as soon as the load sector with its bytes has written, so its
 first write reaches the home a read earlier. With the warmed benchmark
-(section 4) neither leaves: warming brings the scalar word copy to 168 cycles
-and the scalar memset to 128. What the home serves, not how fast the unit
-issues, limits the rest; the study's line transfers, which move a 64-byte line
-in one transaction, address that.
+(section 4), warming brings the scalar word copy to 168 cycles and the scalar
+memset to 128, and also shortens the vector memset prologue so faster
+production with streaming gather lets `memset_256` beat scalar at VLEN 128 and
+leave `known_slower.json`, while `memcpy_m1_word_256` stays listed at all three
+widths. The pipelined unit also trims a few cycles from the VLEN 512 two-load
+floating-point loops (`axpy_f64_n64`, `saxpy_f32_n64`,
+`softmax_poly6_f32_n64`, `layernorm_f32_n64`) and `sha256_block_64` that the
+row model above treated as unchanged. What the home serves, not how fast the
+unit issues, limits the rest; the study's line transfers, which move a 64-byte
+line in one transaction, address that.
 
 ## 4. Expected cycles
 
@@ -606,7 +627,7 @@ predictors settle and keeps its fastest timed call, which shortens the scalar
 copies most. On the tree that merges this branch with main (**M**; vector
 cycles, VLEN 128 / 256 / 512, against main's warmed baseline):
 
-| Pair | Scalar | Main | Merged |
+| Pair | Scalar | Main | Forwarding |
 |---|---|---|---|
 | `memcpy_m1_word_256` | 168 | 663 / 351 / 248 | 598 / 294 / 205 |
 | `memcpy_m8_word_256` | 168 | 220 / 169 / 169 | 167 / 142 / 142 |
@@ -614,11 +635,17 @@ cycles, VLEN 128 / 256 / 512, against main's warmed baseline):
 | `memset_256` | 128 | 147 / 115 / 113 | 147 / 115 / 111 |
 | `memcpy_8` | 68 | 101 / 101 / 101 | 93 / 93 / 93 |
 
-`memcpy_m8_word_256` leaves the list at every width and `memcpy_256` at VLEN
-128. `memcpy_m1_word_256` stays listed at every width, including VLEN 512,
-where byte-range waits brought it under the single-warmup scalar count: 205
-cycles do not beat the warmed scalar's 168. `memcpy_8` and `memset_256` at
-VLEN 128 stay listed.
+On the forwarding merge, `memcpy_m8_word_256` leaves the list at every width
+and `memcpy_256` leaves at VLEN 128. Adding pipelined sector production with
+streaming store gather shortens `memset_256` at VLEN 128 past scalar so
+`memset_256` leaves the list at every width, and further shortens `memcpy_256`,
+`memcpy_m8_word_256`, `memmove_256` and `strcpy_255` at VLEN 128,
+`axpy_f64_n64`, `saxpy_f32_n64`, `softmax_poly6_f32_n64` and
+`layernorm_f32_n64` at VLEN 512, and `sha256_block_64` at every width, with no
+pair slower and every scalar count unchanged. `memcpy_m1_word_256` stays listed
+at every width, including VLEN 512, where byte-range waits brought it under the
+single-warmup scalar count: 205 cycles do not beat the warmed scalar's 168.
+`memcpy_8` stays listed at every width.
 
 ### What stays out of scope
 
@@ -647,16 +674,16 @@ New paths and their depth (**D**, six-input LUT levels):
 
 | Path | Depth | Containment |
 |---|---:|---|
-| Cover bits: each identity's absolute range against `st_next_abs_reg_q` | 2, into registers | Ranges stored at allocation and `next_r` pre-added, so no adder precedes a compare |
-| Read request: slot validity next state (`wb_slot_q` match and last beat), six-way OR, the `WB_BEAT` match against `wb_abs_reg_q`, the state qualifier | 4, plus 1 in the arbiter's priority register | Depends on `wb_abs_reg_q` and `st_next_abs_reg_q` being registered; adding `vd` in front of either compare adds one or two levels. Never use the writeback byte-enable decode. Fallback: register `!pending_next` before the request, one cycle per dependent pair |
-| `fwd_ready_q` | in parallel with the arbiter's priority register | Adds nothing to the request path |
+| Cover bits: each identity's absolute range against `m_abs_lo`, `m_abs_r1` and `m_abs_r2` | 2, into registers (`l_cover0/1/2_q`, shifted through `g_cover_*`) | Ranges stored at allocation and all three register indices formed in stage M and latched into `l_abs_lo_q`, `l_abs_lo_p1_q` and `l_abs_lo_p2_q` |
+| Read request: slot validity next state (`wb_slot_q` match and last beat), six-way OR, the `WB_BEAT` match against `wb_abs_reg_q`, the stage qualifier (`g_pending_cur` and `l_pending0`) | 4, plus 1 in the arbiter's priority register | Depends on `wb_abs_reg_q`, `g_rd_abs_q` and `l_abs_lo_q` being registered; adding `vd` in front of either compare adds one or two levels. Never use the writeback byte-enable decode |
+| Registered read gates (`g_fwd_ready_q`, `l_fwd_ready_q`) | in parallel with the arbiter's priority register | Adds nothing to the request path |
 | Acceptance exemption and the record's segments | into the registered `cmd_clear_q` | Four more segment comparators read `vmem_head_q.seg0` and `.seg1` (8 to 12 comparators on those 68 bits). The exemption reads `cmd_fwd_q`, a registered copy of the presented command's kind and retired-span flag taken while the same command was presented the cycle before, so it adds no load on `vmem_head_q.is_store` or `.free_vmt`; a new command is checked without the exemption for its first cycle |
 | Unit-empty test with the record | stays one LUT | `rec_busy_q`, one flop equal to `rec_valid_q \|\| rec_done_q`; feeds `o_ready`, `vmu_accept` and the `vmem_head_q` clock enables, and `o_ready` stays shallower than `vmu_cmd_valid` |
-| Move into the record: `capture_last` (a 9-bit compare and the beat compare) and the record-free test into about 80 flops (record fields, owner codes) | 4 to 5 | Deferred moves use registered state only |
+| Move into the record: `capture_last` (registered `g_last_sec_q` with `g_cap_valid_q && !g_rd_valid_q`, or an empty final sector in stage L while G is empty) and the record-free test into about 80 flops (record fields, owner codes) | 4 to 5 | Deferred moves use registered state only |
 | Record in `o_idle`, `o_idle_next`, `o_store_busy` | +1 input | From the record's valid and done flops |
 | Record completion | 1 | Serialized behind context completion inside the VMU; the VMT interface is unchanged |
-| Byte-range window test: each identity's 16-bit window base against `prep_abs_base_q` (a subtraction and two compares) into `meet_q` and `cover_q` | 3 to 4, into registers | Both operands registered; `prep_abs_base_q` is its own register, one adder after the existing sector-base sum in `VMU_SEC_BASE`, off the mask path |
-| Writeback-beat term with the window test | +1 (six-way `meet_q` select) | In parallel with the register compare; the select reads registered `wb_slot_q` |
+| Byte-range window test: each identity's 16-bit window base against `m_abs_base_q` (a subtraction and two compares) into `l_meet_q` and `l_cover0/1/2_q` | 3 to 4, into registers | Both operands registered; `m_abs_base_q` is its own stage-M register, one adder after the stage-A sector-base sum, off the mask path |
+| Writeback-beat term with the window test | +1 (six-way `g_meet_q`/`l_meet_q` select) | In parallel with the register compare; the select reads registered `wb_slot_q` |
 
 To keep the vector unit's count flat:
 

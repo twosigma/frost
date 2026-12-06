@@ -2345,7 +2345,7 @@ module vec_unit #(
       // context's store moves into the record on its capture edge.
       p_owner_issue :
       assert ((u_vmu.ctx_issuing_q & ~u_vmu.ctx_live_q) == 0 &&
-          ((u_vmu.issue_state_q == 4'd0) || u_vmu.ctx_issuing_q[u_vmu.iss_ctx_q]));
+          ((u_vmu.issue_state_q == 2'd0) || u_vmu.ctx_issuing_q[u_vmu.iss_ctx_q]));
       // One completion at a time: a context's or the record's.
       p_owner_exclusive :
       assert ((u_vmu.ctx_live_q & u_vmu.ctx_done_q) == 0 && $onehot0(

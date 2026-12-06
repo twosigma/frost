@@ -402,8 +402,8 @@ bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
     .tail_is_store(vmem_tail_q.is_store),
     .tail_mask(vmem_tail_q.mask),
-    // VMU_ST_ADDR with the registered forwarding verdict clear
-    .vmu_fwd_wait((u_vmu.issue_state_q == 4'd4) && !u_vmu.fwd_ready_q),
+    // Store gather waiting for a forwarded register with its registered verdict clear
+    .vmu_fwd_wait(u_vmu.g_rd_valid_q && !u_vmu.g_fwd_ready_q),
     .vmu_rec_valid(u_vmu.rec_valid_q),
     .vmu_ctx_store_live(u_vmu.ctx_live_q & u_vmu.ctx_store_q),
     .*

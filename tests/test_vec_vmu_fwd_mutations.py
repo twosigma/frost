@@ -34,7 +34,7 @@ import pytest
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 420
+MUTATION_TIMEOUT_S = 480
 VECTOR = "hw/rtl/cpu_and_mem/cpu/vector"
 
 
@@ -67,27 +67,34 @@ class Mutation:
         return self.properties or f"formal/{self.proof}_formal.sv"
 
 
-SLOT_PENDING = (
-    "      slot_pending[s] = buf_valid_q[s] && !buf_store_q[s] && cover_q[s] &&"
-)
+SLOT_LOAD_ALIVE = "      slot_load_alive[s] = buf_valid_q[s] && !buf_store_q[s] &&"
 REC_ENTER_DONE = (
     "  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);"
 )
 # The verdict ignores the writeback beat, so a read meets the write's edge
 # and the read-first VRF returns the older byte.
 WB_BEAT_TERM = (
-    "  assign pending_next = Fwd && ((|slot_pending) ||\n"
-    "      ((wb_state_q == WB_BEAT) && (wb_abs_reg_q == st_next_abs_reg_q) && meet_q[wb_slot_q]));",
-    "  assign pending_next = Fwd && (|slot_pending);",
+    "  assign g_wb_meet = (wb_state_q == WB_BEAT) && g_meet_q[wb_slot_q];\n"
+    "  assign l_wb_meet = (wb_state_q == WB_BEAT) && l_meet_q[wb_slot_q];",
+    "  assign g_wb_meet = 1'b0;\n  assign l_wb_meet = 1'b0;",
 )
 # The window test of each load identity against the store sector.
 WINDOW_MEET = "      slot_meet[s] = (apart > -17'sd32) && (apart < 17'sd32);"
-BEAT_MEET = "(wb_abs_reg_q == st_next_abs_reg_q) && meet_q[wb_slot_q]));"
-# The next read register and cover bits stay at beat 0 through VMU_ST_CAP,
-# so beat 1 of a two-register sector reads before its own register's write.
+BEAT_MEET = (
+    "  assign g_wb_meet = (wb_state_q == WB_BEAT) && g_meet_q[wb_slot_q];\n"
+    "  assign l_wb_meet = (wb_state_q == WB_BEAT) && l_meet_q[wb_slot_q];"
+)
+# Beat 1 of a two-register sector keeps beat 0's cover vector and verdict,
+# so beat 1 reads before its own register's write.
 STALE_NEXT_REG = (
-    "    end else if ((issue_state_q == VMU_ST_ADDR) && i_xr_grant && fwd_ready_q) begin",
-    "    end else if (1'b0) begin",
+    (
+        "      else if (g_rd_fire) g_fwd_ready_q <= !g_pending_next;",
+        "      else if (g_rd_fire) g_fwd_ready_q <= !g_pending_cur;",
+    ),
+    (
+        "              g_cover_cur_q   <= g_cover_next_q;",
+        "              g_cover_cur_q   <= g_cover_cur_q;",
+    ),
 )
 ROUTE_LATER = ("p_gather_after_pending_write", "p_store_after_dependent_response")
 # Witness assumptions follow this line of the context harness.
@@ -161,7 +168,7 @@ MUTATIONS = {
         "vec_vmu_ctx",
         "ctx_bmc",
         "vec_vmu.sv",
-        (STALE_NEXT_REG,),
+        STALE_NEXT_REG,
         ("p_gather_after_pending_write",),
     ),
     # Identities record their register ranges without vd, so no absolute
@@ -172,10 +179,10 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                "                buf_abs_lo_q[alloc_ptr_q]   <= st_next_abs_reg_q;\n"
-                "                buf_abs_hi_q[alloc_ptr_q]   <= prep_abs_hi_q;",
-                "                buf_abs_lo_q[alloc_ptr_q]   <= 5'(prep_reg_lo_q);\n"
-                "                buf_abs_hi_q[alloc_ptr_q]   <= 5'(prep_reg_hi_q);",
+                "            buf_abs_lo_q[alloc_ptr_q]   <= l_abs_lo_q;\n"
+                "            buf_abs_hi_q[alloc_ptr_q]   <= l_abs_hi_q;",
+                "            buf_abs_lo_q[alloc_ptr_q]   <= 5'(l_reg_lo_q);\n"
+                "            buf_abs_hi_q[alloc_ptr_q]   <= 5'(l_reg_hi_q);",
             ),
         ),
         ("p_gather_after_pending_write",),
@@ -196,7 +203,7 @@ MUTATIONS = {
         "vec_vmu_ctx",
         "route_bmc",
         "vec_vmu.sv",
-        (STALE_NEXT_REG,),
+        STALE_NEXT_REG,
         ("p_fwd_route_data",),
         ROUTE_LATER,
         harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + TWO_REGISTER_COPY),),
@@ -209,9 +216,9 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                SLOT_PENDING,
-                "      slot_pending[s] = buf_valid_q[s] && buf_ready_q[s] && "
-                "!buf_store_q[s] && cover_q[s] &&",
+                SLOT_LOAD_ALIVE,
+                "      slot_load_alive[s] = buf_valid_q[s] && buf_ready_q[s] && "
+                "!buf_store_q[s] &&",
             ),
         ),
         ("p_store_after_dependent_response",),
@@ -225,9 +232,9 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                SLOT_PENDING,
-                "      slot_pending[s] = buf_valid_q[s] && !buf_ready_q[s] && "
-                "!buf_store_q[s] && cover_q[s] &&",
+                SLOT_LOAD_ALIVE,
+                "      slot_load_alive[s] = buf_valid_q[s] && !buf_ready_q[s] && "
+                "!buf_store_q[s] &&",
             ),
         ),
         ("p_gather_after_pending_write",),
@@ -238,7 +245,7 @@ MUTATIONS = {
         "vec_vmu_ctx",
         "ctx_bmc",
         "vec_vmu.sv",
-        ((SLOT_PENDING, "      slot_pending[s] = buf_valid_q[s] && cover_q[s] &&"),),
+        ((SLOT_LOAD_ALIVE, "      slot_load_alive[s] = buf_valid_q[s] &&"),),
         ("p_fwd_progress",),
     ),
     # Byte-range waits. The window test drops windows that start after the
@@ -264,8 +271,30 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                "      meet_q            <= slot_meet;",
-                "      meet_q            <= (|meet_q) ? meet_q : slot_meet;",
+                "            l_meet_q <= slot_meet;\n"
+                "            for (int s = 0; s < NumSlots; s++) begin\n"
+                "              l_cover0_q[s] <= (buf_abs_lo_q[s] <= m_abs_lo) && "
+                "(m_abs_lo <= buf_abs_hi_q[s]) &&\n"
+                "                  slot_meet[s];\n"
+                "              l_cover1_q[s] <= (buf_abs_lo_q[s] <= m_abs_r1) && "
+                "(m_abs_r1 <= buf_abs_hi_q[s]) &&\n"
+                "                  slot_meet[s];\n"
+                "              l_cover2_q[s] <= (buf_abs_lo_q[s] <= m_abs_r2) && "
+                "(m_abs_r2 <= buf_abs_hi_q[s]) &&\n"
+                "                  slot_meet[s];\n"
+                "            end",
+                "            l_meet_q <= (|l_meet_q) ? l_meet_q : slot_meet;\n"
+                "            for (int s = 0; s < NumSlots; s++) begin\n"
+                "              l_cover0_q[s] <= (buf_abs_lo_q[s] <= m_abs_lo) && "
+                "(m_abs_lo <= buf_abs_hi_q[s]) &&\n"
+                "                  ((|l_meet_q) ? l_meet_q[s] : slot_meet[s]);\n"
+                "              l_cover1_q[s] <= (buf_abs_lo_q[s] <= m_abs_r1) && "
+                "(m_abs_r1 <= buf_abs_hi_q[s]) &&\n"
+                "                  ((|l_meet_q) ? l_meet_q[s] : slot_meet[s]);\n"
+                "              l_cover2_q[s] <= (buf_abs_lo_q[s] <= m_abs_r2) && "
+                "(m_abs_r2 <= buf_abs_hi_q[s]) &&\n"
+                "                  ((|l_meet_q) ? l_meet_q[s] : slot_meet[s]);\n"
+                "            end",
             ),
         ),
         ("p_gather_after_pending_write",),
@@ -281,12 +310,12 @@ MUTATIONS = {
         (
             (
                 BEAT_MEET,
-                "(wb_abs_reg_q == st_next_abs_reg_q) && meet_q[alloc_ptr_q]));",
+                "  assign g_wb_meet = (wb_state_q == WB_BEAT) && g_meet_q[alloc_ptr_q];\n"
+                "  assign l_wb_meet = (wb_state_q == WB_BEAT) && l_meet_q[alloc_ptr_q];",
             ),
         ),
         ("p_gather_after_pending_write",),
         harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + COPY_512),),
-        config=(("v512_bmc: depth 18\n", "v512_bmc: depth 16\n"),),
     ),
     # Register-granular waits: every identity writing the register counts,
     # so a store sector waits for the load sector of the register's other
@@ -305,7 +334,13 @@ MUTATIONS = {
         "vec_vmu_ctx",
         "v512_bmc",
         "vec_vmu.sv",
-        ((BEAT_MEET, "(wb_abs_reg_q == st_next_abs_reg_q)));"),),
+        (
+            (
+                BEAT_MEET,
+                "  assign g_wb_meet = (wb_state_q == WB_BEAT);\n"
+                "  assign l_wb_meet = (wb_state_q == WB_BEAT);",
+            ),
+        ),
         ("p_fwd_progress",),
         harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + SPLIT_512_COPY),),
     ),
@@ -407,7 +442,7 @@ MUTATIONS = {
             ),
         ),
         ("p_posted_vmt",),
-        ("p_done_drained", "p_owner_conservation"),
+        ("p_done_drained", "p_done_issued", "p_owner_conservation"),
     ),
     # Serial stores move into the record too.
     "serial_store_moves": Mutation(
@@ -417,8 +452,9 @@ MUTATIONS = {
         (
             (
                 "  assign move_cap = rec_free && capture_last && ctx_store_q[iss_ctx_q] &&\n"
-                "      ctx_free_vmt_q[iss_ctx_q] &&\n",
-                "  assign move_cap = rec_free && capture_last && ctx_store_q[iss_ctx_q] &&\n",
+                "      ctx_free_vmt_q[iss_ctx_q] && (g_last_cap || ctx_slot_busy[iss_ctx_q]);",
+                "  assign move_cap = rec_free && capture_last && ctx_store_q[iss_ctx_q] &&\n"
+                "      (g_last_cap || ctx_slot_busy[iss_ctx_q]);",
             ),
             (
                 "        ctx_free_vmt_q[c] && ctx_captured_q[c] && !ctx_issuing_q[c] && "
@@ -484,15 +520,29 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                "            if (i_xr_grant && fwd_ready_q) issue_state_q <= VMU_ST_CAP;",
-                "            if (i_xr_grant && fwd_ready_q) issue_state_q <= VMU_ST_CAP;\n"
-                "            else if (!fwd_ready_q) issue_state_q <= VMU_IDLE;",
+                "            end else begin\n"
+                "              g_cap_valid_q <= 1'b0;\n"
+                "            end",
+                "            end else begin\n"
+                "              g_cap_valid_q <= 1'b0;\n"
+                "              if (g_rd_valid_q && !g_fwd_ready_q) begin\n"
+                "                issue_state_q <= VMU_IDLE;\n"
+                "                g_valid_q     <= 1'b0;\n"
+                "                g_rd_valid_q  <= 1'b0;\n"
+                "              end\n"
+                "            end",
             ),
         ),
         ("p_write_after_older_gather",),
-        ("p_req_order", "p_req_kind", "p_owner_conservation", "p_fwd_progress"),
+        (
+            "p_req_order",
+            "p_req_kind",
+            "p_owner_conservation",
+            "p_fwd_progress",
+            "p_pipe_stage_order",
+        ),
         harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + COPY_LOOP),),
-        config=(("ctx_bmc: depth 20\n", "ctx_bmc: depth 24\n"),),
+        config=(("ctx_bmc: depth 18\n", "ctx_bmc: depth 24\n"),),
     ),
     # The exemption's load mask leaves out serial loads, so a store forwards
     # from a serial load.
@@ -509,15 +559,28 @@ MUTATIONS = {
         ),
         ("p_serial_producer",),
     ),
-    # A store waiting in VMU_ST_ADDR keeps reading after a response error.
+    # A store waiting in stage G keeps reading after a response error.
     "fatal_gather": Mutation(
         "vec_vmu_ctx",
         "err_bmc",
         "vec_vmu.sv",
         (
             (
-                "        issue_state_q <= VMU_FATAL;",
-                "        if (issue_state_q != VMU_ST_ADDR) issue_state_q <= VMU_FATAL;",
+                "        issue_state_q <= VMU_FATAL;\n"
+                "        wb_state_q    <= WB_IDLE;\n"
+                "        a_valid_q     <= 1'b0;\n"
+                "        m_valid_q     <= 1'b0;\n"
+                "        l_valid_q     <= 1'b0;\n"
+                "        g_valid_q     <= 1'b0;\n"
+                "        g_rd_valid_q  <= 1'b0;\n"
+                "        g_cap_valid_q <= 1'b0;",
+                "        if (!g_rd_valid_q) issue_state_q <= VMU_FATAL;\n"
+                "        wb_state_q    <= WB_IDLE;\n"
+                "        a_valid_q     <= 1'b0;\n"
+                "        m_valid_q     <= 1'b0;\n"
+                "        l_valid_q     <= 1'b0;\n"
+                "        if (!g_rd_valid_q) g_valid_q <= 1'b0;\n"
+                "        g_cap_valid_q <= 1'b0;",
             ),
         ),
         ("p_err_no_gather",),
@@ -555,10 +618,10 @@ MUTATIONS = {
         "vec_vmu.sv",
         (
             (
-                "              ctx_store_report_q[alloc_ctx] <= i_is_store;",
-                "              ctx_store_report_q[alloc_ctx] <= i_is_store;\n"
-                "              if (i_is_store && (|(cmd_reg_mask & ctx_mask_q[~alloc_ctx])))\n"
-                "                ctx_load_report_q[~alloc_ctx] <= 1'b0;",
+                "            ctx_store_report_q[alloc_ctx] <= i_is_store;",
+                "            ctx_store_report_q[alloc_ctx] <= i_is_store;\n"
+                "            if (i_is_store && (|(cmd_reg_mask & ctx_mask_q[~alloc_ctx])))\n"
+                "              ctx_load_report_q[~alloc_ctx] <= 1'b0;",
             ),
         ),
         (

@@ -215,7 +215,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_ctx", "ctx_grant_bmc"): 3600,
     ("vec_vmu_ctx", "ctx_cover"): 600,
     ("vec_vmu_ctx", "route_bmc"): 4200,
-    ("vec_vmu_ctx", "v512_bmc"): 3600,
+    ("vec_vmu_ctx", "v512_bmc"): 4200,
     ("vec_vmu_ctx", "v512_cover"): 900,
     ("vec_vmu_ctx", "route_v512_bmc"): 3600,
     ("vec_vmu_ctx", "err_bmc"): 3600,
@@ -499,7 +499,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_bmc"): 12600,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
-    ("vec_vmu", "bmc"): 4200,
+    ("vec_vmu", "bmc"): 1200,
+    ("vec_vmu", "misaligned_bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -2224,7 +2225,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
-        tasks=("bmc", "cover", "cover_bmc"),
+        tasks=("bmc", "misaligned_bmc", "cover", "cover_bmc"),
     ),
     FormalTarget(
         "vec_vmu_ctx.sby",
@@ -6316,6 +6317,10 @@ SBY_TASKS = [
         "Cover checking matching the bounded BMC depth and defines",
     ),
     (
+        "misaligned_bmc",
+        "Bounded model checking of a misaligned multi-beat read at page offset 1",
+    ),
+    (
         "bmc_registered",
         "Bounded checking with the registered output, as the core builds it",
     ),
@@ -9003,6 +9008,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Vector memory contexts", node
         if node.startswith("tests/test_vec_vmu_fwd_mutations.py::"):
             assert shard_name == "Vector memory forwarding mutations", node
+        if node.startswith("tests/test_vec_vmu_pipe_mutations.py::"):
+            assert shard_name == "Vector memory pipeline mutations", node
         selected_by_shard[shard_name].append(node)
         selected_limits_s[shard_name].append(task_budgets[node].runner_s)
         for test_id, shard in dedicated_shards.items():
@@ -9128,8 +9135,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector legality": 165,
         "Vector memory unit": 135,
         "Vector memory contexts": 320,
-        "Vector memory forwarding": 280,
-        "Vector memory forwarding mutations": 285,
+        "Vector memory forwarding": 295,
+        "Vector memory forwarding mutations": 325,
+        "Vector memory pipeline mutations": 145,
         "Floating-point forwarding": 230,
         "Floating-point forwarding delivery": 215,
         "Floating-point forwarding FIFO and routing": 215,

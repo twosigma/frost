@@ -1409,7 +1409,7 @@ fail; a listed pair that beats scalar also fails until its entry is removed.
 The refreshed schema-3 baseline started the list at 96 pairs (36/31/29 at
 VLEN 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 81 (32/28/21). The earlier single-warmup schema-2 counts
+the list now retains 80 (31/28/21). The earlier single-warmup schema-2 counts
 are superseded while preserving full workload coverage. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
 locally), and that historical measurements and workload coverage remain within a
@@ -2574,6 +2574,18 @@ invariants. A case fails only through its named assertions, with a saved
 trace; assertions that report the same defect earlier are removed from that
 run, and two cases fix a copy loop or a two-register copy so their deeper
 witnesses stay fast.
+
+In the Vector memory pipeline mutations shard, `test_vec_vmu_pipe_mutations.py`
+plants thirteen pipeline and streaming-gather bugs in private staged copies of
+`vec_vmu.sv` and runs `vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `err_bmc`) to
+verify that each fails its named assertion with a saved solver trace: stage A
+or M advancing into a frozen downstream stage, stage L ignoring slot or queue
+occupancy, premature `ctx_issuing_q` release, stale cover bits or verdicts at
+store hand-off, unmasked gather data carried across sectors, request addresses
+taken from stage A, an empty final sector retaining its store report, occupied
+stages surviving a fatal stop, `o_ready` asserting while stages remain occupied,
+and a streaming hand-off verdict taken from the current register instead of the
+next register.
 
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's

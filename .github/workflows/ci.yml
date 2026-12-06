@@ -2236,7 +2236,7 @@ jobs:
           - shard: Vector memory unit
             budget_convention: allowances
             pytest_filter: >-
-              (vec_vmu and not vec_vmu_ctx and not vec_vmu_fwd and not test_vec_vmu_mutations) or
+              (vec_vmu and not vec_vmu_ctx and not vec_vmu_fwd and not test_vec_vmu_mutations and not test_vec_vmu_pipe_mutations) or
               vec_vtype_tracker
             timeout_minutes: 135
           # The memory unit's contexts and posted-store record at VLEN 128, with
@@ -2254,15 +2254,22 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               vec_vmu_ctx_route_ or vec_vmu_ctx_v512_ or vec_vmu_fwd_idle
-            timeout_minutes: 280
+            timeout_minutes: 295
           # The 31 planted forwarding, byte-range, record, error, idle,
-          # FP-overlap and admission bugs (13,020 s of allowances plus 600 s of
-          # setup stay below 80% of 285 minutes).
+          # FP-overlap and admission bugs (14,880 s of allowances plus 600 s of
+          # setup stay below 80% of 325 minutes).
           - shard: Vector memory forwarding mutations
             budget_convention: allowances
             pytest_filter: >-
               test_vec_vmu_fwd_mutations
-            timeout_minutes: 285
+            timeout_minutes: 325
+          # The 13 planted pipeline and streaming-gather bugs (6,240 s of
+          # allowances plus 600 s of setup stay below 80% of 145 minutes).
+          - shard: Vector memory pipeline mutations
+            budget_convention: allowances
+            pytest_filter: >-
+              test_vec_vmu_pipe_mutations
+            timeout_minutes: 145
           # The payload twin's packet, model and request-cover tasks; its
           # operand group runs in Block proofs. The limit allows at least 2.2
           # times their measured time plus ten minutes of setup, as
@@ -2662,7 +2669,7 @@ jobs:
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
-            tests/test_vec_vmu_fwd_mutations.py \
+            tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2680,7 +2687,7 @@ jobs:
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
-            tests/test_vec_vmu_fwd_mutations.py \
+            tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

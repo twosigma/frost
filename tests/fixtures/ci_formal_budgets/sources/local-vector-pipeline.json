@@ -1,0 +1,5 @@
+{
+  "local-vector-pipeline": {
+    "description": "Successful pinned-container SymbiYosys elapsed times and pytest mutation call durations for pipelined sector issue and streaming store gather in vec_vmu, measured on a loaded host. Larger historical measurements remain in force."
+  }
+}

@@ -1530,6 +1530,7 @@
   "vec_vmu:bmc": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -sv vec_vmu.sv"],
   "vec_vmu:cover": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -sv vec_vmu.sv"],
   "vec_vmu:cover_bmc": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -sv vec_vmu.sv"],
+  "vec_vmu:misaligned_bmc": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -DVEC_VMU_MISALIGNED -sv vec_vmu.sv", "design 0 read 3: read -formal -DVEC_VMU_MISALIGNED -sv vec_vmu_formal.sv"],
   "vec_vmu_ctx:ctx_bmc": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv"],
   "vec_vmu_ctx:ctx_cover": ["design 0 read 1: read_slang -DSYNTHESIS -DVEC_VMU_CTX_COVER -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv"],
   "vec_vmu_ctx:ctx_grant_bmc": ["design 0 read 1: read_slang -DSYNTHESIS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv"],
