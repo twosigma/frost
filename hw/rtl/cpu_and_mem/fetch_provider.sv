@@ -337,18 +337,44 @@ module fetch_provider #(
   // A fault belongs to the owed candidate window, including its next line.
   // Accepted F0 steering can abandon that window without i_retarget. Clear
   // the record on the same edge that loads the new request, so an immediate
-  // return through cached hits retries memory. These comparisons feed only
-  // registered slot validity; they add nothing to window publication.
+  // return through cached hits retries memory. Balanced chunked comparisons
+  // keep ownership evaluation shallow across line-address widths.
+  localparam int unsigned LineCmpChunkBits = 3;
+  localparam int unsigned LineCmpChunks =
+      (LineAddrBits + LineCmpChunkBits - 1) / LineCmpChunkBits;
+  localparam int unsigned LineCmpGroupBits = 6;
+  localparam int unsigned LineCmpGroups =
+      (LineCmpChunks + LineCmpGroupBits - 1) / LineCmpGroupBits;
+  localparam bit LastLineCmpGroupFolds =
+      (LineCmpChunks - (LineCmpGroups - 1) * LineCmpGroupBits) <= 4;
+
   logic [1:0][LineAddrBits-1:0] fill_line_q;
   logic [1:0] slot_error_owned, fill_error_owned;
+  (* keep = "true" *) logic [1:0][LineCmpChunks-1:0] fill_own_eq_l1;
+  (* keep = "true" *) logic [1:0][LineCmpGroups-1:0] fill_own_eq_l2;
   for (genvar p = 0; p < 2; p++) begin : gen_error_owner
     assign slot_error_owned[p] = ask_load ?
         i_pa_valid && slot_line_q[p] == load_cand_line[p] :
         ask_pa_valid_q && slot_line_q[p] == cand_line_q[p];
     wire owner_parity = DIRECT_LOOKUP ? fill_line_q[p][0] : 1'(p);
-    assign fill_error_owned[p] = ask_load ?
-        i_pa_valid && fill_line_q[p] == load_cand_line[owner_parity] :
-        ask_pa_valid_q && fill_line_q[p] == cand_line_q[owner_parity];
+    wire [LineAddrBits-1:0] fill_target_line =
+        ask_load ? load_cand_line[owner_parity] : cand_line_q[owner_parity];
+    for (genvar chunk = 0; chunk < LineCmpChunks; chunk++) begin : gen_fill_own_chunk
+      localparam int unsigned FirstBit = chunk * LineCmpChunkBits;
+      localparam int unsigned ChunkWidth =
+          (LineAddrBits - FirstBit < LineCmpChunkBits) ?
+          (LineAddrBits - FirstBit) : LineCmpChunkBits;
+      assign fill_own_eq_l1[p][chunk] =
+          fill_line_q[p][FirstBit+:ChunkWidth] == fill_target_line[FirstBit+:ChunkWidth];
+    end
+    for (genvar grp = 0; grp < LineCmpGroups; grp++) begin : gen_fill_own_grp
+      localparam int unsigned FirstChunk = grp * LineCmpGroupBits;
+      localparam int unsigned GroupWidth =
+          (LineCmpChunks - FirstChunk < LineCmpGroupBits) ?
+          (LineCmpChunks - FirstChunk) : LineCmpGroupBits;
+      assign fill_own_eq_l2[p][grp] = &fill_own_eq_l1[p][FirstChunk+:GroupWidth];
+    end
+    assign fill_error_owned[p] = (ask_load ? i_pa_valid : ask_pa_valid_q) && (&fill_own_eq_l2[p]);
   end
 
   // The window's two word addresses (current word + next word), physical.
@@ -381,22 +407,64 @@ module fetch_provider #(
   logic [LineSbBits-1:0] vs_sb_q[VictimLines];
   logic [31:0] direct_data_q[WordsPerLine][VictimLines];
   logic [SbWidth-1:0] direct_sb_q[WordsPerLine][VictimLines];
-  logic present0, present1, error_present0, error_present1;
+  (* keep = "true" *) logic clean_present0, clean_present1;
+  (* keep = "true" *) logic error_present0, error_present1;
+  logic present0, present1;
   wire [DirectIndexBits-1:0] direct_idx0 = win_line0[DirectIndexBits-1:0];
   wire [DirectIndexBits-1:0] direct_idx1 = win_line1[DirectIndexBits-1:0];
-  assign error_present0 = !retarget_now && slot_valid_q[win_line0[0]] &&
-      slot_error_q[win_line0[0]] && slot_line_q[win_line0[0]] == win_line0;
-  assign error_present1 = !retarget_now && slot_valid_q[win_line1[0]] &&
-      slot_error_q[win_line1[0]] && slot_line_q[win_line1[0]] == win_line1;
-  // An expiring error record is neither a fault nor a source of clean bytes.
-  assign present0 = error_present0 || (DIRECT_LOOKUP ? (vs_valid_q[direct_idx0] && direct_tag_match(
+  // Compare both fault-record parities in parallel with a balanced tree, then
+  // select by the query line's parity bit.
+  (* keep = "true" *) logic [1:0][LineCmpChunks-1:0] win0_err_eq_l1, win1_err_eq_l1;
+  (* keep = "true" *) logic [1:0][LineCmpGroups-1:0] win0_err_eq_l2, win1_err_eq_l2;
+  logic [1:0] win0_err_match, win1_err_match;
+  for (genvar p = 0; p < 2; p++) begin : gen_win_err_cmp
+    for (genvar chunk = 0; chunk < LineCmpChunks; chunk++) begin : gen_chunk
+      localparam int unsigned FirstBit = chunk * LineCmpChunkBits;
+      localparam int unsigned ChunkWidth =
+          (LineAddrBits - FirstBit < LineCmpChunkBits) ?
+          (LineAddrBits - FirstBit) : LineCmpChunkBits;
+      assign win0_err_eq_l1[p][chunk] =
+          slot_line_q[p][FirstBit+:ChunkWidth] == win_line0[FirstBit+:ChunkWidth];
+      assign win1_err_eq_l1[p][chunk] =
+          slot_line_q[p][FirstBit+:ChunkWidth] == win_line1[FirstBit+:ChunkWidth];
+    end
+    for (genvar grp = 0; grp < LineCmpGroups; grp++) begin : gen_grp
+      localparam int unsigned FirstChunk = grp * LineCmpGroupBits;
+      localparam int unsigned GroupWidth =
+          (LineCmpChunks - FirstChunk < LineCmpGroupBits) ?
+          (LineCmpChunks - FirstChunk) : LineCmpGroupBits;
+      if (LastLineCmpGroupFolds && (grp == LineCmpGroups - 1)) begin : gen_folded_grp
+        assign win0_err_eq_l2[p][grp] =
+            slot_valid_q[p] && slot_error_q[p] && (&win0_err_eq_l1[p][FirstChunk+:GroupWidth]);
+        assign win1_err_eq_l2[p][grp] =
+            slot_valid_q[p] && slot_error_q[p] && (&win1_err_eq_l1[p][FirstChunk+:GroupWidth]);
+      end else begin : gen_plain_grp
+        assign win0_err_eq_l2[p][grp] = &win0_err_eq_l1[p][FirstChunk+:GroupWidth];
+        assign win1_err_eq_l2[p][grp] = &win1_err_eq_l1[p][FirstChunk+:GroupWidth];
+      end
+    end
+    if (LastLineCmpGroupFolds) begin : gen_folded_match
+      assign win0_err_match[p] = &win0_err_eq_l2[p];
+      assign win1_err_match[p] = &win1_err_eq_l2[p];
+    end else begin : gen_plain_match
+      assign win0_err_match[p] = slot_valid_q[p] && slot_error_q[p] && (&win0_err_eq_l2[p]);
+      assign win1_err_match[p] = slot_valid_q[p] && slot_error_q[p] && (&win1_err_eq_l2[p]);
+    end
+  end
+  assign error_present0 = !retarget_now && (win_line0[0] ? win0_err_match[1] : win0_err_match[0]);
+  assign error_present1 = !retarget_now && (win_line1[0] ? win1_err_match[1] : win1_err_match[0]);
+  // Separate clean data hits from fault records so readiness combines them in
+  // one final stage. An expiring error record supplies neither bytes nor fault.
+  assign clean_present0 = DIRECT_LOOKUP ? (vs_valid_q[direct_idx0] && direct_tag_match(
       vs_line_q[direct_idx0], win_line0
   )) : slot_valid_q[win_line0[0]] && !slot_error_q[win_line0[0]] &&
-      slot_line_q[win_line0[0]] == win_line0);
-  assign present1 = error_present1 || (DIRECT_LOOKUP ? (vs_valid_q[direct_idx1] && direct_tag_match(
+      slot_line_q[win_line0[0]] == win_line0;
+  assign clean_present1 = DIRECT_LOOKUP ? (vs_valid_q[direct_idx1] && direct_tag_match(
       vs_line_q[direct_idx1], win_line1
   )) : slot_valid_q[win_line1[0]] && !slot_error_q[win_line1[0]] &&
-      slot_line_q[win_line1[0]] == win_line1);
+      slot_line_q[win_line1[0]] == win_line1;
+  assign present0 = error_present0 || clean_present0;
+  assign present1 = error_present1 || clean_present1;
 
   // Positions are {line parity, word index}. IMMU preserves page offsets:
   // fetch_pa1[OffsetBits:2] is fetch_pa0[OffsetBits:2] + 1, including across
@@ -417,10 +485,16 @@ module fetch_provider #(
   logic [  LineBits-1:0] direct_bank_data;
   logic [LineSbBits-1:0] direct_bank_sb;
   if (DIRECT_LOOKUP) begin : gen_direct_read_banks
-    // Adjacent words have opposite parity. Each word bank serves only the
-    // matching word and reads that word's line index.
+    // Word 1 enters the next line only when word 0 is the line's last word,
+    // which wraps word 1 to bank 0. Banks 1..WordsPerLine-1 always read word
+    // 0's line index.
     for (genvar w = 0; w < WordsPerLine; w++) begin : gen_word
-      wire [DirectIndexBits-1:0] read_index = (word0_pos[0] == 1'(w)) ? direct_idx0 : direct_idx1;
+      logic [DirectIndexBits-1:0] read_index;
+      if (w == 0) begin : gen_wrap_bank
+        assign read_index = word0_pos[0] ? direct_idx1 : direct_idx0;
+      end else begin : gen_same_line_bank
+        assign read_index = direct_idx0;
+      end
       assign direct_bank_data[w*32+:32] = direct_data_q[w][read_index];
       assign direct_bank_sb[w*SbWidth+:SbWidth] = direct_sb_q[w][read_index];
     end
@@ -544,11 +618,13 @@ module fetch_provider #(
   assign window_fault1 = fetch_fault1 || error_present1;
   if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned
     assign window_ready = fetch_high && fetch_pa_valid &&
-        (window_fault0 || (present0 && (!fetch_need_word1 || window_fault1 || present1)));
+        (window_fault0 ||
+         (clean_present0 && (!fetch_need_word1 || fetch_fault1 || error_present1 || clean_present1)));
   end else begin : gen_ready_pair
     assign window_ready = fetch_high && fetch_pa_valid &&
         (window_fault0 ||
-         (present0 && ((window_short && !fetch_need_word1) || window_fault1 || present1)));
+         (clean_present0 &&
+          ((window_short && !fetch_need_word1) || fetch_fault1 || error_present1 || clean_present1)));
   end
 
 `ifndef SYNTHESIS
@@ -611,7 +687,7 @@ module fetch_provider #(
     served_last_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] + 1'b1;
     served_prev_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] - 1'b1;
     served_prev_word_valid_q <= |fetch_addr[riscv_pkg::XLEN-1:2];
-    o_instr_word1_ready <= fetch_pa_valid && (window_fault1 || present1);
+    o_instr_word1_ready <= fetch_pa_valid && (fetch_fault1 || error_present1 || clean_present1);
     served_fault0_q <= window_fault0;
     served_fault0_page_q <= fetch_fault0_page;
     served_fault1_q <= window_fault1;
@@ -1021,6 +1097,14 @@ module fetch_provider #(
       end
     end
   end
+  // Split direct-mode fault-tag write enables by physical line parity to keep
+  // enable fanout local to each tag register.
+  (* keep = "true", max_fanout = 16 *) logic [1:0] direct_err_slot_we;
+  for (genvar p = 0; p < 2; p++) begin : gen_direct_err_slot_we
+    assign direct_err_slot_we[p] = DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS &&
+        grp_install[resp_slot][TagGroup] && i_line_resp_error &&
+        (fill_line_q[resp_slot][0] == 1'(p)) && fill_error_owned[resp_slot];
+  end
   always_ff @(posedge i_clk) begin
     for (int p = 0; p < 2; p++) begin
       for (int w = 0; w < WordsPerLine; w++) begin
@@ -1034,10 +1118,8 @@ module fetch_provider #(
       if (!DIRECT_LOOKUP && grp_install[p][TagGroup]) begin
         slot_line_q[p] <= grp_busy_q[p][TagGroup] ? fill_line_q[p] : cand_line[p];
       end
+      if (direct_err_slot_we[p]) slot_line_q[p] <= fill_line_q[resp_slot];
     end
-    if (DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS && grp_install[resp_slot][TagGroup] &&
-        i_line_resp_error && fill_error_owned[resp_slot])
-      slot_line_q[fill_line_q[resp_slot][0]] <= fill_line_q[resp_slot];
   end
 
 `ifndef SYNTHESIS
@@ -1308,6 +1390,11 @@ module fetch_provider #(
   always_ff @(posedge i_clk) begin
     f_direct_past_valid <= 1'b1;
     if (!f_direct_past_valid) assume (i_rst);
+    // Off a line's last word, the IMMU places word 1 in word 0's physical line
+    // (immu.sv p_word1_same_page).
+    if (!(&i_pa0[OffsetBits-1:2]))
+      assume (i_pa1[riscv_pkg::PhysAddrBits-1:OffsetBits] ==
+              i_pa0[riscv_pkg::PhysAddrBits-1:OffsetBits]);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
@@ -1356,6 +1443,9 @@ module fetch_provider #(
         assert ({vs_line_q[f_direct_index], f_direct_entry_data,
                  f_direct_entry_sb} == f_direct_ref_payload);
       assert (word0_pos[0] != word1_pos[0]);
+      assert ((&ask_pa0_q[OffsetBits-1:2]) ||
+              (ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] ==
+               ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits]));
       assert (ddr_word0 == direct_data_q[word0_pos[WordSelBits-1:0]][direct_idx0]);
       assert (ddr_word1 == direct_data_q[word1_pos[WordSelBits-1:0]][direct_idx1]);
       assert (ddr_sb0 == direct_sb_q[word0_pos[WordSelBits-1:0]][direct_idx0]);
