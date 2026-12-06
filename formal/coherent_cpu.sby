@@ -106,11 +106,11 @@ sc_nonempty: select -assert-count 3 t:$check r:FLAVOR=cover %i
 sc_empty: select -assert-count 12 t:$check r:FLAVOR=assert %i
 sc_empty: select -assert-count 1 t:$check r:FLAVOR=cover %i
 candidate: select -assert-count 1 t:$check r:FLAVOR=assert %i
-lq_plain: select -assert-count 97 t:$check r:FLAVOR=assert %i
+lq_plain: select -assert-count 98 t:$check r:FLAVOR=assert %i
 lq_plain: select -assert-count 8 t:$check r:FLAVOR=cover %i
-lq_probe: select -assert-count 101 t:$check r:FLAVOR=assert %i
+lq_probe: select -assert-count 102 t:$check r:FLAVOR=assert %i
 lq_probe: select -assert-count 10 t:$check r:FLAVOR=cover %i
-lq_reg: select -assert-count 106 t:$check r:FLAVOR=assert %i
+lq_reg: select -assert-count 107 t:$check r:FLAVOR=assert %i
 lq_reg: select -assert-count 12 t:$check r:FLAVOR=cover %i
 selector: select -assert-count 4 t:$check r:FLAVOR=assert %i
 

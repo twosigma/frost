@@ -15230,6 +15230,7 @@ def test_rs_payload_twin_assertion_groups(
         "read -sv -DFROST_YOSYS load_queue.sv",
         "read -sv sq_forwarding_unit.sv",
         "read -sv store_queue.sv",
+        "read -sv store_wbuf.sv",
         "read -sv dtlb.sv",
         "read -sv dmmu.sv",
         "read -sv tomasulo_perf_counters.sv",
@@ -15292,6 +15293,7 @@ def test_rs_payload_twin_assertion_groups(
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv",
+        "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv",
         "../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv",
         "../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv",
@@ -15326,8 +15328,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "0b7442504a8e540bc4b2ed7c582875158ac2c12a9fcaaa4324c7e3c66096424f",
-            "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
+            "rs_payload_twin.sby": "23239e7db87efd473f73567f1bef9b1b534da05e4d3f6f64f89a4c325c4a39df",
+            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (

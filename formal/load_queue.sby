@@ -125,15 +125,21 @@ age_order: chformal -remove -assert t:$check r:FLAVOR=assert %i load_queue/p_age
 prove_pre_match: select -assert-none t:$assume
 port1_amo: select -assert-count 5 t:$check r:FLAVOR=assert %i load_queue/p_amo_port1_* %i
 port1_amo: select -assert-count 3 t:$check r:FLAVOR=cover %i load_queue/cover_amo_port1_* %i
-std_cfg: select -assert-count 244 t:$check r:FLAVOR=assert %i
+std_cfg: select -assert-count 245 t:$check r:FLAVOR=assert %i
 std_cfg: select -assert-count 24 t:$check r:FLAVOR=cover %i
-probe_only: select -assert-count 246 t:$check r:FLAVOR=assert %i
+probe_only: select -assert-count 247 t:$check r:FLAVOR=assert %i
 probe_only: select -assert-count 36 t:$check r:FLAVOR=cover %i
-core_config: select -assert-count 251 t:$check r:FLAVOR=assert %i
+core_config: select -assert-count 252 t:$check r:FLAVOR=assert %i
 core_config: select -assert-count 41 t:$check r:FLAVOR=cover %i
-prove_pre_match: select -assert-count 82 t:$check r:FLAVOR=assert %i
-cached_slots: select -assert-count 85 t:$check r:FLAVOR=assert %i
+prove_pre_match: select -assert-count 83 t:$check r:FLAVOR=assert %i
+cached_slots: select -assert-count 86 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 3 t:$check r:FLAVOR=assert %i load_queue/p_cached_slots_* %i
+bmc_cut: select -assert-count 247 t:$check r:FLAVOR=assert %i
+bmc_cut: select -assert-count 24 t:$check r:FLAVOR=cover %i
+bmc_l0_hash: select -assert-count 245 t:$check r:FLAVOR=assert %i
+bmc_l0_hash: select -assert-count 24 t:$check r:FLAVOR=cover %i
+bmc_l0_defer: select -assert-count 245 t:$check r:FLAVOR=assert %i
+bmc_l0_defer: select -assert-count 24 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc
 bmc_mode: techmap

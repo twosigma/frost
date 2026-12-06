@@ -8,9 +8,9 @@ cover_256
 bmc_hash
 cover_hash
 bmc_256_hash
-bmc_defer
-cover_defer
-bmc_256_defer
+bmc_defer defer
+cover_defer defer
+bmc_256_defer defer
 
 [options]
 bmc: mode bmc
@@ -61,8 +61,10 @@ bmc_256_defer: chparam -set DEPTH 256 -set HASH 1 -set STORE_DEFER 1 lq_l0_cache
 hierarchy -top lq_l0_cache
 script free_undefined.ys
 prep -top lq_l0_cache
-select -assert-count 22 t:$check r:FLAVOR=assert %i
-select -assert-count 12 t:$check r:FLAVOR=cover %i
+~defer: select -assert-count 22 t:$check r:FLAVOR=assert %i
+defer: select -assert-count 25 t:$check r:FLAVOR=assert %i
+~defer: select -assert-count 12 t:$check r:FLAVOR=cover %i
+defer: select -assert-count 15 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
