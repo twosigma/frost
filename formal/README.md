@@ -1835,9 +1835,9 @@ prepared fetch and load-class changes, had complete process durations of
 Their process and job allowances include these larger measurements.
 
 The wrapper job reserves 9,000 seconds for its thirteen tasks. Its ALU-issue
-cover keeps the default 2,400-second process limit, retaining over eight times
-its recorded duration (215.3 seconds in CI). The depth, free inputs,
-assumptions and three ALU-issue cover statements are unchanged.
+cover keeps the default 2,400-second process limit, over eight times its
+longest recorded duration (284.84 seconds; 215.3 seconds in CI). The depth,
+free inputs, assumptions and three ALU-issue cover statements are unchanged.
 
 After combining the prepared fetch and direct load-class changes, all twelve
 wrapper tasks completed in 4,961.14 seconds. The existing 9,000-second task
@@ -1969,8 +1969,8 @@ its properties compiled out or reclassified as assumptions.
 The grouped operand-selection models leave 156 unconstrained cells in each
 indexed RS model and 272 in each issue-tag-bank model after opening undefined
 values. The combined counts are 324 and 559. Removing the intermediate
-operand-source masks leaves 33,102 indexed comparison points, 45,652 portable
-bank points and 50,292 primitive bank points. The guards retain these complete
+operand-source masks leaves 33,038 indexed comparison points, 45,396 portable
+bank points and 50,036 primitive bank points. The guards retain these complete
 model counts. Register, initializer, port and free-state checks remain intact;
 no architectural output, state register or assumption is excluded.
 
