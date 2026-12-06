@@ -1,0 +1,80 @@
+{
+  "recorded-merge-closure-coherence_store_boundary-7bec8132d": {
+    "description": "Successful full merge proof invocations with complete runner measurements, preserved source identities and independent task observations.",
+    "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "memory_limit_bytes": 13958643712,
+    "measurement": "Maximum of the JUnit testcase duration and complete container wall time plus one second for wrapper clock resolution. Slot and available-memory waits are excluded.",
+    "configuration_revision": "7bec8132d191eca19fe96d1425190de611f7b7be",
+    "successful_runs": [
+      {
+        "name": "closure-formal-361",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_prove_amo_same_fatal_sticky]",
+        "seconds": 40.0,
+        "memory_peak_bytes": 769933312,
+        "as_run_allowance_seconds": 120,
+        "allowance_seconds": 120,
+        "input_snapshot": "e7b0738435f13021"
+      },
+      {
+        "name": "closure-formal-362",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_prove_intervening_fatal_sticky]",
+        "seconds": 54.0,
+        "memory_peak_bytes": 769568768,
+        "as_run_allowance_seconds": 120,
+        "allowance_seconds": 120,
+        "input_snapshot": "e7b0738435f13021"
+      },
+      {
+        "name": "closure-formal-360",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_prove_amo_other_fatal_sticky]",
+        "seconds": 43.0,
+        "memory_peak_bytes": 770641920,
+        "as_run_allowance_seconds": 120,
+        "allowance_seconds": 120,
+        "input_snapshot": "e7b0738435f13021"
+      }
+    ],
+    "input_snapshots_sha256": {
+      "e7b0738435f13021": {
+        "formal/../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_guard.sv": "71ea98728d0359a1700d63f9db950e2ca19d23cf0626df41c00170f9af46b78d",
+        "formal/../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv": "f4d27cf12c6a1118586541265399c5fb74af38f119274aad3674f6851ba247db",
+        "formal/../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv": "68f66c23a33793eea08aefe1ada5d9047edcb73d671e1b2bc399a51a897e3eee",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv": "f8b0e352b5bb8d029ccc108aa49983473a04df21d3d0d9246acbf5d41f445cae",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv": "927968550b6ba90bbf8e30470c611346b3faa2be660e114bf4663de6093001da",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv": "4e02f27696d127741baccab6cff5bbd8131eb7bf98b609c7d877316061928a89",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv": "78d4bb7ea2cbde4e5c66f7a93947f19f8c1e092a87f136d4a92d1201b1ff329b",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv": "58c6c2d05795dcd21b75f1391fefb6aa584207984e7411a19acd67bbc17f77f2",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv": "608b65cca1545ad33bd4636b33ea62069b9153f8c969e4ff1f00958a4d9b5c00",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv": "8a1f3d1ddc20f1bfdcc4f50d2bdadac8b439cd893ab68bd15c467837d436cc88",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv": "24e29c8447da7ec6099099c2c52dddf7cad6c9d661629d24f2a7bb337632e28a",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv": "c985478605bfb68e1e4c030f6dba2d98aa6f557958645ea72c6fd5d80160c565",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv": "81f3cae5c814b058ca83b8f19800596c2077ea0335d5e6d65d8c7e9edce460e8",
+        "formal/../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv": "ebc1bb95c98121e28bf008069273d9f8c5862800c3cd0737527a47928f471b6c",
+        "formal/../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv": "5d885d37ed6467efca7da89a7c2a4af3bbbe855baa71a8b07a9c401a2fa76554",
+        "formal/../hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "formal/../hw/rtl/lib/cache/coherence_array.sv": "b066dfb3a9a23db2fcfb4244128fbc6553bc86b1fa31954808c6d8c89bc7f019",
+        "formal/../hw/rtl/lib/cache/coherence_grant_select.sv": "f722e4c74403bd71bad475405266b6bfccb697f0ee165bc12f272474fec4a034",
+        "formal/../hw/rtl/lib/cache/coherence_l1d.sv": "237c0720990b0a993cdb62cf5e4b859d5fed1a3fec3611b1733bf9f4b264c84d",
+        "formal/../hw/rtl/lib/cache/coherence_miss_credit.sv": "70da2e15e0c678125805e3935410eda96a9e9efc52e05146b342035f5ec2d18b",
+        "formal/../hw/rtl/lib/cache/coherence_pkg.sv": "a760e9315f9033d3f15bc12298471664446f5cb882a958e4dfcbb90e17355be3",
+        "formal/../hw/rtl/lib/cache/coherence_put_endpoint.sv": "0e4a26d1e19283fd400bd03876f3bcdb1451c9cdf667d78d8123456a6188af79",
+        "formal/../hw/rtl/lib/cache/coherence_read_flags.sv": "40384c37ddac5c049de95bbd5776b4e70e87fb8b1821169cc09902a0a4d77bcf",
+        "formal/../hw/rtl/lib/cache/coherence_read_owners.sv": "bed422b6c77b58096838c39598e7efd537ae7f5630b7e40ad57984cd502f4b46",
+        "formal/../hw/rtl/lib/cache/coherence_read_payload.sv": "a222b3561668ea350c7e98d53c192d2a1be9d53bc0fb3da8c98a272553ff8797",
+        "formal/../hw/rtl/lib/cache/coherence_read_select.sv": "59afb7283fd10e5f544655836db6c2d5c8098e65ffee9cbe13c11f027bd60796",
+        "formal/../hw/rtl/lib/cache/coherence_read_stream.sv": "5eb1c507ee54beb3d8a43f7e699c2e2c12308c45836b095f4d32e6980b41e2c6",
+        "formal/../hw/rtl/lib/cache/coherence_request_endpoint.sv": "4c60a37f533f91f2789073309ef5a69a16ac140017af64586ff04243ed67f156",
+        "formal/../hw/rtl/lib/cache/coherence_store_buffer.sv": "5a0662520ea66987d05bf366df23c06c7ce907895a259004905143a98e705940",
+        "formal/../hw/rtl/lib/cache/coherence_types.svh": "0c7fab4cfdfab185402aef4ea5a691a7f3c02b66fd878bba960bf05961760df5",
+        "formal/../hw/rtl/lib/ram/mwp_dist_ram.sv": "66adf14dae1f955e8ed50d4d92b8533812e09bd86abeb6accd0e0d49bb9a8dbc",
+        "formal/../hw/rtl/lib/ram/sdp_block_ram.sv": "2aec405b61ca1cc124fb4175f1921b06ecb431339bcc9a6bc61fef2bd3661d73",
+        "formal/../hw/rtl/lib/ram/sdp_dist_ram.sv": "674f39678f5663433af26738e785c240f02786cc0135f37b70b5d482d5efdcbb",
+        "formal/../hw/rtl/lib/ram/sdp_packed_tag_uram.sv": "ba3fd941d192b0d1e255d4861395dfb1b33183c5db06837b09f77fc045adfbad",
+        "formal/../hw/rtl/lib/ram/sdp_ram_byte_en.sv": "7ab7743510bd5c455d54808c0500b1e3a4441f2b1a06d056de2819a63ed3558b",
+        "formal/coherence_store_boundary.sby": "bbd63ecba0f3b7118af2dc72555c08f773c71c2a29e44c728a5c2adcdbea4681",
+        "formal/coherence_store_boundary_formal.sv": "df9fd7692205f2fe7d00663b92e7f418b77a4b3d2ecbc63aab179f5a2c4ccec8",
+        "formal/free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6"
+      }
+    }
+  }
+}

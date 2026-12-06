@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_arrival_cover]": {
+    "seconds": 272.76,
+    "source": "local-dispatch-repair"
+  }
+}

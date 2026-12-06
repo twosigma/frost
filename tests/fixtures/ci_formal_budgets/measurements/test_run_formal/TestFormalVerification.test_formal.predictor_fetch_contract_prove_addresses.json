@@ -1,0 +1,19 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_addresses]": {
+    "seconds": 31.08,
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 31.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 442204160,
+        "as_run_allowance_seconds": 120,
+        "run": "v1-formal-008"
+      },
+      {
+        "seconds": 22.353,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
+  }
+}

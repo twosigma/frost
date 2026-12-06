@@ -40,7 +40,7 @@ RS_TYPE_WIDTH = 3
 PERF_TOP_COUNTER_COUNT = 42
 PERF_WRAPPER_COUNTER_COUNT = 64
 PERF_WRAPPER_BASE = PERF_TOP_COUNTER_COUNT
-PERF_CACHE_COUNTER_COUNT = 28
+PERF_CACHE_COUNTER_COUNT = 35
 PERF_CACHE_BASE = PERF_WRAPPER_BASE + PERF_WRAPPER_COUNTER_COUNT
 PERF_COUNTER_COUNT = PERF_CACHE_BASE + PERF_CACHE_COUNTER_COUNT
 
@@ -185,6 +185,13 @@ CACHE_PERF_EVENTS_FIELDS = [
     ("l2_hit_under_miss", 1),
     ("l2_slot_full_stall", 1),
     ("l2_conflict_stall", 1),
+    ("l2_wb_sent", 5),
+    ("l2_wb_valid", 5),
+    ("l2_wb_frozen", 5),
+    ("l2_wb_alloc", 1),
+    ("l2_prefetch_declined_wb", 1),
+    ("l2_prefetch_pause", 1),
+    ("l2_dma_accepted", 1),
     ("l2_write_fill", 1),
     ("l2_write_fill_outstanding", 5),
     ("l2_write_read_wait", 1),
@@ -659,7 +666,7 @@ async def test_cache_block_bounds_and_out_of_range_selects(dut: Any) -> None:
 
 @cocotb.test()
 async def test_l2_write_cost_counters(dut: Any) -> None:
-    """The L2's write-cost events land in the last four cache counters.
+    """The L2's original write-cost events keep indices 130 through 133.
 
     The fill and wait pulses count events, the outstanding-fill count adds
     its value each cycle, and the waiting level counts cycles. None of them
@@ -826,3 +833,48 @@ async def test_backend_width_limiter_counters(dut: Any) -> None:
 
     assert await _read_counter(dut, PERF_MEM_RS_TWO_READY_ONE_ISSUED) == 3
     assert await _read_counter(dut, PERF_CDB_OVERSUBSCRIBED) == 2
+
+
+@cocotb.test()
+async def test_service_counter_sums_and_snapshots(dut: Any) -> None:
+    """Service levels add their multiplicity and event pulses add once."""
+    await _setup_test(dut)
+    fields = (
+        "wb_sent",
+        "wb_valid",
+        "wb_frozen",
+        "wb_alloc",
+        "prefetch_declined_wb",
+        "prefetch_pause",
+        "dma_accepted",
+    )
+    for values in ((1, 2, 1, 1, 0, 1, 1), (2, 2, 2, 0, 1, 1, 0), (0, 1, 0, 1, 1, 0, 1)):
+        _drive_cache_perf_events(
+            dut, {"l2_" + name: value for name, value in zip(fields, values)}
+        )
+        await _advance_cycle(dut)
+    await _finish_event_pipeline(dut)
+    await _capture_snapshot(dut)
+    for index, expected in enumerate((3, 5, 3, 2, 2, 2, 2), 134):
+        assert await _read_counter(dut, index) == expected
+    for index in range(106, 134):
+        assert await _read_counter(dut, index) == 0
+
+    # A second capture advances every service counter and retains all seven
+    # preceding values, including level sums greater than a single event.
+    extra = (2, 3, 2, 1, 0, 1, 1)
+    _drive_cache_perf_events(
+        dut, {"l2_" + name: value for name, value in zip(fields, extra)}
+    )
+    await _advance_cycle(dut)
+    await _finish_event_pipeline(dut)
+    await _capture_snapshot(dut)
+    baseline = (3, 5, 3, 2, 2, 2, 2)
+    for index, (before, increment) in enumerate(zip(baseline, extra), 134):
+        assert await _read_counter(dut, index) == before + increment
+    dut.i_perf_cache_previous_select.value = 1
+    for index, expected in enumerate(baseline, 134):
+        assert await _read_counter(dut, index) == expected
+    dut.i_perf_cache_previous_select.value = 0
+    for index, (before, increment) in enumerate(zip(baseline, extra), 134):
+        assert await _read_counter(dut, index) == before + increment

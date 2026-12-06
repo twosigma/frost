@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_exec_mask_cover]": {
+    "seconds": 81.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 75,
+        "source": "recorded-local"
+      }
+    ]
+  }
+}

@@ -3,14 +3,22 @@ bmc queue_source
 prove_queue_source queue_source
 continuity
 cover
+width_prove width
+width_cover width
 
 [options]
+width_prove: timeout 300
+width_prove: mode prove
+width_prove: aigsmt boolector
+width_cover: timeout 180
+width_cover: mode cover
+width_cover: depth 12
 prove_queue_source: timeout 840
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
-bmc: timeout 840
+bmc: timeout 1320
 continuity: timeout 1320
-cover: timeout 60
+cover: timeout 90
 bmc: mode bmc
 bmc: depth 12
 bmc: aigsmt boolector
@@ -21,6 +29,8 @@ cover: mode cover
 cover: depth 10
 
 [engines]
+width_prove: abc pdr
+width_cover: smtbmc boolector
 cover: smtbmc boolector
 bmc: abc bmc3 -c
 continuity: abc bmc3 -c
@@ -28,6 +38,7 @@ prove_queue_source: abc pdr
 
 [script]
 cover: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
+width: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_FETCH_WIDTH_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 queue_source: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DFETCH_QUEUE_SOURCE_CHECKS riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 continuity: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DIF_CONTINUITY_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 hierarchy -top if_prediction_walk_past_formal
@@ -37,14 +48,17 @@ setattr -unset keep *
 setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
 prep -flatten -top if_prediction_walk_past_formal
-cover: select -assert-count 8 t:$check r:FLAVOR=assert %i
-queue_source: select -assert-count 10 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 9 t:$check r:FLAVOR=assert %i
+queue_source: select -assert-count 11 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 queue_source: select -assert-count 7 t:$check r:FLAVOR=cover %i
-continuity: select -assert-count 9 t:$check r:FLAVOR=assert %i
+continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
+width: select -assert-count 12 t:$check r:FLAVOR=assert %i
+width: select -assert-count 1 t:$check r:FLAVOR=assume %i
+width: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 # Establish the queue representation independently, then reuse it for all
-# eight original walk-past assertions with their original depth and inputs.
+# nine walk-past assertions with their original depth and inputs.
 queue_source: select -assert-count 1 t:$check r:FLAVOR=assume %i
 queue_source: select -set queue_invariant c:p_queue_source_on_use
 queue_source: select -assert-count 1 @queue_invariant t:$check %i r:FLAVOR=assert %i
@@ -52,7 +66,7 @@ prove_queue_source: chformal -assert -remove t:$check r:FLAVOR=assert %i @queue_
 bmc: chformal -assert2assume @queue_invariant
 bmc: select -assert-count 2 t:$check r:FLAVOR=assume %i
 bmc: select -set obligations c:u_if_stage.p_false_btb_* c:u_if_stage.p_wp_*
-bmc: select -assert-count 8 @obligations t:$check %i r:FLAVOR=assert %i
+bmc: select -assert-count 9 @obligations t:$check %i r:FLAVOR=assert %i
 bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i @obligations %d
 queue_source: chformal -cover -remove
 

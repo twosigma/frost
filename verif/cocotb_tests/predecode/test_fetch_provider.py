@@ -85,6 +85,7 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_line_after_ok.value = 1
     dut.i_retarget.value = 0
     dut.i_fetch_replay_consume.value = 0
+    dut.i_need_word1.value = 0
     dut.i_pipeline_stall.value = 0
     dut.i_l1i_miss_outstanding.value = 0
     dut.i_line_req_ready.value = 0
@@ -184,20 +185,40 @@ async def _wait_window(dut: Any, addr: int) -> None:
     want0 = _word_at(base)
     want1 = _word_at(base + 4)
     want = (want1 << 32) | want0
+    mask = _window_mask(base)
     for _ in range(TIMEOUT):
         await FallingEdge(dut.i_clk)
-        if int(dut.o_instr_valid.value) == 1 and int(dut.o_instr.value) == want:
+        if int(dut.o_instr_valid.value) == 1 and (int(dut.o_instr.value) & mask) == (
+            want & mask
+        ):
             _check_window(dut, addr)
             return
     raise AssertionError(f"window for 0x{addr:08x} never presented")
 
 
+def _is_short(base: int) -> bool:
+    """Return whether the window is short: the last word of a 32-byte line."""
+    return (base & 0x1C) == 0x1C
+
+
+def _window_mask(base: int) -> int:
+    return 0xFFFF_FFFF if _is_short(base) else (1 << 64) - 1
+
+
 def _check_window(dut: Any, addr: int) -> None:
-    """Assert the presented window is the two words at addr (word-aligned)."""
+    """Assert the presented window is the two words at addr (word-aligned).
+
+    A short window (the last word of a line) carries word 0 only: it may
+    publish before word 1's line lands, so word 1 and its sideband are
+    unchecked (the front end never uses them).
+    """
     base = addr & ~0x3
+    short = _is_short(base)
     want0 = _word_at(base)
     want1 = _word_at(base + 4)
     got = int(dut.o_instr.value)
+    if short:
+        got = (got & 0xFFFF_FFFF) | (want1 << 32)
     assert got == ((want1 << 32) | want0), (
         f"window @0x{addr:08x}: got 0x{got:016x} want 0x{((want1 << 32) | want0):016x}"
     )
@@ -206,6 +227,8 @@ def _check_window(dut: Any, addr: int) -> None:
     want_sb = (_GENERATOR.make_sideband(want1) << width) | _GENERATOR.make_sideband(
         want0
     )
+    if short:
+        sb = (sb & ((1 << width) - 1)) | (want_sb & ~((1 << width) - 1))
     hex_digits = (2 * width + 3) // 4
     assert sb == want_sb, (
         f"sideband @0x{addr:08x}: got 0x{sb:0{hex_digits}x} "
@@ -237,9 +260,17 @@ def _check_window(dut: Any, addr: int) -> None:
         want_metadata = (metadata1 << 4) | metadata0
         want_pairability = (pairability1 << 2) | pairability0
         want_slot2_start = (slot2_start1 << 1) | slot2_start0
-    assert int(dut.o_pc_metadata_by_parity.value) == want_metadata
-    assert int(dut.o_pc_pairability_by_parity.value) == want_pairability
-    assert int(dut.o_slot2_start_valid_lo_by_parity.value) == want_slot2_start
+    got_metadata = int(dut.o_pc_metadata_by_parity.value)
+    got_pairability = int(dut.o_pc_pairability_by_parity.value)
+    got_slot2_start = int(dut.o_slot2_start_valid_lo_by_parity.value)
+    if short:
+        # A short window's word 0 is odd: only the odd (upper) halves are defined.
+        got_metadata = (got_metadata & 0xF0) | (want_metadata & 0x0F)
+        got_pairability = (got_pairability & 0xC) | (want_pairability & 0x3)
+        got_slot2_start = (got_slot2_start & 0x2) | (want_slot2_start & 0x1)
+    assert got_metadata == want_metadata
+    assert got_pairability == want_pairability
+    assert got_slot2_start == want_slot2_start
 
     served_word = (addr >> 2) & 0x3FFF_FFFF
     assert int(dut.o_served_word.value) == served_word
@@ -813,3 +844,44 @@ async def test_served_tags_preserve_full_virtual_pc(dut: Any) -> None:
     else:
         raise AssertionError("upper-VA served tag was truncated")
     assert int(dut.o_served_word.value) != low_pc >> 2
+
+
+@cocotb.test()
+async def test_invalidate_and_retarget_suppress_abandoned_fills(dut: Any) -> None:
+    """Invalidate and retarget cycles must not launch fills for the abandoned ask."""
+    await _setup(dut)
+    reqs: list[int] = []
+    cocotb.start_soon(_line_slave(dut, latency=4, log=reqs))
+
+    old_pc = DDR_BASE + 0x100
+    new_pc = DDR_BASE + 0x200
+    _drive_pc(dut, old_pc)
+    await _wait_window(dut, old_pc)
+    # Wait until the next-line prefetch (0x120) also completes so both slots are idle.
+    for _ in range(20):
+        await FallingEdge(dut.i_clk)
+        if int(dut.fill_busy_q.value) == 0:
+            break
+    assert int(dut.fill_busy_q.value) == 0
+    reqs.clear()
+
+    # Invalidate while ask_pa0_q holds old_pc: must clear slots without starting a fill.
+    dut.i_invalidate.value = 1
+    await FallingEdge(dut.i_clk)
+    assert int(dut.fill_busy_q.value) == 0
+
+    # On the next cycle, retarget to new_pc while ask_pa0_q still holds old_pc:
+    # must suppress any fill for old_pc and load new_pc instead.
+    dut.i_invalidate.value = 0
+    dut.i_retarget.value = 1
+    _drive_pc(dut, new_pc)
+    await FallingEdge(dut.i_clk)
+    assert int(dut.fill_busy_q.value) == 0
+
+    dut.i_retarget.value = 0
+    await _wait_window(dut, new_pc)
+    assert old_pc not in reqs, f"abandoned line {old_pc:#x} was fetched: {reqs}"
+    assert (old_pc + LINE_BYTES) not in reqs, (
+        f"abandoned prefetch {old_pc + LINE_BYTES:#x} was fetched: {reqs}"
+    )
+    assert new_pc in reqs

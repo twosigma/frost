@@ -1,0 +1,17 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair_direct]": {
+    "seconds": 15.663,
+    "source": "local-complete-fetch-windows",
+    "observations": [
+      {
+        "seconds": 15.0,
+        "source": "recorded-local-main"
+      },
+      {
+        "seconds": 13.96,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 254611456
+      }
+    ]
+  }
+}

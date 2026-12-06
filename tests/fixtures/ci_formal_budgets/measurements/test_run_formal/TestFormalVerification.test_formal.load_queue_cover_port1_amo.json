@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_port1_amo]": {
+    "seconds": 161,
+    "source": "local-proof-additions"
+  }
+}

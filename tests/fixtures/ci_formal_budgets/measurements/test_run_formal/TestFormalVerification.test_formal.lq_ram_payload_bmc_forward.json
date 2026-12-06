@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_ram_payload_bmc_forward]": {
+    "seconds": 10.95,
+    "source": "ci-46098319719"
+  }
+}

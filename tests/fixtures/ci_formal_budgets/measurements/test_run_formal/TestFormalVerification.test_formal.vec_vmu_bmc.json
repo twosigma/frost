@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_bmc]": {
+    "seconds": 1840.53,
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 776.1,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

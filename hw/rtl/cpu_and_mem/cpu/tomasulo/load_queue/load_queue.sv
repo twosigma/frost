@@ -4416,7 +4416,8 @@ module load_queue #(
 `endif
 
   // ===========================================================================
-  // Range-ordering holds against the vector memory table
+  // Range-ordering holds against the vector memory table. NC/IO addresses
+  // can alias a cached PPN, so they wait for every older live entry.
   // ===========================================================================
   vec_hold_rows #(
       .DEPTH(DEPTH)
@@ -4425,7 +4426,7 @@ module load_queue #(
       .i_rst      (!i_rst_n),
       .i_valid    (lq_valid),
       .i_tag_flat (lq_rob_tag_flat),
-      .i_atomic   (lq_is_amo | lq_is_lr),
+      .i_atomic   (lq_is_amo | lq_is_lr | lq_is_mmio),
       .i_head_tag (i_rob_head_tag),
       .i_upd_valid(lq_addr_update_we),
       .i_upd_idx  (lq_addr_update_idx),

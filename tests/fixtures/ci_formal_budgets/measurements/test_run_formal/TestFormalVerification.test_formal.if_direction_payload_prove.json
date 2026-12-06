@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_direction_payload_prove]": {
+    "seconds": 0.76,
+    "source": "ci-46098319719"
+  }
+}

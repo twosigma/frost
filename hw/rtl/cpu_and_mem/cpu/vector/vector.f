@@ -32,6 +32,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_dispatch_legality.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_vmt.sv

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_prove_one_hart]": {
+    "seconds": 2.08,
+    "source": "ci-46807564232"
+  }
+}

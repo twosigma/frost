@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_rs_control_coh_rs_control_int_prove]": {
+    "seconds": 59.63,
+    "source": "local-issue-repair"
+  }
+}

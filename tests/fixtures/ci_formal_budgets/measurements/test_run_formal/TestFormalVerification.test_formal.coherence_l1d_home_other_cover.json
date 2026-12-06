@@ -1,0 +1,23 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_other_cover]": {
+    "seconds": 156.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 5264420864,
+    "as_run_allowance_seconds": 330,
+    "run": "merge-formal-006",
+    "observations": [
+      {
+        "seconds": 132,
+        "source": "local-l1d-home-merged",
+        "peak_bytes": 5214453760
+      },
+      {
+        "seconds": 146.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 5223141376,
+        "as_run_allowance_seconds": 360,
+        "run": "home-final-other-cover"
+      }
+    ]
+  }
+}

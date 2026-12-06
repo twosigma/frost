@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_index_cover]": {
+    "seconds": 336.42,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 271.4,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

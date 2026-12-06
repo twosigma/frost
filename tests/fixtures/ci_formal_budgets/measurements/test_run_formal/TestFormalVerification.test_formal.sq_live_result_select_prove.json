@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_live_result_select_prove]": {
+    "seconds": 1.93,
+    "source": "ci-46098319719"
+  }
+}

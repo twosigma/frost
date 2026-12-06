@@ -49,10 +49,15 @@ class Counts:
         return self.vector >= self.scalar
 
 
-def read_baseline(text: str) -> dict[Pair, Counts]:
-    """Read the frozen main measurements, also used as the workload roster."""
+BASELINE_SCHEMA = 3
+
+
+def read_baseline(
+    text: str, *, schema_version: int = BASELINE_SCHEMA
+) -> dict[Pair, Counts]:
+    """Read historical counts and admitted workloads used as the gate roster."""
     raw = json.loads(text)
-    if raw.get("schema_version") != 2:
+    if raw.get("schema_version") != schema_version:
         raise ValueError("unsupported vector performance baseline schema")
     widths = raw["measurements_by_vlen"]
     if set(widths) != {str(w) for w in WIDTHS}:
@@ -224,10 +229,37 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
     previous_text = _blob(root, revision, KNOWN_SLOWER)
     previous_baseline = _blob(root, revision, BASELINE)
     if previous_baseline is not None:
+        prior_schema = json.loads(previous_baseline).get("schema_version")
+        if prior_schema == 2 and BASELINE_SCHEMA == 3:
+            # Warmed measurements supersede the single-warmup schema-2 counts.
+            prior = read_baseline(previous_baseline, schema_version=2)
+            missing = prior.keys() - baseline.keys()
+            if missing:
+                raise ValueError(
+                    "initial measurements and workload coverage must be retained"
+                )
+            new_losses = {
+                pair for pair in baseline.keys() - prior.keys() if baseline[pair].loses
+            }
+            if new_losses:
+                raise ValueError(
+                    "new baseline workloads must strictly beat scalar: "
+                    f"{sorted(new_losses)}"
+                )
+            require_shrink(current, initial_exceptions(baseline))
+            return
         prior = read_baseline(previous_baseline)
         if any(baseline.get(pair) != counts for pair, counts in prior.items()):
             raise ValueError(
                 "initial measurements and workload coverage must be retained"
+            )
+        new_losses = {
+            pair for pair in baseline.keys() - prior.keys() if baseline[pair].loses
+        }
+        if new_losses:
+            raise ValueError(
+                "new baseline workloads must strictly beat scalar: "
+                f"{sorted(new_losses)}"
             )
     if previous_text is None:
         require_shrink(current, initial_exceptions(baseline))

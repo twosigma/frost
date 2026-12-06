@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_no_prepare_busy]": {
+    "seconds": 521.31,
+    "source": "local-dispatch-repair"
+  }
+}

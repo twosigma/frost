@@ -158,25 +158,26 @@ module coherence_d_arbiter #(
 `endif
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst && selected_q && i_valid[selected_port_q])
-      assert (o_payload == i_payload[selected_port_q]);
+      p_control_payload : assert (o_payload == i_payload[selected_port_q]);
     if (sim_reset_seen_q && !i_rst) begin
+      p_control_mask :
       assert (selected_ports_q == (selected_q ? PORTS'(1) << selected_port_q : PORTS'(0)));
       p_valid_select :
       assert (o_valid == (bypass_active ? found :
           (selected_q && (HOLD_VALID || i_valid[selected_port_q]))));
-      for (int port_idx = 0; port_idx < PORTS; port_idx++)
-      assert (later_q[port_idx] == (port_idx >= int'(next_q)));
+      p_control_later : assert (later_q == ({PORTS{1'b1}} << next_q));
       if (found)
+        p_control_pick :
         assert (pick_ports == PORTS'(1) << pick && pick_payload == i_payload[pick]);
-        else assert (pick_ports == '0);
+        else p_control_empty : assert (pick_ports == '0);
     end
   end
 `endif
 `ifdef COHERENCE_HOME_CONTROL
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
-      assert (int'(selected_port_q) < PORTS && int'(next_q) < PORTS);
-      if (!i_service_stop && selected_q) assert (i_valid[selected_port_q]);
+      p_control_indices : assert (int'(selected_port_q) < PORTS && int'(next_q) < PORTS);
+      if (!i_service_stop && selected_q) p_control_live : assert (i_valid[selected_port_q]);
     end
   end
 `endif

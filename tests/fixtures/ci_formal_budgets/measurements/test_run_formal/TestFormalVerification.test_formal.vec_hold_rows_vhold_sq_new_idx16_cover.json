@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_vhold_sq_new_idx16_cover]": {
+    "seconds": 11,
+    "source": "local-proof-additions"
+  }
+}

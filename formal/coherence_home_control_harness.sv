@@ -86,7 +86,10 @@ module coherence_home_control_harness #(
     DirtyFlush,
     DirtyInval
   } witness_case_t;
-  (* anyconst *) witness_case_t witness_case;
+  // Latch the scenario once at reset: read_slang leaves (* anyconst *) on an
+  // undriven wire, which free_undefined.ys turns into a per-cycle free input.
+  (* anyseq *) witness_case_t witness_case_in;
+  witness_case_t witness_case;
   logic witness_reset_seen = 1'b0;
   logic [1:0] witness_demands;
   logic [1:0] witness_releases;
@@ -121,6 +124,7 @@ module coherence_home_control_harness #(
     witness_reset_seen <= 1'b1;
     assume (i_rst == !witness_reset_seen);
     if (i_rst) begin
+      witness_case <= witness_case_in;
       witness_demands <= 0;
       witness_releases <= 0;
       witness_r_valid <= 0;

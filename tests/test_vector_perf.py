@@ -191,7 +191,7 @@ def write_policy(root: Path, known: dict[str, list[str]]) -> None:
     directory = root / BASELINE.parent
     directory.mkdir(parents=True, exist_ok=True)
     raw = {
-        "schema_version": 2,
+        "schema_version": 3,
         "measurements_by_vlen": {
             str(w): [
                 {"kernel": "loss", "scalar": 100, "vector": 120},
@@ -275,6 +275,141 @@ def test_rewriting_initial_counts_cannot_bypass_the_gate(tmp_path: Path) -> None
         check_history(before, root=tmp_path)
 
 
+@pytest.mark.parametrize("vector", (80, 100, 120))
+def test_new_workload_admission_requires_a_strict_win(
+    tmp_path: Path, vector: int
+) -> None:
+    """Retain old counts while admitting only new winners at every width."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    before = commit(tmp_path)
+    path = tmp_path / BASELINE
+    raw = json.loads(path.read_text())
+    for width in WIDTHS:
+        raw["measurements_by_vlen"][str(width)].append(
+            {"kernel": "new", "scalar": 100, "vector": vector}
+        )
+    path.write_text(json.dumps(raw))
+    if vector < 100:
+        check_history(before, root=tmp_path)
+    else:
+        with pytest.raises(ValueError, match="new baseline workloads must strictly"):
+            check_history(before, root=tmp_path)
+
+
+def test_schema_v2_base_resets_baseline_epoch_while_keeping_coverage(
+    tmp_path: Path,
+) -> None:
+    """Allow refreshed warmed counts from schema 2 while enforcing coverage."""
+    git(tmp_path, "init", "-q")
+    directory = tmp_path / BASELINE.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    v2_raw = {
+        "schema_version": 2,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 130, "vector": 120},
+            ]
+            for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(v2_raw))
+    (tmp_path / KNOWN_SLOWER).write_text(json.dumps({str(w): ["loss"] for w in WIDTHS}))
+    before = commit(tmp_path)
+
+    v3_raw = {
+        "schema_version": 3,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 100, "vector": 110},
+            ]
+            for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(v3_raw))
+    (tmp_path / KNOWN_SLOWER).write_text(
+        json.dumps({str(w): ["loss", "win"] for w in WIDTHS})
+    )
+    check_history(before, root=tmp_path)
+
+    # Dropped workload coverage still fails across the schema transition.
+    dropped = {
+        "schema_version": 3,
+        "measurements_by_vlen": {
+            str(w): [{"kernel": "loss", "scalar": 100, "vector": 120}] for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(dropped))
+    (tmp_path / KNOWN_SLOWER).write_text(json.dumps({str(w): ["loss"] for w in WIDTHS}))
+    with pytest.raises(ValueError, match="workload coverage must be retained"):
+        check_history(before, root=tmp_path)
+
+    # New workloads introduced during the schema transition must still strictly win.
+    added_loss = {
+        "schema_version": 3,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 100, "vector": 110},
+                {"kernel": "added", "scalar": 100, "vector": 110},
+            ]
+            for w in WIDTHS
+        },
+    }
+    (tmp_path / BASELINE).write_text(json.dumps(added_loss))
+    (tmp_path / KNOWN_SLOWER).write_text(
+        json.dumps({str(w): ["loss", "win", "added"] for w in WIDTHS})
+    )
+    with pytest.raises(ValueError, match="new baseline workloads must strictly"):
+        check_history(before, root=tmp_path)
+
+
+SHORT_STRING_KERNELS = tuple(
+    f"{kernel}_{length}"
+    for length in (16, 32, 64)
+    for kernel in (
+        "strlen",
+        "strchr_miss",
+        "strcpy",
+        "memcmp_equal",
+        "memcmp_first",
+        "memcmp_last",
+        "strchr_last",
+        "strchr_first",
+    )
+)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("kernel", SHORT_STRING_KERNELS)
+def test_short_string_regression_fails_the_gate(width: int, kernel: str) -> None:
+    """Require all 24 short rows and reject a tie without granting exceptions."""
+    roster = read_baseline((ROOT / BASELINE).read_text())
+    known = read_exceptions((ROOT / KNOWN_SLOWER).read_text(), roster)
+    short = {(name, width): roster[name, width] for name in SHORT_STRING_KERNELS}
+    assert all(not counts.loses for counts in short.values())
+    assert not short.keys() & known
+
+    lines = []
+    for ident, ((name, _), counts) in enumerate(short.items(), 1):
+        vector = counts.scalar if name == kernel else counts.vector
+        ratio = (vector * 1000 + counts.scalar // 2) // counts.scalar
+        lines.append(
+            f"PAIR {name} vlen={width} scalar={counts.scalar} vector={vector} "
+            f"ratio={ratio // 1000}.{ratio % 1000:03} id={ident} OK"
+        )
+    with pytest.raises(ValueError, match=f"new slower pair: {kernel}/VLEN{width}"):
+        check_output(
+            "\n".join([*lines, "<<PASS>>"]), width, baseline=short, exceptions=set()
+        )
+    with pytest.raises(ValueError, match="incomplete workload roster"):
+        check_output(
+            "\n".join([*lines[1:], "<<PASS>>"]), width, baseline=short, exceptions=set()
+        )
+
+
 def test_checked_in_exceptions_only_shrink() -> None:
     """Check the working policy against the supplied CI or local base."""
     check_history()
@@ -300,7 +435,16 @@ def test_each_width_is_collected_once_with_fixed_memory_and_seed(width: int) -> 
     assert env["FROST_RANDOM_START_SEED"] == ""
     assert env["FROST_RANDOM_START"] == "0"
     assert env["FROST_STARTUP_SWEEP"] == "0"
-    assert int(env["COCOTB_MAX_CYCLES"]) <= 2_000_000
+    budgets = json.loads(
+        (ROOT / "tests/fixtures/ci_real_program_budgets.json").read_text()
+    )
+    record = next(
+        record
+        for record in reversed(budgets["local_measurements"])
+        if record["program"] == name
+    )
+    minimum = (record["measured_cycles"]["bram"] * 11 + 4) // 5
+    assert int(env["COCOTB_MAX_CYCLES"]) == minimum
 
 
 @pytest.mark.parametrize("coverage", ("0", "1"))

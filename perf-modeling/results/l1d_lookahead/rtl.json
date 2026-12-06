@@ -1,0 +1,118 @@
+{
+  "160": {
+    "chase_dram": {
+      "bytes": 2048,
+      "cycles": 435826,
+      "instret": 24083
+    },
+    "chase_l2": {
+      "bytes": 2048,
+      "cycles": 109479,
+      "instret": 24082
+    },
+    "copy_steady_h1": {
+      "bytes": 1048576,
+      "cycles": 1556992,
+      "instret": 143381
+    },
+    "copy_steady_h2": {
+      "bytes": 1048576,
+      "cycles": 1677780,
+      "instret": 143381
+    },
+    "read_steady_h1": {
+      "bytes": 524288,
+      "cycles": 704128,
+      "instret": 139301
+    },
+    "read_steady_h2": {
+      "bytes": 524288,
+      "cycles": 699536,
+      "instret": 139301
+    },
+    "write_steady_h1": {
+      "bytes": 524288,
+      "capture": "supplemental L1D probe, group 0x304",
+      "cycles": 1317452,
+      "instret": 86047
+    },
+    "write_steady_h2": {
+      "bytes": 524288,
+      "capture": "supplemental L1D probe, group 0x304",
+      "cycles": 1531991,
+      "instret": 86047
+    }
+  },
+  "80": {
+    "chase_dram": {
+      "bytes": 2048,
+      "cycles": 272464,
+      "instret": 24083
+    },
+    "chase_l2": {
+      "bytes": 2048,
+      "cycles": 108969,
+      "instret": 24082
+    },
+    "copy_clean": {
+      "bytes": 131072,
+      "cycles": 139326,
+      "instret": 17941
+    },
+    "copy_dirty": {
+      "bytes": 131072,
+      "cycles": 150160,
+      "instret": 17941
+    },
+    "copy_steady_h1": {
+      "bytes": 1048576,
+      "cycles": 1138594,
+      "instret": 143381
+    },
+    "copy_steady_h2": {
+      "bytes": 1048576,
+      "cycles": 1147695,
+      "instret": 143381
+    },
+    "read_clean": {
+      "bytes": 65536,
+      "cycles": 100575,
+      "instret": 17445
+    },
+    "read_dirty": {
+      "bytes": 65536,
+      "cycles": 124045,
+      "instret": 17445
+    },
+    "read_steady_h1": {
+      "bytes": 524288,
+      "cycles": 731330,
+      "instret": 139301
+    },
+    "read_steady_h2": {
+      "bytes": 524288,
+      "cycles": 725120,
+      "instret": 139301
+    },
+    "write_clean": {
+      "bytes": 65536,
+      "cycles": 86652,
+      "instret": 10783
+    },
+    "write_dirty": {
+      "bytes": 65536,
+      "cycles": 119980,
+      "instret": 10783
+    },
+    "write_steady_h1": {
+      "bytes": 524288,
+      "cycles": 829759,
+      "instret": 86047
+    },
+    "write_steady_h2": {
+      "bytes": 524288,
+      "cycles": 957603,
+      "instret": 86047
+    }
+  }
+}

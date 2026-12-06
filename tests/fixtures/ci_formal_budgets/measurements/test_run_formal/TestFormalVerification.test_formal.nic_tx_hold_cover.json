@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_tx_hold_cover]": {
+    "seconds": 72.39,
+    "source": "ci-46098319719"
+  }
+}

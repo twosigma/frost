@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_bmc_depth6]": {
+    "seconds": 1122.96,
+    "source": "local-issue-repair"
+  }
+}

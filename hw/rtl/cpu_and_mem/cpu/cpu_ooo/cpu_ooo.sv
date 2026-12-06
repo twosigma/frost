@@ -142,7 +142,7 @@ module cpu_ooo #(
     output logic o_fetch_fault1_page,
     output logic o_fetch_line_after_ok,  // the line after word 0's line is physically next
     output logic o_fetch_redirect,  // registered: retarget the low-BRAM presenter's stale request
-    output logic o_fetch_cached_retarget,  // registered: redirect or FENCE-class flush
+    output logic o_fetch_cached_retarget,  // registered: redirect, flush, or boundary entry reload
     input logic [63:0] i_instr,  // 64-bit fetch: {next_word, current_word}
     // i_instr's sources kept apart: the low BRAM's words in physical bank
     // order ({odd, even}), the cached provider's {next, current} window, and
@@ -175,6 +175,8 @@ module cpu_ooo #(
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_high,
     input logic [riscv_pkg::XLEN-3:0] i_served_prev_word_high,
     input logic i_served_prev_word_valid_high,
+    // Word-1 bytes or fault, certified with the registered served identity.
+    input logic i_instr_word1_ready = 1'b0,
     // Fetch window valid (see if_stage). Low BRAM may withhold it for a
     // metadata fallback miss or a captured-response publication hold.
     input logic i_instr_valid,
@@ -191,6 +193,8 @@ module cpu_ooo #(
     // Live provider response consumed or captured by IF this cycle. Slow low-
     // BRAM responses use this to distinguish publication from a squash.
     output logic o_fetch_live_claim,
+    // Require both words at a boundary; captured with the physical request.
+    output logic o_fetch_need_word1,
     // Front-end stall (pipeline_ctrl.stall) for the fetch providers. The
     // low-BRAM path holds publication on a registered copy, because IF
     // captures the live window on the first stall cycle and replays it once.
@@ -456,6 +460,14 @@ module cpu_ooo #(
   // Live checkpoints whose branch or JALR is unresolved (ooo_pipeline_control).
   logic [riscv_pkg::NumCheckpoints-1:0] checkpoint_unresolved;
 
+  // Frontend backpressure may follow fatal stop by one edge. Retirement
+  // and new data-side requests remain gated by i_fatal_stop directly.
+  (* dont_touch = "true" *) logic frontend_fatal_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) frontend_fatal_q <= 1'b0;
+    else frontend_fatal_q <= i_fatal_stop;
+  end
+
   ooo_pipeline_control #(
       .QUEUED_FRONTEND(DECODED_QUEUE_DEPTH != 0),
       .XLEN(XLEN)
@@ -473,7 +485,7 @@ module cpu_ooo #(
       .i_mret_taken(xret_taken),
       .i_trap_target(trap_target),
       .i_dispatch_stall(dispatch_stall),
-      .i_frontend_resource_stall(decoded_queue_full || i_fatal_stop),
+      .i_frontend_resource_stall(decoded_queue_full || frontend_fatal_q),
       .i_csr_wb_pending(csr_wb_pending),
       .i_branch_resolved_correct(branch_resolved_correct),
       .i_branch_resolved_checkpoint_id(branch_resolved_checkpoint_id),
@@ -931,6 +943,7 @@ module cpu_ooo #(
       .i_served_prev_word_high,
       .i_served_prev_word_valid_high,
       .i_instr_valid,
+      .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
       .i_instr_fault1,
@@ -938,6 +951,7 @@ module cpu_ooo #(
       .i_served_high,
       .o_fetch_replay_consume,
       .o_fetch_live_claim,
+      .o_fetch_need_word1,
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,
@@ -1194,7 +1208,7 @@ module cpu_ooo #(
   // vec_lmul_legality's classes of the dispatch slot-1 instruction, and
   // slot 2's vector-encoding flag for dispatch's slot-2 interlock
   logic [3:0] dispatch_vec_lmul_illegal;
-  logic [2:0] dispatch_vec_exception_checks;
+  logic dispatch_vec_restart_forbidden;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
@@ -1234,10 +1248,11 @@ module cpu_ooo #(
   logic [XLEN-1:0] vec_l0_inval_addr;
   logic vec_vmu_fatal;
   logic [riscv_pkg::PhysAddrBits-1:0] vec_vmu_fatal_addr;
-  // The vector unit's hold for its nearly full issue queue, and the commit
-  // hold made from it (see vec_commit_hold's assignment).
+  // Queue pressure qualified by the current head's VIQ use, and its
+  // ROB-facing commit-hold alias.
   logic vec_queue_commit_hold, vec_commit_hold;
   logic vec_idle;
+  logic [1:0] vec_csr_pending;
   logic vec_vstart_nonzero, vec_vxsat_set, vec_vtox_commit;
   // FP exception flags of a committed vector instruction's active elements,
   // one registered pulse when the engine finishes it, sent only if one is set
@@ -1407,20 +1422,20 @@ module cpu_ooo #(
       // flag beside the shadow slice, from each producer copy's own packet
       logic [3:0] producer_vlc, producer_vlc_next, producer_vlc_next_go, producer_vlc_next_hold;
       logic [3:0] queue_vlc, queue_vlc_next;
-      logic [2:0] producer_vec_exc, producer_vec_exc_next;
-      logic [2:0] producer_vec_exc_next_go, producer_vec_exc_next_hold;
-      logic [2:0] queue_vec_exc;
+      logic producer_vec_exc, producer_vec_exc_next;
+      logic producer_vec_exc_next_go, producer_vec_exc_next_hold;
+      logic queue_vec_exc;
       /* verilator lint_off UNUSEDSIGNAL */
-      logic [2:0] queue_vec_exc_next;
+      logic queue_vec_exc_next;
       /* verilator lint_on UNUSEDSIGNAL */
-      assign producer_vec_exc = riscv_pkg::vector_exception_checks(decoded_packet, VECTOR);
-      assign producer_vec_exc_next = riscv_pkg::vector_exception_checks(
+      assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
+      assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
           decoded_packet_next, VECTOR);
-      assign producer_vec_exc_next_go = riscv_pkg::vector_exception_checks(
+      assign producer_vec_exc_next_go = riscv_pkg::vector_restart_forbidden(
           decoded_packet_next_go, VECTOR);
-      assign producer_vec_exc_next_hold = riscv_pkg::vector_exception_checks(
+      assign producer_vec_exc_next_hold = riscv_pkg::vector_restart_forbidden(
           decoded_packet_next_hold, VECTOR);
-      assign dispatch_vec_exception_checks = queue_vec_exc;
+      assign dispatch_vec_restart_forbidden = queue_vec_exc;
       logic producer_s2_vec, producer_s2_vec_next;
       logic producer_s2_vec_next_go, producer_s2_vec_next_hold;
       /* verilator lint_off UNUSEDSIGNAL */
@@ -1708,7 +1723,7 @@ module cpu_ooo #(
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
-          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4),
+          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2),
           .SPLIT_SHADOW_STALL(1'b1),
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
@@ -1823,7 +1838,7 @@ module cpu_ooo #(
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && !i_rst && queue_valid) begin
           p_queue_exception_classes_exact :
-          assert (queue_vec_exc == riscv_pkg::vector_exception_checks(queue_packet, VECTOR));
+          assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));
         end
       end
       // The shadow moves whole words, so its legality and slot-2 vector bits
@@ -2021,7 +2036,7 @@ module cpu_ooo #(
       assign decoded_queue_indirect_pending = 1'b0;
       assign decoded_queue_valid = 1'b0;
       assign dispatch_slot1_rs_select = '0;
-      assign dispatch_vec_exception_checks = '0;
+      assign dispatch_vec_restart_forbidden = '0;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
       vec_lmul_legality u_vlc (
@@ -2053,20 +2068,74 @@ module cpu_ooo #(
   assign dbg_pd_valid_q = pd_valid_q;
   assign dbg_id_valid   = id_valid;
 
-  // Pause decoupled F0 fetch-ahead once an unconditional trap or xRET is live
-  // in ID: every sequential instruction after it is dead wrong-path and will
-  // be flushed by either an older redirect or this instruction itself.
+  // Pause decoupled F0 fetch-ahead once an unconditional trap, xRET, or
+  // fence-class instruction (FENCE.I, SFENCE.VMA, satp, or writing mstatus /
+  // sstatus) is accepted into PD or is live in ID: every sequential
+  // instruction after it is dead wrong-path and will be flushed by either an
+  // older redirect or this instruction itself.
+  logic [6:0] if_s1_opcode;
+  logic [2:0] if_s1_funct3;
+  logic [4:0] if_s1_rs1;
+  logic [11:0] if_s1_funct12;
+  logic [6:0] if_s1_funct7;
+  logic if_s1_csr_write_intent;
+  logic if_s1_uncond_flush;
+  logic if_s1_trap_hold_set;
+  assign if_s1_opcode = from_if_to_pd.effective_instr[6:0];
+  assign if_s1_funct3 = from_if_to_pd.effective_instr[14:12];
+  assign if_s1_rs1 = from_if_to_pd.effective_instr[19:15];
+  assign if_s1_funct12 = from_if_to_pd.effective_instr[31:20];
+  assign if_s1_funct7 = from_if_to_pd.effective_instr[31:25];
+  assign if_s1_csr_write_intent = (if_s1_funct3[1:0] == 2'b01) || (if_s1_rs1 != 5'b0);
+  assign if_s1_uncond_flush = from_if_to_pd.fetch_fault ||
+      (from_if_to_pd.sel_compressed ?
+          ((from_if_to_pd.raw_parcel == 16'h9002) || from_if_to_pd.rvc_extra_predecoded[22]) :
+          (((if_s1_opcode == riscv_pkg::OPC_MISC_MEM) && (if_s1_funct3 == 3'b001)) ||
+           ((if_s1_opcode == riscv_pkg::OPC_CSR) && (if_s1_funct3 == 3'b000) &&
+            ((if_s1_funct12 == 12'h000) || (if_s1_funct12 == 12'h001) ||
+             (if_s1_funct12 == 12'h302) || (if_s1_funct12 == 12'h102) ||
+             (if_s1_funct12 == 12'h7B2) || (if_s1_funct7 == 7'b0001001) ||
+             (if_s1_funct7 == 7'b0001011))) ||
+           ((if_s1_opcode == riscv_pkg::OPC_CSR) && (if_s1_funct3[1:0] != 2'b00) &&
+            ((if_s1_funct12 == riscv_pkg::CsrSatp) ||
+             (if_s1_csr_write_intent &&
+              ((if_s1_funct12 == riscv_pkg::CsrMstatus) ||
+               (if_s1_funct12 == riscv_pkg::CsrSstatus)))))));
+  assign if_s1_trap_hold_set = !pipeline_ctrl.stall && !from_if_to_pd.sel_nop && if_s1_uncond_flush;
+
+  logic id_slot1_csr_write_intent;
+  logic id_slot2_csr_write_intent;
+  logic id_slot1_trans_csr;
+  logic id_slot2_trans_csr;
   logic id_slot1_uncond_trap;
   logic id_slot2_uncond_trap;
   logic id_trap_hold_valid;
+  assign id_slot1_csr_write_intent =
+      (decoded_packet.instruction.funct3[1:0] == 2'b01) ||
+      (decoded_packet.instruction.source_reg_1 != 5'b0);
+  assign id_slot2_csr_write_intent =
+      (decoded_packet_2.instruction.funct3[1:0] == 2'b01) ||
+      (decoded_packet_2.instruction.source_reg_1 != 5'b0);
+  assign id_slot1_trans_csr = decoded_packet.is_csr_instruction &&
+      ((decoded_packet.csr_address == riscv_pkg::CsrSatp) ||
+       (id_slot1_csr_write_intent &&
+        ((decoded_packet.csr_address == riscv_pkg::CsrMstatus) ||
+         (decoded_packet.csr_address == riscv_pkg::CsrSstatus))));
+  assign id_slot2_trans_csr = decoded_packet_2.is_csr_instruction &&
+      ((decoded_packet_2.csr_address == riscv_pkg::CsrSatp) ||
+       (id_slot2_csr_write_intent &&
+        ((decoded_packet_2.csr_address == riscv_pkg::CsrMstatus) ||
+         (decoded_packet_2.csr_address == riscv_pkg::CsrSstatus))));
   assign id_slot1_uncond_trap = decoded_packet.is_real &&
       (decoded_packet.is_illegal_instruction || decoded_packet.is_fetch_fault ||
        decoded_packet.is_mret || decoded_packet.is_sret || decoded_packet.is_dret ||
+       decoded_packet.is_fence_i || id_slot1_trans_csr ||
        (decoded_packet.instruction_operation == riscv_pkg::ECALL) ||
        (decoded_packet.instruction_operation == riscv_pkg::EBREAK));
   assign id_slot2_uncond_trap = decoded_packet_2.is_real &&
       (decoded_packet_2.is_illegal_instruction || decoded_packet_2.is_fetch_fault ||
        decoded_packet_2.is_mret || decoded_packet_2.is_sret || decoded_packet_2.is_dret ||
+       decoded_packet_2.is_fence_i || id_slot2_trans_csr ||
        (decoded_packet_2.instruction_operation == riscv_pkg::ECALL) ||
        (decoded_packet_2.instruction_operation == riscv_pkg::EBREAK));
   assign id_trap_hold_valid = (DECODED_QUEUE_DEPTH != 0) ? pd_valid_q : direct_id_valid_preflush;
@@ -2074,10 +2143,11 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       fetch_trap_hold_q <= 1'b0;
-    end else if (flush_pipeline || trap_ctrl.trap_taken || trap_ctrl.mret_taken ||
-                 fence_i_flush || pd_redirect) begin
+    end else if (flush_pipeline || pipeline_ctrl.flush || trap_ctrl.trap_taken ||
+                 trap_ctrl.mret_taken || fence_i_flush || pd_redirect) begin
       fetch_trap_hold_q <= 1'b0;
-    end else if (id_trap_hold_valid && (id_slot1_uncond_trap || id_slot2_uncond_trap)) begin
+    end else if (if_s1_trap_hold_set ||
+                 (id_trap_hold_valid && (id_slot1_uncond_trap || id_slot2_uncond_trap))) begin
       fetch_trap_hold_q <= 1'b1;
     end
   end
@@ -2451,17 +2521,13 @@ module cpu_ooo #(
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
   logic device_read_shield_q;
-  // The vector unit raises vec_queue_commit_hold to keep vector arithmetic out
-  // of its nearly full issue queue, and the ROB's commit hold applies it to
-  // every commit. It does not apply to the access under the device shield,
-  // which is the ROB head: a scalar access enters no vector queue, and
-  // nothing that retires beside it in slot 2 is vector arithmetic or
-  // configuration. The access launches and commits, and an interrupt its
-  // shield defers follows it, without waiting for a long vector instruction.
-  // When the registered commit shows the access's own commit, the shield
-  // stays up for one more cycle while the next instruction is at the head,
-  // and the hold applies to that instruction again.
-  assign vec_commit_hold = vec_queue_commit_hold && !(device_read_shield_q && !rob_commit_valid);
+  // The vector unit qualifies queue pressure with its head consumer flag.
+  // Scalar retirement and device service retain the ordinary ROB permission
+  // checks; only arithmetic that enters the VIQ waits for queue capacity.
+  // A shielded scalar access therefore needs no separate queue exemption.
+  // The next head's consumer flag applies even while the preceding access's
+  // registered commit keeps the device shield up for its final cycle.
+  assign vec_commit_hold = vec_queue_commit_hold;
   // An armed interrupt take holds the next device access while the shield is
   // down. Without it, a device access a few instructions behind a store (two
   // device stores, or a cached store and then a device read) re-raises the
@@ -3284,7 +3350,7 @@ module cpu_ooo #(
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
       .REGISTERED_QUEUE_CLASSES(VECTOR && DECODED_QUEUE_DEPTH > 0),
-      .QUEUED_EXCEPTION_CLASSES(DECODED_QUEUE_DEPTH > 0),
+      .QUEUED_RESTART_CHECK(DECODED_QUEUE_DEPTH > 0),
       // The int_rf_dispatch_* reads below also feed the RAT's regfile-data
       // inputs, which is the contract RAW_INT_RF_VALUES needs.
       .RAW_INT_RF_VALUES(1'b1)
@@ -3294,7 +3360,7 @@ module cpu_ooo #(
       .i_vec_restart_ok(vec_restart_ok),
       .i_slot1_rs_select(dispatch_slot1_rs_select),
       .i_vec_lmul_illegal(dispatch_vec_lmul_illegal),
-      .i_vec_exception_checks(dispatch_vec_exception_checks),
+      .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
       .i_clk,
@@ -4659,8 +4725,8 @@ module cpu_ooo #(
   // CSR File
   // ===========================================================================
   // CSR instructions execute at commit, one at a time: the ROB serializer
-  // holds the CSR at the head and raises csr_start, csr_done_ack answers a
-  // cycle later (below), and the ROB retires the CSR. csr_file then reads and
+  // holds the CSR at the head and raises csr_start. csr_done_ack answers a
+  // cycle later unless a vector CSR effect is pending, then the ROB retires it. csr_file then reads and
   // writes the CSR from the registered commit bus (csr_commit_fire).
 
   // CSR write data: for register ops (CSRRW/CSRRS/CSRRC), the ALU shim
@@ -5232,15 +5298,34 @@ module cpu_ooo #(
       .i_line_resp_rdata(i_walk_line_resp_rdata)
   );
 
-  // CSR acknowledgment waits for committed vector effects. With the unit
-  // idle it arrives one cycle after csr_start: csr_start fires in
-  // cycle N (the ROB serializer enters SERIAL_CSR_EXEC at its end) and
-  // csr_done_ack in cycle N+1 lets the ROB commit an ordinary CSR. A CSR that
-  // may change translation moves to SERIAL_CSR_TRANSLATION_DRAIN instead and
-  // retires only after committed stores drain.
+  // Only accesses that observe or overwrite pending vector effects wait.
+  // vstart, vl and vtype change on registered retirement or trap entry,
+  // before this CSR's execution window. vxrm and frm are captured at vector
+  // retirement. Completion can still set vxsat/VS or fflags/FS (and SD).
+  // A status read returns the whole CSR. A no-result set/clear of unrelated
+  // fields, such as MIE, need not wait for FS or VS.
   logic csr_done_q, csr_vec_wait_q;
   logic vec_csr_quiet;
-  assign vec_csr_quiet = !VECTOR || (vec_idle && !vec_varith_commit);
+  logic [1:0] csr_vec_effects;
+  logic [XLEN-1:0] csr_head_write_mask;
+  assign csr_head_write_mask = rob_trap_insn[14] ? XLEN'(rob_trap_insn[19:15]) : rob_trap_value;
+  always_comb begin
+    csr_vec_effects = 2'b00;
+    case (rob_trap_insn[31:20])
+      riscv_pkg::CsrVxsat, riscv_pkg::CsrVcsr: csr_vec_effects = 2'b01;
+      riscv_pkg::CsrFflags, riscv_pkg::CsrFcsr: csr_vec_effects = 2'b10;
+      riscv_pkg::CsrMstatus, riscv_pkg::CsrSstatus: begin
+        if ((rob_trap_insn[11:7] != 5'd0) || (rob_trap_insn[13:12] == 2'b01))
+          csr_vec_effects = 2'b11;
+        else begin
+          csr_vec_effects[0] = |csr_head_write_mask[riscv_pkg::MstatusVsLo+:2];
+          csr_vec_effects[1] = |csr_head_write_mask[13+:2];
+        end
+      end
+      default: ;
+    endcase
+  end
+  assign vec_csr_quiet = !VECTOR || !(|(csr_vec_effects & vec_csr_pending));
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       csr_done_q <= 1'b0;
@@ -6608,19 +6693,25 @@ module cpu_ooo #(
     end
     localparam int unsigned VecVmtIdxW = $clog2(riscv_pkg::VmtDepth);
     localparam int unsigned VecSegW = 1 + riscv_pkg::VmtPpnBits + 14;
-    logic vec_alloc, vec_eff_valid;
+    logic vec_alloc, vec_eff_valid, vec_alloc_fault;
     logic vec_alloc_is_varith, vec_alloc_is_vtox, vec_alloc_is_vmem;
     logic vec_alloc_is_vload, vec_alloc_is_vcfg;
     logic [VecVmtIdxW-1:0] vec_vmt_alloc_idx;
-    logic vec_vmt_range_valid, vec_vmt_done_valid;
-    logic [VecVmtIdxW-1:0] vec_vmt_range_idx, vec_vmt_done_idx;
+    logic vec_vmt_range_valid;
+    logic [VecVmtIdxW-1:0] vec_vmt_range_idx;
+    logic [riscv_pkg::VmtDepth-1:0] vec_vmt_done_mask;
     logic [VecSegW-1:0] vec_vmt_range_seg0, vec_vmt_range_seg1;
 
     assign vec_alloc = rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready;
     assign vec_eff_valid = !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction;
+    assign vec_alloc_fault = rob_alloc_req.vec_illegal ||
+        (rob_alloc_req.is_fp_instruction && csr_mstatus_fs_off) ||
+        (rob_alloc_req.fp_dyn_rm && (frm_csr > riscv_pkg::FRM_RMM));
     // Vector arithmetic, including FP and cryptographic groups, runs in the engine after it retires;
     // vector-to-scalar moves (vmv.x.s, vcpop.m, vfirst.m, vfmv.f.s) execute
     // off the ROB head once older vector writes and vl updates clear
+    // Faulted element groups still need head service to complete their ROB
+    // entry. The vector unit excludes them only from its queue-space flag.
     assign vec_alloc_is_varith = vec_eff_valid &&
         ((from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
@@ -6686,6 +6777,7 @@ module cpu_ooo #(
         .i_alloc(vec_alloc),
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
         .i_alloc_is_varith(vec_alloc_is_varith),
+        .i_alloc_fault(vec_alloc_fault),
         .i_alloc_is_vtox(vec_alloc_is_vtox),
         .i_alloc_is_vmem(vec_alloc_is_vmem),
         .i_alloc_is_vload(vec_alloc_is_vload),
@@ -6741,8 +6833,7 @@ module cpu_ooo #(
         .o_vmt_range_idx(vec_vmt_range_idx),
         .o_vmt_range_seg0(vec_vmt_range_seg0),
         .o_vmt_range_seg1(vec_vmt_range_seg1),
-        .o_vmt_done_valid(vec_vmt_done_valid),
-        .o_vmt_done_idx(vec_vmt_done_idx),
+        .o_vmt_done_mask(vec_vmt_done_mask),
         .o_lc_req_valid(vec_lc_req_valid),
         .i_lc_req_ready(vec_lc_req_ready),
         .o_lc_req_write(vec_lc_req_write),
@@ -6779,6 +6870,7 @@ module cpu_ooo #(
         .o_vmu_fatal(vec_vmu_fatal),
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
         .o_commit_hold(vec_queue_commit_hold),
+        .o_csr_pending(vec_csr_pending),
         .o_idle(vec_idle)
     );
     // A vector load or store takes a VMT entry when it dispatches (slot 1
@@ -6807,8 +6899,7 @@ module cpu_ooo #(
         .i_range_idx(vec_vmt_range_idx),
         .i_range_seg0(vec_vmt_range_seg0),
         .i_range_seg1(vec_vmt_range_seg1),
-        .i_done_valid(vec_vmt_done_valid),
-        .i_done_idx(vec_vmt_done_idx),
+        .i_done_mask(vec_vmt_done_mask),
         .o_view(vec_vmt_view),
         .o_gen(),
         .o_quiet_q(vec_vmem_quiet)
@@ -6844,9 +6935,28 @@ module cpu_ooo #(
         assert (!(vec_vmem_fault_vstart_valid &&
                   (csr_commit_fire || vcfg_commit.valid || vec_varith_commit ||
                    vec_vstore_commit)));
-        // The flags of committed vector FP elements never meet a CSR
-        // write: every CSR access waits for the unit to drain
-        p_vec_fp_flags_not_with_csr_write : assert (!(vec_fp_flags_valid && csr_commit_fire));
+        // A dependent CSR must wait for every older writer, not merely avoid
+        // its final pulse. Independent collisions are checked by csr_file's
+        // flag accumulation and dirty-state properties.
+        if (csr_commit_fire) begin
+          case (rob_commit.csr_addr)
+            riscv_pkg::CsrFflags, riscv_pkg::CsrFcsr:
+            p_vec_fp_csr_order : assert (!vec_csr_pending[1]);
+            riscv_pkg::CsrVxsat, riscv_pkg::CsrVcsr:
+            p_vec_sat_csr_order : assert (!vec_csr_pending[0]);
+            riscv_pkg::CsrMstatus, riscv_pkg::CsrSstatus: begin
+              if (rob_commit.dest_reg != 0 || rob_commit.csr_op[1:0] == 2'b01) begin
+                p_vec_status_read_order : assert (vec_csr_pending == 0);
+              end else begin
+                if (|csr_write_data_from_commit[13+:2])
+                  p_vec_fs_write_order : assert (!vec_csr_pending[1]);
+                if (|csr_write_data_from_commit[riscv_pkg::MstatusVsLo+:2])
+                  p_vec_vs_write_order : assert (!vec_csr_pending[0]);
+              end
+            end
+            default: ;
+          endcase
+        end
         p_vtox_commit_exclusive :
         assert (!(vec_vtox_commit &&
                   (csr_commit_fire || vcfg_commit.valid || vec_varith_commit ||
@@ -6947,6 +7057,7 @@ module cpu_ooo #(
     assign vec_vmu_fatal_addr = '0;
     assign vec_queue_commit_hold = 1'b0;
     assign vec_idle = 1'b1;
+    assign vec_csr_pending = '0;
     assign vec_vstart_nonzero = 1'b0;
     assign vec_vxsat_set = 1'b0;
     assign vec_fp_flags_valid = 1'b0;

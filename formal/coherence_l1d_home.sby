@@ -1,0 +1,163 @@
+[tasks]
+env_prove env
+metadata_prove metadata theorem
+owned_prove owned theorem
+request_prove request theorem
+prove proof theorem
+atomic_cover covers profile0
+ordinary_cover covers profile1
+absorbed_cover covers profile2
+other_cover covers profile3
+endpoints_cover covers profile7
+
+[options]
+~covers: mode prove
+env: depth 4
+metadata: depth 4
+owned: depth 8
+request: depth 4
+proof: depth 3
+covers: mode cover
+covers: vcd_sim on
+profile0: depth 101
+profile0: skip 100
+profile1: depth 191
+profile1: skip 190
+profile2: depth 191
+profile2: skip 190
+profile3: depth 191
+profile3: skip 190
+profile7: depth 51
+profile7: skip 50
+env: timeout 300
+metadata: timeout 330
+owned: timeout 2400
+request: timeout 450
+proof: timeout 6600
+covers: timeout 360
+
+[engines]
+env: smtbmc --nopresat boolector -- --noincr
+metadata: smtbmc --nopresat boolector -- --noincr
+owned: smtbmc --nopresat boolector -- --noincr
+request: smtbmc --nopresat boolector -- --noincr
+proof: smtbmc --nopresat boolector -- --noincr
+covers: btor btormc
+
+[script]
+~covers: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF coherence_l1d_home_unit.sv
+profile0: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=0 coherence_l1d_home_cover_unit.sv
+profile1: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=1 coherence_l1d_home_cover_unit.sv
+profile2: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=2 coherence_l1d_home_cover_unit.sv
+profile3: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=3 coherence_l1d_home_cover_unit.sv
+profile7: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=7 coherence_l1d_home_cover_unit.sv
+~covers: hierarchy -top coherence_l1d_home_formal
+covers: hierarchy -top coherence_l1d_home_cover
+script free_undefined.ys
+# Keep equivalent arbiter checks distinct until their proof stages are selected.
+proof: setattr -set keep 1 c:*p_valid_select
+~covers: prep -flatten -top coherence_l1d_home_formal
+covers: prep -flatten -top coherence_l1d_home_cover
+# Only the original CPU contracts remain; the L1D home contracts are absent.
+select -assert-count 23 t:$check r:FLAVOR=assume %i
+~covers: chformal -cover -remove
+# First prove the home's four input contracts, their five supporting facts,
+# and thirteen array/controller facts used by ownership induction.
+env: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_env_* %d
+# The identical home model was proved by range64_prove, boundary64_prove
+# and coherence_home_serial:prove. Its original input contracts are now proved
+# by env_prove. Reprove the 50 read/local facts without standalone home premises.
+# Packet metadata is independent of the SC/write-back exclusion and read ownership.
+metadata: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+metadata: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_probe_format c:p_route_private_probe_epoch c:p_route_private_reply_header %u %u %u %u %u %u %u %u %u %u %u %d
+metadata: select -assert-count 18 t:$check r:FLAVOR=assert %i
+owned: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+# Prove each request's identity and opcode before using that metadata.
+request: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+request: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+request: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode %u %u %u %u %d
+request: select -assert-count 31 t:$check r:FLAVOR=assert %i
+# Finally check snapshot ownership and the interface premises together,
+# using the independent metadata and read-ownership stages.
+# The snapshot facts cannot be assumed here: their standalone proof assumed
+# the SC/write-back exclusion that this joint proof must discharge.
+proof: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+proof: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u %d
+# Retain the original probe-format target as an assertion in the joint proof.
+proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
+proof: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
+proof: select -assert-count 313 t:$check r:FLAVOR=assert %i
+proof: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_sc_checked_identity t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 1 c:p_route_probe_format t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 11 c:*p_route_l1d_* t:$check %i r:FLAVOR=assert %i
+env: select -assert-count 22 t:$check r:FLAVOR=assert %i
+owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
+covers: chformal -assert -remove
+profile0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_history_2 c:c_history_7 %u %u %d
+profile0: select -assert-count 3 t:$check r:FLAVOR=cover %i
+profile1: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_history_3 c:c_history_5 %u %u %d
+profile1: select -assert-count 3 t:$check r:FLAVOR=cover %i
+profile2: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_history_3 c:c_history_4 %u %u %d
+profile2: select -assert-count 3 t:$check r:FLAVOR=cover %i
+profile3: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_history_6 %u %d
+profile3: select -assert-count 2 t:$check r:FLAVOR=cover %i
+profile7: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_0 %d
+profile7: select -assert-count 1 t:$check r:FLAVOR=cover %i
+select -clear
+delete -output w:*
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+covers: techmap
+covers: opt -fast -keepdc
+covers: abc
+covers: opt -keepdc -mux_bool -fine
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+free_undefined.ys
+coherence_home_grant_formal.sv
+coherence_home_serial_properties.svh
+coherence_l1d_grant_schedule.svh
+coherence_l1d_grant_properties.svh
+coherence_l1d_line_properties.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+coherence_l1d_home_unit.sv
+coherence_l1d_home_formal.sv
+coherence_l1d_home_properties.svh
+coherence_l1d_home_cover_unit.sv
+coherence_l1d_home_cover.sv

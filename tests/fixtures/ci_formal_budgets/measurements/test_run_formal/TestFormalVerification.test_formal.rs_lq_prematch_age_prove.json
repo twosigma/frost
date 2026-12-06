@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_age_prove]": {
+    "seconds": 52.69,
+    "source": "local-issue-repair"
+  }
+}

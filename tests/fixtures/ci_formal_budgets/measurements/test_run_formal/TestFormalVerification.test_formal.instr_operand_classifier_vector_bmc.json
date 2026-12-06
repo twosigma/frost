@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[instr_operand_classifier_vector_bmc]": {
+    "seconds": 1.9,
+    "source": "ci-46098319719"
+  }
+}

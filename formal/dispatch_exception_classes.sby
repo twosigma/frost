@@ -13,7 +13,7 @@ smtbmc boolector
 [script]
 read -sv riscv_pkg.sv
 read_verilog -formal -D SYNTHESIS -D DISPATCH_EXCEPTION_LOCAL_PROOF -sv dispatch.sv
-chparam -set QUEUED_EXCEPTION_CLASSES 1 dispatch
+chparam -set QUEUED_RESTART_CHECK 1 dispatch
 bmc_vector: chparam -set VECTOR 1 dispatch
 bmc_vector_registered: chparam -set VECTOR 1 -set REGISTERED_QUEUE_CLASSES 1 dispatch
 hierarchy -top dispatch

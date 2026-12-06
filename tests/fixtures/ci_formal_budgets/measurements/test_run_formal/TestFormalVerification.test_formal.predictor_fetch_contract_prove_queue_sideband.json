@@ -1,0 +1,19 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_queue_sideband]": {
+    "seconds": 518.23,
+    "source": "local-fetch-queue-redesign",
+    "observations": [
+      {
+        "seconds": 509.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 638201856,
+        "as_run_allowance_seconds": 1800,
+        "run": "v1-formal-025"
+      },
+      {
+        "seconds": 490.444,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
+  }
+}

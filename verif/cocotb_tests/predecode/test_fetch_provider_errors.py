@@ -28,15 +28,20 @@ from cocotb_tests.predecode.test_fetch_provider import (
 )
 
 
-async def wait_fault(dut: Any, pc: int, first: int, second: int) -> None:
-    """Check wait fault."""
+async def wait_fault(dut: Any, pc: int, first: int, second: int | None) -> None:
+    """Wait for the window at pc and check its fault flags.
+
+    second=None leaves word 1 unchecked: a short window (the last word of a
+    line) carries word 0 only, and its word-1 flags are unused.
+    """
     for _ in range(TIMEOUT):
         await FallingEdge(dut.i_clk)
         if int(dut.o_instr_valid.value) and int(dut.o_served_word.value) == pc >> 2:
             assert int(dut.o_served_fault0.value) == first
-            assert int(dut.o_served_fault1.value) == second
+            if second is not None:
+                assert int(dut.o_served_fault1.value) == second
+                assert not int(dut.o_served_fault1_page.value)
             assert not int(dut.o_served_fault0_page.value)
-            assert not int(dut.o_served_fault1_page.value)
             return
     raise AssertionError("fault window never presented")
 
@@ -70,10 +75,18 @@ async def failed_first_line_and_recovery(dut: Any) -> None:
 
 @cocotb.test()
 async def straddling_second_word_fault(dut: Any) -> None:
-    """Check straddling second word fault."""
+    """Check that a failed second line faults the window that first uses it.
+
+    The window at the last word of a line is short: it serves word 0 alone,
+    unfaulted, and the front end steps +4 to the next line's word 0. The
+    failed line then faults both words of that window.
+    """
     await _setup(dut)
     pc = DDR_BASE + 28
     log: list[int] = []
     cocotb.start_soon(_line_slave(dut, 9, log, errors={DDR_BASE + 32}))
     _drive_pc(dut, pc)
-    await wait_fault(dut, pc, 0, 1)
+    await wait_fault(dut, pc, 0, None)
+    _drive_pc(dut, pc + 4)
+    await wait_fault(dut, pc + 4, 1, 1)
+    assert DDR_BASE + 32 in log

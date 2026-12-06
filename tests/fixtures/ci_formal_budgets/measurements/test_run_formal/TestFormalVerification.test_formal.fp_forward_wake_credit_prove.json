@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_credit_prove]": {
+    "seconds": 54.07,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 817770496,
+    "observations": [
+      {
+        "seconds": 21.7,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

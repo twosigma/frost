@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_normal_fill_probe_launch_prove]": {
+    "seconds": 156.89,
+    "source": "ci-46749865194"
+  }
+}
