@@ -1379,7 +1379,7 @@ and walk-past (parcel queue in both drain modes, the queue-source lemma and
 fetch continuity checks, 255), Fetch provider and backing BTB (shadow and direct
 captures, physical request and fault identity, plus backing lookup checks, 150),
 Frontend and predictor (predictor fetch contract, the stored-sideband lemma and
-predictor mutations, 165), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
+predictor mutations, 165), Tomasulo wrapper (all twelve `tomasulo_wrapper` tasks
 and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
@@ -2169,11 +2169,14 @@ its default parameters, not the core's: `SPLIT_RS_DISPATCH`,
 `fp_repair_bmc` and `fp_repair_bmc_depth6` enable the FP dispatch done repair,
 as the CPU does, and assume the repair channels carry the pending FP
 instruction's source readiness and tags.
-`cover_alu_issue` holds the three ALU-issue covers (port 0's result passing
-through the ALU2 adapter, granted or held, and a done head waiting for the
-link the ALU adapter holds), and `cover` the others. With 12 checkpoints the
-three took 50 to 60 minutes at step 5 of a single cover task; split out, each
-task finishes in a few minutes with the same free inputs.
+`cover_alu_granted`, `cover_alu_held` and `cover_alu_head` each hold one of
+the three ALU-issue covers (port 0's result passing through the ALU2 adapter,
+granted or held, and a done head waiting for the link the ALU adapter holds),
+and `cover` the others. With 12 checkpoints the three took 50 to 60 minutes
+at step 5 of a single cover task. In one task of their own, Boolector's
+incremental search for the remaining two at step 5 could stall for longer
+than the 40-minute limit after the first was reached; one cover per task
+finishes in a few minutes with the same free inputs.
 
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
 It reads the wrapper's connections from the 32-entry ROB to the commit
@@ -2427,7 +2430,7 @@ that report the same defect earlier are removed from that run. In
 meets the write's edge; beat 1 of a two-register sector read with beat 0's
 cover vector and verdict in stage G, so beat 1 reads early; identity
 ranges recorded without `vd`; a window test that drops load windows starting
-after the store sector's; the first store sector's window test kept for the
+before the store sector's; the first store sector's window test kept for the
 next sector; a load identity pending only until its response arrives, so
 the store reads before the writeback writes its bytes (all six
 `p_gather_after_pending_write`); a load identity pending only once its

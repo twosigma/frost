@@ -1338,7 +1338,9 @@ and a later command must have started beside a posted store. Copies whose
 store windows line up with or straddle their load's, with a register split
 between two load sectors, must have a store sector read a register while the
 load sector of the register's other bytes is still outstanding, and still
-match in-order execution.
+match in-order execution. Copies through `v0` at page offsets that are not
+multiples of 32 start their first sector windows below `v0`'s first byte, so
+the window test compares negative bases; they must forward and match too.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
@@ -2533,7 +2535,7 @@ strictly below 80% of the job limit (see the formal guide).
 
 Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
-The Tomasulo wrapper job contains all ten wrapper tasks and both registered
+The Tomasulo wrapper job contains all twelve wrapper tasks and both registered
 commit-bus tasks and allows 234 minutes. The remaining 29 Block proofs tasks
 keep a separate job, which allows 210 minutes. Fast checks require disjoint, exhaustive placement
 and enforce at least 2.2 times the measured runtime, as documented in the formal guide.

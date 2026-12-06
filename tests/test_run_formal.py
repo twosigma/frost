@@ -3212,7 +3212,9 @@ FORMAL_TARGETS = [
         tasks=(
             "bmc",
             "cover",
-            "cover_alu_issue",
+            "cover_alu_granted",
+            "cover_alu_held",
+            "cover_alu_head",
             "fp_repair_bmc",
             "bmc_depth6",
             "bmc_wakeup_depth6",
@@ -6266,8 +6268,16 @@ SBY_TASKS = [
         "Cover search for multi-cycle abstracted MUL and FP engine completions reaching the CDB with FU test ports tied to zero",
     ),
     (
-        "cover_alu_issue",
-        "Cover search for the ALU-issue scenarios, split from the other covers",
+        "cover_alu_granted",
+        "Cover search for port 0's result passing through the ALU2 adapter when granted",
+    ),
+    (
+        "cover_alu_held",
+        "Cover search for port 0's result passing through the ALU2 adapter when held",
+    ),
+    (
+        "cover_alu_head",
+        "Cover search for a done head waiting for the link the ALU adapter holds",
     ),
     # INT reservation-station features at eight-entry component capacity;
     # the wrapper target checks the production sixteen-entry station.
@@ -9209,7 +9219,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         node.split("[", 1)[1].rstrip("]")
         for node in selected_by_shard["Tomasulo wrapper"]
     } == wrapper_ids
-    assert len(wrapper_ids) == 12
+    assert len(wrapper_ids) == 14
     assert len(selected_by_shard["Block proofs"]) == 30
     twin_ids = {
         f"rs_payload_twin_{task}"

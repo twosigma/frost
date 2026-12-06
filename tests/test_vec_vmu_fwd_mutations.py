@@ -248,9 +248,9 @@ MUTATIONS = {
         ((SLOT_LOAD_ALIVE, "      slot_load_alive[s] = buf_valid_q[s] &&"),),
         ("p_fwd_progress",),
     ),
-    # Byte-range waits. The window test drops windows that start after the
-    # store sector's, so a sector reads a register before the load sector
-    # sharing its later bytes has written them.
+    # Byte-range waits. The window test drops load windows that start before
+    # the store sector's, so a sector reads a register before the load sector
+    # sharing its earlier bytes has written them.
     "window_one_sided": Mutation(
         "vec_vmu_ctx",
         "ctx_bmc",
