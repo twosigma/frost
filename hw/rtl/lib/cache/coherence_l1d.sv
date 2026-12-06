@@ -15,6 +15,7 @@
  */
 
 `include "coherence_types.svh"
+`include "coherence_l2_index.svh"
 
 // Eight CPU read slots and four ordered store records share request endpoints.
 // Endpoint 0 serves the head store, LR, SC and AMOs. Nonzero endpoints serve
@@ -268,6 +269,7 @@ module coherence_l1d #(
   localparam int unsigned HomeOffset = $clog2(HOME_LINE_BYTES);
   localparam int unsigned HomeSets = HOME_CACHE_BYTES / (HOME_LINE_BYTES * HOME_WAYS);
   localparam int unsigned HomeSetBits = HomeSets > 1 ? $clog2(HomeSets) : 1;
+  `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, HomeOffset, HomeSetBits, $clog2(HOME_WAYS))
   logic [2:0] store_count;
   logic [1:0] store_head_index, store_next_index, store_selected_q;
   logic [3:0] store_valid, store_sealed, store_acquired, store_checked_q;
@@ -2064,7 +2066,7 @@ module coherence_l1d #(
             (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]);
         if (ep > 0 && live[ep] && (ld_line_q[ep] == pending_addr_q[ADDR_WIDTH-1:5] ||
             (ep_store[ep] && (HomeSets == 1 ||
-             ld_line_q[ep][HomeOffset-5+:HomeSetBits] == pending_addr_q[HomeOffset+:HomeSetBits]) &&
+             l2_set({ld_line_q[ep], 5'b0}) == l2_set(pending_addr_q)) &&
              ld_line_q[ep][ADDR_WIDTH-6:HomeOffset-5] != pending_addr_q[ADDR_WIDTH-1:HomeOffset])))
           store_same_line_q <= 1'b1;
         if (ep_request_valid[ep] && !live[ep]) begin
@@ -2476,9 +2478,8 @@ module coherence_l1d #(
           (store_addr[slot][ADDR_WIDTH-1:5] ==
            (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) ||
            (ep_store[ep] && (HomeSets == 1 ||
-            store_addr[slot][HomeOffset+:HomeSetBits] ==
-            (ep == 0 ? acquisition_q.addr[HomeOffset+:HomeSetBits] :
-             ld_line_q[ep][HomeOffset-5+:HomeSetBits])) &&
+            l2_set(store_addr[slot]) ==
+            l2_set(ep == 0 ? acquisition_q.addr : {ld_line_q[ep], 5'b0})) &&
             store_addr[slot][ADDR_WIDTH-1:HomeOffset] !=
             (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:HomeOffset] :
              ld_line_q[ep][ADDR_WIDTH-6:HomeOffset-5])))) look_owner_conflict[slot] = 1'b1;
@@ -2566,8 +2567,7 @@ module coherence_l1d #(
         for (int older = 0; older < 4; older++)
           look_pair_conflict_q[slot][older] <=
               store_addr[slot][ADDR_WIDTH-1:5] == store_addr[older][ADDR_WIDTH-1:5] ||
-              ((HomeSets == 1 || store_addr[slot][HomeOffset+:HomeSetBits] ==
-                store_addr[older][HomeOffset+:HomeSetBits]) &&
+              ((HomeSets == 1 || l2_set(store_addr[slot]) == l2_set(store_addr[older])) &&
                store_addr[slot][ADDR_WIDTH-1:HomeOffset] !=
                store_addr[older][ADDR_WIDTH-1:HomeOffset]);
       end
@@ -4474,8 +4474,8 @@ module coherence_l1d #(
                 store_addr[2'(store_head_index+2'(older))][ADDR_WIDTH-1:5]);
             assert (lookup_addr_q[ADDR_WIDTH-1:HomeOffset] ==
                 store_addr[2'(store_head_index+2'(older))][ADDR_WIDTH-1:HomeOffset] ||
-                (HomeSets > 1 && lookup_addr_q[HomeOffset+:HomeSetBits] !=
-                 store_addr[2'(store_head_index+2'(older))][HomeOffset+:HomeSetBits]));
+                (HomeSets > 1 && l2_set(lookup_addr_q) !=
+                 l2_set(store_addr[2'(store_head_index+2'(older))])));
           end
 `endif
       end
