@@ -109,6 +109,9 @@ module cpu_tb
   logic o_pipeline_stall;
   logic o_fetch_replay_consume;
   logic o_fetch_live_claim;
+  // L0 cut capture address: the bench has no cached tier, so it idles at zero.
+  logic [riscv_pkg::XLEN-1:0] i_coh_cut_capture_addr;
+  assign i_coh_cut_capture_addr = '0;
   logic o_fetch_need_word1;
   logic i_instr_word1_ready;
   assign i_instr_word1_ready = 1'b1;
