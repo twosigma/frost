@@ -45,6 +45,7 @@ pair: chparam -set VICTIM_LINES 2 -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
 pairdirect: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
 pairuncached: chparam -set CACHED_PROVIDER 0 -set LINE_BYTES 8 -set LINE_ID_BITS 1 -set VICTIM_LINES 0 fetch_provider
 hierarchy -top fetch_provider
+setattr -unset keep
 script free_undefined.ys
 prep -top fetch_provider
 shadow: select -assert-count 13 t:$check r:FLAVOR=assert %i

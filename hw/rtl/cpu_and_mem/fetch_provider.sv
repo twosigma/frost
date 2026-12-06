@@ -1442,7 +1442,8 @@ module fetch_provider #(
       if (f_direct_ref_written)
         assert ({vs_line_q[f_direct_index], f_direct_entry_data,
                  f_direct_entry_sb} == f_direct_ref_payload);
-      assert (word0_pos[0] != word1_pos[0]);
+      assert (word1_pos == WordPosBits'(word0_pos + 1'b1) &&
+              ask_word1_pos_q == WordPosBits'(ask_pa0_q[OffsetBits:2] + 1'b1));
       assert ((&ask_pa0_q[OffsetBits-1:2]) ||
               (ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] ==
                ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits]));
