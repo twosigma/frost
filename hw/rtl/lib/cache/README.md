@@ -1295,8 +1295,9 @@ the hart's packet while the hart offers with the rotation's priority, else the
 other sources' pick, which reads none of the hart's signals; while the fast
 port takes such a priority offer, the arbiter latches nothing on that edge (the
 other sources offer again on the next cycle), so the fast port's ready reaches
-only the held selection. The home's readiness for either port reads registers
-only, so neither depends on the hart's packet.
+only the held selection. Neither port's readiness depends on the hart's live
+packet: the fast port's ready reads home registers only, and the main port's
+ready reads the cluster's registered payload with them.
 
 The `coherence_array_equiv` target checks that `coherence_array` matches,
 output for output on every cycle, a reference array with one data RAM of
