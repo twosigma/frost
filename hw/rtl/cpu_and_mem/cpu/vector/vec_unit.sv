@@ -754,8 +754,12 @@ module vec_unit #(
   assign pop = pop_grp || pop_non_grp;
   // Read the next entry alongside the current issue. Empty-queue insertion
   // and simultaneous replacement of the last entry use the arriving masks.
+  // The FP contexts register their conflicts with the head from the same
+  // selection (i_fp_next_*).
+  logic head_from_push;
+  assign head_from_push = push && (count_q == 0 || (count_q == 1 && pop));
   always_ff @(posedge i_clk) begin
-    if (push && (count_q == 0 || (count_q == 1 && pop))) begin
+    if (head_from_push) begin
       head_rw_mask_q <= push_rd_mask | push_wr_mask;
       head_wr_mask_q <= push_wr_mask;
     end else if (pop) begin
@@ -846,41 +850,48 @@ module vec_unit #(
   vec_engine #(
       .VLEN                 (VLEN),
       .SPLIT_ISSUE          (1'b1),
-      .FP_PREDECODED_OVERLAP(1'b1)
+      .FP_PREDECODED_OVERLAP(1'b1),
+      .FP_REGISTERED_HAZARD (1'b1)
   ) u_engine (
-      .i_clk         (i_clk),
-      .i_rst         (i_rst),
-      .i_valid       (pop_grp),
-      .i_int_valid   (pop_int_exec),
-      .i_fp_valid    (pop_fp_exec),
-      .i_fp_overlap  (viq_fp_overlap_q[head_q]),
-      .i_crypto_valid(pop_crypto_exec),
-      .o_idle        (eng_idle),
-      .o_grp_ready   (eng_grp_ready),
-      .o_fp_ready    (eng_fp_ready),
-      .i_fp_rw_mask  (e_rw_mask),
-      .i_fp_wr_mask  (e_wr_mask),
-      .o_wr_mask     (eng_wr_mask),
-      .i_rd_mask     (e_rw_mask),
-      .o_rd_mask     (eng_rd_mask),
-      .i_insn        (e_insn),
-      .i_vsew        (e_vtype[5:3]),
-      .i_vlmul       (e_vtype[2:0]),
-      .i_vl          (e_vl),
-      .i_vstart      (e_vstart),
-      .i_rs1         (e_scalar),
-      .o_unsupported (),
-      .i_vxrm        (e_vxrm),
-      .o_sat         (o_vxsat_set),
-      .i_frm         (e_frm),
-      .o_flags_valid (o_fp_flags_valid),
-      .o_flags       (o_fp_flags),
-      .i_xr_addr     (xr_addr),
-      .o_xr_data     (xr_data),
-      .i_xw_en       (xw_en),
-      .i_xw_addr     (xw_addr),
-      .i_xw_data     (xw_data),
-      .i_xw_be       (xw_be)
+      .i_clk              (i_clk),
+      .i_rst              (i_rst),
+      .i_valid            (pop_grp),
+      .i_int_valid        (pop_int_exec),
+      .i_fp_valid         (pop_fp_exec),
+      .i_fp_overlap       (viq_fp_overlap_q[head_q]),
+      .i_crypto_valid     (pop_crypto_exec),
+      .o_idle             (eng_idle),
+      .o_grp_ready        (eng_grp_ready),
+      .o_fp_ready         (eng_fp_ready),
+      .i_fp_rw_mask       (e_rw_mask),
+      .i_fp_wr_mask       (e_wr_mask),
+      .i_fp_next_a        (head_from_push),
+      .i_fp_next_a_rw_mask(push_rd_mask | push_wr_mask),
+      .i_fp_next_a_wr_mask(push_wr_mask),
+      .i_fp_next_b        (pop),
+      .i_fp_next_b_rw_mask(viq_rw_mask_q[following_head]),
+      .i_fp_next_b_wr_mask(viq_wr_mask_q[following_head]),
+      .o_wr_mask          (eng_wr_mask),
+      .i_rd_mask          (e_rw_mask),
+      .o_rd_mask          (eng_rd_mask),
+      .i_insn             (e_insn),
+      .i_vsew             (e_vtype[5:3]),
+      .i_vlmul            (e_vtype[2:0]),
+      .i_vl               (e_vl),
+      .i_vstart           (e_vstart),
+      .i_rs1              (e_scalar),
+      .o_unsupported      (),
+      .i_vxrm             (e_vxrm),
+      .o_sat              (o_vxsat_set),
+      .i_frm              (e_frm),
+      .o_flags_valid      (o_fp_flags_valid),
+      .o_flags            (o_fp_flags),
+      .i_xr_addr          (xr_addr),
+      .o_xr_data          (xr_data),
+      .i_xw_en            (xw_en),
+      .i_xw_addr          (xw_addr),
+      .i_xw_data          (xw_data),
+      .i_xw_be            (xw_be)
   );
 
   // --------------------------------------------------------------------------

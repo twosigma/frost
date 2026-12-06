@@ -1896,15 +1896,6 @@ check that scalar FP CSR reads preserve Initial and Clean and that writes
 set Dirty even when the value is unchanged. `test_vector_reference.py` checks
 their expected images, flags and FS states on Spike at the same lengths, with
 a deliberately wrong expected bit.
-Delayed FP producers and younger writes to the same scalar register check
-operand versioning; a trained branch discards an FP scalar consumer and checks
-that neither its data nor its flags become visible. Softmax cases sweep the
-max-subtracted range [-1, 0], checking the degree-six polynomial against scalar
-FP32 within `1e-5 * (1 + abs(reference))` and normalized exponential output
-within `1e-4`. Layer normalization sweeps [-0.5, 0.5], including equal and
-nearly equal inputs, with epsilon `1e-5`, scale `0.75` and bias `0.125`; its
-output must agree with a double-precision reference within
-`1e-5 * (1 + abs(reference))`.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
@@ -1977,8 +1968,11 @@ work completes and hold younger independent work until their own write. The
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
 broadcast and an OF/NX-raising FMA, checking ordered completion, CSR-pending
-coverage and release after drain. These composed checks run at VLEN 128, 256
-and 512.
+coverage and release after drain. Additional directed WAR cases hold loads
+targeting either live FP context's read-only source, including an LMUL-4
+widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
+expose a missing read reservation as corrupted architectural data. These
+composed checks run at VLEN 128, 256 and 512.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -2705,6 +2699,9 @@ Name the file after the case, for example
 Reuse an existing source or add one named record in its own file under
 `fixtures/ci_formal_budgets/sources/`. Retained aggregate observations use one
 file per job under `fixtures/ci_formal_budgets/job_measurements/`.
+When refreshing a task, keep its earlier observations in an `observations`
+array in that record. Set `seconds` and `source` to the largest retained
+completed measurement so the policy check preserves the earlier margin.
 `ci_formal.load_formal_budgets()` assembles the same `sources`, `measurements`
 and `job_measurements` dictionaries used by the policy checks and rejects
 duplicate record keys across files. No shared index or merge driver is needed.
@@ -3002,7 +2999,7 @@ and Fast Python Tests jobs locally.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; the three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (five jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c`, `cocotb_unit_d` and `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (three jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b` and `cocotb_unit_c` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB; generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR, in groups of extensions, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -3017,7 +3014,7 @@ and Fast Python Tests jobs locally.
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 38 jobs into a report |
+| Coverage | One job merges coverage from 35 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -3030,10 +3027,7 @@ once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
 settings, random-start mode, clock selection and memory geometry. Jobs that use
 the same set of small benches download those executables together. A
-configuration used once builds in its test job. Consumers download at most two
-independent bundles concurrently. Each keeps its existing transfer timeout
-and retry backoffs; the setup budget counts the required pairs of transfers,
-and any failed transfer prevents publishing the local selection.
+configuration used once builds in its test job.
 
 Simulator downloads make up to three attempts per artifact, each limited to
 40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
@@ -3083,8 +3077,7 @@ deltas either way.
 The coverage selection comes from a report covering 34 simulating jobs that
 retained 99.9% of the line, branch and cover points, with no cover point lost.
 The crypto interrupt sweep now has a separate covered shard, retaining those
-programs and adding the VLEN 128 sweep, and the FP executor sweeps at VLEN 256
-and 512 have a fourth covered unit-bench job. The covered jobs are Arch Tests
+programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
 (I B C / bram); the Real Programs jobs Debug and UART, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
@@ -3096,7 +3089,7 @@ SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
 Memory link stage (other programs) and Privilege and MMU in DDR; four Physical address aperture jobs
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
-shards 1, 2 and 4; and all five unit-bench jobs. Debug and UART collects
+shards 1, 2 and 4; and all three unit-bench jobs. Debug and UART collects
 `irq_take_hold_test` in BRAM. Interrupts collects it in DDR. Coverage can
 substantially increase build and simulation time, so the other jobs build
 without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
@@ -3115,7 +3108,7 @@ regenerates generated HDL sources into `tests/sim_build/` through
 `make -C tests coverage-sources` using the same Makefile rules used by the unit
 benches.
 
-The manual `toggle_coverage` input runs the shared image build, the five
+The manual `toggle_coverage` input runs the shared image build, the three
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,
 and Coverage Report. It takes precedence over the vector and proof inputs.
 Each full OpenSBI smoke boot must fit its own toggle-mode job budget as a
@@ -3189,7 +3182,7 @@ The separate CSR-ordering toggle job retains its 2,400-second estimate and
 execution.
 
 The other job families have a ceiling of 360 minutes, which is also the
-default for jobs without a configured timeout. In regular CI only the five cocotb
+default for jobs without a configured timeout. In regular CI only the three cocotb
 unit jobs use 360-minute limits.
 
 Give each program that boots OpenSBI its own BRAM-only shard with coverage,
@@ -3215,7 +3208,7 @@ The pytest markers:
 | --- | --- |
 | `cocotb` | Simulation targets |
 | `cocotb_unit` | Unit benches |
-| `cocotb_unit_a` to `cocotb_unit_e` | The unit benches of CI's five unit-test jobs, A to E |
+| `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c` | The unit benches of CI's first, second and third unit-test job |
 | `cocotb_real_program` | Application tests |
 | `coremark_pro` | CoreMark-PRO workloads |
 | `synthesis` | Yosys checks |
@@ -3227,12 +3220,11 @@ other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 
 ### Unit-bench shard budgets
 
-Unit Tests A, B, C, D and E each run once on the BRAM axis with line, branch, cover-point
+Unit Tests A, B and C each run once on the BRAM axis with line, branch, cover-point
 and toggle coverage, in regular CI and manual toggle runs. Their job limit is
 360 minutes. Keep each planned job below 288 minutes (80% of that limit),
 including setup and coverage uploads. Tests are assigned in
-`UNIT_TESTS_IN_JOB_B`, `UNIT_TESTS_IN_JOB_C`, `UNIT_TESTS_IN_JOB_D` and `UNIT_TESTS_IN_JOB_E` in
-[test_run_cocotb.py](test_run_cocotb.py);
+`UNIT_TESTS_IN_JOB_B` and `UNIT_TESTS_IN_JOB_C` in [test_run_cocotb.py](test_run_cocotb.py);
 every other collected unit bench joins A. Budget new benches before adding them
 to CI and move work to a lighter job when needed.
 
@@ -3267,52 +3259,42 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The unit suite contains 425 benches, each assigned once across five jobs.
-The six `cpu_top_*` cases, the four `platform_*_reset*` cases, the three
-`coherence_stale_line*` cases and `directed_traps` stay in C. The VLEN 256/512
-FP executor sweeps run in D (`vec_fp_exec_v512` and `vec_fp_exec_reg_v256`)
-and E (`vec_fp_exec_reg_v512` and `vec_fp_exec_v256`) with coverage and RTL
-assertions; the VLEN 128 sweeps run in A with the same checks. Other benches
-retain their existing configurations.
+The three jobs contain 413 benches and keep the six `cpu_top_*` cases,
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
+`directed_traps` in C (219 in A, 180 in B, 14 in C), retaining all 413 tests
+exactly once and leaving at least 93 minutes of headroom below the 288-minute
+ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
-and each unchanged test's largest elapsed time across the three runs, rounded
-up to seconds. The expanded crypto transfer benches also record local
-clean-build measurements, with a 2.2-times allowance in their planned seconds.
-The same allowance covers the split-engine crypto handoff cases. The new
-`fetch_parcel_queue` bench has an initial allowance of 60 seconds, pending
-hosted measurements. The memory-order benches at VLEN 128, 256 and 512 each
-allow 120 seconds, against local runs of 27.4, 36.2 and 41.5 seconds. The
-page-reuse unit bench has a provisional 60-second allowance pending hosted
-measurements. The `vec_integer_exec_v128`, `_v256` and `_v512`
-allowances (380, 680 and 1,820 seconds) are at least 2.2 times their local
-times with packed mask logic, also pending hosted measurements. The FP
-executor and FP support allowances are at least 2.2 times their measured
-complete wall times, including a clean build and coverage output; the
-measurements and the coverage configuration are recorded in the same file.
-The FP executor sweeps also keep at least 2.2 times their pytest call time
-scaled by the largest hosted-to-local ratio among `fp_shim`,
-`fp_engine_equiv` and `vec_unit_offhead_v256`, whose allowances are hosted
-maxima.
-Each job also allows 600 seconds for setup and uploads.
+and each test's largest elapsed time across the three runs, rounded up to
+seconds. The expanded crypto transfer benches also record local clean-build
+measurements, with a 2.2-times allowance in their planned seconds. The same
+allowance covers the split-engine crypto handoff cases. Each job also receives
+ten minutes for setup and coverage uploads, more than the observed overhead in
+any of the six jobs. The new `fetch_parcel_queue` bench has an initial
+allowance of 60 seconds, pending hosted measurements. The memory-order
+benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
+of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
+60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
+seconds) are at least 2.2 times their local times with packed mask logic, also
+pending hosted measurements. This conservative plan changes as follows:
 
-| Unit job | Benches | Planned minutes | Timeout minutes | Timeout used |
-|---|---:|---:|---:|---:|
-| Unit Tests A | 217 | 265.82 | 360 | 73.84% |
-| Unit Tests B | 190 | 213.65 | 360 | 59.35% |
-| Unit Tests C | 14 | 172.38 | 360 | 47.88% |
-| Unit Tests D | 2 | 244.52 | 360 | 67.92% |
-| Unit Tests E | 2 | 254.40 | 360 | 70.67% |
+| Assignment | A planned minutes | B planned minutes | C planned minutes |
+| --- | ---: | ---: | ---: |
+| Before moving the five benches | 322.9 | 172.6 | — |
+| Two-way rebalance | 239.4 | 256.1 | — |
+| Current (three-way split) | 193.4 | 194.0 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
-limit on allowances plus setup. It also checks the 2.2-times floor against the
-recorded FP measurements and requires RTL assertions in their configs.
-The unit entries in [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json)
-record identical planned totals in `observed_seconds`; regular and manual
-toggle runs collect the same unit coverage. All five jobs use
+limit. Refresh the per-test measurements when workloads or compilation costs
+change. The unit entries in
+[ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same planned
+totals in `observed_seconds`, with their own source runs; the remaining toggle
+entries retain the file's original source run. All three manual unit jobs use
 `toggle_job_minutes` within the 360-minute limit. The 216-minute split policy
-above applies to toggle program jobs; unit benches follow the 288-minute policy.
+above applies to toggle program jobs; unit benches follow the 288-minute policy
+here.
 
 ### Reusing formal and synthesis results
 

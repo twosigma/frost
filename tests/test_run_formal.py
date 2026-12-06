@@ -254,7 +254,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_ordered_add", "add64_bmc"): 3600,
     ("vec_ordered_add", "add32_cover"): 60,
     ("vec_ordered_add", "add64_cover"): 90,
-    ("coherence_l1d", "coh_l1d_local_cover"): 660,
+    ("coherence_l1d", "coh_l1d_local_cover"): 1080,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3000,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,
@@ -362,15 +362,15 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_serial", "prove"): 600,
     ("coherence_home_serial", "cover"): 300,
     ("coherence_l1d_home", "env_prove"): 300,
-    ("coherence_l1d_home", "metadata_prove"): 300,
+    ("coherence_l1d_home", "metadata_prove"): 330,
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 450,
-    ("coherence_l1d_home", "prove"): 5700,
-    ("coherence_l1d_home", "atomic_cover"): 330,
-    ("coherence_l1d_home", "ordinary_cover"): 330,
-    ("coherence_l1d_home", "absorbed_cover"): 330,
-    ("coherence_l1d_home", "other_cover"): 330,
-    ("coherence_l1d_home", "endpoints_cover"): 330,
+    ("coherence_l1d_home", "prove"): 6600,
+    ("coherence_l1d_home", "atomic_cover"): 360,
+    ("coherence_l1d_home", "ordinary_cover"): 360,
+    ("coherence_l1d_home", "absorbed_cover"): 360,
+    ("coherence_l1d_home", "other_cover"): 360,
+    ("coherence_l1d_home", "endpoints_cover"): 360,
     ("coherence_grant_routes", "cover"): 300,
     ("coherence_grant_routes", "bmc"): 600,
     ("backing_btb", "bmc"): 1500,
@@ -397,10 +397,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_direct"): 150,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
-    ("if_prediction_walk_past", "bmc"): 1200,
+    ("if_prediction_walk_past", "bmc"): 1320,
     ("if_prediction_walk_past", "prove_queue_source"): 840,
     ("if_prediction_walk_past", "continuity"): 1320,
-    ("if_prediction_walk_past", "cover"): 60,
+    ("if_prediction_walk_past", "cover"): 90,
     ("if_prediction_walk_past", "width_prove"): 300,
     ("if_prediction_walk_past", "width_cover"): 180,
     ("predictor_fetch_contract", "bmc"): 180,
@@ -419,7 +419,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_error_ownership", "cover_direct"): 600,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
-    ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
+    ("coherence_store_bank", "coh_store_bank_class_bmc"): 4800,
+    ("coherence_store_bank", "coh_store_bank_multi_prove"): 600,
+    ("coherence_store_bank", "coh_store_bank_multi_cover"): 600,
     ("coherence_dma_ingress", "coh_dma_ingress_soc_prove"): 3120,
     ("decoded_bundle_queue_twin", "dbq_twin"): 60,
     ("cached_tier_adapter_twin", "cached_tier_twin"): 60,
@@ -493,7 +495,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_wb_cover"): 900,
     ("coherence_home", "coh_home_victim_cover"): 180,
     ("coherence_home", "coh_home_error_cover"): 180,
-    ("coherence_l1d", "coh_l1d_perf_prove"): 120,
+    ("coherence_l1d", "coh_l1d_perf_prove"): 180,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 12600,
@@ -573,11 +575,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_hold_bmc"): 4260,
     ("coherence_l1d", "coh_l1d_multi_atomic_bmc"): 10740,
     ("coherence_l1d", "coh_l1d_multi_store_bmc"): 8760,
-    ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 660,
+    ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 16620,
     ("coherence_l1d", "coh_l1d_multi_grant_ep0_bmc"): 1920,
     ("coherence_l1d", "coh_l1d_multi_grant_ep1_bmc"): 14760,
     ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc"): 6060,
-    ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc"): 120,
+    ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc"): 180,
     ("coherence_l1d", "coh_l1d_multi_acquire_bmc"): 7980,
     ("coherence_l1d", "coh_l1d_multi_path_bmc"): 15120,
     ("coherence_l1d", "coh_l1d_local_control_bmc"): 3600,
@@ -585,7 +587,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_data1_bmc"): 5100,
     ("coherence_l1d", "coh_l1d_data2_bmc"): 5100,
     ("coherence_l1d", "coh_l1d_data3_bmc"): 5100,
-    ("coherence_l1d", "coh_l1d_store_payload_bmc"): 1260,
+    ("coherence_l1d", "coh_l1d_store_payload_bmc"): 1800,
     ("coherence_l1d", "coh_l1d_store_grant_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_store_multi_payload_bmc"): 2100,
     ("coherence_l1d", "coh_l1d_store_multi_grant_bmc"): 9600,
@@ -611,7 +613,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_withdraw_zero_payload_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 5160,
     ("coherence_l1d", "coh_l1d_full_hold_cover"): 1200,
-    ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 900,
+    ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 1080,
     ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep0_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 4200,
@@ -639,7 +641,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_load_same"): 3300,
     ("coherence_store_boundary", "bmc_amo_same"): 12600,
     ("coherence_store_boundary", "bmc_amo_other"): 6900,
-    ("coherence_store_boundary", "bmc_amo_other_home_state"): 780,
+    ("coherence_store_boundary", "bmc_amo_other_home_state"): 960,
     ("coherence_store_boundary", "bmc_amo_other_home_id"): 14700,
     ("coherence_store_boundary", "bmc_amo_other_c2b"): 6900,
     ("coherence_store_boundary", "bmc_amo_same_owner"): 3300,
@@ -1677,6 +1679,8 @@ FORMAL_TARGETS = [
             "coh_store_bank_taint_prove",
             "coh_store_bank_class_bmc",
             "coh_store_bank_cover",
+            "coh_store_bank_multi_prove",
+            "coh_store_bank_multi_cover",
         ),
     ),
     FormalTarget(
@@ -2182,8 +2186,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_csr_pending.sby",
-        "Circular tag ordering, FP encoding, queued overlap classification and head masks stay exact; "
-        "effects remain pending "
+        "Circular tag ordering, FP encoding, queued overlap classification, head masks, "
+        "and registered conflict_q verdicts stay exact; effects remain pending "
         "across ordered flags, then release after drain and reset",
         tasks=("prove", "cover"),
     ),
@@ -2196,8 +2200,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_mem_overlap.sby",
         "Production vec_unit, vec_vmu and vec_fp_contexts prove every live FP context's "
-        "read and write masks exclude conflicting VMU accesses and registered hazard "
-        "gating matches live memory occupancy, with one or two retired descriptors",
+        "read and write masks exclude conflicting VMU accesses, registered conflict_q "
+        "verdicts match conflicts(...), and registered hazard gating matches live "
+        "memory occupancy, with one or two retired descriptors",
         tasks=("bmc", "cover", "queue_bmc", "queue_cover"),
     ),
     FormalTarget(
@@ -2679,7 +2684,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "sq_live_result_select.sby",
-        "Store addresses and MMIO flags match reference CDB priority selection",
+        "Store addresses and MMIO flags match the reference fresh, hold and own-answer priority",
         tasks=("prove",),
     ),
     FormalTarget(
@@ -5408,6 +5413,14 @@ SBY_TASKS = [
     (
         "coh_store_bank_cover",
         "Store miss scratch, its capture, overlapping offers and fast probes.",
+    ),
+    (
+        "coh_store_bank_multi_prove",
+        "Multi-endpoint store and lookahead no-bank classification and scratch-byte isolation.",
+    ),
+    (
+        "coh_store_bank_multi_cover",
+        "Multi-endpoint store and lookahead demand/prefetch bank sharing, misses and scratch capture.",
     ),
     (
         "coh_arbiter24_prove",
@@ -8810,6 +8823,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     }
     assert len(filters) == len(shards), "Duplicate formal shard names"
     dedicated_shards = {
+        "predictor_fetch_contract_cover_backing": "Backing predictor cover",
+        "coherence_l1d_coh_l1d_store_payload_bmc": "Coherence L1D data store payload",
         **{
             f"fetch_error_ownership_{task}": "Fetch error ownership"
             for task in ("prove", "cover", "prove_direct", "cover_direct")
@@ -8839,10 +8854,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_coh_l1d_multi_atomic_bmc": "Coherence L1D multi-endpoint atomic",
         "coherence_l1d_coh_l1d_multi_store_bmc": "Coherence L1D multi-endpoint store",
         "coherence_l1d_coh_l1d_multi_grant_bmc": "Coherence L1D multi-endpoint grant",
-        "coherence_l1d_coh_l1d_multi_grant_ep0_bmc": "Coherence L1D multi-endpoint grant",
+        "coherence_l1d_coh_l1d_multi_grant_ep0_bmc": "Coherence L1D grant endpoints",
         "coherence_l1d_coh_l1d_multi_grant_ep1_bmc": "Coherence L1D grant endpoint 1",
-        "coherence_l1d_coh_l1d_multi_grant_ep2_bmc": "Coherence L1D multi-endpoint grant",
-        "coherence_l1d_coh_l1d_multi_grant_ep3_bmc": "Coherence L1D multi-endpoint grant",
+        "coherence_l1d_coh_l1d_multi_grant_ep2_bmc": "Coherence L1D grant endpoints",
+        "coherence_l1d_coh_l1d_multi_grant_ep3_bmc": "Coherence L1D grant endpoints",
         "coherence_l1d_coh_l1d_multi_acquire_bmc": "Coherence L1D multi-endpoint acquire",
         "coherence_l1d_coh_l1d_multi_path_bmc": "Coherence L1D multi-endpoint path",
         "coherence_l1d_coh_l1d_ways_data_bmc": "Coherence L1D four-way data",
@@ -9012,8 +9027,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Vector arithmetic reservations", node
         if node.startswith("tests/test_vec_mem_admit_mutations.py::"):
             assert shard_name == "Vector admission mutations", node
-        if node.startswith("tests/test_vec_fp_mem_overlap_mutations.py::"):
+        if node.startswith(
+            "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug"
+        ):
             assert shard_name == "Vector queued memory overlap", node
+        if (
+            node
+            == "tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask"
+        ):
+            assert shard_name == "Vector floating-point contexts", node
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
         if node.startswith("tests/test_vec_vmu_fwd_mutations.py::"):
@@ -9043,11 +9065,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # full-ring covers through the registered runner, in seconds.
     for task, measured in (
         ("prove", 63),
-        ("cover", 15),
-        ("prove_reg", 39),
-        ("cover_reg", 18),
-        ("ring_cover", 32),
-        ("ring_cover_reg", 39),
+        ("cover", 19),
+        ("prove_reg", 49),
+        ("cover_reg", 22),
+        ("ring_cover", 37),
+        ("ring_cover_reg", 53),
     ):
         assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
         assert stream_limits[task] >= 2.2 * measured
@@ -9076,6 +9098,60 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         5 * (sum(ordered_limits) + FORMAL_SHARD_SETUP_S)
         < 4 * shard_timeouts_s["Ordered FP add"]
     )
+    grant_shard = "Coherence L1D multi-endpoint grant"
+    assert len(selected_by_shard[grant_shard]) == 1
+    grant_limit = formal_task_timeout_s("coherence_l1d", "coh_l1d_multi_grant_bmc")
+    assert sby_timeouts["coherence_l1d"]["coh_l1d_multi_grant_bmc"] == grant_limit
+    assert shard_timeouts_s[grant_shard] == 360 * 60
+    assert grant_limit == 16620
+    assert 5 * (grant_limit + FORMAL_SHARD_SETUP_S) < 4 * shard_timeouts_s[grant_shard]
+    grant_ci_estimate_s = 2813.92 * 10568.134440 / 4572.087639
+    assert grant_limit >= 2.2 * grant_ci_estimate_s
+    for shard_name, minutes in (
+        ("Coherence store lookup banks", 250),
+        ("Coherence array progress", 215),
+        ("Store boundary AMO other C2b", 180),
+        ("Coherence L1D full-line holds", 65),
+        ("Coherence L1D data store payload", 55),
+        ("Coherence L1D data stores", 350),
+        ("Backing predictor cover", 35),
+    ):
+        assert shard_timeouts_s[shard_name] == minutes * 60
+        assert 5 * (sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S) < (
+            4 * shard_timeouts_s[shard_name]
+        ), (shard_name, selected_limits_s[shard_name], minutes)
+    for measured_target, measured_task, measured_task_s in (
+        ("coherence_store_boundary", "bmc_amo_other_home_state", 420.50),
+        ("coherence_l1d", "coh_l1d_local_cover", 481.58),
+        ("coherence_l1d", "coh_l1d_perf_prove", 73.89),
+        ("coherence_snapshot", "coh_snapshot_versions_cover", 437.30),
+        ("predictor_fetch_contract", "cover_backing", 330.92),
+        ("coherence_sc_wa", "sc_wa_s2_prove", 388.83),
+        ("coherence_sc_wa", "sc_wa_s3_prove", 362.06),
+    ):
+        assert sby_timeouts[measured_target][measured_task] >= 2.2 * measured_task_s
+        assert (
+            formal_task_timeout_s(measured_target, measured_task)
+            >= sby_timeouts[measured_target][measured_task]
+        )
+    store_payload_limit = formal_task_timeout_s(
+        "coherence_l1d", "coh_l1d_store_payload_bmc"
+    )
+    assert (
+        sby_timeouts["coherence_l1d"]["coh_l1d_store_payload_bmc"]
+        == store_payload_limit
+    )
+    assert store_payload_limit == 1800
+    assert store_payload_limit >= 2.2 * 761.91
+    buffer_contract_limit = formal_task_timeout_s(
+        "coherence_l1d", "coh_l1d_buffer_contract_bmc"
+    )
+    assert buffer_contract_limit == 1080
+    assert buffer_contract_limit >= 2.2 * 475.29
+    assert (
+        sby_timeouts["coherence_l1d"]["coh_l1d_buffer_contract_bmc"]
+        >= buffer_contract_limit
+    )
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant line ownership": (6, 165),
@@ -9088,7 +9164,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence grant four-way 32": (4, 180),
         "Coherence grant four-way 64": (4, 180),
         "Coherence home grant contract": (8, 150),
-        "Coherence L1D multi-endpoint grant": (4, 200),
+        "Coherence L1D grant endpoints": (3, 200),
         "Coherence L1D grant endpoint 1": (1, 330),
     }
     for shard_name, (count, minutes) in grant_shard_budgets.items():
@@ -9118,7 +9194,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("Data address equivalence", 2),
         ("Fetch queue and walk-past", 10),
         ("Fetch provider and backing BTB", 20),
-        ("Frontend and predictor", 16),
+        ("Frontend and predictor", 15),
     ):
         assert len(selected_by_shard[shard_name]) == expected_count
         assert len(selected_limits_s[shard_name]) == expected_count
@@ -9196,7 +9272,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence SC write-allocate proofs": 210,
         "Coherence SC write-allocate covers": 260,
         "Frontend and predictor": 165,
-        "Fetch queue and walk-past": 270,
+        "Fetch queue and walk-past": 275,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 210,
@@ -9235,7 +9311,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for test_id, expected_shard in (
         ("backing_btb_bmc_four_way", "Fetch provider and backing BTB"),
         ("fetch_parcel_queue_bmc", "Fetch queue and walk-past"),
-        ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
+        ("predictor_fetch_contract_cover_backing", "Backing predictor cover"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),
         ("rs_payload_twin_bmc_commit_2", "Payload twin"),
@@ -10761,9 +10837,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=298,
+        registers=301,
         clock="i_clk",
-        paired_free=467,
+        paired_free=476,
         gold_only_free=109,
         gate_only_free=109,
         equiv_free=40,
@@ -10784,9 +10860,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=333,
+        registers=338,
         clock="i_clk",
-        paired_free=553,
+        paired_free=564,
         gold_only_free=52,
         gate_only_free=52,
         equiv_free=28,
@@ -10807,9 +10883,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=436,
+        registers=440,
         clock="i_clk",
-        paired_free=593,
+        paired_free=609,
         gold_only_free=56,
         gate_only_free=56,
         equiv_free=3,
@@ -12174,6 +12250,223 @@ def test_check_count_guards_specify_flavor() -> None:
         ["select -assert-count 2 t:$check r:FLAVOR=assert %i"]
     )
     assert unqualified_check_count_guards(qualified) == []
+
+
+_SV_COMMENT_OR_STRING_RE = re.compile(
+    r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', re.DOTALL
+)
+_SV_COND_RE = re.compile(r"^\s*`(ifdef|ifndef|elsif)\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SV_ELSE_RE = re.compile(r"^\s*`else\b")
+_SV_ENDIF_RE = re.compile(r"^\s*`endif\b")
+_SV_DEFINE_RE = re.compile(r"^\s*`define\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SV_UNDEF_RE = re.compile(r"^\s*`undef\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SV_INCLUDE_RE = re.compile(r'^\s*`include\s+"([^"]+)"')
+_ANYCONST_ATTR_RE = re.compile(
+    r"\(\*(?:[^*]|\*(?!\)))*\banyconst\b(?:[^*]|\*(?!\)))*\*\)"
+)
+_ANYCONST_KW_RE = re.compile(r"\banyconst\b")
+_ANYCONST_WAIVER_RE = re.compile(r"//\s*anyconst-free-input-ok:\s*\S")
+
+
+def _strip_sv_comments(text: str) -> str:
+    """Strip comments and string literals while keeping line numbers intact."""
+
+    def replace_match(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith("/*"):
+            return re.sub(r"[^\n]", " ", token)
+        return ""
+
+    return _SV_COMMENT_OR_STRING_RE.sub(replace_match, text)
+
+
+def _scan_slang_anyconst_file(
+    path: Path,
+    formal: Path,
+    defines: set[str],
+    seen: set[Path],
+) -> list[str]:
+    """Return unwaived active anyconst attribute sites in path and its formal/ includes."""
+    resolved_path = path.resolve()
+    if resolved_path in seen or not resolved_path.is_file():
+        return []
+    seen.add(resolved_path)
+
+    raw_text = resolved_path.read_text()
+    raw_lines = raw_text.splitlines()
+    code_lines = _strip_sv_comments(raw_text).splitlines()
+    stack: list[tuple[bool, bool, bool]] = []
+    active_lines: list[str] = []
+    violations: list[str] = []
+
+    for code in code_lines:
+        if cond_match := _SV_COND_RE.match(code):
+            keyword, symbol = cond_match.group(1), cond_match.group(2)
+            if keyword in ("ifdef", "ifndef"):
+                parent = all(entry[2] for entry in stack)
+                taken = (
+                    (symbol in defines)
+                    if keyword == "ifdef"
+                    else (symbol not in defines)
+                )
+                stack.append((parent, taken, parent and taken))
+            elif stack:
+                parent, already_taken, _ = stack[-1]
+                taken = (symbol in defines) and not already_taken
+                stack[-1] = (parent, already_taken or taken, parent and taken)
+            active_lines.append("")
+            continue
+        if _SV_ELSE_RE.match(code):
+            if stack:
+                parent, already_taken, _ = stack[-1]
+                stack[-1] = (parent, True, parent and not already_taken)
+            active_lines.append("")
+            continue
+        if _SV_ENDIF_RE.match(code):
+            if stack:
+                stack.pop()
+            active_lines.append("")
+            continue
+        if not all(entry[2] for entry in stack):
+            active_lines.append("")
+            continue
+
+        if def_match := _SV_DEFINE_RE.match(code):
+            defines.add(def_match.group(1))
+        elif undef_match := _SV_UNDEF_RE.match(code):
+            defines.discard(undef_match.group(1))
+        elif inc_match := _SV_INCLUDE_RE.match(code):
+            inc_path = (formal / inc_match.group(1)).resolve()
+            if inc_path.is_relative_to(formal.resolve()) and inc_path.is_file():
+                violations.extend(
+                    _scan_slang_anyconst_file(inc_path, formal, defines, seen)
+                )
+        active_lines.append(code)
+
+    active_text = "\n".join(active_lines)
+    for attr_match in _ANYCONST_ATTR_RE.finditer(active_text):
+        start_line = active_text.count("\n", 0, attr_match.start())
+        end_line = active_text.count("\n", 0, attr_match.end())
+        kw_match = _ANYCONST_KW_RE.search(attr_match.group(0))
+        assert kw_match is not None
+        kw_line = active_text.count("\n", 0, attr_match.start() + kw_match.start())
+        waiver_window = raw_lines[max(0, start_line - 1) : end_line + 1]
+        if not any(_ANYCONST_WAIVER_RE.search(line) for line in waiver_window):
+            violations.append(
+                f"{resolved_path.relative_to(formal.parent)}:{kw_line + 1}: "
+                f"{raw_lines[kw_line].strip()}"
+            )
+    return violations
+
+
+def unwaived_slang_anyconsts(formal: Path) -> list[str]:
+    """Return unwaived active (* anyconst *) lines in formal/ files read by read_slang."""
+    formal_root = formal.resolve()
+    slang_sbys = [
+        path
+        for path in sorted(formal.glob("*.sby"))
+        if "read_slang" in sby_config.read_checked_text(path)
+    ]
+    sby_config.resolve_files(slang_sbys)
+    found: list[str] = []
+    seen_reports: set[str] = set()
+    for sby_path in slang_sbys:
+        for task, cfg in sby_config.resolved(sby_path).items():
+            defines: set[str] = set()
+            for cmd in cfg.parsed(sby_path.parent, expand_opening=False):
+                if cmd.form.id in ("design_reset", "design_load"):
+                    defines.clear()
+                elif cmd.form.id == "verilog_defines":
+                    for arg in cmd.args[1:]:
+                        if arg.startswith("-D") and arg[2:]:
+                            defines.add(arg[2:].split("=", 1)[0])
+                elif cmd.form.id == "read_define":
+                    defines.update(cmd.args[2:])
+                elif cmd.form.id == "read_slang":
+                    task_defs = set(defines)
+                    if "--no-synthesis-define" not in cmd.args:
+                        task_defs.add("SYNTHESIS")
+                    sources: list[Path] = []
+                    tokens = iter(cmd.args[1:])
+                    for token in tokens:
+                        if token in ("--top", "--blackboxed-module"):
+                            next(tokens, None)
+                        elif token.startswith("-D") and token[2:]:
+                            task_defs.add(token[2:].split("=", 1)[0])
+                        elif token.startswith("-"):
+                            continue
+                        elif token in cfg.files:
+                            src = (sby_path.parent / cfg.files[token]).resolve()
+                            if src.is_relative_to(formal_root) and src.suffix in (
+                                ".sv",
+                                ".svh",
+                            ):
+                                sources.append(src)
+                    seen_files: set[Path] = set()
+                    for src in sources:
+                        for hit in _scan_slang_anyconst_file(
+                            src, formal_root, task_defs, seen_files
+                        ):
+                            entry = f"{sby_path.name} {task}: {hit}"
+                            if entry not in seen_reports:
+                                seen_reports.add(entry)
+                                found.append(entry)
+    return found
+
+
+def test_read_slang_anyconst_requires_waiver(tmp_path: Path) -> None:
+    """Reject unwaived (* anyconst *) in formal/ harnesses elaborated via read_slang."""
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    assert unwaived_slang_anyconsts(formal) == []
+
+    sample = tmp_path / "formal" / "sample.sv"
+    sample.parent.mkdir()
+    for planted in (
+        "(* anyconst *) logic x;",
+        "(* keep, anyconst *) logic x;",
+        "(* anyconst, keep *) logic x;",
+        "(* anyconst = 1 *) logic x;",
+        "(*\n  anyconst\n*) logic x;",
+        "(* keep,\n  anyconst = 1\n*) logic x;",
+    ):
+        sample.write_text(f"module m;\n  {planted}\nendmodule\n")
+        assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
+        "  // anyconst-free-input-ok:\n"
+        "  (* anyconst *) logic x;\n"
+        "endmodule\n"
+    )
+    assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
+        "  (* anyconst *) logic x;\n"
+        "  // anyconst-free-input-ok: waiver on following line must not count\n"
+        "endmodule\n"
+    )
+    assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
+        "  // anyconst-free-input-ok: combinational equivalence only\n"
+        "  (* anyconst *) logic x;\n"
+        "  (* anyconst *) logic y; // anyconst-free-input-ok: read at reset\n"
+        "  // anyconst-free-input-ok: multiline attribute waived before opening\n"
+        "  (* keep,\n"
+        "     anyconst = 1 *)\n"
+        "  logic w;\n"
+        "  // (* anyconst *) in a comment does not fail\n"
+        "`ifdef COMPILED_OUT\n"
+        "`else\n"
+        "  (* anyconst *) logic z;\n"
+        "`endif\n"
+        "endmodule\n"
+    )
+    assert (
+        _scan_slang_anyconst_file(sample, sample.parent, {"COMPILED_OUT"}, set()) == []
+    )
 
 
 PROPERTY_COUNT_GUARD_SELECTIONS: frozenset[tuple[str, ...]] = frozenset(
@@ -16917,7 +17210,7 @@ def test_l1d_multi_partitions_complete() -> None:
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
         assert opts["depth"] == "40"
-        ceiling = 660 if grant else 15840
+        ceiling = 16620 if grant else 15840
         assert int(opts["timeout"]) <= ceiling
         assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
 
@@ -17668,6 +17961,9 @@ def test_l1d_home_composition_contract() -> None:
         )
         == 1
     )
+    assert scripts["prove"].index("setattr -set keep 1 c:*p_valid_select") < scripts[
+        "prove"
+    ].index("prep -flatten -top coherence_l1d_home_formal")
     conversions = {
         task: [line for line in script if line.startswith("chformal -assert2assume")]
         for task, script in scripts.items()
@@ -17714,6 +18010,7 @@ def test_l1d_home_composition_contract() -> None:
         ):
             assert target not in conversion
     for name, count in {
+        "c_arbiter.p_valid_select": 1,
         "*p_sc_grant_wb": 2,
         "p_sc_atomic_probe": 1,
         "p_sc_checked_identity": 1,
@@ -17725,7 +18022,7 @@ def test_l1d_home_composition_contract() -> None:
             in scripts["prove"]
         )
     for task, count in (
-        ("env_prove", 9),
+        ("env_prove", 22),
         ("metadata_prove", 18),
         ("owned_prove", 50),
         ("request_prove", 31),
@@ -20810,7 +21107,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_load_same", 3300),
         ("coherence_store_boundary", "bmc_amo_same", 12600),
         ("coherence_store_boundary", "bmc_amo_other", 6900),
-        ("coherence_store_boundary", "bmc_amo_other_home_state", 780),
+        ("coherence_store_boundary", "bmc_amo_other_home_state", 960),
         ("coherence_store_boundary", "bmc_amo_other_home_id", 14700),
         ("coherence_store_boundary", "bmc_amo_other_c2b", 6900),
         ("coherence_store_boundary", "bmc_amo_same_owner", 3300),
@@ -20847,11 +21144,11 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4260),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 10740),
         ("coherence_l1d", "coh_l1d_multi_store_bmc", 8760),
-        ("coherence_l1d", "coh_l1d_multi_grant_bmc", 660),
+        ("coherence_l1d", "coh_l1d_multi_grant_bmc", 16620),
         ("coherence_l1d", "coh_l1d_multi_grant_ep0_bmc", 1920),
         ("coherence_l1d", "coh_l1d_multi_grant_ep1_bmc", 14760),
         ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc", 6060),
-        ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc", 120),
+        ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc", 180),
         ("coherence_l1d", "coh_l1d_multi_acquire_bmc", 7980),
         ("coherence_l1d", "coh_l1d_multi_path_bmc", 15120),
         ("coherence_l1d", "coh_l1d_local_control_bmc", 3600),
@@ -20863,7 +21160,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_data1_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data2_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data3_bmc", 9300),
-        ("coherence_l1d", "coh_l1d_store_payload_bmc", 1260),
+        ("coherence_l1d", "coh_l1d_store_payload_bmc", 1800),
         ("coherence_l1d", "coh_l1d_store_grant_bmc", 3600),
         ("coherence_l1d", "coh_l1d_store_multi_payload_bmc", 2100),
         ("coherence_l1d", "coh_l1d_store_multi_grant_bmc", 9600),

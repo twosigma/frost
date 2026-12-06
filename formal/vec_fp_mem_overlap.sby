@@ -35,8 +35,8 @@ cutpoint -blackbox
 cutpoint w:cpush_valid_q w:cpush_entry_q w:cpush_meta_q w:cpush_vd_q w:cpush_wlog2_q w:varith_commit_only
 setundef -undriven -anyseq
 prep -top vec_unit -flatten
-~queue: select -assert-count 8 t:$check r:FLAVOR=assert %i
-queue: select -assert-count 10 t:$check r:FLAVOR=assert %i
+~queue: select -assert-count 10 t:$check r:FLAVOR=assert %i
+queue: select -assert-count 12 t:$check r:FLAVOR=assert %i
 ~queue: select -assert-count 5 t:$check r:FLAVOR=cover %i
 queue: select -assert-count 12 t:$check r:FLAVOR=cover %i
 

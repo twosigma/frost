@@ -18,6 +18,10 @@
       {
         "seconds": 60.85,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 40.17,
+        "source": "local-csr-ownership-mutations"
       }
     ]
   }

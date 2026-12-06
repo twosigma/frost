@@ -60,6 +60,9 @@ module vec_engine #(
     parameter  int unsigned VLEN                  = 256,
     parameter  bit          SPLIT_ISSUE           = 1'b0,
     parameter  bit          FP_PREDECODED_OVERLAP = 1'b0,
+    // The caller states i_fp_rw_mask and i_fp_wr_mask after each edge through
+    // i_fp_next_*; see vec_fp_contexts.
+    parameter  bit          FP_REGISTERED_HAZARD  = 1'b0,
     localparam int unsigned Lanes                 = VLEN / 64,
     localparam int unsigned Bytes                 = VLEN / 8,
     localparam int unsigned ByteBits              = $clog2(Bytes)
@@ -76,6 +79,12 @@ module vec_engine #(
     output logic             o_fp_ready,
     input  logic [     31:0] i_fp_rw_mask = 32'hffffffff,
     input  logic [     31:0] i_fp_wr_mask = 32'hffffffff,
+    input  logic             i_fp_next_a = 1'b0,
+    input  logic [     31:0] i_fp_next_a_rw_mask = 32'd0,
+    input  logic [     31:0] i_fp_next_a_wr_mask = 32'd0,
+    input  logic             i_fp_next_b = 1'b0,
+    input  logic [     31:0] i_fp_next_b_rw_mask = 32'd0,
+    input  logic [     31:0] i_fp_next_b_wr_mask = 32'd0,
     output logic [     31:0] o_wr_mask,
     // Registers the instruction issued on i_valid may read (sources, v0 and
     // any old destination), and those the sequenced instruction still reads
@@ -177,7 +186,8 @@ module vec_engine #(
   vec_fp_exec #(
       .VLEN(VLEN),
       .VRF_REG_DATA(1'b1),
-      .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP)
+      .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP),
+      .REGISTERED_HAZARD(FP_REGISTERED_HAZARD)
   ) u_fp_exec (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -191,6 +201,12 @@ module vec_engine #(
       .i_frm(i_frm),
       .i_rw_mask(i_fp_rw_mask),
       .i_wr_mask(i_fp_wr_mask),
+      .i_next_a(i_fp_next_a),
+      .i_next_a_rw_mask(i_fp_next_a_rw_mask),
+      .i_next_a_wr_mask(i_fp_next_a_wr_mask),
+      .i_next_b(i_fp_next_b),
+      .i_next_b_rw_mask(i_fp_next_b_rw_mask),
+      .i_next_b_wr_mask(i_fp_next_b_wr_mask),
       .o_ready(fp_ready),
       .o_wr_mask(fp_wr_mask),
       .o_rw_mask(fp_rw_mask),

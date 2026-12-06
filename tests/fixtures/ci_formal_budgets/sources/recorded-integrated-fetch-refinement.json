@@ -1,0 +1,35 @@
+{
+  "recorded-integrated-fetch-refinement": {
+    "description": "Successful complete integrated IF and compact-queue representation check in the pinned image. All reset and transition queries completed with every stored state bit paired or related.",
+    "rtl_revision": "a1f685c8417e5e59e1373c5d7c72bfdbf3a022bb",
+    "merged_main": "12e2a45977cb72b4f585b88895163edd97ee673b",
+    "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "command": "python3 formal/check_fetch_queue_refinement.py --integrated",
+    "seconds": 12164,
+    "solver_seconds": 12130.87,
+    "allowance_seconds": 28800,
+    "previous_allowance_seconds": 21600,
+    "memory_limit_bytes": 13958643712,
+    "memory_peak_observed_bytes": 1987178496,
+    "yosys_reported_peak_mb": 1500.9,
+    "proof_queries": 273,
+    "completed_queries": 273,
+    "paired_state_bits": 8811,
+    "related_gold_bits": 9,
+    "related_gate_bits": 64,
+    "reference_objects": {
+      "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "2c162d85ef7d04c591f8a1238ab6e58685209bc7",
+      "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "0ada53f595328d074d83c487d42dd1b1cb53c904"
+    },
+    "reference_if_suppression": "6304d913bd2a41b7ed9268432f7e81ec2f125de2",
+    "source_sha256": {
+      "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "00877fcf593fdc863ebd64cc3f0037e9587b2831145d1b160746ca7dd2e76d35",
+      "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "c4052dfda8420beaa5e1091228d265aee5750ad394162c120f16baa62bbf4237"
+    },
+    "reference_source_sha256": {
+      "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "a880534299007820266f4416cebd7ae4e6ec1d850b8be029b06fe9f1e9605dee",
+      "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "ab678168c8484121e8b8768783fb901f5686d37223439cbd9e86872b25dbfa14"
+    },
+    "proof_script_sha256": "883dff236afa321daf3d2bacd079475534903d566f22d9f78d32f183f73cdfc4"
+  }
+}
