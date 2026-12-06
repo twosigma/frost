@@ -1206,16 +1206,20 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     assert direct_d_seen == fast
     assert direct_tag_seen == fast
     assert home_d_to_tag == (1 if fast else 3)
-    assert home_d_to_grant == (10 if fast else 12)
+    # The idle result arbiter hands a quick result straight to the grant
+    # register, so the grant follows admission by 9 cycles on, 11 off.
+    assert home_d_to_grant == (9 if fast else 11)
     if links == 0 and misses == 1:
-        # Endpoint 0 answers after L1D installation: 27 cycles off, 25 on (-2).
+        # Endpoint 0 answers after L1D installation: 25 cycles off, 23 on (-2).
         # A grant the L1D launches from Idle (GRANT_LAUNCH) installs one cycle
-        # sooner, so the load answers in 26 and 24.
-        assert round_trip == (25 if fast else 27) - int(launched)
+        # sooner, so the load answers in 24 and 22. The idle cluster D arbiter
+        # passes the demand straight to the home, so no arbitration cycle
+        # precedes admission.
+        assert round_trip == (23 if fast else 25) - int(launched)
     elif links == 0 and misses >= 2:
         # Nonzero load endpoints answer on the grant's first lookup cycle:
-        # 22 cycles off, 20 on (-2), with or without the launch.
-        assert round_trip == (20 if fast else 22)
+        # 20 cycles off, 18 on (-2), with or without the launch.
+        assert round_trip == (18 if fast else 20)
 
 
 class LaunchWatch(Cluster):

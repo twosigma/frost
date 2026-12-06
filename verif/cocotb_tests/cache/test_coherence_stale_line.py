@@ -1299,6 +1299,20 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
         for s in range(8):
             await c.read(0x80E00200 + way * 0x400 + s * 32)
     await c.drain()
+    # Those reads train the L1D stream prefetcher, which goes on filling the
+    # rest of their page, partly into head_block's L1D set. Let it finish
+    # first: a fill landing among the stores below can make head_block the
+    # victim, and its write-back, held by i_hold_wa, then holds the cbo.zero.
+    for _ in range(400):
+        if not (
+            int(dut.hart.live.value)
+            or int(dut.hart.stream_valid.value)
+            or int(dut.hart.hint_valid_q.value)
+        ):
+            break
+        await c.tick()
+    assert int(dut.hart.live.value) == 0
+    assert int(dut.hart.stream_valid.value) == 0
 
     # Park an older cbo.zero's upper twin at store_head_index on endpoint 0
     # waiting on a 600-cycle DDR read.

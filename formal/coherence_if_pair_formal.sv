@@ -103,6 +103,9 @@ module coherence_if_pair_formal (
       .o_accepted_addr(),
       .i_result_valid(result_valid),
       .o_result_ready(result_ready),
+      // The handshake takes the slot comparison itself.
+      .o_result_match(),
+      .i_result_take(result_ready),
       .i_result(result),
       .o_g_valid(g_valid),
       .i_g_ready(g_ready),

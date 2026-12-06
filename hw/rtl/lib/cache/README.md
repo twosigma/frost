@@ -824,9 +824,16 @@ path; a resident decision that needs data takes the parallel read
 (`o_take_spec` / `i_resp_keep`) and skips the row-read port. A hit service with
 no probe (`GetS`, `LoadReserved`, `GetM`, `GetMZero`) offers a quick result to
 the result arbiter in the cycle its row data arrives and enters `Result`
-holding the same payload. The result arbiter captures its selection before
-acceptance, so the quick offer advances selection by one cycle; acceptance
-follows from Result.
+holding the same payload. The result arbiter uses `BYPASS_IDLE=1`: while it
+holds no selection, it hands the quick offer to the completions on its arrival
+cycle, so an idle grant register loads the grant on that edge. When the
+completions stall the offer, the arbiter latches it and acceptance follows
+from Result. Each engine registers its result handshake (`result_taken_q`) and
+leaves `Result` on the next cycle, offering nothing meanwhile, so the ready,
+which the bypass forms from the offered result's slot match, loads one flop per
+engine rather than the engine's phase and write-data enables. A result buffer
+loads any presented result for its slot while it holds no ready result, so its
+enable leaves out the slot match as well.
 A stop reaches the home through one flop. A home failure stops the home on
 the edge that sets its fatal indication, and the fatal stop input takes effect
 on the cycle after it rises. The stop suppresses probe and PutAck validity and
