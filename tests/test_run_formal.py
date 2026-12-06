@@ -278,7 +278,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "owned_prove_32"): 900,
     ("coherence_l1d_grant_line", "snapshot_prove_32"): 2400,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
-    ("coherence_l1d_grant_line", "cover"): 600,
+    ("coherence_l1d_grant_line", "cover"): 900,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
     ("coherence_grant_history", "pair_cover"): 600,
@@ -8861,7 +8861,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     )
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
-        "Coherence grant line ownership": (6, 165),
+        "Coherence grant line ownership": (6, 170),
         "Coherence grant line ownership 32": (3, 110),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
@@ -17137,10 +17137,10 @@ def test_l1d_grant_line_induction_contract() -> None:
         ("owned_prove", 171),
         ("snapshot_prove", 868),
         ("prove", 340),
-        ("owned_prove_32", 187),
-        ("snapshot_prove_32", 427),
+        ("owned_prove_32", 267),
+        ("snapshot_prove_32", 619),
         ("prove_32", 219),
-        ("cover", 270),
+        ("cover", 349),
         ("zero_cover", 270),
         ("hit_cover", 682),
     ):

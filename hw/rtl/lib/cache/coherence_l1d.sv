@@ -5565,7 +5565,7 @@ module coherence_l1d #(
             (phase_q != LookupWait || selected_kind_q == ReadLoad));
       c_owned_shadow_kind : cover (active && operation_q == ReadOp &&
           phase_q == LookupWait && shadow_q && !path_hit_q);
-      // Stage-1 and stage-2 hit-path slots hold ordinary loads.
+      // A stage-1 hit-path request and a valid, unanswered stage-2 slot hold ordinary loads.
       if (path_req_q)
         p_read_path_req_load : assert (rd_kind_q[path_id_q] == ReadLoad);
       c_read_path_req_load : cover (active && path_req_q && rd_valid_q[path_id_q] &&

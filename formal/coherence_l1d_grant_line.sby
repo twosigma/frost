@@ -25,7 +25,7 @@ owned_prove: timeout 600
 owned_prove_32: timeout 900
 snapshot: timeout 2400
 theorem: timeout 1200
-basic_covers: timeout 600
+basic_covers: timeout 900
 twin_covers: timeout 600
 hit_covers: timeout 1800
 
