@@ -103,14 +103,15 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   line, supplying only `W` and stepping four bytes. Selected control-flow
   entries retain a complete first line to preserve useful instruction pairs.
   The source PC's bare PMA class supplies a grouping hint, including under
-  translation: in the uncached class, conditional branches prefer a complete
-  first line on a stable path and jumps and calls realign; in the cached class,
-  jumps, calls, and conditional branches prefer a complete first line unless a
-  strongly-taken conditional branch targets the word-aligned last word of a
-  fetch line directly. Predicted return entries use the calling path's recovery state, and
-  EX and PD redirects other than pure calls retain a complete first line. Reset,
-  traps, instruction fences, and non-retargeting flushes allow immediate
-  realignment.
+  translation: in the uncached class, predicted returns keep a complete first
+  line and other predicted branches, jumps, and calls keep a complete first line
+  on a stable path without conditional fall-through recovery; in the cached
+  class, jumps, calls, and conditional branches keep a complete first line
+  unless a strongly-taken word-aligned conditional branch fires while recent
+  multi-cycle fetch waits are active, and predicted returns use the calling
+  path's recovery state. EX and PD redirects other than pure calls retain a
+  complete first line. Reset, traps, instruction fences, and non-retargeting
+  flushes allow immediate realignment.
   This speculative hint neither selects the physical provider nor certifies
   response bytes or virtual/physical pairing.
   A collapsed transfer that changes a boundary request from short to complete
@@ -541,10 +542,11 @@ serves only the positional TestRIG fixture and component tests.
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
 crossings and for non-spanning F0 predictions that need it.
-Return recovery suppresses optional predicted-word waits. The provider captures this
-requirement with the owed virtual PC, physical word pair and faults; a live
-predictor change cannot change a held request. Such a request waits for both
-words or an owned fault. Other boundary requests may publish word 0 alone.
+Cached return recovery suppresses optional predicted-word waits. The provider
+captures this requirement with the owed virtual PC, physical word pair and
+faults; a live predictor change cannot change a held request. Such a request
+waits for both words or an owned fault. Other boundary requests may publish word
+0 alone.
 The registered `o_instr_word1_ready` certificate accompanies the response
 identity and denotes resident word-1 bytes or its fault. F1 can expand a
 short predicted window only with that certificate. A word-1 fault remains

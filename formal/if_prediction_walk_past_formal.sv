@@ -604,8 +604,7 @@ endmodule : if_prediction_walk_past_formal
 module fetch_btb_2w #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned BTB_INDEX_BITS = 8,
-    parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits,
-    parameter int unsigned FETCH_LINE_BYTES = 32
+    parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits
 ) (
     input  logic                      i_clk,
     input  logic                      i_rst,
@@ -629,7 +628,7 @@ module fetch_btb_2w #(
     output logic                      o_is_return_raw,
     output logic                      o_is_jump,
     output logic                      o_strong,
-    output logic                      o_target_line_end,
+    output logic                      o_target_halfword,
     output logic                      o_is_span,
     output logic                      o_need_word1,
     output logic                      o_target_is_cached,
@@ -664,10 +663,10 @@ module fetch_btb_2w #(
 );
   (* anyseq *) logic f_taken, f_comp, f_call, f_ret, f_tgt_cached, f_w0, f_w1;
   (* anyseq *) logic [1:0] f_pos;
-  (* anyseq *) logic f_jump, f_strong, f_tgt_line_end;
+  (* anyseq *) logic f_jump, f_strong, f_tgt_halfword;
   assign o_is_jump         = f_jump;
   assign o_strong          = f_strong;
-  assign o_target_line_end = f_tgt_line_end;
+  assign o_target_halfword = f_tgt_halfword;
   (* anyseq *) logic [XLEN-2:0] f_target_hw;
 
   logic [XLEN-1:0] eff_target;

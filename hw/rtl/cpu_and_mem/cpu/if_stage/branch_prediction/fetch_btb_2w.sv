@@ -41,8 +41,7 @@
 module fetch_btb_2w #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned BTB_INDEX_BITS = 8,  // 256 total entries (128 per bank)
-    parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits,
-    parameter int unsigned FETCH_LINE_BYTES = 32
+    parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -72,7 +71,7 @@ module fetch_btb_2w #(
     output logic                o_is_return_raw,        // bank-selected, unqualified by o_taken
     output logic                o_is_jump,
     output logic                o_strong,
-    output logic                o_target_line_end,      // stored target on last word of fetch line
+    output logic                o_target_halfword,      // stored target bit 1 (halfword-aligned)
     output logic                o_is_span,              // 32-bit branch at W+1 hi half (pos 3)
     output logic                o_need_word1,           // non-spanning hit requiring W+1
     output logic                o_target_is_cached,
@@ -115,7 +114,6 @@ module fetch_btb_2w #(
   localparam int unsigned BankIndexBits = BTB_INDEX_BITS - 1;
   localparam int unsigned BankEntries = 1 << BankIndexBits;
   localparam int unsigned EvenDirBits = BIM_BITS - 2;
-  localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
   localparam int unsigned UpperTagBits = XLEN - BTB_INDEX_BITS - 2;  // PC[63:10] = 54b
   localparam int unsigned TagBits = UpperTagBits + 1;  // {upper, PC[1]} = 55b
   localparam int unsigned TargetBits = riscv_pkg::PhysAddrBits;
@@ -321,7 +319,7 @@ module fetch_btb_2w #(
   logic [1:0] bank_is_call;
   logic [1:0] bank_is_comp;
   logic [1:0] bank_tgt_cached;
-  logic [1:0] bank_tgt_line_end;
+  logic [1:0] bank_tgt_halfword;
   logic [1:0] bank_use_ras;
   logic [1:0] bank_eff_cached;
   (* keep = "true" *) logic [1:0] bank_same_tier;
@@ -337,11 +335,9 @@ module fetch_btb_2w #(
     assign bank_is_call[b] = bank_payload_lookup[b][1];
     assign bank_is_comp[b] = bank_payload_lookup[b][2];
     assign bank_tgt_cached[b] = bank_payload_lookup[b][3];
-    // Evaluate word-aligned line-end bits directly from stored
-    // target[LineOffsetBits-1:1] so conditional entry policy stays off the RAS
-    // target mux.
-    assign bank_tgt_line_end[b] = (&bank_payload_lookup[b][4+EvenDirBits+1+:(LineOffsetBits-2)]) &&
-        !bank_payload_lookup[b][4+EvenDirBits];
+    // Read stored target[1] directly from payload RAM so conditional entry
+    // policy stays off the RAS target mux.
+    assign bank_tgt_halfword[b] = bank_payload_lookup[b][4+EvenDirBits];
     assign bank_use_ras[b] = bank_is_ret[b] && i_ras_nonempty;
     assign bank_eff_cached[b] = bank_use_ras[b] ? i_ras_top_is_cached : bank_tgt_cached[b];
     // Evaluate tier match directly from its 6 scalar inputs in one LUT6 rather
@@ -445,7 +441,7 @@ module fetch_btb_2w #(
   assign o_is_return_raw = sel_bank1 ? bank_is_ret[1] : bank_is_ret[0];
   assign o_is_jump = bank_payload_lookup[sel_bank1][PayloadBits-1];
   assign o_strong = &bank_counter_lookup[sel_bank1];
-  assign o_target_line_end = sel_bank1 ? bank_tgt_line_end[1] : bank_tgt_line_end[0];
+  assign o_target_halfword = sel_bank1 ? bank_tgt_halfword[1] : bank_tgt_halfword[0];
 
   assign o_w0_hit = w0_hit;
   assign o_w1_hit = w1_hit;
@@ -607,12 +603,9 @@ module fetch_btb_2w #(
         assert (o_need_word1 == (o_taken && !o_is_span &&
                                  (o_taken_pos[1] || (o_taken_pos == 2'd1 && !o_compressed))));
       end
-      if (!$isunknown(
-              {o_taken, o_is_return, o_target_line_end, o_target[LineOffsetBits-1:2]}
-          )) begin
-        p_target_line_end_matches_target :
-        assert (!(o_taken && !o_is_return) ||
-                (o_target_line_end == ((&o_target[LineOffsetBits-1:2]) && !o_target[1])));
+      if (!$isunknown({o_taken, o_is_return, o_target_halfword, o_target[1]})) begin
+        p_target_halfword_matches_target :
+        assert (!(o_taken && !o_is_return) || (o_target_halfword == o_target[1]));
       end
     end
   end

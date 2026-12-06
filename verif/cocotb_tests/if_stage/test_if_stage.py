@@ -3481,12 +3481,53 @@ async def test_conditional_recovery_selects_entry_width(
         assert second["effective_instr"] == ADD_INSTR_B
 
 
-@cocotb.test()
-@cocotb.parametrize(recovered_not_taken=(False, True))
-async def test_cached_strong_conditional_does_not_protect_at_line_end(
-    dut: Any, recovered_not_taken: bool
+async def _drive_fetch_wait_and_redirect(
+    dut: Any, target: int, wait_cycles: int, *, wait_pc: int | None = None
 ) -> None:
-    """A strongly-taken cached conditional targeting the last word stays short on any path."""
+    """Launch one F1 request, hold i_instr_valid=0 for wait_cycles, then EX-redirect."""
+    if wait_pc is not None:
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        _drive_from_ex(
+            dut,
+            {
+                "branch_taken": 1,
+                "branch_target_address": wait_pc,
+                "btb_update_jump": 1,
+                "btb_update_taken": 1,
+            },
+        )
+        await _step(dut)
+        _drive_pipeline_ctrl(dut, {})
+        _drive_from_ex(dut, {})
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _step(dut)
+    assert int(dut.f1_req_valid_q.value) == 1
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+    for _ in range(wait_cycles):
+        await _step(dut)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    _drive_from_ex(
+        dut,
+        {
+            "branch_taken": 1,
+            "branch_target_address": target,
+            "btb_update_jump": 1,
+            "btb_update_taken": 1,
+        },
+    )
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_from_ex(dut, {})
+    await _settle()
+
+
+@cocotb.test()
+@cocotb.parametrize(miss_active=(False, True), recovered_not_taken=(False, True))
+async def test_cached_strong_conditional_does_not_protect_at_line_end(
+    dut: Any, miss_active: bool, recovered_not_taken: bool
+) -> None:
+    """A strongly-taken cached conditional at offset 28 realigns only during fetch misses."""
     region = 0x80000000
     source = region + 0x80
     entry = region + 28
@@ -3495,6 +3536,10 @@ async def test_cached_strong_conditional_does_not_protect_at_line_end(
     )
     await _reset_dut(dut, boot_addr=source, enable_bp=True)
     await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=2)
+    if miss_active:
+        await _drive_fetch_wait_and_redirect(
+            dut, source, wait_cycles=3, wait_pc=region + 0x100
+        )
     if recovered_not_taken:
         _drive_pipeline_ctrl(dut, {"flush": 1})
         _drive_from_ex(
@@ -3513,16 +3558,16 @@ async def test_cached_strong_conditional_does_not_protect_at_line_end(
 
     await _launch_and_present(dut, mem)
     assert int(dut.o_pc.value) == entry
-    assert int(dut.pc_realign_allowed.value) == 1
-    assert int(dut.o_fetch_need_word1.value) == 0
+    assert int(dut.pc_realign_allowed.value) == int(miss_active)
+    assert int(dut.o_fetch_need_word1.value) == int(not miss_active)
 
 
 @cocotb.test()
-@cocotb.parametrize(recovered_not_taken=(False, True))
+@cocotb.parametrize(miss_active=(False, True), recovered_not_taken=(False, True))
 async def test_cached_strong_conditional_protects_interior_target(
-    dut: Any, recovered_not_taken: bool
+    dut: Any, miss_active: bool, recovered_not_taken: bool
 ) -> None:
-    """A strongly-taken cached conditional targeting an interior word protects on any path."""
+    """A strongly-taken cached conditional to an interior word protects unless misses are active."""
     region = 0x80000000
     source = region + 0x80
     entry = region + 20
@@ -3538,6 +3583,10 @@ async def test_cached_strong_conditional_protects_interior_target(
     )
     await _reset_dut(dut, boot_addr=source, enable_bp=True)
     await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=2)
+    if miss_active:
+        await _drive_fetch_wait_and_redirect(
+            dut, source, wait_cycles=3, wait_pc=region + 0x100
+        )
     if recovered_not_taken:
         _drive_pipeline_ctrl(dut, {"flush": 1})
         _drive_from_ex(
@@ -3556,21 +3605,21 @@ async def test_cached_strong_conditional_protects_interior_target(
 
     await _launch_and_present(dut, mem)
     assert int(dut.o_pc.value) == entry
-    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.pc_realign_allowed.value) == int(miss_active)
 
     mem.capture_request(dut)
     await _step(dut)
     mem.present(dut, word1_ready=1)
     await _settle()
     assert int(dut.o_pc.value) == boundary
-    assert int(dut.pc_realign_allowed.value) == 0
-    assert int(dut.o_fetch_need_word1.value) == 1
+    assert int(dut.pc_realign_allowed.value) == int(miss_active)
+    assert int(dut.o_fetch_need_word1.value) == int(not miss_active)
 
 
 @cocotb.test()
-@cocotb.parametrize(recovered_not_taken=(False, True))
+@cocotb.parametrize(miss_active=(False, True), recovered_not_taken=(False, True))
 async def test_cached_strong_conditional_protects_offset30_target(
-    dut: Any, recovered_not_taken: bool
+    dut: Any, miss_active: bool, recovered_not_taken: bool
 ) -> None:
     """A strongly-taken cached conditional targeting offset 30 keeps a complete first line."""
     region = 0x80000000
@@ -3582,6 +3631,10 @@ async def test_cached_strong_conditional_protects_offset30_target(
     )
     await _reset_dut(dut, boot_addr=source, enable_bp=True)
     await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=2)
+    if miss_active:
+        await _drive_fetch_wait_and_redirect(
+            dut, source, wait_cycles=3, wait_pc=region + 0x100
+        )
     if recovered_not_taken:
         _drive_pipeline_ctrl(dut, {"flush": 1})
         _drive_from_ex(
@@ -3605,11 +3658,13 @@ async def test_cached_strong_conditional_protects_offset30_target(
 
 
 @cocotb.test()
-@cocotb.parametrize(cached=(False, True), call=(False, True))
+@cocotb.parametrize(
+    cached=(False, True), call=(False, True), recovered_not_taken=(False, True)
+)
 async def test_cached_jumps_and_calls_protect_while_uncached_realign(
-    dut: Any, cached: bool, call: bool
+    dut: Any, cached: bool, call: bool, recovered_not_taken: bool
 ) -> None:
-    """Cached predicted jumps and calls protect a line-end target; uncached ones realign."""
+    """Cached jumps/calls always protect; uncached ones follow conditional path recovery."""
     region = 0x80000000 if cached else BASE_PC
     source = region + 0x80
     entry = region + 28
@@ -3619,19 +3674,35 @@ async def test_cached_jumps_and_calls_protect_while_uncached_realign(
     await _train_btb(
         dut, pc=source, target=entry, taken=True, call=call, jump=True, repeats=1
     )
+    if recovered_not_taken:
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        _drive_from_ex(
+            dut,
+            {
+                "branch_taken": 1,
+                "branch_target_address": source,
+                "btb_update_taken": 0,
+                "btb_update_jump": 0,
+            },
+        )
+        await _step(dut)
+        _drive_pipeline_ctrl(dut, {})
+        _drive_from_ex(dut, {})
+        await _settle()
 
     await _launch_and_present(dut, mem)
+    protect = True if cached else not recovered_not_taken
     assert int(dut.o_pc.value) == entry
-    assert int(dut.pc_realign_allowed.value) == int(not cached)
-    assert int(dut.o_fetch_need_word1.value) == int(cached)
+    assert int(dut.pc_realign_allowed.value) == int(not protect)
+    assert int(dut.o_fetch_need_word1.value) == int(protect)
 
 
 @cocotb.test()
-@cocotb.parametrize(target_offset=(20, 28, 30))
+@cocotb.parametrize(miss_active=(False, True), target_offset=(20, 28, 30))
 async def test_collapsed_cached_strong_conditional_line_end_rule(
-    dut: Any, target_offset: int
+    dut: Any, miss_active: bool, target_offset: int
 ) -> None:
-    """Collapsed cached strong conditionals stay short only at word-aligned offset 28."""
+    """Collapsed cached strong conditionals realign word-aligned targets only on fetch misses."""
     region = 0x80000000
     pc = region + 0x80
     entry = region + target_offset
@@ -3647,6 +3718,10 @@ async def test_collapsed_cached_strong_conditional_line_end_rule(
     )
     await _reset_dut(dut, boot_addr=pc, enable_bp=True)
     await _train_btb(dut, pc=pc, target=entry, taken=True, jump=False, repeats=2)
+    if miss_active:
+        await _drive_fetch_wait_and_redirect(
+            dut, pc, wait_cycles=3, wait_pc=region + 0x100
+        )
 
     # Hold F0 launch with i_fetch_trap_hold so the request collapses at pc.
     dut.i_fetch_trap_hold.value = 1
@@ -3663,7 +3738,7 @@ async def test_collapsed_cached_strong_conditional_line_end_rule(
     await _settle()
     assert int(dut.f1_collapsed_accept.value) == 1
     await _step(dut)
-    short = target_offset == 28
+    short = miss_active and (target_offset in (20, 28))
     assert int(dut.o_pc.value) == entry
     assert int(dut.pc_realign_allowed.value) == int(short)
     if target_offset in (28, 30):
@@ -3671,11 +3746,13 @@ async def test_collapsed_cached_strong_conditional_line_end_rule(
 
 
 @cocotb.test()
-@cocotb.parametrize(strong=(False, True), target_offset=(20, 28, 30))
+@cocotb.parametrize(
+    strong=(False, True), miss_active=(False, True), target_offset=(20, 28, 30)
+)
 async def test_spanning_cached_conditional_entry_width(
-    dut: Any, strong: bool, target_offset: int
+    dut: Any, strong: bool, miss_active: bool, target_offset: int
 ) -> None:
-    """Spanning cached conditionals propagate strength and word-aligned line-end width."""
+    """Spanning cached conditionals propagate strength, halfword alignment, and miss state."""
     region = 0x80000000
     pc = region + 0x80
     entry = region + target_offset
@@ -3706,13 +3783,18 @@ async def test_spanning_cached_conditional_entry_width(
         repeats=2 if strong else 1,
     )
 
-    # Flush back to pc (preserving BTB) and launch the window with the spanning branch.
-    dut.i_fence_i_flush.value = 1
-    dut.i_fence_i_target.value = pc
-    _drive_pipeline_ctrl(dut, {"flush": 1})
-    await _step(dut)
-    dut.i_fence_i_flush.value = 0
-    _drive_pipeline_ctrl(dut, {"flush": 0})
+    if miss_active:
+        await _drive_fetch_wait_and_redirect(
+            dut, pc, wait_cycles=3, wait_pc=region + 0x100
+        )
+    else:
+        # Flush back to pc (preserving BTB) and launch the window with the spanning branch.
+        dut.i_fence_i_flush.value = 1
+        dut.i_fence_i_target.value = pc
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        await _step(dut)
+        dut.i_fence_i_flush.value = 0
+        _drive_pipeline_ctrl(dut, {"flush": 0})
 
     _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
     await _settle()
@@ -3726,7 +3808,7 @@ async def test_spanning_cached_conditional_entry_width(
     await _settle()
     mem.capture_request(dut)
     await _step(dut)
-    short = strong and target_offset == 28
+    short = strong and miss_active and (target_offset in (20, 28))
     assert int(dut.o_pc.value) == entry
     assert int(dut.pc_realign_allowed.value) == int(short)
     if target_offset in (28, 30):
@@ -3734,11 +3816,13 @@ async def test_spanning_cached_conditional_entry_width(
 
 
 @cocotb.test()
-@cocotb.parametrize(cached=(False, True), call=(False, True))
+@cocotb.parametrize(
+    cached=(False, True), call=(False, True), recovered_not_taken=(False, True)
+)
 async def test_collapsed_cached_jumps_and_calls_protect_while_uncached_realign(
-    dut: Any, cached: bool, call: bool
+    dut: Any, cached: bool, call: bool, recovered_not_taken: bool
 ) -> None:
-    """Collapsed cached jumps and calls protect a line-end target; uncached ones realign."""
+    """Collapsed cached jumps/calls protect; uncached ones follow conditional path recovery."""
     region = 0x80000000 if cached else BASE_PC
     pc = region + 0x80
     entry = region + 28
@@ -3748,6 +3832,21 @@ async def test_collapsed_cached_jumps_and_calls_protect_while_uncached_realign(
     await _train_btb(
         dut, pc=pc, target=entry, taken=True, call=call, jump=True, repeats=1
     )
+    if recovered_not_taken:
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        _drive_from_ex(
+            dut,
+            {
+                "branch_taken": 1,
+                "branch_target_address": pc,
+                "btb_update_taken": 0,
+                "btb_update_jump": 0,
+            },
+        )
+        await _step(dut)
+        _drive_pipeline_ctrl(dut, {})
+        _drive_from_ex(dut, {})
+        await _settle()
 
     dut.i_fetch_trap_hold.value = 1
     await _step(dut)
@@ -3763,9 +3862,10 @@ async def test_collapsed_cached_jumps_and_calls_protect_while_uncached_realign(
     await _settle()
     assert int(dut.f1_collapsed_accept.value) == 1
     await _step(dut)
+    protect = True if cached else not recovered_not_taken
     assert int(dut.o_pc.value) == entry
-    assert int(dut.pc_realign_allowed.value) == int(not cached)
-    assert int(dut.o_fetch_need_word1.value) == int(cached)
+    assert int(dut.pc_realign_allowed.value) == int(not protect)
+    assert int(dut.o_fetch_need_word1.value) == int(protect)
 
 
 @cocotb.test()
@@ -3829,10 +3929,12 @@ async def test_non_retargeting_flush_drops_boundary_protection(dut: Any) -> None
 
 @cocotb.test()
 async def test_return_entry_uses_available_predicted_word0_prefix(dut: Any) -> None:
-    """A stable return consumes its compressed prefix without waiting for word 1."""
-    call_pc = BASE_PC + 24
+    """A cached stable return consumes its compressed prefix without waiting for word 1."""
+    region = 0x80000000
+    call_pc = region + 24
     entry = call_pc + 4
-    ret_pc = BASE_PC + 0x80
+    ret_pc = region + 0x80
+    target = region + 0x200
     mem = _SimpleFetchMem(
         {
             call_pc: CALL_RA_INSTR,
@@ -3844,9 +3946,7 @@ async def test_return_entry_uses_available_predicted_word0_prefix(dut: Any) -> N
     await _reset_dut(dut, boot_addr=call_pc, enable_bp=True)
     await _train_btb(dut, pc=call_pc, target=ret_pc, call=True, jump=True, repeats=1)
     await _train_btb(dut, pc=ret_pc, target=entry, ret=True, jump=True, repeats=1)
-    await _train_btb(
-        dut, pc=entry + 2, target=BRANCH_TARGET, compressed=True, repeats=1
-    )
+    await _train_btb(dut, pc=entry + 2, target=target, compressed=True, repeats=1)
     await _launch_and_present(dut, mem)
     assert int(dut.o_pc.value) == ret_pc
     mem.capture_request(dut)
@@ -3864,10 +3964,259 @@ async def test_return_entry_uses_available_predicted_word0_prefix(dut: Any) -> N
     assert first["sel_compressed"] and first["raw_parcel"] == COMPRESSED_ADDIW
     assert not second["sel_nop"] and second["program_counter"] == entry + 2
     assert second["btb_predicted_taken"]
-    assert int(dut.o_pc.value) == BRANCH_TARGET
+    assert int(dut.o_pc.value) == target
     assert int(dut.f1_false_btb.value) == 0
     assert int(dut.f1_ras_restore_comb.value) == 0
     assert _ras_state(dut)[1] == 0
+
+
+@cocotb.test()
+async def test_cached_miss_wait_threshold_and_decay_policy(dut: Any) -> None:
+    """Two-cycle waits keep cached protection; 3-cycle waits enable word-aligned realignment until decay."""
+    region = 0x80000000
+    source_int = region + 0x80
+    source_end = region + 0xA0
+    source_hw = region + 0xC0
+    entry_int = region + 20
+    entry_end = region + 28
+    entry_hw = region + 30
+    mem = _SimpleFetchMem(
+        {
+            source_int: BRANCH_INSTR,
+            source_end: BRANCH_INSTR,
+            source_hw: BRANCH_INSTR,
+            entry_int: ADD_INSTR_A,
+            entry_int + 4: ADD_INSTR_B,
+            entry_end: ADD_INSTR_A,
+            entry_end + 4: ADD_INSTR_B,
+        }
+    )
+    await _reset_dut(dut, boot_addr=source_int, enable_bp=True)
+    await _train_btb(
+        dut, pc=source_int, target=entry_int, taken=True, jump=False, repeats=2
+    )
+    await _train_btb(
+        dut, pc=source_end, target=entry_end, taken=True, jump=False, repeats=2
+    )
+    await _train_btb(
+        dut, pc=source_hw, target=entry_hw, taken=True, jump=False, repeats=2
+    )
+
+    # A 2-cycle wait must NOT arm fetch_miss_active_q; both offset 28 and interior protect.
+    await _drive_fetch_wait_and_redirect(
+        dut, source_end, wait_cycles=2, wait_pc=region + 0x100
+    )
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry_end
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    # A 3-cycle wait arms realignment for word-aligned interior targets while protecting offset 30.
+    await _drive_fetch_wait_and_redirect(
+        dut, source_int, wait_cycles=3, wait_pc=region + 0x100
+    )
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry_int
+    assert int(dut.pc_realign_allowed.value) == 1
+
+    await _drive_fetch_wait_and_redirect(
+        dut, source_hw, wait_cycles=3, wait_pc=region + 0x100
+    )
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry_hw
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    # Served requests decay the miss window back to protected cached conditionals
+    # (the EX-redirect cycle already consumed 1 of the 11 counts while valid=1).
+    decay_base = region + 0x200
+    decay_mem = _SimpleFetchMem({decay_base + 4 * i: NOP_INSTR for i in range(32)})
+    await _drive_fetch_wait_and_redirect(
+        dut, decay_base, wait_cycles=3, wait_pc=region + 0x100
+    )
+    assert int(dut.fetch_miss_active_q.value) == 1
+    assert int(dut.miss_decay_q.value) == 10
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _settle()
+    decay_mem.capture_request(dut)
+    await _step(dut)
+    for _ in range(9):
+        decay_mem.present(dut, valid=1, word1_ready=1)
+        await _settle()
+        decay_mem.capture_request(dut)
+        await _step(dut)
+    assert int(dut.fetch_miss_active_q.value) == 1
+    assert int(dut.miss_decay_q.value) == 1
+    decay_mem.present(dut, valid=1, word1_ready=1)
+    await _settle()
+    decay_mem.capture_request(dut)
+    await _step(dut)
+    assert int(dut.miss_decay_q.value) == 0
+    assert int(dut.fetch_miss_active_q.value) == 0
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    _drive_from_ex(
+        dut,
+        {
+            "branch_taken": 1,
+            "branch_target_address": source_int,
+            "btb_update_jump": 1,
+            "btb_update_taken": 1,
+        },
+    )
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_from_ex(dut, {})
+    await _settle()
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry_int
+    assert int(dut.pc_realign_allowed.value) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(cached=(False, True))
+async def test_uncached_returns_and_return_recovery_word1_policy(
+    dut: Any, cached: bool
+) -> None:
+    """Uncached returns stay complete and do not suppress word-1 waits on return recovery."""
+    region = 0x80000000 if cached else BASE_PC
+    call_pc = region + 24
+    entry = call_pc + 4
+    ret_pc = region + 0x80
+    target = region + 0x200
+    mem = _SimpleFetchMem(
+        {
+            call_pc: CALL_RA_INSTR,
+            entry: ADD_INSTR_A,
+            entry + 4: JAL_X0_INSTR,
+            ret_pc: RETURN_RA_INSTR,
+        }
+    )
+    await _reset_dut(dut, boot_addr=call_pc, enable_bp=True)
+    await _train_btb(dut, pc=call_pc, target=ret_pc, call=True, jump=True, repeats=1)
+    await _train_btb(dut, pc=ret_pc, target=entry, ret=True, jump=True, repeats=1)
+    await _train_btb(dut, pc=entry + 4, target=target, jump=True, repeats=1)
+
+    # Weak call (call_recovery_q == 0): uncached return still protects; cached return realigns.
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == ret_pc
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut, word1_ready=1)
+    await _settle()
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.pc_realign_allowed.value) == int(cached)
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    # Now set return_recovery_q=1 via EX return recovery onto an unprotected boundary with
+    # a word-1 prediction: cached suppresses o_fetch_need_word1, uncached keeps it asserted.
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    _drive_from_ex(
+        dut,
+        {
+            "branch_taken": 1,
+            "branch_target_address": entry,
+            "btb_update_return": 1,
+            "btb_update_jump": 1,
+            "btb_update_taken": 1,
+        },
+    )
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_from_ex(dut, {})
+    # Force pc_realign_allowed=1 via a bare non-retargeting flush? That clears return_recovery_q.
+    # Instead, step via a cached/uncached strong return prediction from an unprotected call:
+    await _train_btb(dut, pc=ret_pc, target=entry, ret=True, jump=True, repeats=2)
+    await _redirect_fence(dut, call_pc)
+    # After fence, call_recovery_q=0. Launch call -> ret -> entry; on entry, return_recovery_q=1.
+    # For cached, pc_realign_allowed=1 so return_recovery_q suppresses o_fetch_need_word1.
+    # For uncached, pc_realign_allowed=0 so entry stays protected (o_fetch_need_word1=1).
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == ret_pc
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut, word1_ready=1)
+    await _settle()
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.return_recovery_q.value) == 1
+    assert int(dut.pc_realign_allowed.value) == int(cached)
+    assert int(dut.o_fetch_need_word1.value) == int(not cached)
+
+    # Also verify uncached return_recovery_q does not suppress o_fetch_need_word1 even when
+    # pc_realign_allowed=1 (reached by stepping past an entry line after EX return recovery).
+    if not cached:
+        walk_start = region + 0x11C  # word 7 of clean line; crossing clears protection
+        entry2 = walk_start + 32  # word 7 of the following fetch line
+        walk_mem = _SimpleFetchMem({walk_start + 4 * i: NOP_INSTR for i in range(12)})
+        await _train_btb(dut, pc=entry2 + 4, target=target, jump=True, repeats=1)
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        _drive_from_ex(
+            dut,
+            {
+                "branch_taken": 1,
+                "branch_target_address": walk_start,
+                "btb_update_return": 1,
+                "btb_update_jump": 1,
+                "btb_update_taken": 1,
+            },
+        )
+        await _step(dut)
+        _drive_pipeline_ctrl(dut, {})
+        _drive_from_ex(dut, {})
+        await _settle()
+        assert int(dut.return_recovery_q.value) == 1
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+        await _settle()
+        walk_mem.capture_request(dut)
+        await _step(dut)
+        while int(dut.o_pc.value) != entry2:
+            walk_mem.present(dut, valid=1, word1_ready=1)
+            await _settle()
+            walk_mem.capture_request(dut)
+            await _step(dut)
+        assert int(dut.o_pc.value) == entry2
+        assert int(dut.pc_realign_allowed.value) == 1
+        assert int(dut.return_recovery_q.value) == 1
+        assert int(dut.o_fetch_need_word1.value) == 1
+
+        # Verify uncached returns keep a complete first line even with path_recovery_q=1
+        # on both the live F0 path and the collapsed early-entry path.
+        for collapsed in (False, True):
+            _drive_pipeline_ctrl(dut, {"flush": 1})
+            _drive_from_ex(
+                dut,
+                {
+                    "branch_taken": 1,
+                    "branch_target_address": ret_pc,
+                    "btb_update_taken": 0,
+                    "btb_update_jump": 0,
+                },
+            )
+            await _step(dut)
+            _drive_pipeline_ctrl(dut, {})
+            _drive_from_ex(dut, {})
+            await _settle()
+            assert int(dut.path_recovery_q.value) == 1
+            if not collapsed:
+                await _launch_and_present(dut, mem)
+            else:
+                dut.i_fetch_trap_hold.value = 1
+                await _step(dut)
+                dut.i_fetch_trap_hold.value = 0
+                _drive_window(
+                    dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=ret_pc, valid=0
+                )
+                await _settle()
+                mem.capture_request(dut)
+                await _step(dut)
+                assert int(dut.f1_req_valid_q.value) == 0
+                assert int(dut.collapsed_armed_q.value) == 1
+                mem.present(dut, valid=1, word1_ready=1)
+                await _settle()
+                assert int(dut.f1_collapsed_accept.value) == 1
+                await _step(dut)
+            assert int(dut.o_pc.value) == entry
+            assert int(dut.pc_realign_allowed.value) == 0
+            assert int(dut.o_fetch_need_word1.value) == 1
 
 
 @cocotb.test()

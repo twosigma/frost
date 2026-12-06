@@ -486,7 +486,7 @@ module if_stage #(
   logic btb_is_return_raw;
   logic btb_strong;
   logic btb_is_jump;
-  logic btb_target_line_end;
+  logic btb_target_halfword;
   logic btb_is_span;
   logic btb_need_word1;
   logic btb_w0_sel;
@@ -504,8 +504,7 @@ module if_stage #(
   fetch_btb_2w #(
       .XLEN(XLEN),
       .BTB_INDEX_BITS(BtbIndexBits),
-      .BIM_BITS(riscv_pkg::BpDirIdxBits),
-      .FETCH_LINE_BYTES(FETCH_LINE_BYTES)
+      .BIM_BITS(riscv_pkg::BpDirIdxBits)
   ) u_fetch_btb_2w (
       .i_clk,
       .i_rst(i_pipeline_ctrl.reset),
@@ -529,7 +528,7 @@ module if_stage #(
       .o_is_return_raw(btb_is_return_raw),
       .o_is_jump(btb_is_jump),
       .o_strong(btb_strong),
-      .o_target_line_end(btb_target_line_end),
+      .o_target_halfword(btb_target_halfword),
       .o_is_span(btb_is_span),
       .o_need_word1(btb_need_word1),
       .o_target_is_cached(),
@@ -596,17 +595,20 @@ module if_stage #(
   logic path_recovery_q;
   logic call_recovery_q;
   logic return_recovery_q;
+  // Track multi-cycle fetch waits (3+ cycles with an in-flight F1 request)
+  // that indicate refills beyond the fetch buffer, and decay over subsequent
+  // served requests so small resident loops keep complete entry windows.
+  logic [1:0] f1_wait_q;
+  logic [3:0] miss_decay_q;
+  logic fetch_miss_active_q;
 
-  logic early_pred_ret, early_pred_jump, early_pred_strong, early_target_line_end;
+  logic early_pred_ret, early_pred_jump, early_pred_strong, early_target_halfword;
   assign early_pred_ret = span_btb_valid_q ? span_btb_pending_q.is_return : f1_req_q.btb_is_return;
   assign early_pred_jump = span_btb_valid_q ? span_btb_pending_q.is_jump : f1_req_q.btb_is_jump;
   assign early_pred_strong =
       span_btb_valid_q ? span_btb_pending_q.counter_strong : f1_req_q.btb_strong;
-  assign early_target_line_end = span_btb_valid_q ? ((&span_btb_pending_q.target[$clog2(
-      FETCH_LINE_BYTES
-  )-1:2]) && !span_btb_pending_q.target[1]) : ((&f1_req_q.btb_target[$clog2(
-      FETCH_LINE_BYTES
-  )-1:2]) && !f1_req_q.btb_target[1]);
+  assign early_target_halfword =
+      span_btb_valid_q ? span_btb_pending_q.target[1] : f1_req_q.btb_target[1];
 
   // Separate early (EX/PD/spanning/collapsed) policy updates from live F0 BTB
   // steering so live BTB hits cross only one mux behind btb_steer_raw.
@@ -656,9 +658,12 @@ module if_stage #(
     // recovery; unrelated flushes discard this speculative policy state.
     if (i_pipeline_ctrl.reset || (frontend_flush && !i_from_ex_comb.branch_taken) ||
         i_trap_ctrl.trap_taken || i_trap_ctrl.mret_taken || i_fence_i_flush) begin
-      path_recovery_q   <= 1'b0;
-      call_recovery_q   <= 1'b0;
-      return_recovery_q <= 1'b0;
+      path_recovery_q     <= 1'b0;
+      call_recovery_q     <= 1'b0;
+      return_recovery_q   <= 1'b0;
+      f1_wait_q           <= 2'd0;
+      miss_decay_q        <= 4'd0;
+      fetch_miss_active_q <= 1'b0;
     end else begin
       if (i_from_ex_comb.branch_taken && !i_from_ex_comb.btb_update_jump &&
           !i_from_ex_comb.btb_update_taken)
@@ -669,6 +674,20 @@ module if_stage #(
         path_recovery_q <= 1'b0;
       call_recovery_q   <= f0_ras_policy_taken ? call_recovery_f0_d : call_recovery_early_d;
       return_recovery_q <= f0_btb_policy_taken ? return_recovery_f0_d : return_recovery_early_d;
+      if (f1_req_valid_q && !i_instr_valid) begin
+        if (f1_wait_q == 2'd2) begin
+          miss_decay_q        <= 4'd11;
+          fetch_miss_active_q <= 1'b1;
+        end else begin
+          f1_wait_q <= f1_wait_q + 2'd1;
+        end
+      end else begin
+        f1_wait_q <= 2'd0;
+        if (f1_req_valid_q && i_instr_valid && |miss_decay_q) begin
+          miss_decay_q        <= miss_decay_q - 4'd1;
+          fetch_miss_active_q <= (miss_decay_q > 4'd1);
+        end
+      end
     end
   end
 
@@ -678,20 +697,24 @@ module if_stage #(
   logic pd_redirect_protect;
   // Use the source PC's bare PMA class as a grouping hint, including under
   // translation; this does not select the provider or certify a physical pair.
-  // The uncached class favors stable conditional grouping; the cached class
-  // protects jumps, calls, and conditionals unless a strongly-taken
-  // conditional targets the word-aligned last word of a fetch line directly.
-  // Returns use the calling path's recovery state.
-  assign early_entry_protect = (pc_is_cached && early_pred_jump && !early_pred_ret) ||
-      (early_pred_ret && call_recovery_q) ||
-      (!early_pred_jump && (pc_is_cached ?
-                            (!early_pred_strong || !early_target_line_end) :
-                            !path_recovery_q));
-  assign f0_entry_protect = (pc_is_cached && btb_is_jump && !btb_is_return_raw) ||
-      (btb_is_return_raw && call_recovery_q) ||
-      (!btb_is_jump && (pc_is_cached ?
-                        (!btb_strong || !btb_target_line_end) :
-                        !path_recovery_q));
+  // The uncached class keeps returns complete and protects other predicted
+  // entries on stable paths without conditional fall-through recovery. The
+  // cached class protects jumps, calls, and conditionals unless a
+  // strongly-taken word-aligned conditional fires while recent multi-cycle
+  // fetch waits are active; cached returns follow the calling path's recovery
+  // state.
+  assign early_entry_protect = pc_is_cached ?
+      ((early_pred_jump && !early_pred_ret) ||
+       (early_pred_ret && call_recovery_q) ||
+       (!early_pred_jump &&
+        (!early_pred_strong || early_target_halfword || !fetch_miss_active_q))) :
+      (early_pred_ret || !path_recovery_q);
+  assign f0_entry_protect = pc_is_cached ?
+      ((btb_is_jump && !btb_is_return_raw) ||
+       (btb_is_return_raw && call_recovery_q) ||
+       (!btb_is_jump &&
+        (!btb_strong || btb_target_halfword || !fetch_miss_active_q))) :
+      (btb_is_return_raw || !path_recovery_q);
   assign ex_redirect_protect = !i_from_ex_comb.btb_update_call || i_from_ex_comb.btb_update_return;
   assign pd_redirect_protect = !i_pd_redirect_ras_push || i_pd_redirect_ras_pop;
   logic f0_btb_steer_now;
@@ -707,11 +730,12 @@ module if_stage #(
   ));
   assign f0_btb_valid = f0_pred_en && btb_taken_raw;
   // Keep protected entries complete. Other crossings request word 1 for
-  // a launched non-spanning prediction beyond word 0 unless return recovery
-  // suppresses the optional wait.
+  // a launched non-spanning prediction beyond word 0 unless cached return
+  // recovery suppresses the optional wait.
   assign o_fetch_need_word1 = (&pc[$clog2(
       FETCH_LINE_BYTES
-  )-1:2]) && (!pc_realign_allowed || (f0_pred_en && !return_recovery_q && btb_need_word1));
+  )-1:2]) && (!pc_realign_allowed ||
+              (f0_pred_en && !(pc_is_cached && return_recovery_q) && btb_need_word1));
   assign f0_btb_steer_now = f0_pred_en && btb_steer_raw;
 
   // Resolve the PC's lower-priority span and prediction controls without the
