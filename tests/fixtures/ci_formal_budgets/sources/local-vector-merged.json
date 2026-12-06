@@ -1,0 +1,5 @@
+{
+  "local-vector-merged": {
+    "description": "Successful container SBY elapsed times and pytest mutation call durations for the merged vector memory reservation, translation reuse and CSR ordering checks. Larger historical measurements remain in force."
+  }
+}

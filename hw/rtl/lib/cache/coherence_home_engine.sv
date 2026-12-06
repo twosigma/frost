@@ -78,6 +78,8 @@ module coherence_home_engine #(
     output logic o_initial_error,
     output logic o_read_owner,
     output logic o_update_owner,
+    // In Result with its result accepted: the engine's last busy cycle.
+    output logic o_result_done,
 `endif
 `ifdef COH_MAINT_OWNED
     output logic [4:0] o_maint_state,
@@ -132,9 +134,15 @@ module coherence_home_engine #(
   // update. Its data's arrival completes it, and the result is offered in
   // that cycle with the arriving sector (early_result).
   logic quick_q, early_result;
+  // The result handshake registered. The engine leaves Result on the cycle
+  // after its result is accepted, so the result ready (the home forms it in
+  // the offer's own cycle from the offer and the engine's registered slot
+  // match) loads this flop alone and never the phase or the write-data
+  // enables. While it is set the engine offers nothing.
+  logic result_taken_q;
   // A prefetch's decision found no resident line (or a blocked one): it
-  // goes to Result with nothing to read or probe. Cleared at the result
-  // handshake.
+  // goes to Result with nothing to read or probe. Cleared as the engine
+  // leaves Result.
   logic absent_q;
   wire  prefetch = request_q.opcode == coherence_pkg::Prefetch;
   logic probe_matches, upper, run, needs_probe, needs_data, snapshot_read;
@@ -176,6 +184,7 @@ module coherence_home_engine #(
   end
   assign o_read_owner   = (phase_q == Service || phase_q == Fatal) && read_sent_q && !read_done_q;
   assign o_update_owner = phase_q == UpdateWait;
+  assign o_result_done  = phase_q == Result && result_taken_q;
 `endif
   // A dispatched request offers its lookup on its work's cycle. A selecting
   // arbiter holds the offer from its next cycle, when the engine is in
@@ -245,13 +254,38 @@ module coherence_home_engine #(
   assign service_error = error_q || (reply_fire && reply.error);
   assign service_dirty = dirty_q || (reply_fire && reply.data_valid);
   assign service_complete = phase_q == Service && data_complete && probe_complete && !reply_fatal;
+  // A DMA write merges its bytes into its sector on its service's completing
+  // edge (service_complete with DMAWrite and no error). A write-ack
+  // handshake in ProbeAck (i_wa_ready), the completion's latest input, can
+  // complete the service, so each byte of the line's merge is formed for
+  // either outcome of that handshake and i_wa_ready selects last: an image
+  // byte sees it through one selection rather than through the completion's
+  // terms and the byte decode.
+  logic dma_merge_if_wa, dma_merge_no_wa;
+  (* keep = "true" *) logic [LINE_BYTES-1:0] merge_bytes_if_wa, merge_bytes_no_wa;
+  logic [LINE_BYTES-1:0] merge_bytes;
+  wire dma_merge_ready = request_q.opcode == coherence_pkg::DMAWrite && !service_error &&
+      phase_q == Service && data_complete && !reply_fatal;
+  wire probe_complete_no_wa = probe_phase_q == ProbeDone ||
+      (reply_fire && (reply.error || (!reply.absorbed &&
+       (probe_q.opcode != coherence_pkg::CheckSC || !reply.sc_valid))));
+  assign dma_merge_no_wa = dma_merge_ready && probe_complete_no_wa;
+  assign dma_merge_if_wa = dma_merge_ready && (probe_complete_no_wa || probe_phase_q == ProbeAck);
+  for (genvar line_byte = 0; line_byte < LINE_BYTES; line_byte++) begin : gen_merge_bytes
+    // The request's byte enable for this byte of the line, in its sector.
+    wire enable = request_q.mask[line_byte%32] &&
+        (LINE_BYTES != 64 || ((line_byte >= 32) == upper));
+    assign merge_bytes_if_wa[line_byte] = dma_merge_if_wa && enable;
+    assign merge_bytes_no_wa[line_byte] = dma_merge_no_wa && enable;
+  end
+  assign merge_bytes = i_wa_ready ? merge_bytes_if_wa : merge_bytes_no_wa;
   assign o_wa_valid = run && phase_q == Service && probe_phase_q == ProbeAck;
   assign o_wa = ack_q;
   assign o_update_valid = run && phase_q == Update;
   assign o_update_data = image_q;
   assign o_update_mask = LINE_BYTES'(dirty_q ? 32'hffff_ffff : request_q.mask) << (upper ? 32 : 0);
   assign early_result = phase_q == Service && quick_q && i_data_valid;
-  assign o_result_valid = run && (phase_q == Result || early_result);
+  assign o_result_valid = run && ((phase_q == Result && !result_taken_q) || early_result);
   assign o_result = result;
   assign o_image = image_q[(upper ? 256 : 0)+:256];
   assign o_fatal = phase_q == Fatal;
@@ -262,7 +296,10 @@ module coherence_home_engine #(
     result.tid = tid_q;
     result.error = error_q;
     result.opcode = coherence_pkg::GrantData;
-    result.data = early_result ? i_data[(upper ? 256 : 0)+:256] : o_image;
+    // An engine offers in Service only with an early result, so the phase
+    // alone selects the arriving sector, and the data valid reaches only
+    // the offer.
+    result.data = phase_q == Service ? i_data[(upper ? 256 : 0)+:256] : o_image;
     case (request_q.opcode)
       coherence_pkg::GetS, coherence_pkg::LoadReserved: result.opcode = coherence_pkg::GrantS;
       coherence_pkg::GetM, coherence_pkg::Atomic: result.opcode = coherence_pkg::GrantM;
@@ -395,22 +432,25 @@ module coherence_home_engine #(
         end
       end
       if (o_wa_valid && i_wa_ready) probe_phase_q <= ProbeDone;
-      if (service_complete) begin
-        if (request_q.opcode == coherence_pkg::DMAWrite && !service_error) begin
-          for (int byte_idx = 0; byte_idx < 32; byte_idx++)
-          if (request_q.mask[byte_idx])
-            image_q[(upper ? 256 : 0)+8*byte_idx+:8] <= request_q.wdata[8*byte_idx+:8];
-        end
+      for (int line_byte = 0; line_byte < int'(LINE_BYTES); line_byte++)
+      if (merge_bytes[line_byte]) image_q[8*line_byte+:8] <= request_q.wdata[8*(line_byte%32)+:8];
+      if (service_complete)
         phase_q <= !service_error &&
             (service_dirty || request_q.opcode == coherence_pkg::DMAWrite) ? Update : Result;
-      end
       if (o_update_valid && i_update_ready) phase_q <= UpdateWait;
       if (phase_q == UpdateWait && i_updated) phase_q <= Result;
-      if (o_result_valid && i_result_ready) begin
+      // An early result accepted in its offer cycle enters Result through
+      // service_complete above, and leaves it here a cycle later, as a
+      // result accepted from Result does.
+      if (phase_q == Result && result_taken_q) begin
         absent_q <= 1'b0;
         phase_q  <= Free;
       end
     end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) result_taken_q <= 1'b0;
+    else if (run) result_taken_q <= o_result_valid && i_result_ready;
   end
   // A resident decision sets quick_q for a service without a probe; new work
   // clears it.
@@ -462,6 +502,9 @@ module coherence_home_engine #(
         assert (read_sent_q && read_done_q && !dirty_q && probe_phase_q == ProbeDone);
       if (prefetch) assert (phase_q != Update && phase_q != UpdateWait && phase_q != Fatal);
       if (absent_q) assert (phase_q == Result && prefetch);
+      // An accepted result leaves its engine in Result for one cycle, offering
+      // nothing.
+      if (result_taken_q) assert (phase_q == Result && !o_result_valid);
     end
 `endif
 `ifdef FORMAL

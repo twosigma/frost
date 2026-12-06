@@ -1,0 +1,8 @@
+{
+  "local-home-fast-d-port": {
+    "description": "Successful complete runner invocation of the fast D port's bounded home control check in the pinned frost image on 2026-12-05, with no reuse markers and at most two containers running concurrently; elapsed time includes invocation startup and artifact validation.",
+    "sby_sha256": {
+      "coh_home_control_fast_d_bmc": "255b0046501be7640a5f54a3b74974fc67474e9478aefba08bb38a15c0825d1a"
+    }
+  }
+}

@@ -28,6 +28,9 @@ from memory. The refill events take the `fill` and `fill_prefetch` fields of
 `fill_prefetch` at bit 16. The three instances and the eight write-event
 bits form a 62-bit hierarchy; the fetch-stall bit makes the CPU bus 63 bits.
 Privilege filtering uses the mode when the CSR logic samples these pulses.
+With `PERF_COUNTERS=1`, every HPM counter also counts any single-pulse
+profiling event, selected by code `0x100 + index` (see
+[Profiling events on the HPM counters](#profiling-events-on-the-hpm-counters)).
 Linux `perf` accesses
 them through the OpenSBI PMU mapping; the [Linux counter guide](../../../../../../linux/README.md#counters-and-mcounteren)
 describes their event selectors, enables and user aliases. The custom
@@ -483,6 +486,62 @@ invalidate L1I without a full L1D writeback.
 
 With `ENABLE_CACHED_TIER=0`, all cache counters read 0.
 
+## Profiling events on the HPM counters
+
+With `PERF_COUNTERS=1`, each of `mhpmevent3`-`mhpmevent10` also selects a
+profiling event: an event field (bits 55:0) of `0x100 + Idx`, with `Idx` from
+the counter reference below, makes that HPM counter count the event, so Linux
+`perf` and any other Zihpm user can count it. The counter keeps its Sscofpmf
+behaviour: `mcountinhibit`, MINH/SINH/UINH filtering, overflow and LCOFI. The
+fixed events and selectors 3-10 and 16-21 keep their meaning, and any counter
+can take any selectable code, so up to eight profiling events count at once.
+
+Only events that add 0 or 1 per cycle are selectable
+(`riscv_pkg::PerfHpmEventSelectable`, 107 of the 141 indices). These stay
+`mperf`-only, and their codes select zero like any other unsupported value
+(the event field reads 0 and the counter does not count):
+
+| Idx | Why |
+|-----|-----|
+| 12, 13, 50, 51, 61, 62, 74, 75, 89, 91, 104 | Reserved (read 0) |
+| 67-73, 119, 120, 131 | Occupancy and miss-cycle sums, which add a count per cycle |
+| 110, 111, 122 | L1D access, hit and hit-under-miss, which add up to 3 per cycle |
+| 123, 132, 133 | Not implemented (always 0) |
+| 134-140 | L2 write-back and DMA counters: not routed to the HPM counters |
+
+Frequently used codes:
+
+| Code | Idx | Event |
+|------|-----|-------|
+| `0x100` | 0 | `DISPATCH_FIRE` (slot-1 dispatches) |
+| `0x101` | 1 | `DISPATCH_STALL` (perf `stalled-cycles-backend`) |
+| `0x102` | 2 | `FRONTEND_BUBBLE` (perf `stalled-cycles-frontend`) |
+| `0x111` | 17 | `NO_RETIRE_NOT_EMPTY` |
+| `0x112` | 18 | `ROB_EMPTY` |
+| `0x117`, `0x118` | 23, 24 | `IF_DELIVER1`, `IF_DELIVER2` (IF 2-wide rate) |
+| `0x120` | 32 | `DISPATCH_FIRE_2` (slot-2 dispatches) |
+| `0x12a` | 42 | `HEAD_WAIT_TOTAL` (ROB head waiting) |
+| `0x12e` | 46 | `HEAD_WAIT_MEM_LOAD` |
+| `0x142` | 66 | `LQ_MEM_READ_FIRE` |
+| `0x14c` | 76 | `LQ_L0_HIT` |
+| `0x152` | 82 | `COMMIT_2_OPPORTUNITY` |
+| `0x16a`, `0x16b`, `0x16c` | 106-108 | `L1I_ACCESS`, `L1I_HIT`, `L1I_MISS` (perf `L1-icache-loads`) |
+| `0x170` | 112 | `L1D_MISS` |
+| `0x172`, `0x173`, `0x174` | 114-116 | `L2_ACCESS`, `L2_HIT`, `L2_MISS` (perf `LLC-loads`) |
+| `0x176` | 118 | `L1I_FETCH_MISS_STALL` |
+
+Each HPM counter has a one-bit event multiplexer in the aggregator, indexed
+by its stored `Idx`, that picks bit 0 of the profiling counter's registered
+increment and registers the result; `csr_file` samples that pulse like any
+other HPM event. An HPM counter therefore sees each event two cycles after the
+profiling counter does, every selectable event alike, and region totals
+agree. The privilege filter uses the hart's mode when `csr_file` samples the
+pulse, which is two to four cycles after the event, so an event just before a
+privilege change can count in the later mode. Without `PERF_COUNTERS`, these
+codes read 0 and count nothing, and nothing traps. `hpm_perf_event_test`
+checks the HPM deltas against the snapshot deltas with and without the
+counters.
+
 ## Using the counters from software
 
 `sw/lib/include/tomasulo_profile.h` wraps the CSR protocol;
@@ -530,7 +589,10 @@ next one, which advances both cache banks.
 `tomasulo_profile_delta(&start, &stop, idx)` returns one counter's delta,
 indexed by the `TOMASULO_PERF_*` enum.
 
-Software below M-mode, Linux among it, cannot read the counters. Over JTAG,
+Software below M-mode cannot read the `mperf*` CSRs; Linux counts the
+selectable events through the HPM counters instead (see
+[Profiling events on the HPM counters](#profiling-events-on-the-hpm-counters)).
+Over JTAG,
 [`fpga/debug/cache_counters.py`](../../../../../../fpga/debug/cache_counters.py)
 takes snapshots through the debug module around a command or wait. The cache
 window reads the current and preceding cache banks and prints the deltas

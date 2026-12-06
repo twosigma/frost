@@ -3419,3 +3419,44 @@ async def test_cbo_mgmt_waits_for_vec_hold_block(dut: Any) -> None:
         if dut_if.empty:
             break
     assert dut_if.empty, "CMO must drain once the unknown-range older VMT entry clears"
+
+
+@cocotb.test()
+async def test_nc_io_vector_alias_hold(dut: Any) -> None:
+    """A committed NC/IO store waits for the older cached owner despite a different PPN."""
+    dut_if, model = await setup(dut)
+    for address, mmio, younger in (
+        (0xC000_0040, True, False),
+        (0x4000_0040, True, False),
+        (0xC000_0040, True, True),
+        (0x8000_1040, False, False),
+    ):
+        await dut_if.reset_dut()
+        model = SQModel()
+        dut.i_vmt.value = _pack_vmt_entry0(
+            dut,
+            live=True,
+            retired=not younger,
+            rob_tag=6 if younger else 0,
+            range_known=True,
+            seg0=(1, 0x80000, 2, 2),
+        )
+        dut_if.drive_rob_head_tag(5)
+        await alloc_addr_data(
+            dut_if, model, rob_tag=5, address=address, data=0x1234, is_mmio=mmio
+        )
+        dut_if.drive_commit(5)
+        await dut_if.step()
+        dut_if.clear_commit()
+        if mmio and not younger:
+            for cycle in range(16):
+                assert not dut_if.read_mem_write().en, (
+                    f"NC/IO {address:#x} passed older vector during maturation cycle {cycle}"
+                )
+                await dut_if.step()
+            dut.i_vmt.value = 0
+        request = await wait_for_mem_write(dut_if, max_cycles=32)
+        assert request.en and request.addr == address, (
+            "Only older vector owners hold the alias; a disjoint cached access must still drain"
+        )
+    dut.i_vmt.value = 0

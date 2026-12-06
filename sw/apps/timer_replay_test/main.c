@@ -51,7 +51,7 @@ int main(void)
         uintptr_t stores = 0x82400000ul + 64 * round;
         *(volatile uint64_t *) source = round;
         for (unsigned int line = 1; line <= CACHE_EVICTING_LINES; line++)
-            (void) cache_touch_line(source + line * CACHE_L2_WAY_BYTES);
+            (void) cache_touch_line(cache_l2_alias(source, source + line * CACHE_L2_WAY_BYTES));
         *target = 0;
         __asm__ volatile("fence rw, rw" ::: "memory");
         ok &= *target == 0;

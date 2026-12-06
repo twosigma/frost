@@ -1,6 +1,13 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[fifo_write_pointer]": {
-    "seconds": 0.47,
-    "source": "ci-46098319719"
+    "seconds": 1.23,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 73781248,
+    "observations": [
+      {
+        "seconds": 0.47,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

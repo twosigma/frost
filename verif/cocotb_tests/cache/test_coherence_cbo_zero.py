@@ -216,11 +216,11 @@ async def cbo_zero_upgrades_stale_shared_copy(dut: Any) -> None:
         (1 << 64) - 1
     )
     assert await b.read(upper) == stale
-    # Lines one home way apart replace the block in the home, a set of four
-    # ways, while the L1D keeps its clean copy of the upper sector.
+    # Keep both the raw index and its tag hash unchanged to replace the
+    # four-way home set while L1D keeps its clean upper-sector copy.
     sets = 512 // (b.line * 4)
     for k in range(1, 6):
-        await b.read(block + k * b.line * sets)
+        await b.read(block + k * b.line * sets * sets * 4)
     await b.tick(40)
     reads = b.reads_of(block)
     await b.cbo_zero(block)

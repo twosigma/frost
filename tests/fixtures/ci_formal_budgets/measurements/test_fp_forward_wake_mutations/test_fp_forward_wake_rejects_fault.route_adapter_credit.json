@@ -1,6 +1,13 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[route_adapter_credit]": {
-    "seconds": 8.06,
-    "source": "ci-46807564232"
+    "seconds": 13.95,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 652787712,
+    "observations": [
+      {
+        "seconds": 8.06,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

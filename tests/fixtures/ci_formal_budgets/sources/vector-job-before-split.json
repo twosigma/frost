@@ -1,0 +1,11 @@
+{
+  "vector-job-before-split": {
+    "description": "Aggregate measured plan before separating floating-point and vector memory proof families. The replacement jobs use complete runner allowances.",
+    "job_measurements": {
+      "Floating-point and vector memory": {
+        "seconds": 8253,
+        "source": "recorded-local"
+      }
+    }
+  }
+}

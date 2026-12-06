@@ -1,6 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_ppn_equiv_prove]": {
-    "seconds": 254,
-    "source": "local-dmmu-ppn"
+    "seconds": 299.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 1253056512,
+    "as_run_allowance_seconds": 1800,
+    "run": "merge-formal-013",
+    "observations": [
+      {
+        "seconds": 254,
+        "source": "local-dmmu-ppn"
+      }
+    ]
   }
 }

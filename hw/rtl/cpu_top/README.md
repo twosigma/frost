@@ -120,7 +120,7 @@ The cache is a unified physical memory domain below its private levels: a downst
 
 ID 33 and IDs above 35 are unused. An ID stays owned until its CPU-side response is consumed. Different IDs may complete out of order; each response is matched to its owner. ID values do not select cacheability, device behavior, ordering or address routing.
 
-Instruction-fetch IDs belong only to reads. Their ID, data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
+Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
 
 The R-data payload write condition uses incoming RVALID and either buffer
 vacancy or selected-read readiness. Captures during reset or for unowned
@@ -165,7 +165,13 @@ failed part, or the fetch address of the failed instruction parcel. See the
 
 Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
 
-The same fatal contract applies to a failed B response for an already-retired Normal write-through store. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and Device writes remain precise and do not use this buffered-store error path. Retirement and new memory requests stop on the cycle after the failure, from the latched flag; the internal execution hold is registered one cycle later, and any intervening execution result cannot retire.
+Fetch delivery and frontend backpressure use local fatal-stop registers and
+stop one edge after the incoming fatal indication. The providers sample
+their own local copies. Retirement and data-side request suppression keep
+their direct fatal controls, so the extra frontend cycle cannot retire an
+instruction or launch a new data-side request after fatal stop.
+
+The same fatal contract applies to a failed B response for an already-retired Normal write-through store. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and Device writes remain precise and do not use this buffered-store error path. Retirement and new data-side requests stop on the cycle after the failure, from the latched flag. Fetch delivery, frontend admission, and provider window suppression follow their local fatal registers one cycle later, together with the internal execution hold; any intervening execution result cannot retire.
 
 Fences cannot pass an uncached store waiting for B. The request router drains older committed stores before a device read. FENCE.I waits for committed-store installation, invalidates L1I and the fetch buffers, and discards old fetch responses before refetch. Instruction refills and page-table reads probe L1D through the home, including dirty resident and evicted data. `i_imem_sync_done` must be high before fence completion; it reports completion of earlier instruction-copy writes outside the home. It may lag by a cycle, because the fence samples it at least two cycles after the last older store response. It defaults high for fabrics whose store responses already guarantee instruction visibility. Ordinary FENCE orders accesses; it is not a flush of all dirty L2 data to external memory. Agents accessing cached memory must use the coherent ingress below. A noncoherent agent cannot assume that an ordinary fence makes private dirty data visible on AXI.
 

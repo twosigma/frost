@@ -33,6 +33,7 @@ module if_prediction_walk_past_formal (
 
   localparam int unsigned XLEN = riscv_pkg::XLEN;
 
+  // anyconst-free-input-ok: the boot address is read only at reset
   (* anyconst *) logic [XLEN-2:0] boot_addr_hw;
   (* anyseq *) logic i_reset;
   (* anyseq *) logic raw_stall;

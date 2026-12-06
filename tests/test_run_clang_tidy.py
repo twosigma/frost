@@ -96,9 +96,11 @@ def test_l2_capacity_reaches_probe_geometry(
         "sw/apps/lq_stale_slot_probe/main.c", REPO_ROOT, "", ""
     )
     capacity_flags = [
-        flag for flag in shlex.split(flags) if flag.startswith("-DCACHE_L2_BYTES=")
+        flag
+        for flag in shlex.split(flags)
+        if flag.startswith("-DFROST_L2_CACHE_BYTES=")
     ]
-    assert capacity_flags == [f"-DCACHE_L2_BYTES={capacity}u"]
+    assert capacity_flags == [f"-DFROST_L2_CACHE_BYTES={capacity}u"]
     source = f"""
 #include "sw/apps/lq_stale_slot_probe/main.c"
 _Static_assert(L2_ALIAS == {capacity}ul, "probe must use the selected capacity");

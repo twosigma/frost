@@ -1,0 +1,5 @@
+{
+  "local-l2-set-hash": {
+    "description": "Successful complete single-task pytest invocations in the pinned container image on the hashed L2 set-index tree, without reuse; rounded-up whole-invocation seconds include startup, solving, and artifact validation."
+  }
+}

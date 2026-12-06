@@ -110,6 +110,13 @@
             "vec_mem_source_eew_test_v256": 561,
             "vec_state_test_v256": 1249
           }
+        },
+        {
+          "name": "translation reuse",
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "vec_page_reuse_test_v256": 1250
+          }
         }
       ]
     },
@@ -282,7 +289,8 @@
             "walk_past_test": 243,
             "svpbmt_cmo_test_inval_flush": 3327,
             "ldlat_probe": 750,
-            "fetch_align_probe": 180
+            "fetch_align_probe": 180,
+            "alulat_probe": 300
           }
         },
         {
@@ -293,6 +301,14 @@
             "odd_halfword_pred_test_fetch_fuzz": 540,
             "served_window_resteer_fetch_fuzz": 2232,
             "wfi_seed_recovery": 2700
+          }
+        },
+        {
+          "name": "HPM profiling events",
+          "overhead_seconds": 2800,
+          "case_seconds": {
+            "hpm_perf_event_test": 690,
+            "hpm_perf_event_off_test": 690
           }
         }
       ]
@@ -351,7 +367,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 11231,
+      "observed_seconds": 11648,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -360,7 +376,7 @@
       ]
     },
     "Unit Tests B": {
-      "observed_seconds": 11997,
+      "observed_seconds": 12003,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,

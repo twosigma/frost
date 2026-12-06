@@ -11,6 +11,8 @@ prove: depth 3
 cover: mode cover
 cover: depth 4
 
+timeout 2400
+
 [engines]
 smtbmc boolector
 

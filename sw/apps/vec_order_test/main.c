@@ -199,11 +199,17 @@ static void dma_read_race(void)
         dst[i] = copy[i] = 0;
     }
     load_group();
+    /* Make the DMA source cold so its reads remain outstanding while the
+     * vector store reaches the same sectors. START must precede the store:
+     * scalar NC/IO operations wait for every older vector memory owner. */
+    for (unsigned long offset = 0; offset < bytes; offset += 32)
+        __asm__ volatile(".insn i 0x0F, 2, x0, %0, 2" : : "r"(DST + offset) : "memory");
+    __asm__ volatile("fence rw, rw" ::: "memory");
     dma_engine_setup(DST, COPY, bytes, DMA_ENGINE_MODE_COPY, 0, 0, 0);
-    /* With no fence between the vector store and START, each DMA sector
-     * may observe the old zero image or the complete vector-store image. */
-    __asm__ volatile(".insn r 0x27, 0, 0x71, x8, %0, x8\n"
-                     "sw %2, 0(%1)"
+    /* No fence separates START from the vector store. Each DMA sector may
+     * observe the old zero image or the complete vector-store image. */
+    __asm__ volatile("sw %2, 0(%1)\n"
+                     ".insn r 0x27, 0, 0x71, x8, %0, x8"
                      :
                      : "r"(dst), "r"(dma_engine_reg(DMA_ENGINE_CTRL)), "r"(DMA_ENGINE_CTRL_START)
                      : "memory");

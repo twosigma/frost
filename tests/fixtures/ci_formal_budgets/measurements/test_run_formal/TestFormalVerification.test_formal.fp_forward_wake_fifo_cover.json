@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_fifo_cover]": {
-    "seconds": 1.9,
-    "source": "ci-46807564232"
+    "seconds": 6.76,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 257122304,
+    "observations": [
+      {
+        "seconds": 1.9,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

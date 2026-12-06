@@ -230,6 +230,7 @@ class LQInterface:
         self.dut.i_alloc.value = 0
         self.dut.i_alloc_2.value = 0
         self.dut.i_addr_update.value = 0
+        self.dut.i_vmt.value = 0
         self.dut.i_pre_issue_rob_tag.value = 0
         self.dut.i_pre_issue_needs_lq.value = 0
         self.dut.i_sq_all_older_addrs_known.value = 0

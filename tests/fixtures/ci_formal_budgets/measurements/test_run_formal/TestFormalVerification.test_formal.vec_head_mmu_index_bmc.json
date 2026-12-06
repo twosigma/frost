@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_index_bmc]": {
-    "seconds": 204.83,
-    "source": "ci-46807564232"
+    "seconds": 241.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 204.83,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

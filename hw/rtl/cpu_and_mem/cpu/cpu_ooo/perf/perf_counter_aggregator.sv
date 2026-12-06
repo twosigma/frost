@@ -21,6 +21,11 @@
  * its previous snapshot so software can read both ends of a timed region.
  * Capture occurs one cycle after the trigger; selector and read data are
  * registered. See README.md, "CSR interface" and "Numbering contract".
+ *
+ * It also routes one per-cycle event pulse to each HPM counter 3..10: the
+ * registered increment of the profiling counter that the counter's mhpmevent
+ * names (riscv_pkg::MhpmeventPerfBase + index), registered once more here.
+ * See README.md, "Profiling events on the HPM counters".
  */
 
 module perf_counter_aggregator #(
@@ -71,7 +76,14 @@ module perf_counter_aggregator #(
     output logic [ 7:0] o_wrapper_perf_counter_select,
     output logic [63:0] o_perf_counter_data_q,
     output logic [31:0] o_perf_counter_csr_half_q,
-    output logic [31:0] o_perf_counter_count
+    output logic [31:0] o_perf_counter_count,
+
+    // HPM routing: the back-end counters' event pulses, each HPM counter's
+    // profiling index from csr_file, and the selected pulse per counter,
+    // registered (element k serves mhpmcounter k+3).
+    input  logic [                         63:0]      i_wrapper_perf_event_pulse_q = '0,
+    input  logic [riscv_pkg::HpmCounterLast-3:0][7:0] i_hpm_perf_event_select = '0,
+    output logic [riscv_pkg::HpmCounterLast-3:0]      o_hpm_perf_event_q
 );
 
   localparam int unsigned PerfTopCounterCount = 42;
@@ -548,6 +560,38 @@ module perf_counter_aggregator #(
     end
   end else begin : gen_no_csr_half
     assign o_perf_counter_csr_half_q = '0;
+  end
+
+  // HPM routing. Each pulse is bit 0 of a counter's registered increment;
+  // only the events that add 0 or 1 per cycle are routed, and the others
+  // (sums, multi-increment L1D counts, reserved) stay zero. The one-bit
+  // select per HPM counter registers here, and csr_file stages the pulse
+  // once more, so an HPM counter adds each event two cycles after the
+  // profiling counter does; region totals agree.
+  localparam int unsigned NumHpmPerf = riscv_pkg::HpmCounterLast - 2;
+  logic [255:0] perf_event_pulse;
+  always_comb begin
+    perf_event_pulse = '0;
+    for (int i = 0; i < PerfTopCounterCount; i++) begin
+      perf_event_pulse[i] = perf_top_inc_q[i][0];
+    end
+    for (int i = 0; i < PerfWrapperCounterCount; i++) begin
+      perf_event_pulse[PerfWrapperBase+i] = i_wrapper_perf_event_pulse_q[i];
+    end
+    for (int i = 0; i < PerfCacheCounterCount; i++) begin
+      perf_event_pulse[PerfCacheBase+i] = perf_cache_inc_q[i][0];
+    end
+    perf_event_pulse = perf_event_pulse & riscv_pkg::PerfHpmEventSelectable;
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      o_hpm_perf_event_q <= '0;
+    end else begin
+      for (int k = 0; k < int'(NumHpmPerf); k++) begin
+        o_hpm_perf_event_q[k] <= perf_event_pulse[i_hpm_perf_event_select[k]];
+      end
+    end
   end
 
   // --- Output wiring.

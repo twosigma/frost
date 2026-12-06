@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_ctx_cover]": {
+    "seconds": 51.47,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 49.08,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

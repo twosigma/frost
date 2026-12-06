@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_scalar_boundary_vscalar_io_bmc]": {
+    "seconds": 32.0,
+    "source": "local-vector-merged"
+  }
+}

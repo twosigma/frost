@@ -27,7 +27,7 @@ their own operand-independent latency requirement and are included here.
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
 | `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, including their arithmetic children, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. |
 | `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. |
-| `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, port-4 ownership, data capture and CDB grant. Compares state, acceptance, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
+| `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
 The off-head target includes a source projection of `vec_unit.sv`'s complete
 `OV_*` region and its two helper functions. The formal runner and a fast test
@@ -37,12 +37,15 @@ All six off-head task reuse keys include both `vec_unit.sv` and
 `tests/zvkt_vtox_projection.py`, in addition to the SBY inputs. Private proof
 fixtures also stage both files, so changes to either invalidate those keys.
 Pending tags, per-tag VMV.X.S metadata, older-ROB metadata, backend write masks,
-port ownership, head-service state, grants and flush controls are equal symbolic
-boundary inputs. The four metadata flags are zero for VMV.X.S; SEW and vs2
+memory and head-service requests and read strobes, head-service state, CDB grants
+and flush controls are equal symbolic boundary inputs. Each copy instantiates
+the production port-4 arbiter, including retained read ownership. The four
+metadata flags are zero for VMV.X.S; SEW and vs2
 remain symbolic. VRF port-4 data are free independently. An address comparison
 is qualified by a read request or another port owner because inactive addresses
 can contain uninitialized metadata. This boundary proves the local off-head
-path. Upstream allocation, VIQ, memory and arbitration remain outside it.
+path and shared VRF read arbitration. Upstream allocation, VIQ, memory and
+CDB arbitration remain outside it.
 
 The scalar copies have independent source registers, immediate payload words
 (including the precomputed AUIPC address), and shift-amount hints. Multiply

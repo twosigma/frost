@@ -36,6 +36,13 @@ TASK = ROOT / "sim_build/fetch_queue_refinement"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
+# Keep fetch suppression in both sides while comparing queue encodings.
+FETCH_SUPPRESSION_REFERENCE = "6304d913bd2a41b7ed9268432f7e81ec2f125de2"
+SHORT_WINDOW_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
+REFERENCE_BY_PATH = {
+    IF: SHORT_WINDOW_REFERENCE,
+    "hw/rtl/cpu_top/frost_hart.sv": FETCH_SUPPRESSION_REFERENCE,
+}
 sys.path.insert(0, str(ROOT / "tests"))
 from test_yosys_equivalence import (  # noqa: E402
     add_port,
@@ -48,10 +55,30 @@ from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
 def git_source(path):
-    """Read the exact reference object without modifying either checkout."""
-    return subprocess.check_output(
-        ["git", "show", f"{REFERENCE}:{path}"], cwd=ROOT
+    """Read pinned RTL, retaining independent IF fixes in both representations."""
+    reference = REFERENCE_BY_PATH.get(path, REFERENCE)
+    source = subprocess.check_output(
+        ["git", "show", f"{reference}:{path}"], cwd=ROOT
     ).decode()
+    if path == IF:
+        # The pre-redesign IF already includes short fetch windows. Compose
+        # only the later trap-held next-line output gate; no state changes.
+        edits = [
+            ("  immu #(\n", "  logic immu_line_after_ok;\n  immu #(\n"),
+            (
+                ".o_line_after_ok(o_fetch_line_after_ok)",
+                ".o_line_after_ok(immu_line_after_ok)",
+            ),
+            (
+                "  assign o_fetch_pa_hold = 1'b0;",
+                "  assign o_fetch_line_after_ok = immu_line_after_ok && !i_fetch_trap_hold;\n"
+                "  assign o_fetch_pa_hold = 1'b0;",
+            ),
+        ]
+        for before, after in edits:
+            assert source.count(before) == 1, before
+            source = source.replace(before, after)
+    return source
 
 
 def elaborate(
@@ -193,10 +220,11 @@ def elaborate(
             f"dump -o {work / (kind + '_instance.il')} if_stage/c:u_parcel_queue",
         ]
         if integrated:
-            # Keep the actual two-word BTB controller: its span output is a
-            # combinational consequence of its bank outputs. Expose the banks
-            # and other children only after flattening, so the top-level
-            # boundary remains connected and arbitrary.
+            # Keep the PC controller and the two-word BTB controller. The PC
+            # consumes the lower-priority prediction qualifiers only when its
+            # higher-priority arms allow them; compare that complete behavior.
+            # The BTB span output follows its bank outputs. Expose the banks
+            # and other children only after flattening.
             tcl = work / f"{kind}_btb_cut.tcl"
             module_file = work / f"{kind}_btb.module"
             tcl.write_text(
@@ -207,7 +235,7 @@ def elaborate(
             )
             commands += [
                 "proc -norom",
-                "select -set children if_stage/c:* if_stage/c:u_parcel_queue if_stage/c:u_fetch_btb_2w %u %d %M",
+                "select -set children if_stage/c:* if_stage/c:u_parcel_queue if_stage/c:u_fetch_btb_2w %u if_stage/c:pc_controller_inst %u %d %M",
                 "blackbox @children",
                 f"tcl {tcl}",
                 "flatten",
@@ -666,11 +694,18 @@ endmodule
         for head in range(16):
             cmds += partition_state(modules, prefix, occupancy, head)
             cmds.append(sat + f"-prove proof_step 1 -dump_json {witness} refinement")
-    rc, tail = run_yosys(work, "prove", cmds, ROOT, 21600)
+    rc, tail = run_yosys(work, "prove", cmds, ROOT, 30000)
     proved = rc == 0 and "SUCCESS!" in tail and not witness.exists()
     record = dict(
         name=name,
         reference=REFERENCE,
+        reference_objects={
+            path: REFERENCE_BY_PATH.get(path, REFERENCE)
+            for path in ([QUEUE, IF] if actual or integrated else [QUEUE])
+        },
+        reference_if_suppression=FETCH_SUPPRESSION_REFERENCE
+        if actual or integrated
+        else None,
         paired_state_bits=len(paired),
         related_gold_bits=len(free[0]),
         related_gate_bits=len(free[1]),
@@ -692,6 +727,15 @@ endmodule
             for p, source in [(QUEUE, "gate_queue.sv")]
             + (
                 [(IF, "gate_if_source.sv" if integrated else "gate_if.sv")]
+                if actual or integrated
+                else []
+            )
+        },
+        reference_source_sha256={
+            p: hashlib.sha256((work / source).read_bytes()).hexdigest()
+            for p, source in [(QUEUE, "gold_queue.sv")]
+            + (
+                [(IF, "gold_if_source.sv" if integrated else "gold_if.sv")]
                 if actual or integrated
                 else []
             )

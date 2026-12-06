@@ -37,11 +37,12 @@ module zvkt_vtox_formal #(
   for (genvar t = 0; t < RobDepth; t++) begin : gen_meta
     assign vtox_meta_q[t] = {meta_sew[t], meta_vs2[t], 4'b0};
   end
-  (* anyseq *) logic [31:0] viq_all_wr_mask, eng_wr_mask, non_grp_wr_mask_q, vmu_wr_mask_q;
+  (* anyseq *) logic [31:0] viq_all_wr_mask, eng_wr_mask, non_grp_wr_mask_q, vmu_load_mask;
   (* anyseq *) logic non_grp_busy_q, desc_launch_valid, desc_launch_is_store;
   (* anyseq *) logic vmem_desc_valid_q, vmem_desc_is_store_q, push, varith_commit_only;
   (* anyseq *) logic cpush_valid_q, i_vcfg_commit_valid, o_vl_trim_valid, i_csr_wb_pending;
   (* anyseq *) logic vmu_busy_q, vhead_port_claim_q, vec_backend_idle, o_vmem_head_shield;
+  (* anyseq *) logic vmu_xr_req, vhead_vrf_read_req, vmu_xr_en, vhead_vrf_read_en;
   (* anyseq *) logic [4:0] vmu_xr_addr, vhead_vrf_read_addr;
   (* anyseq *)logic [ 2:0] xs;
   (* anyseq *)logic [15:0] i_vl;
@@ -51,7 +52,8 @@ module zvkt_vtox_formal #(
   always_comb if (!started) assume (i_rst);
   for (genvar c = 0; c < 2; c++) begin : gen_copy
     logic [TagW-1:0] ov_tag_q, ov_pick_tag;
-    logic ov_accept, ov_done, o_idle;
+    logic ov_accept, ov_done, o_idle, ov_port4_req;
+    logic [2:0] port4_grant;
     logic [4:0] xr_addr;
     wire [VLEN-1:0] xr_data = read_data[c];
     riscv_pkg::fu_complete_t ov_complete;
@@ -100,8 +102,11 @@ module zvkt_vtox_formal #(
       assert (gen_copy[0].backend_vload_d1_q == gen_copy[1].backend_vload_d1_q);
       assert (gen_copy[0].ov_accept == gen_copy[1].ov_accept);
       assert (gen_copy[0].ov_xr_en == gen_copy[1].ov_xr_en);
-      // An inactive read address may contain uninitialized payload metadata.
-      if (gen_copy[0].ov_xr_en || vmu_busy_q || vhead_port_claim_q)
+      assert (gen_copy[0].ov_port4_req == gen_copy[1].ov_port4_req);
+      assert (gen_copy[0].port4_grant == gen_copy[1].port4_grant);
+      // Ownership selects the shared address. With neither an external
+      // owner nor an off-head read, payload metadata may be uninitialized.
+      if (gen_copy[0].ov_xr_en || (|gen_copy[0].port4_grant[2:1]))
         assert (gen_copy[0].xr_addr == gen_copy[1].xr_addr);
       assert (gen_copy[0].ov_done == gen_copy[1].ov_done);
       assert (gen_copy[0].o_idle == gen_copy[1].o_idle);

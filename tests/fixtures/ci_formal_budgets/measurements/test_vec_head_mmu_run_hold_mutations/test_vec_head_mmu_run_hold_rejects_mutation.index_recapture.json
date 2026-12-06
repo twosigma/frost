@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[index_recapture]": {
+    "seconds": 7.24,
+    "source": "local-vector-reservations"
+  }
+}

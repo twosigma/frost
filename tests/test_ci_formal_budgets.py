@@ -252,3 +252,29 @@ def test_formal_budget_loader_rejects_empty_required_sections(
         path.unlink()
     with pytest.raises(ValueError, match="no budget records"):
         load_formal_budgets(tmp_path)
+
+
+def test_vector_formal_shard_reserves_twenty_percent() -> None:
+    """Keep the vector allowance guard when using the common budget validator."""
+    shards, selected, limits, fixture = plan("allowances")
+    name = "Vector head preparation"
+    shards[0]["shard"] = name
+    selected = {name: ["proof"]}
+    limits = {"proof": TaskBudget(400)}
+    fixture["measurements"] = {"proof": {"seconds": 100, "source": "receipt"}}
+    shards[0]["timeout_minutes"] = 21
+    check_formal_shard_budgets(shards, selected, limits, fixture)
+    for minutes, allowance in ((20, 400), (21, 410), (361, 400)):
+        shards[0]["timeout_minutes"] = minutes
+        limits["proof"] = TaskBudget(allowance)
+        with pytest.raises(AssertionError):
+            check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+def test_formal_shard_budget_sum_rejects_overcommitted_shard() -> None:
+    """A complete allowance plan must include setup and every task."""
+    shards, selected, limits, fixture = plan("allowances")
+    check_formal_shard_budgets(shards, selected, limits, fixture)
+    limits["mutation"] = TaskBudget(1800)
+    with pytest.raises(AssertionError):
+        check_formal_shard_budgets(shards, selected, limits, fixture)

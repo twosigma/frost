@@ -280,7 +280,8 @@ async def cbo_zero_twin_preserves_endpoint_zero_failure(dut: Any) -> None:
 @cocotb.test()
 async def same_sector_and_home_set_keep_older_records_first(dut: Any) -> None:
     """Exclude younger duplicate sectors and conflicting home rows."""
-    for younger in (0x80000000, 0x80000080):
+    # With two four-way home sets, bits 6 and 9 XOR: 0 and 0x240 collide.
+    for younger in (0x80000000, 0x80000240):
         b = Stream(dut)
         await b.reset()
         a, c = 0x80000000, 0x80000040

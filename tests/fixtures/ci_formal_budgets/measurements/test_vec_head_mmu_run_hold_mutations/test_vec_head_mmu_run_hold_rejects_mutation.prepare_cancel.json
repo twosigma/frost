@@ -1,0 +1,12 @@
+{
+  "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_cancel]": {
+    "seconds": 7.93,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 6.54,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

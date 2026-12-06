@@ -38,11 +38,12 @@
  * across all nine combinations of the CBO and load mappings. Older integer
  * divisions delay retirement while the cache holds data newer than DDR.
  * A last pass dirties each line again and evicts it with conflicting stores;
- * those windows log the eviction's write-back.
+ * every eviction window must write its line back to DDR.
  */
 
 #include <stdint.h>
 
+#include "cache_evict.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -75,7 +76,7 @@ static const char *const op_name[3] = {"inval", "clean", "flush"};
 #define ENVCFG_CBIE(v) ((unsigned long) (v) << 4)
 
 /* sscratch window for cmo_ddr_watch: marker, sequence, expectation, line PA. */
-enum { EXPECT_NONE = 0, EXPECT_WRITE = 1, EXPECT_EITHER = 2 };
+enum { EXPECT_NONE = 0, EXPECT_WRITE = 1, EXPECT_EVICTION = 3 };
 static unsigned int g_window;
 
 static void open_window(int expect, unsigned long pa)
@@ -338,16 +339,18 @@ int main(void)
             for (int load_view = VIEW_PMA; load_view <= VIEW_IO; load_view++)
                 ok &= check_adjacent_load(op, cmo_view, load_view, inval_flushes);
 
-    /* Eviction pass: dirty each test line again and evict it with a conflicting fill set
-     * (16 dirty lines 512 KiB apart, more than the L2's ways and the L1D's); its window
-     * logs the eviction's write-back. */
+    /* Eviction pass: sixteen distinct physical tags in each line's hashed
+     * L2 set overflow both caches. Require a write-back in every window. */
     for (unsigned int l = 0; l < line; l++) {
-        volatile uint64_t *lp = (volatile uint64_t *) (FRAME + (unsigned long) l * 64);
+        uintptr_t pa = FRAME + (unsigned long) l * 64;
+        volatile uint64_t *lp = (volatile uint64_t *) pa;
         lp[2] = 0xE71C000000000000ul | l;
         fence_all();
-        open_window(EXPECT_EITHER, FRAME + (unsigned long) l * 64);
-        for (unsigned long k = 1; k <= 16; k++)
-            ((volatile uint64_t *) (FRAME + (unsigned long) l * 64 + k * 0x80000ul))[0] = k + l;
+        open_window(EXPECT_EVICTION, pa);
+        for (unsigned long k = 1; k <= 16; k++) {
+            uintptr_t alias = frost_l2_collision_addr(pa, pa + k * CACHE_L2_WAY_BYTES);
+            ((volatile uint64_t *) alias)[0] = k + l;
+        }
         close_window();
     }
     __asm__ volatile("csrw satp, zero\n sfence.vma");

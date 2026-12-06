@@ -174,7 +174,7 @@ endif
 # L2 capacity of the build under test, for programs that alias L2 sets
 # (cache_evict.h). Unset keeps the 2 MiB default.
 ifneq ($(strip $(FROST_L2_CACHE_BYTES)),)
-CFLAGS += -DCACHE_L2_BYTES=$(FROST_L2_CACHE_BYTES)u
+CFLAGS += -DFROST_L2_CACHE_BYTES=$(FROST_L2_CACHE_BYTES)u
 endif
 
 # Assembly startup code (initializes stack, zeroes BSS, calls main)

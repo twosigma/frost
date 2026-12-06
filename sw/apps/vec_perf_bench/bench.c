@@ -42,18 +42,41 @@ static inline void drain(void)
 
 static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
 {
-    /* Both sides warm once, then measure completed work including the drain.
-     * Keep one compiled boundary so caller register pressure cannot bias a side.
-     * No console, reference copying or correctness check is inside the interval. */
-    fn();
-    drain();
-    marker(id);
-    uint64_t begin = cycles();
-    fn();
-    drain();
-    uint64_t end = cycles();
-    marker(0);
-    return end - begin;
+    /* Run iteration 0 untimed at the shared indirect call site to warm caches
+     * and target prediction and gauge kernel length. Scale additional
+     * untimed warmups for short kernels so 128-bit branch history comes from
+     * the kernel itself, then take the minimum of timed repetitions. */
+    uint64_t best = ~0ULL;
+    unsigned warmups = 2U;
+    unsigned total = 3U;
+
+    for (unsigned i = 0; i < total; i++) {
+        /* Branchless marker selection avoids flipping a conditional branch on
+         * the warmup-to-timed boundary immediately before reading cycle. */
+        uint32_t cold = (uint32_t) (i - warmups) >> 31;
+        unsigned active = (cold - 1U) & id;
+        drain();
+        marker(active);
+        uint64_t begin = cycles();
+        fn();
+        drain();
+        uint64_t end = cycles();
+        marker(0);
+        uint64_t elapsed = end - begin;
+        if (i == 0) {
+            warmups = elapsed < 128U    ? 24U
+                      : elapsed < 256U  ? 12U
+                      : elapsed < 512U  ? 6U
+                      : elapsed < 1024U ? 3U
+                      : elapsed < 2048U ? 2U
+                                        : 1U;
+            unsigned samples = elapsed < 1024U ? 2U : 1U;
+            total = warmups + samples;
+        } else if (i >= warmups && elapsed < best) {
+            best = elapsed;
+        }
+    }
+    return best;
 }
 
 void bench_pair(

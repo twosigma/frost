@@ -25,7 +25,7 @@ script free_undefined.ys
 prep -top coherence_home_engine -flatten
 memory_map
 opt
-select -assert-count 33 t:$check r:FLAVOR=assert %i
+select -assert-count 34 t:$check r:FLAVOR=assert %i
 select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]

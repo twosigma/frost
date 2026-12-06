@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_error_ownership_cover]": {
-    "seconds": 11.43,
-    "source": "local-current-main"
+    "seconds": 20.28,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 254693376,
+    "observations": [
+      {
+        "seconds": 11.43,
+        "source": "local-current-main"
+      }
+    ]
   }
 }

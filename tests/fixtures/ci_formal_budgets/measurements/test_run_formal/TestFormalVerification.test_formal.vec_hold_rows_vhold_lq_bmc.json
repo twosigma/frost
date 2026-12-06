@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_vhold_lq_bmc]": {
-    "seconds": 229.79,
-    "source": "ci-46807564232"
+    "seconds": 696.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 229.79,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

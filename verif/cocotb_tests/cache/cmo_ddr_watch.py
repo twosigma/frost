@@ -19,7 +19,7 @@ A program opens a window by writing sscratch with
     bits 63:48  0xCB0C (the window marker)
     bits 47:40  a sequence number (a new value opens a new window)
     bits 39:38  the expectation: 1 the window must write the line to DDR,
-                0 it must not, 2 either
+                0 it must not, 2 either, 3 an eviction must write the line
     bits 35:0   the 64-byte line's physical address
 
 and closes it by writing any value without the marker. The program fences
@@ -28,6 +28,8 @@ lands inside it. The watch pairs the DDR model's accepted AW addresses with W
 beats, attributes each write of a window's line to that window, and verify()
 fails a window whose writes break its expectation. FROST_CMO_DDR_MIN_WINDOWS
 (default 1) is the number of windows the program must open.
+FROST_CMO_DDR_MIN_EVICTIONS (default 0) requires that many eviction windows,
+each with a write-back of its marked line. Unrelated DDR writes cannot satisfy it.
 """
 
 import os
@@ -38,7 +40,7 @@ from cocotb.triggers import RisingEdge
 
 MARKER = 0xCB0C
 DDR_BASE = 0x80000000
-EXPECT_NAME = {0: "none", 1: "write-back", 2: "either"}
+EXPECT_NAME = {0: "none", 1: "write-back", 2: "either", 3: "eviction write-back"}
 
 
 class CmoDdrWatch:
@@ -63,6 +65,7 @@ class CmoDdrWatch:
                 handle = getattr(handle, part)
             self.signals[name] = handle
         self.min_windows = int(os.environ.get("FROST_CMO_DDR_MIN_WINDOWS", "1"))
+        self.min_evictions = int(os.environ.get("FROST_CMO_DDR_MIN_EVICTIONS", "0"))
         self.clear()
 
     def clear(self) -> None:
@@ -107,7 +110,7 @@ class CmoDdrWatch:
         """Fail any window whose DDR writes break its expectation."""
         bad = []
         for seq, expect, line, writes in self.windows:
-            if (expect == 1 and writes == 0) or (expect == 0 and writes != 0):
+            if (expect in (1, 3) and writes == 0) or (expect == 0 and writes != 0):
                 bad.append(
                     f"window {seq} line {line:#x}: expected {EXPECT_NAME[expect]}, "
                     f"{writes} DDR write beat(s)"
@@ -116,7 +119,16 @@ class CmoDdrWatch:
             f"cmo_ddr_watch: {len(self.windows)} window(s), "
             f"{sum(1 for w in self.windows if w[3])} with a write of the line"
         )
+        evictions = [w for w in self.windows if w[1] == 3]
+        cocotb.log.info(
+            f"cmo_ddr_watch: {len(evictions)} eviction window(s), "
+            f"{sum(1 for w in evictions if w[3])} with a write of the line, "
+            f"{sum(w[3] for w in evictions)} DDR write beat(s)"
+        )
         assert len(self.windows) >= self.min_windows, (
             f"cmo_ddr_watch: {len(self.windows)} window(s) < {self.min_windows}"
+        )
+        assert len(evictions) >= self.min_evictions, (
+            f"cmo_ddr_watch: {len(evictions)} eviction window(s) < {self.min_evictions}"
         )
         assert not bad, "cmo_ddr_watch: " + "; ".join(bad)

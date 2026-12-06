@@ -23,7 +23,18 @@ module coherence_home_endpoint #(
     parameter int unsigned TID = 0,
     // Requests the endpoint admits: 0 any, 1 all but prefetch (source 3),
     // 2 prefetch only.
-    parameter int unsigned CLASS = 0
+    parameter int unsigned CLASS = 0,
+    // The D message's write data and byte mask arrive one cycle after its
+    // header: on the cycle after acceptance, i_d's wdata and mask fields
+    // carry the accepted request's. The header loads on the accepting edge
+    // and the data on the next.
+    parameter bit D_DATA_LATE = 1'b0,
+    // i_d_valid is the caller's admission: an idle endpoint takes the
+    // presented request on i_d_valid alone. The caller has made the checks
+    // o_d_ready reports (the home's completions check a request from the
+    // request itself, and admit the fast D port's on registered eligibility),
+    // so the admission never waits on this endpoint's own decode of i_d.
+    parameter bit EXTERNAL_ADMIT = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -101,6 +112,8 @@ module coherence_home_endpoint #(
   assign o_pending = pending_q;
   assign o_work = demand_q;
   assign o_work_valid = phase_q == Work;
+  // The accepting handshake (EXTERNAL_ADMIT: the caller's admission).
+  wire d_admit = i_d_valid && (EXTERNAL_ADMIT || o_d_ready);
   assign o_d_ready = phase_q == Idle && coherence_pkg::legal_q(
       demand_in.q
   ) && demand_in.q.epoch == i_epoch &&
@@ -179,7 +192,7 @@ module coherence_home_endpoint #(
       end
       case (phase_q)
         Idle:
-        if (i_d_valid && o_d_ready) begin
+        if (d_admit) begin
           seen_q <= '0;
           cancelled_q <= '0;
           phase_q <= Work;
@@ -201,8 +214,44 @@ module coherence_home_endpoint #(
   // last load is the handshake's. Every reader is gated by a later phase:
   // o_work by Work (o_work_valid), the result, absorb and completion checks
   // by Work and WaitC, the cancel check by o_live, and o_u by SendU.
+  // With D_DATA_LATE the header loads on the Idle cycles as before, and the
+  // write data and byte mask load on the cycle after each Idle cycle, so the
+  // cycle after the accepting edge loads the accepted request's data and the
+  // next Work cycle holds it. The write data and mask bits of every slot fan
+  // out to all the engines' dispatch multiplexers and so spread over the
+  // home; their enables are registered copies of the Idle phase, 16 bits of
+  // write data or of the mask each.
+  localparam int unsigned DataCopies = 16;
+  localparam int unsigned DataPart = 256 / DataCopies;
+  localparam int unsigned MaskBits = 32;  // coh_d_t mask, one bit per byte of a 32-byte sector
+  localparam int unsigned MaskCopies = 2;
+  localparam int unsigned MaskPart = MaskBits / MaskCopies;
+  if (D_DATA_LATE) begin : gen_data_late
+    (* keep = "true", equivalent_register_removal = "no" *)
+    logic [DataCopies+MaskCopies-1:0] data_load_q;
+    always_ff @(posedge i_clk) data_load_q <= {(DataCopies + MaskCopies) {phase_q == Idle}};
+    always_ff @(posedge i_clk) begin
+      if (phase_q == Idle) begin
+        demand_q.opcode <= demand_in.opcode;
+        demand_q.q <= demand_in.q;
+        demand_q.addr <= demand_in.addr;
+        demand_q.offset <= demand_in.offset;
+        demand_q.size <= demand_in.size;
+        demand_q.aq <= demand_in.aq;
+        demand_q.non_alloc <= demand_in.non_alloc;
+        demand_q.maintenance <= demand_in.maintenance;
+      end
+      for (int part = 0; part < int'(MaskCopies); part++)
+      if (data_load_q[DataCopies+part])
+        demand_q.mask[part*MaskPart+:MaskPart] <= demand_in.mask[part*MaskPart+:MaskPart];
+      for (int part = 0; part < int'(DataCopies); part++)
+      if (data_load_q[part])
+        demand_q.wdata[part*DataPart+:DataPart] <= demand_in.wdata[part*DataPart+:DataPart];
+    end
+  end else begin : gen_data_with_header
+    always_ff @(posedge i_clk) if (phase_q == Idle) demand_q <= demand_in;
+  end
   always_ff @(posedge i_clk) begin
-    if (phase_q == Idle) demand_q <= demand_in;
     if (phase_q == Work) begin
       grant_opcode_q <= result_in.opcode;
       grant_error_q  <= result_in.error;
@@ -248,7 +297,7 @@ module coherence_home_endpoint #(
           cancel_in.tid == 6'(TID) && cancel_in.epoch == demand_q.q.epoch &&
           cancel_in.addr == demand_q.addr)
         f_reference_pending[cancel_slot] <= 1'b0;
-      if (phase_q == Idle && i_d_valid && o_d_ready) f_reference_pending <= '0;
+      if (phase_q == Idle && d_admit) f_reference_pending <= '0;
     end
     if (f_pending_valid) begin
       assert (pending_q == f_reference_pending);
@@ -261,7 +310,7 @@ module coherence_home_endpoint #(
   logic f_past_valid = 1'b0;
   logic f_granted, f_completed, f_early_cancel;
   always_ff @(posedge i_clk) begin
-    if (i_rst || (i_d_valid && o_d_ready)) begin
+    if (i_rst || d_admit) begin
       f_granted <= 1'b0;
       f_completed <= 1'b0;
       f_early_cancel <= 1'b0;
@@ -278,7 +327,19 @@ module coherence_home_endpoint #(
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
-      if ($past(i_d_valid && o_d_ready)) assert (demand_q == $past(i_d));
+      if (D_DATA_LATE) begin
+        if ($past(d_admit)) begin
+          assert (demand_q.opcode == $past(demand_in.opcode) &&
+              demand_q.q == $past(demand_in.q) && demand_q.addr == $past(demand_in.addr) &&
+              demand_q.offset == $past(demand_in.offset) &&
+              demand_q.size == $past(demand_in.size) && demand_q.aq == $past(demand_in.aq) &&
+              demand_q.non_alloc == $past(demand_in.non_alloc) &&
+              demand_q.maintenance == $past(demand_in.maintenance));
+        end
+        if (!$past(i_rst, 2) && $past(d_admit, 2))
+          assert (demand_q.mask == $past(demand_in.mask) &&
+              demand_q.wdata == $past(demand_in.wdata));
+      end else if ($past(d_admit)) assert (demand_q == $past(i_d));
       if ($past(i_result_valid && !o_result_ready)) begin
         assume (i_result_valid);
         assume (i_result == $past(i_result));
@@ -332,7 +393,7 @@ module coherence_home_endpoint #(
       f_capture_opcode_q <= '0;
       f_capture_error_q <= 1'b0;
     end else begin
-      if (phase_q == Idle && i_d_valid && o_d_ready) f_capture_demand_q <= demand_in;
+      if (phase_q == Idle && d_admit) f_capture_demand_q <= demand_in;
       if (phase_q == Work && i_result_valid && o_result_ready) begin
         f_capture_opcode_q <= result_in.opcode;
         f_capture_error_q <= result_in.error;

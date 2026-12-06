@@ -1,0 +1,107 @@
+{
+  "recorded-merge-closure-coherence_l1d-7bec8132d": {
+    "description": "Successful full merge proof invocations with complete runner measurements, preserved source identities and independent task observations.",
+    "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "memory_limit_bytes": 13958643712,
+    "measurement": "Maximum of the JUnit testcase duration and complete container wall time plus one second for wrapper clock resolution. Slot and available-memory waits are excluded.",
+    "configuration_revision": "7bec8132d191eca19fe96d1425190de611f7b7be",
+    "successful_runs": [
+      {
+        "name": "closure-formal-233",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_buffer_prove]",
+        "seconds": 11.0,
+        "memory_peak_bytes": 259268608,
+        "as_run_allowance_seconds": 60,
+        "allowance_seconds": 60,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-232",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_buffer_cover]",
+        "seconds": 10.0,
+        "memory_peak_bytes": 256032768,
+        "as_run_allowance_seconds": 60,
+        "allowance_seconds": 60,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-156",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_prove]",
+        "seconds": 26.0,
+        "memory_peak_bytes": 256315392,
+        "as_run_allowance_seconds": 600,
+        "allowance_seconds": 600,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-244",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_lookahead_bmc]",
+        "seconds": 69.0,
+        "memory_peak_bytes": 508329984,
+        "as_run_allowance_seconds": 300,
+        "allowance_seconds": 300,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-205",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_put_select_prove]",
+        "seconds": 40.0,
+        "memory_peak_bytes": 255971328,
+        "as_run_allowance_seconds": 600,
+        "allowance_seconds": 600,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-155",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_multi_prove]",
+        "seconds": 26.0,
+        "memory_peak_bytes": 256385024,
+        "as_run_allowance_seconds": 600,
+        "allowance_seconds": 600,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-157",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_stream_prove]",
+        "seconds": 31.0,
+        "memory_peak_bytes": 292999168,
+        "as_run_allowance_seconds": 600,
+        "allowance_seconds": 600,
+        "input_snapshot": "c05c4a4fdae95083"
+      },
+      {
+        "name": "closure-formal-199",
+        "node": "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_ep3_bmc]",
+        "seconds": 60.0,
+        "memory_peak_bytes": 485744640,
+        "as_run_allowance_seconds": 120,
+        "allowance_seconds": 180,
+        "input_snapshot": "c05c4a4fdae95083"
+      }
+    ],
+    "input_snapshots_sha256": {
+      "c05c4a4fdae95083": {
+        "formal/../hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "formal/../hw/rtl/lib/cache/coherence_array.sv": "b066dfb3a9a23db2fcfb4244128fbc6553bc86b1fa31954808c6d8c89bc7f019",
+        "formal/../hw/rtl/lib/cache/coherence_grant_select.sv": "f722e4c74403bd71bad475405266b6bfccb697f0ee165bc12f272474fec4a034",
+        "formal/../hw/rtl/lib/cache/coherence_l1d.sv": "237c0720990b0a993cdb62cf5e4b859d5fed1a3fec3611b1733bf9f4b264c84d",
+        "formal/../hw/rtl/lib/cache/coherence_miss_credit.sv": "70da2e15e0c678125805e3935410eda96a9e9efc52e05146b342035f5ec2d18b",
+        "formal/../hw/rtl/lib/cache/coherence_pkg.sv": "a760e9315f9033d3f15bc12298471664446f5cb882a958e4dfcbb90e17355be3",
+        "formal/../hw/rtl/lib/cache/coherence_put_endpoint.sv": "0e4a26d1e19283fd400bd03876f3bcdb1451c9cdf667d78d8123456a6188af79",
+        "formal/../hw/rtl/lib/cache/coherence_read_flags.sv": "40384c37ddac5c049de95bbd5776b4e70e87fb8b1821169cc09902a0a4d77bcf",
+        "formal/../hw/rtl/lib/cache/coherence_read_owners.sv": "bed422b6c77b58096838c39598e7efd537ae7f5630b7e40ad57984cd502f4b46",
+        "formal/../hw/rtl/lib/cache/coherence_read_payload.sv": "a222b3561668ea350c7e98d53c192d2a1be9d53bc0fb3da8c98a272553ff8797",
+        "formal/../hw/rtl/lib/cache/coherence_read_select.sv": "59afb7283fd10e5f544655836db6c2d5c8098e65ffee9cbe13c11f027bd60796",
+        "formal/../hw/rtl/lib/cache/coherence_read_stream.sv": "5eb1c507ee54beb3d8a43f7e699c2e2c12308c45836b095f4d32e6980b41e2c6",
+        "formal/../hw/rtl/lib/cache/coherence_request_endpoint.sv": "4c60a37f533f91f2789073309ef5a69a16ac140017af64586ff04243ed67f156",
+        "formal/../hw/rtl/lib/cache/coherence_store_buffer.sv": "5a0662520ea66987d05bf366df23c06c7ce907895a259004905143a98e705940",
+        "formal/../hw/rtl/lib/cache/coherence_types.svh": "0c7fab4cfdfab185402aef4ea5a691a7f3c02b66fd878bba960bf05961760df5",
+        "formal/../hw/rtl/lib/ram/sdp_block_ram.sv": "2aec405b61ca1cc124fb4175f1921b06ecb431339bcc9a6bc61fef2bd3661d73",
+        "formal/../hw/rtl/lib/ram/sdp_packed_tag_uram.sv": "ba3fd941d192b0d1e255d4861395dfb1b33183c5db06837b09f77fc045adfbad",
+        "formal/../hw/rtl/lib/ram/sdp_ram_byte_en.sv": "7ab7743510bd5c455d54808c0500b1e3a4441f2b1a06d056de2819a63ed3558b",
+        "formal/coherence_l1d.sby": "ec9be8aae5054cc1d7bf000af7a0c61be63b03f1c140f0f98d0ae2be34ed9291",
+        "formal/free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6"
+      }
+    }
+  }
+}

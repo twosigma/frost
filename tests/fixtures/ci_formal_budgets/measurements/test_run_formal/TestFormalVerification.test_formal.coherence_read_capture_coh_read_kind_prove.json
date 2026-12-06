@@ -2,6 +2,12 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_read_kind_prove]": {
     "seconds": 15.62,
     "peak_bytes": 264200192,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 7.38,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

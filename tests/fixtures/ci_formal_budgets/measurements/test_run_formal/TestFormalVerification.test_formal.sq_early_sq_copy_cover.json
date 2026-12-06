@@ -2,6 +2,12 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_early_sq_copy_cover]": {
     "seconds": 10.55,
     "peak_bytes": 264740864,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 3.98,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

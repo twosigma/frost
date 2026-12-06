@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[stale_hold]": {
+    "seconds": 7.14,
+    "source": "local-vector-merged"
+  }
+}

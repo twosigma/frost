@@ -531,3 +531,60 @@ async def resp_spec_excludes_final_data_read_stage(dut: Any) -> None:
     await b.set(i_resp_ready=1, i_resp_keep=0)
     await b.tick(8)
     assert 6 not in b.read_done
+
+
+@cocotb.test()
+async def hashed_rows_preserve_tags_data_and_victim_addresses(dut: Any) -> None:
+    """Spread old aliases and reconstruct dirty victims from true hash collisions."""
+    b = Array(dut)
+    await b.reset()
+    set_bits = len(dut.tag_raddr)
+    ways = len(dut.i_exclude)
+    sets = 1 << set_bits
+    full = (1 << b.line) - 1
+
+    def address(tag: int, hashed_set: int) -> int:
+        # Independently reverse the bits above the whole cache capacity.
+        high = tag // ways
+        mask = int(f"{high & (sets - 1):0{set_bits}b}"[::-1], 2)
+        return (tag * sets + (hashed_set ^ mask)) * b.line
+
+    # Same old index, distinct hashed rows: all lines fit in way zero.
+    aliases = [tag * ways * sets * b.line for tag in range(min(4, sets))]
+    for token, addr in enumerate(aliases):
+        await b.update(addr, 0, token + 17, full, token)
+        await b.tick(12)
+    for token, addr in enumerate(aliases):
+        response = await b.lookup(addr, token)
+        assert response[1:4] == (1, 1, 0)
+        assert response[4] == addr
+
+    await b.reset()
+    colliders = [address((tag + 1) * ways + 1, 0) for tag in range(ways)]
+    for way, addr in enumerate(colliders):
+        await b.update(addr, way, 0x123400 + way, full, way)
+        await b.tick(12)
+    for way, addr in enumerate(colliders):
+        response = await b.lookup(addr + b.line // 2, way)
+        assert response[1:4] == (1, 1, way)
+        assert response[4] == addr
+
+    replacement = address((ways + 1) * ways + 1, 0)
+    for way, victim in enumerate(colliders):
+        await b.set(i_exclude=((1 << ways) - 1) ^ (1 << way))
+        response = await b.lookup(replacement, 8)
+        assert response[1:4] == (0, 1, way)
+        assert response[4:] == (victim, 3)
+        # A writeback reads the selected physical victim, not the new tag.
+        await b.set(i_read_valid=1, i_read_addr=victim, i_read_way=way, i_read_token=9)
+        await b.wait("o_read_ready")
+        await b.tick()
+        await b.set(i_read_valid=0)
+        await b.tick(12)
+        assert 9 in b.read_done
+        b.read_done.clear()
+    await b.set(i_exclude=0)
+    await b.update(replacement, 0, 0xFEDCBA, full, 10)
+    await b.tick(12)
+    assert (await b.lookup(replacement, 11))[1:4] == (1, 1, 0)
+    assert not (await b.lookup(colliders[0], 12))[1]

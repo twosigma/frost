@@ -1,0 +1,5 @@
+{
+  "local-l1d-links": {
+    "description": "Successful complete pinned-container runner invocations for the shared-link L1D/home composition, without reuse; durations, cover replays and peak memory are recorded in formal/README.md."
+  }
+}

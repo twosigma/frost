@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_history_prove]": {
+    "seconds": 123,
+    "source": "local-l1d-links"
+  }
+}

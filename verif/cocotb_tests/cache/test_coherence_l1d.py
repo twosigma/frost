@@ -67,8 +67,13 @@ class Private:
             elif self.perf_owed[0]:
                 emit[0] = 1
         unseen = ~self.get("perf_read_seen_q") & 255
-        for index, slots in enumerate(("merge_hit_slots", "merge_attach_slots")):
-            self.perf_owed[index] += (self.get(slots) & unseen).bit_count()
+        for index, value in enumerate(
+            (
+                self.get("merge_hit_slots"),
+                self.get("merge_attach_slots") | self.get("path_attach_slots"),
+            )
+        ):
+            self.perf_owed[index] += (value & unseen).bit_count()
             assert self.perf_owed[index] <= 15, "Original pre-debit credit bound"
             self.perf_owed[index] -= emit[index]
         result = raw & ~((1 << 11) | (1 << 10) | (1 << 9) | (1 << 2))

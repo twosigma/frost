@@ -528,9 +528,12 @@ unknown bytes. Store updates take the RAM port ahead of a simultaneous read
 fill, while AMO and DMA invalidation take priority over both.
 
 An L0 hit waits for a free memory port unless the wrapper explicitly asserts
-`i_l0_hit_allowed`. FROST permits hits during an older store's response wait,
-after its L0 update, but blocks the launch edge, AMO activity and recovery.
-SQ disambiguation still applies to every hit.
+`i_l0_hit_allowed`. FROST permits hits and SQ-probe load launches during an
+older store's response wait after its L0 update, and during a plain cached
+store drain (excluding SC and `cbo.zero`), because plain cached stores target
+the coherent tier rather than the L0 or uncached bus. Uncached store launches,
+AMO activity and recovery still block it. SQ disambiguation still applies to
+every hit.
 
 The L0 survives pipeline flushes: committed stores invalidate or update their
 dword, and filtered successful loads fill with what memory returned, so a
@@ -636,8 +639,11 @@ entry a second row: the table entries older than it, built in the entry's first
 valid cycle like the AMO row (retired table entries count as older without a
 tag compare), and cleared bit by bit as table entries finish. An entry is held
 while a row entry is live and its range is unknown, the entry's own address is
-unknown, or the two ranges share a sector; LRs and AMOs are held by every older
-live entry. The hold joins the older-AMO bit in one registered per-entry block,
+unknown, or the two ranges share a sector; LRs, AMOs and NC/IO loads are held
+by every older live entry. NC/IO aliases may carry a different PPN from the
+cached backing address. The address update captures `is_mmio` before the
+registered overlap becomes usable, so the unknown-address hold covers that
+transition; younger vector entries never cause the hold. The hold joins the older-AMO bit in one registered per-entry block,
 `issue_block_q`, which the issue selector reads in place of the AMO block
 (including for the ROB-head entry, since a retired vector store can still be
 writing) and which releases a staged entry like the AMO fence does. With the

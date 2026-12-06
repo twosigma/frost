@@ -81,7 +81,11 @@ module tomasulo_perf_counters #(
     // CSR read port.
     input  logic        i_perf_snapshot_capture,
     input  logic [ 7:0] i_perf_counter_select,
-    output logic [63:0] o_perf_counter_data
+    output logic [63:0] o_perf_counter_data,
+    // Bit i: counter i's registered increment, bit 0 (the per-cycle event
+    // pulse of a counter that adds 0 or 1). The aggregator routes the
+    // selectable ones to the HPM counters (riscv_pkg::PerfHpmEventSelectable).
+    output logic [63:0] o_perf_event_pulse_q
 );
 
   // --- Port aliases with the wrapper's signal names.
@@ -390,6 +394,12 @@ module tomasulo_perf_counters #(
           perf_snapshot[i] <= perf_live[i] + perf_inc_q[i];
         end
       end
+    end
+  end
+
+  always_comb begin
+    for (int i = 0; i < WrapperPerfCounterCount; i++) begin
+      o_perf_event_pulse_q[i] = perf_inc_q[i][0];
     end
   end
 

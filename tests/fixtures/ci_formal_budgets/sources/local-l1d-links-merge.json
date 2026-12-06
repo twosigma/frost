@@ -1,0 +1,5 @@
+{
+  "local-l1d-links-merge": {
+    "description": "Five-worker pinned-container runner invocation on the #686 merge tree (603.32 s rounded up to 604 s; round 2 solo run was 603.14 s), without reuse, justifying the 1,500 s limit."
+  }
+}

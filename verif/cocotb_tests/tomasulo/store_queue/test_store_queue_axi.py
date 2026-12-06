@@ -20,7 +20,7 @@ import cocotb
 from cocotb.triggers import Timer
 
 from ..load_queue.lq_interface import unpack_fu_complete
-from .test_store_queue import setup, alloc_addr_data
+from .test_store_queue import setup, alloc_addr_data, _pack_vmt_entry0
 
 
 async def no_write(dut_if: Any, cycles: int = 5) -> None:
@@ -170,3 +170,40 @@ async def test_uncached_sc_requires_success_permission(dut: Any) -> None:
             dut_if.clear_sc_discard()
             await no_write(dut_if)
             assert dut_if.empty
+
+
+@cocotb.test()
+async def test_nc_io_vector_hold_before_shield(dut: Any) -> None:
+    """The precise store cannot arm or issue until its older vector owner frees."""
+    dut_if, model = await setup(dut)
+    for address, younger in (
+        (0xC000_0040, False),
+        (0x4000_0040, False),
+        (0xC000_0040, True),
+    ):
+        await dut_if.reset_dut()
+        dut.i_vmt.value = _pack_vmt_entry0(
+            dut,
+            live=True,
+            retired=not younger,
+            rob_tag=6 if younger else 0,
+            range_known=True,
+            seg0=(1, 0x80000, 2, 2),
+        )
+        dut_if.drive_rob_head_tag(5)
+        # Make every other launch condition ready before the address arrives.
+        dut.i_uncached_store_shield.value = 1
+        dut.i_head_side_effects_allowed.value = 1
+        await alloc_addr_data(dut_if, model, 5, address, 0x1234, is_mmio=True)
+        if not younger:
+            for _ in range(16):
+                assert not int(dut.o_uncached_store_pending.value)
+                assert not dut_if.read_mem_write().en
+                await dut_if.step()
+            dut.i_vmt.value = 0
+        await wait_write(dut_if, address)
+        await no_write(dut_if, 12)
+        assert not dut_if.empty
+        await reply(dut_if, 5)
+        assert dut_if.empty
+    dut.i_vmt.value = 0

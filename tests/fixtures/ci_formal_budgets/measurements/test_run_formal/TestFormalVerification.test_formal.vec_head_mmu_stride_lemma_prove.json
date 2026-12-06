@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_stride_lemma_prove]": {
+    "seconds": 13.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 8.33,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

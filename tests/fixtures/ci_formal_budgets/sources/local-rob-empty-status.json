@@ -1,0 +1,5 @@
+{
+  "local-rob-empty-status": {
+    "description": "Container proof of the registered ROB empty output using the production pointer and status updates: unbounded induction and covers for pointer wrap and simultaneous two-wide activity."
+  }
+}

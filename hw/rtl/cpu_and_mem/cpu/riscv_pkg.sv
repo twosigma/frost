@@ -1237,6 +1237,17 @@ package riscv_pkg;
   localparam int unsigned MhpmeventSinhBit = 61;
   localparam int unsigned MhpmeventUinhBit = 60;
   localparam int unsigned MhpmeventSelectBits = 56;
+  // With PERF_COUNTERS, an event field of MhpmeventPerfBase + i selects
+  // profiling counter i's per-cycle event on any of mhpmcounter3..10
+  // (cpu_ooo/perf/README.md, "Profiling events on the HPM counters"). Only
+  // events that add 0 or 1 per cycle are selectable: bit i of
+  // PerfHpmEventSelectable. Reserved and always-zero indices, the occupancy
+  // and miss-cycle sums (67-73, 119, 120, 131) and the L1D access, hit and
+  // hit-under-miss counts (110, 111, 122), which can add 2 or 3 per cycle,
+  // are not, nor are the L2 write-back and DMA counters (134-140); their
+  // codes select zero like any other unsupported value.
+  localparam int unsigned MhpmeventPerfBase = 32'h100;
+  localparam logic [255:0] PerfHpmEventSelectable = 256'h7f27f3efff5fff0079ff3ffffffffcfff;
   // Implemented HPM counters 3..HpmCounterLast; counter-enable and inhibit
   // masks are HpmCounterLast+1 bits wide.
   localparam int unsigned HpmCounterLast = 10;
@@ -2480,8 +2491,8 @@ package riscv_pkg;
     logic is_vmem;
   } id_dispatch_ctrl_t;
 
-  // Instruction-only vector exception classes. Carry these with the decoded
-  // bundle; vill, LMUL legality and vstart are still sampled at dispatch.
+  // Instruction-only vector exception classes used by the equivalence checks.
+  // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
   function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
                                                          input logic vector_enabled);
@@ -2503,6 +2514,15 @@ package riscv_pkg;
     vector_exception_checks = {
       restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
     } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
+  endfunction
+
+  // Only restart eligibility needs instruction-bit classification before the
+  // queue. The vill and arithmetic classes use the registered operation.
+  function automatic logic vector_restart_forbidden(input from_id_to_ex_t d,
+                                                    input logic vector_enabled);
+    logic [2:0] checks;
+    checks = vector_exception_checks(d, vector_enabled);
+    vector_restart_forbidden = checks[2];
   endfunction
 
   // Control-flow feedback consumed by the front-end.

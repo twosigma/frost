@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_empty_status_cover]": {
+    "seconds": 9,
+    "source": "local-rob-empty-status"
+  }
+}

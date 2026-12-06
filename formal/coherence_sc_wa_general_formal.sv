@@ -420,6 +420,9 @@ module coherence_sc_wa_general_formal #(
       .i_d_valid(home_d_valid),
       .o_d_ready(home_d_ready),
       .i_d(home_d),
+      .i_fast_valid(1'b0),
+      .o_fast_ready(),
+      .i_fast_d('0),
       .o_p_valid(l1d_p_valid),
       .i_p_ready(l1d_p_ready),
       .o_p(home_p),
@@ -532,7 +535,10 @@ module coherence_sc_wa_general_cover_wrapper #(
 );
   // Latched scenario selector drives only external top-level ports of
   // coherence_sc_wa_general_formal across ordinary/write-zero, LR/AMO,
-  // maintenance, full-line hints, and active backpressure scenarios.
+  // maintenance, full-line hints, and active backpressure scenarios. The
+  // backpressure scenario stalls one channel in each phase of a four-cycle
+  // rotation, phased so that a stalled channel meets a presented message
+  // within the cover's depth.
   logic [5:0] cyc_q = 6'd0;
   logic [2:0] mode_sel_q = 3'd0;
   always_ff @(posedge i_clk) begin
@@ -555,7 +561,7 @@ module coherence_sc_wa_general_cover_wrapper #(
       .i_read_id(3'd0),
       .i_read_kind(mode_lr ? 2'd1 : 2'd0),
       .i_read_size(3'd3),
-      .i_read_ready(!mode_bp || (cyc_q[1:0] != 2'd2)),
+      .i_read_ready(!mode_bp || (cyc_q[1:0] != 2'd1)),
       .i_store_req(mode_hints ? ((cyc_q == 6'd2) || (cyc_q == 6'd6)) :
                    (!mode_maint && (cyc_q == 6'd3))),
       .i_store_mask(8'hff),
@@ -582,10 +588,10 @@ module coherence_sc_wa_general_cover_wrapper #(
       .i_dma_req(!mode_maint && !mode_hints && (cyc_q == 6'd6)),
       .i_dma_write(1'b1),
       .i_dma_sector(4'h8),
-      .i_dma_g_ready(!mode_bp || (cyc_q[1:0] != 2'd3)),
+      .i_dma_g_ready(!mode_bp || (cyc_q[1:0] != 2'd2)),
       .i_dma_c_valid(1'b0),
-      .i_dma_u_ready(!mode_bp || (cyc_q[1:0] != 2'd0)),
-      .i_mem_req_ready(!mode_bp || (cyc_q[1:0] != 2'd1)),
+      .i_dma_u_ready(!mode_bp || (cyc_q[1:0] != 2'd3)),
+      .i_mem_req_ready(!mode_bp || (cyc_q[1:0] != 2'd0)),
       .i_mem_resp_go(1'b1),
       .i_mem_resp_rot(5'd0),
       .i_mem_resp_error(i_mem_resp_error)

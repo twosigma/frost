@@ -1390,15 +1390,18 @@ jobs:
       matrix:
         include:
           - shard: Generic and checks
+            budget_convention: allowances
             pytest_filter: not test_xilinx_partition
             timeout_minutes: 120
           - shard: Xilinx core, hart caches and NIC
+            budget_convention: allowances
             pytest_filter: >-
               test_xilinx_partition[core] or test_xilinx_partition[core_backend] or
               test_xilinx_partition[hart_cache] or test_xilinx_partition[nic_engine] or
               test_xilinx_partition[nic_mac]
             timeout_minutes: 180
           - shard: Xilinx top and cluster memory
+            budget_convention: allowances
             pytest_filter: >-
               test_xilinx_partition[top] or test_xilinx_partition[cluster_memory]
             timeout_minutes: 180
@@ -1672,16 +1675,23 @@ jobs:
               coherence_home_coh_home_ and not fast and
               (control4 or ways4 or ultra or prefetch or dispatch)
             timeout_minutes: 355
-          # Direct-tag-launch home task limits total 215 minutes; with ten
-          # minutes for setup they stay below 80% of the 290-minute job.
+          # Direct-tag-launch and fast-D-port home task limits total 255
+          # minutes; with ten minutes for setup they stay below 80% of the
+          # 335-minute job.
           - shard: Coherence home fast
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast
-            timeout_minutes: 290
+            timeout_minutes: 335
+          # Keep array progress separate so both sets of runner allowances
+          # fit with setup below 80% of their job limits.
+          - shard: Coherence array progress
+            budget_convention: allowances
+            pytest_filter: coherence_array_progress
+            timeout_minutes: 215
           - shard: Coherence store lookup banks
             budget_convention: measured
-            pytest_filter: coherence_array_progress or coherence_store_bank
-            timeout_minutes: 152
+            pytest_filter: coherence_store_bank
+            timeout_minutes: 250
           # The coherent array's equivalence with its reference array: one-way
           # and hit-port tasks in a 180-minute job; four-way block-RAM tasks
           # (165 minutes of allowances) in a 225-minute job; four-way UltraRAM
@@ -1797,15 +1807,16 @@ jobs:
             budget_convention: measured
             pytest_filter: coh_l1d_multi_store_bmc
             timeout_minutes: 240
-          # Keep the grant control and endpoint cases in separate jobs.
-          - shard: Coherence L1D multi-endpoint grant control
+          # Preserve the shared grant task's allowance separately from the
+          # endpoint partitions, with setup below 80% of each job limit.
+          - shard: Coherence L1D multi-endpoint grant
             budget_convention: allowances
             pytest_filter: coh_l1d_multi_grant_bmc
             timeout_minutes: 360
-          - shard: Coherence L1D multi-endpoint grant
+          - shard: Coherence L1D grant endpoints
             budget_convention: allowances
-            pytest_filter: coh_l1d_multi_grant_ep0_bmc or coh_l1d_multi_grant_ep2_bmc or coh_l1d_multi_grant_ep3_bmc
-            timeout_minutes: 360
+            pytest_filter: coh_l1d_multi_grant_ep and not coh_l1d_multi_grant_ep1_bmc
+            timeout_minutes: 200
           - shard: Coherence L1D grant endpoint 1
             budget_convention: allowances
             pytest_filter: coh_l1d_multi_grant_ep1_bmc
@@ -1833,8 +1844,8 @@ jobs:
             budget_convention: measured
             pytest_filter: coh_l1d_multi_data2 or coh_l1d_multi_data3
             timeout_minutes: 330
-          # Isolate the 30-minute store payload allowance. The other store
-          # tasks allow 250 minutes; each job adds ten minutes for setup.
+          # The store payload BMC allows 30 minutes; with ten minutes of
+          # setup it stays below 80% of its 55-minute job.
           - shard: Coherence L1D data store payload
             budget_convention: allowances
             pytest_filter: coh_l1d_store_payload_bmc
@@ -1843,6 +1854,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: coh_l1d_store_ and not coh_l1d_store_payload_bmc
             timeout_minutes: 360
+          # The four-way data task allows 250 minutes.
           - shard: Coherence L1D four-way data
             budget_convention: measured
             pytest_filter: coh_l1d_ways_data
@@ -1946,11 +1958,12 @@ jobs:
               coh_l1d_withdraw_full_cover
             timeout_minutes: 340
           # The full-line hold and credit covers and the store buffer contract
-          # check: 35 minutes of allowances.
+          # check: 38 minutes of allowances plus ten minutes of setup stay
+          # below 80% of the 65-minute job limit.
           - shard: Coherence L1D full-line holds
             budget_convention: measured
             pytest_filter: coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc
-            timeout_minutes: 50
+            timeout_minutes: 65
           # The same control and payload checks with absorbed puts withdrawn
           # (WITHDRAW_ABSORBED_W, as MEMORY_LINK_STAGES sets it): each control
           # BMC has a job of its own; both payload BMCs share a third with
@@ -2012,8 +2025,8 @@ jobs:
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
           # Store-streaming component proofs, covers and planted-bug checks.
-          # Task limits total 163 minutes, including three ten-minute mutation
-          # checks. Ten minutes of setup uses 78.64% of the 220-minute job.
+          # Task limits total 166 minutes, including three ten-minute mutation
+          # checks. Ten minutes of setup uses 78.22% of the 225-minute job.
           - shard: Coherence L1D stream proofs
             budget_convention: allowances
             pytest_filter: >-
@@ -2021,7 +2034,7 @@ jobs:
               coh_l1d_stream_snapshot_prove or coh_l1d_stream_store_prove or
               coh_l1d_stream_data_prove or coh_l1d_local_cover or
               test_coherence_l1d_lemma_mutations
-            timeout_minutes: 220
+            timeout_minutes: 225
           - shard: Coherence grant ownership
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant and not coherence_l1d_grant_line
@@ -2072,17 +2085,29 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_serial
             timeout_minutes: 40
+          - shard: Coherence L1D links 1
+            budget_convention: measured
+            pytest_filter: coherence_l1d_link_s1
+            timeout_minutes: 150
+          - shard: Coherence L1D links 2
+            budget_convention: measured
+            pytest_filter: coherence_l1d_link_s2
+            timeout_minutes: 180
+          - shard: Coherence L1D links 3
+            budget_convention: measured
+            pytest_filter: coherence_l1d_link_s3
+            timeout_minutes: 210
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home
-            timeout_minutes: 105
+            timeout_minutes: 135
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             budget_convention: measured
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or
+              (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or coherence_l1d_link or
               coh_l1d_buffer_lemma or coh_l1d_rd_match or coh_l1d_wide_cover or
               coh_l1d_stream_snapshot_prove or coh_l1d_stream_store_prove or
               coh_l1d_stream_data_prove or coh_l1d_local_cover or test_coherence_l1d_lemma_mutations or
@@ -2174,7 +2199,7 @@ jobs:
             pytest_filter: >-
               coherence_store_boundary and
               (bmc_amo_other_c2b or bmc_amo_other_home_state)
-            timeout_minutes: 145
+            timeout_minutes: 180
           - shard: Store boundary AMO other home
             budget_convention: measured
             pytest_filter: coherence_store_boundary and bmc_amo_other_home_id
@@ -2276,6 +2301,28 @@ jobs:
               (_twin and not rs_payload_twin) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
+          # Full task allowances plus 600 seconds setup use less than 80%
+          # of each job timeout; no job exceeds 360 minutes.
+          - shard: Vector CSR
+            budget_convention: allowances
+            pytest_filter: >-
+              csr_file_vector and not csr_file_vector_bmc
+            timeout_minutes: 195
+          - shard: Vector legality
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_lmul_legality
+            timeout_minutes: 165
+          - shard: Vector memory unit
+            budget_convention: allowances
+            pytest_filter: >-
+              (vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker
+            timeout_minutes: 135
+          - shard: Vector memory contexts
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_vmu_ctx or test_vec_vmu_mutations
+            timeout_minutes: 180
           # The payload twin's packet, model and request-cover tasks; its
           # operand group runs in Block proofs. The limit allows at least 2.2
           # times their measured time plus ten minutes of setup, as
@@ -2289,17 +2336,6 @@ jobs:
             budget_convention: allowances
             pytest_filter: csr_file_vector_bmc
             timeout_minutes: 280
-          # Vector CSR covers, the memory unit, legality and the vtype tracker.
-          # Sized by measured plan (convention b): measured tasks plus ten
-          # minutes of setup stay below 80% of the 158-minute limit, with each
-          # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 70-minute limit); new vector proofs join them.
-          - shard: Vector
-            budget_convention: measured
-            pytest_filter: >-
-              (csr_file_vector and not csr_file_vector_bmc) or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker
-            timeout_minutes: 158
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
           # of each job limit: 218 minutes in 290, 80 minutes in 120, and 115
@@ -2386,19 +2422,26 @@ jobs:
               (load_queue_amo or lq_) and not
               (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)
             timeout_minutes: 105
+          # The backing-hit cover has its own job, including setup headroom.
+          - shard: Backing predictor cover
+            budget_convention: allowances
+            pytest_filter: predictor_fetch_contract_cover_backing
+            timeout_minutes: 35
           # Sum every task allowance plus ten minutes of setup below 80% of
           # each job limit; formal/README.md lists the measured task budgets.
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 270
+            timeout_minutes: 275
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
             timeout_minutes: 150
           - shard: Frontend and predictor
             budget_convention: allowances
-            pytest_filter: predictor_fetch_contract or test_predictor_mutations
+            pytest_filter: >-
+              (predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or
+              test_predictor_mutations
             timeout_minutes: 165
           # Four tasks at 600 seconds plus 600 seconds of setup fit below
           # 80% of this job's allowance.
@@ -2424,16 +2467,71 @@ jobs:
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
             timeout_minutes: 210
-          # Scalar floating-point forward-wake, shim, engine-op and mutation
-          # proofs alongside the store-queue vector hold proofs.
-          # Sized by measured plan (convention b); see formal/README.md.
-          - shard: Floating-point and vector memory
-            budget_convention: measured
+          # Keep FP work separate from head translation and range holds.
+          # Each full allowance sum plus setup stays below 80% of its job.
+          - shard: Floating-point forwarding
+            budget_convention: allowances
             pytest_filter: >-
-              (fp_forward_wake and not fp_forward_wake_slot2_) or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or
-              (vec_hold_rows and not lq_)
-            timeout_minutes: 210
+              fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)
+            timeout_minutes: 230
+          - shard: Floating-point forwarding delivery
+            budget_convention: allowances
+            pytest_filter: fp_forward_wake_delivery_
+            timeout_minutes: 215
+          - shard: Floating-point forwarding FIFO and routing
+            budget_convention: allowances
+            pytest_filter: >-
+              fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations
+            timeout_minutes: 215
+          - shard: Floating-point forwarding service
+            budget_convention: allowances
+            pytest_filter: >-
+              fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations
+            timeout_minutes: 215
+          - shard: Floating-point forwarding mutations
+            budget_convention: allowances
+            pytest_filter: >-
+              test_fp_forward_wake_mutations
+            timeout_minutes: 150
+          - shard: Floating-point launch
+            budget_convention: allowances
+            pytest_filter: >-
+              fp_launch_squash
+            timeout_minutes: 270
+          - shard: Floating-point interfaces
+            budget_convention: allowances
+            pytest_filter: >-
+              fp_shim and not fp_shim_pipe
+            timeout_minutes: 320
+          - shard: Floating-point pipeline interfaces
+            budget_convention: allowances
+            pytest_filter: fp_shim_pipe or fp_engine_op_class
+            timeout_minutes: 320
+          - shard: Vector head span and stride
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations)
+            timeout_minutes: 115
+          - shard: Vector head indexed
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_head_mmu_index_ and not lemma
+            timeout_minutes: 120
+          - shard: Vector head uncached
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_head_mmu_uncached_
+            timeout_minutes: 135
+          - shard: Vector head invariants
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold)
+            timeout_minutes: 150
+          - shard: Vector store range holds
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_hold_rows and not lq_
+            timeout_minutes: 250
           # Slot-two memory: 7,200 seconds of allowances plus 600 seconds of
           # setup fit below 80% of this job.
           - shard: Floating-point slot-two memory
@@ -2452,11 +2550,6 @@ jobs:
             budget_convention: allowances
             pytest_filter: vec_int_exec_mask
             timeout_minutes: 35
-          # Vector memory head MMU tasks (strided, indexed, uncached and hold).
-          - shard: Vector head MMU
-            budget_convention: measured
-            pytest_filter: vec_head_mmu
-            timeout_minutes: 140
           # The measured plan includes 10 minutes for setup. The bounded check
           # has a 60-minute runner allowance; the cover has a 5-minute SBY limit
           # inside the default 40-minute runner allowance.
@@ -2464,10 +2557,42 @@ jobs:
             budget_convention: measured
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
-          - shard: Store address displaced repair
+          # Each vector job reserves 600 seconds for setup and more than
+          # 20% of its timeout beyond the complete task allowances.
+          - shard: Scalar-vector memory boundary
             budget_convention: allowances
-            pytest_filter: sq_displaced_repair
-            timeout_minutes: 120
+            pytest_filter: >-
+              vec_scalar_boundary
+            timeout_minutes: 140
+          - shard: Vector read ownership
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_vrf_read_arbiter
+            timeout_minutes: 60
+          - shard: Vector head preparation
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_head_prepare
+            timeout_minutes: 85
+          - shard: Vector CSR memory ordering
+            budget_convention: allowances
+            pytest_filter: vec_unit_csr_memory
+            timeout_minutes: 90
+          - shard: Vector composed reads
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_unit_prepare and not (store_walk or test_vec_unit_prepare_mutations)
+            timeout_minutes: 230
+          - shard: Vector composed stores
+            budget_convention: allowances
+            pytest_filter: >-
+              vec_unit_prepare_store_walk
+            timeout_minutes: 175
+          - shard: Vector arithmetic reservations
+            budget_convention: allowances
+            pytest_filter: >-
+              test_vec_unit_prepare_mutations
+            timeout_minutes: 240
           # Forty-six operand-independence proof/cover tasks. Their allowances
           # plus ten minutes of setup stay below 80% of this job limit.
           - shard: Operand independence
@@ -2482,7 +2607,7 @@ jobs:
           - shard: Other tasks
             budget_convention: measured
             pytest_filter: >-
-              not (sq_displaced_repair or rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
@@ -2493,7 +2618,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or
+              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 230
@@ -2560,6 +2685,10 @@ jobs:
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
             tests/test_coherence_l1d_lemma_mutations.py \
+            tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
+            tests/test_vec_head_mmu_reuse_mutations.py \
+            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
+            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2573,6 +2702,10 @@ jobs:
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
             tests/test_coherence_l1d_lemma_mutations.py \
+            tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
+            tests/test_vec_head_mmu_reuse_mutations.py \
+            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
+            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

@@ -31,9 +31,65 @@ from test_pa_bridge_mutation import PROOF as PA_BRIDGE_PROOF
 from test_predictor_mutations import MUTATIONS
 from test_probe_launch_mutations import BOUNDARY_PROOF as PROBE_BOUNDARY_PROOF
 from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
+from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
+    "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership": (
+        ROOT / "formal/vec_unit_csr_memory.sby"
+    ),
+    **{
+        f"tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[{case}]": (
+            ROOT / "formal/vec_head_mmu.sby"
+        )
+        for case in RUN_HOLD_MUTATIONS
+    },
+    **{
+        f"tests/test_vec_head_mmu_lemma_mutations.py::{case}": (
+            ROOT / "formal/vec_head_mmu.sby"
+        )
+        for case in (
+            "test_stride_lemmas_reject_walk_before_drain",
+            "test_stride_bmc_rejects_fault_vstart",
+            "test_span_bmc_rejects_partial_boundary",
+        )
+    },
+    "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug": (
+        ROOT / "formal/vec_head_mmu.sby"
+    ),
+    "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug": (
+        ROOT / "formal/vec_head_prepare.sby"
+    ),
+    **{
+        f"tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[{case}]": (
+            ROOT / "formal/vec_unit_prepare.sby"
+        )
+        for case in ("aux_release", "group_sources")
+    },
+    "tests/test_vec_vrf_read_arbiter_mutations.py::test_port4_rejects_capture_grant_theft": (
+        ROOT / "formal/vec_vrf_read_arbiter.sby"
+    ),
+    "tests/test_vec_vmt_mutations.py::test_vec_vmt_rejects_dropped_completion": (
+        ROOT / "formal/vec_vmt.sby"
+    ),
+    **{
+        f"tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[{case}]": (
+            ROOT / "formal/vec_vmu_ctx.sby"
+        )
+        for case in (
+            "completion",
+            "early_completion",
+            "memory_raw",
+            "memory_war",
+            "register_order",
+        )
+    },
+    **{
+        f"tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[{case}]": (
+            ROOT / "formal/vec_scalar_boundary.sby"
+        )
+        for case in ("load", "store")
+    },
     "tests/test_pa_bridge_mutation.py::test_wide_bridge_rejects_32_bit_offset": (
         PA_BRIDGE_PROOF
     ),

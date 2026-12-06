@@ -790,17 +790,20 @@ module fetch_provider #(
   // uncontended. Prioritize the window's own line, then the other parity.
   // A copy waits for its slot's pending eviction. A fill also waits if that
   // eviction holds the wanted line, which can be copied once stored.
+  // Suppress fills and copies on i_retarget (when ask_pa0_q / cand_line_q
+  // still hold the abandoned pre-redirect PC while the new target loads) and
+  // on i_invalidate (when cache validity is clearing at the same edge).
   logic [1:0] want_cand, want_fill, copy_now;
   logic [1:0] copy_reg_ok;
   logic [1:0] copy_base;
   always_comb begin
     for (int p = 0; p < 2; p++) begin
-      want_cand[p] = ask_pa_valid_q &&
+      want_cand[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
           (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !cand_present[p] && !fill_busy_q[p];
       want_fill[p] = want_cand[p] && !vs_hit[p] &&
           !((VICTIM_LINES > 0) && ev_pending_q[p] && (ev_line_q[p] == cand_line_q[p]));
-      copy_reg_ok[p] = ask_pa_valid_q &&
+      copy_reg_ok[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
           (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !fill_busy_q[p] && !ev_pending_q[p];
       copy_base[p] = copy_reg_ok[p] && vs_hit[p] && !cand_present[p];

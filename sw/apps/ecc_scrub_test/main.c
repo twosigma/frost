@@ -26,10 +26,11 @@
 
 #include <stdint.h>
 
+#include "cache_evict.h"
 #include "memory_error.h"
 
 #define LINE_ADDR 0x80000000ul
-#define L2_SET_STRIDE (2ul << 20) /* A multiple of one L2 way's span. */
+#define L2_TAG_STRIDE (2ul << 20) /* Select a distinct physical tag. */
 #define EVICT_LINES 8
 #define WAIT_LOOPS 4096
 
@@ -67,7 +68,7 @@ static void evict(void)
      * sectors and merges their dirty data before writing the victim to DDR. */
     __asm__ volatile("fence.i" ::: "memory");
     for (unsigned long k = 1; k <= EVICT_LINES; k++)
-        (void) *(volatile uint64_t *) (LINE_ADDR + k * L2_SET_STRIDE);
+        (void) *(volatile uint64_t *) cache_l2_alias(LINE_ADDR, LINE_ADDR + k * L2_TAG_STRIDE);
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
 

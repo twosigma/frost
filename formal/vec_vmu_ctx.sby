@@ -1,0 +1,50 @@
+[tasks]
+ctx_bmc
+ctx_cover
+route_bmc
+
+[options]
+ctx_bmc: mode bmc
+ctx_bmc: depth 20
+ctx_bmc: aigsmt boolector
+ctx_bmc: timeout 1800
+ctx_cover: mode cover
+ctx_cover: depth 40
+ctx_cover: timeout 600
+route_bmc: mode bmc
+route_bmc: depth 20
+route_bmc: aigsmt boolector
+route_bmc: timeout 2400
+
+[engines]
+ctx_bmc: abc bmc3
+ctx_cover: smtbmc boolector
+route_bmc: abc bmc3
+
+[script]
+read -formal -sv riscv_pkg.sv
+~ctx_cover: read -formal -sv vec_vmu.sv
+ctx_cover: read -formal -D VEC_VMU_CTX_COVER -sv vec_vmu.sv
+ctx_bmc: read -formal -sv vec_vmu_ctx_formal.sv
+ctx_cover: read -formal -D VEC_VMU_CTX_COVER -sv vec_vmu_ctx_formal.sv
+route_bmc: read -formal -D VEC_VMU_ROUTE_PROOF -sv vec_vmu_ctx_formal.sv
+hierarchy -top vec_vmu_ctx_formal
+script free_undefined.ys
+prep -top vec_vmu_ctx_formal -flatten
+~ctx_cover: memory_map -keepdc
+~ctx_cover: opt -keepdc
+~ctx_cover: techmap
+~ctx_cover: opt -keepdc
+~ctx_cover: setundef -undriven -anyseq
+ctx_bmc: select -assert-count 19 t:$check r:FLAVOR=assert %i
+ctx_cover: select -assert-count 19 t:$check r:FLAVOR=assert %i
+route_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
+ctx_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
+ctx_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
+route_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+vec_vmu_ctx_formal.sv
+free_undefined.ys

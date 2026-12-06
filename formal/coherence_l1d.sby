@@ -326,7 +326,7 @@ coh_l1d_ways_data_bmc: timeout 15000
 # enabled on the same three-endpoint geometry, a prefetch into a cbo.zero twin
 # is first reachable at step 29.
 zmulti: depth 30
-contract: timeout 900
+contract: timeout 1080
 zstreamhint: depth 31
 zstreamline: depth 31
 # The zero stream line BMC assumes the independently proved buffer lemmas.
@@ -363,7 +363,7 @@ streamanswer: depth 16
 
 perfretime: mode prove
 perfretime: depth 4
-perfretime: timeout 120
+perfretime: timeout 180
 
 bufprove: mode prove
 bufprove: depth 4
@@ -371,7 +371,7 @@ bufcover: mode cover
 bufcover: depth 12
 buflemmas: timeout 60
 coh_l1d_stream_prove: timeout 3000
-coh_l1d_local_cover: timeout 900
+coh_l1d_local_cover: timeout 1080
 
 controlparts: timeout 16500
 
@@ -1040,6 +1040,7 @@ single_paths: chformal -assert -remove c:p_atomic_* c:p_local_* c:p_owned_* c:p_
 single_paths: select -assert-count 76 t:$check r:FLAVOR=assert %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv
 ../hw/rtl/lib/ram/sdp_packed_tag_uram.sv

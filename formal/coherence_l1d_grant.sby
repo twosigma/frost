@@ -113,6 +113,7 @@ opt_clean -purge
 check -assert
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_l1d_grant_schedule.svh
 coherence_l1d_grant_properties.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv

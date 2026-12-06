@@ -1,6 +1,24 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove]": {
-    "seconds": 25.815,
-    "source": "local-complete-fetch-windows-composed"
+    "seconds": 35.13,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 254869504,
+    "observations": [
+      {
+        "seconds": 5.78,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 30.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 255488000,
+        "as_run_allowance_seconds": 2400,
+        "run": "v1-formal-009"
+      },
+      {
+        "seconds": 25.815,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
   }
 }

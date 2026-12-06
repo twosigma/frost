@@ -29,8 +29,8 @@
 
 /* Word offsets (in 32-bit words) covering low, two mid points, and far. The
  * low case starts at the second 32-byte line, since ddr_preload fills the
- * first. The mid cases share the low line's L1D set (OFF_MID_B also its L2
- * set); the eviction sweep below overflows that set. */
+ * first. The mid cases share the low line's L1D set; their L2 sets depend
+ * on the address hash. The sweep below exercises L1D replacement. */
 #define OFF_LOW (32u / 4u)
 #define OFF_LOW2 (OFF_LOW + 1u)
 #define OFF_MID_A (OFF_LOW + 0x00040000u / 4u) /* 256 KiB past OFF_LOW (beyond L1) */
@@ -187,7 +187,7 @@ int main(void)
     /* --- Phase 6: L1-set eviction sweep. ------------------------------------ */
     /* Stride by the L1 size so every address lands in the same L1 set with a
      * different tag: once the set's ways are full, each new line's miss
-     * evicts a dirty line (writeback through L2/DDR) and later re-reads must
+     * evicts a dirty line to the coherent home and later re-reads must
      * fill it back. */
     {
         const uint32_t l1_stride_words = (128u * 1024u) / 4u; /* L1_CACHE_BYTES */

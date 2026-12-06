@@ -13,6 +13,7 @@ coh_arbiter_held_prove arbiter large_arbiter held_arbiter arb_std
 coh_arbiter_held_cover arbiter large_arbiter held_arbiter arb_std covers
 coh_arbiter_bypass_prove arbiter large_arbiter held_arbiter bypass_arbiter
 coh_arbiter_bypass_cover arbiter large_arbiter held_arbiter bypass_arbiter covers
+coh_arbiter_result_prove arbiter ports8 held_arbiter bypass_arbiter
 coh_reader_prove reader early
 coh_reader_cover reader early covers
 coh_reader_slot1_prove reader early slot1
@@ -93,6 +94,7 @@ arbiter: chparam -set WIDTH 12 -set PORTS 3 coherence_d_arbiter
 large_arbiter: chparam -set PORTS 24 coherence_d_arbiter
 held_arbiter: chparam -set HOLD_VALID 1 coherence_d_arbiter
 bypass_arbiter: chparam -set BYPASS_IDLE 1 coherence_d_arbiter
+ports8: chparam -set PORTS 8 coherence_d_arbiter
 arbiter: hierarchy -top coherence_d_arbiter
 arbiter: script free_undefined.ys
 arbiter: prep -top coherence_d_arbiter

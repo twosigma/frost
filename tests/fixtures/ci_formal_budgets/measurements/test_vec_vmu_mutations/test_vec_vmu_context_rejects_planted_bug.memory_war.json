@@ -1,0 +1,12 @@
+{
+  "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_war]": {
+    "seconds": 48.67,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 31.87,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

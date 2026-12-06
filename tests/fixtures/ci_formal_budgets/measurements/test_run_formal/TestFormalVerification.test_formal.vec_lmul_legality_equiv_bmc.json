@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_lmul_legality_equiv_bmc]": {
-    "seconds": 7.24,
-    "source": "ci-46807564232"
+    "seconds": 12.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 7.24,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

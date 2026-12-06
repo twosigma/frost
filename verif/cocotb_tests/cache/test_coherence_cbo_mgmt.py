@@ -242,7 +242,7 @@ async def cmo_clean_then_no_rewrite(dut: Any) -> None:
     """After a clean no eviction rewrites the block until a later store.
 
     A non-coherent agent writes the block's memory after the clean; evicting
-    every line of the home's sets must leave that write in place. An inval
+    the block's home lines must leave that write in place. An inval
     then exposes it to loads.
     """
     c = await start(dut)
@@ -253,14 +253,15 @@ async def cmo_clean_then_no_rewrite(dut: Any) -> None:
     c.expect_memory(block, [word(0x81, d) for d in range(8)])
     c.preload(block, 0x82)
     agent = [word(0x82, d) for d in range(8)]
-    # Fill and dirty more lines than the home has ways in every set.
+    # Fill and dirty more colliding lines than the home has ways, including
+    # both home sets of the block when the home line is 32 bytes.
     home_bytes = 512
     for k in range(1, 9):
-        other = block + k * home_bytes
+        other = c.home_alias(block, block + k * home_bytes)
         await c.store(other, k)
-        await c.store(other + 32, k)
+        await c.store(c.home_alias(block + 32, block + k * home_bytes + 32), k)
     for k in range(1, 9):
-        await c.read(block + k * home_bytes + 8)
+        await c.read(c.home_alias(block, block + k * home_bytes) + 8)
     c.expect_memory(block, agent)
     await c.cmo(INVAL, block)
     await c.expect_block(block, agent)

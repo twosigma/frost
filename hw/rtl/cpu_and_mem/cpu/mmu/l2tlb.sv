@@ -430,7 +430,7 @@ module l2tlb #(
           victim_q <= victim;
           sp_victim_q <= sp_victim;
           if (i_req_valid && o_req_ready) begin
-            if (spec_hit_req) begin
+            if (spec_match) begin
               if (any_hit_all) begin
                 hit_resp_valid_q <= 1'b1;
                 state_q <= S_IDLE;

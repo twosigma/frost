@@ -1,7 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s2_prove]": {
-    "seconds": 310.0,
-    "peak_bytes": 597377024,
-    "source": "local-eight-record-grant-refresh"
+    "seconds": 388.83,
+    "source": "recorded-local-fetch-cache-overlap",
+    "observations": [
+      {
+        "seconds": 170.41,
+        "source": "ci-46807564232"
+      }
+    ],
+    "peak_bytes": 597377024
   }
 }
