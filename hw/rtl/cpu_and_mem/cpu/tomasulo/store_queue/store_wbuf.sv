@@ -55,72 +55,72 @@ module store_wbuf #(
     input logic i_rst_n,
 
     // The store queue's registered write port.
-    input logic                                        i_sq_write_en,
-    input logic                 [riscv_pkg::XLEN-1:0]  i_sq_write_addr,
-    input logic                 [riscv_pkg::MemDataBits-1:0] i_sq_write_data,
-    input logic                 [riscv_pkg::MemStrbBits-1:0] i_sq_write_byte_en,
-    input riscv_pkg::mem_size_e                        i_sq_write_size,
-    input logic                                        i_sq_write_buffered,
-    input logic                                        i_sq_write_is_mmio,
-    input logic                                        i_sq_write_is_cached,
-    input logic                                        i_sq_write_sc,
-    input logic                                        i_sq_write_zero,
-    input logic                                        i_sq_write_more,
-    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_write_tag,
+    input  logic                                                        i_sq_write_en,
+    input  logic                 [                 riscv_pkg::XLEN-1:0] i_sq_write_addr,
+    input  logic                 [          riscv_pkg::MemDataBits-1:0] i_sq_write_data,
+    input  logic                 [          riscv_pkg::MemStrbBits-1:0] i_sq_write_byte_en,
+    input  riscv_pkg::mem_size_e                                        i_sq_write_size,
+    input  logic                                                        i_sq_write_buffered,
+    input  logic                                                        i_sq_write_is_mmio,
+    input  logic                                                        i_sq_write_is_cached,
+    input  logic                                                        i_sq_write_sc,
+    input  logic                                                        i_sq_write_zero,
+    input  logic                                                        i_sq_write_more,
+    input  logic                 [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_write_tag,
     // The SQ's cursor store waits for the buffer to drain (store_queue
     // o_cursor_waits_drain): drain at once, ahead of gathering and loads.
-    input logic                                        i_sq_waits_drain = 1'b0,
-    output logic                                       o_sq_write_done,
-    output logic                                       o_sq_write_error,
+    input  logic                                                        i_sq_waits_drain = 1'b0,
+    output logic                                                        o_sq_write_done,
+    output logic                                                        o_sq_write_error,
     // The SQ's cached-write credit and its pending-store status.
-    output logic                                       o_sq_store_ready,
-    output logic                                       o_sq_store_pending,
+    output logic                                                        o_sq_store_ready,
+    output logic                                                        o_sq_store_pending,
 
     // The L1D's credit and pending records.
     input logic i_l1d_store_ready,
     input logic i_l1d_store_pending,
 
     // The router-facing write port: a buffer drain or a pass-through write.
-    output logic                                        o_write_en,
-    output logic                 [riscv_pkg::XLEN-1:0]  o_write_addr,
-    output logic                 [riscv_pkg::MemDataBits-1:0] o_write_data,
-    output logic                 [riscv_pkg::MemStrbBits-1:0] o_write_byte_en,
-    output riscv_pkg::mem_size_e                        o_write_size,
-    output logic                                        o_write_buffered,
-    output logic                                        o_write_is_mmio,
-    output logic                                        o_write_is_cached,
-    output logic                                        o_write_sc,
-    output logic                                        o_write_zero,
-    output logic                                        o_write_more,
-    output logic                                        o_next_same,
-    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_write_tag,
-    input  logic                                        i_write_done,
-    input  logic                                        i_write_error,
+    output logic                                                        o_write_en,
+    output logic                 [                 riscv_pkg::XLEN-1:0] o_write_addr,
+    output logic                 [          riscv_pkg::MemDataBits-1:0] o_write_data,
+    output logic                 [          riscv_pkg::MemStrbBits-1:0] o_write_byte_en,
+    output riscv_pkg::mem_size_e                                        o_write_size,
+    output logic                                                        o_write_buffered,
+    output logic                                                        o_write_is_mmio,
+    output logic                                                        o_write_is_cached,
+    output logic                                                        o_write_sc,
+    output logic                                                        o_write_zero,
+    output logic                                                        o_write_more,
+    output logic                                                        o_next_same,
+    output logic                 [riscv_pkg::ReorderBufferTagWidth-1:0] o_write_tag,
+    input  logic                                                        i_write_done,
+    input  logic                                                        i_write_error,
 
     // The LQ's store-to-load check (same capture as the SQ's).
-    input  logic                                 i_check_capture_valid,
-    input  logic                 [riscv_pkg::XLEN-1:0] i_check_addr,
-    input  riscv_pkg::mem_size_e                 i_check_size,
-    output riscv_pkg::sq_forward_result_t        o_forward,
+    input  logic                                                i_check_capture_valid,
+    input  logic                          [riscv_pkg::XLEN-1:0] i_check_addr,
+    input  riscv_pkg::mem_size_e                                i_check_size,
+    output riscv_pkg::sq_forward_result_t                       o_forward,
     // A staged load found the port busy this cycle.
-    input  logic                                 i_lq_launch_blocked,
+    input  logic                                                i_lq_launch_blocked,
 
-    output logic                         o_empty,
-    output logic [$clog2(DEPTH+1)-1:0]   o_count,
+    output logic                       o_empty,
+    output logic [$clog2(DEPTH+1)-1:0] o_count,
     // A drain write is on the router port this cycle, and its L0 index bits
     // [2:0] (lq_l0_cache l0_index) and write-through permission
     // (riscv_pkg::pma_writethrough_ok of its address), registered with it.
-    output logic                         o_drain_write,
-    output logic [2:0]                   o_drain_index_lo,
-    output logic                         o_drain_writethrough
+    output logic                       o_drain_write,
+    output logic [                2:0] o_drain_index_lo,
+    output logic                       o_drain_writethrough
 );
 
-  localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
-  localparam int unsigned IdxW = $clog2(DEPTH);
-  localparam int unsigned CntW = $clog2(DEPTH + 1);
-  localparam int unsigned SecW = XLEN - 5;
-  localparam int unsigned AgeW = $clog2(AGE_MAX + 1);
+  localparam int unsigned XLEN  = riscv_pkg::XLEN;
+  localparam int unsigned FLEN  = riscv_pkg::FLEN;
+  localparam int unsigned IdxW  = $clog2(DEPTH);
+  localparam int unsigned CntW  = $clog2(DEPTH + 1);
+  localparam int unsigned SecW  = XLEN - 5;
+  localparam int unsigned AgeW  = $clog2(AGE_MAX + 1);
   localparam int unsigned IdleW = $clog2(GATHER + 1);
 
   if (DEPTH < 2 || (DEPTH & (DEPTH - 1)) != 0) begin : gen_depth_check
@@ -140,8 +140,8 @@ module store_wbuf #(
 
   logic [IdxW-1:0] head_q, dptr_q;
   logic [CntW-1:0] count_q;
-  wire [IdxW-1:0] tail = head_q + IdxW'(count_q);
-  wire [IdxW-1:0] yng = tail - IdxW'(1);
+  wire  [IdxW-1:0] tail = head_q + IdxW'(count_q);
+  wire  [IdxW-1:0] yng = tail - IdxW'(1);
 
   assign o_empty = ~|v_q;
   assign o_count = count_q;
@@ -203,12 +203,11 @@ module store_wbuf #(
     fire_dw = 2'd0;
     for (int d = 3; d >= 0; d--) if (pend_q[dptr_q][d]) fire_dw = 2'(d);
   end
-  wire [3:0] pend_after = pend_q[dptr_q] & ~(4'b1 << fire_dw);
+  wire [3:0] pend_after = pend_q[dptr_q] & ~(4'b0001 << fire_dw);
   wire fire_last = d_zero || pend_after == 4'd0;
   wire [IdxW-1:0] dnext = dptr_q + IdxW'(1);
   wire more_behind = dnext != tail && v_q[dnext] && !zero_q[dnext];
-  wire [XLEN-1:0] fire_l0_addr = d_zero ? {sec_q[dptr_q], 5'b0} :
-      {sec_q[dptr_q], fire_dw, 3'b000};
+  wire [XLEN-1:0] fire_l0_addr = d_zero ? {sec_q[dptr_q], 5'b0} : {sec_q[dptr_q], fire_dw, 3'b000};
 
   // ===========================================================================
   // Sequential state
@@ -252,20 +251,22 @@ module store_wbuf #(
       // Drain: seal, clear the dword's pending bit, advance the cursor.
       if (fire) begin
         sealed_q[dptr_q] <= 1'b1;
-        pend_q[dptr_q] <= d_zero ? 4'd0 : pend_after;
+        pend_q[dptr_q]   <= d_zero ? 4'd0 : pend_after;
         if (fire_last) dptr_q <= dnext;
         nsame_q <= !d_zero && !fire_last;
         if (d_zero) zero_inflight_q <= 1'b1;
       end
       // Outstanding drains: push the last flag on fire, pop on done.
-      unique case ({fire, own_done})
+      unique case ({
+        fire, own_done
+      })
         2'b10: begin
           last_fifo_q[inflight_q[0]] <= fire_last;
           inflight_q <= inflight_q + 2'd1;
         end
         2'b01: begin
           last_fifo_q <= {1'b0, last_fifo_q[1]};
-          inflight_q <= inflight_q - 2'd1;
+          inflight_q  <= inflight_q - 2'd1;
         end
         2'b11: begin
           // One pops from bit 0, one pushes behind the remaining one.
@@ -288,7 +289,7 @@ module store_wbuf #(
         v_q[tail] <= 1'b1;
         zero_q[tail] <= i_sq_write_zero;
         sealed_q[tail] <= 1'b0;
-        pend_q[tail] <= i_sq_write_zero ? 4'b0001 : (4'b1 << sq_dw);
+        pend_q[tail] <= i_sq_write_zero ? 4'b0001 : (4'b0001 << sq_dw);
       end else if (merge) begin
         pend_q[yng][sq_dw] <= 1'b1;
       end
@@ -306,7 +307,7 @@ module store_wbuf #(
     end else if (merge) begin
       mask_q[yng][sq_dw] <= mask_q[yng][sq_dw] | i_sq_write_byte_en;
       for (int b = 0; b < 8; b++)
-        if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
+      if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
     end
     if (fire) begin
       dr_addr_q <= fire_l0_addr;
@@ -344,7 +345,7 @@ module store_wbuf #(
   wire unused_drain_error = i_write_error && inflight_q != 2'd0;
   // Room for the next cycle's write, counting the absorbed write on the SQ
   // bus now (a write that merges still reserves an entry).
-  assign o_sq_store_ready = (count_q + CntW'(absorb)) < CntW'(DEPTH);
+  assign o_sq_store_ready   = (count_q + CntW'(absorb)) < CntW'(DEPTH);
   assign o_sq_store_pending = i_l1d_store_pending || |v_q;
 
   // ===========================================================================
@@ -357,8 +358,7 @@ module store_wbuf #(
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
       logic plain_hit, zero_hit;
-      plain_hit = v_q[i] && !zero_q[i] && sec_q[i] == i_check_addr[XLEN-1:5] &&
-          |mask_q[i][ld_dw];
+      plain_hit = v_q[i] && !zero_q[i] && sec_q[i] == i_check_addr[XLEN-1:5] && |mask_q[i][ld_dw];
       zero_hit = v_q[i] && zero_q[i] && sec_q[i][SecW-1:1] == i_check_addr[XLEN-1:6];
       conf[i] = plain_hit || zero_hit;
       cover_load[i] = plain_hit && (mask_q[i][ld_dw] & ld_mask) == ld_mask;
@@ -372,11 +372,11 @@ module store_wbuf #(
     win = '0;
     win_age = '0;
     for (int i = 0; i < DEPTH; i++)
-      if (conf[i] && (!found || age[i] >= win_age)) begin
-        found = 1'b1;
-        win = IdxW'(i);
-        win_age = age[i];
-      end
+    if (conf[i] && (!found || age[i] >= win_age)) begin
+      found = 1'b1;
+      win = IdxW'(i);
+      win_age = age[i];
+    end
   end
   logic [63:0] fwd_data_q;
   always_ff @(posedge i_clk) begin
@@ -391,7 +391,7 @@ module store_wbuf #(
     end
     if (i_check_capture_valid) fwd_data_q <= data_q[win][ld_dw];
   end
-  assign o_forward.data = FLEN'(fwd_data_q);
+  assign o_forward.data  = FLEN'(fwd_data_q);
 
   // The SQ sees the absorbed write's done (registered) or a pass-through
   // done from the router. They never coincide: a pass-through write launches
@@ -470,12 +470,12 @@ module store_wbuf #(
         f_any_q <= 1'b1;
       end
       if (alloc) begin
-        f_has_q[tail] <= f_sq_hits;
+        f_has_q[tail]  <= f_sq_hits;
         f_done_q[tail] <= 1'b0;
         f_eseq_q[tail] <= f_seq_q + 8'd1;
         f_eval_q[tail] <= f_sq_val;
       end else if (merge && f_sq_hits) begin
-        f_has_q[yng] <= 1'b1;
+        f_has_q[yng]  <= 1'b1;
         f_eseq_q[yng] <= f_seq_q + 8'd1;
         f_eval_q[yng] <= f_sq_val;
       end
@@ -511,7 +511,8 @@ module store_wbuf #(
       // Drains: with credit, at most two outstanding, a zero write alone.
       if (dr_en_q) begin
         p_drain_after_credit : assert (f_l1d_ready_q);
-        p_drain_value : assert (!f_dr_hits || (f_has_q[f_bus_idx] && f_dr_val == f_eval_q[f_bus_idx]));
+        p_drain_value :
+        assert (!f_dr_hits || (f_has_q[f_bus_idx] && f_dr_val == f_eval_q[f_bus_idx]));
         p_drain_order : assert (!f_dr_hits || f_eseq_q[f_bus_idx] > f_written_seq_q);
         p_drain_valid : assert (v_q[f_bus_idx]);
       end
@@ -521,13 +522,12 @@ module store_wbuf #(
       p_count_matches : assert (f_valid_count == count_q);
       // An entry that held the byte has written it before it frees.
       for (int i = 0; i < DEPTH; i++)
-        if (f_has_q[i] && v_q[i] && pend_q[i] == 4'd0 && !sealed_q[i])
-          assert (1'b0);  // an unsealed entry with the byte is pending
+      if (f_has_q[i] && v_q[i] && pend_q[i] == 4'd0 && !sealed_q[i])
+        assert (1'b0);  // an unsealed entry with the byte is pending
       // Forwarding.
       if (f_chk_q && f_chk_held_q) p_held_matches : assert (o_forward.match);
       if (f_chk_q && o_forward.can_forward)
-        p_forward_latest : assert (f_chk_held_q &&
-            o_forward.data[f_addr[2:0]*8+:8] == f_chk_val_q);
+        p_forward_latest : assert (f_chk_held_q && o_forward.data[f_addr[2:0]*8+:8] == f_chk_val_q);
     end
   // No lost store: freeing an entry that held the byte requires its write.
   always_ff @(posedge i_clk)
@@ -573,7 +573,9 @@ module store_wbuf #(
         assert (count_q < CntW'(DEPTH) || merge)
         else $error("store_wbuf: absorbed write without room");
       if (unused_drain_error)
-        p_drain_no_error : assert (1'b0) else $error("store_wbuf: error on a buffered write");
+        p_drain_no_error :
+        assert (1'b0)
+        else $error("store_wbuf: error on a buffered write");
       if (i_write_done && inflight_q == 2'd0)
         p_pass_done_owned :
         assert (pt_inflight_q != 3'd0)

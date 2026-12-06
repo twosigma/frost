@@ -58,12 +58,14 @@ class Model:
     """Byte histories of the SQ's writes and the router's writes."""
 
     def __init__(self) -> None:
+        """Start with empty histories and images."""
         self.hist: dict[int, list[int]] = {}  # byte addr -> values in SQ write order
         self.pos: dict[int, int] = {}  # byte addr -> index of the last router write
         self.mem: dict[int, int] = {}  # router-written image
         self.latest: dict[int, int] = {}  # SQ-written image
 
     def sq_write(self, addr: int, data: int, strb: int, zero: bool) -> None:
+        """Record one SQ write, a zeroed 64-byte block when zero is set."""
         if zero:
             base = addr & ~63
             for i in range(64):
@@ -78,6 +80,7 @@ class Model:
         self.latest[a] = v
 
     def router_write(self, addr: int, data: int, strb: int, zero: bool) -> None:
+        """Check one router write against the SQ's byte histories."""
         if zero:
             base = addr & ~63
             for i in range(64):
@@ -102,12 +105,27 @@ class Model:
 
 
 async def reset(dut: Any) -> None:
+    """Clear every input and pulse the reset."""
     for name in (
-        "i_sq_write_en", "i_sq_write_addr", "i_sq_write_data", "i_sq_write_byte_en",
-        "i_sq_write_size", "i_sq_write_buffered", "i_sq_write_is_mmio",
-        "i_sq_write_is_cached", "i_sq_write_sc", "i_sq_write_zero", "i_sq_write_more",
-        "i_sq_write_tag", "i_l1d_store_ready", "i_l1d_store_pending", "i_write_done",
-        "i_write_error", "i_check_capture_valid", "i_check_addr", "i_check_size",
+        "i_sq_write_en",
+        "i_sq_write_addr",
+        "i_sq_write_data",
+        "i_sq_write_byte_en",
+        "i_sq_write_size",
+        "i_sq_write_buffered",
+        "i_sq_write_is_mmio",
+        "i_sq_write_is_cached",
+        "i_sq_write_sc",
+        "i_sq_write_zero",
+        "i_sq_write_more",
+        "i_sq_write_tag",
+        "i_l1d_store_ready",
+        "i_l1d_store_pending",
+        "i_write_done",
+        "i_write_error",
+        "i_check_capture_valid",
+        "i_check_addr",
+        "i_check_size",
         "i_lq_launch_blocked",
     ):
         getattr(dut, name).value = 0
@@ -132,6 +150,7 @@ async def run_stream(
     p_pause: float = 0.0,
     seq_sizes: tuple = (0, 0, 1, 2, 3),
 ) -> dict[str, int]:
+    """Drive a random SQ store stream and check the router's writes against the model."""
     rng = random.Random(seed)
     Clock(dut.i_clk, 10, unit="ns").start()
     await reset(dut)
@@ -140,7 +159,7 @@ async def run_stream(
 
     sq_out = 0  # SQ writes awaiting o_sq_write_done
     pass_out = 0  # pass-through writes awaiting their done
-    next_write = None  # the write the SQ launches in the next cycle
+    next_write: Any = None  # the write the SQ launches in the next cycle
     pend_l1d = 0  # cycles of L1D pending left
     prev_ready = 0
     router_last: list[str] = []  # router writes on the bus last cycle
@@ -289,7 +308,9 @@ async def run_stream(
         drain = int(dut.o_drain_write.value)
         empty = int(dut.o_empty.value)
         pending = int(dut.o_sq_store_pending.value)
-        assert pending == int(l1dp or not empty), f"cycle {cycle}: pending does not cover"
+        assert pending == int(l1dp or not empty), (
+            f"cycle {cycle}: pending does not cover"
+        )
         if en:
             waddr = int(dut.o_write_addr.value)
             wdata = int(dut.o_write_data.value)
@@ -332,14 +353,22 @@ async def run_stream(
                 next_write = st
                 issued += 1
 
-        if issued >= n_stores and empty and sq_out == 0 and next_write is None and not drains_out:
+        if (
+            issued >= n_stores
+            and empty
+            and sq_out == 0
+            and next_write is None
+            and not drains_out
+        ):
             idle_cycles += 1
             if idle_cycles > 4:
                 break
         assert cycle < 200 * n_stores + 2000, "buffer did not drain"
 
     for a, v in m.latest.items():
-        assert m.mem.get(a) == v, f"lost store: byte {a:#x} latest {v:#x}, memory {m.mem.get(a)}"
+        assert m.mem.get(a) == v, (
+            f"lost store: byte {a:#x} latest {v:#x}, memory {m.mem.get(a)}"
+        )
     dut._log.info(f"store_wbuf seed {seed}: {stats}")
     return stats
 
@@ -362,14 +391,18 @@ async def test_sequential_streams(dut: Any) -> None:
     """Streams: a dword drains once however many stores wrote it."""
     s = await run_stream(dut, 3, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=0.95)
     assert s["drains"] * 10 < s["absorbed"] * 7, s
-    s = await run_stream(dut, 5, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=1.0, seq_sizes=(0,))
+    s = await run_stream(
+        dut, 5, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=1.0, seq_sizes=(0,)
+    )
     assert s["drains"] * 5 < s["absorbed"], s
 
 
 @cocotb.test()
 async def test_pass_through(dut: Any) -> None:
     """Pauses let the buffer drain, so uncached stores pass through between bursts."""
-    s = await run_stream(dut, 4, 3000, 512, 0.8, 0.6, 0.3, 0.02, 0.2, p_seq=0.5, p_pause=0.05)
+    s = await run_stream(
+        dut, 4, 3000, 512, 0.8, 0.6, 0.3, 0.02, 0.2, p_seq=0.5, p_pause=0.05
+    )
     assert s["pass"] > 10, s
 
 
@@ -379,7 +412,15 @@ async def test_random_seeds(dut: Any) -> None:
     for seed in range(10, 16):
         rng = random.Random(seed)
         await run_stream(
-            dut, seed, 1500, rng.choice([64, 256, 4096]), rng.uniform(0.3, 1.0),
-            rng.uniform(0.2, 1.0), rng.uniform(0.0, 0.9), rng.uniform(0.0, 0.1),
-            rng.uniform(0.0, 0.2), p_seq=rng.uniform(0.0, 0.9), p_pause=rng.uniform(0.0, 0.05),
+            dut,
+            seed,
+            1500,
+            rng.choice([64, 256, 4096]),
+            rng.uniform(0.3, 1.0),
+            rng.uniform(0.2, 1.0),
+            rng.uniform(0.0, 0.9),
+            rng.uniform(0.0, 0.1),
+            rng.uniform(0.0, 0.2),
+            p_seq=rng.uniform(0.0, 0.9),
+            p_pause=rng.uniform(0.0, 0.05),
         )
