@@ -3023,7 +3023,7 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
 
 @cocotb.test()
 async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
-    """A promoted speculative grant consumes a pending read turn ahead of a store grant."""
+    """Verify a promoted speculative grant consumes a pending read turn ahead of a store grant."""
     b = AttachedMemory(dut)
     if b.endpoints < 4:
         return
@@ -3230,7 +3230,7 @@ async def promoted_grant_discharges_read_owed_with_queued_read(dut: Any) -> None
 
 @cocotb.test()
 async def lr_attached_prefetch_keeps_read_debt_and_store_turn(dut: Any) -> None:
-    """An LR attached to a speculative endpoint does not promote it or clear read debt."""
+    """Verify an LR attached to a speculative endpoint does not promote it or clear read debt."""
     b = AttachedMemory(dut)
     if b.endpoints < 4:
         return
