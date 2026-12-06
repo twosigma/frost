@@ -1,6 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover]": {
-    "seconds": 14.018,
-    "source": "local-complete-fetch-windows"
+    "seconds": 21.24,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 254849024,
+    "observations": [
+      {
+        "seconds": 15.82,
+        "source": "recorded-local"
+      },
+      {
+        "seconds": 14.018,
+        "source": "local-complete-fetch-windows"
+      }
+    ]
   }
 }

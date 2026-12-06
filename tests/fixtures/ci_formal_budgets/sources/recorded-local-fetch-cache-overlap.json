@@ -1,0 +1,5 @@
+{
+  "recorded-local-fetch-cache-overlap": {
+    "description": "Successful pinned-image task durations from the retained fetch suppression and cache overlap changes at 6304d913b. Earlier observations remain with each task record; these measurements precede the current main merge."
+  }
+}

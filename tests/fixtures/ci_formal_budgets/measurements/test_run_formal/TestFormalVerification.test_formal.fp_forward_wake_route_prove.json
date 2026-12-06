@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_route_prove]": {
-    "seconds": 7.86,
-    "source": "ci-46807564232"
+    "seconds": 20.72,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 662269952,
+    "observations": [
+      {
+        "seconds": 7.86,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

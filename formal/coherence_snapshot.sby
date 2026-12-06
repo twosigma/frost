@@ -12,6 +12,7 @@ fixed: depth 290
 free: depth 350
 coh_snapshot_free_cover: skip 210
 timeout 900
+coh_snapshot_versions_cover: timeout 1020
 free: timeout 1800
 coh_snapshot_free_cover: timeout 3000
 bounded: aigsmt boolector

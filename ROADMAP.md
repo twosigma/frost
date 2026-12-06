@@ -131,9 +131,14 @@ sixteen original home premises at directly connected L1D inputs and proves
 the home's own four input contracts. It uses one-way caches, 64-byte home
 lines, three home completions, two engines and two fills. Reset covers reach
 SC grants, checked-SC probes, both write-back acknowledgement paths and all
-eight live endpoints. Composition through delayed links remains open, as do
-CPU-side contracts, four-way replacement and 32-byte home lines in this
-composed home proof.
+eight live endpoints. `coherence_l1d_link` proves all sixteen home premises as
+the L1D sees them through the production shared links with one, two and three
+register stages, including atomic/probe serialization, checked-SC identity and
+the same-sector SC/write-back exclusion. It also rechecks the unchanged grant
+assertion with writeback withdrawal enabled. Reset covers reach both SC
+outcomes, ordinary and absorbed writebacks, AMO/probe overlap and grants for
+every endpoint at each link depth. CPU-side contracts, four-way replacement
+and 32-byte home-line composition remain open.
 
 The earlier 32-byte home-line snapshot induction failure at `p_snap_op_wb_2`
 was a reset-reachable bug in `coherence_l1d` (`look_snapshot_valid_q` and

@@ -229,11 +229,11 @@ coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
 coh_l1d_multi_store_bmc: timeout 8760
-coh_l1d_multi_grant_bmc: timeout 660
+coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_grant_ep0_bmc: timeout 1920
 coh_l1d_multi_grant_ep1_bmc: timeout 14760
 coh_l1d_multi_grant_ep2_bmc: timeout 6060
-coh_l1d_multi_grant_ep3_bmc: timeout 120
+coh_l1d_multi_grant_ep3_bmc: timeout 180
 coh_l1d_multi_acquire_bmc: timeout 7980
 coh_l1d_multi_path_bmc: timeout 15120
 # Single-endpoint data words share an allowance above 2.2 times the largest
@@ -242,7 +242,7 @@ coh_l1d_data_bmc: timeout 5100
 coh_l1d_data1_bmc: timeout 5100
 coh_l1d_data2_bmc: timeout 5100
 coh_l1d_data3_bmc: timeout 5100
-coh_l1d_store_payload_bmc: timeout 1260
+coh_l1d_store_payload_bmc: timeout 1800
 coh_l1d_zero_bmc: timeout 16500
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
@@ -272,7 +272,7 @@ coh_l1d_ways_data_bmc: timeout 15000
 # enabled on the same three-endpoint geometry, a prefetch into a cbo.zero twin
 # is first reachable at step 29.
 zmulti: depth 30
-contract: timeout 900
+contract: timeout 1080
 zstreamhint: depth 31
 zstreamline: depth 31
 zstreamline: timeout 5400
@@ -308,7 +308,7 @@ streamanswer: depth 16
 
 perfretime: mode prove
 perfretime: depth 4
-perfretime: timeout 120
+perfretime: timeout 180
 
 bufprove: mode prove
 bufprove: depth 4
@@ -318,7 +318,7 @@ buflemmas: timeout 60
 coh_l1d_full_bmc: timeout 15000
 coh_l1d_withdraw_full_bmc: timeout 13200
 coh_l1d_stream_prove: timeout 3000
-coh_l1d_local_cover: timeout 660
+coh_l1d_local_cover: timeout 1080
 
 [engines]
 bufprove: abc pdr
