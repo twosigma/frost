@@ -31,6 +31,8 @@ module xilinx_frost_subsystem #(
     parameter int unsigned USE_BEHAVIORAL_DDR = 1,
     // L1 instruction-cache bytes; defaults to the X3 configuration.
     parameter int unsigned L1I_CACHE_BYTES = 16 * 1024,
+    // Number of 32-byte Normal-memory instruction-cache lines.
+    parameter int unsigned NORMAL_FETCH_LINES = 256,
     // L2 capacity in bytes (see frost.sv); board tops may override it.
     parameter int unsigned L2_CACHE_BYTES = 2 * 1024 * 1024,
     // L2 line size (see frost.sv); the DDR AXI data width follows it.
@@ -350,6 +352,7 @@ module xilinx_frost_subsystem #(
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .USE_BEHAVIORAL_DDR(USE_BEHAVIORAL_DDR),
       .L1I_CACHE_BYTES(L1I_CACHE_BYTES),
+      .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       .L2_CACHE_BYTES(L2_CACHE_BYTES),
       .L2_LINE_BYTES(L2_LINE_BYTES),
       .L2_NUM_MSHR(L2_NUM_MSHR),

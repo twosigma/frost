@@ -3796,6 +3796,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=1073741824",
         ),
     ),
+    "rvfi_memory": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_rvfi_memory",
+        hdl_toplevel_module="frost",
+        app_name="hello_world",
+        # The RVFI fixture has no production NIC access guard.
+        nic_mac_clocks=True,
+        description=(
+            "RVFI platform executes real DDR instructions with prediction and direct64 fills and hits"
+        ),
+        verilator_extra_args=(
+            "+define+FROST_RVFI_MEMORY",
+            "-GL1_CACHE_BYTES=4096",
+            "-GL2_CACHE_BYTES=16384",
+            str(RVFI_DII_HARNESS.with_name("frost_rvfi_platform.sv")),
+        ),
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("FROST_FULL_VISIBILITY", "1"),
+        ),
+    ),
     "rvfi_recorder": CocotbRunConfig(
         python_test_module="cocotb_tests.test_rvfi_recorder",
         hdl_toplevel_module="frost_rvfi_dii",
@@ -7526,6 +7546,16 @@ for _capacity_log2 in (30, 31, 32, 33, 34, 35, 37):
         )
     )
 
+# Exercise both supported instruction-cache geometries without instruction injection.
+TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
+    TEST_REGISTRY["rvfi_memory"],
+    description="RVFI real-memory cached fetch with a 32 KiB four-way L1I",
+    verilator_extra_args=(
+        *TEST_REGISTRY["rvfi_memory"].verilator_extra_args,
+        "-GL1I_CACHE_BYTES=32768",
+    ),
+)
+
 # Independent CPU clocks use each program's checks and peripheral settings.
 for _program, _period in (
     ("hello_world", 3000),
@@ -7879,6 +7909,7 @@ UNIT_TEST_PARAMS = [
 #   - ddr_*: already DDR-focused (execute-from-DDR, SMC, cached-region writes at
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
+#   - rvfi_memory*: real-DDR fixture checks already select their memory tier.
 #   - ecc_scrub_test: the patterned line must be at CACHED_BASE, with the
 #     program in BRAM, so the write-error plusarg counts only its writebacks.
 #   - fencei_jit_bench: the BRAM driver already executes its generated code
@@ -7890,7 +7921,7 @@ DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
-    or name.startswith("ddr_")
+    or name.startswith(("ddr_", "rvfi_memory"))
     or name.startswith("vec_perf_bench_v")
     or name
     in {

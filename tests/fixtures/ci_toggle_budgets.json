@@ -299,7 +299,9 @@
             "walk_past_test_fetch_fuzz": 1680,
             "odd_halfword_pred_test_fetch_fuzz": 540,
             "served_window_resteer_fetch_fuzz": 2232,
-            "wfi_seed_recovery": 2700
+            "wfi_seed_recovery": 2700,
+            "rvfi_memory": 900,
+            "rvfi_memory_l1i32": 900
           }
         }
       ]
