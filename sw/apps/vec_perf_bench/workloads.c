@@ -301,9 +301,9 @@ static NOINLINE void add_s(void)
 static NOINLINE void add_v(void)
 {
     for (size_t i = 0, vl; i < N; i += vl) {
-        vl = __riscv_vsetvl_e32m1(N - i);
-        vint32m1_t a = __riscv_vle32_v_i32m1(a32 + i, vl), b = __riscv_vle32_v_i32m1(b32 + i, vl);
-        __riscv_vse32_v_i32m1((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m1(a, b, vl), vl);
+        vl = __riscv_vsetvl_e32m8(N - i);
+        vint32m8_t a = __riscv_vle32_v_i32m8(a32 + i, vl), b = __riscv_vle32_v_i32m8(b32 + i, vl);
+        __riscv_vse32_v_i32m8((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m8(a, b, vl), vl);
     }
 }
 static NOINLINE void stride_s(void)

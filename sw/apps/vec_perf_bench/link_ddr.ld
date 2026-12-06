@@ -16,6 +16,8 @@ SECTIONS
         . = ALIGN(16);
         *(.vstr_early.workloads)
         *(.vstr_early.names)
+        . = ALIGN(64);
+        *(.vstr_early.mem)
         . = ALIGN(16);
     } > DDR
 }
