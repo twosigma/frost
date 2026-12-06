@@ -1694,6 +1694,10 @@ package riscv_pkg;
   // Normal AXI reads have a longer miss path than the legacy local port.
   // The optional read-cache policy defaults to 4 KiB of clean data.
   localparam int unsigned NormalLqL0Depth = 512;
+  // With cacheable normal memory the L0 index folds the three page-number
+  // bits above the page offset into its dword-in-block bits (lq_l0_cache
+  // HASH): one page offset in up to eight pages takes eight entries.
+  localparam bit NormalLqL0Hash = 1'b1;
 
   // DMA sequencer lock count (frost_cluster_cache NUM_DMA_LOCK), mirrored
   // by lq_coherence_port. A write holds a lock from admission until the

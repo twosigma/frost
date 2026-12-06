@@ -157,10 +157,13 @@ static void check(const char *what, unsigned long v, unsigned long limit)
 #ifndef LIMIT_L1D
 #define LIMIT_L1D 910 /* L1D hit, translation off */
 #endif
+#ifndef L0_PAGES
+#define L0_PAGES 1 /* pages whose same page offset the L0 holds at once (8 with its hashed index) */
+#endif
 
 static unsigned long limit_for(unsigned layout, unsigned pages, unsigned sv39)
 {
-    unsigned l1d = layout != SPREAD && pages > 1;
+    unsigned l1d = layout != SPREAD && pages > L0_PAGES;
     return (l1d ? LIMIT_L1D : LIMIT_L0) + (sv39 ? LIMIT_SV39 : 0);
 }
 

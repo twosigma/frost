@@ -12,7 +12,11 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the L0 load cache against a direct-mapped Python model."""
+"""Check the L0 load cache against a direct-mapped Python model.
+
+FROST_TEST_L0_HASH=1 models the HASH index: bits [2:0] of the dword index
+take the three lowest tag bits by XOR.
+"""
 
 import os
 import random
@@ -21,6 +25,14 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+
+
+def l0_index(address: int, depth: int) -> int:
+    """Return the L0 index of a byte address (lq_l0_cache l0_index)."""
+    index = (address // 8) % depth
+    if os.environ.get("FROST_TEST_L0_HASH") == "1":
+        index ^= (address >> (3 + depth.bit_length() - 1)) & 7
+    return index
 
 
 @cocotb.test()
@@ -72,7 +84,7 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             suppress = store[0]
         dut.i_store_data.value = store[1] if store else 0
         dut.i_store_strb.value = store[2] if store else 0
-        prior = entries.get((store[0] // 8) % depth) if store else None
+        prior = entries.get(l0_index(store[0], depth)) if store else None
         update_store = (
             store is not None
             and store[2] != 0
@@ -95,11 +107,11 @@ async def test_capacity_and_coherence(dut: Any) -> None:
         dut.i_invalidate_line_addr.value = line or 0
         dut.i_flush_all.value = flush
         await Timer(1, unit="ns")
-        saved = entries.get((lookup // 8) % depth)
+        saved = entries.get(l0_index(lookup, depth))
         hit = (lookup >> 30) != 1 and saved is not None and saved[0] == lookup // 8
         hit = hit and (suppress is None or suppress // 8 != lookup // 8)
         hit = hit and (
-            line is None or (line // 32) % (depth // 4) != (lookup // 32) % (depth // 4)
+            line is None or l0_index(line, depth) // 4 != l0_index(lookup, depth) // 4
         )
         assert bool(dut.o_lookup_hit.value) == hit, f"lookup {lookup:#x}, saved={saved}"
         if hit:
@@ -117,22 +129,22 @@ async def test_capacity_and_coherence(dut: Any) -> None:
                 previous = (
                     prior[1] if prior is not None and prior[0] == store[0] // 8 else 0
                 )
-                entries[(store[0] // 8) % depth] = (
+                entries[l0_index(store[0], depth)] = (
                     store[0] // 8,
                     (previous & ~mask) | (store[1] & mask),
                 )
             elif fill and not kill:
-                entries[(fill[0] // 8) % depth] = (fill[0] // 8, fill[1])
+                entries[l0_index(fill[0], depth)] = (fill[0] // 8, fill[1])
             for port, address in enumerate(invalidates):
                 if port == 0 and update_store:
                     continue
                 if address is not None:
-                    index = (address // 8) % depth
+                    index = l0_index(address, depth)
                     if index in entries and entries[index][0] == address // 8:
                         del entries[index]
             if line is not None:
                 for index in list(entries):
-                    if index // 4 == (line // 32) % (depth // 4):
+                    if index // 4 == l0_index(line, depth) // 4:
                         del entries[index]
         await FallingEdge(dut.i_clk)
 

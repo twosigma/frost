@@ -3440,7 +3440,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "over 1 to 16 DTLB-resident pages"
         ),
         extra_env=(
-            ("EXTRA_CFLAGS", "-DLDLAT_LIMITS"),
+            ("EXTRA_CFLAGS", "-DLDLAT_LIMITS -DL0_PAGES=8"),
             ("COCOTB_MAX_CYCLES", "3000000"),
         ),
     ),
@@ -4002,6 +4002,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for depth in (8, 128, 256, 512)
     },
+    **{
+        f"lq_l0_cache_{depth}_hash": CocotbRunConfig(
+            python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
+            hdl_toplevel_module="lq_l0_cache",
+            description=f"{depth}-entry L0 load cache with the hashed index (HASH)",
+            verilator_extra_args=(f"-GDEPTH={depth}", "-GHASH=1"),
+            extra_env=(("FROST_TEST_L0_DEPTH", str(depth)), ("FROST_TEST_L0_HASH", "1")),
+        )
+        for depth in (8, 128, 512)
+    },
+    "load_queue_l0_hash": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
+        hdl_toplevel_module="load_queue",
+        description="Load-queue behavior with the hashed L0 index",
+        verilator_extra_args=("-GL0_HASH=1",),
+    ),
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
@@ -7668,6 +7684,10 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
         "lq_l0_cache_128",
         "lq_l0_cache_256",
         "lq_l0_cache_512",
+        "lq_l0_cache_8_hash",
+        "lq_l0_cache_128_hash",
+        "lq_l0_cache_512_hash",
+        "load_queue_l0_hash",
     ):
         if "--assert" not in _config.verilator_extra_args:
             TEST_REGISTRY[_name] = replace(

@@ -43,6 +43,8 @@ module tomasulo_wrapper #(
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
+    // Hashed LQ L0 index (lq_l0_cache HASH).
+    parameter bit L0_HASH = 1'b0,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
     // INT_RS issues a dependent operation in the cycle after its ALU producer
     // (reservation station B2B_WAKEUP).
@@ -1695,6 +1697,7 @@ module tomasulo_wrapper #(
   logic sq_cache_invalidate_valid;
   logic [riscv_pkg::XLEN-1:0] sq_cache_invalidate_addr;
   logic                       sq_cache_store_writethrough;
+  logic [2:0] sq_cache_invalidate_index_lo;
   logic sq_cache_invalidate_block;
 
   // ===========================================================================
@@ -4396,6 +4399,8 @@ module tomasulo_wrapper #(
       .PREISSUE_READY_PICK(EARLY_LOAD_WAKEUP),
       .PREISSUE_RS_DEPTH(riscv_pkg::MemRsDepth),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
+      .L0_HASH(L0_HASH),
+      .L0_STORE_INDEX_IN(L0_HASH),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
       .CACHED_BASE(CACHED_BASE),
@@ -4536,6 +4541,7 @@ module tomasulo_wrapper #(
 `endif
       .i_cache_invalidate_valid(sq_cache_invalidate_valid),
       .i_cache_invalidate_addr(sq_cache_invalidate_addr),
+      .i_cache_invalidate_index_lo(sq_cache_invalidate_index_lo),
       .i_cache_invalidate_block(sq_cache_invalidate_block),
       .i_cache_store_data(o_sq_mem_write_data),
       .i_cache_store_strb(sq_cache_store_writethrough ? o_sq_mem_write_byte_en : '0),
@@ -5142,6 +5148,7 @@ module tomasulo_wrapper #(
       .PRECISE_UNCACHED(MEM_RESPONSE_ERRORS),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
+      .L0_HASH_LSB(L0_HASH ? 3 + $clog2(L0_CACHE_DEPTH) : 0),
       // sq_alloc_req.valid derives from mem_rs_dispatch_valid(_2), which
       // dispatch gates on the SQ's registered conservative room flags, so the
       // local re-checks are redundant (see the parameter comment).
@@ -5250,6 +5257,7 @@ module tomasulo_wrapper #(
 `endif
       .o_cache_invalidate_valid(sq_cache_invalidate_valid),
       .o_cache_invalidate_addr (sq_cache_invalidate_addr),
+      .o_cache_invalidate_index_lo(sq_cache_invalidate_index_lo),
       .o_cache_invalidate_block(sq_cache_invalidate_block),
       .o_cache_store_writethrough(sq_cache_store_writethrough),
 

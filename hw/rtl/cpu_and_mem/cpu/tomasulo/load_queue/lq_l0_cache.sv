@@ -40,11 +40,23 @@
  * matching cached word updates exactly those bytes; a full dword may allocate.
  * A store update owns the RAM write port over a coincident read fill. AMO and
  * DMA invalidation still win over both kinds of write.
+ *
+ * HASH places a dword at index bits [2:0] = addr[5:3] ^ addr[T+2:T], where
+ * T = 3 + log2(DEPTH) is the lowest tag bit; the upper index bits stay
+ * addr[T-1:6]. Each 64-byte block keeps its eight entries (a permutation
+ * within them), so block and line groups, bank selects and contiguous data
+ * map as without HASH, while the same page offset in up to eight pages
+ * (DEPTH 512) takes eight different entries. Index and tag still name one
+ * address. With PRE_INDEX the lookup, fill, store and AMO ports take those
+ * three index bits from i_*_index_lo, registered by the caller beside the
+ * address, so no hash logic sits on those paths.
  */
 
 module lq_l0_cache #(
     parameter int unsigned DEPTH = riscv_pkg::LqL0Depth,
-    parameter int unsigned XLEN  = riscv_pkg::XLEN
+    parameter int unsigned XLEN = riscv_pkg::XLEN,
+    parameter bit HASH = 1'b0,
+    parameter bit PRE_INDEX = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -97,7 +109,15 @@ module lq_l0_cache #(
     output logic            o_query_line_valid,
 
     // Clear all valid bits.
-    input logic i_flush_all
+    input logic i_flush_all,
+
+    // With PRE_INDEX: index bits [2:0] of the lookup, fill, store
+    // (i_invalidate_addr) and AMO (i_invalidate2_addr) addresses, as
+    // l0_index() forms them.
+    input logic [2:0] i_lookup_index_lo = '0,
+    input logic [2:0] i_fill_index_lo = '0,
+    input logic [2:0] i_invalidate_index_lo = '0,
+    input logic [2:0] i_invalidate2_index_lo = '0
 );
 
 `ifndef SYNTHESIS
@@ -125,7 +145,16 @@ module lq_l0_cache #(
       $fatal(1, "L0 DEPTH must be a power of two in [8, 2**28]");
     if (XLEN < riscv_pkg::PhysAddrBits)
       $fatal(1, "L0 XLEN must cover the configured physical address width");
+    if (HASH && TagWidth < 3) $fatal(1, "L0 HASH needs three tag bits");
+    if (PRE_INDEX && !HASH) $fatal(1, "L0 PRE_INDEX applies only with HASH");
   end
+
+  // Index of an address: addr[3 +: IndexWidth], with HASH folding the three
+  // lowest tag bits into the three lowest index bits.
+  function automatic logic [IndexWidth-1:0] l0_index(input logic [XLEN-1:0] addr);
+    l0_index = addr[3+:IndexWidth];
+    if (HASH) l0_index[2:0] = addr[5:3] ^ addr[(3+IndexWidth)+:3];
+  endfunction
 
   // ===========================================================================
   // Storage
@@ -139,26 +168,41 @@ module lq_l0_cache #(
   // ===========================================================================
   // Address decomposition
   // ===========================================================================
-  // Dword-granule: addr[2:0] ignored, index = addr[3 +: IndexWidth],
-  // tag = addr[(3+IndexWidth) +: TagWidth]
+  // Dword-granule: addr[2:0] ignored, index = l0_index(addr) (addr[3 +:
+  // IndexWidth] without HASH), tag = addr[(3+IndexWidth) +: TagWidth]
 
-  wire [IndexWidth-1:0] lookup_index = i_lookup_addr[3+:IndexWidth];
-  assign o_query_line_valid = |valid[{i_query_line_addr[3+IndexWidth-1:5], 2'b00}+:4];
+  // An index from the address, or with PRE_INDEX its upper bits from the
+  // address and bits [2:0] from the caller's register.
+  function automatic logic [IndexWidth-1:0] port_index(input logic [XLEN-1:0] addr,
+                                                      input logic [2:0] pre_lo);
+    port_index = l0_index(addr);
+    if (PRE_INDEX) port_index[2:0] = pre_lo;
+  endfunction
+
+  wire [IndexWidth-1:0] lookup_index = port_index(i_lookup_addr, i_lookup_index_lo);
+  // Line groups (index >> 2) of the coherence query and DMA invalidation.
+  wire [IndexWidth-1:0] query_line_full = l0_index(i_query_line_addr);
+  wire [IndexWidth-1:0] line_full = l0_index(i_invalidate_line_addr);
+  wire [IndexWidth-3:0] query_line_index = query_line_full[IndexWidth-1:2];
+  wire [IndexWidth-3:0] line_index = line_full[IndexWidth-1:2];
+  assign o_query_line_valid = |valid[{query_line_index, 2'b00}+:4];
   wire [TagWidth-1:0] lookup_tag = i_lookup_addr[(3+IndexWidth)+:TagWidth];
   // Decode the full zero-extended MMIO quadrant. Upper DDR addresses can
   // share bits [31:30] and must remain cacheable.
   // BRAM and DDR are cacheable; stores invalidate their lines.
   wire lookup_mmio = riscv_pkg::pma_device_quadrant(i_lookup_addr);
 
-  wire [IndexWidth-1:0] fill_index = i_fill_addr[3+:IndexWidth];
+  wire [IndexWidth-1:0] fill_index = port_index(i_fill_addr, i_fill_index_lo);
   wire [TagWidth-1:0] fill_tag = i_fill_addr[(3+IndexWidth)+:TagWidth];
 
-  wire [IndexWidth-1:0] inv_index = i_invalidate_addr[3+:IndexWidth];
+  wire [IndexWidth-1:0] inv_index = port_index(i_invalidate_addr, i_invalidate_index_lo);
   wire [TagWidth-1:0] inv_tag = i_invalidate_addr[(3+IndexWidth)+:TagWidth];
 
-  wire [IndexWidth-1:0] inv2_index = i_invalidate2_addr[3+:IndexWidth];
+  wire [IndexWidth-1:0] inv2_index = port_index(i_invalidate2_addr, i_invalidate2_index_lo);
   wire [TagWidth-1:0] inv2_tag = i_invalidate2_addr[(3+IndexWidth)+:TagWidth];
 
+  // Only the block compare (index >> 3, which HASH leaves alone) and the
+  // unhashed dword compare below read the same-cycle invalidation's index.
   wire [IndexWidth-1:0] lookup_inv_index = i_lookup_invalidate_addr[3+:IndexWidth];
   wire [TagWidth-1:0] lookup_inv_tag = i_lookup_invalidate_addr[(3+IndexWidth)+:TagWidth];
   logic invalidate_fill_entry;
@@ -383,13 +427,22 @@ module lq_l0_cache #(
   // No same-cycle fill forwarding, for timing. A filled line is visible
   // on the next cycle.
   assign lookup_fill_bypass = 1'b0;
-  assign lookup_invalidated =
-      i_lookup_invalidate_valid &&
-      (lookup_inv_index == lookup_index) &&
-      (lookup_inv_tag == lookup_tag);
+  // Index and tag equal is address equal, so HASH compares the dword
+  // addresses themselves (as many bits) and needs no hashed index here.
+  if (HASH) begin : gen_hash_lookup_invalidated
+    assign lookup_invalidated =
+        i_lookup_invalidate_valid &&
+        (i_lookup_invalidate_addr[3+:(IndexWidth+TagWidth)] ==
+         i_lookup_addr[3+:(IndexWidth+TagWidth)]);
+  end else begin : gen_lookup_invalidated
+    assign lookup_invalidated =
+        i_lookup_invalidate_valid &&
+        (lookup_inv_index == lookup_index) &&
+        (lookup_inv_tag == lookup_tag);
+  end
   logic lookup_line_invalidated;
   assign lookup_line_invalidated = (i_invalidate_line_valid &&
-      (i_invalidate_line_addr[5+:(IndexWidth-2)] == lookup_index[IndexWidth-1:2])) ||
+      (line_index == lookup_index[IndexWidth-1:2])) ||
       (i_lookup_invalidate_valid && i_lookup_invalidate_block &&
        (lookup_inv_index >> 3) == (lookup_index >> 3));
   if (1'b1) begin : gen_coherent_lookup_permission
@@ -442,7 +495,7 @@ module lq_l0_cache #(
         .i_inv2_tag(inv2_tag),
         .i_inv2_tag_match(inv2_tag_match),
         .i_line(i_invalidate_line_valid),
-        .i_line_index(i_invalidate_line_addr[5+:(IndexWidth-2)]),
+        .i_line_index(line_index),
         .i_block(i_invalidate_valid && i_invalidate_block),
         .i_block_index(inv_index),
         .o_next(next_valid)
@@ -480,6 +533,18 @@ module lq_l0_cache #(
         (i_invalidate2_valid && valid[inv2_index] && tag_inv2_rd == inv2_tag &&
          !(ram_write && ram_index == inv2_index && ram_tag != inv2_tag)));
     end
+  // The caller's index bits name the address on every port that writes or
+  // invalidates (the LQ checks its lookup register itself).
+  if (PRE_INDEX) begin : gen_pre_index_checks
+    always @(posedge i_clk)
+      if (sim_reset_seen_q && i_rst_n) begin
+        if (i_fill_valid) p_fill_index_lo_exact : assert (fill_index == l0_index(i_fill_addr));
+        if (i_invalidate_valid)
+          p_store_index_lo_exact : assert (inv_index == l0_index(i_invalidate_addr));
+        if (i_invalidate2_valid)
+          p_amo_index_lo_exact : assert (inv2_index == l0_index(i_invalidate2_addr));
+      end
+  end
 `endif
 `ifdef FORMAL
 
@@ -532,9 +597,7 @@ module lq_l0_cache #(
     end else begin
       f_fill_valid_q <= i_fill_valid & !store_update & ~i_flush_all & !invalidate_fill_entry &
                         !invalidate2_fill_entry &
-                        !(i_invalidate_line_valid &&
-                          (i_invalidate_line_addr[5+:(IndexWidth-2)] ==
-                           i_fill_addr[5+:(IndexWidth-2)])) &&
+                        !(i_invalidate_line_valid && line_index == (fill_index >> 2)) &&
                         !(i_invalidate_valid && i_invalidate_block &&
                           (inv_index >> 3) == (fill_index >> 3));
       f_fill_addr_q <= i_fill_addr;
@@ -548,16 +611,13 @@ module lq_l0_cache #(
         && i_lookup_addr[XLEN-1:3] == f_fill_addr_q[XLEN-1:3]
         && !lookup_mmio
         && !(i_lookup_invalidate_valid
-             && i_lookup_invalidate_addr[3+:IndexWidth]
-                == f_fill_addr_q[3+:IndexWidth])
+             && l0_index(i_lookup_invalidate_addr) == l0_index(f_fill_addr_q))
         && !(i_invalidate_line_valid
-             && i_invalidate_line_addr[5+:(IndexWidth-2)]
-                == f_fill_addr_q[5+:(IndexWidth-2)])
+             && line_index == (l0_index(f_fill_addr_q) >> 2))
         && !(i_lookup_invalidate_valid && i_lookup_invalidate_block
              && (lookup_inv_index >> 3) == (lookup_index >> 3))
         && !(i_fill_valid
-             && i_fill_addr[3+:IndexWidth]
-                == f_fill_addr_q[3+:IndexWidth]
+             && fill_index == l0_index(f_fill_addr_q)
              && i_fill_addr[(3+IndexWidth)+:TagWidth]
                 != f_fill_addr_q[(3+IndexWidth)+:TagWidth])) begin
       p_fill_then_hit : assert (o_lookup_hit);
@@ -577,9 +637,7 @@ module lq_l0_cache #(
         (i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] ==
          i_invalidate_addr[riscv_pkg::PhysAddrBits-1:3]) &&
         !invalidate2_fill_entry &&
-        !(i_invalidate_line_valid &&
-          (i_invalidate_line_addr[5+:(IndexWidth-2)] ==
-           i_invalidate_addr[5+:(IndexWidth-2)]));
+        !(i_invalidate_line_valid && line_index == (inv_index >> 2));
     f_store_addr_q <= i_invalidate_addr;
     for (int byte_idx = 0; byte_idx < 8; byte_idx++) begin
       f_store_expected_q[byte_idx*8+:8] <= i_store_strb[byte_idx] ?
@@ -599,14 +657,14 @@ module lq_l0_cache #(
   for (genvar k = 0; k < 4; k++) begin : gen_formal_line_invalidate
     always @(posedge i_clk) begin
       if (f_past_valid && $past(i_rst_n && i_invalidate_line_valid)) begin
-        assert (!valid[{$past(i_invalidate_line_addr[5+:(IndexWidth-2)]), 2'(k)}]);
+        assert (!valid[{$past(line_index), 2'(k)}]);
       end
     end
   end
 
   always_comb begin
     if (i_invalidate_line_valid &&
-        (i_lookup_addr[5+:(IndexWidth-2)] == i_invalidate_line_addr[5+:(IndexWidth-2)])) begin
+        (lookup_index[IndexWidth-1:2] == line_index)) begin
       p_dma_suppresses_same_cycle_lookup : assert (!o_lookup_hit);
     end
   end
@@ -644,7 +702,7 @@ module lq_l0_cache #(
   cover_dma_invalidation_overrides_fill :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !i_flush_all && i_fill_valid && i_invalidate_line_valid &&
-      (fill_index[IndexWidth-1:2] == i_invalidate_line_addr[5+:(IndexWidth-2)]));
+      (fill_index[IndexWidth-1:2] == line_index));
   // AMO completion invalidates a matching response fill on the same edge.
   cover_amo_invalidation_overrides_fill :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)

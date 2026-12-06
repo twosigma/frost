@@ -84,7 +84,10 @@ module store_queue #(
     // and frees on its done, after the home has written a dirty line to
     // memory (clean, flush) or dropped it (inval). 0 keeps every CMO an
     // ordered no-op, for benches without the hierarchy.
-    parameter bit CMO_HOME = 1'b0
+    parameter bit CMO_HOME = 1'b0,
+    // Lowest tag bit of a hashed LQ L0 (3 + log2 of its depth), whose three
+    // bits fold into o_cache_invalidate_index_lo; 0 for an unhashed L0.
+    parameter int unsigned L0_HASH_LSB = 0
 ) (
     // The Zicbom request: the real 64-byte block, its kind
     // (riscv_pkg::cmo_kind_e), held until i_cmo_ready; i_cmo_done pulses when
@@ -244,6 +247,9 @@ module store_queue #(
 `endif
     output logic                       o_cache_invalidate_valid,
     output logic [riscv_pkg::XLEN-1:0] o_cache_invalidate_addr,
+    // L0 index bits [2:0] of o_cache_invalidate_addr (lq_l0_cache l0_index),
+    // registered with it.
+    output logic [                2:0] o_cache_invalidate_index_lo,
     // With o_cache_invalidate_valid: invalidate the 64-byte block at the
     // address, a cached cbo.zero, instead of its dword.
     output logic                       o_cache_invalidate_block,
@@ -1666,6 +1672,8 @@ module store_queue #(
 
     o_mem_write_addr <= mem_write_addr_next;
     o_cache_store_writethrough <= mem_write_writethrough_next;
+    o_cache_invalidate_index_lo <= L0_HASH_LSB == 0 ? mem_write_addr_next[5:3] :
+        mem_write_addr_next[5:3] ^ mem_write_addr_next[L0_HASH_LSB+:3];
     o_mem_write_data <= mem_write_data_next;
     o_mem_write_byte_en <= mem_write_byte_en_next;
     o_mem_write_size <= mem_write_size_next;

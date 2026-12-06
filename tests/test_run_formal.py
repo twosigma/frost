@@ -2743,6 +2743,7 @@ FORMAL_TARGETS = [
             "bmc_core_config",
             "cover_core_config",
             "bmc_cut",
+            "bmc_l0_hash",
         ),
     ),
     FormalTarget(
@@ -2838,8 +2839,19 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_l0_cache.sby",
-        "L0 load-cache data and DMA invalidation at 128 and 256 entries",
-        tasks=("bmc", "prove", "cover", "bmc_256", "prove_256", "cover_256"),
+        "L0 load-cache data and DMA invalidation at 128 and 256 entries, "
+        "direct-mapped and with the hashed index",
+        tasks=(
+            "bmc",
+            "prove",
+            "cover",
+            "bmc_256",
+            "prove_256",
+            "cover_256",
+            "bmc_hash",
+            "cover_hash",
+            "bmc_256_hash",
+        ),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -5975,6 +5987,7 @@ SBY_TASKS = [
         "bmc_cut",
         "Load queue registered cut compare from reset under the L1D's cut contract",
     ),
+    ("bmc_l0_hash", "Load queue bounded checking with the hashed L0 index"),
     ("prove_alignment", "Unbounded mixed-width tracker and physical FU alignment"),
     ("prove_alignment_direct", "Unbounded direct multiply completion alignment"),
     ("prove_direct_fallback", "Unbounded direct full-width fallback control"),
@@ -6122,6 +6135,9 @@ SBY_TASKS = [
     ("bmc_256", "Bounded checking with a 256-entry L0 cache"),
     ("prove_256", "Unbounded k-induction proof with a 256-entry L0 cache"),
     ("cover_256", "Cover checking with a 256-entry L0 cache"),
+    ("bmc_hash", "Bounded checking with a 128-entry hashed-index L0 cache"),
+    ("cover_hash", "Cover checking with a 128-entry hashed-index L0 cache"),
+    ("bmc_256_hash", "Bounded checking with a 256-entry hashed-index L0 cache"),
     (
         "bmc_trusted",
         "Bounded checking with allocation trusted to dispatch, as the core builds it",

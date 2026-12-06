@@ -37,6 +37,13 @@ module load_queue #(
     parameter bit PREISSUE_READY_PICK = 1'b0,
     parameter int unsigned PREISSUE_RS_DEPTH = riscv_pkg::MemRsDepth,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
+    // Hashed L0 index (lq_l0_cache HASH): the LQ registers each port's three
+    // low index bits beside its address.
+    parameter bit L0_HASH = 1'b0,
+    // With L0_HASH: the store port's low index bits come from
+    // i_cache_invalidate_index_lo (the SQ registers them) instead of from
+    // i_cache_invalidate_addr here.
+    parameter bit L0_STORE_INDEX_IN = 1'b0,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
     parameter bit ENABLE_SQ_FORWARD_FAST_PATH = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
@@ -265,6 +272,8 @@ module load_queue #(
     // =========================================================================
     input logic i_cache_invalidate_valid,
     input logic [riscv_pkg::XLEN-1:0] i_cache_invalidate_addr,
+    // L0 index bits [2:0] of i_cache_invalidate_addr (L0_STORE_INDEX_IN).
+    input logic [2:0] i_cache_invalidate_index_lo = '0,
     // With i_cache_invalidate_valid: a cached cbo.zero, which writes the whole
     // 64-byte block at the address.
     input logic i_cache_invalidate_block = 1'b0,
@@ -363,6 +372,12 @@ module load_queue #(
   // Local Parameters
   // ===========================================================================
   localparam int unsigned ReorderBufferTagWidth = riscv_pkg::ReorderBufferTagWidth;
+  // L0 index bits [2:0] of an address (lq_l0_cache l0_index).
+  localparam int unsigned L0IndexWidth = $clog2(L0_CACHE_DEPTH);
+  // From an address's bits [5:3] and its three lowest L0 tag bits.
+  function automatic logic [2:0] l0_index_lo(input logic [2:0] dword, input logic [2:0] tag_lo);
+    l0_index_lo = L0_HASH ? dword ^ tag_lo : dword;
+  endfunction
   localparam int unsigned XLEN = riscv_pkg::XLEN;
   localparam int unsigned FLEN = riscv_pkg::FLEN;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
@@ -820,6 +835,9 @@ module load_queue #(
   logic resp_outstanding;  // A tracker still awaits this response
   logic resp_drop;  // ... but it was flushed: drain it
   logic [XLEN-1:0] issued_addr;
+  // L0 index bits [2:0] beside each address register that reaches the L0.
+  logic [2:0] sq_check_l0_lo_q, fast_l0_lo, issued_l0_lo, amo_l0_lo_q;
+  logic [2:0] cs_l0_lo[CachedSlots];
   logic [MemSizeWidth-1:0] issued_size;
   logic issued_is_fp;
   logic issued_is_lr;
@@ -1202,6 +1220,7 @@ module load_queue #(
       drop_mem_response_pending;
   assign issued_idx = resp_from_slot ? cs_idx[resp_slot] : fast_idx;
   assign issued_addr = resp_from_slot ? cs_addr[resp_slot] : fast_addr;
+  assign issued_l0_lo = resp_from_slot ? cs_l0_lo[resp_slot] : fast_l0_lo;
   assign issued_size = resp_from_slot ? cs_size[resp_slot] : fast_size;
   assign issued_is_fp = resp_from_slot ? cs_is_fp[resp_slot] : fast_is_fp;
   assign issued_is_lr = resp_from_slot ? cs_is_lr[resp_slot] : fast_is_lr;
@@ -3108,7 +3127,9 @@ module load_queue #(
 `else
   lq_l0_cache #(
       .DEPTH(L0_CACHE_DEPTH),
-      .XLEN (XLEN)
+      .XLEN(XLEN),
+      .HASH(L0_HASH),
+      .PRE_INDEX(L0_HASH)
   ) u_l0_cache (
       .i_clk  (i_clk),
       .i_rst_n(i_rst_n),
@@ -3155,7 +3176,16 @@ module load_queue #(
 
       // Line invalidate: a DMA write to the line (lq_coherence_port).
       .i_invalidate_line_valid(i_coh_inval_valid),
-      .i_invalidate_line_addr (i_coh_inval_addr)
+      .i_invalidate_line_addr (i_coh_inval_addr),
+
+      // Registered index bits [2:0] beside each address (L0_HASH).
+      .i_lookup_index_lo(sq_check_l0_lo_q),
+      .i_fill_index_lo(issued_l0_lo),
+      .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo :
+                                                 l0_index_lo(
+          i_cache_invalidate_addr[5:3], i_cache_invalidate_addr[(3+L0IndexWidth)+:3]
+      )),
+      .i_invalidate2_index_lo(amo_l0_lo_q)
   );
 
   // AMO serialization (ROB head + SQ committed-empty) guarantees these
@@ -5031,6 +5061,26 @@ module load_queue #(
   assign issue_mem_fault_kind = issue_mem_from_update ? i_addr_update.fault_kind
                                                       : lq_fault_kind[issue_mem_stored_idx];
 
+  // The L0 lookup's index bits [2:0], hashed from the candidate address in
+  // the address register's own cycle (with the address mux, in one LUT).
+  always_ff @(posedge i_clk) begin
+    if (sq_check_payload_en)
+      sq_check_l0_lo_q <= l0_index_lo(
+          sq_check_addr_next[5:3], sq_check_addr_next[(3+L0IndexWidth)+:3]
+      );
+  end
+`ifndef SYNTHESIS
+  logic sq_check_l0_seen_q;
+  always_ff @(posedge i_clk)
+    if (!i_rst_n) sq_check_l0_seen_q <= 1'b0;
+    else if (sq_check_payload_en) sq_check_l0_seen_q <= 1'b1;
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && i_rst_n && sq_check_l0_seen_q)
+      p_sq_check_l0_lo_exact :
+      assert (sq_check_l0_lo_q ==
+              l0_index_lo(sq_check_addr_q[5:3], sq_check_addr_q[(3+L0IndexWidth)+:3]));
+`endif
+
   // Use CE for capture/replace and drive D from the candidate for timing.
   assign sq_check_idx_next = issue_mem_idx;
   assign sq_check_rob_tag_next = issue_mem_rob_tag;
@@ -5342,6 +5392,7 @@ module load_queue #(
     if (fast_capture) begin
       fast_idx      <= launch_mem_issue_idx;
       fast_addr     <= launch_mem_issue_addr;
+      fast_l0_lo    <= sq_check_l0_lo_q;
       fast_size     <= launch_mem_issue_size;
       fast_is_fp    <= sq_check_is_fp_q;
       fast_is_lr    <= sq_check_is_lr_q;
@@ -5358,6 +5409,7 @@ module load_queue #(
       if (cs_alloc_free_oh[sl] && sq_check_pending) begin
         cs_idx[sl]      <= launch_mem_issue_idx;
         cs_addr[sl]     <= launch_mem_issue_addr;
+        cs_l0_lo[sl]    <= sq_check_l0_lo_q;
         cs_size[sl]     <= launch_mem_issue_size;
         cs_is_fp[sl]    <= sq_check_is_fp_q;
         cs_is_lr[sl]    <= sq_check_is_lr_q;
@@ -5461,6 +5513,7 @@ module load_queue #(
       amo_old_value <= amo_response_old_value;
       amo_entry_idx <= issued_idx;
       amo_write_addr_q <= issued_addr;
+      amo_l0_lo_q <= issued_l0_lo;
       // Same source, same edge, same enable as the address: the flag is its
       // decode for as long as it is held (the write-active hold included).
       amo_write_is_cached_q <= is_cached_addr(issued_addr);
