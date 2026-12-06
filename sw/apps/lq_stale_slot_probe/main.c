@@ -51,8 +51,9 @@
  * L2_ALIAS follows CACHE_L2_BYTES (FROST_L2_CACHE_BYTES at build time), with
  * an explicit -DL2_ALIAS override available. Both supported capacities use
  * four ways. A 4 MiB L2 starts the pool 32 MiB lower so every region fits.
- * At 2 MiB the aliases are at 0x83200000 and 0x83400000, the markers at
- * 0x83600000 (aliases to 0x83A00000) and the results at 0x83C00000. */
+ * At 2 MiB the alias regions start at 0x83200000 and 0x83400000, the markers
+ * at 0x83600000 (alias regions through 0x83A00000) and results at 0x83C00000.
+ * Each alias keeps its selected tag and adjusts its index for the L2 hash. */
 #ifndef L2_ALIAS
 #define L2_ALIAS (1ul * CACHE_L2_BYTES)
 #endif
@@ -135,13 +136,16 @@ static void prepare_pool(void)
         for (unsigned long i = 0; i < STALE_ITERS; i++) {
             unsigned long blk = POOL_BASE + i * 4096ul;
             for (unsigned k = 0; k < NPROBED; k++)
-                (void) ld64(blk + probed_off[k] + alias);
-            (void) ld64(MARK_BASE + i * 64ul + alias);
+                (void) ld64(cache_l2_alias(blk + probed_off[k], blk + probed_off[k] + alias));
+            uintptr_t marker = MARK_BASE + i * 64ul;
+            (void) ld64(cache_l2_alias(marker, marker + alias));
         }
     }
     for (unsigned way = 1; way < 2 * L2_WAYS; way++) {
-        for (unsigned long i = 0; i < STALE_ITERS; i++)
-            (void) ld64(MARK_BASE + i * 64ul + way * L2_WAY_BYTES);
+        for (unsigned long i = 0; i < STALE_ITERS; i++) {
+            uintptr_t marker = MARK_BASE + i * 64ul;
+            (void) ld64(cache_l2_alias(marker, marker + way * L2_WAY_BYTES));
+        }
     }
     __asm__ volatile("fence" ::: "memory");
 }
