@@ -337,8 +337,7 @@ module fetch_provider #(
   // A fault belongs to the owed candidate window, including its next line.
   // Accepted F0 steering can abandon that window without i_retarget. Clear
   // the record on the same edge that loads the new request, so an immediate
-  // return through cached hits retries memory. Balanced chunked comparisons
-  // keep ownership evaluation shallow across line-address widths.
+  // return through cached hits retries memory.
   localparam int unsigned LineCmpChunkBits = 3;
   localparam int unsigned LineCmpChunks =
       (LineAddrBits + LineCmpChunkBits - 1) / LineCmpChunkBits;
@@ -350,31 +349,26 @@ module fetch_provider #(
 
   logic [1:0][LineAddrBits-1:0] fill_line_q;
   logic [1:0] slot_error_owned, fill_error_owned;
-  (* keep = "true" *) logic [1:0][LineCmpChunks-1:0] fill_own_eq_l1;
-  (* keep = "true" *) logic [1:0][LineCmpGroups-1:0] fill_own_eq_l2;
+  logic [1:0] fill_error_live, fill_error_held;
+  wire [LineAddrBits-1:0] load_pa1_line = i_pa1[riscv_pkg::PhysAddrBits-1:OffsetBits];
+  wire load_straddle = &i_pa0[OffsetBits-1:2];
   for (genvar p = 0; p < 2; p++) begin : gen_error_owner
     assign slot_error_owned[p] = ask_load ?
         i_pa_valid && slot_line_q[p] == load_cand_line[p] :
         ask_pa_valid_q && slot_line_q[p] == cand_line_q[p];
     wire owner_parity = DIRECT_LOOKUP ? fill_line_q[p][0] : 1'(p);
-    wire [LineAddrBits-1:0] fill_target_line =
-        ask_load ? load_cand_line[owner_parity] : cand_line_q[owner_parity];
-    for (genvar chunk = 0; chunk < LineCmpChunks; chunk++) begin : gen_fill_own_chunk
-      localparam int unsigned FirstBit = chunk * LineCmpChunkBits;
-      localparam int unsigned ChunkWidth =
-          (LineAddrBits - FirstBit < LineCmpChunkBits) ?
-          (LineAddrBits - FirstBit) : LineCmpChunkBits;
-      assign fill_own_eq_l1[p][chunk] =
-          fill_line_q[p][FirstBit+:ChunkWidth] == fill_target_line[FirstBit+:ChunkWidth];
-    end
-    for (genvar grp = 0; grp < LineCmpGroups; grp++) begin : gen_fill_own_grp
-      localparam int unsigned FirstChunk = grp * LineCmpGroupBits;
-      localparam int unsigned GroupWidth =
-          (LineCmpChunks - FirstChunk < LineCmpGroupBits) ?
-          (LineCmpChunks - FirstChunk) : LineCmpGroupBits;
-      assign fill_own_eq_l2[p][grp] = &fill_own_eq_l1[p][FirstChunk+:GroupWidth];
-    end
-    assign fill_error_owned[p] = (ask_load ? i_pa_valid : ask_pa_valid_q) && (&fill_own_eq_l2[p]);
+    // Compare registered fill tags against live PA0/PA1 before ask_load
+    // arrives, subtracting 1 on the registered side to avoid the live adder.
+    wire [LineAddrBits-1:0] fill_line_prev = fill_line_q[p] - LineAddrBits'(1);
+    wire fill_eq_line0 = (fill_line_q[p] == load_line0);
+    wire fill_eq_next = (fill_line_prev == load_line0);
+    wire fill_eq_pa1 = (fill_line_q[p] == load_pa1_line);
+    wire fill_eq_after = load_straddle ? fill_eq_pa1 : fill_eq_next;
+    assign fill_error_live[p] =
+        i_pa_valid && ((load_line0[0] == owner_parity) ? fill_eq_line0 : fill_eq_after);
+    assign fill_error_held[p] =
+        ask_pa_valid_q && (fill_line_q[p] == cand_line_q[owner_parity]);
+    assign fill_error_owned[p] = ask_load ? fill_error_live[p] : fill_error_held[p];
   end
 
   // The window's two word addresses (current word + next word), physical.
@@ -1097,13 +1091,17 @@ module fetch_provider #(
       end
     end
   end
-  // Split direct-mode fault-tag write enables by physical line parity to keep
-  // enable fanout local to each tag register.
-  (* keep = "true", max_fanout = 16 *) logic [1:0] direct_err_slot_we;
+  // Split direct-mode fault-tag write enables by physical line parity, with
+  // ask_load selecting pre-compared live/held ownership at the final stage.
+  wire direct_err_resp = DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS &&
+      grp_install[resp_slot][TagGroup] && i_line_resp_error;
+  wire direct_err_live = fill_error_live[resp_slot];
+  wire direct_err_held = fill_error_held[resp_slot];
+  (* max_fanout = 16 *) logic [1:0] direct_err_slot_we;
   for (genvar p = 0; p < 2; p++) begin : gen_direct_err_slot_we
-    assign direct_err_slot_we[p] = DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS &&
-        grp_install[resp_slot][TagGroup] && i_line_resp_error &&
-        (fill_line_q[resp_slot][0] == 1'(p)) && fill_error_owned[resp_slot];
+    wire direct_err_for_p = direct_err_resp && (fill_line_q[resp_slot][0] == 1'(p));
+    assign direct_err_slot_we[p] =
+        direct_err_for_p && (ask_load ? direct_err_live : direct_err_held);
   end
   always_ff @(posedge i_clk) begin
     for (int p = 0; p < 2; p++) begin
