@@ -36,6 +36,7 @@ bmc: select -assert-count 33 t:$check r:FLAVOR=assert %i
 xilinx: select -assert-count 33 t:$check r:FLAVOR=assert %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv
