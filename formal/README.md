@@ -1329,7 +1329,7 @@ assignment of every case.
 | Vector CSR state | 1 | 13,200 | 280 |
 | Vector CSR | 1 | 3,000 | 195 |
 | Vector legality | 3 | 7,800 | 165 |
-| Vector memory unit | 6 | 6,420 | 135 |
+| Vector memory unit | 7 | 6,420 | 135 |
 | Vector memory contexts | 10 | 15,300 | 320 |
 | Vector memory forwarding | 6 | 13,320 | 280 |
 | Vector memory forwarding mutations | 31 | 13,620 | 285 |

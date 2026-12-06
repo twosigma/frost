@@ -18,6 +18,7 @@ import random
 from typing import Any
 
 import cocotb
+import pytest
 from cocotb.triggers import Timer
 
 
@@ -955,7 +956,7 @@ async def test_three_register_store_sectors(dut: Any) -> None:
     """Exercise 4- and 8-register copies at VLEN 128 whose store sectors span three registers."""
     vlen = len(dut.i_active_mask)
     if vlen != 128:
-        return
+        pytest.skip(f"requires VLEN 128 for three-register store sectors (got {vlen})")
     regbytes = vlen // 8
     ppnbits = len(dut.i_seg0) - 15
     rng = random.Random(0x3A9)

@@ -11,7 +11,9 @@ This study is scoped to `origin/main` at
 head-preparation, translation-reuse, admission-overlap and checked-sector
 coalescing changes described below are **unmerged prerequisites**, not features
 of that revision. The proposed order assumes they are integrated and measured
-first. This document changes no RTL and reports no new performance results.
+first. This document changes no RTL and adds no new cycle figures (the
+implemented section-1 outcome noted below summarizes
+[load-to-store forwarding](vector_load_store_forwarding.md), section 4).
 
 ## Current implementation and prerequisites
 

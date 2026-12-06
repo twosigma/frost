@@ -167,9 +167,12 @@ Two registered read verdicts gate store reads:
 
 - In stage L, `l_fwd_ready_q` clears on every entry from M into L and
   otherwise registers `!l_pending0` (against `l_abs_lo_q`, `l_cover0_q`,
-  `l_meet_q`). On a non-empty store hand-off into stage G (`l_handoff`), if
-  `l_fwd_ready_q` is set and `i_xr_grant` is high, word 0 streams on that edge
-  (`l_stream_rd_fire`).
+  `l_meet_q`). On stage G's last-capture edge (`g_last_cap`), if a non-empty
+  store hands off (`l_handoff`), `l_fwd_ready_q` is set and `i_xr_grant` is
+  high, word 0 streams on that edge (`l_stream_rd_fire`). A hand-off into an
+  empty stage G, such as every store's first sector, never streams because
+  `l_stream_rd_fire` also needs `g_last_cap`: G requests word 0 and reads it
+  later.
 - In stage G, the sector keeps `g_meet_q` and shifts `l_cover0/1/2_q` through
   `g_cover_cur_q`, `g_cover_next_q` and `g_cover_next2_q` as beats read. At
   hand-off, `g_fwd_ready_q` registers `!l_pending1` when word 0 streamed and
@@ -425,10 +428,10 @@ first write reaches the home a read earlier. With the warmed benchmark
 memset to 128, and also shortens the vector memset prologue so faster
 production with streaming gather lets `memset_256` beat scalar at VLEN 128 and
 leave `known_slower.json`, while `memcpy_m1_word_256` stays listed at all three
-widths. The pipelined unit also trims a few cycles from the VLEN 512 two-load
-floating-point loops (`axpy_f64_n64`, `saxpy_f32_n64`,
-`softmax_poly6_f32_n64`, `layernorm_f32_n64`) and `sha256_block_64` that the
-row model above treated as unchanged. What the home serves, not how fast the
+widths. The pipelined unit also trims a few cycles from the VLEN 512 runs of
+the two-load floating-point loops (`axpy_f64_n64`, `saxpy_f32_n64`) as well as
+`softmax_poly6_f32_n64` and `layernorm_f32_n64`, and from `sha256_block_64` at
+every width, which the row model above treated as unchanged. What the home serves, not how fast the
 unit issues, limits the rest; the study's line transfers, which move a 64-byte
 line in one transaction, address that.
 
@@ -624,7 +627,7 @@ strict win):
 These counts come from the single-warmup benchmark of the revisions named
 above. Main's warmed benchmark runs each kernel untimed until its caches and
 predictors settle and keeps its fastest timed call, which shortens the scalar
-copies most. On the tree that merges this branch with main (**M**; vector
+copies most. On the tree that merges forwarding with main (**M**; vector
 cycles, VLEN 128 / 256 / 512, against main's warmed baseline):
 
 | Pair | Scalar | Main | Forwarding |
@@ -674,12 +677,12 @@ New paths and their depth (**D**, six-input LUT levels):
 
 | Path | Depth | Containment |
 |---|---:|---|
-| Cover bits: each identity's absolute range against `m_abs_lo`, `m_abs_r1` and `m_abs_r2` | 2, into registers (`l_cover0/1/2_q`, shifted through `g_cover_*`) | Ranges stored at allocation and all three register indices formed in stage M and latched into `l_abs_lo_q`, `l_abs_lo_p1_q` and `l_abs_lo_p2_q` |
+| Cover bits: each identity's absolute range against `m_abs_lo`, `m_abs_r1` and `m_abs_r2`, ANDed with `slot_meet` | compare plus window test (`slot_meet`, 3 to 4) and stage-M add, into registers (`l_cover0/1/2_q`, shifted through `g_cover_*`) | Ranges stored at allocation; `m_abs_lo = vd_vs3_q + m_reg_lo_q` and `m_abs_r1`/`m_abs_r2` add 1 and 2 in stage M ahead of the compares, and each bit ANDs the unregistered `slot_meet` |
 | Read request: slot validity next state (`wb_slot_q` match and last beat), six-way OR, the `WB_BEAT` match against `wb_abs_reg_q`, the stage qualifier (`g_pending_cur` and `l_pending0`) | 4, plus 1 in the arbiter's priority register | Depends on `wb_abs_reg_q`, `g_rd_abs_q` and `l_abs_lo_q` being registered; adding `vd` in front of either compare adds one or two levels. Never use the writeback byte-enable decode |
 | Registered read gates (`g_fwd_ready_q`, `l_fwd_ready_q`) | in parallel with the arbiter's priority register | Adds nothing to the request path |
 | Acceptance exemption and the record's segments | into the registered `cmd_clear_q` | Four more segment comparators read `vmem_head_q.seg0` and `.seg1` (8 to 12 comparators on those 68 bits). The exemption reads `cmd_fwd_q`, a registered copy of the presented command's kind and retired-span flag taken while the same command was presented the cycle before, so it adds no load on `vmem_head_q.is_store` or `.free_vmt`; a new command is checked without the exemption for its first cycle |
 | Unit-empty test with the record | stays one LUT | `rec_busy_q`, one flop equal to `rec_valid_q \|\| rec_done_q`; feeds `o_ready`, `vmu_accept` and the `vmem_head_q` clock enables, and `o_ready` stays shallower than `vmu_cmd_valid` |
-| Move into the record: `capture_last` (registered `g_last_sec_q` with `g_cap_valid_q && !g_rd_valid_q`, or an empty final sector in stage L while G is empty) and the record-free test into about 80 flops (record fields, owner codes) | 4 to 5 | Deferred moves use registered state only |
+| Move into the record: `capture_last = (g_last_cap && g_last_q) || (l_skip && l_last_q)` (when active and non-fatal, with `g_last_cap = g_valid_q && g_cap_valid_q && g_cap_reg_q == g_reg_hi_q`) and the record-free test into about 80 flops (record fields, owner codes) | 4 to 5 | Deferred moves use registered state only |
 | Record in `o_idle`, `o_idle_next`, `o_store_busy` | +1 input | From the record's valid and done flops |
 | Record completion | 1 | Serialized behind context completion inside the VMU; the VMT interface is unchanged |
 | Byte-range window test: each identity's 16-bit window base against `m_abs_base_q` (a subtraction and two compares) into `l_meet_q` and `l_cover0/1/2_q` | 3 to 4, into registers | Both operands registered; `m_abs_base_q` is its own stage-M register, one adder after the stage-A sector-base sum, off the mask path |

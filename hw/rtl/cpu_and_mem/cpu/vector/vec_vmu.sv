@@ -1078,10 +1078,10 @@ module vec_vmu #(
     if (rec_valid_q) o_store_busy = 1'b1;
   end
 
-  // Stage G requests for its current register (with forwarding, only when no
-  // load write is pending for it) and stage L requests for word 0 of a sector
-  // handed off on this edge. An active read retains the port grant for the
-  // next cycle, so streamed reads need no separate request.
+  // Stage G requests for its current register and stage L requests for word 0
+  // of a sector handed off on this edge; with forwarding, stage G is gated by
+  // !g_pending_cur and stage L by !l_pending0. An active read retains the port
+  // grant for the next cycle, so streamed reads need no separate request.
   if (Fwd) begin : gen_fwd_req
     assign o_xr_req = (issue_state_q == VMU_ACTIVE) &&
         ((g_rd_valid_q && !g_pending_cur) || (l_handoff && !l_pending0));
