@@ -679,16 +679,18 @@ module if_stage #(
   // Use the source PC's bare PMA class as a grouping hint, including under
   // translation; this does not select the provider or certify a physical pair.
   // The uncached class favors stable conditional grouping; the cached class
-  // protects conditionals on a recovered path unless a strongly-taken branch
-  // targets a fetch-line boundary directly. Returns use the calling path's
-  // recovery state.
-  assign early_entry_protect = (early_pred_ret && call_recovery_q) ||
+  // protects jumps, calls, and conditionals unless a strongly-taken
+  // conditional targets the last word of a fetch line directly. Returns use
+  // the calling path's recovery state.
+  assign early_entry_protect = (pc_is_cached && early_pred_jump && !early_pred_ret) ||
+      (early_pred_ret && call_recovery_q) ||
       (!early_pred_jump && (pc_is_cached ?
-                            (path_recovery_q && (!early_pred_strong || !early_target_line_end)) :
+                            (!early_pred_strong || !early_target_line_end) :
                             !path_recovery_q));
-  assign f0_entry_protect = (btb_is_return_raw && call_recovery_q) ||
+  assign f0_entry_protect = (pc_is_cached && btb_is_jump && !btb_is_return_raw) ||
+      (btb_is_return_raw && call_recovery_q) ||
       (!btb_is_jump && (pc_is_cached ?
-                        (path_recovery_q && (!btb_strong || !btb_target_line_end)) :
+                        (!btb_strong || !btb_target_line_end) :
                         !path_recovery_q));
   assign ex_redirect_protect = !i_from_ex_comb.btb_update_call || i_from_ex_comb.btb_update_return;
   assign pd_redirect_protect = !i_pd_redirect_ras_push || i_pd_redirect_ras_pop;

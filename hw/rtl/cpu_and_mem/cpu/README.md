@@ -103,12 +103,14 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   line, supplying only `W` and stepping four bytes. Selected control-flow
   entries retain a complete first line to preserve useful instruction pairs.
   The source PC's bare PMA class supplies a grouping hint, including under
-  translation: conditional branches in the uncached class prefer a complete
-  first line on a stable path; conditional branches in the cached class prefer
-  it after path recovery unless a strongly-taken branch targets a fetch-line
-  boundary directly. Calls realign, while return entries use the calling path's
-  recovery state. Reset, traps, instruction fences, and non-retargeting flushes
-  allow immediate realignment.
+  translation: in the uncached class, conditional branches prefer a complete
+  first line on a stable path and jumps and calls realign; in the cached class,
+  jumps, calls, and conditional branches prefer a complete first line unless a
+  strongly-taken conditional branch targets the last word of a fetch line
+  directly. Predicted return entries use the calling path's recovery state, and
+  EX and PD redirects other than pure calls retain a complete first line. Reset,
+  traps, instruction fences, and non-retargeting flushes allow immediate
+  realignment.
   This speculative hint neither selects the physical provider nor certifies
   response bytes or virtual/physical pairing.
   A collapsed transfer that changes a boundary request from short to complete
