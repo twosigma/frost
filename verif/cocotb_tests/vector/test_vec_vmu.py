@@ -313,6 +313,11 @@ def command(
     }
 
 
+def signed16(value: int) -> int:
+    """Read a 16-bit two's-complement signal value."""
+    return value - (1 << 16) if value >> 15 else value
+
+
 def pa_of(cmd: dict[str, int], b: int) -> int:
     """Return the physical address of command byte b."""
     linear = cmd["offset"] + b
@@ -370,6 +375,7 @@ async def run_program(
         "store_released": 0,
         "forwarded": 0,
         "byte_range": 0,
+        "negative_window": 0,
     }
     pending: list[dict[str, int]] = []
     nxt = 0
@@ -471,6 +477,17 @@ async def run_program(
                 ):
                     stats["byte_range"] += 1
                     break
+        # A store read decided against a window that starts below v0's first
+        # byte: vd = 0 with a page offset that is not a multiple of 32.
+        if int(dut.o_xr_en.value):
+            loads_below = any(
+                int(dut.buf_valid_q.value) >> sl & 1
+                and not int(dut.buf_store_q.value) >> sl & 1
+                and signed16(int(dut.buf_abs_base_q[sl].value)) < 0
+                for sl in range(6)
+            )
+            if signed16(int(dut.prep_abs_base_q.value)) < 0 or loads_below:
+                stats["negative_window"] += 1
         # A read takes the register as it was before this edge's write.
         xr = (
             int.from_bytes(regs[int(dut.o_xr_addr.value)], "little")
@@ -514,6 +531,7 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
         "store_released": 0,
         "forwarded": 0,
         "byte_range": 0,
+        "negative_window": 0,
     }
     for _ in range(24):
         cmds = []
@@ -567,6 +585,7 @@ async def test_store_gathers_bytes_of_partly_written_register(dut: Any) -> None:
         "store_released": 0,
         "forwarded": 0,
         "byte_range": 0,
+        "negative_window": 0,
     }
     for _ in range(24):
         cmds = []
@@ -589,3 +608,44 @@ async def test_store_gathers_bytes_of_partly_written_register(dut: Any) -> None:
             totals[k] += v
     cocotb.log.info("partly written registers %s", totals)
     assert totals["forwarded"] > 0 and totals["byte_range"] > 0, totals
+
+
+@cocotb.test()
+async def test_store_gathers_v0_windows_below_the_register_file(dut: Any) -> None:
+    """Copies through v0 whose first sector windows start below its first byte.
+
+    With vd = 0 and a page offset that is not a multiple of 32, the first load
+    and store sectors' 32-byte windows begin before v0, so their absolute
+    window bases are negative. The window test must still compare them as
+    signed values, and the result matches in-order execution.
+    """
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0x0B0 + vlen)
+    totals = {
+        "overlapped": 0,
+        "posted": 0,
+        "two_live": 0,
+        "three_live": 0,
+        "store_released": 0,
+        "forwarded": 0,
+        "byte_range": 0,
+        "negative_window": 0,
+    }
+    for _ in range(12):
+        cmds = []
+        for _ in range(rng.randrange(2, 4)):
+            within = rng.choice([8, 16, 24])
+            shift = rng.choice([0, 8, 16, 24])
+            cmds.append(
+                command(regbytes, ppnbits, 0, 0, 2, rng.choice([0, 64]) + within, 0)
+            )
+            cmds.append(
+                command(regbytes, ppnbits, 1, 0, 2, rng.choice([256, 512]) + shift, 1)
+            )
+        stats = await run_program(dut, rng, cmds, [1] * len(cmds))
+        for k, v in stats.items():
+            totals[k] += v
+    cocotb.log.info("windows below v0 %s", totals)
+    assert totals["forwarded"] > 0 and totals["negative_window"] > 0, totals
