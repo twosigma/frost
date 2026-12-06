@@ -651,7 +651,7 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 | `snapshot_prove` | 970 | 2,400 |
 | `prove` | 469 | 1,200 |
 | `owned_prove_32` | 290 | 900 |
-| `snapshot_prove_32` | 732 | 2,400 |
+| `snapshot_prove_32` | 3,980 | 9,000 |
 | `prove_32` | 297 | 1,200 |
 | `cover` | 213 | 600 |
 | `zero_cover` | 182 | 600 |
@@ -660,9 +660,13 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute
 64-byte CI job (`Coherence grant line ownership`) reserves 7,200 seconds for
 its six tasks and 600 for setup: 7,800 seconds, below its 7,920-second budget
-at 80%. The 110-minute 32-byte CI job (`Coherence grant line ownership 32`)
-reserves 4,500 seconds for its three proofs and 600 for setup: 5,100 seconds,
-below its 5,280-second budget at 80%.
+at 80%. The 60-minute 32-byte ownership CI job
+(`Coherence grant line ownership 32`) reserves 2,100 seconds for
+`owned_prove_32` and `prove_32` and 600 for setup: 2,700 seconds, below its
+2,880-second budget at 80%. The 205-minute 32-byte snapshot CI job
+(`Coherence grant line snapshot 32`) reserves 9,000 seconds for
+`snapshot_prove_32` and 600 for setup: 9,600 seconds, below its 9,840-second
+budget at 80%.
 
 The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not
