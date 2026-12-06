@@ -2475,8 +2475,11 @@ indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, two-state
 register initial values, both parts of the second stage, a gate that
-tests for an undefined value and grouped observations; each fails with its
-fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
+tests for an undefined value, x-producing cells outside
+`UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
+`check -assert` per lowering, `unpack_memories` ignoring synthesized
+cells, stopped retries past the deadline, and grouped observations; each
+fix regression fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
