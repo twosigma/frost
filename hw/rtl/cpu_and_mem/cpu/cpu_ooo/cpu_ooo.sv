@@ -828,7 +828,6 @@ module cpu_ooo #(
   logic early_mispredict_is_jal;
   logic early_recovery_en;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] early_recovery_tag;
-  logic early_backend_recovery_hold;
   logic backend_recovery_hold;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
   logic early_recovery_trap_taken_reg;
@@ -3503,11 +3502,12 @@ module cpu_ooo #(
       .i_lq_full_for_2(lq_full_for_2),
       .i_sq_full_for_2(sq_full_for_2),
 
-      // Flush / early-recovery hold
+      // Flush / recovery, fatal, and misaligned-engine hold
       .i_flush(dispatch_flush),
-      // The misaligned-access engine also holds dispatch: the router's hold
-      // alone drops the RS write but still allocates the ROB entry.
-      .i_hold (early_backend_recovery_hold || ma_hold_q),
+      // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
+      // with the RS router: the router's hold alone drops RS writes while
+      // allowing ROB allocation.
+      .i_hold (backend_recovery_hold || ma_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3515,6 +3515,14 @@ module cpu_ooo #(
       // Stall output
       .o_stall(dispatch_stall)
   );
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !i_rst && backend_recovery_hold) begin
+      p_backend_hold_no_alloc :
+      assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
+    end
+  end
+`endif
 
   // ===========================================================================
   // Branch Resolution Unit
@@ -3732,7 +3740,7 @@ module cpu_ooo #(
   // progress, instead of at commit:
   //   Cycle N:   branch_update reports the misprediction; capture its data
   //   Cycle N+1: early_mispredict_active: redirect fetch, restore the RAT,
-  //              hold dispatch and issue (early_backend_recovery_hold)
+  //              hold dispatch and issue (backend_recovery_hold)
   //   Cycle N+2: early_backend_recovery_pending: back-end partial flush
   // A mispredicted JAL is known when it allocates (no BTB prediction, or a
   // stale BTB target): it is staged at allocation and launches the same
@@ -3836,7 +3844,7 @@ module cpu_ooo #(
       .o_early_mispredict_is_jal(early_mispredict_is_jal),
       .o_early_recovery_en(early_recovery_en),
       .o_early_recovery_tag(early_recovery_tag),
-      .o_early_backend_recovery_hold(early_backend_recovery_hold),
+      .o_early_backend_recovery_hold(),
       .o_backend_recovery_hold(backend_recovery_hold)
   );
 

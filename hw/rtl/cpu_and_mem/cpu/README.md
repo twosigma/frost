@@ -880,7 +880,7 @@ as the engine, so neither dispatch slot allocates in that terminal state.
 `hw/rtl/lib/line_align.sv` moves the access between register order and the two
 sectors.
 
-A fatal stop holds issue, commit, the front end, interrupt entry, and debug
+A fatal stop holds dispatch, issue, commit, the front end, interrupt entry, and debug
 halt in every configuration, with or without the misaligned-access engine.
 Frontend admission uses a local copy of the stop and closes one clock later.
 A halt or step request after the stop is ignored, and the debug module reports
