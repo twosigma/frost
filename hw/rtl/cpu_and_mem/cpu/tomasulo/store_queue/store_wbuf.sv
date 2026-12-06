@@ -47,7 +47,9 @@ module store_wbuf #(
     // GATHER cycles (or another entry is behind it).
     parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
-    parameter int unsigned AGE_MAX = 16
+    parameter int unsigned AGE_MAX = 16,
+    // The LQ L0's index fold (store_queue L0_HASH_LSB): o_drain_index_lo.
+    parameter int unsigned L0_HASH_LSB = 0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -102,8 +104,12 @@ module store_wbuf #(
 
     output logic                         o_empty,
     output logic [$clog2(DEPTH+1)-1:0]   o_count,
-    // A drain write is on the router port this cycle.
-    output logic                         o_drain_write
+    // A drain write is on the router port this cycle, and its L0 index bits
+    // [2:0] (lq_l0_cache l0_index) and write-through permission
+    // (riscv_pkg::pma_writethrough_ok of its address), registered with it.
+    output logic                         o_drain_write,
+    output logic [2:0]                   o_drain_index_lo,
+    output logic                         o_drain_writethrough
 );
 
   localparam int unsigned XLEN = riscv_pkg::XLEN;
@@ -196,6 +202,8 @@ module store_wbuf #(
   wire fire_last = d_zero || pend_after == 4'd0;
   wire [IdxW-1:0] dnext = dptr_q + IdxW'(1);
   wire more_behind = dnext != tail && v_q[dnext] && !zero_q[dnext];
+  wire [XLEN-1:0] fire_l0_addr = d_zero ? {sec_q[dptr_q], 5'b0} :
+      {sec_q[dptr_q], fire_dw, 3'b000};
 
   // ===========================================================================
   // Sequential state
@@ -294,12 +302,15 @@ module store_wbuf #(
         if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
     end
     if (fire) begin
-      dr_addr_q <= d_zero ? {sec_q[dptr_q], 5'b0} : {sec_q[dptr_q], fire_dw, 3'b000};
+      dr_addr_q <= fire_l0_addr;
       dr_data_q <= d_zero ? 64'd0 : data_q[dptr_q][fire_dw];
       dr_strb_q <= d_zero ? 8'hff : mask_q[dptr_q][fire_dw];
       dr_zero_q <= d_zero;
       dr_more_q <= !d_zero && (!fire_last || more_behind);
       dr_buffered_q <= buffered_q[dptr_q];
+      o_drain_index_lo <= L0_HASH_LSB == 0 ? fire_l0_addr[5:3] :
+          fire_l0_addr[5:3] ^ fire_l0_addr[L0_HASH_LSB+:3];
+      o_drain_writethrough <= riscv_pkg::pma_writethrough_ok(fire_l0_addr);
     end
   end
 
@@ -379,6 +390,161 @@ module store_wbuf #(
   // done from the router. They never coincide: a pass-through write launches
   // only with the buffer and the SQ's write pipeline empty.
   assign o_sq_write_done = absorb_done_q || pt_done;
+
+`ifdef FORMAL
+  // ===========================================================================
+  // Formal properties (formal/store_wbuf.sby)
+  // ===========================================================================
+  // One symbolic byte, f_addr. The harness side of the environment is assumed
+  // here: the SQ writes absorbed stores only under the previous cycle's credit,
+  // the L1D acknowledges each drain write on the next cycle, and pass-through
+  // writes (a mux, covered in simulation) are left out.
+  //   - no lost store: an entry that holds the byte has written it before it
+  //     frees;
+  //   - no reordering: the drain writes of the byte carry strictly increasing
+  //     absorption sequence numbers, and each carries its entry's value;
+  //   - forwarding exact: while an entry holds the byte, a load of its dword
+  //     matches, and a forward carries the latest absorbed value;
+  //   - pending covers every buffered store; drains follow L1D credit.
+  (* anyconst *) logic [XLEN-1:0] f_addr;
+  logic f_past_q = 1'b0;
+  always_ff @(posedge i_clk) f_past_q <= 1'b1;
+  always_comb if (!f_past_q) assume (!i_rst_n);
+
+  logic f_ready_q, f_drain_q, f_l1d_ready_q;
+  always_ff @(posedge i_clk) begin
+    f_ready_q <= o_sq_store_ready;
+    f_l1d_ready_q <= i_l1d_store_ready;
+    f_drain_q <= i_rst_n && dr_en_q;
+  end
+  always_comb begin
+    assume (!i_sq_write_sc && !i_sq_write_is_mmio && i_sq_write_is_cached);
+    if (i_sq_write_en) assume (f_ready_q && i_rst_n);
+    if (i_sq_write_en && i_sq_write_zero)
+      assume (i_sq_write_byte_en == 8'hff && i_sq_write_addr[5:0] == 6'd0);
+    assume (i_write_done == f_drain_q);
+    assume (!i_write_error);
+  end
+
+  // Does a write cover the symbolic byte, and with which value?
+  wire f_sq_hits = i_sq_write_zero ?
+      i_sq_write_addr[XLEN-1:6] == f_addr[XLEN-1:6] :
+      i_sq_write_addr[XLEN-1:3] == f_addr[XLEN-1:3] && i_sq_write_byte_en[f_addr[2:0]];
+  wire [7:0] f_sq_val = i_sq_write_zero ? 8'd0 : i_sq_write_data[f_addr[2:0]*8+:8];
+  wire f_dr_hits = o_write_zero ?
+      o_write_addr[XLEN-1:6] == f_addr[XLEN-1:6] :
+      o_write_addr[XLEN-1:3] == f_addr[XLEN-1:3] && o_write_byte_en[f_addr[2:0]];
+  wire [7:0] f_dr_val = o_write_zero ? 8'd0 : o_write_data[f_addr[2:0]*8+:8];
+
+  logic [7:0] f_seq_q, f_latest_q, f_written_seq_q;
+  logic f_any_q;
+  logic [DEPTH-1:0] f_has_q, f_done_q;
+  logic [7:0] f_eseq_q[DEPTH];
+  logic [7:0] f_eval_q[DEPTH];
+  // The drain on the bus this cycle came from the entry chosen a cycle ago.
+  logic [IdxW-1:0] f_fire_idx_q;
+  wire [IdxW-1:0] f_bus_idx = f_fire_idx_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      f_seq_q <= '0;
+      f_any_q <= 1'b0;
+      f_written_seq_q <= '0;
+      f_has_q <= '0;
+      f_done_q <= '0;
+    end else begin
+      if (absorb && f_sq_hits) begin
+        f_seq_q <= f_seq_q + 8'd1;
+        f_latest_q <= f_sq_val;
+        f_any_q <= 1'b1;
+      end
+      if (alloc) begin
+        f_has_q[tail] <= f_sq_hits;
+        f_done_q[tail] <= 1'b0;
+        f_eseq_q[tail] <= f_seq_q + 8'd1;
+        f_eval_q[tail] <= f_sq_val;
+      end else if (merge && f_sq_hits) begin
+        f_has_q[yng] <= 1'b1;
+        f_eseq_q[yng] <= f_seq_q + 8'd1;
+        f_eval_q[yng] <= f_sq_val;
+      end
+      if (dr_en_q && f_dr_hits) begin
+        f_written_seq_q <= f_eseq_q[f_bus_idx];
+        f_done_q[f_bus_idx] <= 1'b1;
+      end
+    end
+    if (fire) f_fire_idx_q <= dptr_q;
+  end
+
+  logic [CntW-1:0] f_valid_count;
+  always_comb begin
+    f_valid_count = '0;
+    for (int i = 0; i < DEPTH; i++) f_valid_count = f_valid_count + CntW'(v_q[i]);
+  end
+  logic [DEPTH-1:0] f_held;
+  always_comb for (int i = 0; i < DEPTH; i++) f_held[i] = v_q[i] && f_has_q[i];
+
+  // The load check: a load whose bytes include f_addr.
+  wire [7:0] f_ld_mask = riscv_pkg::mem_strobe_for(2'(i_check_size), i_check_addr[2:0]);
+  wire f_ld_hits = i_check_addr[XLEN-1:3] == f_addr[XLEN-1:3] && f_ld_mask[f_addr[2:0]];
+  logic f_chk_q, f_chk_held_q;
+  logic [7:0] f_chk_val_q;
+  always_ff @(posedge i_clk) begin
+    f_chk_q <= i_rst_n && i_check_capture_valid && f_ld_hits;
+    f_chk_held_q <= |f_held;
+    f_chk_val_q <= f_latest_q;
+  end
+
+  always_comb
+    if (f_past_q && i_rst_n) begin
+      // Drains: with credit, at most two outstanding, a zero write alone.
+      if (dr_en_q) begin
+        p_drain_after_credit : assert (f_l1d_ready_q);
+        p_drain_value : assert (!f_dr_hits || (f_has_q[f_bus_idx] && f_dr_val == f_eval_q[f_bus_idx]));
+        p_drain_order : assert (!f_dr_hits || f_eseq_q[f_bus_idx] > f_written_seq_q);
+        p_drain_valid : assert (v_q[f_bus_idx]);
+      end
+      p_inflight_bound : assert (inflight_q <= 2'd2);
+      p_count_bound : assert (count_q <= CntW'(DEPTH));
+      p_pending_covers : assert (!(|v_q) || o_sq_store_pending);
+      p_count_matches : assert (f_valid_count == count_q);
+      // An entry that held the byte has written it before it frees.
+      for (int i = 0; i < DEPTH; i++)
+        if (f_has_q[i] && v_q[i] && pend_q[i] == 4'd0 && !sealed_q[i])
+          assert (1'b0);  // an unsealed entry with the byte is pending
+      // Forwarding.
+      if (f_chk_q && f_chk_held_q) p_held_matches : assert (o_forward.match);
+      if (f_chk_q && o_forward.can_forward)
+        p_forward_latest : assert (f_chk_held_q &&
+            o_forward.data[f_addr[2:0]*8+:8] == f_chk_val_q);
+    end
+  // No lost store: freeing an entry that held the byte requires its write.
+  always_ff @(posedge i_clk)
+    if (f_past_q && i_rst_n && own_done && last_fifo_q[0] && f_has_q[head_q])
+      p_free_after_write : assert (f_done_q[head_q]);
+  // The latest absorbed value of the byte is in memory once nothing holds it.
+  logic [7:0] f_mem_q;
+  logic f_mem_valid_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) f_mem_valid_q <= 1'b0;
+    else if (dr_en_q && f_dr_hits) begin
+      f_mem_q <= f_dr_val;
+      f_mem_valid_q <= 1'b1;
+    end
+  end
+  always_comb
+    if (f_past_q && i_rst_n && f_any_q && !(|f_held) && !(absorb && f_sq_hits))
+      p_latest_in_memory : assert (f_mem_valid_q && f_mem_q == f_latest_q);
+
+  always_ff @(posedge i_clk)
+    if (f_past_q && i_rst_n) begin
+      c_merge : cover (merge && f_sq_hits);
+      c_forward : cover (f_chk_q && o_forward.can_forward);
+      c_full : cover (count_q == CntW'(DEPTH));
+      c_two_out : cover (inflight_q == 2'd2);
+      c_zero_drain : cover (dr_en_q && o_write_zero);
+      c_yield : cover (lq_blocked_q && d_avail && !fire && i_l1d_store_ready);
+    end
+`endif
 
 `ifndef SYNTHESIS
 `ifndef FORMAL

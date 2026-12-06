@@ -1725,6 +1725,18 @@ module tomasulo_wrapper #(
   logic                       sq_cache_store_writethrough;
   logic [2:0] sq_cache_invalidate_index_lo;
   logic sq_cache_invalidate_block;
+  // The L0 invalidation/update and the reservation snoop follow the writes on
+  // the router port. With STORE_WBUF they are the buffer's drains (the merged
+  // latest dword), pass-through writes and the SQ's Zicbom pulses, so a load
+  // that read the L1D's old dword while the store sat in the buffer cannot
+  // leave stale bytes in the L0.
+  logic l0_inv_valid;
+  logic [riscv_pkg::XLEN-1:0] l0_inv_addr;
+  logic [2:0] l0_inv_index_lo;
+  logic l0_inv_block;
+  // The L0 store strobes' write-through permission, registered with the
+  // router port's beat: the drain's from the buffer, else the SQ's.
+  logic l0_store_writethrough;
 
   // ===========================================================================
   // Atomics Wiring (LR/SC/AMO support)
@@ -1752,13 +1764,13 @@ module tomasulo_wrapper #(
   // reservation covers a 32-byte sector in cached memory; a cached cbo.zero
   // writes both sectors of its 64-byte block.
   logic reservation_snoop_invalidate;
-  assign reservation_snoop_invalidate = sq_cache_invalidate_valid &&
+  assign reservation_snoop_invalidate = l0_inv_valid &&
       lq_reservation_valid &&
-      !(sq_wr_sc && sq_wr_is_cached) &&
-      ((sq_cache_invalidate_addr[riscv_pkg::XLEN-1:6] ==
+      !(o_coherent_write_sc && o_sq_mem_write_is_cached) &&
+      ((l0_inv_addr[riscv_pkg::XLEN-1:6] ==
         lq_reservation_addr[riscv_pkg::XLEN-1:6]) &&
-       (sq_cache_invalidate_block ||
-        sq_cache_invalidate_addr[5] == lq_reservation_addr[5]));
+       (l0_inv_block ||
+        l0_inv_addr[5] == lq_reservation_addr[5]));
   assign o_coherent_reservation_valid = lq_reservation_valid;
   assign o_coherent_reservation_addr = lq_reservation_addr;
 
@@ -4566,19 +4578,23 @@ module tomasulo_wrapper #(
 
       // L0 cache invalidation (from SQ)
 `endif
+`ifdef L0_STORE_BOUNDARY_PROOF
       .i_cache_invalidate_valid(sq_cache_invalidate_valid),
       .i_cache_invalidate_addr(sq_cache_invalidate_addr),
       .i_cache_invalidate_index_lo(sq_cache_invalidate_index_lo),
       .i_cache_invalidate_block(sq_cache_invalidate_block),
-`ifdef L0_STORE_BOUNDARY_PROOF
       .i_cache_store_data(o_sq_mem_write_data),
       .i_cache_store_strb(sq_cache_store_writethrough ? o_sq_mem_write_byte_en : '0),
 `else
-      // The SQ's own registered write beat, with its registered write-through
-      // permission (the proof above checks the STORE_WBUF=0 wiring, where the
-      // two are the same port).
-      .i_cache_store_data(sq_wr_data),
-      .i_cache_store_strb(sq_cache_store_writethrough ? sq_wr_byte_en : '0),
+      // The router port's write beat (a drain or the SQ's own write) with its
+      // registered write-through permission (the proof above checks the
+      // STORE_WBUF=0 wiring, where both come from the SQ).
+      .i_cache_invalidate_valid(l0_inv_valid),
+      .i_cache_invalidate_addr(l0_inv_addr),
+      .i_cache_invalidate_index_lo(l0_inv_index_lo),
+      .i_cache_invalidate_block(l0_inv_block),
+      .i_cache_store_data(o_sq_mem_write_data),
+      .i_cache_store_strb(l0_store_writethrough ? o_sq_mem_write_byte_en : '0),
 `endif
 
 `ifdef L0_STORE_BOUNDARY_PROOF
@@ -5342,7 +5358,11 @@ module tomasulo_wrapper #(
   if (STORE_WBUF) begin : gen_store_wbuf
     logic wbuf_empty;
     logic [$clog2(riscv_pkg::StoreWbufDepth+1)-1:0] wbuf_count_raw;
-    store_wbuf u_wbuf (
+    logic [2:0] wbuf_drain_index_lo;
+    logic wbuf_drain_writethrough;
+    store_wbuf #(
+        .L0_HASH_LSB(L0_HASH ? 3 + $clog2(L0_CACHE_DEPTH) : 0)
+    ) u_wbuf (
         .i_clk,
         .i_rst_n,
         .i_sq_write_en        (sq_wr_en),
@@ -5385,8 +5405,22 @@ module tomasulo_wrapper #(
         .i_lq_launch_blocked  (lq_mem_launch_blocked),
         .o_empty              (wbuf_empty),
         .o_count              (wbuf_count_raw),
-        .o_drain_write        (wbuf_drain_write)
+        .o_drain_write        (wbuf_drain_write),
+        .o_drain_index_lo     (wbuf_drain_index_lo),
+        .o_drain_writethrough (wbuf_drain_writethrough)
     );
+    // A drain, or the SQ's own pulse: a pass-through write (the buffer is
+    // empty) or a Zicbom pulse (no write on the SQ port). An absorbed write
+    // reaches the L0 when it drains.
+    assign l0_inv_valid = wbuf_drain_write ||
+        (sq_cache_invalidate_valid &&
+         !(sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio));
+    assign l0_inv_addr = wbuf_drain_write ? o_sq_mem_write_addr : sq_cache_invalidate_addr;
+    assign l0_inv_index_lo = wbuf_drain_write ? wbuf_drain_index_lo :
+        sq_cache_invalidate_index_lo;
+    assign l0_inv_block = wbuf_drain_write ? o_coherent_write_zero : sq_cache_invalidate_block;
+    assign l0_store_writethrough = wbuf_drain_write ? wbuf_drain_writethrough :
+        sq_cache_store_writethrough;
     assign wbuf_count = 3'(wbuf_count_raw);
     // A store in the buffer is older than every load in the LQ: the SQ's
     // result wins when it matches (its stores are younger), else the buffer's.
@@ -5420,6 +5454,11 @@ module tomasulo_wrapper #(
     assign lq_sq_empty = o_sq_empty;
     assign wbuf_drain_write = 1'b0;
     assign wbuf_count = '0;
+    assign l0_inv_valid = sq_cache_invalidate_valid;
+    assign l0_inv_addr = sq_cache_invalidate_addr;
+    assign l0_inv_index_lo = sq_cache_invalidate_index_lo;
+    assign l0_inv_block = sq_cache_invalidate_block;
+    assign l0_store_writethrough = sq_cache_store_writethrough;
     logic unused_wbuf;
     assign unused_wbuf = ^{lq_mem_launch_blocked, wbuf_forward};
   end

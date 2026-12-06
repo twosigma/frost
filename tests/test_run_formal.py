@@ -1805,6 +1805,12 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "store_wbuf.sby",
+        "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
+        "pending coverage and the L1D credit contract",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "sq_next_same.sby",
         "Store-queue sent bits and same-sector claim match the reference updates",
         tasks=("bmc", "bmc_cpu"),
