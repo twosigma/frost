@@ -4047,6 +4047,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Store-queue allocation, forwarding, committed writes, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
+    "store_wbuf": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
+        hdl_toplevel_module="store_wbuf",
+        description="Post-commit write buffer: merging, drain contract, forwarding and "
+        "per-byte order against a byte model",
+    ),
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
         hdl_toplevel_module="store_queue",

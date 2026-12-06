@@ -75,7 +75,11 @@ module tomasulo_wrapper #(
     parameter int unsigned VLEN = 256,
     // The LQ registers its same-sector matches from the coherent L1D's store
     // pushes and atomic state; cpu_ooo, which supplies both, enables it.
-    parameter bit REGISTERED_SECTOR_MATCH = 1'b0
+    parameter bit REGISTERED_SECTOR_MATCH = 1'b0,
+    // Committed cached stores leave the SQ into the coalescing post-commit
+    // write buffer (store_wbuf), which owns the cached write port to the
+    // router; cpu_ooo enables it with the coherent hierarchy.
+    parameter bit STORE_WBUF = 1'b0
 ) (
     // Coherent store ownership and selected atomic context.
     input logic i_coherent_store_pending = 1'b0,
@@ -1686,6 +1690,26 @@ module tomasulo_wrapper #(
   riscv_pkg::mem_size_e sq_check_size;
   logic sq_all_older_addrs_known;
   riscv_pkg::sq_forward_result_t sq_forward;
+  // The SQ's own forwarding result, and the write buffer's beside it.
+  riscv_pkg::sq_forward_result_t sq_forward_sq, wbuf_forward;
+
+  // The SQ's registered write port. With STORE_WBUF the write buffer takes it
+  // and drives the o_sq_mem_write_* port; otherwise they are the same.
+  logic sq_wr_en;
+  logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
+  logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
+  logic [riscv_pkg::MemStrbBits-1:0] sq_wr_byte_en;
+  logic sq_wr_buffered, sq_wr_is_mmio, sq_wr_is_cached;
+  riscv_pkg::mem_size_e sq_wr_size;
+  logic sq_wr_done, sq_wr_error;
+  logic sq_wr_sc, sq_wr_zero, sq_wr_more, sq_wr_next_same;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_wr_tag;
+  logic sq_store_ready, sq_store_pending;
+  // The LQ's "no older store" shortcut needs the write buffer empty too.
+  logic lq_sq_empty;
+  logic lq_mem_launch_blocked;
+  logic wbuf_drain_write;
+  logic [2:0] wbuf_count;
 
   logic lq_full_exact;
   logic lq_full_for_2_exact;
@@ -1730,7 +1754,7 @@ module tomasulo_wrapper #(
   logic reservation_snoop_invalidate;
   assign reservation_snoop_invalidate = sq_cache_invalidate_valid &&
       lq_reservation_valid &&
-      !(o_coherent_write_sc && o_sq_mem_write_is_cached) &&
+      !(sq_wr_sc && sq_wr_is_cached) &&
       ((sq_cache_invalidate_addr[riscv_pkg::XLEN-1:6] ==
         lq_reservation_addr[riscv_pkg::XLEN-1:6]) &&
        (sq_cache_invalidate_block ||
@@ -4527,7 +4551,7 @@ module tomasulo_wrapper #(
       .i_reservation_snoop_invalidate(reservation_snoop_invalidate),
 
       // SQ empty / committed-empty (for issue gating)
-      .i_sq_empty(o_sq_empty),
+      .i_sq_empty(lq_sq_empty),
       .i_sq_committed_empty(sq_committed_empty_lq),
       .i_trap_misaligned_accesses(i_trap_misaligned_accesses),
 
@@ -4546,8 +4570,16 @@ module tomasulo_wrapper #(
       .i_cache_invalidate_addr(sq_cache_invalidate_addr),
       .i_cache_invalidate_index_lo(sq_cache_invalidate_index_lo),
       .i_cache_invalidate_block(sq_cache_invalidate_block),
+`ifdef L0_STORE_BOUNDARY_PROOF
       .i_cache_store_data(o_sq_mem_write_data),
       .i_cache_store_strb(sq_cache_store_writethrough ? o_sq_mem_write_byte_en : '0),
+`else
+      // The SQ's own registered write beat, with its registered write-through
+      // permission (the proof above checks the STORE_WBUF=0 wiring, where the
+      // two are the same port).
+      .i_cache_store_data(sq_wr_data),
+      .i_cache_store_strb(sq_cache_store_writethrough ? sq_wr_byte_en : '0),
+`endif
 
 `ifdef L0_STORE_BOUNDARY_PROOF
       .o_port_valid, .o_port_addr, .o_port_block, .o_port_data, .o_port_strb(effective_store_strb)
@@ -4596,6 +4628,7 @@ module tomasulo_wrapper #(
 
       // bus_blocked sub-bucket decomposition
       .o_head_load_bb_bus_busy         (lq_head_load_bb_bus_busy),
+      .o_mem_launch_blocked            (lq_mem_launch_blocked),
       .o_head_load_bb_sq_wait          (lq_head_load_bb_sq_wait),
       .o_head_load_bb_staging          (lq_head_load_bb_staging),
       .o_head_load_bbs_other_in_staging(lq_head_load_bbs_other_in_staging),
@@ -5157,20 +5190,20 @@ module tomasulo_wrapper #(
       // local re-checks are redundant (see the parameter comment).
       .TRUST_DISPATCH_VALID(1'b1)
   ) u_sq (
-      .i_coherent_store_pending(i_coherent_store_pending),
-      .i_coherent_store_ready(i_coherent_store_ready),
+      .i_coherent_store_pending(sq_store_pending),
+      .i_coherent_store_ready(sq_store_ready),
       .i_coherent_sc_pending(i_coherent_sc_pending),
       .i_coherent_sc_tag(o_coherent_sc_tag),
-      .o_coherent_write_sc(o_coherent_write_sc),
-      .o_coherent_write_zero(o_coherent_write_zero),
+      .o_coherent_write_sc(sq_wr_sc),
+      .o_coherent_write_zero(sq_wr_zero),
       .o_cmo_valid(o_cmo_valid),
       .o_cmo_kind(o_cmo_kind),
       .o_cmo_addr(o_cmo_addr),
       .i_cmo_ready(i_cmo_ready),
       .i_cmo_done(i_cmo_done),
-      .o_coherent_write_more(o_coherent_write_more),
-      .o_coherent_next_same(o_coherent_next_same),
-      .o_coherent_write_tag(o_coherent_sq_write_tag),
+      .o_coherent_write_more(sq_wr_more),
+      .o_coherent_next_same(sq_wr_next_same),
+      .o_coherent_write_tag(sq_wr_tag),
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
 
@@ -5232,10 +5265,11 @@ module tomasulo_wrapper #(
       .i_sq_check_rob_tag        (sq_check_rob_tag),
       .i_sq_check_size           (sq_check_size),
       .o_sq_all_older_addrs_known(sq_all_older_addrs_known),
-      .o_sq_forward              (sq_forward),
+      .o_sq_forward              (sq_forward_sq),
 
       // Memory write interface (external)
 `endif
+`ifdef L0_STORE_BOUNDARY_PROOF
       .o_mem_write_en               (o_sq_mem_write_en),
       .o_mem_write_addr             (o_sq_mem_write_addr),
       .o_mem_write_data             (o_sq_mem_write_data),
@@ -5244,10 +5278,20 @@ module tomasulo_wrapper #(
       .o_mem_write_size             (o_sq_mem_write_size),
       .o_mem_write_is_mmio          (o_sq_mem_write_is_mmio),
       .o_mem_write_is_cached        (o_sq_mem_write_is_cached),
+`else
+      .o_mem_write_en               (sq_wr_en),
+      .o_mem_write_addr             (sq_wr_addr),
+      .o_mem_write_data             (sq_wr_data),
+      .o_mem_write_byte_en          (sq_wr_byte_en),
+      .o_mem_write_buffered         (sq_wr_buffered),
+      .o_mem_write_size             (sq_wr_size),
+      .o_mem_write_is_mmio          (sq_wr_is_mmio),
+      .o_mem_write_is_cached        (sq_wr_is_cached),
+`endif
 
 `ifndef L0_STORE_BOUNDARY_PROOF
-      .i_mem_write_done             (i_sq_mem_write_done),
-      .i_mem_write_error            (i_sq_mem_write_error),
+      .i_mem_write_done             (sq_wr_done),
+      .i_mem_write_error            (sq_wr_error),
       .o_uncached_store_pending,
       .i_uncached_store_shield,
       .i_head_side_effects_allowed  (!i_commit_hold && !i_backend_recovery_hold && o_head_valid),
@@ -5291,6 +5335,94 @@ module tomasulo_wrapper #(
       .o_count               (sq_count_exact),
       .o_dispatch_count      (o_sq_count)
   );
+
+  // ===========================================================================
+  // Post-commit write buffer
+  // ===========================================================================
+  if (STORE_WBUF) begin : gen_store_wbuf
+    logic wbuf_empty;
+    logic [$clog2(riscv_pkg::StoreWbufDepth+1)-1:0] wbuf_count_raw;
+    store_wbuf u_wbuf (
+        .i_clk,
+        .i_rst_n,
+        .i_sq_write_en        (sq_wr_en),
+        .i_sq_write_addr      (sq_wr_addr),
+        .i_sq_write_data      (sq_wr_data),
+        .i_sq_write_byte_en   (sq_wr_byte_en),
+        .i_sq_write_size      (sq_wr_size),
+        .i_sq_write_buffered  (sq_wr_buffered),
+        .i_sq_write_is_mmio   (sq_wr_is_mmio),
+        .i_sq_write_is_cached (sq_wr_is_cached),
+        .i_sq_write_sc        (sq_wr_sc),
+        .i_sq_write_zero      (sq_wr_zero),
+        .i_sq_write_more      (sq_wr_more),
+        .i_sq_write_tag       (sq_wr_tag),
+        .o_sq_write_done      (sq_wr_done),
+        .o_sq_write_error     (sq_wr_error),
+        .o_sq_store_ready     (sq_store_ready),
+        .o_sq_store_pending   (sq_store_pending),
+        .i_l1d_store_ready    (i_coherent_store_ready),
+        .i_l1d_store_pending  (i_coherent_store_pending),
+        .o_write_en           (o_sq_mem_write_en),
+        .o_write_addr         (o_sq_mem_write_addr),
+        .o_write_data         (o_sq_mem_write_data),
+        .o_write_byte_en      (o_sq_mem_write_byte_en),
+        .o_write_size         (o_sq_mem_write_size),
+        .o_write_buffered     (o_sq_mem_write_buffered),
+        .o_write_is_mmio      (o_sq_mem_write_is_mmio),
+        .o_write_is_cached    (o_sq_mem_write_is_cached),
+        .o_write_sc           (o_coherent_write_sc),
+        .o_write_zero         (o_coherent_write_zero),
+        .o_write_more         (o_coherent_write_more),
+        .o_next_same          (o_coherent_next_same),
+        .o_write_tag          (o_coherent_sq_write_tag),
+        .i_write_done         (i_sq_mem_write_done),
+        .i_write_error        (i_sq_mem_write_error),
+        .i_check_capture_valid(sq_check_capture_valid),
+        .i_check_addr         (sq_check_addr),
+        .i_check_size         (sq_check_size),
+        .o_forward            (wbuf_forward),
+        .i_lq_launch_blocked  (lq_mem_launch_blocked),
+        .o_empty              (wbuf_empty),
+        .o_count              (wbuf_count_raw),
+        .o_drain_write        (wbuf_drain_write)
+    );
+    assign wbuf_count = 3'(wbuf_count_raw);
+    // A store in the buffer is older than every load in the LQ: the SQ's
+    // result wins when it matches (its stores are younger), else the buffer's.
+    assign sq_forward.match = sq_forward_sq.match || wbuf_forward.match;
+    assign sq_forward.can_forward = sq_forward_sq.match ? sq_forward_sq.can_forward :
+        wbuf_forward.can_forward;
+    assign sq_forward.data = sq_forward_sq.match ? sq_forward_sq.data : wbuf_forward.data;
+    assign lq_sq_empty = o_sq_empty && wbuf_empty;
+    logic unused_wbuf;
+    assign unused_wbuf = sq_wr_next_same;
+  end else begin : gen_no_store_wbuf
+    assign o_sq_mem_write_en = sq_wr_en;
+    assign o_sq_mem_write_addr = sq_wr_addr;
+    assign o_sq_mem_write_data = sq_wr_data;
+    assign o_sq_mem_write_byte_en = sq_wr_byte_en;
+    assign o_sq_mem_write_size = sq_wr_size;
+    assign o_sq_mem_write_buffered = sq_wr_buffered;
+    assign o_sq_mem_write_is_mmio = sq_wr_is_mmio;
+    assign o_sq_mem_write_is_cached = sq_wr_is_cached;
+    assign o_coherent_write_sc = sq_wr_sc;
+    assign o_coherent_write_zero = sq_wr_zero;
+    assign o_coherent_write_more = sq_wr_more;
+    assign o_coherent_next_same = sq_wr_next_same;
+    assign o_coherent_sq_write_tag = sq_wr_tag;
+    assign sq_wr_done = i_sq_mem_write_done;
+    assign sq_wr_error = i_sq_mem_write_error;
+    assign sq_store_ready = i_coherent_store_ready;
+    assign sq_store_pending = i_coherent_store_pending;
+    assign sq_forward = sq_forward_sq;
+    assign wbuf_forward = '0;
+    assign lq_sq_empty = o_sq_empty;
+    assign wbuf_drain_write = 1'b0;
+    assign wbuf_count = '0;
+    logic unused_wbuf;
+    assign unused_wbuf = ^{lq_mem_launch_blocked, wbuf_forward};
+  end
 
   // ===========================================================================
   // FP Shim: FP_RS issue -> fp_engine (every FP compute operation) ->
@@ -5648,7 +5780,9 @@ module tomasulo_wrapper #(
           .i_sq_check_valid(sq_check_valid),
           .i_sq_all_older_addrs_known(sq_all_older_addrs_known),
           .i_sq_committed_empty(sq_committed_empty),
-          .i_o_sq_mem_write_en(o_sq_mem_write_en),
+          .i_o_sq_mem_write_en(sq_wr_en),
+          .i_wbuf_drain_write(wbuf_drain_write),
+          .i_wbuf_count(wbuf_count),
           .i_o_lq_mem_read_en(o_lq_mem_read_en),
           .i_o_rob_count(o_rob_count),
           .i_o_lq_count(o_lq_count),
@@ -5697,7 +5831,7 @@ module tomasulo_wrapper #(
           lq_head_load_bb_bus_busy, lq_head_load_bb_sq_wait, lq_head_load_bb_staging,
           lq_head_load_bbs_other_in_staging, lq_head_load_bbs_launch_gated,
           lq_head_load_bbs_capture_gap, int_rs_head_in_rs, int_rs_head_rs_ready,
-          int_rs_head_in_stage2
+          int_rs_head_in_stage2, wbuf_drain_write, wbuf_count
       };
     end
   endgenerate

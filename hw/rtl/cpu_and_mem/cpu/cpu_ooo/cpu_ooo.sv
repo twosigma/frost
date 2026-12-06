@@ -2817,7 +2817,9 @@ module cpu_ooo #(
       .INT_RS_DEPTH(INT_RS_DEPTH),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
-      .REGISTERED_SECTOR_MATCH(1'b1)
+      .REGISTERED_SECTOR_MATCH(1'b1),
+      // The post-commit write buffer needs the coherent L1D's store contract.
+      .STORE_WBUF(CACHE_NORMAL_MEMORY && CMO_HOME && riscv_pkg::NormalStoreWbuf)
   ) u_tomasulo (
       .i_coherent_store_pending(i_coherent_store_pending),
       .i_coherent_store_ready(i_coherent_store_ready),

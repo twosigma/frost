@@ -353,6 +353,9 @@ module load_queue #(
     // Partition o_head_load_bus_blocked in priority order. With the same external
     // head_wait_mem_load && !o_mem_outstanding gate, their sum equals the parent.
     output logic o_head_load_bb_bus_busy,  // i_mem_bus_busy = 1
+    // A staged load is ready to launch and the memory port is busy (the
+    // post-commit write buffer yields the port to loads on this hint).
+    output logic o_mem_launch_blocked,
     output logic o_head_load_bb_sq_wait,  // in sq_check stage but !sq_check_phase2
     output logic o_head_load_bb_staging,  // catch-all (pre-sq_check capture, drop-pending, etc.)
     // Staging catch-all sub-decomposition (partitions o_head_load_bb_staging):
@@ -3239,6 +3242,7 @@ module load_queue #(
   // retain trackers until their responses drain.
   assign launch_mem_issue = !i_flush_en && !i_flush_all && !i_mem_bus_busy && stage_mem_issue &&
       !cached_launch_hold_q;
+  assign o_mem_launch_blocked = stage_mem_issue && i_mem_bus_busy;
   // The memory issue port carries the same launch with the L0 hit selecting
   // between values prepared without it, so the hit reaches the router
   // through one LUT. The hit value adds only the fast path's own conditions,
