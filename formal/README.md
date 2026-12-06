@@ -2426,7 +2426,7 @@ that report the same defect earlier are removed from that run. In
 meets the write's edge; beat 0's next register and cover bits kept through
 `VMU_ST_CAP`, so beat 1 of a two-register sector reads early; identity
 ranges recorded without `vd`; a window test that drops load windows starting
-after the store sector's; the first store sector's window test kept for the
+before the store sector's; the first store sector's window test kept for the
 next sector; a load identity pending only until its response arrives, so
 the store reads before the writeback writes its bytes (all six
 `p_gather_after_pending_write`); a load identity pending only once its
