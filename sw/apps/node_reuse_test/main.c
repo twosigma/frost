@@ -20,18 +20,19 @@
  * memset (four full 64-byte lines), copies a parent node into it with
  * memcpy's load-then-store groups, and reads it back; a free writes a new free
  * pointer. cbo.zero (clear_page), node rewrites and partial stores mix in. The
- * nodes lie 512 KiB apart, so every node maps onto the same L1D and L2 sets
- * and the lines are evicted and refilled between uses. A shadow copy in other
+ * nodes use distinct physical tags with matching hashed L2 sets, so their
+ * lines are evicted and refilled between uses. A shadow copy in other
  * sets models every byte; every load is checked against it.
  */
 #include <stdint.h>
 
+#include "cache_evict.h"
 #include "uart.h"
 
 #define NODES 16u
 #define NODE_BYTES 256u
 #define NODE_BASE 0x82000000ul
-#define NODE_STRIDE 0x80000ul
+#define NODE_STRIDE (1ul * CACHE_L2_WAY_BYTES)
 #define SHADOW_BASE 0x81400000ul
 #ifndef NODE_OPS
 #define NODE_OPS 2500u
@@ -61,7 +62,7 @@ static volatile uint64_t *node(uint32_t n)
 #else
 static volatile uint64_t *node(uint32_t n)
 {
-    return (volatile uint64_t *) (NODE_BASE + NODE_STRIDE * n);
+    return (volatile uint64_t *) cache_l2_alias(NODE_BASE, NODE_BASE + NODE_STRIDE * n);
 }
 #endif
 
