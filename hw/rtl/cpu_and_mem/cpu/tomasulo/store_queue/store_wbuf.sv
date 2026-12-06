@@ -45,7 +45,7 @@ module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
     // The youngest entry stays open for merging until it has been idle for
     // GATHER cycles (or another entry is behind it).
-    parameter int unsigned GATHER = 4,
+    parameter int unsigned GATHER = 1,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,
     // The LQ L0's index fold (store_queue L0_HASH_LSB): o_drain_index_lo.

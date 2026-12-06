@@ -256,7 +256,7 @@ permission or line state.
   seals the entry, and the entry frees on the L1D's done for its last write.
   `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
   next write. The youngest entry stays open while stores still merge into it
-  (until four idle cycles). The buffer yields the port for a cycle after a
+  (until one idle cycle). The buffer yields the port for a cycle after a
   staged load found it busy (`load_queue` `o_mem_launch_blocked`), unless it
   holds three or more entries, its drain entry has waited 16 cycles, or a load
   waits on it; the last two drain even an open youngest entry. Each drain
