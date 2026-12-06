@@ -274,7 +274,7 @@ is an illegal instruction (`mcause` 2, `mtval` the instruction's bits).
 | `mcounteren`, `scounteren` | CY, TM, IR and HPM3..10 occupy bits 10:0; bits 31:11 read zero and ignore writes. Both reset to `0x7ff`. |
 | `mcountinhibit` (0x320) | CY (bit 0), IR (bit 2), and HPM3..10 (bits 10:3) inhibit their counters. TM and bits 31:11 read zero. |
 | `mcycle` (0xB00), `minstret` (0xB02) | Accept full 64-bit M-mode writes |
-| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
+| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); with the profiling counters, every counter also accepts `0x100 + index` (see [Profiling events through perf](#profiling-events-through-perf)); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
 | `mhpmcounter11`-`31`, `mhpmevent11`-`31` | Machine-mode reads return zero and writes are ignored. |
 | `hpmcounter3`-`10` (0xC03-0xC0A) | Read-only aliases, gated by counter enables in S/U modes. |
 | `hpmcounter11`-`31` (0xC0B-0xC1F) | Read-only zero in M-mode; accesses raise illegal instruction on writes or below M-mode (`mcounteren` bits 11..31 are hardwired zero). |
@@ -353,6 +353,39 @@ The cache observer and `cpu_ooo` each register the refill pulse before the
 CSR logic samples it. Privilege filtering uses the hart's mode at that
 sample, including for DMA traffic. A refill caused before a privilege
 transition can therefore count in the mode after the transition.
+
+### Profiling events through perf
+
+A build with the profiling counters (`build.py --perf-counters`,
+`PERF_COUNTERS=1`) also counts its single-pulse profiling events on
+`mhpmcounter3`-`10`: raw selector `0x100 + index`, with the index from the
+[counter reference](../hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/README.md#profiling-events-on-the-hpm-counters),
+on any of the eight counters, with the usual overflow and privilege
+filtering. The DTB's `riscv,raw-event-to-mhpmcounters` maps the whole range
+with one masked entry (`<0x0 0x100 0xffffffff 0xffffff00 0x7f8>`), and the
+generic events map onto them:
+
+| perf event | SBI event | mhpmevent | Counts |
+|---|---|---|---|
+| `stalled-cycles-frontend` | `0x8` | `0x102` | Front-end bubble cycles (profiling index 2) |
+| `stalled-cycles-backend` | `0x9` | `0x101` | Dispatch stall cycles (index 1) |
+| `L1-icache-loads` | `0x10008` | `0x16a` | L1I accesses (index 106) |
+| `LLC-loads` | `0x10010` | `0x172` | L2 accesses (index 114) |
+| `L1-dcache-load-misses` | `0x10001` | `7` | L1D permission misses (counter 7; includes stores) |
+
+FROST's `mvendorid` and `marchid` read zero, so the kernel's perf JSON event
+tables cannot key on them; the events have no names in `perf list`, and
+`perf stat -e r1NN` counts them by code, for example:
+
+```sh
+perf stat -e cycles,instructions,stalled-cycles-frontend,stalled-cycles-backend -- ./app
+perf stat -e r102,r101,r112,r12a,r12e,r16c,r174 -- ./app
+perf stat -a -e r100,r120,r117,r118 -- sleep 5
+```
+
+Named events need a registered `marchid` and a `tools/perf/pmu-events/arch/riscv`
+entry. Without the profiling counters the codes, and the two stall events,
+count zero.
 
 HPM storage and event counting are independent of the optional profiling
 counters. `frost_stress --counters` counts a child process
