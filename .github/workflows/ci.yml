@@ -2256,12 +2256,13 @@ jobs:
             budget_convention: allowances
             pytest_filter: csr_file_vector_bmc
             timeout_minutes: 280
-          # Two-context FP ownership and FP/VMU overlap proofs and covers
-          # (2,700 s of allowances plus 600 s of setup stay below 80% of 75 minutes).
+          # Two-context FP ownership and FP/VMU overlap proofs, covers, and
+          # negative mutation (3,420 s of allowances plus 600 s of setup stay
+          # below 80% of 90 minutes).
           - shard: Vector floating-point contexts
             budget_convention: allowances
             pytest_filter: vec_fp_contexts or vec_fp_mem_overlap
-            timeout_minutes: 75
+            timeout_minutes: 90
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
           # of each job limit: 218 minutes in 290, 80 minutes in 120, and 115
@@ -2620,6 +2621,7 @@ jobs:
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
+            tests/test_vec_fp_mem_overlap_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2636,6 +2638,7 @@ jobs:
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
+            tests/test_vec_fp_mem_overlap_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks
