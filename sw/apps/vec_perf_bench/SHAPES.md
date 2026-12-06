@@ -1,13 +1,10 @@
 # FP software shape measurements
 
-**Ready:** Both retained FP software methods strictly beat scalar at VLEN
-128, 256, and 512, and replace the vector implementations (`gemm_v` and
-`softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in `vec_perf_bench`
-while preserving the exact scalar functions (`gemm_s` and `softmax_s`) and
-original image layout via `.vstr_early.fp`. The four variants that remained
-slower than scalar at one or more widths (`gemv_f32_8x64_tile4`,
-`softmax_poly6_f32_n64_hoist`, `layernorm_f32_n64_hoist`, and
-`layernorm_f32_n64_group16`) are dropped from both the bench rows and source.
+Two FP software methods are the vector implementations (`gemm_v` and
+`softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in
+`vec_perf_bench`, and both beat scalar at VLEN 128, 256 and 512. The scalar
+functions (`gemm_s` and `softmax_s`) and the image layout (`.vstr_early.fp`)
+are unchanged.
 
 `gemm_f32_tile4` scales LMUL to `e32, m2` at VLEN 128 (`vlenb < 32`) so all
 eight columns fit in one vector strip while retaining the four-row loop and
