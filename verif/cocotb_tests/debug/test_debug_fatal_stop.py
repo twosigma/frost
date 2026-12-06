@@ -56,6 +56,7 @@ from cocotb_tests.debug.jtag_dtm import (
     load,
     store,
 )
+from cocotb_tests.cache.l2_index import l2_alias
 from cocotb_tests.debug.test_debug import _reset
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
@@ -72,24 +73,14 @@ BANNER_FATAL = "<<EXPECT_FATAL>>"
 # The last check before the banner: the hart is still a few thousand cycles
 # from the store and evictions that end in the stop.
 LAST_CHECK = "[PASS] other-claims"
-# memerr_test's faulting line and the stride that evicts it from the L2 set.
+# memerr_test's faulting line and physical-tag stride for its eviction aliases.
 WRITE_ERROR_LINE = 0x82000000
-L2_SET_STRIDE = 2 << 20
-EVICT_LINES = 8
+L2_TAG_STRIDE = 2 << 20
+EVICT_LINES = 9
 DMSTATUS_ANYUNAVAIL = 1 << 12
 DMSTATUS_ANYRUNNING = 1 << 10
 DMSTATUS_ANYHALTED = 1 << 8
 S0, S1, T0 = 8, 9, 5
-
-
-def lui(rd: int, imm20: int) -> int:
-    """Encode ``lui rd, imm20``."""
-    return (imm20 << 12) | (rd << 7) | 0x37
-
-
-def add(rd: int, rs1: int, rs2: int) -> int:
-    """Encode ``add rd, rs1, rs2``."""
-    return (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x33
 
 
 def _unavailable(status: int) -> bool:
@@ -263,14 +254,15 @@ async def test_debug_fatal_stop(dut: Any) -> None:
         await dm.write_gpr(S0, WRITE_ERROR_LINE)
         await dm.write_gpr(S1, 0x5A5A5A5A5A5A5A5A)
         await dm.exec_progbuf([store(S1, S0, 8)])
-        # Three runs of three dependent loads, one set stride apart: nine
-        # lines that map to the faulting line's L2 set evict it.
-        assert L2_SET_STRIDE == 0x200 << 12 and EVICT_LINES <= 9
-        evict = [lui(T0, 0x200)]
-        for _ in range(3):
-            evict += [add(S0, S0, T0), load(S1, S0, 8)]
-        for _ in range(3):
-            await dm.exec_progbuf(evict)
+        # Distinct physical tags with matching hashed sets evict the line.
+        # Each completed program-buffer load orders the following alias.
+        cache_bytes = int(dut.L2_CACHE_BYTES.value)
+        for line in range(1, EVICT_LINES + 1):
+            alias = l2_alias(
+                WRITE_ERROR_LINE, WRITE_ERROR_LINE + line * L2_TAG_STRIDE, cache_bytes
+            )
+            await dm.write_gpr(S0, alias)
+            await dm.exec_progbuf([load(S1, S0, 8)])
     except DebugError as err:
         assert f"cmderr {CMDERR_HALT_RESUME}" in str(err), str(err)
         await dm.clear_cmderr()

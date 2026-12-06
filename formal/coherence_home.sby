@@ -229,6 +229,7 @@ pfcover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 dispatch_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv

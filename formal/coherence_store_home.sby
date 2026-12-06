@@ -159,6 +159,7 @@ cover_siblings: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_rows: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_store_home_formal.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_pkg.sv

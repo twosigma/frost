@@ -510,7 +510,7 @@ module coherence_home_control_harness #(
                 f_w4_ram[home.array.o_resp_way][home.array.set_q][27:26]);
         assert (home.array.o_resp_addr[31:6] ==
                 f_w4_ram[home.array.o_resp_way][home.array.set_q][25:0]);
-        assert (home.array.o_resp_addr[5] == home.array.set_q);
+        assert (home.array.l2_set(home.array.o_resp_addr) == home.array.set_q);
         if (home.array.o_resp_hit) begin
           assert (f_w4_ram[home.array.o_resp_way][home.array.set_q][27:26] != 2'b0);
           assert (f_w4_ram[home.array.o_resp_way][home.array.set_q][25:0] == home.array.tag_q);
@@ -523,45 +523,65 @@ module coherence_home_control_harness #(
       for (int engine = 0; engine < 2; engine++) begin
         if (home.f_engine_pinned[engine]) begin
           assert (home.array.phase_q != W4ArrInit && home.array.phase_q != W4ArrInitDrain);
-          assert (f_w4_ram[home.engine_way[engine]][home.engine_addr[engine][5]][27:26] != 2'b0);
-          assert (f_w4_ram[home.engine_way[engine]][home.engine_addr[engine][5]][25:0] ==
-                  home.engine_addr[engine][31:6]);
+          assert (f_w4_ram[home.engine_way[engine]][home.array.l2_set(
+              home.engine_addr[engine]
+          )][27:26] != 2'b0);
+          assert (f_w4_ram[home.engine_way[engine]][home.array.l2_set(
+              home.engine_addr[engine]
+          )][25:0] == home.engine_addr[engine][31:6]);
         end
       end
       for (int put = 0; put < 2; put++) begin
         assert (int'(home.put_phase_q[put]) <= 6);
         if (home.put_phase_q[put] == 3'd3 || home.put_phase_q[put] == 3'd4) begin
           assert (home.array.phase_q != W4ArrInit && home.array.phase_q != W4ArrInitDrain);
-          assert (f_w4_ram[home.put_way_q[put]][home.put_addr[put][5]][27:26] != 2'b0);
-          assert (f_w4_ram[home.put_way_q[put]][home.put_addr[put][5]][25:0] ==
-                  home.put_addr[put][31:6]);
+          assert (f_w4_ram[home.put_way_q[put]][home.array.l2_set(
+              home.put_addr[put]
+          )][27:26] != 2'b0);
+          assert (f_w4_ram[home.put_way_q[put]][home.array.l2_set(
+              home.put_addr[put]
+          )][25:0] == home.put_addr[put][31:6]);
         end
       end
       if (home.update_request_valid && home.update_request.tag_write) begin
         if (home.update_request.state != 2'b0) begin
           for (int w = 0; w < 4; w++)
           if (w != int'(home.update_request.way))
-            assert (!(f_w4_ram[w][home.update_request.addr[5]][27:26] != 2'b0 &&
-                        f_w4_ram[w][home.update_request.addr[5]][25:0] ==
-                        home.update_request.addr[31:6]));
+            assert (!(f_w4_ram[w][home.array.l2_set(
+                home.update_request.addr
+            )][27:26] != 2'b0 && f_w4_ram[w][home.array.l2_set(
+                home.update_request.addr
+            )][25:0] == home.update_request.addr[31:6]));
         end
         for (int engine = 0; engine < 2; engine++)
         if (home.f_engine_pinned[engine] &&
               home.update_request.way == home.engine_way[engine] &&
-              home.update_request.addr[5] == home.engine_addr[engine][5])
+              home.array.l2_set(
+                home.update_request.addr
+            ) == home.array.l2_set(
+                home.engine_addr[engine]
+            ))
           assert (home.update_request.state != 2'b0 &&
                     home.update_request.addr[31:6] == home.engine_addr[engine][31:6]);
         for (int put = 0; put < 2; put++)
         if ((home.put_phase_q[put] == 3'd3 || home.put_phase_q[put] == 3'd4) &&
               home.update_request.way == home.put_way_q[put] &&
-              home.update_request.addr[5] == home.put_addr[put][5])
+              home.array.l2_set(
+                home.update_request.addr
+            ) == home.array.l2_set(
+                home.put_addr[put]
+            ))
           assert (home.update_request.state != 2'b0 &&
                     home.update_request.addr[31:6] == home.put_addr[put][31:6]);
         for (int fill = 0; fill < FILLS; fill++)
         if ((home.fill_phase_q[fill] == W4FillInstallWait ||
                home.fill_phase_q[fill] == W4FillReady) &&
               home.update_request.way == home.fill_way_q[fill] &&
-              home.update_request.addr[5] == home.fill_addr_q[fill][5])
+              home.array.l2_set(
+                home.update_request.addr
+            ) == home.array.l2_set(
+                home.fill_addr_q[fill]
+            ))
           assert (home.update_request.state != 2'b0 &&
                     home.update_request.addr[31:6] == home.fill_addr_q[fill][31:6]);
       end
@@ -569,7 +589,11 @@ module coherence_home_control_harness #(
         assert (int'(home.fill_phase_q[fill]) <= 11);
         if (home.fill_phase_q[fill] != W4FillFree) begin
           assert (home.array.phase_q != W4ArrInit && home.array.phase_q != W4ArrInitDrain);
-          assert (home.fill_old_addr_q[fill][5] == home.fill_addr_q[fill][5]);
+          assert (home.array.l2_set(
+              home.fill_old_addr_q[fill]
+          ) == home.array.l2_set(
+              home.fill_addr_q[fill]
+          ));
           if (home.fill_cmo_q[fill]) begin
             assert (home.fill_phase_q[fill] != 4'd5 && home.fill_phase_q[fill] != 4'd6 &&
                     home.fill_phase_q[fill] != W4FillInstallWait &&
@@ -581,23 +605,33 @@ module coherence_home_control_harness #(
               home.fill_phase_q[fill] != W4FillInstallWait &&
               home.fill_phase_q[fill] != W4FillReady &&
               home.fill_phase_q[fill] != 4'd9) begin
-            if (f_w4_ram[home.fill_way_q[fill]][home.fill_addr_q[fill][5]][27:26] != 2'b0) begin
+            if (f_w4_ram[home.fill_way_q[fill]][home.array.l2_set(
+                    home.fill_addr_q[fill]
+                )][27:26] != 2'b0) begin
               if (home.fill_cmo_q[fill])
-                assert (f_w4_ram[home.fill_way_q[fill]][home.fill_addr_q[fill][5]][25:0] ==
-                        home.fill_addr_q[fill][31:6]);
+                assert (f_w4_ram[home.fill_way_q[fill]][home.array.l2_set(
+                    home.fill_addr_q[fill]
+                )][25:0] == home.fill_addr_q[fill][31:6]);
                 else
                   assert (home.fill_victim_q[fill] &&
-                        f_w4_ram[home.fill_way_q[fill]][home.fill_addr_q[fill][5]][25:0] ==
-                        home.fill_old_addr_q[fill][31:6]);
+                        f_w4_ram[home.fill_way_q[fill]][home.array.l2_set(
+                      home.fill_addr_q[fill]
+                  )][25:0] == home.fill_old_addr_q[fill][31:6]);
             end
             for (int engine = 0; engine < 2; engine++)
             if (home.f_engine_pinned[engine])
-              assert (!(home.fill_way_q[fill] == home.engine_way[engine] &&
-                          home.fill_addr_q[fill][5] == home.engine_addr[engine][5]));
+              assert (!(home.fill_way_q[fill] == home.engine_way[engine] && home.array.l2_set(
+                  home.fill_addr_q[fill]
+              ) == home.array.l2_set(
+                  home.engine_addr[engine]
+              )));
             for (int put = 0; put < 2; put++)
             if (home.put_phase_q[put] == 3'd3 || home.put_phase_q[put] == 3'd4)
-              assert (!(home.fill_way_q[fill] == home.put_way_q[put] &&
-                          home.fill_addr_q[fill][5] == home.put_addr[put][5]));
+              assert (!(home.fill_way_q[fill] == home.put_way_q[put] && home.array.l2_set(
+                  home.fill_addr_q[fill]
+              ) == home.array.l2_set(
+                  home.put_addr[put]
+              )));
           end
         end
         if (home.fill_phase_q[fill] != W4FillFree && !home.fill_cmo_q[fill] &&
@@ -605,18 +639,23 @@ module coherence_home_control_harness #(
             home.fill_phase_q[fill] != W4FillReady &&
             home.fill_phase_q[fill] != 4'd9) begin
           for (int w = 0; w < 4; w++)
-          assert (!(f_w4_ram[w][home.fill_addr_q[fill][5]][27:26] != 2'b0 &&
-                      f_w4_ram[w][home.fill_addr_q[fill][5]][25:0] ==
-                      home.fill_addr_q[fill][31:6]));
+          assert (!(f_w4_ram[w][home.array.l2_set(
+              home.fill_addr_q[fill]
+          )][27:26] != 2'b0 && f_w4_ram[w][home.array.l2_set(
+              home.fill_addr_q[fill]
+          )][25:0] == home.fill_addr_q[fill][31:6]));
         end
         if (home.fill_phase_q[fill] == W4FillInstallWait ||
             home.fill_phase_q[fill] == W4FillReady) begin
-          assert (f_w4_ram[home.fill_way_q[fill]][home.fill_addr_q[fill][5]][27:26] != 2'b0);
-          assert (f_w4_ram[home.fill_way_q[fill]][home.fill_addr_q[fill][5]][25:0] ==
-                  home.fill_addr_q[fill][31:6]);
-          if (home.array.phase_q == W4ArrReply &&
-              home.array.set_q == home.fill_addr_q[fill][5] &&
-              home.array.tag_q == home.fill_addr_q[fill][31:6]) begin
+          assert (f_w4_ram[home.fill_way_q[fill]][home.array.l2_set(
+              home.fill_addr_q[fill]
+          )][27:26] != 2'b0);
+          assert (f_w4_ram[home.fill_way_q[fill]][home.array.l2_set(
+              home.fill_addr_q[fill]
+          )][25:0] == home.fill_addr_q[fill][31:6]);
+          if (home.array.phase_q == W4ArrReply && home.array.set_q == home.array.l2_set(
+                  home.fill_addr_q[fill]
+              ) && home.array.tag_q == home.fill_addr_q[fill][31:6]) begin
             assert (home.array.o_resp_hit && home.array.o_resp_way == home.fill_way_q[fill]);
           end
         end

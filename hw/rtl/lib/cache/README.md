@@ -894,6 +894,21 @@ live prefetches of its block, also on that cycle, precede every prefetch
 dispatch. Write data and byte masks follow every header by one cycle
 (`D_DATA_LATE`).
 
+The coherent L2 hashes its set index with `coherence_l2_index.svh`. For
+`S = log2(sets)`, `W = log2(ways)` and `O = log2(line bytes)`, index bit `i`
+is address bit `O+i` XOR address bit `O+2*S+W-1-i`; a bit beyond the physical
+address width contributes zero. Bits above the whole cache capacity change
+the upper set bits, spreading streams separated by a cache-sized stride.
+Addresses within one aligned capacity-sized region retain their set relationships.
+The tag remains the full physical address above `O+S`. XORing the same mask into a stored
+set recovers the physical index for queries, victims, probes and writebacks.
+Capacity, associativity and line sizes are unchanged.
+
+The home, array ports and hazards, completion pins, and L1D store-ordering
+checks use this same mapping. L1D's own tag and data arrays retain their
+original index. The prefetch agent, directory and probe engines carry
+physical line or sector addresses; they need no address translation.
+
 `coherence_home_array` has separate tag-decision, data-read and masked-update
 ports. Each request carries a response token, and the read data's valid is
 also registered per token (`o_read_valid_onehot`). With `ULTRA` and without
@@ -2055,8 +2070,9 @@ line, so line-cache configurations with the prefetcher set `L2_NUM_WAITERS=2`
 decision stage, and all L2 traffic behind it, until the fill completes.
 
 [`ddr_bench`](../../../../sw/apps/ddr_bench/) times memory-bound kernels on
-cold DDR regions, among them four streams whose lines share one set of
-each cache, with the L2's slot-full and conflict stall counts and its write
+cold DDR regions, among them four streams separated by 2 MiB. These share
+one L1D set and would share an L2 set with direct indexing; the L2 hash
+spreads them across different sets, with the L2's slot-full and conflict stall counts and its write
 costs per kernel. Separate cycle reads bracket the kernel body; both profiling
 snapshots stay outside this interval. The instruction and profiling-counter
 windows span the snapshots, including the starting snapshot's read loop.

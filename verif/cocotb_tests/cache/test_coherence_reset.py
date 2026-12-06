@@ -37,6 +37,15 @@ class ResetArray:
             os.environ.get("FROST_TEST_ARRAY_WRITE_LATENCY", str(1 + self.ultra))
         )
 
+    def row_address(self, index: int, tag: int) -> int:
+        """Choose a physical tag in one row of the selected array."""
+        physical_index = index
+        if self.home:
+            bits = self.sets.bit_length() - 1
+            for bit in range(bits):
+                physical_index ^= ((tag // self.ways >> bit) & 1) << (bits - 1 - bit)
+        return (tag * self.sets + physical_index) * self.line
+
     def get(self, name: str) -> int:
         """Sample one output."""
         return int(getattr(self.dut, name).value)
@@ -234,7 +243,7 @@ async def reset_clears_metadata_and_preserves_data(dut: Any) -> None:
                     data = await b.read(address, way) if b.home else payload
                     assert data == contents[index, way]
             for way in range(b.ways):
-                tag_address = address + (way + 1) * b.sets * b.line
+                tag_address = b.row_address(index, way + 1)
                 data = int.from_bytes(
                     bytes(
                         (index * 67 + way * 29 + byte) % 256 for byte in range(b.line)
@@ -253,11 +262,11 @@ async def reset_clears_metadata_and_preserves_data(dut: Any) -> None:
                 )
             # Touch both subtrees and the root before the populated reset.
             for way in (0, 2, 0):
-                tag_address = address + (way + 1) * b.sets * b.line
+                tag_address = b.row_address(index, way + 1)
                 assert (await b.lookup(tag_address, claim=1))[0] == 1
         # Reset on the edge after acceptance, while a pipelined write is live.
         contents[0, 0] ^= (1 << (8 * b.line)) - 1
-        await b.update(b.sets * b.line, 0, contents[0, 0], drain=False)
+        await b.update(b.row_address(0, 1), 0, contents[0, 0], drain=False)
 
 
 @cocotb.test()

@@ -145,6 +145,14 @@ module coherence_home_array_uram4_harness #(
 
   logic f_past_valid = 1'b0;
   logic f_resp_stalled_q = 1'b0;
+  // Independently invert the set mask for the observed victim tag.
+  function automatic logic [SetBits-1:0] physical_set(
+      input logic [ADDR_WIDTH-SetBits-OffsetBits-1:0] tag, input logic [SetBits-1:0] row);
+    physical_set = row;
+    for (int b = 0; b < SetBits && b + WaySelBits < ADDR_WIDTH - SetBits - OffsetBits; b++)
+    physical_set[SetBits-1-b] = row[SetBits-1-b] ^ tag[b+WaySelBits];
+  endfunction
+
   // Latch an arbitrary watched row on the initial reset edge and hold it constant.
   logic [RowBits-1:0] f_row;
 `ifdef COHERENCE_ARRAY_BYTE
@@ -197,7 +205,9 @@ module coherence_home_array_uram4_harness #(
       p_uram4_token_onehot : assert (o_resp_token_onehot == (1 << TOKEN_BITS)'(1) << o_resp_token);
       if (o_resp_valid)
         p_uram4_resp_addr :
-        assert (o_resp_addr == {o_resp_tags[o_resp_way], dut.set_q, {OffsetBits{1'b0}}});
+        assert (o_resp_addr == {o_resp_tags[o_resp_way], physical_set(
+            o_resp_tags[o_resp_way], dut.set_q
+        ), {OffsetBits{1'b0}}});
       p_uram4_no_rw_collision :
       assert (!(dut.read_fire && dut.update_fire && |i_update_mask &&
                 dut.read_row == dut.write_row));

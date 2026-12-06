@@ -18,8 +18,9 @@ A small pool of 256-byte nodes is zeroed, copied into and read back in
 random order, as the kernel's maple tree reuses slab objects: memset (full
 64-byte lines), memcpy from another node (loads interleaved with full-line
 stores), cbo.zero blocks (clear_page), partial stores and loads that run
-ahead of older stores. The nodes map onto every L1D and home set, so lines
-written in one state are evicted and reused in another. The driver keeps the
+ahead of older stores. The nodes reuse L1D sets, while background DMA nodes
+collide with their home sets. Lines written in one state are evicted and
+reused in another. The driver keeps the
 store queue's rules: stores leave in program order after every older load has
 returned, at the store queue's cadence and hints; a load reaches the L1D only
 after every older store to its dword completed. Each load checks the value
@@ -722,7 +723,9 @@ async def node_reuse(dut: Any, seed: int, ops: int, hold: bool) -> None:
         c.preload_node(node, 0x1000 * (n + 1) + seed)
     # DMA-only nodes in the same sets: DMA writes them, the CPU only reads
     # them at the end.
-    c.dma_nodes = [base + 0x10000 + NODE * n for n in range(4)]
+    c.dma_nodes = [
+        c.home_alias(base + NODE * n, base + 0x10000 + NODE * n) for n in range(4)
+    ]
     for n, node in enumerate(c.dma_nodes):
         c.preload_node(node, 0x9000 + 0x100 * n + seed)
         for offset in range(0, NODE, 8):
@@ -1033,8 +1036,8 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     page = 0x80960000
     block = page + 0x80
     head_block = 0x80F01040
-    s1_addr = head_block + 0x4000
-    s2_addr = head_block + 0x8000
+    s1_addr = c.home_alias(head_block, head_block + 0x4000)
+    s2_addr = c.home_alias(head_block, head_block + 0x8000)
     for offset in range(0, 0x140, 64):
         c.preload(page + offset, 0xA100 + offset)
     c.preload(head_block, 0xA200)
@@ -1097,7 +1100,7 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     assert (int(dut.hart.store_twin.value) >> head_idx) & 1 == 1
 
     for way in range(1, 8):
-        evict_addr = head_block + way * 0x4000
+        evict_addr = c.home_alias(head_block, head_block + way * 0x4000)
         c.preload(evict_addr, 0xA700 + way)
         agent_q = pack((2, 3), (2, 3), (4, 1), (1, 0))
         agent_req = pack(
@@ -1283,8 +1286,8 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     await c.reset()
     block = 0x80960080
     head_block = 0x80F01040
-    s1_addr = head_block + 0x4000
-    s2_addr = head_block + 0x8000
+    s1_addr = c.home_alias(head_block, head_block + 0x4000)
+    s2_addr = c.home_alias(head_block, head_block + 0x8000)
     c.preload(block, 0xA180)
     c.preload(head_block, 0xA200)
     c.preload(s1_addr, 0xA300)
@@ -1357,7 +1360,7 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     assert (int(dut.hart.store_twin.value) >> head_idx) & 1 == 1
 
     for way in range(1, 8):
-        evict_addr = head_block + way * 0x4000
+        evict_addr = c.home_alias(head_block, head_block + way * 0x4000)
         c.preload(evict_addr, 0xA700 + way)
         agent_q = pack((2, 3), (2, 3), (4, 1), (1, 0))
         agent_req = pack(
