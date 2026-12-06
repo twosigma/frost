@@ -1,6 +1,0 @@
-{
-  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_order_cover]": {
-    "seconds": 34.71,
-    "source": "local-issue-repair"
-  }
-}

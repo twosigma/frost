@@ -2500,12 +2500,12 @@ jobs:
             budget_convention: measured
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
-          # Eight standalone MEM_RS AGE_ISSUE tasks (free i_oldest_ready; wrapper ties it low),
-          # with 30-minute backstops each. Their allowances plus ten minutes of setup fit within this job.
-          - shard: Memory issue order
+          # Seven MEM_RS one-hot index-selection tasks, with 30-minute backstops each.
+          # Their allowances plus ten minutes of setup stay below 80% of this job.
+          - shard: Memory one-hot issue
             budget_convention: allowances
-            pytest_filter: rs_mem_age
-            timeout_minutes: 320
+            pytest_filter: rs_mem_onehot
+            timeout_minutes: 280
           # Each vector job reserves 600 seconds for setup and more than
           # 20% of its timeout beyond the complete task allowances.
           - shard: Scalar-vector memory boundary
@@ -2556,7 +2556,7 @@ jobs:
           - shard: Other tasks
             budget_convention: measured
             pytest_filter: >-
-              not (rs_mem_age or rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (rs_mem_onehot or rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or

@@ -49,7 +49,6 @@ def check_model(path: Path) -> None:
         "i_b2b_allow": ["1"],
         "i_b2b_allow_next": ["1"],
         "i_b2b_lane_admitted": ["0", "0"],
-        "i_oldest_ready": ["0"],
     }
     for name, bits in defaults.items():
         assert harness["netnames"][name]["bits"] == bits, name
@@ -77,7 +76,7 @@ def check_model(path: Path) -> None:
 
 
 ASSERTION_SOURCES = ("rs_int_equiv_harness.sv", "rs_int_equiv_models.sv")
-ASSERTION_IDENTITY = "32695dd217c93d062e40f00dc87afd5af5f95155e21fada5938d9f54c2dccb23"
+ASSERTION_IDENTITY = "95e4c2f8854db4b9d20a6c401924fe164623cc1e6f17e77e17d374e0430ac5fa"
 
 
 def check_config(

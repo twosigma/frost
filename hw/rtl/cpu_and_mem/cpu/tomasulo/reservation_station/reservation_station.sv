@@ -51,9 +51,10 @@ module reservation_station #(
     // With PREISSUE_VALID_COFACTOR, export candidate ready vectors and entry
     // ROB tags so the LQ can match tags before selecting the ready winner.
     parameter bit PREISSUE_READY_EXPORT = 1'b0,
-    // Select the oldest ready allocation when i_oldest_ready is asserted.
-    // This policy supports the generic single-issue selector.
-    parameter bit AGE_ISSUE = 1'b0,
+    // Produce a one-hot lowest-index ready winner for issue selection and
+    // pre-issue candidate exports (for a PREISSUE_READY_ONEHOT consumer).
+    // Requires the generic single-issue selector.
+    parameter bit ONEHOT_INDEX_ISSUE = 1'b0,
     parameter bit DISPATCH_REPAIR_BYPASS = 1'b1,
     parameter bit ISSUE_REPAIR_BYPASS = 1'b1,
     // Route repair channels 1-3 to slot 1's saved allocation index and
@@ -169,7 +170,6 @@ module reservation_station #(
     input logic i_rst_n,
     input logic i_b2b_allow = 1'b1,
     input logic i_b2b_allow_next = 1'b1,
-    input logic i_oldest_ready = 1'b0,
 
     // =========================================================================
     // Dispatch Interface (from Dispatch Unit)
@@ -897,45 +897,17 @@ module reservation_station #(
   // Issue selection
   logic [DEPTH-1:0] entry_ready;
   logic [DEPTH-1:0] entry_ready_unranked;
-  // Only valid rows participate in selection. Reallocating a row makes it
-  // younger than all resident rows; slot 1 precedes a simultaneous slot 2.
-  // A flush invalidates rows without changing surviving rows' relative order.
-  logic [DEPTH-1:0] age_before[DEPTH];
-  for (genvar a = 0; a < DEPTH; a++) begin : gen_age_a
-    assign age_before[a][a] = 1'b0;
-    for (genvar b = a + 1; b < DEPTH; b++) begin : gen_age_b
-      if (AGE_ISSUE) begin : gen_track
-        logic before_q;
-        wire alloc_a1 = dispatch_fire && int'(free_idx) == a;
-        wire alloc_a2 = dispatch_fire_2 && int'(alloc_idx_2) == a;
-        wire alloc_b1 = dispatch_fire && int'(free_idx) == b;
-        wire alloc_b2 = dispatch_fire_2 && int'(alloc_idx_2) == b;
-        always_ff @(posedge i_clk) begin
-          if (!i_rst_n) before_q <= 1'b0;
-          else if (alloc_a1) before_q <= alloc_b2;
-          else if (alloc_a2) before_q <= 1'b0;
-          else if (alloc_b1 || alloc_b2) before_q <= 1'b1;
-        end
-        assign age_before[a][b] = before_q;
-        assign age_before[b][a] = !before_q;
-      end else begin : gen_none
-        assign age_before[a][b] = 1'b0;
-        assign age_before[b][a] = 1'b0;
-      end
+  // When ONEHOT_INDEX_ISSUE is set, mask out rows that have a lower-index
+  // ready row so entry_ready and each pre-issue candidate are one-hot.
+  (* keep = "true" *) logic [DEPTH-1:0] issue_index_mask[DEPTH];
+  for (genvar row = 0; row < DEPTH; row++) begin : gen_issue_index_row
+    for (genvar other = 0; other < DEPTH; other++) begin : gen_issue_index_other
+      assign issue_index_mask[row][other] = ONEHOT_INDEX_ISSUE && (other < row);
     end
   end
-  // Include index priority in the masks when allocation order is disabled.
-  // AGE_ISSUE then produces at most one winner in either mode.
-  (* keep = "true" *) logic [DEPTH-1:0] issue_age_mask[DEPTH];
-  for (genvar row = 0; row < DEPTH; row++) begin : gen_issue_age_row
-    for (genvar other = 0; other < DEPTH; other++) begin : gen_issue_age_other
-      assign issue_age_mask[row][other] =
-          AGE_ISSUE && (i_oldest_ready ? age_before[other][row] : (other < row));
-    end
-  end
-  function automatic logic [DEPTH-1:0] prioritize_age(input logic [DEPTH-1:0] ready);
+  function automatic logic [DEPTH-1:0] select_lowest_ready(input logic [DEPTH-1:0] ready);
     for (int row = 0; row < DEPTH; row++)
-      prioritize_age[row] = ready[row] && !(|(ready & issue_age_mask[row]));
+      select_lowest_ready[row] = ready[row] && !(|(ready & issue_index_mask[row]));
   endfunction
   logic [$clog2(DEPTH)-1:0] issue_idx;
   logic any_ready;
@@ -1924,7 +1896,7 @@ module reservation_station #(
     end
   end
 
-  assign entry_ready = prioritize_age(entry_ready_unranked);
+  assign entry_ready = select_lowest_ready(entry_ready_unranked);
 
   // Prepare readiness for both CDB validity bits before choosing a payload:
   // issue_ready_choice for port 1, and issue_ready_choice_b2b, which also
@@ -2003,7 +1975,7 @@ module reservation_station #(
     issue_idx_scan = '0;
     any_ready = 1'b0;
     for (int i = 0; i < DEPTH; i++) begin
-      if (AGE_ISSUE) begin
+      if (ONEHOT_INDEX_ISSUE) begin
         issue_idx_scan |= $clog2(DEPTH)'(i) & {$clog2(DEPTH){entry_ready[i]}};
         any_ready |= entry_ready[i];
       end else if (entry_ready[i] && !any_ready) begin
@@ -2525,11 +2497,11 @@ module reservation_station #(
                 !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
                 rs_src3_tag[entry] == tag1));
         end
-        ready = prioritize_age(ready);
+        ready = select_lowest_ready(ready);
         index = '0;
         found = 1'b0;
         for (int entry = 0; entry < DEPTH; entry++) begin
-          if (AGE_ISSUE) begin
+          if (ONEHOT_INDEX_ISSUE) begin
             index |= $clog2(DEPTH)'(entry) & {$clog2(DEPTH){ready[entry]}};
             found |= ready[entry];
           end else if (ready[entry] && !found) begin
@@ -2579,7 +2551,7 @@ module reservation_station #(
       end
       for (genvar c = 0; c < NumCandidates; c++) begin : gen_f_candidate
         always_comb begin
-          if (AGE_ISSUE)
+          if (ONEHOT_INDEX_ISSUE)
           assert ($onehot0(o_pre_issue_ready[c*DEPTH+:DEPTH]));
           assert (o_pre_issue_entry_tags[f_first[c]*ReorderBufferTagWidth +:
                                          ReorderBufferTagWidth] ==
@@ -2639,7 +2611,7 @@ module reservation_station #(
     wire [PayloadDepth-1:0] select_load;
     wire needs_lq;
     for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_select
-      if ((entry == 0) || (AGE_ISSUE && entry < DEPTH)) begin : gen_onehot
+      if ((entry == 0) || (ONEHOT_INDEX_ISSUE && entry < DEPTH)) begin : gen_onehot
         assign select_load[entry] = entry_ready[entry];
       end else if (entry < int'(DEPTH)) begin : gen_entry
         assign select_load[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
@@ -4809,125 +4781,23 @@ module reservation_station #(
 
 
 `ifdef FORMAL
-`ifdef RS_MEM_AGE_PROOF
-  if (AGE_ISSUE) begin : gen_mem_age_proof
-    localparam int AgeIndexWidth = $clog2(DEPTH);
-    localparam int AgeCountWidth = $clog2(DEPTH + 1);
-    // An allocation list is independent of the implementation's pairwise bits.
-    logic [AgeIndexWidth-1:0] f_order[DEPTH], f_order_next[DEPTH];
-    logic [AgeCountWidth-1:0] f_order_count, f_order_count_next;
-    logic f_reset_seen = 1'b0;
+`ifdef RS_ONEHOT_INDEX_PROOF
+  if (ONEHOT_INDEX_ISSUE) begin : gen_onehot_index_proof
+    localparam int IndexWidth = $clog2(DEPTH);
+    logic [IndexWidth-1:0] f_index_winner;
+    logic f_found;
     always_comb begin
-      f_order_count_next = '0;
-      for (int pos = 0; pos < DEPTH; pos++) f_order_next[pos] = '0;
-      if (!i_flush_all) begin
-        for (int pos = 0; pos < DEPTH; pos++) begin
-          if (pos < int'(f_order_count) && rs_valid[f_order[pos]] &&
-              !(issue_fire && issue_idx == f_order[pos]) &&
-              !(i_flush_en && should_flush_entry(
-                  rs_rob_tag[f_order[pos]], i_flush_tag, i_rob_head_tag))) begin
-            if (int'(f_order_count_next) < DEPTH) begin
-              f_order_next[f_order_count_next] = f_order[pos];
-              f_order_count_next = f_order_count_next + 1'b1;
-            end
-          end
-        end
-        if (!i_flush_en) begin
-          if (dispatch_fire && int'(f_order_count_next) < DEPTH) begin
-            f_order_next[f_order_count_next] = free_idx;
-            f_order_count_next = f_order_count_next + 1'b1;
-          end
-          if (dispatch_fire_2 && int'(f_order_count_next) < DEPTH) begin
-            f_order_next[f_order_count_next] = alloc_idx_2;
-            f_order_count_next = f_order_count_next + 1'b1;
-          end
-        end
-      end
-    end
-    always_ff @(posedge i_clk) begin
-      if (!i_rst_n) begin
-        f_reset_seen <= 1'b1;
-        f_order_count <= '0;
-        for (int pos = 0; pos < DEPTH; pos++) f_order[pos] <= '0;
-      end else begin
-        f_order_count <= f_order_count_next;
-        for (int pos = 0; pos < DEPTH; pos++) f_order[pos] <= f_order_next[pos];
-      end
-    end
-    logic [DEPTH-1:0] f_members;
-    logic f_unique, f_found, f_pair_order;
-    logic [AgeIndexWidth-1:0] f_winner, f_index_winner;
-    always_comb begin
-      f_members = '0;
-      f_unique = 1'b1;
-      f_pair_order = 1'b1;
-      f_winner = '0;
       f_index_winner = '0;
       f_found = 1'b0;
-      for (int pos = 0; pos < DEPTH; pos++) begin
-        if (pos < int'(f_order_count)) begin
-          if (f_members[f_order[pos]]) f_unique = 1'b0;
-          f_members[f_order[pos]] = 1'b1;
-          if (!f_found && entry_ready_unranked[f_order[pos]]) begin
-            f_found = 1'b1;
-            f_winner = f_order[pos];
-          end
-        end
-      end
-      // These state invariants make the allocation-list check inductive.
-      // They are assertions, so the design must establish and preserve them.
-      for (int older = 0; older < DEPTH; older++) begin
-        for (int younger = older + 1; younger < DEPTH; younger++) begin
-          if (younger < int'(f_order_count))
-            f_pair_order &= age_before[f_order[older]][f_order[younger]];
-        end
-      end
       for (int row = DEPTH - 1; row >= 0; row--) begin
-        if (entry_ready_unranked[row]) f_index_winner = AgeIndexWidth'(row);
-      end
-      if (!i_oldest_ready) f_winner = f_index_winner;
-      if (f_reset_seen && i_rst_n) begin
-        p_mem_age_onehot : assert ($onehot0(entry_ready));
-        p_mem_age_count : assert (int'(f_order_count) <= DEPTH);
-        p_mem_age_state_count : assert (f_order_count == count);
-        p_mem_age_pair_order : assert (f_pair_order);
-        p_mem_age_unique : assert (f_unique);
-        p_mem_age_members : assert (f_members == rs_valid);
-        p_mem_age_eligible : assert (any_ready == f_found);
-        p_mem_age_winner : assert (!f_found || issue_idx == f_winner);
-      end
-    end
-    logic f_low_reuse, f_partial_survivor, f_previous_mode;
-    logic [AgeIndexWidth-1:0] f_low_index, f_old_index;
-    logic [ReorderBufferTagWidth-1:0] f_low_tag, f_old_tag;
-    always_ff @(posedge i_clk) begin
-      if (!i_rst_n || i_flush_all) begin
-        f_low_reuse <= 1'b0;
-        f_partial_survivor <= 1'b0;
-        f_previous_mode <= 1'b0;
-      end else begin
-        f_previous_mode <= i_oldest_ready;
-        if (i_flush_en && |rs_valid_next) f_partial_survivor <= 1'b1;
-        if (!i_flush_en && dispatch_fire && f_order_count != 0 && free_idx < f_order[0]) begin
-          f_low_reuse <= 1'b1;
-          f_low_index <= free_idx;
-          f_low_tag <= dispatch_rob_tag;
-          f_old_index <= f_order[0];
-          f_old_tag <= rs_rob_tag[f_order[0]];
+        if (entry_ready_unranked[row]) begin
+          f_found = 1'b1;
+          f_index_winner = IndexWidth'(row);
         end
       end
-      if (f_reset_seen && i_rst_n) begin
-        c_mem_age_reused_low : cover (
-            f_low_reuse && i_oldest_ready && issue_fire &&
-            entry_ready_unranked[f_low_index] && entry_ready_unranked[f_old_index] &&
-            rs_rob_tag[f_low_index] == f_low_tag && rs_rob_tag[f_old_index] == f_old_tag &&
-            issue_idx == f_old_index && f_old_index > f_low_index);
-        c_mem_age_after_partial : cover (f_partial_survivor && i_oldest_ready && issue_fire);
-        c_mem_age_two_allocations : cover (
-            i_oldest_ready && dispatch_fire && dispatch_fire_2 && !i_flush_en && !i_flush_all);
-        c_mem_age_mode_change : cover (
-            !f_previous_mode && i_oldest_ready && issue_fire && issue_idx != f_index_winner);
-      end
+      p_onehot_index_ready : assert ($onehot0(entry_ready));
+      p_onehot_index_eligible : assert (any_ready == f_found);
+      p_onehot_index_winner : assert (!f_found || issue_idx == f_index_winner);
     end
   end
 `endif
@@ -4939,9 +4809,9 @@ module reservation_station #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   initial begin
-    if (AGE_ISSUE && (DUAL_ISSUE || PREPARE_ISSUE_CONTROLS ||
-                     CAPTURE_PRIMARY_EFFECTIVE_OPERANDS))
-      $error("AGE_ISSUE requires the generic single-issue selector");
+    if (ONEHOT_INDEX_ISSUE && (DUAL_ISSUE || PREPARE_ISSUE_CONTROLS ||
+                               CAPTURE_PRIMARY_EFFECTIVE_OPERANDS))
+      $error("ONEHOT_INDEX_ISSUE requires the generic single-issue selector");
     if (ALLOC_INDEXED_REPAIR && (DISPATCH_REPAIR_BYPASS || ISSUE_REPAIR_BYPASS))
       $error("ALLOC_INDEXED_REPAIR requires both repair bypass parameters disabled");
     if (BROADCAST_FREE_SOURCE_VALUES && !SPECULATIVE_DATA_WRITES)

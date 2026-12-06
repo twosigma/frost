@@ -561,12 +561,12 @@ producer, in any of the three stations, takes the same word, that the
 producer's ROB entry stays live, and that the producer's CDB broadcast
 carries that word, until the broadcast or a flush that removes the producer.
 
-## Memory issue order
+## Memory issue selection
 
-MEM_RS selects the lowest-index ready entry. It keeps `AGE_ISSUE=1` with
-`i_oldest_ready` tied low so the station exports a one-hot winner for each
-LQ pre-issue candidate; the LQ reduces the matching row directly and retains
-entry-zero fallback for an empty mask.
+MEM_RS selects the lowest-index ready entry. It enables `ONEHOT_INDEX_ISSUE=1`
+so the station exports a one-hot winner for each LQ pre-issue candidate; the
+LQ reduces the matching row directly and retains entry-zero fallback for an
+empty mask.
 
 ## Performance counters
 

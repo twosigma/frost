@@ -5,8 +5,8 @@
 [tasks]
 bmc baseline bounded
 prove baseline inductive
-age_bmc age bounded
-age_prove age inductive
+onehot_bmc onehot bounded
+onehot_prove onehot inductive
 
 [options]
 bounded: mode bmc
@@ -34,7 +34,7 @@ read -sv coherent_lq_candidate_select.sv
 read -sv coherent_lq_address_store.sv
 read -formal -D F_LQ_PREMATCH_ONLY -D SYNTHESIS -D F_LQ_PREMATCH_PAIR -sv load_queue.sv
 read -formal -sv rs_lq_prematch_equiv.sv
-age: chparam -set AGE_ISSUE 1 rs_lq_prematch_equiv
+onehot: chparam -set ONEHOT_INDEX_ISSUE 1 rs_lq_prematch_equiv
 hierarchy -top rs_lq_prematch_equiv
 script free_undefined.ys
 flatten
@@ -44,7 +44,7 @@ prep -top rs_lq_prematch_equiv
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 baseline: select -assert-count 76 t:$check r:FLAVOR=assert %i
-age: select -assert-count 84 t:$check r:FLAVOR=assert %i
+onehot: select -assert-count 84 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

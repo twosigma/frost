@@ -70,7 +70,6 @@ module rs_int_equiv_harness (
   wire i_b2b_allow = 1'b1;
   wire i_b2b_allow_next = 1'b1;
   wire [1:0] i_b2b_lane_admitted = 2'b00;
-  wire i_oldest_ready = 1'b0;
   wire [3:0] g_o_b2b_lane_admitted, c_o_b2b_lane_admitted;
   wire riscv_pkg::rs_dispatch_t d0 = i_dispatch;
   wire riscv_pkg::rs_dispatch_t d1 = i_dispatch_2;
@@ -570,7 +569,6 @@ module rs_int_equiv_harness (
       .i_b2b_allow(i_b2b_allow),
       .i_b2b_allow_next(i_b2b_allow_next),
       .i_b2b_lane_admitted(i_b2b_lane_admitted),
-      .i_oldest_ready(i_oldest_ready),
       .o_b2b_lane_admitted(g_o_b2b_lane_admitted),
       .o_b2b_lane_valid(g_o_b2b_lane_valid),
       .o_b2b_lane_tag(g_o_b2b_lane_tag),
@@ -672,7 +670,6 @@ module rs_int_equiv_harness (
       .i_b2b_allow(i_b2b_allow),
       .i_b2b_allow_next(i_b2b_allow_next),
       .i_b2b_lane_admitted(i_b2b_lane_admitted),
-      .i_oldest_ready(i_oldest_ready),
       .o_b2b_lane_admitted(c_o_b2b_lane_admitted),
       .o_b2b_lane_valid(c_o_b2b_lane_valid),
       .o_b2b_lane_tag(c_o_b2b_lane_tag),

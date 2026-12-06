@@ -70,8 +70,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_b2b_admission", "cover"): 300,
     ("rs_lq_prematch", "bmc"): 300,
     ("rs_lq_prematch", "prove"): 300,
-    ("rs_lq_prematch", "age_bmc"): 300,
-    ("rs_lq_prematch", "age_prove"): 300,
+    ("rs_lq_prematch", "onehot_bmc"): 300,
+    ("rs_lq_prematch", "onehot_prove"): 300,
     ("coherence_l1d_link", "s1_env_prove"): 450,
     ("coherence_l1d_link", "s1_metadata_prove"): 450,
     ("coherence_l1d_link", "s1_owned_prove"): 2400,
@@ -496,17 +496,15 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("tomasulo_wrapper", "cover_b2b_reopen"): 5400,
     ("tomasulo_wrapper", "bmc_depth6"): 2500,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2800,
-    ("tomasulo_wrapper", "cover_alu_issue"): 9000,
     ("tomasulo_wrapper_commit_bus", "cover"): 420,
     ("coherent_rs_control", "coh_rs_control_int_prove"): 150,
-    ("rs_mem_age", "order_prove"): 1800,
-    ("rs_mem_age", "order_cover"): 1800,
-    ("rs_mem_age", "raw_bmc"): 1800,
-    ("rs_mem_age", "raw_export_bmc"): 1800,
-    ("rs_mem_age", "raw_vector_bmc"): 1800,
-    ("rs_mem_age", "payload_prove"): 1800,
-    ("rs_mem_age", "wake_bmc"): 1800,
-    ("rs_mem_age", "wake_cover"): 1800,
+    ("rs_mem_onehot", "select_prove"): 1800,
+    ("rs_mem_onehot", "raw_bmc"): 1800,
+    ("rs_mem_onehot", "raw_export_bmc"): 1800,
+    ("rs_mem_onehot", "raw_vector_bmc"): 1800,
+    ("rs_mem_onehot", "payload_prove"): 1800,
+    ("rs_mem_onehot", "wake_bmc"): 1800,
+    ("rs_mem_onehot", "wake_cover"): 1800,
     ("rs_payload_twin", "bmc"): 3600,
     ("rs_payload_twin", "bmc_cdb"): 4500,
     ("rs_payload_twin", "bmc_cdb_2"): 4900,
@@ -1776,7 +1774,7 @@ FORMAL_TARGETS = [
         "rs_lq_prematch.sby",
         "MEM reservation-station and load-queue pre-issue matches agree with the "
         "reference CAM",
-        tasks=("bmc", "prove", "age_bmc", "age_prove"),
+        tasks=("bmc", "prove", "onehot_bmc", "onehot_prove"),
     ),
     FormalTarget(
         "rob_retire_ready.sby",
@@ -1882,12 +1880,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "prove_integrated", "prove_perf_off"),
     ),
     FormalTarget(
-        "rs_mem_age.sby",
-        "Memory issue allocation order across row reuse and flushes, with free priority "
-        "admission, raw wakeup candidates, held payloads and early-lane values",
+        "rs_mem_onehot.sby",
+        "Memory one-hot lowest-index selection, raw wakeup candidates, held payloads "
+        "and early-lane values",
         tasks=(
-            "order_prove",
-            "order_cover",
+            "select_prove",
             "raw_bmc",
             "raw_export_bmc",
             "raw_vector_bmc",
@@ -3348,8 +3345,8 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
-    ("age_bmc", "Memory allocation-order candidate checks"),
-    ("age_prove", "Memory allocation-order candidate induction"),
+    ("onehot_bmc", "Memory one-hot index candidate checks"),
+    ("onehot_prove", "Memory one-hot index candidate induction"),
     (
         "s1_env_prove",
         "Prove the connected home input contracts with one link stage.",
@@ -5507,14 +5504,13 @@ SBY_TASKS = [
         "Bounded ready-vector equivalence with indexed issue tags",
     ),
     ("bmc_ready_vector", "Bounded equality of the exported and issue ready vectors"),
-    ("order_prove", "Unbounded memory allocation order and occupancy invariants"),
-    ("order_cover", "Memory row reuse, flush survivors, and priority transitions"),
-    ("raw_bmc", "Raw wakeup candidates with allocation-age selection"),
-    ("raw_export_bmc", "Exported wakeup winners with allocation-age selection"),
-    ("raw_vector_bmc", "Exported ready vectors with allocation-age selection"),
-    ("payload_prove", "Held payload equivalence with allocation-age selection"),
-    ("wake_bmc", "Captured early-lane values with allocation-age selection"),
-    ("wake_cover", "Early-lane value captures with allocation-age selection"),
+    ("select_prove", "Unbounded one-hot lowest-index winner selection"),
+    ("raw_bmc", "Raw wakeup candidates with one-hot index selection"),
+    ("raw_export_bmc", "Exported wakeup winners with one-hot index selection"),
+    ("raw_vector_bmc", "Exported ready vectors with one-hot index selection"),
+    ("payload_prove", "Held payload equivalence with one-hot index selection"),
+    ("wake_bmc", "Captured early-lane values with one-hot index selection"),
+    ("wake_cover", "Early-lane value captures with one-hot index selection"),
     (
         "pick8_bmc",
         "Bounded ready-pick equivalence with eight candidates and eight RS entries",
@@ -9689,7 +9685,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "rs_lq_prematch": (
         "not converted: plain opt after its setundef",
         {
-            "bmc prove age_bmc age_prove": ["opt"],
+            "bmc prove onehot_bmc onehot_prove": ["opt"],
         },
     ),
     "rs_payload_twin": (
@@ -9707,7 +9703,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             "prove": ["memory_map", "opt"],
         },
     ),
-    "rs_mem_age": (
+    "rs_mem_onehot": (
         "raw candidates and payloads retain the existing opt after free undefined inputs",
         {
             "raw_bmc raw_export_bmc raw_vector_bmc payload_prove": ["opt"],
@@ -10666,7 +10662,7 @@ TWIN_COMPARISONS = {
     ),
     ("reservation_station_twin", "rs_twin_indexed"): TwinComparison(
         primitive_points=2144,
-        all_points=33102,
+        all_points=33038,
         top="reservation_station",
         gold_inputs=(
             f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}",
@@ -10725,7 +10721,7 @@ TWIN_COMPARISONS = {
     ),
     ("rs_issue_tag_banks", "int_equiv"): TwinComparison(
         primitive_points=None,
-        all_points=45652,
+        all_points=45396,
         top="reservation_station",
         gold_inputs=(f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}", RS_BANKS_GOLD_PARAMS),
         gate_inputs=(f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}", RS_BANKS_GATE_PARAMS),
@@ -10756,7 +10752,7 @@ TWIN_COMPARISONS = {
     ),
     ("rs_issue_tag_banks", "int_equiv_prims"): TwinComparison(
         primitive_points=None,
-        all_points=50292,
+        all_points=50036,
         top="reservation_station",
         gold_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",

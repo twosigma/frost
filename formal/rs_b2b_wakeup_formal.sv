@@ -26,13 +26,12 @@
 module rs_b2b_wakeup_formal #(
     parameter int unsigned DEPTH = 8,
     parameter int unsigned STATION = 0,
-    parameter bit AGE_ISSUE = 1'b0,
+    parameter bit ONEHOT_INDEX_ISSUE = 1'b0,
     parameter bit REGISTER_ADMISSION = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
     input logic i_b2b_allow,
-    input logic i_oldest_ready,
     input riscv_pkg::rs_dispatch_t i_dispatch,
     input riscv_pkg::rs_dispatch_t i_dispatch_2,
     input logic i_intent_1,
@@ -95,7 +94,6 @@ module rs_b2b_wakeup_formal #(
         .i_rst_n(i_rst_n),
         .i_b2b_allow(i_b2b_allow),
         .i_b2b_allow_next(i_b2b_allow),
-        .i_oldest_ready(i_oldest_ready),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
         .i_intent_1(i_intent_1),
@@ -197,7 +195,7 @@ module rs_b2b_wakeup_formal #(
     // divide gate, as in tomasulo_wrapper.
     localparam bit Mem = STATION == 1;
     reservation_station #(
-        .AGE_ISSUE(AGE_ISSUE),
+        .ONEHOT_INDEX_ISSUE(ONEHOT_INDEX_ISSUE),
         .PREPARE_ISSUE_CONTROLS(!Mem),
         .DEPTH(DEPTH),
         .PREISSUE_VALID_COFACTOR(Mem),
@@ -218,7 +216,6 @@ module rs_b2b_wakeup_formal #(
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
         .i_b2b_allow(i_b2b_allow),
-        .i_oldest_ready(i_oldest_ready),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
         .i_intent_1(i_intent_1),

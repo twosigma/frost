@@ -225,9 +225,9 @@ and issue slot, but no LQ or SQ entry. They are complete at ROB allocation;
 the ROB serializer performs their store drain and instruction synchronization.
 SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
 FP activity uses normal CDB wakeup. Stations select the lowest-index ready
-entry; MEM_RS keeps `AGE_ISSUE=1` with `i_oldest_ready` tied low to export
-one-hot pre-issue candidates to the LQ (see the wrapper's
-[memory issue order](tomasulo_wrapper/README.md#memory-issue-order)).
+entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot pre-issue
+candidates to the LQ (see the wrapper's
+[memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. The INT RS's second issue
 port considers only the lowest eight entries (`riscv_pkg::IntRsIssue2Window`).

@@ -1,7 +1,6 @@
-# Memory allocation order, wakeup candidates, held payloads, and early-lane values.
+# Memory one-hot index selection, wakeup candidates, held payloads, and early-lane values.
 [tasks]
-order_prove order
-order_cover order
+select_prove select
 raw_bmc raw
 raw_export_bmc raw export
 raw_vector_bmc raw export vector
@@ -10,10 +9,8 @@ wake_bmc wake
 wake_cover wake
 
 [options]
-order_prove: mode prove
-order_prove: depth 2
-order_cover: mode cover
-order_cover: depth 12
+select_prove: mode prove
+select_prove: depth 2
 raw: mode bmc
 raw: depth 1
 payload: mode prove
@@ -30,31 +27,29 @@ smtbmc boolector
 [script]
 read -sv riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv
 read -sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv
-order: read -formal -D SYNTHESIS -D RS_MEM_AGE_PROOF -sv reservation_station.sv
-order: chparam -set DEPTH 8 -set AGE_ISSUE 1 -set DUAL_ISSUE 0 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set TRUST_DISPATCH_VALID 1 -set PREISSUE_VALID_COFACTOR 1 -set PREISSUE_RAW_WAKEUP 1 -set PREISSUE_READY_EXPORT 1 -set B2B_WAKEUP 1 -set B2B_EXTERNAL_LANES 1 reservation_station
-order: hierarchy -top reservation_station
-# The existing station targets keep their checks; these tasks add an independent
-# allocation-list observer of the production pairwise ordering state.
-order_prove: chformal -cover -remove
-order_prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_mem_age_* %d
-order_cover: chformal -assert -remove
-order_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_mem_age_* %d
+select: read -formal -D SYNTHESIS -D RS_ONEHOT_INDEX_PROOF -sv reservation_station.sv
+select: chparam -set DEPTH 8 -set ONEHOT_INDEX_ISSUE 1 -set DUAL_ISSUE 0 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set TRUST_DISPATCH_VALID 1 -set PREISSUE_VALID_COFACTOR 1 -set PREISSUE_RAW_WAKEUP 1 -set PREISSUE_READY_EXPORT 1 -set B2B_WAKEUP 1 -set B2B_EXTERNAL_LANES 1 reservation_station
+select: hierarchy -top reservation_station
+# Check that ONEHOT_INDEX_ISSUE produces a one-hot lowest-index ready winner
+# matching a direct index scan across every reachable state.
+select_prove: chformal -cover -remove
+select_prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_onehot_index_* %d
 raw: read -sv -D SYNTHESIS mem_wakeup_merge.sv
 raw_bmc: read -formal -D SYNTHESIS -D RS_PRETAG_LOCAL_PROOF -sv reservation_station.sv rs_raw_pretag_equiv.sv
 raw_export_bmc: read -formal -D SYNTHESIS -D RS_PRETAG_LOCAL_PROOF -sv reservation_station.sv rs_raw_pretag_equiv.sv
 raw_vector_bmc: read -formal -D SYNTHESIS -D RS_PRETAG_LOCAL_PROOF -D RS_PRETAG_READY_VECTOR_PROOF -sv reservation_station.sv rs_raw_pretag_equiv.sv
-raw_bmc: chparam -set AGE_ISSUE 1 rs_raw_pretag_equiv
-export: chparam -set AGE_ISSUE 1 -set PREISSUE_READY_EXPORT 1 rs_raw_pretag_equiv
+raw_bmc: chparam -set ONEHOT_INDEX_ISSUE 1 rs_raw_pretag_equiv
+export: chparam -set ONEHOT_INDEX_ISSUE 1 -set PREISSUE_READY_EXPORT 1 rs_raw_pretag_equiv
 raw: hierarchy -top rs_raw_pretag_equiv
 payload: read -formal -D SYNTHESIS -D RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF -sv reservation_station.sv
-payload: chparam -set DEPTH 8 -set AGE_ISSUE 1 -set DUAL_ISSUE 0 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set TRUST_DISPATCH_VALID 1 -set PREISSUE_VALID_COFACTOR 1 -set PREISSUE_RAW_WAKEUP 1 -set PREISSUE_READY_EXPORT 1 -set B2B_WAKEUP 1 -set B2B_EXTERNAL_LANES 1 reservation_station
+payload: chparam -set DEPTH 8 -set ONEHOT_INDEX_ISSUE 1 -set DUAL_ISSUE 0 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set TRUST_DISPATCH_VALID 1 -set PREISSUE_VALID_COFACTOR 1 -set PREISSUE_RAW_WAKEUP 1 -set PREISSUE_READY_EXPORT 1 -set B2B_WAKEUP 1 -set B2B_EXTERNAL_LANES 1 reservation_station
 payload: hierarchy -top reservation_station
 # The payload proof abstracts memory outputs, as the existing MEM payload task does.
 payload: delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread t:coherent_rs_payload_store
 wake: read -sv alu.sv int_alu_shim.sv
 wake: read -formal -D RS_B2B_WAKEUP_PROOF -sv reservation_station.sv
 wake: read -formal -sv rs_b2b_wakeup_formal.sv
-wake: chparam -set STATION 1 -set AGE_ISSUE 1 rs_b2b_wakeup_formal
+wake: chparam -set STATION 1 -set ONEHOT_INDEX_ISSUE 1 rs_b2b_wakeup_formal
 wake: hierarchy -top rs_b2b_wakeup_formal
 wake_bmc: chformal -cover -remove
 wake_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_b2b_ext_* %d
@@ -74,9 +69,8 @@ payload: setundef -undriven -anyseq
 payload: opt
 payload: prep -top reservation_station -flatten
 payload: select -assert-count 3 t:$check r:FLAVOR=assert %i
-order: prep -top reservation_station
-order_prove: select -assert-count 8 t:$check r:FLAVOR=assert %i
-order_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+select: prep -top reservation_station
+select_prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
 wake: prep -top rs_b2b_wakeup_formal
 wake: select -assert-count 13 t:$check r:FLAVOR=assume %i
 wake_bmc: select -assert-count 6 t:$check r:FLAVOR=assert %i

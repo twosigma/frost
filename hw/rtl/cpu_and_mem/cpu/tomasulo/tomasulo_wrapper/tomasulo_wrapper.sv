@@ -3553,12 +3553,12 @@ module tomasulo_wrapper #(
     mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2;
   end
 
-  // Keep AGE_ISSUE enabled on MEM_RS for one-hot pre-issue candidate export
-  // to the load queue (PREISSUE_READY_ONEHOT), with i_oldest_ready tied low
-  // so ready entries select in index order.
+  // Enable ONEHOT_INDEX_ISSUE on MEM_RS so the station exports a one-hot
+  // lowest-index winner per pre-issue candidate for load_queue's
+  // PREISSUE_READY_ONEHOT reduction.
   reservation_station #(
       .DEPTH(riscv_pkg::MemRsDepth),
-      .AGE_ISSUE(1'b1),
+      .ONEHOT_INDEX_ISSUE(1'b1),
       .PREISSUE_VALID_COFACTOR(EARLY_LOAD_WAKEUP),
       .PREISSUE_RAW_WAKEUP(1'b1),
       .PREISSUE_READY_EXPORT(EARLY_LOAD_WAKEUP),
@@ -3580,7 +3580,6 @@ module tomasulo_wrapper #(
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
       .i_b2b_allow(int_b2b_allow_q),
-      .i_oldest_ready(1'b0),
       .i_dispatch(mem_rs_dispatch),
       .i_dispatch_2(mem_rs_dispatch_2),
       .i_intent_1(mem_rs_intent_1),
