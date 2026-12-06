@@ -1,0 +1,10 @@
+{
+  "local-insertion-sampling": {
+    "description": "Successful complete runner invocations in the pinned frost image on 2026-12-04. The production-reset witness completes 614 accepted insertions before the sampled promotion. All invocations include artifact validation and use no reuse markers.",
+    "sby_sha256": {
+      "coherence_array_equiv": "8df846eeb063e31bdd19ef5385a88276cbad5b3d89b389e3e2c47a0ff7b36db2",
+      "coherence_array_plru": "18abca4b143383b304ef4821f0577bbe1fbc9572ab6ca1be1d1878593964e410",
+      "coherence_array_reset_promote": "82649c21f354e6892dfe83c09f847ffeeb686dae19e74d6cdbf0e359e529c139"
+    }
+  }
+}

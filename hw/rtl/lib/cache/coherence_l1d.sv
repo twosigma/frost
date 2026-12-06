@@ -320,6 +320,7 @@ module coherence_l1d #(
   // The selected record acquires with GetMZero, from the lookup's cycle.
   logic zero_acquire, zero_acquire_q;
   logic look_found, look_valid_q, look_available, look_ready, borrowed_live, look_read_turn_q;
+  logic look_other_gathering;
   logic look_priority_q, read_yield_look, look_retry;
   logic [1:0] look_priority_index_q;
   logic [1:0] look_index, look_index_q;
@@ -2613,8 +2614,22 @@ module coherence_l1d #(
     end
     look_found = 1'b0;
     look_index = '0;
+    // Give a gathering independent block a chance to use the borrowed
+    // endpoint before lending it to another sector of the head's block.
+    look_other_gathering = 1'b0;
     for (int age = 3; age >= 1; age--)
-    if (!look_blocked[2'(store_head_index+2'(age))]) begin
+    if (store_valid[2'(store_head_index+2'(age))] &&
+        look_other_row_q[2'(store_head_index+2'(age))] &&
+        !store_acquired[2'(store_head_index+2'(age))] &&
+        !store_checked_q[2'(store_head_index+2'(age))] &&
+        !look_owner_conflict_q[2'(store_head_index+2'(age))] &&
+        ((gather_open && age == int'(store_count) - 1 &&
+          gather_grow[2'(store_head_index+2'(age))]) ||
+         (pair_open && age == int'(store_count) - 2 &&
+          gather_pair_wait[2'(store_head_index+2'(age))])))
+      look_other_gathering = 1'b1;
+    for (int age = 3; age >= 1; age--)
+    if (!look_other_gathering && !look_blocked[2'(store_head_index+2'(age))]) begin
       look_found = 1'b1;
       look_index = 2'(store_head_index + 2'(age));
     end
@@ -3160,7 +3175,37 @@ module coherence_l1d #(
   // registers, so a bypassed stage-3 hit is never selected by the controller.
   assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
-  assign path_select_owned = path_owned;
+  // While a buffered store is known to miss or all four records are occupied,
+  // let an offered load and its tag check finish before selecting a redundant
+  // controller lookup. A refused offer or a hit-port miss remains queued for
+  // ordinary selection. Otherwise, selection can overlap an early shadow lookup.
+  // Mirror store-count occupancy into dedicated 1-bit flops so read selection
+  // stays off store_buffer's high-fanout counter net.
+  logic [2:0] path_store_count_next;
+  (* keep = "true" *) logic path_store_nonzero_q;
+  (* keep = "true" *) logic path_store_four_q;
+  (* keep = "true" *) logic path_store_defer;
+  assign path_store_count_next =
+      store_count + 3'((store_push && !store_combined) || store_twin_alloc) - 3'(store_pop);
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      path_store_nonzero_q <= 1'b0;
+      path_store_four_q    <= 1'b0;
+    end else begin
+      path_store_nonzero_q <= path_store_count_next != 3'd0;
+      path_store_four_q    <= path_store_count_next == 3'd4;
+    end
+  end
+`ifdef FROST_SIM_ASSERTIONS
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst)
+      p_path_store_occ_mirror :
+      assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
+`endif
+  assign path_store_defer = (path_store_nonzero_q && pending_miss_q) || path_store_four_q;
+  assign path_select_owned = path_owned | (path_store_defer ?
+      ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
+       (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
   // A read's first Lookup cycle decides from the stage registers whether its
   // lookup is a shadow, since the array takes the request flags in that cycle.
   assign first_lookup = phase_q == Lookup && prev_idle_q && operation_q == ReadOp;
