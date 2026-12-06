@@ -885,3 +885,112 @@ async def test_invalidate_and_retarget_suppress_abandoned_fills(dut: Any) -> Non
         f"abandoned prefetch {old_pc + LINE_BYTES:#x} was fetched: {reqs}"
     )
     assert new_pc in reqs
+
+
+@cocotb.test()
+async def test_retarget_without_invalidate_suppresses_abandoned_fills(
+    dut: Any,
+) -> None:
+    """Retargeting with no preceding i_invalidate suppresses abandoned fills."""
+    await _setup(dut)
+    reqs: list[int] = []
+    # Return the window's own line quickly while keeping the next-line prefetch
+    # fill outstanding across the accepted steering and retarget cycles.
+    cocotb.start_soon(_line_slave(dut, latency=4, log=reqs, latencies=(2, 16)))
+
+    _drive_pc(dut, DDR_BASE)
+    await _wait_window(dut, DDR_BASE)
+    assert int(dut.fill_busy_q.value) == 0b10
+    assert int(dut.o_instr_valid.value) == 1
+    reqs.clear()
+
+    # Accepted steering loads old_pc into ask_pa0_q while slot 0 is idle and
+    # slot 1's prefetch fill is still outstanding, with i_invalidate=0.
+    old_pc = DDR_BASE + 0x100
+    new_pc = DDR_BASE + 0x200
+    _drive_pc(dut, old_pc)
+    await FallingEdge(dut.i_clk)
+    assert int(dut.ask_pa_valid_q.value) == 1
+    assert int(dut.ask_q.value) == old_pc
+    assert int(dut.fill_busy_q.value) == 0b10
+    assert int(dut.i_invalidate.value) == 0
+
+    # Pulse i_retarget without any i_invalidate: slot 0 must not start a fill
+    # for the abandoned old_pc while new_pc replaces it.
+    dut.i_retarget.value = 1
+    _drive_pc(dut, new_pc)
+    await FallingEdge(dut.i_clk)
+    assert int(dut.fill_busy_q.value) & 0b01 == 0
+    assert int(dut.ask_q.value) == new_pc
+
+    dut.i_retarget.value = 0
+    await _wait_window(dut, new_pc)
+    assert old_pc not in reqs, f"abandoned line {old_pc:#x} was fetched: {reqs}"
+    assert (old_pc + LINE_BYTES) not in reqs, (
+        f"abandoned prefetch {old_pc + LINE_BYTES:#x} was fetched: {reqs}"
+    )
+    assert new_pc in reqs
+
+
+@cocotb.test()
+async def test_retarget_without_invalidate_suppresses_victim_copy(dut: Any) -> None:
+    """Retargeting with no preceding i_invalidate suppresses abandoned victim copies."""
+    await _setup(dut)
+    reqs: list[int] = []
+    # Six fills precede the retarget test: 0x100/0x120, 0x180/0x1a0, 0x200/0x220.
+    # Let 0x200 publish quickly while 0x220 stays outstanding in slot 1.
+    cocotb.start_soon(
+        _line_slave(dut, latency=4, log=reqs, latencies=(2, 2, 2, 2, 2, 16))
+    )
+
+    old_pc = DDR_BASE + 0x100
+    mid_pc = DDR_BASE + 0x180
+    base_pc = DDR_BASE + 0x200
+    new_pc = DDR_BASE + 0x300
+
+    # Warm old_pc into slot 0, then evict it into the victim store via mid_pc.
+    for pc in (old_pc, mid_pc):
+        _drive_pc(dut, pc)
+        await _wait_window(dut, pc)
+        for _ in range(20):
+            await FallingEdge(dut.i_clk)
+            if int(dut.fill_busy_q.value) == 0 and int(dut.ev_pending_q.value) == 0:
+                break
+        assert int(dut.fill_busy_q.value) == 0
+        assert int(dut.ev_pending_q.value) == 0
+
+    # Replace slot 0 with base_pc while slot 1's prefetch fill stays outstanding,
+    # then wait for base_pc's own eviction into the victim store to drain.
+    _drive_pc(dut, base_pc)
+    await _wait_window(dut, base_pc)
+    for _ in range(4):
+        if int(dut.ev_pending_q.value) == 0:
+            break
+        await FallingEdge(dut.i_clk)
+    assert int(dut.fill_busy_q.value) == 0b10
+    assert int(dut.ev_pending_q.value) == 0
+    assert int(dut.o_instr_valid.value) == 1
+    reqs.clear()
+
+    # Accepted steering loads old_pc (resident in the victim store) into ask_pa0_q.
+    _drive_pc(dut, old_pc)
+    await FallingEdge(dut.i_clk)
+    assert int(dut.ask_pa_valid_q.value) == 1
+    assert int(dut.ask_q.value) == old_pc
+    assert int(dut.fill_busy_q.value) == 0b10
+    assert int(dut.i_invalidate.value) == 0
+
+    # Pulse i_retarget without i_invalidate: must suppress the victim-store copy
+    # of old_pc into slot 0 while new_pc replaces it.
+    dut.i_retarget.value = 1
+    _drive_pc(dut, new_pc)
+    await Timer(1, unit="ns")
+    assert int(dut.copy_now.value) == 0
+    await FallingEdge(dut.i_clk)
+    assert int(dut.ev_pending_q.value) == 0
+    assert int(dut.ask_q.value) == new_pc
+
+    dut.i_retarget.value = 0
+    await _wait_window(dut, new_pc)
+    assert old_pc not in reqs, f"abandoned line {old_pc:#x} was fetched: {reqs}"
+    assert new_pc in reqs
