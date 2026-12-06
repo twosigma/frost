@@ -120,6 +120,7 @@ age_order: chformal -remove -assert t:$check r:FLAVOR=assert %i load_queue/p_age
 prove_pre_match: select -assert-none t:$assume
 port1_amo: select -assert-count 5 t:$check r:FLAVOR=assert %i load_queue/p_amo_port1_* %i
 port1_amo: select -assert-count 3 t:$check r:FLAVOR=cover %i load_queue/cover_amo_port1_* %i
+d14_cover: memory_map -keepdc
 std_cfg: select -assert-count 245 t:$check r:FLAVOR=assert %i
 std_cfg: select -assert-count 24 t:$check r:FLAVOR=cover %i
 probe_only: select -assert-count 247 t:$check r:FLAVOR=assert %i
