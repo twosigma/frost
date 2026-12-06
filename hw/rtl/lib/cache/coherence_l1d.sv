@@ -899,7 +899,7 @@ module coherence_l1d #(
   // lasts through U. At least one load endpoint remains demand-only.
   localparam int unsigned PrefetchCount = MISSES >= 4 ? 2 : MISSES == 3 ? 1 : 0;
   localparam bit StreamEnabled = STREAM_PREFETCH && PrefetchCount != 0;
-  logic stream_valid, stream_confirmed, stream_replace, stream_consume;
+  logic stream_valid, stream_confirmed, stream_replace, stream_consume, stream_hit_step;
   logic [ADDR_WIDTH-1:0] stream_addr, stream_frontier;
   logic hint_valid_q, hint_checked_q, hint_eligible_q;
   logic [ADDR_WIDTH-1:0] hint_addr_q, prefetch_check_addr;
@@ -907,7 +907,10 @@ module coherence_l1d #(
   logic prefetch_conflict, hint_conflict, lookup_conflict, lookup_conflict_q;
   logic prefetch_accept, prefetch_acquire_ok, prefetch_ep_free;
   logic [MISSES+10:0] hint_conflicts, lookup_conflicts;
-  logic hint_in_window, lookup_in_window;
+  logic hint_in_window, lookup_in_window_q;
+`ifndef SYNTHESIS
+  logic lookup_in_window;
+`endif
   logic [EpBits-1:0] prefetch_ep_index;
   // The hint's residency check on the hit port (PREFETCH_PORT): the check in
   // its stages 2 and 3, and its result, which holds until the hint changes or
@@ -1012,16 +1015,33 @@ module coherence_l1d #(
       .o_addr(stream_addr),
       .o_confirmed(stream_confirmed),
       .o_frontier(stream_frontier),
-      .o_replace(stream_replace)
+      .o_replace(stream_replace),
+      .o_hit_step(stream_hit_step)
   );
   assign hint_in_window = stream_confirmed &&
       hint_addr_q[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12] &&
       hint_addr_q[11:5] > stream_frontier[11:5] &&
       {1'b0, hint_addr_q[11:5]} <= {1'b0, stream_frontier[11:5]} + 8'd8;
+`ifndef SYNTHESIS
   assign lookup_in_window = stream_confirmed &&
       lookup_addr_q[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12] &&
       lookup_addr_q[11:5] > stream_frontier[11:5] &&
       {1'b0, lookup_addr_q[11:5]} <= {1'b0, stream_frontier[11:5]} + 8'd8;
+`endif
+  // Precompute the next-cycle window predicate for the active prefetch address
+  // (hint_addr_q in Idle, lookup_addr_q thereafter) across both hit-advance
+  // outcomes. Neither Idle nor PrefetchOp asserts demand_report, so the stream
+  // frontier advances only on stream_hit_step (by +1 sector, without wrap) and
+  // lookup_in_window_q matches lookup_in_window on every PrefetchOp cycle.
+  logic [ADDR_WIDTH-1:5] win_addr;
+  logic [7:0] win_diff;
+  logic win_page_ok, win_same, win_step;
+  assign win_addr = (phase_q == Idle) ? hint_addr_q[ADDR_WIDTH-1:5] : lookup_addr_q[ADDR_WIDTH-1:5];
+  assign win_page_ok = stream_confirmed &&
+      win_addr[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12];
+  assign win_diff = {1'b0, win_addr[11:5]} - {1'b0, stream_frontier[11:5]};
+  assign win_same = win_page_ok && win_diff >= 8'd1 && win_diff <= 8'd8;
+  assign win_step = win_page_ok && win_diff >= 8'd2 && win_diff <= 8'd9;
   assign prefetch_busy = operation_q == PrefetchOp && phase_q != Idle;
   assign prefetch_check_addr = prefetch_busy ? lookup_addr_q : hint_addr_q;
   // The hint and selected lookup compare against live ownership independently.
@@ -1078,12 +1098,15 @@ module coherence_l1d #(
   // which orders like a store just after acceptance.
   // A PrefetchOp that leaves Idle straight for its decision cycle reads the
   // hint's comparison, made in Idle on the address Idle gives the lookup.
-  always_ff @(posedge i_clk)
+  always_ff @(posedge i_clk) begin
     lookup_conflict_q <= PrefetchPort && phase_q == Idle ? hint_conflict : lookup_conflict;
+    if (i_rst || prefetch_cancel) lookup_in_window_q <= 1'b0;
+    else lookup_in_window_q <= stream_hit_step ? win_step : win_same;
+  end
   // The detector replaces its stream only on a load lookup's report, which
   // arrives late from the array; the prefetch lookup, the hint's consumption
   // and the Idle decision never see one, so they leave the replacement out.
-  assign prefetch_accept = !prefetch_cancel && lookup_in_window &&
+  assign prefetch_accept = !prefetch_cancel && lookup_in_window_q &&
       !lookup_conflict_q && !i_p_valid && !load_acquire_block;
   // The selected address and demand frontier stay fixed through Acquire.
   // Cancellation is checked on its acceptance edge.
@@ -1178,6 +1201,9 @@ module coherence_l1d #(
       p_prefetch_conflict_split : assert (prefetch_conflict == prefetch_conflict_ref);
       if (hint_valid_q && !hint_checked_q && !prefetch_busy)
         p_prefetch_hint_conflict : assert (hint_conflict == prefetch_conflict_ref);
+      if (operation_q == PrefetchOp &&
+          (phase_q == Lookup || phase_q == LookupWait || phase_q == Acquire))
+        p_bounded_lookup_in_window_q_exact : assert (lookup_in_window_q == lookup_in_window);
       if (phase_q == Acquire && operation_q == PrefetchOp) begin
         p_prefetch_acquire_pool : assert (StreamEnabled && acq_ep_q != 0 &&
             int'(acq_ep_q) >= MISSES - PrefetchCount && int'(acq_ep_q) < MISSES);
@@ -3288,54 +3314,38 @@ module coherence_l1d #(
   // TwinOp also leaves it unchanged when its lookup returns.
   (* keep = "true" *) logic [EpBits-1:0] acq_ep_choice[2];
   wire [EpBits-1:0] acq_ep_next;
+  wire acq_op_read = (operation_q == ReadOp) || (operation_q > TwinOp);
+  wire acq_prefetch_miss = PrefetchPort ? !(array_valid && array_hit) : (array_valid && !array_hit);
+  wire acq_lw_store_zero = active && (phase_q == LookupWait) && array_valid &&
+      (operation_q == StoreOp) && !(array_hit && array_state == coherence_pkg::Modified);
+  wire acq_lw_read_miss = active && (phase_q == LookupWait) && array_valid && acq_op_read &&
+      !(shadow_q && shadow_path_hit) && (selected_kind_q != ReadAMO) && !array_hit &&
+      Multi && !same_line;
+  wire acq_lw_read_zero = acq_lw_read_miss && (selected_kind_q == ReadLR);
+  wire acq_lc_zero = active && (phase_q == LocalCheck) && local_decision &&
+      !local_hit_q && (operation_q != SCOp);
+  wire acq_idle_base = active && (phase_q == Idle) &&
+      !(probe_capture && probe_in.opcode != coherence_pkg::CheckSC) &&
+      !probe_valid_q && !probe_priority && !twin_owed && !grant_read_hold &&
+      !(i_sc_valid && !atomic_q && !pending_q && !request_live &&
+        !o_sc_result_valid && i_atomic_protected) && !atomic_write_q;
   for (genvar choice = 0; choice < 2; choice++) begin : gen_acq_ep_choice
     localparam bit GrantPresent = choice != 0;
     wire acquisition_block = StreamEnabled && grant_retry_q && GrantPresent;
+    wire acq_set_zero = (!GrantPresent && acq_idle_base && atomic_sc_selected) ||
+        acq_lw_store_zero || acq_lw_read_zero || acq_lc_zero;
+    wire acq_set_load = (!GrantPresent && acq_idle_base && !atomic_sc_selected &&
+        !store_head_ready && look_ready) ||
+        (acq_lw_read_miss && (selected_kind_q != ReadLR) && load_ep_free && !load_block &&
+         !acquisition_block && !(look_available && !look_read_turn_q));
+    wire acq_set_prefetch = active && (phase_q == LookupWait) && (operation_q == PrefetchOp) &&
+        acq_prefetch_miss && prefetch_ep_free && !prefetch_cancel && lookup_in_window_q &&
+        !lookup_conflict_q && !i_p_valid && !acquisition_block;
     always_comb begin
-      acq_ep_choice[choice] = acq_ep_q;
-      if (active) begin
-        case (phase_q)
-          Idle: begin
-            if (!(probe_capture && probe_in.opcode != coherence_pkg::CheckSC) &&
-                !probe_valid_q && !probe_priority && !twin_owed && !grant_read_hold &&
-                !GrantPresent &&
-                !(i_sc_valid && !atomic_q && !pending_q && !request_live &&
-                  !o_sc_result_valid && i_atomic_protected) && !atomic_write_q) begin
-              if (atomic_sc_selected) acq_ep_choice[choice] = '0;
-              else if (!store_head_ready && look_ready)
-                acq_ep_choice[choice] = load_ep_index;
-            end
-          end
-          LookupWait: if (array_valid) begin
-            case (operation_q)
-              StoreOp: if (!(array_hit && array_state == coherence_pkg::Modified))
-                acq_ep_choice[choice] = '0;
-              PrefetchOp: if (!array_hit && prefetch_ep_free && !prefetch_cancel &&
-                  lookup_in_window && !lookup_conflict_q && !i_p_valid && !acquisition_block)
-                acq_ep_choice[choice] = prefetch_ep_index;
-              ProbeOp, GrantOp, LookaheadOp, TwinOp, AtomicWriteOp, MaintOp, SCOp: begin
-              end
-              default: begin
-                if (!(shadow_q && shadow_path_hit) && selected_kind_q != ReadAMO &&
-                    !array_hit && Multi && !same_line) begin
-                  if (selected_kind_q == ReadLR) acq_ep_choice[choice] = '0;
-                  else if (load_ep_free && !load_block && !acquisition_block &&
-                      !(look_available && !look_read_turn_q))
-                    acq_ep_choice[choice] = load_ep_index;
-                end
-              end
-            endcase
-          end else if (prefetch_fast) begin
-            if (prefetch_ep_free && !prefetch_cancel && lookup_in_window && !lookup_conflict_q &&
-                !i_p_valid && !acquisition_block)
-              acq_ep_choice[choice] = prefetch_ep_index;
-          end
-          LocalCheck: if (local_decision && !local_hit_q && operation_q != SCOp)
-            acq_ep_choice[choice] = '0;
-          default: begin
-          end
-        endcase
-      end
+      if (acq_set_zero) acq_ep_choice[choice] = '0;
+      else if (acq_set_load) acq_ep_choice[choice] = load_ep_index;
+      else if (acq_set_prefetch) acq_ep_choice[choice] = prefetch_ep_index;
+      else acq_ep_choice[choice] = acq_ep_q;
     end
   end
   for (genvar bit_index = 0; bit_index < EpBits; bit_index++) begin : gen_acq_ep_select

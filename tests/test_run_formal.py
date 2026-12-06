@@ -10539,7 +10539,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=9,
-        all_points=31351,
+        all_points=31387,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10552,8 +10552,8 @@ TWIN_COMPARISONS = {
         registers=301,
         clock="i_clk",
         paired_free=476,
-        gold_only_free=109,
-        gate_only_free=109,
+        gold_only_free=56,
+        gate_only_free=56,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -10562,7 +10562,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=12,
-        all_points=40268,
+        all_points=40315,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10574,7 +10574,7 @@ TWIN_COMPARISONS = {
         ),
         registers=338,
         clock="i_clk",
-        paired_free=564,
+        paired_free=491,
         gold_only_free=52,
         gate_only_free=52,
         equiv_free=28,
@@ -10585,7 +10585,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=14,
-        all_points=62326,
+        all_points=62430,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10595,9 +10595,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=440,
+        registers=441,
         clock="i_clk",
-        paired_free=609,
+        paired_free=528,
         gold_only_free=56,
         gate_only_free=56,
         equiv_free=3,
@@ -16838,7 +16838,7 @@ def test_l1d_multi_partitions_complete() -> None:
         ("coh_l1d_multi_store_bmc", 15, 15),
         ("coh_l1d_multi_grant_bmc", 14, 14),
         ("coh_l1d_multi_acquire_bmc", 8, 8),
-        ("coh_l1d_multi_path_bmc", 75, 36),
+        ("coh_l1d_multi_path_bmc", 76, 37),
     )
     names = (other_name, *(name for name, _, _ in kept_specs))
     configs = {name: l1d_task_config(name) for name in names}
@@ -16852,7 +16852,7 @@ def test_l1d_multi_partitions_complete() -> None:
     ):
         assert grant_script.count(command) == 1
         grant_script.remove(command)
-    total = "select -assert-count 242 t:$check r:FLAVOR=assert %i"
+    total = "select -assert-count 243 t:$check r:FLAVOR=assert %i"
     keep_prefix = "chformal -assert -remove t:$check r:FLAVOR=assert %i "
 
     def partition_lines(script: list[str]) -> list[str]:
@@ -16889,8 +16889,8 @@ def test_l1d_multi_partitions_complete() -> None:
         kept_named += own_named
         kept_total += expected_count
 
-    assert len(kept_named) == len(set(kept_named)) == 93
-    assert kept_total == 200
+    assert len(kept_named) == len(set(kept_named)) == 94
+    assert kept_total == 201
     assert (
         "a:src=*coherence_read_payload.sv:* "
         "c:$assert$coherence_l1d.sv:8* "
@@ -16909,7 +16909,7 @@ def test_l1d_multi_partitions_complete() -> None:
         "c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:4* %u %u %u %i"
     )
     assert other[3] == "select -assert-count 42 t:$check r:FLAVOR=assert %i"
-    assert kept_total + 42 == 242
+    assert kept_total + 42 == 243
 
     models = [
         [line for line in configs[name]["[script]"] if line not in parts[name]]
@@ -18399,16 +18399,16 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
     commands = {
         "hold": common
         + [
-            "select -assert-count 337 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 338 t:$check r:FLAVOR=assert %i",
             f"select -assert-count 5 {holds}",
             f"chformal -assert -remove t:$check r:FLAVOR=assert %i {holds} %u %u %u %u %d",
             "select -assert-count 5 t:$check r:FLAVOR=assert %i",
         ],
         "bmc": common
         + [
-            "select -assert-count 337 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 338 t:$check r:FLAVOR=assert %i",
             f"chformal -assert -remove {holds}",
-            "select -assert-count 332 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 333 t:$check r:FLAVOR=assert %i",
         ],
     }
 
@@ -18839,7 +18839,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
     ]
-    script += ["select -assert-count 337 t:$check r:FLAVOR=assert %i"]
+    script += ["select -assert-count 338 t:$check r:FLAVOR=assert %i"]
     if outlier or hold:
         if hold:
             script += [
@@ -18856,7 +18856,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         script += [
             "chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable "
             "c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data",
-            "select -assert-count 332 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 333 t:$check r:FLAVOR=assert %i",
         ]
     if task.startswith("coh_l1d_stream_free_nostore_"):
         script += ["connect -set i_write_mask 8'h00"]
