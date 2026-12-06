@@ -1420,8 +1420,8 @@ all five rounding modes and tails as well as the paired n64 results: GEMM is
 bit-exact against scalar, and softmax retains the existing
 `1e-5 * (1 + abs(reference))` tolerance. `vector_perf_shapes.py` applies the
 existing paired gate with no exceptions for companion rows. See the
-[method measurements](../sw/apps/vec_perf_bench/SHAPES.md) for cycle counts,
-image identity and CI allowances.
+[FP shape notes](../sw/apps/vec_perf_bench/SHAPES.md) for method descriptions,
+numerical checks, image identity and CI allowances.
 
 All three original-program widths run in Vector programs, scalar comparisons.
 This shard selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
@@ -1436,7 +1436,7 @@ the optional toggle-coverage matrix.
 Refresh those costs from hosted measurements; local trace runs informed the
 initial estimates. CSV capture is optional and disabled by default.
 The companion entries use a twelve-million-cycle ceiling for their numerical
-checks and separate per-width jobs, as recorded in the method measurements.
+checks and separate per-width jobs, as recorded in the FP shape notes.
 
 The `vec_hold_rows` and `vec_hold_rows_direct` unit benches use the load and
 store queue address interfaces, respectively. Their reference model rolls

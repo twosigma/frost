@@ -228,5 +228,6 @@ or a saved run with `check-log --vlen 128 <log>`.
 The companion widths run once on the BRAM matrix axis in the separate
 Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached DDR with the
 same fixed memory/start settings and coverage disabled. The simulator limit
-includes the numerical checks. Measured results and CI allowances are recorded
-in [SHAPES.md](SHAPES.md).
+includes the numerical checks. Method descriptions, numerical checks,
+`known_slower.json` updates, and CI allowances are recorded in
+[SHAPES.md](SHAPES.md).

@@ -1,26 +1,32 @@
-# FP software shape measurements
+# FP software shape methods
 
-Two FP software methods are the vector implementations (`gemm_v` and
+Two FP software methods serve as the vector implementations (`gemm_v` and
 `softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in
 `vec_perf_bench`, and both beat scalar at VLEN 128, 256 and 512. The scalar
-functions (`gemm_s` and `softmax_s`) and the image layout (`.vstr_early.fp`)
-are unchanged.
+functions (`gemm_s` and `softmax_s`) and the original image layout
+(`.vstr_early.fp`) are unchanged.
 
-`gemm_f32_tile4` scales LMUL to `e32, m2` at VLEN 128 (`vlenb < 32`) so all
-eight columns fit in one vector strip while retaining the four-row loop and
-exact `k = 0..7` FMA order, and uses `e32, m1` at VLEN 256 and 512.
+- **Four-row tiled GEMM (`gemm_f32_tile4`)**: tiles four rows of `C` together,
+  reading each `B` slice once across four independent FMAs per `k` step while
+  retaining the exact `k = 0..7` FMA order for each output. It scales LMUL to
+  `e32, m2` at VLEN 128 (`vlenb < 32`) so all eight columns fit in one vector
+  strip, and uses `e32, m1` at VLEN 256 and 512.
+- **Grouped hoisted softmax (`softmax_f32_group16`, `softmax_f32_group16_n64`)**:
+  hoists the five reusable Horner polynomial constants outside the exponential
+  loop over a 16-element logical strip (`e32, m4` at VLEN 128, `e32, m2` at
+  VLEN 256, and `e32, m1` at VLEN 512), keeping the five coefficient groups,
+  `x`, and `y` within 28 vector registers at `m4` alongside separate `m1`
+  reduction seeds and initializing constants at the full 16-element strip so
+  tail strips cannot overwrite them.
 
 Measurements were taken with the warmed schema-3 method in cached DDR
 (latency 80, zero jitter/reordering, seed 1, zero initialization).
 
-Every cell below is **vector / scalar cycles (ratio)**.
-
 ## Companion `vec_perf_bench_shapes` (strict scalar gate, 0 exceptions)
 
-| Method | VLEN 128 | VLEN 256 | VLEN 512 |
-| --- | ---: | ---: | ---: |
-| `gemm_f32_8x8x8_tile4` | 2142 / 3256 (0.658) | 1748 / 3256 (0.537) | 1748 / 3256 (0.537) |
-| `softmax_poly6_f32_n64_group16` | 3108 / 3285 (0.946) | 2590 / 3285 (0.788) | 2341 / 3285 (0.713) |
+Both companion methods (`gemm_f32_8x8x8_tile4` and
+`softmax_poly6_f32_n64_group16`) strictly beat their same-run scalar
+references at VLEN 128, 256, and 512 with zero exceptions.
 
 All three widths pass 1,025 numerical checks (`<<PASS>>` printed):
 `gemm_f32_tile4` matches `gemm_s` bit-exactly across all five rounding modes and
@@ -31,14 +37,10 @@ leading/tail destination guards.
 
 ## Existing `vec_perf_bench` (77 rows, updated `gemm_v` and `softmax_v`)
 
-| Row | VLEN 128 | VLEN 256 | VLEN 512 |
-| --- | ---: | ---: | ---: |
-| `gemm_f32_8x8x8` | 2140 / 3128 (0.684) | 1746 / 3128 (0.558) | 1746 / 3128 (0.558) |
-| `softmax_poly6_f32_n64` | 3107 / 3236 (0.960) | 2589 / 3236 (0.800) | 2340 / 3236 (0.723) |
-
-All three widths of `vec_perf_bench` pass 77/77 pairs with `known_slower.json`
-shrunk from `origin/main`'s 96 (`36/31/29`) to 81 (`32/27/22`, 15 entries out,
-0 in):
+Both `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` strictly beat scalar at VLEN
+128, 256, and 512. All three widths of `vec_perf_bench` pass 77/77 pairs with
+`known_slower.json` shrunk from `origin/main`'s 96 (`36/31/29`) to 81
+(`32/27/22`, 15 entries out, 0 in):
 - Ten entries recovered on merged hardware: `dot_f16_fwma_n64` and
   `dot_f16_widen_n64` at VLEN 128, 256, and 512; `dot_f16_fma_n64`,
   `dot_f32_fma_n64`, `gemv_f32_8x64`, and `softmax_poly6_f32_n64` at VLEN 512.
