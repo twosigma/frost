@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_cover]": {
+    "seconds": 6,
+    "source": "local-l0-index-write-buffer"
+  }
+}

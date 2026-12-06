@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_bmc_hash]": {
+    "seconds": 63,
+    "source": "local-l0-index-write-buffer"
+  }
+}

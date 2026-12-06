@@ -2342,8 +2342,9 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               (load_queue_ and not
-              (load_queue_amo or bmc_core_config or cover_core_config or
-              bmc_probe_launch or bmc_age_order) and not
+              (load_queue_amo or load_queue_bmc_cut or load_queue_bmc_l0_ or
+              bmc_core_config or cover_core_config or bmc_probe_launch or
+              bmc_age_order) and not
               (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations
             timeout_minutes: 290
           - shard: Load queue core and age
@@ -2353,17 +2354,18 @@ jobs:
               (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not
               (coherence_ or coherent_ or _twin)
             timeout_minutes: 250
-          # The load queue's helper blocks, its AMO datapath and the range
-          # holds at its address-update port: sized by measured plan
-          # (convention b): measured tasks plus ten minutes of setup stay below
-          # 80% of the 105-minute limit, with each task's limit at least 2.2
-          # times its measured time.
+          # The load queue's helper blocks, its AMO datapath, the range holds at
+          # its address-update port, the L0 cut register proof and the L0 index
+          # forms: sized by measured plan (convention b): measured tasks plus
+          # ten minutes of setup stay below 80% of the 140-minute limit, with
+          # each task's limit at least 2.2 times its measured time.
           - shard: Load queue blocks
             budget_convention: measured
             pytest_filter: >-
-              (load_queue_amo or lq_) and not
+              (load_queue_amo or load_queue_bmc_cut or load_queue_bmc_l0_ or
+              lq_) and not
               (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)
-            timeout_minutes: 105
+            timeout_minutes: 140
           # The backing-hit cover has its own job, including setup headroom.
           - shard: Backing predictor cover
             budget_convention: allowances
@@ -2541,6 +2543,14 @@ jobs:
             budget_convention: allowances
             pytest_filter: zkt_ or zvkt_
             timeout_minutes: 360
+          # The write buffer's 20-cycle bounded check alone: measured plan
+          # (convention b); its measured time plus ten minutes of setup stay
+          # below 80% of the limit, and its runner allowance (2.2 times the
+          # measured time) plus setup fits the job.
+          - shard: Write buffer depth 20
+            budget_convention: measured
+            pytest_filter: store_wbuf_bmc_deep
+            timeout_minutes: 280
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover:
           # sized by measured plan (convention b): measured tasks plus ten
@@ -2562,7 +2572,7 @@ jobs:
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
-              test_lq_port1_amo_mutations)
+              test_lq_port1_amo_mutations or store_wbuf_bmc_deep)
             timeout_minutes: 230
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run

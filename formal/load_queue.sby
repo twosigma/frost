@@ -27,7 +27,7 @@ bmc_no_prepare_busy: timeout 2100
 bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000
-bmc_cut: timeout 600
+bmc_cut: timeout 2700
 bmc_l0_hash: timeout 1800
 bmc_l0_defer: timeout 1800
 cover: timeout 600

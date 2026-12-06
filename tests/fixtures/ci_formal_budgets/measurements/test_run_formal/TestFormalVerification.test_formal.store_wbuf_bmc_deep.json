@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_bmc_deep]": {
+    "seconds": 6943,
+    "source": "local-l0-index-write-buffer"
+  }
+}
