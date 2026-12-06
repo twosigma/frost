@@ -18,8 +18,6 @@ cover: smtbmc boolector
 [script]
 read -formal -sv riscv_pkg.sv store_wbuf.sv
 prep -top store_wbuf
-memory_map
-opt -fast
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

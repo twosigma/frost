@@ -5975,6 +5975,7 @@ SBY_TASKS = [
         "mul_cover",
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
+    ("bmc_deep", "Write buffer: the store and forwarding properties over 24 cycles."),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
