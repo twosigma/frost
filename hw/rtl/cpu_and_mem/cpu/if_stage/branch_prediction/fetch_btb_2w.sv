@@ -337,9 +337,11 @@ module fetch_btb_2w #(
     assign bank_is_call[b] = bank_payload_lookup[b][1];
     assign bank_is_comp[b] = bank_payload_lookup[b][2];
     assign bank_tgt_cached[b] = bank_payload_lookup[b][3];
-    // Evaluate line-end bits directly from stored target[LineOffsetBits-1:2]
-    // so conditional entry policy stays off the RAS target mux.
-    assign bank_tgt_line_end[b] = &bank_payload_lookup[b][4+EvenDirBits+1+:(LineOffsetBits-2)];
+    // Evaluate word-aligned line-end bits directly from stored
+    // target[LineOffsetBits-1:1] so conditional entry policy stays off the RAS
+    // target mux.
+    assign bank_tgt_line_end[b] = (&bank_payload_lookup[b][4+EvenDirBits+1+:(LineOffsetBits-2)]) &&
+        !bank_payload_lookup[b][4+EvenDirBits];
     assign bank_use_ras[b] = bank_is_ret[b] && i_ras_nonempty;
     assign bank_eff_cached[b] = bank_use_ras[b] ? i_ras_top_is_cached : bank_tgt_cached[b];
     // Evaluate tier match directly from its 6 scalar inputs in one LUT6 rather
@@ -610,7 +612,7 @@ module fetch_btb_2w #(
           )) begin
         p_target_line_end_matches_target :
         assert (!(o_taken && !o_is_return) ||
-                (o_target_line_end == (&o_target[LineOffsetBits-1:2])));
+                (o_target_line_end == ((&o_target[LineOffsetBits-1:2]) && !o_target[1])));
       end
     end
   end

@@ -602,11 +602,11 @@ module if_stage #(
   assign early_pred_jump = span_btb_valid_q ? span_btb_pending_q.is_jump : f1_req_q.btb_is_jump;
   assign early_pred_strong =
       span_btb_valid_q ? span_btb_pending_q.counter_strong : f1_req_q.btb_strong;
-  assign early_target_line_end = span_btb_valid_q ? (&span_btb_pending_q.target[$clog2(
+  assign early_target_line_end = span_btb_valid_q ? ((&span_btb_pending_q.target[$clog2(
       FETCH_LINE_BYTES
-  )-1:2]) : (&f1_req_q.btb_target[$clog2(
+  )-1:2]) && !span_btb_pending_q.target[1]) : ((&f1_req_q.btb_target[$clog2(
       FETCH_LINE_BYTES
-  )-1:2]);
+  )-1:2]) && !f1_req_q.btb_target[1]);
 
   // Separate early (EX/PD/spanning/collapsed) policy updates from live F0 BTB
   // steering so live BTB hits cross only one mux behind btb_steer_raw.
@@ -680,8 +680,8 @@ module if_stage #(
   // translation; this does not select the provider or certify a physical pair.
   // The uncached class favors stable conditional grouping; the cached class
   // protects jumps, calls, and conditionals unless a strongly-taken
-  // conditional targets the last word of a fetch line directly. Returns use
-  // the calling path's recovery state.
+  // conditional targets the word-aligned last word of a fetch line directly.
+  // Returns use the calling path's recovery state.
   assign early_entry_protect = (pc_is_cached && early_pred_jump && !early_pred_ret) ||
       (early_pred_ret && call_recovery_q) ||
       (!early_pred_jump && (pc_is_cached ?

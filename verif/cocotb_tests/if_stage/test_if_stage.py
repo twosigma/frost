@@ -3568,6 +3568,43 @@ async def test_cached_strong_conditional_protects_interior_target(
 
 
 @cocotb.test()
+@cocotb.parametrize(recovered_not_taken=(False, True))
+async def test_cached_strong_conditional_protects_offset30_target(
+    dut: Any, recovered_not_taken: bool
+) -> None:
+    """A strongly-taken cached conditional targeting offset 30 keeps a complete first line."""
+    region = 0x80000000
+    source = region + 0x80
+    entry = region + 30
+    boundary = region + 28
+    mem = _SimpleFetchMem(
+        {source: BRANCH_INSTR, boundary: ADD_INSTR_A, boundary + 4: ADD_INSTR_B}
+    )
+    await _reset_dut(dut, boot_addr=source, enable_bp=True)
+    await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=2)
+    if recovered_not_taken:
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        _drive_from_ex(
+            dut,
+            {
+                "branch_taken": 1,
+                "branch_target_address": source,
+                "btb_update_taken": 0,
+                "btb_update_jump": 0,
+            },
+        )
+        await _step(dut)
+        _drive_pipeline_ctrl(dut, {})
+        _drive_from_ex(dut, {})
+        await _settle()
+
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+
+@cocotb.test()
 @cocotb.parametrize(cached=(False, True), call=(False, True))
 async def test_cached_jumps_and_calls_protect_while_uncached_realign(
     dut: Any, cached: bool, call: bool
@@ -3590,16 +3627,23 @@ async def test_cached_jumps_and_calls_protect_while_uncached_realign(
 
 
 @cocotb.test()
-@cocotb.parametrize(line_end=(False, True))
+@cocotb.parametrize(target_offset=(20, 28, 30))
 async def test_collapsed_cached_strong_conditional_line_end_rule(
-    dut: Any, line_end: bool
+    dut: Any, target_offset: int
 ) -> None:
-    """Collapsed cached strong conditionals apply the same last-word suppression rule."""
+    """Collapsed cached strong conditionals stay short only at word-aligned offset 28."""
     region = 0x80000000
     pc = region + 0x80
-    entry = region + (28 if line_end else 20)
+    entry = region + target_offset
+    boundary = region + 28
     mem = _SimpleFetchMem(
-        {pc: BRANCH_INSTR, entry: ADD_INSTR_A, entry + 4: ADD_INSTR_B}
+        {
+            pc: BRANCH_INSTR,
+            region + 20: ADD_INSTR_A,
+            region + 24: ADD_INSTR_B,
+            boundary: ADD_INSTR_A,
+            boundary + 4: ADD_INSTR_B,
+        }
     )
     await _reset_dut(dut, boot_addr=pc, enable_bp=True)
     await _train_btb(dut, pc=pc, target=entry, taken=True, jump=False, repeats=2)
@@ -3619,10 +3663,74 @@ async def test_collapsed_cached_strong_conditional_line_end_rule(
     await _settle()
     assert int(dut.f1_collapsed_accept.value) == 1
     await _step(dut)
+    short = target_offset == 28
     assert int(dut.o_pc.value) == entry
-    assert int(dut.pc_realign_allowed.value) == int(line_end)
-    if line_end:
-        assert int(dut.o_fetch_need_word1.value) == 0
+    assert int(dut.pc_realign_allowed.value) == int(short)
+    if target_offset in (28, 30):
+        assert int(dut.o_fetch_need_word1.value) == int(not short)
+
+
+@cocotb.test()
+@cocotb.parametrize(strong=(False, True), target_offset=(20, 28, 30))
+async def test_spanning_cached_conditional_entry_width(
+    dut: Any, strong: bool, target_offset: int
+) -> None:
+    """Spanning cached conditionals propagate strength and word-aligned line-end width."""
+    region = 0x80000000
+    pc = region + 0x80
+    entry = region + target_offset
+    boundary = region + 28
+    w0 = _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A & 0xFFFF)
+    w1 = _word(lo=(ADD_INSTR_A >> 16) & 0xFFFF, hi=BRANCH_INSTR & 0xFFFF)
+    w2 = _word(lo=(BRANCH_INSTR >> 16) & 0xFFFF, hi=COMPRESSED_NOP)
+    mem = _SimpleFetchMem(
+        {
+            pc: w0,
+            pc + 4: w1,
+            pc + 8: w2,
+            pc + 12: NOP_INSTR,
+            region + 20: ADD_INSTR_A,
+            region + 24: ADD_INSTR_B,
+            boundary: ADD_INSTR_C,
+            boundary + 4: ADD_INSTR_D,
+        }
+    )
+    await _reset_dut(dut, boot_addr=pc, enable_bp=True)
+    await _train_btb(
+        dut,
+        pc=pc + 6,
+        target=entry,
+        taken=True,
+        jump=False,
+        compressed=False,
+        repeats=2 if strong else 1,
+    )
+
+    # Flush back to pc (preserving BTB) and launch the window with the spanning branch.
+    dut.i_fence_i_flush.value = 1
+    dut.i_fence_i_target.value = pc
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    await _step(dut)
+    dut.i_fence_i_flush.value = 0
+    _drive_pipeline_ctrl(dut, {"flush": 0})
+
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _settle()
+    mem.capture_request(dut)
+    await _step(dut)
+    assert int(dut.o_pc.value) == pc + 8
+    assert int(dut.span_btb_valid_q.value) == 1
+
+    # Window 0 arrives; F0 launches span_tail (pc + 8) and steers to entry via early_entry_protect.
+    mem.present(dut, valid=1, word1_ready=1)
+    await _settle()
+    mem.capture_request(dut)
+    await _step(dut)
+    short = strong and target_offset == 28
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.pc_realign_allowed.value) == int(short)
+    if target_offset in (28, 30):
+        assert int(dut.o_fetch_need_word1.value) == int(not short)
 
 
 @cocotb.test()

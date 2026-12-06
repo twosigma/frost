@@ -106,8 +106,8 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   translation: in the uncached class, conditional branches prefer a complete
   first line on a stable path and jumps and calls realign; in the cached class,
   jumps, calls, and conditional branches prefer a complete first line unless a
-  strongly-taken conditional branch targets the last word of a fetch line
-  directly. Predicted return entries use the calling path's recovery state, and
+  strongly-taken conditional branch targets the word-aligned last word of a
+  fetch line directly. Predicted return entries use the calling path's recovery state, and
   EX and PD redirects other than pure calls retain a complete first line. Reset,
   traps, instruction fences, and non-retargeting flushes allow immediate
   realignment.
