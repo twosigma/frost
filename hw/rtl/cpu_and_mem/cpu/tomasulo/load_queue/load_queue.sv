@@ -5074,7 +5074,9 @@ module load_queue #(
       );
   end
 `ifndef SYNTHESIS
-  logic sq_check_l0_seen_q;
+  // Starts clear, so a check needs a capture from this run (prove tasks begin
+  // from an arbitrary state with no reset assumed).
+  logic sq_check_l0_seen_q = 1'b0;
   always_ff @(posedge i_clk)
     if (!i_rst_n) sq_check_l0_seen_q <= 1'b0;
     else if (sq_check_payload_en) sq_check_l0_seen_q <= 1'b1;
