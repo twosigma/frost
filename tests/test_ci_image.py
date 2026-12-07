@@ -275,9 +275,12 @@ def test_all_workflows_use_ghcr_image_actions_with_tar_fallback() -> None:
             for s in job.get("steps", [])
         ), name
 
-    # Check asic.yml (triggers and top-level permissions preserved)
+    # Check asic.yml (triggers, workflow_run PR guard, and top-level permissions preserved)
     asic = yaml.safe_load((ROOT / ".github/workflows/asic.yml").read_text())
     assert asic["permissions"] == {"contents": "read"}
+    assert "workflow_run.event != 'pull_request'" in asic["jobs"]["gate"]["if"]
+    assert "workflow_run.conclusion != 'cancelled'" in asic["jobs"]["gate"]["if"]
+    assert asic["jobs"]["build-docker"]["needs"] == "gate"
     assert asic["jobs"]["build-docker"]["permissions"] == {
         "contents": "read",
         "packages": "write",
@@ -307,6 +310,8 @@ def test_all_workflows_use_ghcr_image_actions_with_tar_fallback() -> None:
         "contents": "read",
         "packages": "write",
     }
+    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["image"]["if"]
+    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["image"]["if"]
     assert equiv["jobs"]["prepare"]["permissions"] == {
         "contents": "read",
         "packages": "read",
@@ -317,6 +322,7 @@ def test_all_workflows_use_ghcr_image_actions_with_tar_fallback() -> None:
             "packages": "read",
         }
         assert "image" in equiv["jobs"][view]["needs"]
+        assert "ref" in equiv["jobs"][view]["with"]
         assert equiv["jobs"][view]["with"]["image_source"] == (
             "${{ needs.image.outputs.image_source }}"
         )
@@ -327,7 +333,17 @@ def test_all_workflows_use_ghcr_image_actions_with_tar_fallback() -> None:
             "${{ needs.image.outputs.tools_id }}"
         )
     assert prove_wf["permissions"] == {"contents": "read", "packages": "read"}
-    assert any(
-        s.get("uses") == "./.github/actions/frost-image-fetch"
-        for s in prove_wf["jobs"]["prove"]["steps"]
+    assert "ref" in prove_wf[True]["workflow_call"]["inputs"]
+    prove_steps = prove_wf["jobs"]["prove"]["steps"]
+    checkout_idx = next(
+        i
+        for i, s in enumerate(prove_steps)
+        if s.get("uses", "").startswith("actions/checkout@")
     )
+    fetch_idx = next(
+        i
+        for i, s in enumerate(prove_steps)
+        if s.get("uses") == "./.github/actions/frost-image-fetch"
+    )
+    assert checkout_idx < fetch_idx
+    assert prove_steps[checkout_idx]["with"]["ref"] == "${{ inputs.ref }}"

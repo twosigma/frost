@@ -2283,9 +2283,15 @@ elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 
 The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
-runs for pushes to `main`, pull requests labeled `run-ci`, manual dispatches,
-and a complete pass every Sunday at 04:23 UTC. Pushes compare against the
-previous commit; pull requests compare against their base's merge ancestor.
+runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
+but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
+dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+triggered after `CI` check out the `CI` run's commit and compare against the
+last passing `main` commit cached by the workflow (or select the complete
+inventory if no passing baseline is cached); pull requests compare against their
+base's merge ancestor. On `main`, `CI`-triggered and manual runs share one
+queue (at most one running and one waiting), while scheduled runs keep their own
+queue.
 The checker selects modules whose source changed, their descendants and
 integration ancestors, including every elaborated parameter variant.
 Ancestors check port conversions affected by child declarations. Package,
@@ -2886,9 +2892,12 @@ workflow's run in progress on the pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
 on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 also follows `run-ci` and checks changed modules, with a scheduled complete
-pass. Pushes to `main` run regular CI and the ASIC flow's
-synthesis and floorplanning. `./scripts/frost.py check` runs the Lint
-and Fast Python Tests jobs locally.
+pass. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
+cancelled), both the ASIC flow and the frontend equivalence workflow run on the
+`CI` run's commit so they do not compete with `CI` for runners. On `main`, each
+workflow allows one running and one waiting run (the weekly frontend
+equivalence schedule keeps its own queue). `./scripts/frost.py check` runs the
+Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
@@ -2906,8 +2915,8 @@ and Fast Python Tests jobs locally.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Thirty-five subsystem-grouped parallel jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Each job runs 2 to 4 pytest tasks concurrently on its 4-vCPU runner via `tests/ci_parallel.py formal` (2 workers for the heaviest `> 5,700 s` tasks and `Coherence L1D home premises` for memory headroom, 4 workers otherwise). See the [formal guide](../formal/README.md) for the task partitions and parallel budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
+| Formal verification | Subsystem-grouped parallel jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Each job runs 2 to 4 pytest tasks concurrently on its 4-vCPU runner via `tests/ci_parallel.py formal` (2 workers for the heaviest `> 5,700 s` tasks and `Coherence L1D home premises` for memory headroom, 4 workers otherwise). See the [formal guide](../formal/README.md) for the task partitions and parallel budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 35 jobs into a report |
 

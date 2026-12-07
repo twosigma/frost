@@ -26,6 +26,9 @@ on:
       page:
         type: number
         default: 0
+      ref:
+        type: string
+        default: ""
       image_source:
         type: string
         required: true
@@ -54,6 +57,8 @@ jobs:
       CASES: ${{ toJSON(matrix.cases) }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - name: Fetch the run's image
         uses: ./.github/actions/frost-image-fetch
         with:

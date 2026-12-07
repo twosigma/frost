@@ -376,14 +376,17 @@ RISC-V model, unit benches for the CPU and SoC
 blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
 strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
 benches, and QEMU boots of the Linux images, and it merges the coverage of the
-simulations that contribute most to it, cover points included, into one report. The OpenROAD flow runs in
-its own workflow, so a newer push to `main` does not cancel it.
+simulations that contribute most to it, cover points included, into one report. On
+`main`, the OpenROAD ASIC flow runs in its own workflow after `CI` finishes (so
+a newer push to `main` does not cancel it and it does not compete with `CI` for
+runners).
 The [test guide](tests/README.md#ci-integration) has the details and the commands
 for each suite.
 A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
 compares the native Yosys and slang netlists for changed synthesis modules
-and their parameter variants. It follows the `run-ci` label and checks the
-complete generic, PA-width, Xilinx, ASIC and vector inventories weekly. See the
+and their parameter variants. It runs on `main` after `CI` finishes, follows
+the `run-ci` label on pull requests, and checks the complete generic, PA-width,
+Xilinx, ASIC and vector inventories weekly. See the
 [comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
 model and resource limits.
 

@@ -448,9 +448,10 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
     """Count every extraction, lowering and proof with strict job headroom."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     jobs = workflow["jobs"]
-    proof = yaml.safe_load(
+    reusable = yaml.safe_load(
         (ROOT / ".github/workflows/yosys-equivalence-prove.yml").read_text()
-    )["jobs"]["prove"]
+    )
+    proof = reusable["jobs"]["prove"]
     assert proof["timeout-minutes"] == JOB_MINUTES
     assert CASES_PER_SHARD * CASE_SECONDS + SETUP_SECONDS < JOB_MINUTES * 60 * 0.8
     # Each view has one sv2v conversion and two independent Yosys readers.
@@ -458,13 +459,62 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
     assert preparation < jobs["prepare"]["timeout-minutes"] * 60 * 0.8
     assert MEMORY_LIMIT_BYTES <= 14_000_000_000
     assert jobs["prepare"]["runs-on"] == proof["runs-on"] == "ubuntu-26.04"
+    expected_ref = (
+        "${{ github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.head_sha || '' }}"
+    )
     for view in VIEWS:
         assert jobs[view]["with"]["view"] == view
+        assert jobs[view]["with"]["ref"] == expected_ref
         assert jobs[view]["uses"] == "./.github/workflows/yosys-equivalence-prove.yml"
     events = workflow.get("on", workflow.get(True))
     assert events["schedule"]
-    assert events["push"]["branches"] == ["main"]
+    assert events["workflow_run"] == {
+        "workflows": ["CI"],
+        "types": ["completed"],
+        "branches": ["main"],
+    }
+    assert "push" not in events
     assert events["pull_request"]["types"] == ["labeled"]
+    assert events["workflow_dispatch"] is None
+    assert workflow["concurrency"] == {
+        "group": (
+            "${{ github.workflow }}-${{ github.event.pull_request.number || "
+            "github.ref }}${{ github.event_name == 'pull_request' && "
+            "github.event.label.name != 'run-ci' && '-label' || '' }}"
+            "${{ github.event_name == 'schedule' && '-schedule' || '' }}"
+            "${{ github.event_name == 'workflow_run' && "
+            "(github.event.workflow_run.conclusion == 'cancelled' || "
+            "github.event.workflow_run.event == 'pull_request') && "
+            "format('-skip-{0}', github.run_id) || '' }}"
+        ),
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+    image_if = str(jobs["image"]["if"])
+    assert "github.event_name != 'workflow_run'" in image_if
+    assert "github.event.workflow_run.conclusion != 'cancelled'" in image_if
+    assert "github.event.workflow_run.event != 'pull_request'" in image_if
+    for job_name in ("image", "prepare"):
+        checkouts = [
+            step
+            for step in jobs[job_name]["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert len(checkouts) == 1
+        assert checkouts[0]["with"]["ref"] == expected_ref
+    reusable_events = reusable.get("on", reusable.get(True))
+    assert reusable_events["workflow_call"]["inputs"]["ref"] == {
+        "type": "string",
+        "default": "",
+    }
+    prove_checkouts = [
+        step
+        for step in proof["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert len(prove_checkouts) == 1
+    assert prove_checkouts[0]["with"]["ref"] == "${{ inputs.ref }}"
+    assert set(jobs["record"]["needs"]) == {"prepare", *VIEWS}
     preparation_script = "\n".join(s.get("run", "") for s in jobs["prepare"]["steps"])
     assert '--base "$BEFORE"' in preparation_script
     assert 'git merge-base "$BASE" HEAD' in preparation_script
