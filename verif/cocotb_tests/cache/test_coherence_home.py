@@ -1241,7 +1241,7 @@ async def fatal_and_single_cycle_reset(dut: Any) -> None:
 
 @cocotb.test()
 async def fatal_stop_in_engine_done_cycle_allows_idle_slot_drain(dut: Any) -> None:
-    """Stopping during an engine's done cycle must not fire the opcode check after U."""
+    """Verify fatal stop in an engine's done cycle does not fire the opcode check after U."""
     b = Home(dut)
     await b.reset()
     base = 0x80000000

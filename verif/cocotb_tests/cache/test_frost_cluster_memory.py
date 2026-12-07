@@ -414,7 +414,7 @@ class ClusterMemoryBench:
 async def hart_fast_path_admits_on_presenting_cycle_and_pops_next_cycle(
     dut: Any,
 ) -> None:
-    """An idle cluster admits a hart L2 hit on the fast port in cycle 0 and pops in cycle 1."""
+    """Verify an idle cluster admits a hart L2 hit on the fast port in cycle 0 and pops in cycle 1."""
     b = ClusterMemoryBench(dut)
     await b.reset()
     addr = 0x80000000
