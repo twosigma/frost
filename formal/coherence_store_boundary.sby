@@ -1,49 +1,65 @@
 [tasks]
-bmc_four_control bmc regular load four four_partition four_control
-bmc_four_value_0_w0 bmc regular load four four_partition four_value watched0 issue_w0
-bmc_four_value_0_w1 bmc regular load four four_partition four_value watched0 issue_w1
-bmc_four_value_0_w2 bmc regular load four four_partition four_value watched0 issue_w2
-bmc_four_value_0_w3 bmc regular load four four_partition four_value watched0 issue_w3
-bmc_four_value_1 bmc regular load four four_partition four_value watched1
-bmc_four_value_2 bmc regular load four four_partition four_value watched2
-bmc_four_value_3 bmc regular load four four_partition four_value watched3
+bmc_four_control bmc rec4 regular load four four_partition four_control
+bmc_four_value_0_w0 bmc rec4 regular load four four_partition four_value watched0 issue_w0
+bmc_four_value_0_w1 bmc rec4 regular load four four_partition four_value watched0 issue_w1
+bmc_four_value_0_w2 bmc rec4 regular load four four_partition four_value watched0 issue_w2
+bmc_four_value_0_w3 bmc rec4 regular load four four_partition four_value watched0 issue_w3
+bmc_four_value_1_w0 bmc rec4 regular load four four_partition four_value watched1 issue_h0
+bmc_four_value_1_w1 bmc rec4 regular load four four_partition four_value watched1 issue_h1
+bmc_four_value_2 bmc rec4 regular load four four_partition four_value watched2
+bmc_four_value_3 bmc rec4 regular load four four_partition four_value watched3
+bmc_four_8rec bmc regular load four four_8rec
 cover_four cover lifecycle load four
-bmc_intervening_same_flow bmc regular intervening same int_partition int_flow
-bmc_intervening_other_flow bmc regular intervening other int_partition int_flow
-bmc_intervening_same_value bmc regular intervening same int_partition int_value
-bmc_intervening_other_value bmc regular intervening other int_partition int_value
-bmc_intervening_fatal bmc intervening int_partition int_fatal
-prove_intervening_fatal_sticky intervening sticky
-bmc_load_same bmc regular load same ordinary
-bmc_load_other bmc regular load other ordinary
-bmc_load_same_probe_launch bmc regular load same ordinary probe_launch
+bmc_intervening_same_flow bmc rec4 regular intervening same int_partition int_flow
+bmc_intervening_other_flow_w0a bmc rec4 regular intervening other int_partition int_flow issue_h4
+bmc_intervening_other_flow_w0b bmc rec4 regular intervening other int_partition int_flow issue_h5
+bmc_intervening_other_flow_w0c bmc rec4 regular intervening other int_partition int_flow issue_h3
+bmc_intervening_other_flow_w1 bmc rec4 regular intervening other int_partition int_flow issue_h1
+bmc_intervening_same_value_w0a bmc rec4 regular intervening same int_partition int_value issue_h4
+bmc_intervening_same_value_w0b bmc rec4 regular intervening same int_partition int_value issue_h5
+bmc_intervening_same_value_w0c bmc rec4 regular intervening same int_partition int_value issue_h3
+bmc_intervening_same_value_w1 bmc rec4 regular intervening same int_partition int_value issue_h1
+bmc_intervening_other_value_w0a1 bmc rec4 regular intervening other int_partition int_value issue_h4
+bmc_intervening_other_value_w0a2 bmc rec4 regular intervening other int_partition int_value issue_h5
+bmc_intervening_other_value_w0b bmc rec4 regular intervening other int_partition int_value issue_h3
+bmc_intervening_other_value_w1 bmc rec4 regular intervening other int_partition int_value issue_h1
+bmc_intervening_fatal bmc rec4 intervening int_partition int_fatal
+prove_intervening_fatal_sticky rec4 intervening sticky
+bmc_load_same bmc rec4 regular load same ordinary
+bmc_load_other bmc rec4 regular load other ordinary
+bmc_load_same_probe_launch bmc rec4 regular load same ordinary probe_launch
 bmc_probe_kept_other_flow bmc regular load other ordinary probe_launch read_first probe_parts probe_flow
 bmc_probe_kept_other_value bmc regular load other ordinary probe_launch read_first probe_parts probe_value
-bmc_probe_kept_same bmc regular load same ordinary probe_launch read_first
-bmc_amo_same bmc regular amo same amo_partition amo_flow
-bmc_amo_same_owner bmc regular amo same amo_partition amo_owner
-bmc_amo_same_fatal bmc amo same amo_partition amo_fatal
-prove_amo_same_fatal_sticky amo same sticky
-bmc_amo_other bmc regular amo other other_partition other_flow
-bmc_amo_other_home_state bmc regular amo other other_partition other_home_state
-bmc_amo_other_home_id bmc regular amo other other_partition other_home_id
-bmc_amo_other_c2b bmc regular amo other other_partition other_c2b
-bmc_amo_other_fatal bmc amo other amo_partition amo_fatal
-prove_amo_other_fatal_sticky amo other sticky
-bmc_sc bmc regular sc
-bmc_old bmc regular old
-cover_load cover lifecycle load ordinary
-cover_amo cover lifecycle amo
-cover_amo_same cover lifecycle amo same
-cover_amo_same_two cover lifecycle delayed amo same
-cover_amo_other_home cover lifecycle amo other homepath
-cover_sc cover lifecycle sc
-cover_old cover lifecycle old
-cover_edges_same cover boundaries delayed load same ordinary
-cover_edges_same_combined cover boundaries load same ordinary
-cover_edges_other cover boundaries load other ordinary
-cover_probe_kept_other cover probe_kept load other ordinary probe_launch read_first
-cover_probe_kept_same cover probe_kept load same ordinary probe_launch read_first
+bmc_probe_kept_same bmc rec4 regular load same ordinary probe_launch read_first
+bmc_amo_same bmc rec4 regular amo same amo_partition amo_flow
+bmc_amo_same_owner bmc rec4 regular amo same amo_partition amo_owner
+bmc_amo_same_fatal bmc rec4 amo same amo_partition amo_fatal
+bmc_amo_same_8rec bmc regular amo same amo_8rec
+prove_amo_same_fatal_sticky rec4 amo same sticky
+bmc_amo_other bmc rec4 regular amo other other_partition other_flow
+bmc_amo_other_home_state bmc rec4 regular amo other other_partition other_home_state
+bmc_amo_other_home_id bmc rec4 regular amo other other_partition other_home_id
+bmc_amo_other_c2b bmc rec4 regular amo other other_partition other_c2b
+bmc_amo_other_fatal bmc rec4 amo other amo_partition amo_fatal
+prove_amo_other_fatal_sticky rec4 amo other sticky
+bmc_sc bmc rec4 regular sc
+bmc_old bmc rec4 regular old
+bmc_envelope_four bmc rec4 regular load four envelope
+bmc_envelope_intervening bmc rec4 regular intervening envelope
+bmc_envelope_amo bmc rec4 regular amo envelope
+bmc_envelope_sc bmc rec4 regular sc envelope
+cover_load cover rec4 lifecycle load ordinary
+cover_amo cover rec4 lifecycle amo
+cover_amo_same cover rec4 lifecycle amo same
+cover_amo_same_two cover rec4 lifecycle delayed amo same
+cover_amo_other_home cover rec4 lifecycle amo other homepath
+cover_sc cover rec4 lifecycle sc
+cover_old cover rec4 lifecycle old
+cover_edges_same cover rec4 boundaries delayed load same ordinary
+cover_edges_same_combined cover rec4 boundaries load same ordinary
+cover_edges_other cover rec4 boundaries load other ordinary
+cover_probe_kept_other cover rec4 probe_kept load other ordinary probe_launch read_first
+cover_probe_kept_same cover rec4 probe_kept load same ordinary probe_launch read_first
 
 [options]
 bmc: mode bmc
@@ -54,35 +70,50 @@ four: depth 120
 # the covers reach handoff at 57 and drain at 92. Keep cover_four's search
 # depth at 120.
 four_partition: depth 114
+four_8rec: depth 70
 intervening: depth 140
 old: depth 80
 amo: depth 140
+amo_8rec: depth 85
 sc: depth 140
 timeout 2400
 # Opening undefined values with free_undefined.ys prevents merging duplicate
-# RAM write-enable muxes across the store queue, load queue and L1D. The
-# four-record and intervening-load tasks are split by assertion partition
-# (control/flow, value, and fatal) and watched-store / sector case so every
-# partition has an allowance of at most 16,200 s for slower runners.
-bmc_four_control: timeout 7680
+# RAM write-enable muxes across the store queue, load queue and L1D. Deep
+# tasks run on four store records (proven equivalent to eight under the
+# three/four-store harness envelope in coherence_store_record_equiv.sby), while
+# cover_four, bmc_four_8rec and bmc_amo_same_8rec exercise eight records
+# directly. Every partition stays within CI limits with at least 2.2x margin.
+bmc_four_control: timeout 7800
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 7140
 bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15660
-bmc_four_value_1: timeout 15000
-bmc_four_value_2: timeout 20220
+bmc_four_value_1_w0: timeout 5400
+bmc_four_value_1_w1: timeout 8400
+bmc_four_value_2: timeout 8400
 bmc_four_value_3: timeout 8460
+bmc_four_8rec: timeout 4200
 cover_four: timeout 7200
 bmc_intervening_same_flow: timeout 10500
-bmc_intervening_other_flow: timeout 13200
-bmc_intervening_same_value: timeout 19800
-bmc_intervening_other_value: timeout 16200
+bmc_intervening_other_flow_w0a: timeout 13200
+bmc_intervening_other_flow_w0b: timeout 13800
+bmc_intervening_other_flow_w0c: timeout 12000
+bmc_intervening_other_flow_w1: timeout 7800
+bmc_intervening_same_value_w0a: timeout 4800
+bmc_intervening_same_value_w0b: timeout 4200
+bmc_intervening_same_value_w0c: timeout 2700
+bmc_intervening_same_value_w1: timeout 6600
+bmc_intervening_other_value_w0a1: timeout 19800
+bmc_intervening_other_value_w0a2: timeout 12000
+bmc_intervening_other_value_w0b: timeout 11400
+bmc_intervening_other_value_w1: timeout 11400
 bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 4020
-bmc_amo_same: timeout 12600
+bmc_amo_same: timeout 17400
+bmc_amo_same_8rec: timeout 2400
 bmc_amo_other: timeout 14400
 bmc_amo_other_home_state: timeout 1080
-bmc_amo_other_home_id: timeout 14700
+bmc_amo_other_home_id: timeout 16200
 bmc_amo_other_c2b: timeout 12000
 bmc_amo_same_owner: timeout 5280
 bmc_amo_same_fatal: timeout 3900
@@ -94,6 +125,8 @@ bmc_probe_kept_other_value: timeout 13500
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
 # times as long.
 bmc_sc: timeout 9780
+bmc_envelope_four: depth 114
+envelope: timeout 960
 bmc: aigsmt boolector
 sticky: mode prove
 sticky: depth 2
@@ -144,8 +177,12 @@ read -sv coherence_put_endpoint.sv
 read -sv coherence_store_buffer.sv
 read -sv coherence_array.sv
 read -sv -D LOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv
-~sticky: read -formal -sv -noautowire -D LOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv
+~sticky:
+~envelope: read -formal -sv -noautowire -D LOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv
+--
 sticky: read -formal -sv -noautowire -D LOCAL_ATOMIC_DEPENDENCY -D FATAL_STICKY_PROOF coherence_store_boundary_formal.sv
+envelope: read -formal -sv -noautowire -D LOCAL_ATOMIC_DEPENDENCY -D STORE_ENVELOPE_PROOF coherence_store_boundary_formal.sv
+rec4: chparam -set STORE_RECORDS 4 coherence_store_boundary_formal
 lifecycle: chparam -set COVER_MODE 1 coherence_store_boundary_formal
 homepath: chparam -set COVER_AMO_HOME 1 coherence_store_boundary_formal
 boundaries: chparam -set COVER_BOUNDARIES 1 coherence_store_boundary_formal
@@ -163,6 +200,11 @@ issue_w0: chparam -set ISSUE_WINDOW 1 coherence_store_boundary_formal
 issue_w1: chparam -set ISSUE_WINDOW 2 coherence_store_boundary_formal
 issue_w2: chparam -set ISSUE_WINDOW 3 coherence_store_boundary_formal
 issue_w3: chparam -set ISSUE_WINDOW 4 coherence_store_boundary_formal
+issue_h0: chparam -set ISSUE_HALF 1 coherence_store_boundary_formal
+issue_h1: chparam -set ISSUE_HALF 2 coherence_store_boundary_formal
+issue_h3: chparam -set ISSUE_HALF 4 coherence_store_boundary_formal
+issue_h4: chparam -set ISSUE_HALF 5 coherence_store_boundary_formal
+issue_h5: chparam -set ISSUE_HALF 6 coherence_store_boundary_formal
 watched1: chparam -set WATCHED_STORE 1 coherence_store_boundary_formal
 watched2: chparam -set WATCHED_STORE 2 coherence_store_boundary_formal
 watched3: chparam -set WATCHED_STORE 3 coherence_store_boundary_formal
@@ -225,6 +267,12 @@ watched0: select -assert-none t:$assume
 watched0: select -assert-none t:$check r:FLAVOR=assume %i
 sticky: select -assert-none t:$assume
 sticky: select -assert-none t:$check r:FLAVOR=assume %i
+envelope: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_envelope_* %d
+envelope: select -assert-count 3 t:$check r:FLAVOR=assert %i
+envelope: select -assert-none t:$assume
+envelope: select -assert-none t:$check r:FLAVOR=assume %i
+four_8rec: select -assert-count 23 t:$check r:FLAVOR=assert %i
+amo_8rec: select -assert-count 19 t:$check r:FLAVOR=assert %i
 memory_map
 opt
 bmc: techmap

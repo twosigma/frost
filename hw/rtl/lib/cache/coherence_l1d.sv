@@ -1860,6 +1860,9 @@ module coherence_l1d #(
 `ifdef GRANT_CHECK_EP
       if (grant_ep_q == EpBits'(`GRANT_CHECK_EP))
 `endif
+`ifdef GRANT_CHECK_PENDING
+      if (pending_q == 1'(`GRANT_CHECK_PENDING))
+`endif
       p_grant_keeps_modified : assert (array_state != coherence_pkg::Modified);
 `ifndef FORMAL
   // A prefetch acquires only a sector that is absent, and its endpoint holds
@@ -7221,6 +7224,75 @@ module coherence_l1d #(
 `ifdef FORMAL
 `ifdef GRANT_LINE_PROOF
 `include "coherence_l1d_line_properties.svh"
+`endif
+`ifdef PATH_SLOTS_PROOF
+  // Inductive invariants closing p_bounded_path_slots and
+  // p_bounded_path_answer_once for all cycles over the array cutpoint,
+  // assuming only the 31 lemmas proved by coh_l1d_local_multi_owned_prove.
+  logic [7:0] f_ps_stages;
+  logic f_ps_ep_valid;
+  assign f_ps_stages = (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0) |
+      (s3_valid_q ? 8'd1 << s3_slot_q : 8'd0) |
+      (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
+  always_comb begin
+    f_ps_ep_valid = 1'b1;
+    if (f_owner[0] && !done_q && !atomic_granted_q && (|f_ep_phase[0][4:1]) &&
+        !(rd_valid_q[acquisition_read_q] && !rd_ready_q[acquisition_read_q]))
+      f_ps_ep_valid = 1'b0;
+    for (int ep = 1; ep < MISSES; ep++) begin
+      if (f_owner[ep] && (|f_ep_phase[ep][3:1]) &&
+          !(rd_valid_q[ld_read_q[ep]] && !rd_ready_q[ld_read_q[ep]]))
+        f_ps_ep_valid = 1'b0;
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (sim_reset_seen_q && !i_rst) begin
+      if (!active) p_ps_active_sticky : assert (i_fatal_stop || o_fatal);
+      if (atomic_granted_q) p_ps_ag_atomic : assert (atomic_q);
+      if (atomic_local_q) p_ps_local_excl : assert (!request_live && !ep_request_valid[0]);
+      p_ps_ep_valid : assert (f_ps_ep_valid);
+      if (fail_clear_q)
+        p_ps_fail_owned : assert (rd_owned_q[fail_clear_slot_q] &&
+            rd_valid_q[fail_clear_slot_q] && !rd_ready_q[fail_clear_slot_q]);
+      if (path_req_q && !rd_owned_q[path_id_q]) begin
+        p_ps_req_valid : assert (rd_valid_q[path_id_q] && !rd_ready_q[path_id_q] &&
+            rd_kind_q[path_id_q] == ReadLoad && !rd_wait_q[path_id_q]);
+        p_ps_req_distinct : assert (!f_ps_stages[path_id_q]);
+        p_ps_req_merge : assert (!merge_sector_q[path_id_q]);
+      end
+      p_ps_not_owned : assert ((f_ps_stages & rd_owned_q) == '0);
+      p_ps_not_wait : assert ((f_ps_stages & rd_wait_q) == '0);
+      p_ps_not_merge : assert ((f_ps_stages & merge_sector_q) == '0);
+      if (active && operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait)) begin
+        if (!(shadow_q && path_hit_q))
+          p_ps_lu_not_req : assert (!(path_req_q && path_id_q == selected_read_q));
+        if (phase_q == LookupWait && !(shadow_q && path_hit_q))
+          p_ps_lw_not_s2 : assert (!(s2_valid_q && s2_slot_q == selected_read_q));
+        if ((s2_valid_q && s2_slot_q == selected_read_q) || path_owned[selected_read_q])
+          p_ps_shadow : assert (first_lookup ? shadow_now : shadow_q);
+        if (s4_valid_q && s4_slot_q == selected_read_q)
+          p_ps_s4_hit : assert (first_lookup ? shadow_now : (shadow_q && path_hit_q));
+      end
+      if (active && operation_q == ReadOp && (phase_q == LocalCheck || phase_q == Acquire)) begin
+        p_ps_not_acq : assert (!f_ps_stages[selected_read_q] &&
+            !(path_req_q && path_id_q == selected_read_q));
+      end
+      if (active && phase_q == LocalCheck && operation_q == ReadOp) begin
+        p_ps_lcheck_kind : assert (selected_kind_q == ReadAMO &&
+            !rd_owned_q[selected_read_q] && rd_kind_q[selected_read_q] == ReadAMO &&
+            rd_valid_q[selected_read_q] && !rd_ready_q[selected_read_q]);
+      end
+      if (active && phase_q == LocalReadReady) begin
+        p_ps_local_kind : assert (atomic_q && atomic_local_q && !atomic_sc_q &&
+            !rd_owned_q[atomic_read_q] && rd_kind_q[atomic_read_q] == ReadAMO &&
+            rd_valid_q[atomic_read_q] && !rd_ready_q[atomic_read_q]);
+      end
+      if (active && phase_q == LookupWait && operation_q == ReadOp &&
+          !(shadow_q && path_hit_q)) begin
+        p_ps_sel_kind : assert (selected_kind_q == rd_kind_q[selected_read_q]);
+      end
+    end
+  end
 `endif
 `endif
 endmodule

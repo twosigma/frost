@@ -1620,6 +1620,7 @@ jobs:
             pytest_filter: >-
               ((coherence_ or coherent_) and not
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
+              coherence_store_record_equiv or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or
@@ -1638,6 +1639,7 @@ jobs:
               (coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions) and not
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
+              coherence_store_record_equiv or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or
               coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
@@ -1802,11 +1804,19 @@ jobs:
           - shard: Coherence L1D multi-endpoint atomic
             budget_convention: measured
             pytest_filter: coh_l1d_multi_atomic_bmc
-            timeout_minutes: 325
+            timeout_minutes: 100
+          - shard: Coherence L1D multi-endpoint atomic phase
+            budget_convention: measured
+            pytest_filter: coh_l1d_multi_atomic_phase_bmc
+            timeout_minutes: 245
           - shard: Coherence L1D multi-endpoint store
             budget_convention: measured
             pytest_filter: coh_l1d_multi_store_bmc
-            timeout_minutes: 360
+            timeout_minutes: 200
+          - shard: Coherence L1D multi-endpoint store acquire
+            budget_convention: measured
+            pytest_filter: coh_l1d_multi_store_acq_bmc
+            timeout_minutes: 265
           # Preserve the shared grant task's allowance separately from the
           # endpoint partitions, with setup below 80% of each job limit.
           - shard: Coherence L1D multi-endpoint grant
@@ -1815,20 +1825,34 @@ jobs:
             timeout_minutes: 360
           - shard: Coherence L1D grant endpoints
             budget_convention: allowances
-            pytest_filter: coh_l1d_multi_grant_ep and not coh_l1d_multi_grant_ep1_bmc
+            pytest_filter: coh_l1d_multi_grant_ep and not coh_l1d_multi_grant_ep1_
             timeout_minutes: 210
           - shard: Coherence L1D grant endpoint 1
             budget_convention: measured
             pytest_filter: coh_l1d_multi_grant_ep1_bmc
-            timeout_minutes: 315
+            timeout_minutes: 300
+          - shard: Coherence L1D grant endpoint 1 store
+            budget_convention: measured
+            pytest_filter: coh_l1d_multi_grant_ep1_store_bmc
+            timeout_minutes: 255
           - shard: Coherence L1D multi-endpoint acquire
             budget_convention: measured
             pytest_filter: coh_l1d_multi_acquire_bmc
             timeout_minutes: 255
+          - shard: Coherence L1D multi-endpoint prefetch and read
+            budget_convention: allowances
+            pytest_filter: >-
+              coh_l1d_multi_prefetch_bmc or coh_l1d_multi_insert_bmc or
+              coh_l1d_multi_read_bmc
+            timeout_minutes: 150
           - shard: Coherence L1D multi-endpoint path
-            budget_convention: measured
-            pytest_filter: coh_l1d_multi_path_bmc
-            timeout_minutes: 325
+            budget_convention: allowances
+            pytest_filter: coh_l1d_multi_path_bmc or coh_l1d_multi_path_prove
+            timeout_minutes: 35
+          - shard: Coherence L1D multi-endpoint shadow
+            budget_convention: allowances
+            pytest_filter: coh_l1d_multi_shadow_bmc
+            timeout_minutes: 130
           # Word variants share their representative's measured allowance:
           # 85 minutes each for one endpoint, 155 for three endpoints. The
           # three-endpoint words run two to a job.
@@ -2114,9 +2138,11 @@ jobs:
               _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
-              coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
+              coh_l1d_multi_atomic_ or coh_l1d_multi_store_ or
               coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or
-              coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or
+              coh_l1d_multi_prefetch_bmc or coh_l1d_multi_path_ or
+              coh_l1d_multi_shadow_bmc or coh_l1d_multi_insert_bmc or
+              coh_l1d_multi_read_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or
               coh_l1d_withdraw or coh_l1d_buffer_contract or
               coh_l1d_multi_data or coh_l1d_store_ or coh_l1d_ways_data or
               (coh_l1d_local and (prove or bmc))))
@@ -2146,18 +2172,35 @@ jobs:
             budget_convention: measured
             pytest_filter: coherence_store_boundary_bmc_four_value_0_w3
             timeout_minutes: 275
-          - shard: Store boundary four value 1
+          - shard: Store boundary four value 1 early
             budget_convention: measured
-            pytest_filter: coherence_store_boundary_bmc_four_value_1
-            timeout_minutes: 270
+            pytest_filter: coherence_store_boundary_bmc_four_value_1_w0
+            timeout_minutes: 105
+          - shard: Store boundary four value 1 late
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_four_value_1_w1
+            timeout_minutes: 155
           - shard: Store boundary four value 2
             budget_convention: measured
             pytest_filter: coherence_store_boundary_bmc_four_value_2
-            timeout_minutes: 350
+            timeout_minutes: 155
+          # Four-vs-eight record equivalence (unbounded buffer PDR, bounded
+          # L1D miters, boundary store-envelope proofs and direct 8-record
+          # boundary checks).
+          - shard: Store boundary record equivalence
+            budget_convention: allowances
+            pytest_filter: >-
+              coherence_store_record_equiv or
+              coherence_store_boundary_bmc_envelope_ or
+              coherence_store_boundary_bmc_four_8rec or
+              coherence_store_boundary_bmc_amo_same_8rec
+            timeout_minutes: 290
           # The intervening-load boundary checks keep depth 140, split into
-          # same/other flow (17 assertions), same/other value (1 assertion),
-          # and the frame-139 fatal check plus sticky induction across both
-          # sector cases with a maximum task allowance of 16,200 s.
+          # same/other flow (17 assertions, other split into <36, 36..47,
+          # 48..69 and >=70 issue windows), same/other value (1 assertion,
+          # each split into <36, 36..47, 48..69 and >=70 issue windows), and
+          # the frame-139 fatal check plus sticky induction across both sector
+          # cases with a maximum task allowance of 19,800 s.
           - shard: Store boundary intervening same flow
             budget_convention: measured
             pytest_filter: >-
@@ -2165,29 +2208,63 @@ jobs:
               coherence_store_boundary_bmc_intervening_fatal or
               coherence_store_boundary_prove_intervening_fatal_sticky
             timeout_minutes: 190
-          - shard: Store boundary intervening other flow
+          - shard: Store boundary intervening other flow early 0
             budget_convention: measured
-            pytest_filter: coherence_store_boundary_bmc_intervening_other_flow
-            timeout_minutes: 240
-          - shard: Store boundary intervening same value
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_flow_w0a
+            timeout_minutes: 235
+          - shard: Store boundary intervening other flow early 1
             budget_convention: measured
-            pytest_filter: coherence_store_boundary_bmc_intervening_same_value
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_flow_w0b
+            timeout_minutes: 245
+          - shard: Store boundary intervening other flow mid
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_flow_w0c
+            timeout_minutes: 215
+          - shard: Store boundary intervening other flow late
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_flow_w1
+            timeout_minutes: 145
+          - shard: Store boundary intervening same value early 0
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_same_value_w0a
+            timeout_minutes: 95
+          - shard: Store boundary intervening same value early 1
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_same_value_w0b
+            timeout_minutes: 85
+          - shard: Store boundary intervening same value mid
+            budget_convention: allowances
+            pytest_filter: coherence_store_boundary_bmc_intervening_same_value_w0c
+            timeout_minutes: 70
+          - shard: Store boundary intervening same value late
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_same_value_w1
+            timeout_minutes: 125
+          - shard: Store boundary intervening other value early 0
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a1
             timeout_minutes: 345
-          - shard: Store boundary intervening other value
+          - shard: Store boundary intervening other value early 1
             budget_convention: measured
-            pytest_filter: coherence_store_boundary_bmc_intervening_other_value
-            timeout_minutes: 284
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a2
+            timeout_minutes: 215
+          - shard: Store boundary intervening other value mid
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0b
+            timeout_minutes: 205
+          - shard: Store boundary intervening other value late
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w1
+            timeout_minutes: 205
           # The AMO flow BMCs each have their own job with a ten-minute setup reserve.
-          # The same-sector flow BMC has a 210-minute allowance, over 2.2
-          # times its 5,477.64-second main-run measurement. The
-          # different-sector assertions split into the flow BMC (115 minutes), the
-          # C2b write-busy BMC (115 minutes) with the home grant-state BMC (13
-          # minutes), and the home completion-identity BMC (245 minutes).
+          # The same-sector flow BMC runs on four store records (proven equivalent
+          # to eight under the three-store envelope), with direct 8-record coverage
+          # in bmc_amo_same_8rec.
           - shard: Store boundary AMO same
             budget_convention: measured
             pytest_filter: >-
-              coherence_store_boundary and bmc_amo_same and not (fatal or owner)
-            timeout_minutes: 230
+              coherence_store_boundary and bmc_amo_same and not (fatal or owner or 8rec)
+            timeout_minutes: 305
           - shard: Store boundary AMO other
             budget_convention: measured
             pytest_filter: >-
@@ -2203,7 +2280,7 @@ jobs:
           - shard: Store boundary AMO other home
             budget_convention: measured
             pytest_filter: coherence_store_boundary and bmc_amo_other_home_id
-            timeout_minutes: 265
+            timeout_minutes: 285
           # The AMO fatal checks (50 and 80 minutes) and sticky inductions
           # (2 minutes each) run in their own 150-minute job.
           - shard: Store boundary AMO fatal
@@ -2227,7 +2304,8 @@ jobs:
               coherence_store_boundary and not
               (coherence_store_boundary_bmc_four or
               coherence_store_boundary_bmc_intervening or
-              coherence_store_boundary_prove_intervening_fatal_sticky or amo or probe)
+              coherence_store_boundary_prove_intervening_fatal_sticky or
+              coherence_store_boundary_bmc_envelope or amo or probe)
             timeout_minutes: 330
           # The other-sector depth-80 probe model has independent flow and
           # load-value tasks. The matching cover retains its original model.
@@ -2264,11 +2342,19 @@ jobs:
           - shard: Coherence L1D free stream stores
             budget_convention: allowances
             pytest_filter: coh_l1d_stream_free_store_bmc
-            timeout_minutes: 330
+            timeout_minutes: 165
+          - shard: Coherence L1D free stream store acquire
+            budget_convention: allowances
+            pytest_filter: coh_l1d_stream_free_store_acq_bmc
+            timeout_minutes: 280
+          - shard: Coherence L1D free stream grant
+            budget_convention: allowances
+            pytest_filter: coh_l1d_stream_free_grant_bmc
+            timeout_minutes: 90
           - shard: Coherence L1D free stream data
             budget_convention: allowances
             pytest_filter: coh_l1d_stream_free_data_bmc
-            timeout_minutes: 255
+            timeout_minutes: 215
           # The hart maintenance composition proof and its ownership lemmas
           # share a job with the store-free eight-endpoint L1D stream BMC and
           # its independent unbounded payload proof: 240 minutes of allowances.

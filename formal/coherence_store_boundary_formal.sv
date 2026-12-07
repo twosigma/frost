@@ -28,6 +28,8 @@ module coherence_store_boundary_formal #(
     parameter bit FOUR_STORES = 1'b0,
     parameter int unsigned WATCHED_STORE = 4,
     parameter int unsigned ISSUE_WINDOW = 0,
+    parameter int unsigned ISSUE_HALF = 0,
+    parameter int unsigned STORE_RECORDS = 8,
     parameter bit PROBE_LAUNCH = 1'b0,
     parameter bit PROBE_READ_FIRST = 1'b0,
     parameter bit COVER_PROBE_KEPT = 1'b0,
@@ -69,10 +71,10 @@ module coherence_store_boundary_formal #(
   localparam logic [ReorderBufferTagWidth-1:0] AtomicTag = LocalLR ? 3 : 2;
   localparam logic [ReorderBufferTagWidth-1:0] YoungerTag = AtomicTag + 1'b1;
   // Partition the single normal-load issue cycle into disjoint, exhaustive
-  // post-reset windows when ISSUE_WINDOW is nonzero; keep frame 0 (rst)
-  // identical across all windows and leave ISSUE_WINDOW == 0 unpartitioned.
+  // post-reset windows when ISSUE_WINDOW or ISSUE_HALF is nonzero; keep frame
+  // 0 (rst) identical across all windows and leave both zero unpartitioned.
   wire offer_window;
-  if (ISSUE_WINDOW == 0) begin : gen_issue_window_all
+  if (ISSUE_WINDOW == 0 && ISSUE_HALF == 0) begin : gen_issue_window_all
     assign offer_window = 1'b1;
   end else begin : gen_issue_window_part
     logic [6:0] issue_cycle_q = 7'd0;
@@ -80,11 +82,21 @@ module coherence_store_boundary_formal #(
       if (rst) issue_cycle_q <= 7'd0;
       else if (issue_cycle_q != 7'd127) issue_cycle_q <= issue_cycle_q + 7'd1;
     end
-    assign offer_window = rst || (
-        ISSUE_WINDOW == 1 ? (issue_cycle_q < 7'd48) :
-        ISSUE_WINDOW == 2 ? (issue_cycle_q >= 7'd48 && issue_cycle_q < 7'd73) :
-        ISSUE_WINDOW == 3 ? (issue_cycle_q >= 7'd73 && issue_cycle_q < 7'd92) :
-                            (issue_cycle_q >= 7'd92));
+    if (ISSUE_HALF != 0) begin : gen_issue_half
+      assign offer_window = rst || (
+          ISSUE_HALF == 1 ? (issue_cycle_q < 7'd70) :
+          ISSUE_HALF == 2 ? (issue_cycle_q >= 7'd70) :
+          ISSUE_HALF == 3 ? (issue_cycle_q < 7'd48) :
+          ISSUE_HALF == 4 ? (issue_cycle_q >= 7'd48 && issue_cycle_q < 7'd70) :
+          ISSUE_HALF == 5 ? (issue_cycle_q < 7'd26) :
+                            (issue_cycle_q >= 7'd26 && issue_cycle_q < 7'd48));
+    end else begin : gen_issue_quad
+      assign offer_window = rst || (
+          ISSUE_WINDOW == 1 ? (issue_cycle_q < 7'd48) :
+          ISSUE_WINDOW == 2 ? (issue_cycle_q >= 7'd48 && issue_cycle_q < 7'd73) :
+          ISSUE_WINDOW == 3 ? (issue_cycle_q >= 7'd73 && issue_cycle_q < 7'd92) :
+                              (issue_cycle_q >= 7'd92));
+    end
   end
   // Atomic and old-response programs issue at the first dispatch opportunity.
   wire offer_load = (Mode == 0 || Mode == 4) ? (offer_normal_load && offer_window) : 1'b1;
@@ -1238,10 +1250,22 @@ module coherence_store_boundary_formal #(
   logic l1_wa_ready;
   cache_perf_pkg::cache_instance_perf_events_t l1_perf_events;
   logic [AddrWidth-1:0] l1_fatal_addr;
+  logic [STORE_RECORDS-1:0] l1_block_valid_raw;
+  logic [STORE_RECORDS-1:0][AddrWidth-1:0] l1_block_addr_raw;
+  always_comb begin
+    l1_block_valid = '0;
+    l1_block_addr  = '0;
+    for (int s = 0; s < STORE_RECORDS; s++) begin
+      l1_block_valid[s] = l1_block_valid_raw[s];
+      l1_block_addr[s]  = l1_block_addr_raw[s];
+    end
+  end
   coherence_l1d #(
       .CACHE_BYTES(FOUR_STORES ? 128 : 64),
       .WAYS(1),
       .MISSES(Misses),
+      .STORE_RECORDS(STORE_RECORDS),
+      .STREAM_COUNT(1),
       .TAG_BITS(ReorderBufferTagWidth)
   ) l1 (
       .i_clk(i_clk),
@@ -1274,8 +1298,8 @@ module coherence_store_boundary_formal #(
       .o_pending_store(l1_pending_store),
       .o_sc_write_pending(l1_sc_write_pending),
       .o_atomic_live(l1_atomic_live),
-      .o_block_valid(l1_block_valid),
-      .o_block_addr(l1_block_addr),
+      .o_block_valid(l1_block_valid_raw),
+      .o_block_addr(l1_block_addr_raw),
       .i_atomic_protected(protected_q),
       .i_sc_valid(sc_coherent_valid),
       .o_sc_ready(l1_sc_ready),
@@ -1538,5 +1562,14 @@ module coherence_store_boundary_formal #(
   always_ff @(posedge i_clk)
     if (!rst && !$past(rst))
       p_fatal_sticky : assert (!$past(l1_fatal) || l1_fatal);
+`endif
+`ifdef STORE_ENVELOPE_PROOF
+  always_ff @(posedge i_clk)
+    if (!rst) begin
+      p_envelope_no_zero : assert (!rt_coherent_write_zero);
+      p_envelope_store_cap : assert (accepted_q <= (FOUR_STORES ? 3'd4 : 3'd3));
+      p_envelope_no_overflow :
+      assert (!(ordinary_write && accepted_q >= (FOUR_STORES ? 3'd4 : 3'd3)));
+    end
 `endif
 endmodule

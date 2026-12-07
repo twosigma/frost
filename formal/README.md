@@ -231,9 +231,12 @@ contract task (`coh_l1d_buffer_contract_bmc`) 18 minutes at depth 30.
 depths 20 and 16.
 `coh_l1d_stream_free_bmc` (control, 250 minutes),
 `coh_l1d_stream_free_ep_bmc` (pairwise endpoint distinctness, 20 minutes),
-`coh_l1d_stream_free_store_bmc` (store records and acquisitions, 250 minutes)
-and `coh_l1d_stream_free_data_bmc` (read, grant, probe and hit-path checks,
-191 minutes) partition the depth-32 free-input stream BMC;
+`coh_l1d_stream_free_store_bmc` (store head, probe exclusion and yield checks,
+120 minutes), `coh_l1d_stream_free_store_acq_bmc` (store endpoint, acquisition
+and launch checks, 210 minutes), `coh_l1d_stream_free_grant_bmc` (grant,
+snapshot and probe checks, 60 minutes) and `coh_l1d_stream_free_data_bmc`
+(read, hit-path, shadow and insert-lookup checks, 160 minutes) partition the
+depth-32 free-input stream BMC;
 `coh_l1d_stream_bmc` has 120 minutes;
 `coh_l1d_stream_prove` (control, 50 minutes), `coh_l1d_stream_store_prove`
 (store limits and exclusion, 10 minutes) and `coh_l1d_stream_data_prove`
@@ -486,12 +489,20 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 14,640 / 244 |
 | `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,620 / 277 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep0_bmc` | 1,920 / 32 |
-| `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 17,940 / 299 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 17,100 / 285 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep1_store_bmc` | 14,520 / 242 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep2_bmc` | 7,020 / 117 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 180 / 3 |
-| `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 18,840 / 314 |
-| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 20,700 / 345 |
-| `coherence_l1d` | `coh_l1d_multi_path_bmc` | 18,660 / 311 |
+| `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 4,200 / 70 |
+| `coherence_l1d` | `coh_l1d_multi_atomic_phase_bmc` | 13,800 / 230 |
+| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 11,100 / 185 |
+| `coherence_l1d` | `coh_l1d_multi_store_acq_bmc` | 15,000 / 250 |
+| `coherence_l1d` | `coh_l1d_multi_prefetch_bmc` | 1,800 / 30 |
+| `coherence_l1d` | `coh_l1d_multi_path_bmc` | 600 / 10 |
+| `coherence_l1d` | `coh_l1d_multi_path_prove` | 300 / 5 |
+| `coherence_l1d` | `coh_l1d_multi_shadow_bmc` | 5,400 / 90 |
+| `coherence_l1d` | `coh_l1d_multi_insert_bmc` | 600 / 10 |
+| `coherence_l1d` | `coh_l1d_multi_read_bmc` | 3,900 / 65 |
 | `coherence_l1d` | `coh_l1d_zero_bmc`, `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc`, `coh_l1d_withdraw_zero_bmc`, and each model's `_stores_bmc` and `_grants_bmc` companions | 16,500 / 275 each |
 | `coherence_l1d` | `coh_l1d_zero_buffer_prove`, `coh_l1d_zero_buffer_cover` | 60 / 1 each |
 | `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data2_bmc` | 5,100 / 85 each |
@@ -505,25 +516,34 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 12,780 / 213 |
 | `coherence_l1d` | `coh_l1d_ways_data_bmc` | 15,000 / 250 |
 | `coherence_l1d` | `coh_l1d_local_control_bmc` | 3,600 / 60 |
-| `coherence_store_boundary` | `bmc_four_control` | 7,680 / 128 |
+| `coherence_store_record_equiv` | `buf_equiv_3_prove`, `buf_equiv_4_prove` | 600 / 10 each |
+| `coherence_store_record_equiv` | `l1d_equiv_3_bmc`, `l1d_equiv_4_bmc` | 600 / 10 each |
+| `coherence_store_boundary` | `bmc_four_control` | 7,800 / 130 |
 | `coherence_store_boundary` | `bmc_four_value_3` | 8,460 / 141 |
 | `coherence_store_boundary` | `bmc_four_value_0_w0` | 6,300 / 105 |
 | `coherence_store_boundary` | `bmc_four_value_0_w1` | 7,140 / 119 |
 | `coherence_store_boundary` | `bmc_four_value_0_w2` | 14,400 / 240 |
 | `coherence_store_boundary` | `bmc_four_value_0_w3` | 15,660 / 261 |
-| `coherence_store_boundary` | `bmc_four_value_1` | 15,000 / 250 |
-| `coherence_store_boundary` | `bmc_four_value_2` | 20,220 / 337 |
+| `coherence_store_boundary` | `bmc_four_value_1_w0` | 5,400 / 90 |
+| `coherence_store_boundary` | `bmc_four_value_1_w1` | 8,400 / 140 |
+| `coherence_store_boundary` | `bmc_four_value_2` | 8,400 / 140 |
+| `coherence_store_boundary` | `bmc_four_8rec` | 4,200 / 70 |
 | `coherence_store_boundary` | `bmc_intervening_fatal` | 1,200 / 20 |
 | `coherence_store_boundary` | `bmc_intervening_same_flow` | 10,500 / 175 |
-| `coherence_store_boundary` | `bmc_intervening_other_flow` | 13,200 / 220 |
-| `coherence_store_boundary` | `bmc_intervening_same_value` | 19,800 / 330 |
-| `coherence_store_boundary` | `bmc_intervening_other_value` | 16,200 / 270 |
+| `coherence_store_boundary` | `bmc_intervening_other_flow_w0a`, `bmc_intervening_other_flow_w0b`, `bmc_intervening_other_flow_w0c` | 12,000 / 200 each |
+| `coherence_store_boundary` | `bmc_intervening_other_flow_w1` | 7,800 / 130 |
+| `coherence_store_boundary` | `bmc_intervening_same_value_w0a`, `bmc_intervening_same_value_w0b`, `bmc_intervening_same_value_w1` | 12,000 / 200 each |
+| `coherence_store_boundary` | `bmc_intervening_same_value_w0c` | 2,700 / 45 |
+| `coherence_store_boundary` | `bmc_intervening_other_value_w0a1`, `bmc_intervening_other_value_w0a2` | 12,000 / 200 each |
+| `coherence_store_boundary` | `bmc_intervening_other_value_w0b` | 11,400 / 190 |
+| `coherence_store_boundary` | `bmc_intervening_other_value_w1` | 11,400 / 190 |
 | `coherence_store_boundary` | `bmc_load_same` | 4,020 / 67 |
-| `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
+| `coherence_store_boundary` | `bmc_amo_same` | 17,400 / 290 |
+| `coherence_store_boundary` | `bmc_amo_same_8rec` | 2,400 / 40 |
 | `coherence_store_boundary` | `bmc_amo_other` | 14,400 / 240 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 12,000 / 200 |
 | `coherence_store_boundary` | `bmc_amo_other_home_state` | 1,080 / 18 |
-| `coherence_store_boundary` | `bmc_amo_other_home_id` | 14,700 / 245 |
+| `coherence_store_boundary` | `bmc_amo_other_home_id` | 16,200 / 270 |
 | `coherence_store_boundary` | `bmc_amo_same_owner` | 5,280 / 88 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,900 / 65 |
 | `coherence_store_boundary` | `bmc_amo_other_fatal` | 8,160 / 136 |
@@ -532,6 +552,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_probe_kept_other_flow` | 4,740 / 79 |
 | `coherence_store_boundary` | `bmc_probe_kept_other_value` | 13,500 / 225 |
 | `coherence_store_boundary` | `bmc_sc` | 9,780 / 163 |
+| `coherence_store_boundary` | `bmc_envelope_four`, `bmc_envelope_intervening`, `bmc_envelope_amo`, `bmc_envelope_sc` | 960 / 16 each |
 
 Each bounded store-home case allows at least 2.2 times its measured time.
 
@@ -594,27 +615,55 @@ Before `a4323572d`, the free-input stream BMC with stores passed in
 in a 330-minute job. The four-way hit-port array BMC has its own
 205-minute job. Their 250- and 150-minute allowances, each with ten
 minutes for setup, use 78.79% and 78.05% of their job limits.
-The four-record boundary checks run in six jobs:
-`bmc_four_control` (22 assertions) and `bmc_four_value_3` share a 140-minute
+The four-record boundary checks run on four store records (proven equivalent
+to eight under the harness's four-store envelope below) in seven jobs:
+`bmc_four_control` (22 assertions) and `bmc_four_value_3` share a 170-minute
 job, `bmc_four_value_0_w0` and `bmc_four_value_0_w1` share a 225-minute job,
-and `bmc_four_value_0_w2`, `bmc_four_value_0_w3`, `bmc_four_value_1` and
-`bmc_four_value_2` run in dedicated 260-, 270-, 270- and 160-minute jobs. The intervening-load boundary
-checks also run in four jobs: `bmc_intervening_same_flow` (17 assertions),
-`bmc_intervening_fatal` (frame-139 fatal check across both sector cases) and
-`prove_intervening_fatal_sticky` (2-step induction) share a 182-minute job,
-while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
-`bmc_intervening_other_value` run in dedicated 240-, 200- and 284-minute jobs.
+and `bmc_four_value_0_w2`, `bmc_four_value_0_w3`, `bmc_four_value_1_w0`,
+`bmc_four_value_1_w1` and `bmc_four_value_2` run in dedicated jobs. The
+intervening-load boundary checks also run on four store records (under the
+three-store envelope) across seven jobs: `bmc_intervening_same_flow` (17
+assertions), `bmc_intervening_fatal` (frame-139 fatal check across both sector
+cases) and `prove_intervening_fatal_sticky` (2-step induction) share a
+190-minute job, while `bmc_intervening_other_flow_w0a`/`w0b`/`w0c`/`w1` (`<26`, `26..47`, `48..69`, `>=70`),
+`bmc_intervening_same_value_w0a`/`w0b`/`w0c`/`w1` and `bmc_intervening_other_value_w0a1`/`w0a2`/`w0b`/`w1`
+(`<26`, `26..47`, `48..69`, `>=70`) run in dedicated jobs.
+
+Record-count independence for `coherence_store_boundary`: the non-`FOUR_STORES`
+programs issue at most three non-zero stores (`bmc_envelope_intervening`,
+`bmc_envelope_amo`, `bmc_envelope_sc`, zero assumptions, depth 140) and
+`FOUR_STORES` issues at most four (`bmc_envelope_four`, zero assumptions,
+depth 114), never overflowing four records. In
+`coherence_store_record_equiv.sby`, `buf_equiv_3_prove` and `buf_equiv_4_prove`
+prove by unbounded `abc pdr` that four- and eight-record `coherence_store_buffer`
+instances have bit-identical outputs (with `store_valid[7:4] == 0` and equal
+`o_ready`/`o_next_alloc` prior to the fourth push, after which the harness
+launches no further stores and `store_queue` masks `i_coherent_store_ready`
+whenever no committed store remains to launch). `l1d_equiv_3_bmc` and
+`l1d_equiv_4_bmc` directly check the four-vs-eight `coherence_l1d` miter, and
+`bmc_four_8rec` (depth 70, all 23 assertions), `bmc_amo_same_8rec` (depth 85,
+all 19 assertions), `cover_four` (depth 120) and
+`bmc_probe_kept_other_{flow,value}` (depth 80) exercise eight records directly
+in the full boundary harness.
 
 The L1D control assertions run in five independent jobs for ownership,
 grants, probes, stores and paths, all at the original depth 40. Their measured
 plans and job limits are listed below. The three-endpoint control assertions
-run across nine dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
-minutes, 71 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 38
-assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
-`coh_l1d_multi_store_bmc` (240 minutes, 19 assertions), the grant family
-(360 minutes each for control and endpoints 0/2/3; 330 minutes for endpoint 1),
-`coh_l1d_multi_atomic_bmc` (200 minutes, 9 assertions) and
-`coh_l1d_multi_path_bmc` (275 minutes, 52 assertions).
+run across disjoint assumption-free jobs at depth 40: `coh_l1d_multi_hold_bmc`
+(71 assertions), `coh_l1d_multi_bmc` (remaining 38 assertions),
+`coh_l1d_multi_acquire_bmc` (8 assertions), `coh_l1d_multi_atomic_bmc` (5
+owner/context assertions) and `coh_l1d_multi_atomic_phase_bmc` (4 write-phase
+assertions), `coh_l1d_multi_store_bmc` (10 head/yield assertions) and
+`coh_l1d_multi_store_acq_bmc` (9 endpoint/acquisition assertions), the grant
+family (with endpoint 1 exhaustively split by `pending_q == 0` in
+`coh_l1d_multi_grant_ep1_bmc` and `pending_q == 1` in
+`coh_l1d_multi_grant_ep1_store_bmc`), and the 52 path/read assertions split
+into `coh_l1d_multi_prefetch_bmc` (10), `coh_l1d_multi_path_bmc` (3),
+`coh_l1d_multi_shadow_bmc` (1), `coh_l1d_multi_insert_bmc` (4) and
+`coh_l1d_multi_read_bmc` (32), with `p_bounded_path_slots` and
+`p_bounded_path_answer_once` (2) proved unboundedly in
+`coh_l1d_multi_path_prove` by four-step induction over the array cutpoint
+assuming only the 31 lemmas proved by `coh_l1d_local_multi_owned_prove`.
 
 `coherence_l1d_grant:prove` retains `p_grant_keeps_modified` and closes it
 with unbounded two-step induction on the existing scalar stream model: eight request
@@ -1445,11 +1494,14 @@ assumes its facts. Count guards require all 246 checks before selection (after
 combining five bounded loop assertions into named universal reductions). The
 scripted and no-store stream control BMCs retain 241 assertions, and the
 payload tasks retain the complementary five. The free-input, stores-enabled
-depth-32 check partitions those 241 assertions into four disjoint,
+depth-32 check partitions those 241 assertions into six disjoint,
 assumption-free tasks in parallel jobs: `coh_l1d_stream_free_ep_bmc` (1,
-pairwise live-endpoint distinctness), `coh_l1d_stream_free_store_bmc` (20,
-store record, endpoint and acquisition checks), `coh_l1d_stream_free_data_bmc`
-(29, read, grant, probe, snapshot and hit-path checks), and
+pairwise live-endpoint distinctness), `coh_l1d_stream_free_store_bmc` (10,
+store head, probe exclusion and yield checks),
+`coh_l1d_stream_free_store_acq_bmc` (10, store endpoint, acquisition and launch
+checks), `coh_l1d_stream_free_grant_bmc` (13, grant, snapshot and probe checks),
+`coh_l1d_stream_free_data_bmc` (16, read, hit-path, shadow and insert-lookup
+checks), and
 `coh_l1d_stream_free_bmc` (191, every remaining assertion including future
 additions). The control BMCs and unbounded control proofs
 include the absorbed-PutM ownership, snapshot-image control and held-reply
