@@ -659,7 +659,7 @@ arraydata: select -assert-count 4 t:$check r:FLAVOR=assert %i
 grantdata: select -assert-count 3 c:p_store_data_8 c:p_store_data_9 c:p_store_data_10
 grantdata: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_data_8 c:p_store_data_9 c:p_store_data_10 %u %u %d
 grantdata: select -assert-count 3 t:$check r:FLAVOR=assert %i
-answer: select -assert-count 11 c:p_answer_* t:$check %i r:FLAVOR=assert %i
+answer: select -assert-count 13 c:p_answer_* t:$check %i r:FLAVOR=assert %i
 answer: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_answer_* %d
 turncovers: select -assert-count 4 c:p_stream_read_turn c:p_stream_empty_turn c:p_stream_probe_turn c:p_stream_cancel_turn
 turncovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:p_stream_read_turn c:p_stream_empty_turn c:p_stream_probe_turn c:p_stream_cancel_turn %u %u %u %d

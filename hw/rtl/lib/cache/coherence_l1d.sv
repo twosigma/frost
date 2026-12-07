@@ -252,7 +252,7 @@ module coherence_l1d #(
   // from Idle), from grant_q; installation follows. The same cycle answers
   // every ordinary load attached to the endpoint, including a speculative
   // endpoint's attached loads.
-  logic grant_answer, grant_service, grant_answered_q, grant_launch;
+  logic grant_answer, grant_service, grant_attached_service, grant_answered_q, grant_launch;
   logic install_read_q, install_read;
   logic [7:0] grant_attached, grant_answer_slots;
   // An ordinary load's lookup also serves the other unowned, unwaiting loads
@@ -337,7 +337,7 @@ module coherence_l1d #(
   logic store_continue, atomic_done_q;
   logic store_read_turn_q, read_waiting_q, grant_store_turn_q, demand_load_grant_hold_q;
   logic read_service_waiting, load_grant_eligible, demand_load_grant_eligible,
-      grant_store_turn_next;
+      store_grant_head_waiting, grant_store_turn_next;
   logic [31:0] update_mask_q;
   logic array_skip_data, array_no_bank, array_resp_no_bank, array_data_valid, array_home_current;
 `ifdef STORE_BANK_PROOF
@@ -531,6 +531,8 @@ module coherence_l1d #(
     assign grant_answer_slots[slot] = (grant_service && grant_attached[slot]) ||
         (grant_answer && ld_read_q[grant_ep_q] == 3'(slot));
   end
+  // Attached-load grant service answers at least one waiting ordinary load.
+  assign grant_attached_service = grant_service && (|grant_attached);
   // A grant on endpoint zero answers its read when the array returns to Idle
   // after the update. Record the owner on the update handshake.
   always_ff @(posedge i_clk) begin
@@ -2112,7 +2114,8 @@ module coherence_l1d #(
           end
         end
         if (ep_grant_ready[ep]) ld_granted_q[ep] <= 1'b1;
-        if (wait_attach && same_line_q[ep]) ld_pf_attached_q[ep] <= 1'b1;
+        if (wait_attach && wait_attach_live && selected_kind_q == ReadLoad && same_line_q[ep])
+          ld_pf_attached_q[ep] <= 1'b1;
         if (ep_install[ep]) installed_q[ep] <= 1'b1;
         if (ep_failed[ep] && ep > 0) begin
           ld_done_q[ep] <= 1'b1;
@@ -2821,9 +2824,10 @@ module coherence_l1d #(
   // Read demand is registered before store selection and continuation.
   // A continuation uses a resident tail and a comparison from the preceding
   // cycle. Freeze and probe service cannot run beside a StoreOp update.
+  assign store_grant_head_waiting = |(ep_grant_valid & ep_store & store_grant_head_q);
   always_comb begin
     grant_store_turn_next = grant_store_turn_q;
-    if (!(|(ep_grant_valid & ep_store & store_grant_head_q)))
+    if (!store_grant_head_waiting)
       grant_store_turn_next = 1'b0;
     else if (active && phase_q != Idle && operation_q == GrantOp) begin
       if (selected_grant_store) grant_store_turn_next = 1'b0;
@@ -2849,7 +2853,9 @@ module coherence_l1d #(
       if (store_pop && operation_q == GrantOp) store_read_turn_q <= 1'b1;
       if (active && ((phase_q == Lookup && operation_q == ReadOp) ||
           ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
-           !selected_grant_store && !grant_prefetch_q)))
+           !selected_grant_store && !grant_prefetch_q) ||
+          (grant_attached_service && store_grant_head_waiting &&
+           (load_grant_eligible || !rd_candidate))))
         store_read_turn_q <= 1'b0;
       grant_store_turn_q <= grant_store_turn_next;
       demand_load_grant_hold_q <= demand_load_grant_eligible && !grant_store_turn_next;
@@ -3017,17 +3023,30 @@ module coherence_l1d #(
   // failed-read clear. Controller sources occupy distinct phases.
   logic capture_array_read;
 `ifdef READ_CAPTURE_PROOF
-  logic [7:0] capture_exact;
+  logic [7:0] capture_exact, attached_service_slots;
   logic capture_reset_seen_q = 1'b0;
   wire install_class_exact = install_read_q == (phase_q == UpdateWait &&
       operation_q == GrantOp && grant_ep_q == '0 && !selected_grant_store && !acquisition_sc_q);
+  // Attached-load grant service completes at least one valid, unready ordinary
+  // load slot through read_flags and captures its grant dword on that edge,
+  // leaving read_fill clear on a speculative grant.
+  for (genvar slot = 0; slot < 8; slot++) begin : gen_attached_service_exact
+    assign attached_service_slots[slot] = grant_service && grant_attached[slot] &&
+        rd_valid_q[slot] && !rd_ready_q[slot] && rd_kind_q[slot] == ReadLoad &&
+        rd_complete[slot] && grant_answer_slots[slot] &&
+        (rd_ready_next[slot] || (bypass_valid && bypass_id == 3'(slot)));
+  end
+  wire attached_service_exact = !grant_attached_service ||
+      ((|attached_service_slots) && (!grant_prefetch_q || !read_fill));
   always_ff @(posedge i_clk) begin
     if (i_rst) capture_reset_seen_q <= 1'b1;
     if (capture_reset_seen_q) p_read_install_class : assert (install_class_exact);
   end
   // The sequential proof checks the class. The data proof cuts every flop
   // and checks every slot and input for both values of that class.
-  always_comb p_read_capture_exact : assert (!install_class_exact || (&capture_exact));
+  always_comb
+    p_read_capture_exact : assert (!install_class_exact ||
+        ((&capture_exact) && attached_service_exact));
 `endif
   always_comb begin
     capture_array_read = 1'b0;
@@ -5246,6 +5265,13 @@ module coherence_l1d #(
       // unanswered.
       p_answer_grant_sector : assert (f_answer_bad_grant == '0);
       p_answer_attached : assert (f_answer_lost == '0);
+      // Attached-load grant service transitions at least one valid, unready
+      // ordinary load to ready on that edge without bypass collision, and
+      // every promoted speculative grant answers at least one attached load.
+      p_answer_attached_service : assert (!grant_attached_service ||
+          |(rd_ready_next & ~rd_ready_q & grant_attached));
+      p_answer_promoted_attached : assert (!(grant_service && grant_prefetch_q &&
+          ld_pf_attached_q[grant_ep_q]) || |grant_attached);
     end
     for (int slot = 0; slot < 8; slot++) begin
       // A hold present at allocation lasts until no holder matches the read.
