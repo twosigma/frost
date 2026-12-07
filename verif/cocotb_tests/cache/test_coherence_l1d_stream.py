@@ -3054,8 +3054,12 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
 
     # Issue a store and, while the controller is busy with StoreOp, issue a second
     # demand load to the same sector so hit-path stage 1 attaches directly to pf_ep.
-    store_req_idx = len(b.requests)
     await b.store(store_addr, 0x135724689ABCDEF0)
+    for _ in range(20):
+        if b.get("phase_q") != 0 and b.get("operation_q") == 1:
+            break
+        await b.tick()
+    assert b.get("phase_q") != 0 and b.get("operation_q") == 1
     await b.issue(3, base + 64 + 8)
     saw_path_attach = False
     for _ in range(15):
@@ -3070,14 +3074,31 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
             break
         await b.tick()
     assert saw_path_attach and (b.get("rd_wait_q") & (1 << 3))
-    await b.requests_at_least(store_req_idx + 1)
+    store_req_idx = None
+    for _ in range(40):
+        store_req_idx = next(
+            (i for i, (_, req) in enumerate(b.requests) if req[2] == store_addr),
+            None,
+        )
+        if store_req_idx is not None:
+            break
+        await b.tick()
+    assert store_req_idx is not None
     store_ep = b.requests[store_req_idx][0]
     assert store_ep == 0
 
     # Issue one more unrelated demand load (also clears store_read_turn_q to 0).
-    other_req_idx = len(b.requests)
     await b.issue(4, other_load)
-    await b.requests_at_least(other_req_idx + 1)
+    other_req_idx = None
+    for _ in range(40):
+        other_req_idx = next(
+            (i for i, (_, req) in enumerate(b.requests) if req[2] == other_load),
+            None,
+        )
+        if other_req_idx is not None:
+            break
+        await b.tick()
+    assert other_req_idx is not None
     other_ep = b.requests[other_req_idx][0]
     assert other_ep not in (0, pf_ep)
     assert not b.get("store_read_turn_q")

@@ -9583,7 +9583,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; all five prove tasks stay in DONT_CARE_SAFE",
         {
             "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
-                "abc",
+                'abc -exe "stdbuf -o0 yosys-abc"',
                 "opt -keepdc -mux_bool -fine",
             ],
         },
@@ -9616,7 +9616,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; every prove stage preserves undefined values",
         {
             "s1_atomic_cover s1_ordinary_cover s1_absorbed_cover s1_other_cover s1_line_cover s1_error_cover s1_amo_cover s1_endpoints_cover s1_hit_cover s2_atomic_cover s2_ordinary_cover s2_absorbed_cover s2_other_cover s2_line_cover s2_error_cover s2_amo_cover s2_endpoints_cover s2_hit_cover s3_atomic_cover s3_ordinary_cover s3_absorbed_cover s3_other_cover s3_line_cover s3_error_cover s3_amo_cover s3_endpoints_cover s3_hit_cover": [
-                "abc",
+                'abc -exe "stdbuf -o0 yosys-abc"',
                 "opt -keepdc -mux_bool -fine",
             ],
         },
