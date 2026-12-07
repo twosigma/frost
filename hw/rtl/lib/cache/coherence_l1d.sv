@@ -3774,6 +3774,135 @@ module coherence_l1d #(
 `endif
 `undef FROST_L1D_LOOKUP_SELECT_CHECK
 `endif
+`ifdef FROST_XILINX_PRIMS
+  // Prepare the next phase without the look-ahead retry, probe-absorption
+  // readiness and late Idle Lookup overrides, which settle late and select
+  // at the phase register's input.
+  localparam logic [3:0] LookupCode = Lookup, ProbeReplyCode = ProbeReply;
+  (* keep = "true" *) wire phase_look_retry_en, phase_probe_absorb_en;
+  assign phase_look_retry_en = active && phase_q == LookupWait &&
+      array_valid && operation_q == LookaheadOp && look_read_turn_q;
+  assign phase_probe_absorb_en = active && phase_q == ProbeAbsorb;
+  logic [3:0] phase_base;
+  always_comb begin
+    phase_base = phase_q;
+    if (active) begin
+      case (phase_q)
+        Idle: phase_base = idle_phase_rest;
+        Lookup: if (array_ready) phase_base = LookupWait;
+        LookupWait:
+        if (array_valid) begin
+          case (operation_q)
+            ProbeOp: begin
+              if (probe_tag_write) phase_base = Update;
+              else if (probe_absorbed_q) phase_base = ProbeAbsorb;
+              else if (probe_reply_eligible) phase_base = Idle;
+              else phase_base = ProbeReply;
+            end
+            GrantOp: begin
+              if (array_available) phase_base = victim_dirty ? Freeze : Update;
+              else phase_base = Idle;
+            end
+            StoreOp: begin
+              if (array_hit && array_state == coherence_pkg::Modified) phase_base = Update;
+              else
+                phase_base = ((!request_live && ep0_wb_ok && !store_same_line_q) ||
+                    head_store_borrow) ? Acquire : Idle;
+            end
+            LookaheadOp:
+            phase_base = (!array_hit || array_state != coherence_pkg::Modified) &&
+                acquire_ready && !same_line ? Acquire : Idle;
+            TwinOp: phase_base = victim_dirty ? Freeze : Update;
+            PrefetchOp:
+            phase_base = (!array_hit && prefetch_ep_free && prefetch_accept) ? Acquire : Idle;
+            AtomicWriteOp: begin
+              if (!(!array_hit || array_state != coherence_pkg::Modified ||
+                  (atomic_sc_q && (!i_reservation_valid || i_reservation_addr != atomic_addr_q ||
+                   i_reservation_size != atomic_size_q))))
+                phase_base = Update;
+            end
+            MaintOp: begin
+              if (array_state == coherence_pkg::Modified && (!maint_line_q || array_hit))
+                phase_base = Freeze;
+              else phase_base = UpdateWait;
+            end
+            SCOp: phase_base = LocalCheck;
+            default: begin
+              if (shadow_q && shadow_path_hit) phase_base = Idle;
+              else if (selected_kind_q == ReadAMO) phase_base = LocalCheck;
+              else if (array_hit) phase_base = Idle;
+              else if (!Multi) phase_base = !request_live && wb_free ? Acquire : Idle;
+              else if (same_line) phase_base = Idle;
+              else if (selected_kind_q == ReadLR)
+                phase_base = !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
+              else if (load_ep_free && !load_block && !load_acquire_block &&
+                  !(look_available && !look_read_turn_q))
+                phase_base = Acquire;
+              else phase_base = Idle;
+            end
+          endcase
+        end else if (prefetch_fast) begin
+          phase_base = prefetch_ep_free && prefetch_accept ? Acquire : Idle;
+        end
+        LocalCheck: begin
+          if (local_decision) begin
+            if (local_hit_q)
+              phase_base = operation_q == SCOp ?
+                  (local_sc_match ? LocalWaitWrite : LocalFail) : LocalReadReady;
+            else if (operation_q == SCOp) phase_base = Idle;
+            else phase_base = Acquire;
+          end else phase_base = Idle;
+        end
+        LocalReadReady: phase_base = LocalWaitWrite;
+        LocalWaitWrite: if (atomic_write_q) phase_base = LocalMerge;
+        LocalMerge: if (!(atomic_sc_q && !local_sc_match)) phase_base = Update;
+        LocalFail: if (o_sc_result_valid && i_sc_result_ready) phase_base = LocalRelease;
+        LocalRelease: phase_base = Idle;
+        Acquire:
+        if ((acq_ep_q != '0 && load_acquire_block) ||
+            (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok) ||
+            acquire_ready)
+          phase_base = Idle;
+        Freeze: if (wb_freeze_ready[freeze_slot_q]) phase_base = Update;
+        Update:
+        if (update_ready) begin
+          if (operation_q != ProbeOp) phase_base = UpdateWait;
+          else if (probe_absorbed_q) phase_base = ProbeAbsorb;
+          else if (probe_reply_eligible) phase_base = Idle;
+          else phase_base = ProbeReply;
+        end
+        UpdateWait:
+        if (array_ready) begin
+          case (operation_q)
+            StoreOp: phase_base = store_continue ? Lookup : Idle;
+            AtomicWriteOp: phase_base = atomic_local_q ? LocalRelease : Idle;
+            default: phase_base = Idle;
+          endcase
+        end
+        ProbeAbsorb: ;
+        ProbeReply: if (probe_reply_eligible) phase_base = Idle;
+        default: phase_base = Idle;
+      endcase
+    end
+  end
+  wire [3:0] phase_next;
+  for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : gen_phase_select
+    (* dont_touch = "true" *) LUT6 #(
+        .INIT({{32{LookupCode[bit_index]}}, {8{ProbeReplyCode[bit_index]}}, 24'h2a2a2a})
+    ) u_select (
+        .I0(phase_base[bit_index]),
+        .I1(phase_look_retry_en),
+        .I2(rd_load_miss),
+        .I3(phase_probe_absorb_en),
+        .I4(absorb_go),
+        .I5(idle_late_lookup),
+        .O (phase_next[bit_index])
+    );
+  end
+`define FROST_L1D_PHASE_NEXT phase_next
+`else
+`define FROST_L1D_PHASE_NEXT phase_q
+`endif
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       phase_q <= Idle;
@@ -3862,6 +3991,7 @@ module coherence_l1d #(
       fail_error_q <= 1'b0;
       fail_clear_slot_q <= '0;
     end else begin
+      phase_q <= phase_t'(`FROST_L1D_PHASE_NEXT);
       rd_valid_q <= rd_valid_next;
       rd_miss_q <= rd_miss_next;
       rd_ready_q <= rd_ready_next;
@@ -3980,7 +4110,9 @@ module coherence_l1d #(
             // The phase and the operation come from the prepared Idle
             // selection above, and a found read's or a ready head's phase is
             // applied last; the same priority sets the rest here.
+`ifndef FROST_XILINX_PRIMS
             phase_q <= phase_t'(idle_phase_rest);
+`endif
             if (probe_capture && probe_in.opcode != coherence_pkg::CheckSC) begin
               reply_q <= '0;
 `ifdef STORE_BANK_PROOF
@@ -4049,9 +4181,9 @@ module coherence_l1d #(
               end
             end
           end
-          Lookup: begin
-            if (array_ready) phase_q <= LookupWait;
-          end
+`ifndef FROST_XILINX_PRIMS
+          Lookup: if (array_ready) phase_q <= LookupWait;
+`endif
           LookupWait:
           if (array_valid) begin
             way_q <= array_way;
@@ -4077,11 +4209,15 @@ module coherence_l1d #(
                 reply_q.put_epoch <= probe_q.epoch;
                 if (probe_tag_write) begin
                   state_q <= probe_state;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Update;
-                end else if (probe_absorbed_q) phase_q <= ProbeAbsorb;
-                else if (probe_reply_eligible) begin
-                  phase_q <= Idle;
-                end else phase_q <= ProbeReply;
+`endif
+                end
+`ifndef FROST_XILINX_PRIMS
+                else if (probe_absorbed_q) phase_q <= ProbeAbsorb;
+                else if (probe_reply_eligible) phase_q <= Idle;
+                else phase_q <= ProbeReply;
+`endif
               end
               GrantOp: begin
                 if (array_available) begin
@@ -4104,9 +4240,17 @@ module coherence_l1d #(
                     p_store_taint_grant_freeze : assert (!f_row_tainted);
 `endif
                     freeze_maintenance_q <= 1'b0;
+`ifndef FROST_XILINX_PRIMS
                     phase_q <= Freeze;
-                  end else phase_q <= Update;
-                end else phase_q <= Idle;
+`endif
+                  end
+`ifndef FROST_XILINX_PRIMS
+                  else phase_q <= Update;
+`endif
+                end
+`ifndef FROST_XILINX_PRIMS
+                else phase_q <= Idle;
+`endif
               end
               StoreOp: begin
                 if (array_hit && array_state == coherence_pkg::Modified) begin
@@ -4115,17 +4259,22 @@ module coherence_l1d #(
                   f_image_tainted <= 1'b0;
 `endif
                   update_mask_q <= pending_mask_q;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Update;
+`endif
                 end else begin
                   pending_miss_q <= 1'b1;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= ((!request_live && ep0_wb_ok && !store_same_line_q) ||
                       head_store_borrow) ? Acquire : Idle;
+`endif
                 end
               end
-              LookaheadOp: begin
-                phase_q <= (!array_hit || array_state != coherence_pkg::Modified) &&
-                    acquire_ready && !same_line && !look_retry ? Acquire : Idle;
-              end
+`ifndef FROST_XILINX_PRIMS
+              LookaheadOp:
+              phase_q <= (!array_hit || array_state != coherence_pkg::Modified) &&
+                  acquire_ready && !same_line && !look_retry ? Acquire : Idle;
+`endif
               // The twin installs its sector Modified with its record's bytes,
               // every byte masked (a zero twin's are the block's zeros), in its
               // resident way or in a replaced one whose Modified victim freezes
@@ -4145,14 +4294,18 @@ module coherence_l1d #(
                   p_store_taint_twin_freeze : assert (!f_row_tainted);
 `endif
                   freeze_maintenance_q <= 1'b0;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Freeze;
-                end else phase_q <= Update;
+`endif
+                end
+`ifndef FROST_XILINX_PRIMS
+                else phase_q <= Update;
+`endif
               end
-              PrefetchOp: begin
-                if (!array_hit && prefetch_ep_free && prefetch_accept) begin
-                  phase_q <= Acquire;
-                end else phase_q <= Idle;
-              end
+`ifndef FROST_XILINX_PRIMS
+              PrefetchOp:
+              phase_q <= (!array_hit && prefetch_ep_free && prefetch_accept) ? Acquire : Idle;
+`endif
               AtomicWriteOp: begin
                 if (!array_hit || array_state != coherence_pkg::Modified ||
                     (atomic_sc_q && (!i_reservation_valid || i_reservation_addr != atomic_addr_q ||
@@ -4165,7 +4318,9 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                 if (atomic_mask_q[f_store_lane]) f_image_tainted <= 1'b0;
 `endif
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Update;
+`endif
                 end
               end
               MaintOp: begin
@@ -4178,45 +4333,70 @@ module coherence_l1d #(
 `endif
                   freeze_maintenance_q <= 1'b1;
                   state_q <= coherence_pkg::Shared;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Freeze;
-                end else phase_q <= UpdateWait;
+`endif
+                end
+`ifndef FROST_XILINX_PRIMS
+                else phase_q <= UpdateWait;
+`endif
               end
+`ifndef FROST_XILINX_PRIMS
               SCOp: phase_q <= LocalCheck;
+`endif
               default: begin
                 // A shadow lookup whose read the hit path holds answers
                 // nothing and decides nothing from its kind: the hit path
                 // answers, and the slot may hold a new read by now.
                 if (shadow_q && shadow_path_hit) begin
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Idle;
+`endif
                 end else if (selected_kind_q == ReadAMO) begin
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= LocalCheck;
+`endif
                 end else if (array_hit) begin
                   // The lookup ends here. The read and the merged loads of
                   // its sector each take their own dword of the row in
                   // gen_read_capture (array_capture). A shadow lookup whose
                   // tags hit answers and merges nothing there: a later
                   // lookup does.
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Idle;
+`endif
                 end else if (!Multi) begin
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= !request_live && wb_free ? Acquire : Idle;
+`endif
                 end else if (same_line) begin
                   // Wait for the endpoint already acquiring this line.
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Idle;
+`endif
                 end else if (selected_kind_q == ReadLR) begin
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
+`endif
                 end else if (load_ep_free && !load_block && !load_acquire_block &&
                     !(look_available && !look_read_turn_q)) begin
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Acquire;
+`endif
                 end else begin
                   if (read_yield_look) rd_rr_q <= selected_read_q;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= Idle;
+`endif
                 end
               end
             endcase
+`ifndef FROST_XILINX_PRIMS
           end else if (prefetch_fast) begin
             // The hit port found the hint absent, and no update has written
             // its set since: the decision of a missing PrefetchOp lookup.
             phase_q <= prefetch_ep_free && prefetch_accept ? Acquire : Idle;
+`endif
           end
           LocalCheck: begin
             if (local_decision) begin
@@ -4230,7 +4410,9 @@ module coherence_l1d #(
                   o_sc_result_valid <= 1'b1;
                   o_sc_success <= local_sc_match;
                   o_sc_error <= 1'b0;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= local_sc_match ? LocalWaitWrite : LocalFail;
+`endif
                 end else begin
                   atomic_sc_q <= 1'b0;
                   atomic_addr_q <= lookup_addr_q;
@@ -4239,11 +4421,15 @@ module coherence_l1d #(
                   atomic_tag_q <= rd_tag_q[selected_read_q];
                   atomic_read_q <= selected_read_q;
                   atomic_read_onehot_q <= 8'd1 << selected_read_q;
+`ifndef FROST_XILINX_PRIMS
                   phase_q <= LocalReadReady;
+`endif
                 end
               end else if (operation_q == SCOp) begin
                 sc_home_q <= 1'b1;
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= Idle;
+`endif
               end else begin
                 atomic_q <= 1'b1;
                 atomic_local_q <= 1'b0;
@@ -4254,14 +4440,19 @@ module coherence_l1d #(
                 block_zero_addr_q <= lookup_addr_q;
                 atomic_size_q <= rd_size_q[selected_read_q];
                 atomic_tag_q <= rd_tag_q[selected_read_q];
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= Acquire;
+`endif
               end
-            end else phase_q <= Idle;
+            end
+`ifndef FROST_XILINX_PRIMS
+            else phase_q <= Idle;
+`endif
           end
-          LocalReadReady: begin
-            phase_q <= LocalWaitWrite;
-          end
+`ifndef FROST_XILINX_PRIMS
+          LocalReadReady: phase_q <= LocalWaitWrite;
           LocalWaitWrite: if (atomic_write_q) phase_q <= LocalMerge;
+`endif
           LocalMerge: begin
             if (atomic_sc_q && !local_sc_match) begin
               o_fatal <= 1'b1;
@@ -4272,20 +4463,30 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
             if (atomic_mask_q[f_store_lane]) f_image_tainted <= 1'b0;
 `endif
+`ifndef FROST_XILINX_PRIMS
               phase_q <= Update;
+`endif
             end
           end
+`ifndef FROST_XILINX_PRIMS
           LocalFail: if (o_sc_result_valid && i_sc_result_ready) phase_q <= LocalRelease;
+`endif
           LocalRelease: begin
             block_zero_addr_q <= store_addr[0];
             atomic_q <= 1'b0;
             atomic_local_q <= 1'b0;
             atomic_granted_q <= 1'b0;
+`ifndef FROST_XILINX_PRIMS
             phase_q <= Idle;
+`endif
           end
           Acquire:
           if ((acq_ep_q != '0 && load_acquire_block) ||
-              (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok)) phase_q <= Idle;
+              (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok)) begin
+`ifndef FROST_XILINX_PRIMS
+            phase_q <= Idle;
+`endif
+          end
           else if (acquire_ready) begin
             if (acq_ep_q == '0) begin
             acquisition_q <= acquisition;
@@ -4298,8 +4499,11 @@ module coherence_l1d #(
             written_q <= 1'b0;
             done_status_q <= coherence_pkg::Consumed;
             end
+`ifndef FROST_XILINX_PRIMS
             phase_q <= Idle;
+`endif
           end
+`ifndef FROST_XILINX_PRIMS
           Freeze: if (wb_freeze_ready[freeze_slot_q]) phase_q <= Update;
           // A probe's update changes only tag state, which every later
           // lookup sees, so its reply forms on the update edge itself.
@@ -4307,10 +4511,10 @@ module coherence_l1d #(
           if (update_ready) begin
             if (operation_q != ProbeOp) phase_q <= UpdateWait;
             else if (probe_absorbed_q) phase_q <= ProbeAbsorb;
-            else if (probe_reply_eligible) begin
-              phase_q <= Idle;
-            end else phase_q <= ProbeReply;
+            else if (probe_reply_eligible) phase_q <= Idle;
+            else phase_q <= ProbeReply;
           end
+`endif
           UpdateWait:
           if (array_ready) begin
             case (operation_q)
@@ -4339,10 +4543,14 @@ module coherence_l1d #(
                     atomic_way_q <= way_q;
                   end else done_q <= 1'b1;
                 end
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= Idle;
+`endif
               end
               StoreOp: begin
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= store_continue ? Lookup : Idle;
+`endif
                 if (store_continue) store_selected_q <= store_next_index;
               end
               TwinOp: begin
@@ -4351,7 +4559,9 @@ module coherence_l1d #(
                   done_q <= 1'b1;
                   written_q <= 1'b1;
                 end
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= Idle;
+`endif
               end
               AtomicWriteOp: begin
                 atomic_write_q <= 1'b0;
@@ -4362,7 +4572,9 @@ module coherence_l1d #(
                   done_q <= 1'b1;
                   written_q <= 1'b1;
                 end
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= atomic_local_q ? LocalRelease : Idle;
+`endif
               end
               MaintOp: begin
                 if (maint_line_q) maint_last_q <= 1'b1;
@@ -4371,27 +4583,31 @@ module coherence_l1d #(
                   maint_set_q <= maint_set_q + 1'b1;
                   if (&maint_set_q) maint_last_q <= 1'b1;
                 end else maint_way_q <= maint_way_q + 1'b1;
+`ifndef FROST_XILINX_PRIMS
                 phase_q <= Idle;
+`endif
               end
+`ifndef FROST_XILINX_PRIMS
               default: phase_q <= Idle;
+`endif
             endcase
           end
+`ifndef FROST_XILINX_PRIMS
           // The absorption waits on the home's W readiness, which arrives
           // late, so an absorbed probe replies from ProbeReply, a cycle after
           // its absorption, and that readiness reaches only this phase's exit.
           ProbeAbsorb: if (absorb_go) phase_q <= ProbeReply;
-          ProbeReply: begin
-            if (probe_reply_eligible) begin
-              phase_q   <= Idle;
-            end
-          end
+          ProbeReply: if (probe_reply_eligible) phase_q <= Idle;
           default: phase_q <= Idle;
+`endif
         endcase
       end
+`ifndef FROST_XILINX_PRIMS
       // A read that the Idle selection finds, or a ready store head on its
       // turn, enters Lookup. Both settle last, so they select the phase after
       // every other assignment; their turns hold only on an active Idle cycle.
       if (idle_late_lookup) phase_q <= Lookup;
+`endif
       // A pushed store that allocates record 0 sets holder zero's address,
       // applied last so the late push and combining terms select only the
       // final value (see block_zero_late).
@@ -4399,6 +4615,7 @@ module coherence_l1d #(
         block_zero_addr_q <= {i_address[ADDR_WIDTH-1:5], 5'b0};
     end
   end
+`undef FROST_L1D_PHASE_NEXT
 `ifndef SYNTHESIS
   logic [7:0] reference_ready_next, reference_error_next, reference_valid_next, reference_miss_next;
 `ifndef FORMAL

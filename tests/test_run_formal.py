@@ -409,6 +409,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_twin", "l1d_twin_single"): 600,
     ("coherence_l1d_twin", "l1d_twin_multi"): 600,
     ("coherence_l1d_twin", "l1d_twin_stream"): 600,
+    ("coherence_l1d_twin", "l1d_twin_line32"): 600,
     ("reservation_station_twin", "rs_twin_indexed"): 600,
     ("coherence_home_twin", "home_twin_small"): 660,
     ("coherence_home_twin", "home_twin_four"): 2400,
@@ -3162,6 +3163,7 @@ FORMAL_TARGETS = [
             "l1d_twin_single",
             "l1d_twin_multi",
             "l1d_twin_stream",
+            "l1d_twin_line32",
         ),
     ),
     FormalTarget(
@@ -6208,6 +6210,10 @@ SBY_TASKS = [
         "L1D primitive form equals its portable form, eight miss slots with stream prefetching.",
     ),
     (
+        "l1d_twin_line32",
+        "L1D primitive form equals its portable form, eight miss slots with 32-byte home lines, stream prefetching, zero-line and full-line writes.",
+    ),
+    (
         "boundary_twin",
         "SQ write capture and the L0 store strobe equal the address-decoded boundary.",
     ),
@@ -6747,6 +6753,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "immu_twin_hold": "bmc",
     "int_equiv": "bmc",
     "int_equiv_prims": "bmc",
+    "l1d_twin_line32": "bmc",
     "l1d_twin_multi": "bmc",
     "l1d_twin_single": "bmc",
     "l1d_twin_stream": "bmc",
@@ -9321,7 +9328,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d_twin": (
         "the two autoname passes pair free cells before equiv_simple, which reads undefined bits as zero",
         {
-            "l1d_twin_single l1d_twin_multi l1d_twin_stream": [
+            "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
                 "autoname t:$anyseq",
                 "autoname t:$anyseq",
                 "equiv_simple",
@@ -10538,8 +10545,8 @@ TWIN_COMPARISONS = {
         initialized_nets=32,
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
-        primitive_points=9,
-        all_points=31391,
+        primitive_points=13,
+        all_points=31392,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10551,9 +10558,9 @@ TWIN_COMPARISONS = {
         ),
         registers=301,
         clock="i_clk",
-        paired_free=476,
-        gold_only_free=131,
-        gate_only_free=131,
+        paired_free=475,
+        gold_only_free=132,
+        gate_only_free=236,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -10561,8 +10568,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
-        primitive_points=12,
-        all_points=40331,
+        primitive_points=16,
+        all_points=40332,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10576,7 +10583,7 @@ TWIN_COMPARISONS = {
         clock="i_clk",
         paired_free=586,
         gold_only_free=52,
-        gate_only_free=52,
+        gate_only_free=180,
         equiv_free=28,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -10584,8 +10591,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
-        primitive_points=14,
-        all_points=62419,
+        primitive_points=18,
+        all_points=62421,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10597,9 +10604,32 @@ TWIN_COMPARISONS = {
         ),
         registers=444,
         clock="i_clk",
-        paired_free=631,
-        gold_only_free=56,
-        gate_only_free=56,
+        paired_free=605,
+        gold_only_free=82,
+        gate_only_free=210,
+        equiv_free=3,
+        name_free=True,
+        hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
+        clean_hidden=True,
+        initialized_nets=4,
+    ),
+    ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
+        primitive_points=18,
+        all_points=62398,
+        top="coherence_l1d",
+        gold_inputs=(
+            *L1D_TWIN_GOLD_READS,
+            "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
+        ),
+        gate_inputs=(
+            *L1D_TWIN_GATE_READS,
+            "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
+        ),
+        registers=438,
+        clock="i_clk",
+        paired_free=605,
+        gold_only_free=82,
+        gate_only_free=210,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
