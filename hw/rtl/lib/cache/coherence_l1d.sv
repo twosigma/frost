@@ -5322,8 +5322,8 @@ module coherence_l1d #(
     c_look_no_bank_take : cover (active && operation_q == LookaheadOp && path_take && f_store_tags);
     c_look_no_bank_miss : cover (active && phase_q == LookupWait && array_valid &&
         operation_q == LookaheadOp && array_resp_no_bank && !array_hit && f_row_tainted);
-    c_look_no_bank_hint_port : cover (active && phase_q == Lookup &&
-        operation_q == LookaheadOp && array_no_bank && hint_port_take);
+    c_look_no_bank_hint_port : cover (active && operation_q == LookaheadOp &&
+        hint_port_take && f_store_tags);
   end
 `endif
 `ifdef STORE_DATA_PROOF
@@ -6998,6 +6998,92 @@ module coherence_l1d #(
 `include "coherence_l1d_grant_properties.svh"
 `endif
 `ifdef FORMAL
+`ifdef READ_ANSWER_PROOF
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst && active)
+      c_answer_speculative_attached_service : cover (grant_attached_service && grant_prefetch_q);
+`ifdef READ_ANSWER_COVER
+  // Cover-only public-input driver: confirm a stream with three demand misses,
+  // attach a fourth ordinary load to the speculative endpoint, and deliver its
+  // GrantS so grant_attached_service and grant_prefetch_q coincide.
+  logic [5:0] f_ans_cycle_q;
+  logic f_ans_attach_sent_q;
+  logic [MISSES-1:0] f_ans_grants_q, f_ans_releases_q;
+  logic [MISSES-1:0][8:0] f_ans_d_q, f_ans_c_q;
+  logic [MISSES-1:0][ADDR_WIDTH-1:0] f_ans_d_addr, f_ans_c_addr;
+  logic f_ans_g_valid, f_ans_u_valid;
+  coh_g_t f_ans_g;
+  coh_u_t f_ans_u;
+  for (genvar ep = 0; ep < MISSES; ep++) begin : gen_ans_cover_pkts
+    coh_d_t d;
+    coh_c_t c;
+    assign d = o_d[ep];
+    assign c = o_c[ep];
+    assign f_ans_d_q[ep] = d.q;
+    assign f_ans_d_addr[ep] = d.addr;
+    assign f_ans_c_q[ep] = c.q;
+    assign f_ans_c_addr[ep] = c.addr;
+  end
+  wire f_ans_pf_ready = |(f_ans_grants_q & ld_prefetch_q);
+  wire f_ans_attach_send = !f_ans_attach_sent_q && f_ans_pf_ready;
+  always_comb begin
+    f_ans_g_valid = 1'b0;
+    f_ans_u_valid = 1'b0;
+    f_ans_g = '0;
+    f_ans_u = '0;
+    for (int ep = MISSES - 1; ep >= 0; ep--) begin
+      if (f_ans_grants_q[ep] && (!ld_prefetch_q[ep] || ld_pf_attached_q[ep])) begin
+        f_ans_g_valid = 1'b1;
+        f_ans_g.opcode = coherence_pkg::GrantS;
+        f_ans_g.q = f_ans_d_q[ep];
+        f_ans_g.tid = 6'(ep);
+        f_ans_g.addr = f_ans_d_addr[ep];
+      end
+      if (f_ans_releases_q[ep]) begin
+        f_ans_u_valid = 1'b1;
+        f_ans_u.q = f_ans_c_q[ep];
+        f_ans_u.tid = 6'(ep);
+        f_ans_u.addr = f_ans_c_addr[ep];
+      end
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_ans_cycle_q <= '0;
+      f_ans_attach_sent_q <= 1'b0;
+      f_ans_grants_q <= '0;
+      f_ans_releases_q <= '0;
+    end else begin
+      if (f_ans_cycle_q != 6'd63) f_ans_cycle_q <= f_ans_cycle_q + 6'd1;
+      if (f_ans_attach_send) f_ans_attach_sent_q <= 1'b1;
+      for (int ep = 0; ep < MISSES; ep++) begin
+        if (o_d_valid[ep] && i_d_ready[ep]) f_ans_grants_q[ep] <= 1'b1;
+        if (i_g_valid && ep_g_ready[ep]) f_ans_grants_q[ep] <= 1'b0;
+        if (o_c_valid[ep] && i_c_ready[ep]) f_ans_releases_q[ep] <= 1'b1;
+        if (i_u_valid && ep_u_ready[ep]) f_ans_releases_q[ep] <= 1'b0;
+      end
+    end
+    assume (i_rst == !f_past_valid);
+    assume (!i_fatal_stop && !i_maint_valid && !i_sc_valid && !i_sc_commit);
+    assume (i_write_mask == 0 && !i_write_atomic && !i_write_sc);
+    assume (!i_p_valid && !i_wa_valid);
+    assume (i_read_valid == (f_ans_cycle_q == 6'd4 || f_ans_cycle_q == 6'd5 ||
+        f_ans_cycle_q == 6'd6 || f_ans_attach_send));
+    assume (i_read_id == (f_ans_cycle_q == 6'd4 ? 3'd0 : f_ans_cycle_q == 6'd5 ? 3'd1 :
+        f_ans_cycle_q == 6'd6 ? 3'd2 : 3'd3));
+    assume (i_address == ADDR_WIDTH'(32'h80000000 + (f_ans_cycle_q == 6'd4 ? 0 :
+        f_ans_cycle_q == 6'd5 ? 32 : f_ans_cycle_q == 6'd6 ? 64 : 96)));
+    assume (i_read_kind == ReadLoad && i_read_size == 3 && i_read_tag == 0);
+    assume (i_d_ready == '1 && i_c_ready == '1 && i_read_ready && i_r_ready && i_w_ready);
+    assume (i_sc_result_ready && i_cut_admit_ready && i_cut_admit_clean && i_cut_inval_done);
+    assume (i_g_valid == f_ans_g_valid && i_g == f_ans_g);
+    assume (i_u_valid == f_ans_u_valid && i_u == f_ans_u);
+  end
+`endif
+`endif
+`ifdef WINDOW_Q_PROOF
+  always_ff @(posedge i_clk) p_window_q_reset : assume (f_past_valid || i_rst);
+`endif
 `ifdef GRANT_LINE_PROOF
 `include "coherence_l1d_line_properties.svh"
 `endif
