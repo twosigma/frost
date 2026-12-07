@@ -78,6 +78,7 @@ cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 reservation: select -assert-count 3 t:$check r:FLAVOR=assert %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 coherent_local_atomic_formal.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv

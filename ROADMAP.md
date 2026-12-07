@@ -108,8 +108,8 @@ and 9, planned work would fill or install both 32-byte sectors of a 64-byte
 line at once, and let fills and store updates go ahead without holding up
 lookups.
 
-Planned work evaluates a hashed L2 set index or more ways, measured against
-the `streams_aliased_read` kernel in `ddr_bench`.
+Associativity changes remain an option for workloads that collide after
+hashing.
 
 ## Verification
 

@@ -29,9 +29,11 @@ This directory provides a **fast, cycle-approximate architectural performance mo
      The model's L1D follows the coherent L1D's controller, independent
      load hit path, request endpoints, stream look-ahead and store records,
      and its prefetcher
-     follows the home's data prefetch agent (section 8). The L2 and L1I are
-     generic line caches, so DDR forecasts need calibration against the
-     coherent path.
+     follows the home's data prefetch agent (section 8). The L2 uses the
+     coherent home's reversible tag-folded set-index hash while keeping a
+     generic line-cache miss/waiter abstraction by default (`l2_coherent_home=false`),
+     and the L1I is a direct-indexed line cache, so DDR forecasts need
+     calibration against the coherent path.
 
 4. **Optional RTL Observations**:
    - The model runs independently of RTL. Memory captures add seven observations
@@ -385,6 +387,8 @@ assumptions expressed in core cycles.
 `--config-file`. It overrides capacity only; the remaining settings retain
 the model defaults and do not calibrate the VCU118's memory latency.
 
+The L2 uses the coherent home's reversible tag-folded set-index hash (`hw/rtl/lib/cache/coherence_l2_index.svh`): for `O = log2(line bytes)`, `S = log2(sets)`, and `W = log2(ways)`, set-index bit `i` is `addr[O + i] ^ addr[O + 2*S + W - 1 - i]` (bits at or above `SocConfig.phys_addr_bits` contribute zero, and a single-set L2 uses index `0`). Tags retain every physical bit above `O + S`, and victim writeback and recall addresses recover the physical line address by reapplying the hash to `{tag, hashed_set}`. L1I and L1D tag and data arrays keep direct indexing, while `CoherentL1d` store-ordering home-set comparisons (`l1d_full_line_stores=true`) compare hashed L2 set indices. Under the default 2 MiB L2 configuration, this spreads `ddr_bench_streams_aliased_read`'s 2 MiB-strided streams across distinct L2 sets (5,865 cycles vs. 6,978 with direct indexing, -15.95%), matching `streams_read` (5,865 cycles) and the RTL's measured direction.
+
 Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The coherent L1D sends GetS/GetM first, then freezes a modified victim during grant installation after the acquisition response. Only endpoint 0 reserves writeback credit at acquisition, including upgrades and clean victims. A head store that finds no credit pays only for its initial lookup and sets a pending-miss flag; it yields the controller until a slot frees, allowing younger store look-ahead acquisitions. Nonzero endpoints acquire without that credit and wait for a free slot before starting GrantOp; a dirty victim takes the slot then. PutM retains the victim address and slot until acknowledgement. Endpoint 0 also retains its reserved credit through installation if PutM acknowledges sooner, and releases unused credit at installation. The home overlaps the replacement read with recalls, then sends a dirty victim after Detach. L1D victims remain visible to probes and the hit port until installation. Ordinary controller reads still exclude reserved ways, an earlier exclusion than in RTL. Cache responses are pipelined at one per cycle after their configured latency.
 
 MEM_RS frees an entry when it issues one load or store per cycle (`reservation_station.sv`), and the LQ frees an entry when its result reaches the CDB stage (`load_queue.sv`). An ordinary store is done at issue and retires without waiting for memory. A committed store keeps its SQ entry until it drains: cached stores launch one at a time, at most every `store_drain_cycles`, into the L1D's store records, and the L1D's acknowledgement a cycle later frees the entry (`store_queue.sv`). The SQ is full while the records are, so SQ depth and the records' installation rate set a store stream's throughput.
@@ -668,7 +672,7 @@ The data set predates the L1D hit path. Its configuration explicitly disables th
 | DRAM chase | 818.6 ns | 820.2 ns (+0.20%) | 720.2 ns (-12.02%) | fit | holdout |
 | L2 chain | 181.9 ns | 182.0 ns (+0.07%) | 184.0 ns (+1.15%) | fit | inherited L2 fit |
 
-All default numerical results and checked-in default artifacts (`FROST_perf_model_report.md`, `frost_perf_sweep.json`, `coremark/model_coremark_output.json`, `coremark_exploration.json`, `coremark_optimization_report.md`, `frost_perf_rtl_alignment.json`, `frost_perf_selftest.json`, and `vcu118_sync10i/calibration.json`) are byte-identical to `origin/main`; `ci_baseline.json` and `vcu118_sync10i/residual_study.json` differ only in their refreshed implementation SHA-256 source fingerprints, and freshly run `board_calibration.py`, `residual_study.py`, and `sweep_memory.py` preserve `origin/main`'s emitted `"write_latency_cycles": null` schema. The
+All default numerical results and checked-in default artifacts (`FROST_perf_model_report.md`, `coremark/model_coremark_output.json`, `coremark_exploration.json`, `coremark_optimization_report.md`, `frost_perf_selftest.json`, and `vcu118_sync10i/calibration.json`) keep their CoreMark and `vcu118_sync10i` figures; `frost_perf_sweep.json` reflects the hashed L2's `faas_cold` eviction counts (with unchanged cycle counts and `FROST_perf_model_report.md`), `frost_perf_rtl_alignment.json` records the L2 hash audit fact, and `ci_baseline.json` and `vcu118_sync10i/residual_study.json` carry refreshed implementation SHA-256 source fingerprints; freshly run `board_calibration.py`, `residual_study.py`, and `sweep_memory.py` preserve `origin/main`'s emitted `"write_latency_cycles": null` schema. The
 look-ahead, recall controller, `CoherentHome` (which requires `l1d_recall_controller=true`), full-line `GetMZero`, `Ddr4Service`,
 `CoherentDma`, and `configs/vcu118_sync10i_measured_ddr.json` mechanisms are
 opt-in. Under `vcu118_sync10i_measured_ddr.json` (`rd = 115` inferred from

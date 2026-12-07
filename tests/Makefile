@@ -59,7 +59,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/coherence_array.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_home_array)
-COMPILE_ARGS := \
+COMPILE_ARGS := -I$(ROOT)/hw/rtl/lib/cache \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         $(ROOT)/hw/rtl/lib/cache/coherence_home_array.sv
 VERILOG_SOURCES :=

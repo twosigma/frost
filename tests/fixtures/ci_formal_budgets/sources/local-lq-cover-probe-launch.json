@@ -1,0 +1,5 @@
+{
+  "local-lq-cover-probe-launch": {
+    "description": "Successful pinned-container runner invocation for load_queue:cover_probe_launch on e145dc877 (631s SBY, 634.04s wall, rounded up to 635s), justifying the 1,500s limit."
+  }
+}

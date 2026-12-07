@@ -663,6 +663,8 @@ module tomasulo_wrapper #(
     input  logic        i_perf_snapshot_capture,
     input  logic [ 7:0] i_perf_counter_select,
     output logic [63:0] o_perf_counter_data,
+    // Per-cycle event pulses of the back-end counters, for the HPM counters.
+    output logic [63:0] o_perf_event_pulse_q,
 
     // Width-funnel perf observers (registered at their sources, profiling
     // only).  Counted as top-level counters in perf_counter_aggregator, not
@@ -5707,12 +5709,14 @@ module tomasulo_wrapper #(
           .i_int_rs_head_in_stage2(int_rs_head_in_stage2),
           .i_perf_snapshot_capture(i_perf_snapshot_capture),
           .i_perf_counter_select(i_perf_counter_select),
-          .o_perf_counter_data(o_perf_counter_data)
+          .o_perf_counter_data(o_perf_counter_data),
+          .o_perf_event_pulse_q(o_perf_event_pulse_q)
       );
     end else begin : gen_no_perf_counters
       // No counters: the read port is zero; the event sources keep their
       // registers in their own modules and nothing reads them.
       assign o_perf_counter_data = '0;
+      assign o_perf_event_pulse_q = '0;
       logic unused_perf_events;
       assign unused_perf_events = &{
           1'b0, i_perf_snapshot_capture, i_perf_counter_select, rob_perf_events,

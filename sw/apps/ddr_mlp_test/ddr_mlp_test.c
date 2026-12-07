@@ -20,7 +20,7 @@
  * Sweep a region with independent loads, then a dependent pointer chase,
  * then cold stores. Evict the region before each pass. The default eviction
  * window targets 4 KiB caches. DDR_MLP_FULL_CACHE uses conflicting sets in
- * the 128 KiB L1D and configured L2 (2 MiB by default).
+ * the 128 KiB L1D and configured hashed L2 (2 MiB by default).
  *
  * Check the sum, final pointer, and sampled stores. Passing requires misses
  * on at least half the independent loads, overlapping misses in the
@@ -90,8 +90,9 @@ static void evict_probe(void)
     /* Each pass touches a distinct group of alias windows. */
     for (uint32_t way = 1; way <= CACHE_EVICTING_LINES; way++) {
         for (uint32_t i = 0; i < NUM_LINES; i++) {
-            (void) cache_touch_line(PROBE_BASE + (first_way + way) * CACHE_L2_WAY_BYTES +
-                                    i * LINE_BYTES);
+            uintptr_t address = PROBE_BASE + i * LINE_BYTES;
+            uintptr_t candidate = address + (first_way + way) * CACHE_L2_WAY_BYTES;
+            (void) cache_touch_line(cache_l2_alias(address, candidate));
         }
     }
 #else

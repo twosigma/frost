@@ -17,6 +17,10 @@
         "memory_peak_bytes": 1599778816,
         "as_run_allowance_seconds": 300,
         "run": "home-final-metadata-prove"
+      },
+      {
+        "seconds": 124,
+        "source": "local-l2-set-hash"
       }
     ]
   }

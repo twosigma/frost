@@ -285,7 +285,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "snapshot_prove"): 2400,
     ("coherence_l1d_grant_line", "prove"): 1200,
     ("coherence_l1d_grant_line", "owned_prove_32"): 900,
-    ("coherence_l1d_grant_line", "snapshot_prove_32"): 2400,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 9000,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 600,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
@@ -338,7 +338,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "metadata_prove"): 330,
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 450,
-    ("coherence_l1d_home", "prove"): 6600,
+    ("coherence_l1d_home", "prove"): 7140,
     ("coherence_l1d_home", "atomic_cover"): 360,
     ("coherence_l1d_home", "ordinary_cover"): 360,
     ("coherence_l1d_home", "absorbed_cover"): 360,
@@ -455,6 +455,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_control4_ultra_fast_bmc"): 1500,
     ("coherence_home", "coh_home_control4_ultra_fast_prove"): 1800,
     ("coherence_home", "coh_home_control4_ultra_fast_cover"): 2100,
+    ("coherence_home", "coh_home_control_fast_d_bmc"): 2400,
     ("coherence_home", "coh_home_prefetch_cover"): 1200,
     ("coherence_home", "coh_home_dispatch_cover"): 1800,
     ("coherence_home", "coh_home_fast_cover"): 600,
@@ -1535,6 +1536,7 @@ FORMAL_TARGETS = [
             "coh_home_control4_ultra_fast_bmc",
             "coh_home_control4_ultra_fast_prove",
             "coh_home_control4_ultra_fast_cover",
+            "coh_home_control_fast_d_bmc",
             "coh_home_fill_cover",
             "coh_home_cmo_cover",
             "coh_home_cmo_fast_cover",
@@ -1698,6 +1700,7 @@ FORMAL_TARGETS = [
             "coh_arbiter_held_cover",
             "coh_arbiter_bypass_prove",
             "coh_arbiter_bypass_cover",
+            "coh_arbiter_result_prove",
             "coh_reader_prove",
             "coh_reader_cover",
             "coh_reader_slot1_prove",
@@ -5352,6 +5355,10 @@ SBY_TASKS = [
         "Idle pass-through arbitration preserves payloads and hold contracts.",
     ),
     (
+        "coh_arbiter_result_prove",
+        "Eight-port held, idle pass-through arbitration.",
+    ),
+    (
         "coh_if_pair_cover",
         "Two IF identities coexist, complete out of order and are reused after U.",
     ),
@@ -6542,6 +6549,10 @@ SBY_TASKS = [
     (
         "coh_home_control4_ultra_fast_cover",
         "Reachability of four-way UltraRAM coherence home direct-tag-launch paths.",
+    ),
+    (
+        "coh_home_control_fast_d_bmc",
+        "Bounded coherence home control with hart demands also admitted at the fast D port.",
     ),
     (
         "coh_home_control64_cover",
@@ -8919,7 +8930,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant line ownership": (6, 165),
-        "Coherence grant line ownership 32": (3, 110),
+        "Coherence grant line ownership 32": (2, 60),
+        "Coherence grant line snapshot 32": (1, 205),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -9020,7 +9032,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence hart maintenance free": 200,
         "Coherence home": 345,
         "Coherence home four-way and UltraRAM": 355,
-        "Coherence home fast": 290,
+        "Coherence home fast": 335,
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
         "Coherence array reset promotion": 40,
@@ -10378,10 +10390,10 @@ TWIN_COMPARISONS = {
         top="coherence_home_engine",
         gold_inputs=HOME_ENGINE_TWIN_GOLD,
         gate_inputs=HOME_ENGINE_TWIN_GATE,
-        registers=16,
+        registers=17,
         clock="i_clk",
-        gold_only_free=144,
-        gate_only_free=144,
+        gold_only_free=106,
+        gate_only_free=106,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
     ),
@@ -10397,10 +10409,10 @@ TWIN_COMPARISONS = {
             *HOME_ENGINE_TWIN_GATE,
             "chparam -set LINE_BYTES 64 coherence_home_engine",
         ),
-        registers=16,
+        registers=17,
         clock="i_clk",
-        gold_only_free=149,
-        gate_only_free=149,
+        gold_only_free=207,
+        gate_only_free=207,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
     ),
@@ -10416,10 +10428,10 @@ TWIN_COMPARISONS = {
             *HOME_ENGINE_TWIN_GATE,
             "chparam -set ADDR_WIDTH 40 coherence_home_engine",
         ),
-        registers=16,
+        registers=17,
         clock="i_clk",
-        gold_only_free=144,
-        gate_only_free=144,
+        gold_only_free=106,
+        gate_only_free=106,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
     ),
@@ -10431,8 +10443,8 @@ TWIN_COMPARISONS = {
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
         registers=321,
         clock="i_clk",
-        gold_only_free=629,
-        gate_only_free=629,
+        gold_only_free=745,
+        gate_only_free=745,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=2,
@@ -10444,10 +10456,10 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
-        registers=512,
+        registers=513,
         clock="i_clk",
-        gold_only_free=1452,
-        gate_only_free=1452,
+        gold_only_free=1626,
+        gate_only_free=1626,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
@@ -10469,8 +10481,8 @@ TWIN_COMPARISONS = {
         ),
         registers=321,
         clock="i_clk",
-        gold_only_free=629,
-        gate_only_free=629,
+        gold_only_free=745,
+        gate_only_free=745,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=2,
@@ -10485,7 +10497,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
         ),
-        registers=109,
+        registers=111,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -10505,7 +10517,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
-        registers=118,
+        registers=120,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -14788,6 +14800,9 @@ def test_store_home_cover_budgets() -> None:
                 "chparam -set PRESSURE 1 coherence_store_home_free_cover_wrapper"
                 in script
             )
+        # The pressure schedule stalls memory requests on phase 2.
+        stall = "chparam -set MEM_STALL 2 coherence_store_home_free_cover_wrapper"
+        assert (stall in script) == ("pressure" in task)
         assert "abc" not in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
         assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
@@ -14821,6 +14836,8 @@ def test_store_home_cover_budgets() -> None:
         assert bounded["[engines]"] == ["abc dc2; bmc3 -g"]
         script = bounded["[script]"]
         assert "hierarchy -top coherence_store_home_free_cover_wrapper" in script
+        stall = "chparam -set MEM_STALL 2 coherence_store_home_free_cover_wrapper"
+        assert (stall in script) == ("pressure" in task)
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
         assert "select -assert-count 15 t:$check r:FLAVOR=assert %i" in script
         assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
@@ -15724,6 +15741,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
     ]
     files = (
         [
+            "../hw/rtl/lib/cache/coherence_l2_index.svh",
             "../hw/rtl/lib/cache/coherence_read_stream.sv",
             "../hw/rtl/lib/ram/sdp_block_ram.sv",
             "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
@@ -16039,6 +16057,7 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
     ]
     files = (
         [
+            "../hw/rtl/lib/cache/coherence_l2_index.svh",
             "../hw/rtl/lib/cache/coherence_read_stream.sv",
             "../hw/rtl/lib/ram/sdp_block_ram.sv",
             "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
@@ -16229,6 +16248,7 @@ def test_full_line_safety_models_pinned() -> None:
     ]
     files = (
         [
+            "../hw/rtl/lib/cache/coherence_l2_index.svh",
             "../hw/rtl/lib/cache/coherence_read_stream.sv",
             "../hw/rtl/lib/ram/sdp_block_ram.sv",
             "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
@@ -17203,7 +17223,7 @@ def test_l1d_grant_line_induction_contract() -> None:
         ("snapshot_prove", 970),
         ("prove", 469),
         ("owned_prove_32", 290),
-        ("snapshot_prove_32", 732),
+        ("snapshot_prove_32", 3980),
         ("prove_32", 297),
         ("cover", 213),
         ("zero_cover", 182),
@@ -18916,6 +18936,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "opt_clean",
     ]
     files = [
+        "../hw/rtl/lib/cache/coherence_l2_index.svh",
         "../hw/rtl/lib/cache/coherence_read_stream.sv",
         "../hw/rtl/lib/ram/sdp_block_ram.sv",
         "../hw/rtl/lib/ram/sdp_packed_tag_uram.sv",
