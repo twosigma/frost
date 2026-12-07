@@ -1,0 +1,5 @@
+{
+  "local-l1d-stream-store-limit": {
+    "description": "Successful complete single-task sby/pytest runs in the pinned container image on the L1D borrowed-store branch, without reuse; rounded-up seconds cover startup, solving, and artifact validation."
+  }
+}

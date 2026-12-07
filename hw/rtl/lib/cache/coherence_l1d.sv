@@ -6246,6 +6246,11 @@ module coherence_l1d #(
       if (PrefetchCount == 2)
         p_stream_two : cover (f_past_valid && !i_rst && live[MISSES-1] &&
             ld_prefetch_q[MISSES-1] && live[MISSES-2] && ld_prefetch_q[MISSES-2]);
+      c_stream_head_borrow : cover (f_past_valid && !i_rst && active && phase_q == Acquire &&
+          operation_q == StoreOp && acq_ep_q != '0 &&
+          ep_request_valid[acq_ep_q] && ep_request_ready[acq_ep_q]);
+      c_stream_two_borrowed : cover (f_past_valid && !i_rst && active &&
+          $countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= 2);
     end
   end
   coh_g_t f_grant;
@@ -7251,6 +7256,23 @@ module coherence_l1d #(
       p_snap_store_buf_2 : assert (f_inv_store_buf[2]);
       p_snap_store_buf_3 : assert (f_inv_store_buf[3]);
       p_snap_store_buf_4 : assert (f_inv_store_buf[4]);
+    end
+`endif
+`endif
+`ifdef FORMAL
+`ifdef STREAM_STORE_LIMIT_PROOF
+  // Helper invariants for the unbounded borrowed-store and uninstalled-store
+  // count proof: an uninstalled store on endpoint 0 belongs to the head record
+  // (or its owed twin), and a head store borrowing a nonzero endpoint requires
+  // endpoint 0 to be done or released.
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst) begin
+      p_store_limit_ep0_head :
+      assert (!(live[0] && ep_store[0] && !done_q) || store_grant_head_q[0] ||
+          (twin_owed && twin_ep_q == '0));
+      p_store_limit_borrow_done :
+      assert (!(active && phase_q == Acquire && operation_q == StoreOp && acq_ep_q != '0) ||
+          !live[0] || done_q);
     end
 `endif
 `endif

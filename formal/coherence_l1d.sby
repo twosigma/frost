@@ -31,8 +31,10 @@ coh_l1d_stream_owned_prove stream multi padded streamread streamrtl epphase stre
 coh_l1d_stream_owned_cover stream multi padded streamread streamrtl epphase ownedcovers bufdefines covermode
 coh_l1d_stream_prefetch_cover stream multi padded streamread epphase ownedprefetch bufdefines covermode wordcover
 coh_l1d_stream_snapshot_prove stream multi padded streamread streamrtl epphase streamsnap bufdefines
+coh_l1d_stream_store_limit_prove stream multi padded streamread epphase streamstorelimit bufdefines
 coh_l1d_stream_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines
 coh_l1d_stream_cover stream multi streamcovers covermode padded
+coh_l1d_stream_borrow_cover stream multi control borrowcovers covermode padded wordcover
 coh_l1d_hint_cover multi hintcovers covermode padded wordcover
 coh_l1d_snapshot_cover single snapcover covermode wordcover
 coh_l1d_turn_cover turnstream multi turncovers covermode padded
@@ -138,17 +140,24 @@ streamowned: mode prove
 streamowned: depth 8
 streamsnap: mode prove
 streamsnap: depth 3
+streamstorelimit: mode prove
+streamstorelimit: depth 3
 localschedule: depth 80
 ~covermode: timeout 1200
 # Measured locally at 1,105 s at depth 80; allow 3,600 s for slower CI runners.
 coh_l1d_local_control_bmc: timeout 3600
 streamsnap: timeout 600
+streamstorelimit: timeout 600
 covermode: mode cover
 covermode: depth 80
 covermode: timeout 600
 # The stream witnesses include the eight-endpoint state and need time to
 # serialize after the cover queries complete.
 streamcovers: timeout 1200
+borrowcovers: depth 32
+borrowcovers: skip 18
+borrowcovers: vcd_sim on
+borrowcovers: timeout 1800
 hintcovers: depth 160
 hintcovers: timeout 1200
 turncovers: timeout 1200
@@ -356,6 +365,7 @@ flook: smtbmc boolector
 fwcover: smtbmc boolector
 fhcover: smtbmc boolector
 streamcovers: smtbmc boolector
+borrowcovers: smtbmc boolector
 hintcovers: smtbmc boolector
 ownedcovers: smtbmc boolector
 ownedprefetch: smtbmc boolector
@@ -364,6 +374,7 @@ owner: abc pdr
 owned: smtbmc boolector
 streamowned: smtbmc boolector
 streamsnap: smtbmc boolector
+streamstorelimit: smtbmc boolector
 snapcover: smtbmc boolector
 sector: smtbmc boolector
 putselect: smtbmc boolector
@@ -391,6 +402,7 @@ grant3: read -formal -sv -D GRANT_CHECK_EP=3 coherence_read_payload.sv coherence
 # The stream ownership tasks also read the local atomic facts, which the endpoint-0
 # install and done lemmas need; they add checks and formal helper registers only.
 streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+streamstorelimit: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D STREAM_STORE_LIMIT_PROOF coherence_read_payload.sv coherence_l1d.sv
 ownedprefetch: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
 snapcover: read -formal -sv -D SNAPSHOT_OWNER_COVER coherence_read_payload.sv coherence_l1d.sv
 zcontrol: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
@@ -527,6 +539,20 @@ streamsnap: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shado
 streamsnap: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d
 streamsnap: select -assert-count 53 t:$check r:FLAVOR=assert %i
 streamsnap: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
+# Prove the borrowed-store and uninstalled-store count limits unbounded on the
+# identical stream model using only the lemmas proven by stream_owned_prove and
+# stream_snapshot_prove.
+streamstorelimit: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
+streamstorelimit: select -assert-count 29 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
+streamstorelimit: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
+streamstorelimit: select -assert-count 16 c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+streamstorelimit: chformal -assert2assume c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+streamstorelimit: select -assert-count 53 t:$check r:FLAVOR=assert %i c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %i
+streamstorelimit: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_*
+streamstorelimit: select -assert-count 4 c:p_borrowed_store_limit c:p_store_endpoint_limit c:p_store_limit_ep0_head c:p_store_limit_borrow_done %u %u %u t:$check %i r:FLAVOR=assert %i
+streamstorelimit: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_borrowed_store_limit c:p_store_endpoint_limit c:p_store_limit_ep0_head c:p_store_limit_borrow_done %u %u %u %d
+streamstorelimit: select -assert-count 4 t:$check r:FLAVOR=assert %i
+streamstorelimit: chformal -cover -remove
 unbounded: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert2assume c:p_prefetch_conflict_split
 # The stream ownership task proves the read ownership lemmas, the selected
@@ -582,6 +608,10 @@ pathcovers: select -assert-count 6 t:$check r:FLAVOR=cover %i
 streamcovers: select -assert-count 4 c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit
 streamcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit %u %u %u %d
 streamcovers: select -assert-count 4 t:$check r:FLAVOR=cover %i
+borrowcovers: select -assert-count 2 c:*c_stream_head_borrow c:*c_stream_two_borrowed %u t:$check %i r:FLAVOR=cover %i
+borrowcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_stream_head_borrow c:*c_stream_two_borrowed %u %d
+borrowcovers: chformal -assert -remove
+borrowcovers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 hintcovers: select -assert-count 1 c:p_hint_resident_then_absent t:$check %i r:FLAVOR=cover %i
 hintcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:p_hint_resident_then_absent %d
 hintcovers: select -assert-count 1 t:$check r:FLAVOR=cover %i
@@ -770,6 +800,38 @@ fhcover: connect -set i_w_ready 1'b1
 fhcover: connect -set i_cut_admit_ready 1'b1
 fhcover: connect -set i_cut_admit_clean 1'b1
 fhcover: connect -set i_cut_inval_done 1'b1
+borrowcovers: delete -input w:i_fatal_stop w:i_write_atomic w:i_write_sc w:i_write_data w:i_write_tag w:i_read_size w:i_read_tag w:i_atomic_protected w:i_sc_valid w:i_sc_address w:i_sc_size w:i_sc_tag w:i_sc_commit w:i_reservation_valid w:i_reservation_addr w:i_reservation_size w:i_maint_valid w:i_maint_line w:i_maint_address w:i_p_valid w:i_wa_valid w:i_u_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
+borrowcovers: connect -set i_fatal_stop 1'b0
+borrowcovers: connect -set i_write_atomic 1'b0
+borrowcovers: connect -set i_write_sc 1'b0
+borrowcovers: connect -set i_write_data 64'd0
+borrowcovers: connect -set i_write_tag 2'd0
+borrowcovers: connect -set i_read_size 3'd3
+borrowcovers: connect -set i_read_tag 2'd0
+borrowcovers: connect -set i_atomic_protected 1'b0
+borrowcovers: connect -set i_sc_valid 1'b0
+borrowcovers: connect -set i_sc_address 32'd0
+borrowcovers: connect -set i_sc_size 3'd0
+borrowcovers: connect -set i_sc_tag 2'd0
+borrowcovers: connect -set i_sc_commit 1'b0
+borrowcovers: connect -set i_reservation_valid 1'b0
+borrowcovers: connect -set i_reservation_addr 32'd0
+borrowcovers: connect -set i_reservation_size 3'd0
+borrowcovers: connect -set i_maint_valid 1'b0
+borrowcovers: connect -set i_maint_line 1'b0
+borrowcovers: connect -set i_maint_address 32'd0
+borrowcovers: connect -set i_p_valid 1'b0
+borrowcovers: connect -set i_wa_valid 1'b0
+borrowcovers: connect -set i_u_valid 1'b0
+borrowcovers: connect -set i_read_ready 1'b1
+borrowcovers: connect -set i_sc_result_ready 1'b1
+borrowcovers: connect -set i_d_ready 8'hff
+borrowcovers: connect -set i_c_ready 8'hff
+borrowcovers: connect -set i_r_ready 1'b1
+borrowcovers: connect -set i_w_ready 1'b1
+borrowcovers: connect -set i_cut_admit_ready 1'b1
+borrowcovers: connect -set i_cut_admit_clean 1'b1
+borrowcovers: connect -set i_cut_inval_done 1'b1
 fwcover: delete -input w:i_read_valid w:i_fatal_stop w:i_write_atomic w:i_write_sc w:i_sc_valid w:i_sc_commit w:i_maint_valid w:i_read_kind w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
 fwcover: connect -set i_read_valid 1'b0
 fwcover: connect -set i_fatal_stop 1'b0

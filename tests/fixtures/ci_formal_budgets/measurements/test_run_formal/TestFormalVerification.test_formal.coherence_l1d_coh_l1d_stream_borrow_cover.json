@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_borrow_cover]": {
+    "seconds": 585,
+    "source": "local-l1d-stream-store-limit"
+  }
+}
