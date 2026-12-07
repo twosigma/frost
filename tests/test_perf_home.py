@@ -16,7 +16,10 @@
 
 from dataclasses import replace
 import hashlib
+import importlib.util
 import json
+from pathlib import Path
+import random
 from typing import Any
 
 import pytest
@@ -613,13 +616,16 @@ def test_replacement_progress_across_supported_home_and_recall_combinations(
     loop = model.EventLoop()
     memory = model.CpuTopMemoryHierarchy(cfg, loop)
     base = cfg.soc.ddr_base
-    for idx, line in enumerate(memory.l2._ways(0)):
+    req_addr = base + cfg.l2_bytes
+    _, set_index, req_tag = memory.l2._set_and_tag(req_addr)
+    for idx, line in enumerate(memory.l2._ways(set_index)):
         line.tag = (base // cfg.l2_line_bytes // memory.l2.sets_count) + idx
+        assert line.tag != req_tag
         line.valid = True
         line.dirty = dirty
     completed: list[tuple[int, bool]] = []
     req = model.Request(
-        base + cfg.l2_bytes,
+        req_addr,
         False,
         "test",
         ("replace", 0),
@@ -668,3 +674,156 @@ def test_study_rejects_incompatible_clock_or_lookup_capture(bad_ratio: bool) -> 
         message = "constant service interval"
     with pytest.raises(ValueError, match=message):
         study.experiments(manifest, capture)
+
+
+def _rtl_l2_set_reference(
+    address: int, addr_width: int, line_bytes: int, cache_bytes: int, ways: int
+) -> int:
+    """Compute the RTL's l2_set(addr) directly from coherence_l2_index.svh."""
+    offset_bits = line_bytes.bit_length() - 1
+    sets = cache_bytes // (line_bytes * ways)
+    set_bits = sets.bit_length() - 1
+    if set_bits == 0:
+        return 0
+    way_bits = ways.bit_length() - 1
+    masked = address & ((1 << addr_width) - 1)
+    result = (masked >> offset_bits) & ((1 << set_bits) - 1)
+    for bit_index in range(set_bits):
+        if offset_bits + set_bits + way_bits + bit_index < addr_width:
+            low_bit = (masked >> (offset_bits + set_bits - 1 - bit_index)) & 1
+            high_bit = (masked >> (offset_bits + set_bits + way_bits + bit_index)) & 1
+            if low_bit ^ high_bit:
+                result |= 1 << (set_bits - 1 - bit_index)
+            else:
+                result &= ~(1 << (set_bits - 1 - bit_index))
+    return result
+
+
+def _load_cocotb_l2_index() -> Any:
+    path = Path(__file__).resolve().parents[1] / "verif/cocotb_tests/cache/l2_index.py"
+    spec = importlib.util.spec_from_file_location("cocotb_l2_index_ref", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "l2_bytes, l2_line_bytes, l2_ways, ddr_bytes, coherent_home",
+    [
+        (2 * 1024 * 1024, 64, 4, 1 << 30, False),
+        (2 * 1024 * 1024, 64, 4, 1 << 30, True),
+        (4 * 1024 * 1024, 64, 4, 1 << 30, False),
+        (2 * 1024 * 1024, 32, 4, 1 << 30, False),
+        (256 * 1024, 64, 4, 1 << 30, True),
+        (4096, 64, 1, 1 << 30, False),
+        (256, 64, 4, 1 << 30, True),
+        (512 * 1024, 64, 8, 1 << 30, False),
+        (2 * 1024 * 1024, 64, 4, 4 << 30, False),
+    ],
+)
+def test_l2_set_index_matches_rtl_hash_across_supported_configs(
+    l2_bytes: int,
+    l2_line_bytes: int,
+    l2_ways: int,
+    ddr_bytes: int,
+    coherent_home: bool,
+) -> None:
+    """Every supported L2 geometry matches coherence_l2_index.svh and reverses cleanly."""
+    soc = replace(model.SocConfig(), ddr_bytes=ddr_bytes)
+    ddr = replace(model.DdrConfig(), line_bytes=l2_line_bytes)
+    cfg = model.with_config(
+        model.ModelConfig(),
+        "l2_hash_check",
+        l2_bytes=l2_bytes,
+        l2_line_bytes=l2_line_bytes,
+        l2_ways=l2_ways,
+        l2_coherent_home=coherent_home,
+        l1d_recall_controller=coherent_home,
+        axi_data_bytes=l2_line_bytes,
+        ddr=ddr,
+        soc=soc,
+    )
+    memory = model.CpuTopMemoryHierarchy(cfg, model.EventLoop())
+    addr_width = soc.phys_addr_bits
+    sets_count = l2_bytes // (l2_line_bytes * l2_ways)
+    cocotb_ref = (
+        _load_cocotb_l2_index()
+        if l2_line_bytes == 64 and l2_ways == 4 and addr_width == 32 and sets_count > 1
+        else None
+    )
+
+    rng = random.Random(693)
+    addresses = [
+        0,
+        64,
+        soc.ddr_base,
+        soc.ddr_base + 1,
+        soc.ddr_base + l2_line_bytes - 1,
+        soc.ddr_base + l2_line_bytes,
+        soc.ddr_base + l2_bytes,
+        soc.ddr_base + l2_bytes // l2_ways,
+    ]
+    # Include the aliased-stream pattern from ddr_bench_streams_aliased_read.
+    for step in range(0, 64, 8):
+        for lane in range(4):
+            addresses.append(0x8280_0000 + lane * (2 << 20) + step)
+    for _ in range(128):
+        addresses.append(rng.randrange(0, 1 << addr_width))
+    # Bits at or above PhysAddrBits must contribute zero.
+    addresses.append((1 << addr_width) | soc.ddr_base | 0x12340)
+
+    for address in addresses:
+        expected_set = _rtl_l2_set_reference(
+            address, addr_width, l2_line_bytes, l2_bytes, l2_ways
+        )
+        line, model_set, model_tag = memory.l2._set_and_tag(address)
+        assert model_set == expected_set
+        assert (
+            model.l2_set_index(address, l2_line_bytes, sets_count, l2_ways, addr_width)
+            == expected_set
+        )
+        assert memory.l1d._home_set_index(address // l2_line_bytes) == expected_set
+        assert model_tag == line // sets_count
+        if cocotb_ref is not None and address < (1 << 32):
+            assert model_set == cocotb_ref.l2_set(address, l2_bytes)
+        masked_line = (address & ((1 << addr_width) - 1)) // l2_line_bytes
+        if address < (1 << addr_width):
+            assert memory.l2._line_address(model_tag, model_set) == masked_line
+
+    # L1I and L1D arrays keep direct indexing.
+    for cache in (memory.l1i, memory.l1d):
+        for address in addresses[:16]:
+            line, idx, tag = cache._set_and_tag(address)
+            assert idx == line % cache.sets_count
+            assert tag == line // cache.sets_count
+
+
+def test_aliased_streams_spread_across_hashed_l2_sets() -> None:
+    """2 MiB-strided streams share an L1D set but map to distinct hashed L2 sets."""
+    ops = model.build_kernel(
+        model.ProgramBuilder(), "ddr_bench_streams_aliased_read", 8
+    )
+    addresses = [op.data_address for op in ops if op.kind == "load"][:4]
+    for l2_bytes, expected_distinct in ((2 << 20, 4), (4 << 20, 2)):
+        cfg = model.with_config(model.ModelConfig(), "aliased_check", l2_bytes=l2_bytes)
+        memory = model.CpuTopMemoryHierarchy(cfg, model.EventLoop())
+        l1d_sets = {memory.l1d._set_and_tag(addr)[1] for addr in addresses}
+        l2_sets = {memory.l2._set_and_tag(addr)[1] for addr in addresses}
+        assert len(l1d_sets) == 1
+        assert len(l2_sets) == expected_distinct
+
+
+def test_invalid_l2_non_power_of_two_geometry_rejected() -> None:
+    """Hashed L2 configurations require power-of-two line sizes and set counts."""
+    with pytest.raises(ValueError, match="invalid L2 geometry"):
+        model.with_config(model.ModelConfig(), "bad_sets", l2_bytes=3 * 64 * 4)
+    with pytest.raises(ValueError, match="invalid L2 geometry"):
+        model.with_config(
+            model.ModelConfig(),
+            "bad_line",
+            l2_line_bytes=96,
+            axi_data_bytes=96,
+            ddr=model.DdrConfig(line_bytes=96, interleave_bytes=96),
+            prefetch_page_bytes=96 * 64,
+        )

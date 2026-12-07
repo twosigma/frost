@@ -14,7 +14,7 @@
     "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
     "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
     "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
-    "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
+    "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with reversible tag-folded set-index hashing, L1D store-ordering L2-set checks, and the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
     "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
     "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters."
   ],
@@ -44,6 +44,10 @@
     {
       "fact": "A line-size adapter maps 32-byte L1 sectors into 64-byte L2 lines; L2 supports bounded MSHR waiters and stream prefetching.",
       "source": "hw/rtl/lib/cache/README.md; hw/rtl/lib/cache/frost_cache_hierarchy.sv:845-927"
+    },
+    {
+      "fact": "The coherent L2 hashes its set index with coherence_l2_index.svh (XORing physical address bits above cache capacity in reverse order into the upper set bits, keeping the full physical tag above O+S, and recovering victim addresses by reapplying the hash to {tag, hashed_set}); L1I and L1D arrays keep direct indexing while L1D store-ordering checks compare hashed L2 sets.",
+      "source": "hw/rtl/lib/cache/coherence_l2_index.svh:20-34; hw/rtl/lib/cache/coherence_home_array.sv:131-138; hw/rtl/lib/cache/coherence_l1d.sv:272, 2480-2572; hw/rtl/lib/cache/README.md:897-910"
     },
     {
       "fact": "soc_axi_slave routes physical DDR addresses [0x8000_0000, +DdrCapacityBytes) to a single 5-bit-ID, 512-bit DDR AXI port (backed in simulation by axi_behavioral_memory with latency=80, NUM_SLOTS=max(L2MaxSlots,8), optional LFSR jitter and reorder) and routes low BRAM/MMIO to a single local port.",
