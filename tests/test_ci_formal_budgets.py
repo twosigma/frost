@@ -15,6 +15,7 @@
 """Exercise formal budget loading and policy failures independently of the matrix."""
 
 import json
+import re
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import Any
 
 import pytest
 
+import sby_config
 from ci_formal import (
     TaskBudget,
     check_formal_shard_budgets,
@@ -356,3 +358,325 @@ def test_formal_budget_scales_serial_measurements_under_parallel_workers() -> No
     limits["t0"] = TaskBudget(2200, 2200)
     with pytest.raises(AssertionError, match="t0: 2200s limit is below 2.2"):
         check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+_DOC_TIME_RE = (
+    r"(?<![\d.])(\d[\d,]*)(?!\.\d)\s*(?:-|\s)?\s*"
+    r"(seconds?|secs?|s(?![a-zA-Z0-9_])|minutes?|mins?)"
+)
+_DOC_HISTORY_RE = re.compile(
+    r"\b(passed in|measured|measurements|took|timed out|exhausted|timeout at|"
+    r"earlier runs|before this split|original|peaked|in a serial|against a)\b",
+    re.I,
+)
+
+
+def _load_all_sby_timeouts(
+    formal_dir: Path,
+) -> tuple[dict[str, dict[str, int]], dict[str, list[tuple[str, int]]]]:
+    """Load explicit SBY task timeouts keyed by target and by unique task name."""
+    by_target: dict[str, dict[str, int]] = {}
+    by_task: dict[str, list[tuple[str, int]]] = {}
+    for sby_path in sorted(formal_dir.glob("*.sby")):
+        source = sby_config.source(sby_path)
+        tmap = {
+            name: int(value)
+            for name in source.tasks
+            if (value := source.task(name).options.get("timeout")) is not None
+        }
+        by_target[sby_path.stem] = tmap
+        for task_name, seconds in tmap.items():
+            by_task.setdefault(task_name, []).append((sby_path.stem, seconds))
+    return by_target, by_task
+
+
+def _to_seconds(number: str, unit: str) -> int:
+    value = int(number.replace(",", ""))
+    return value * 60 if unit.lower().startswith("min") else value
+
+
+def _find_stale_doc_sby_timeouts(
+    text: str,
+    doc_name: str,
+    by_target: dict[str, dict[str, int]],
+    by_task: dict[str, list[tuple[str, int]]],
+) -> list[str]:
+    """Return mismatches where a doc states a per-task timeout differing from .sby."""
+    mismatches: list[str] = []
+    lines = text.splitlines()
+
+    def resolve(tok: str, target_hint: str | None) -> list[tuple[str, str, int]]:
+        if ":" in tok:
+            tgt, tsk = tok.split(":", 1)
+            if tgt in by_target and tsk in by_target[tgt]:
+                return [(tgt, tsk, by_target[tgt][tsk])]
+            return []
+        if target_hint and tok in by_target.get(target_hint, {}):
+            return [(target_hint, tok, by_target[target_hint][tok])]
+        if tok in by_task and len(by_task[tok]) == 1:
+            tgt, secs = by_task[tok][0]
+            return [(tgt, tok, secs)]
+        return []
+
+    # 1. Markdown tables carrying an Allowance column.
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if (
+            line.startswith("|")
+            and "allowance" in line.lower()
+            and idx + 1 < len(lines)
+            and re.match(r"^\|\s*---", lines[idx + 1])
+        ):
+            headers = [h.strip() for h in line.strip().strip("|").split("|")]
+            allow_col = next(
+                (c for c, h in enumerate(headers) if "allowance" in h.lower()), None
+            )
+            ctx = "\n".join(lines[max(0, idx - 25) : idx])
+            ctx_targets = [t for t in by_target if re.search(rf"`{re.escape(t)}`", ctx)]
+            target_hint = ctx_targets[-1] if ctx_targets else None
+            row_idx = idx + 2
+            while row_idx < len(lines) and lines[row_idx].startswith("|"):
+                cells = [
+                    c.strip() for c in lines[row_idx].strip().strip("|").split("|")
+                ]
+                if allow_col is not None and allow_col < len(cells):
+                    bt = re.findall(r"`([^`]+)`", cells[0])
+                    allow_cell = cells[allow_col]
+                    nums = [
+                        int(n.replace(",", ""))
+                        for n in re.findall(r"\d[\d,]*", allow_cell)
+                    ]
+                    if len(bt) == 2 and bt[0] in by_target and len(nums) == 2:
+                        tgt, prefix = bt
+                        for suffix, doc_s in (("prove", nums[0]), ("cover", nums[1])):
+                            tsk = f"{prefix}_{suffix}"
+                            if tsk in by_target[tgt] and by_target[tgt][tsk] != doc_s:
+                                mismatches.append(
+                                    f"{doc_name}:{row_idx + 1} {tgt}:{tsk}: "
+                                    f"doc={doc_s}s, sby={by_target[tgt][tsk]}s"
+                                )
+                    elif (
+                        len(bt) == 1
+                        and target_hint
+                        and "cover / bmc" in headers[allow_col].lower()
+                        and len(nums) == 2
+                    ):
+                        prefix = bt[0]
+                        for suffix, doc_s in (("cover", nums[0]), ("bmc", nums[1])):
+                            tsk = f"{prefix}_{suffix}"
+                            if (
+                                tsk in by_target[target_hint]
+                                and by_target[target_hint][tsk] != doc_s
+                            ):
+                                mismatches.append(
+                                    f"{doc_name}:{row_idx + 1} {target_hint}:{tsk}: "
+                                    f"doc={doc_s}s, sby={by_target[target_hint][tsk]}s"
+                                )
+                    elif bt and len(nums) == 1:
+                        doc_s = nums[0]
+                        for tgt, tsk, sby_s in resolve(bt[0], target_hint):
+                            if doc_s != sby_s:
+                                mismatches.append(
+                                    f"{doc_name}:{row_idx + 1} {tgt}:{tsk}: "
+                                    f"doc={doc_s}s, sby={sby_s}s"
+                                )
+                row_idx += 1
+            idx = row_idx
+            continue
+        idx += 1
+
+    # 2. Target-table rows and inline/multi-line prose stating per-task limits.
+    # Collapse single line breaks inside non-table paragraphs so wrapped phrases
+    # such as "`coh_l1d_full_payload_bmc`\n95 minutes" are checked too.
+    chunks: list[tuple[int, str, str | None, str | None]] = []
+    para_start = 1
+    para_lines: list[str] = []
+
+    def flush_para() -> None:
+        if para_lines:
+            chunks.append((para_start, " ".join(para_lines), None, None))
+            para_lines.clear()
+
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip():
+            flush_para()
+            continue
+        if line.startswith("|"):
+            flush_para()
+            m_row = re.match(r"^\|\s*`([a-z0-9_]+)`(?:\s*\(`([^`]+)`\))?\s*\|", line)
+            rt = m_row.group(1) if m_row and m_row.group(1) in by_target else None
+            rs = m_row.group(2) if m_row and rt else None
+            chunks.append((lineno, line, rt, rs))
+        else:
+            if not para_lines:
+                para_start = lineno
+            para_lines.append(line.strip())
+    flush_para()
+
+    for lineno, chunk, row_target, row_subtask in chunks:
+        if row_target is not None:
+            for m_whole in re.finditer(
+                r"(?:within a|has a|Each proof and cover task has a|Both tasks have)"
+                r"\s+"
+                + _DOC_TIME_RE
+                + r"(?:\s+(?:limit|allowance|budget|solver limit))?"
+                + r"|"
+                + _DOC_TIME_RE
+                + r"\s+per task",
+                chunk,
+                re.I,
+            ):
+                if m_whole.group(1):
+                    doc_s = _to_seconds(m_whole.group(1), m_whole.group(2))
+                else:
+                    doc_s = _to_seconds(m_whole.group(3), m_whole.group(4))
+                before = chunk[max(0, m_whole.start() - 60) : m_whole.start()]
+                is_named_task = bool(
+                    re.search(r"`[a-z0-9_*]+`[^.;|]{0,40}$", before)
+                ) and not re.search(
+                    r"Each proof and cover task|Both tasks", m_whole.group(0), re.I
+                )
+                if is_named_task:
+                    continue
+                tmap = by_target[row_target]
+                if row_subtask and row_subtask in tmap:
+                    if tmap[row_subtask] != doc_s:
+                        mismatches.append(
+                            f"{doc_name}:{lineno} {row_target}:{row_subtask}: "
+                            f"doc={doc_s}s, sby={tmap[row_subtask]}s"
+                        )
+                elif not row_subtask and tmap:
+                    vals = set(tmap.values())
+                    uniform_phrase = any(
+                        p in m_whole.group(0).lower()
+                        for p in ("within a", "per task", "both tasks", "each proof")
+                    )
+                    if doc_s not in vals or (uniform_phrase and len(vals) > 1):
+                        mismatches.append(
+                            f"{doc_name}:{lineno} {row_target}: "
+                            f"doc={doc_s}s, sby={sorted(vals)}"
+                        )
+
+        # (a) `task` (..., N s/seconds/minutes)
+        for m in re.finditer(
+            r"`([a-z0-9_:]+)`\s*\(([^()]{0,90}?)"
+            + _DOC_TIME_RE
+            + r"(?:\s*(?:limit|allowance))?\)",
+            chunk,
+        ):
+            tok, inner, num_s, unit = m.group(1), m.group(2), m.group(3), m.group(4)
+            if _DOC_HISTORY_RE.search(inner) or _DOC_HISTORY_RE.search(
+                chunk[max(0, m.start() - 60) : m.start()]
+            ):
+                continue
+            doc_s = _to_seconds(num_s, unit)
+            for tgt, tsk, sby_s in resolve(tok, row_target):
+                if doc_s != sby_s:
+                    mismatches.append(
+                        f"{doc_name}:{lineno} {tgt}:{tsk}: doc={doc_s}s, sby={sby_s}s"
+                    )
+
+        # (b) (`task`, N s/seconds/minutes)
+        for m in re.finditer(r"\(`([a-z0-9_:]+)`\s*,\s*" + _DOC_TIME_RE + r"\)", chunk):
+            tok, num_s, unit = m.group(1), m.group(2), m.group(3)
+            doc_s = _to_seconds(num_s, unit)
+            for tgt, tsk, sby_s in resolve(tok, row_target):
+                if doc_s != sby_s:
+                    mismatches.append(
+                        f"{doc_name}:{lineno} {tgt}:{tsk}: doc={doc_s}s, sby={sby_s}s"
+                    )
+
+        # (c) `task` has/uses/allows/proves ... N seconds/minutes
+        for m in re.finditer(
+            r"`([a-z0-9_:]+)`\s+"
+            r"(?:(?:has(?:\s+a)?|have|uses|allows?|proves\b[^.;|]{0,40}\bwith\s+a)\s+)?"
+            r"(?:depth\s+\d+\s+and\s+(?:a\s+)?)?"
+            + _DOC_TIME_RE
+            + r"(?:\s+(?:allowance|limit|SBY\s+and\s+runner\s+limit|timeout))?",
+            chunk,
+            re.I,
+        ):
+            tok, num_s, unit = m.group(1), m.group(2), m.group(3)
+            phrase = m.group(0)
+            # Require either a verb/allowance keyword or minutes/seconds immediately following `task`
+            if not re.search(
+                r"\b(has|have|uses|allows?|allowance|limit|timeout|minutes?|seconds?)\b",
+                phrase,
+                re.I,
+            ):
+                continue
+            prefix = chunk[max(0, m.start() - 50) : m.start()]
+            if _DOC_HISTORY_RE.search(prefix) or _DOC_HISTORY_RE.search(phrase):
+                continue
+            doc_s = _to_seconds(num_s, unit)
+            for tgt, tsk, sby_s in resolve(tok, row_target):
+                if doc_s != sby_s:
+                    mismatches.append(
+                        f"{doc_name}:{lineno} {tgt}:{tsk}: doc={doc_s}s, sby={sby_s}s"
+                    )
+
+    return mismatches
+
+
+def test_formal_docs_match_sby_timeouts() -> None:
+    """Any per-task timeout stated in formal or test docs must match its .sby file."""
+    repo_root = Path(__file__).resolve().parents[1]
+    by_target, by_task = _load_all_sby_timeouts(repo_root / "formal")
+    mismatches: list[str] = []
+    for rel in (
+        "formal/README.md",
+        "formal/operand_independence.md",
+        "tests/README.md",
+    ):
+        mismatches.extend(
+            _find_stale_doc_sby_timeouts(
+                (repo_root / rel).read_text(), rel, by_target, by_task
+            )
+        )
+    assert mismatches == [], "Stale per-task SBY timeouts in docs:\n" + "\n".join(
+        mismatches
+    )
+
+
+def test_formal_doc_timeout_checker_catches_stale_figures() -> None:
+    """The doc timeout checker fails on stale inline, wrapped, target-row, and table values."""
+    by_target = {
+        "fp_forward_wake": {"delivery_bmc": 9300, "slot2_program_bmc": 2040},
+        "coherence_l1d": {"coh_l1d_full_payload_bmc": 6480},
+        "store_queue_twin": {"sq_twin_default": 120, "sq_twin_cpu": 180},
+        "zkt_scalar": {"mul_prove": 180, "mul_cover": 180},
+    }
+    by_task = {
+        task: [(target, secs)]
+        for target, tasks in by_target.items()
+        for task, secs in tasks.items()
+    }
+
+    # Matching figures and decimal measurements pass cleanly.
+    ok_doc = (
+        "| `fp_forward_wake` | The 20-frame `delivery_bmc` (9,300 s) runs cleanly. |\n"
+        "Serial measurements include `coh_l1d_full_payload_bmc` (2,546.0 s).\n"
+    )
+    assert _find_stale_doc_sby_timeouts(ok_doc, "ok.md", by_target, by_task) == []
+
+    # Stale inline, wrapped prose, uniform target-row, and table-allowance figures fail.
+    bad_doc = (
+        "| `fp_forward_wake` | The 20-frame `delivery_bmc` (7,200 s) runs. |\n"
+        "| `store_queue_twin` | Proves equivalence, within a 120-second limit. |\n\n"
+        "The task `coh_l1d_full_payload_bmc`\n95 minutes, at depth 40.\n\n"
+        "Target `zkt_scalar`:\n\n"
+        "| Target / task prefix | Prove (s) | Cover (s) | Prove / cover allowance (s) |\n"
+        "| --- | ---: | ---: | ---: |\n"
+        "| `zkt_scalar` `mul` | 39 | 41 | 180 / 120 |\n"
+    )
+    hits = _find_stale_doc_sby_timeouts(bad_doc, "bad.md", by_target, by_task)
+    assert any(
+        "fp_forward_wake:delivery_bmc: doc=7200s, sby=9300s" in h for h in hits
+    ), hits
+    assert any("store_queue_twin: doc=120s, sby=[120, 180]" in h for h in hits), hits
+    assert any(
+        "coherence_l1d:coh_l1d_full_payload_bmc: doc=5700s, sby=6480s" in h
+        for h in hits
+    ), hits
+    assert any("zkt_scalar:mul_cover: doc=120s, sby=180s" in h for h in hits), hits

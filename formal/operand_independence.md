@@ -170,38 +170,38 @@ runtime for every task. The scalar proofs use PDR; the other proofs use
 k-induction. An induction depth is not a bound on the proved execution trace.
 Covers are separate bounded reachability checks.
 
-| Target / task prefix | Prove (s) | Cover (s) | Prove / cover allowance (s) |
-| --- | ---: | ---: | ---: |
-| `zkt_scalar` `alu` | 8 | 10 | 120 / 120 |
-| `zkt_scalar` `alu_hint` | 9 | 13 | 120 / 120 |
-| `zkt_scalar` `mul` | 39 | 41 | 180 / 120 |
-| `zkt_scalar` `mul_direct` | 5 | 8 | 120 / 120 |
-| `zkt_scalar` `mul_full` | 31 | 23 | 120 / 120 |
-| `zkt_scalar` `mul_direct_full` | 5 | 8 | 120 / 120 |
-| `zkt_products` | 3 | 3 | 60 / 60 |
-| `zvkt_lane` `lane` | 3 | 5 | 60 / 60 |
-| `zvkt_exec` `crypto128` | 13 | 57 | 180 / 600 |
-| `zvkt_exec` `crypto256` | 11 | 54 | 180 / 600 |
-| `zvkt_exec` `crypto512` | 17 | 64 | 180 / 600 |
-| `zvkt_exec` `int128` | 10 | 376 | 180 / 1200 |
-| `zvkt_exec` `int256` | 10 | 405 | 180 / 1200 |
-| `zvkt_exec` `int512` | 12 | 678 | 180 / 1800 |
-| `zvkt_exec` `slide128` | 29 | 122 | 180 / 600 |
-| `zvkt_exec` `slide256` | 39 | 123 | 180 / 600 |
-| `zvkt_exec` `slide512` | 39 | 134 | 180 / 600 |
-| `zvkt_group` `group128` | 53 | 134 | 600 / 600 |
-| `zvkt_group` `group256` | 52 | 223 | 600 / 600 |
-| `zvkt_group` `group512` | 66 | 334 | 600 / 900 |
-| `zvkt_vtox` `move128` | 7 | 8 | 120 / 120 |
-| `zvkt_vtox` `move256` | 8 | 14 | 120 / 120 |
-| `zvkt_vtox` `move512` | 10 | 32 | 120 / 120 |
+| Target / task prefix | Prove (s) | Cover (s) |
+| --- | ---: | ---: |
+| `zkt_scalar` `alu` | 8 | 10 |
+| `zkt_scalar` `alu_hint` | 9 | 13 |
+| `zkt_scalar` `mul` | 39 | 41 |
+| `zkt_scalar` `mul_direct` | 5 | 8 |
+| `zkt_scalar` `mul_full` | 31 | 23 |
+| `zkt_scalar` `mul_direct_full` | 5 | 8 |
+| `zkt_products` | 3 | 3 |
+| `zvkt_lane` `lane` | 3 | 5 |
+| `zvkt_exec` `crypto128` | 13 | 57 |
+| `zvkt_exec` `crypto256` | 11 | 54 |
+| `zvkt_exec` `crypto512` | 17 | 64 |
+| `zvkt_exec` `int128` | 10 | 376 |
+| `zvkt_exec` `int256` | 10 | 405 |
+| `zvkt_exec` `int512` | 12 | 678 |
+| `zvkt_exec` `slide128` | 29 | 122 |
+| `zvkt_exec` `slide256` | 39 | 123 |
+| `zvkt_exec` `slide512` | 39 | 134 |
+| `zvkt_group` `group128` | 53 | 134 |
+| `zvkt_group` `group256` | 52 | 223 |
+| `zvkt_group` `group512` | 66 | 334 |
+| `zvkt_vtox` `move128` | 7 | 8 |
+| `zvkt_vtox` `move256` | 8 | 14 |
+| `zvkt_vtox` `move512` | 10 | 32 |
 
 The `int512_cover` remeasurement took 678 seconds through the registered
-runner; its 1,800-second allowance provides 2.655 times that measurement.
-The preceding all-target run measured `group512_cover` at 334 seconds and
-325 seconds in a repeat with the 900-second allowance; the table retains 334.
-The smallest ratio of allowance to measurement across all tasks is 2.65
-(`zvkt_exec:int512_cover`, 678 seconds against 1800 seconds).
+runner; the preceding all-target run measured `group512_cover` at 334 seconds
+and 325 seconds in a repeat (the table retains 334). Per-task SBY and runner
+allowances live in `formal/zkt_*.sby`, `formal/zvkt_*.sby`, and
+`tests/test_run_formal.py`, each sized to at least 2.2 times its parallel-load
+runtime against `tests/fixtures/ci_formal_budgets/`.
 
 All 46 operand-independence cases run in the parallel `test-formal` matrix of
 `.github/workflows/ci.yml`. Fast tests enforce unique shard selection, matching
