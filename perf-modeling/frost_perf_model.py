@@ -224,6 +224,17 @@ class SocConfig:
     local_mmio_cycles: int = 2
     local_turnaround_cycles: int = 0  # optional state-3 response -> state-0 acceptance
 
+    @property
+    def phys_addr_bits(self) -> int:
+        """Return the RTL physical address width (``riscv_pkg::PhysAddrBits``)."""
+        limit = max(
+            self.ddr_base + self.ddr_bytes,
+            self.bram_base + self.bram_bytes,
+            self.mmio_base + self.mmio_bytes,
+        )
+        width = (limit - 1).bit_length() if limit > 1 else 1
+        return max(32, width)
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -359,6 +370,9 @@ class ModelConfig:
                 or size % (line * ways)
             ):
                 raise ValueError(f"invalid {label} geometry")
+            sets_count = size // (line * ways)
+            if label == "L2" and (line & (line - 1) or sets_count & (sets_count - 1)):
+                raise ValueError("invalid L2 geometry")
         if self.l2_line_bytes % self.l1_line_bytes:
             raise ValueError("L2 line must contain an integral number of L1 lines")
         if self.l1d_full_line_stores and (
@@ -604,6 +618,38 @@ class SubmissionPort(Protocol):
         ...
 
 
+def l2_set_index(
+    address: int,
+    line_bytes: int,
+    sets_count: int,
+    ways: int,
+    addr_width: int = 32,
+) -> int:
+    """Compute the RTL's reversible tag-folded L2 set index (``coherence_l2_index.svh``)."""
+    if (
+        line_bytes < 1
+        or line_bytes & (line_bytes - 1)
+        or sets_count < 1
+        or sets_count & (sets_count - 1)
+        or ways < 1
+        or ways & (ways - 1)
+    ):
+        raise ValueError("hashed L2 indexing requires power-of-two geometry")
+    offset_bits = line_bytes.bit_length() - 1
+    set_bits = sets_count.bit_length() - 1
+    if set_bits == 0:
+        return 0
+    way_bits = ways.bit_length() - 1
+    masked = address & ((1 << addr_width) - 1)
+    set_index = (masked >> offset_bits) & ((1 << set_bits) - 1)
+    for bit_index in range(set_bits):
+        high_bit = offset_bits + set_bits + way_bits + bit_index
+        if high_bit >= addr_width:
+            break
+        set_index ^= ((masked >> high_bit) & 1) << (set_bits - 1 - bit_index)
+    return set_index
+
+
 class CacheLevel:
     """One non-blocking write-back FROST cache (``frost_cache.sv``).
 
@@ -634,6 +680,8 @@ class CacheLevel:
         lookup_interval_cycles: int = 1,
         prefetch_room_delay_cycles: int = 0,
         clock_cycles: int = 1,
+        hashed_set_index: bool = False,
+        addr_width: int = 32,
     ) -> None:
         """Create an empty cache with the given geometry, miss resources, and latencies.
 
@@ -662,6 +710,15 @@ class CacheLevel:
         self.line_bytes = line_bytes
         self.ways = ways
         self.sets_count = size_bytes // (line_bytes * ways)
+        if hashed_set_index and (
+            line_bytes < 1
+            or line_bytes & (line_bytes - 1)
+            or self.sets_count < 1
+            or self.sets_count & (self.sets_count - 1)
+        ):
+            raise ValueError("hashed set indexing requires power-of-two lines and sets")
+        self.hashed_set_index = hashed_set_index
+        self.addr_width = addr_width
         self.mshr_count = mshr_count
         self.wb_slots = wb_slots
         self.waiter_count = waiter_count
@@ -692,7 +749,25 @@ class CacheLevel:
 
     def _set_and_tag(self, address: int) -> tuple[int, int, int]:
         line = address // self.line_bytes
-        return line, line % self.sets_count, line // self.sets_count
+        set_index = (
+            l2_set_index(
+                address,
+                self.line_bytes,
+                self.sets_count,
+                self.ways,
+                self.addr_width,
+            )
+            if self.hashed_set_index
+            else line % self.sets_count
+        )
+        return line, set_index, line // self.sets_count
+
+    def _line_address(self, tag: int, set_index: int) -> int:
+        encoded = tag * self.sets_count + set_index
+        if not self.hashed_set_index:
+            return encoded
+        _, physical_set, _ = self._set_and_tag(encoded * self.line_bytes)
+        return tag * self.sets_count + physical_set
 
     def _ways(self, set_index: int) -> list[CacheLine]:
         if set_index not in self.sets:
@@ -833,7 +908,7 @@ class CacheLevel:
         victim = self._ways(set_index)[victim_way]
         needs_wb = victim.valid and victim.dirty
         evicted_line_address = (
-            (victim.tag * self.sets_count + set_index)
+            self._line_address(victim.tag, set_index)
             if victim.valid and victim.tag is not None
             else None
         )
@@ -888,7 +963,7 @@ class CacheLevel:
             self.stats["prefetch_port_backpressure"] += 1
             return False
         self._last_accept_cycle = self.loop.cycle
-        set_index, tag = line_address % self.sets_count, line_address // self.sets_count
+        _, set_index, tag = self._set_and_tag(line_address * self.line_bytes)
         hit_way = self._find(set_index, tag)
         if hit_way is not None:
             self._touch(set_index, hit_way)
@@ -2450,10 +2525,8 @@ class StreamPrefetcher:
             def decided(_ok: bool, ident: int = ident) -> None:
                 # The observed result/G/Done/C/U minimum is ten home edges.
                 # A resident Prefetch traverses the engine's Service edge too.
-                resident = (
-                    self.l2._find(line % self.l2.sets_count, line // self.l2.sets_count)
-                    is not None
-                )
+                _, set_index, tag = self.l2._set_and_tag(line * self.l2.line_bytes)
+                resident = self.l2._find(set_index, tag) is not None
                 stages = 10 + int(resident)
                 self.loop.at(
                     self._edge(self.loop.cycle + stages * self.clock_cycles),
@@ -2653,8 +2726,11 @@ class CoherentL1d(CacheLevel):
         self.record_limit = config.l1d_store_records
         self.full_line_stores = config.l1d_full_line_stores
         self.recall_controller = config.l1d_recall_controller
+        self.home_bytes = config.l2_bytes
+        self.home_ways = config.l2_ways
         self.home_line_bytes = config.l2_line_bytes
         self.home_sets = config.l2_bytes // config.l2_ways // config.l2_line_bytes
+        self.addr_width = config.soc.phys_addr_bits
         self._last_store_cycle = -16
         self._write_more = False
         self._twin_parent: MissStatus | None = None
@@ -3738,6 +3814,15 @@ class CoherentL1d(CacheLevel):
         self._acquire_store(head, 0, "store")
         return True
 
+    def _home_set_index(self, row: int) -> int:
+        return l2_set_index(
+            row * self.home_line_bytes,
+            self.home_line_bytes,
+            self.home_sets,
+            self.home_ways,
+            self.addr_width,
+        )
+
     def _store_candidates(self) -> list[StoreRecord]:
         """Apply record and ownership exclusions to speculative store lookups."""
         records = list(self.records)
@@ -3768,8 +3853,9 @@ class CoherentL1d(CacheLevel):
                 ]
                 if record.line_address in self._endpoint_lines.values():
                     continue
+                row_set = self._home_set_index(row)
                 if any(
-                    other != row and other % self.home_sets == row % self.home_sets
+                    other != row and self._home_set_index(other) == row_set
                     for other in older_rows + owner_rows
                 ):
                     continue
@@ -4060,6 +4146,8 @@ class CpuTopMemoryHierarchy:
                 else config.l2_prefetch_room_delay_cycles
             ),
             clock_cycles=config.l2_clock_cycles,
+            hashed_set_index=True,
+            addr_width=config.soc.phys_addr_bits,
         )
         self.adapter = LineSizeAdapter(
             self.l2, config.l1_line_bytes, config.l2_line_bytes
@@ -5829,6 +5917,10 @@ def rtl_audit() -> dict[str, Any]:
                 "source": "hw/rtl/lib/cache/README.md; hw/rtl/lib/cache/frost_cache_hierarchy.sv:845-927",
             },
             {
+                "fact": "The coherent L2 hashes its set index with coherence_l2_index.svh (XORing physical address bits above cache capacity in reverse order into the upper set bits, keeping the full physical tag above O+S, and recovering victim addresses by reapplying the hash to {tag, hashed_set}); L1I and L1D arrays keep direct indexing while L1D store-ordering checks compare hashed L2 sets.",
+                "source": "hw/rtl/lib/cache/coherence_l2_index.svh:20-34; hw/rtl/lib/cache/coherence_home_array.sv:131-138; hw/rtl/lib/cache/coherence_l1d.sv:272, 2480-2572; hw/rtl/lib/cache/README.md:897-910",
+            },
+            {
                 "fact": "soc_axi_slave routes physical DDR addresses [0x8000_0000, +DdrCapacityBytes) to a single 5-bit-ID, 512-bit DDR AXI port (backed in simulation by axi_behavioral_memory with latency=80, NUM_SLOTS=max(L2MaxSlots,8), optional LFSR jitter and reorder) and routes low BRAM/MMIO to a single local port.",
                 "source": "hw/rtl/soc_top/soc_axi_slave.sv:130-238; hw/rtl/soc_top/soc_top.sv:35-39, 396-399, 1396-1430; hw/rtl/lib/cache/axi_behavioral_memory.sv:18-67",
             },
@@ -5880,7 +5972,7 @@ def rtl_audit() -> dict[str, Any]:
             "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
             "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
             "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
-            "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
+            "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with reversible tag-folded set-index hashing, L1D store-ordering L2-set checks, and the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
             "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
             "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters.",
         ],

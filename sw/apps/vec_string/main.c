@@ -234,6 +234,35 @@ static void test_dispatch_edges(void)
     VT_EQ(memcmp_rvv_entry(0, 0, 0), 0, "memcmp callable zero length");
     b_[0] = 1;
     VT_EQ(memcmp_rvv_entry(a_, b_, 8), 127, "memcmp callable difference");
+
+    /* Aligned memcpy and memmove dispatch edges (small word, bulk, and tail). */
+    fill_random(a_, sizeof a_);
+    for (unsigned li = 0; li < sizeof lengths / sizeof lengths[0]; li++) {
+        unsigned n = lengths[li];
+        memset(b_, 0x55, sizeof b_);
+        memcpy(ref, b_, sizeof b_);
+        memcpy(ref + 16, a_ + 16, n);
+        void *r = memcpy_rvv(b_ + 16, a_ + 16, n);
+        VT_EQ(r, b_ + 16, "memcpy aligned dispatch return");
+        VT_EQ(memcmp(b_, ref, 600), 0, "memcpy aligned dispatch contents and guards");
+    }
+    static const int move_deltas[] = {-64, -16, -8, 0, 8, 16, 64};
+    static const unsigned move_lens[] = {8, 16, 64, 256, 257, 300, 384};
+    for (unsigned li = 0; li < sizeof move_lens / sizeof move_lens[0]; li++) {
+        unsigned n = move_lens[li];
+        for (unsigned di = 0; di < sizeof move_deltas / sizeof move_deltas[0]; di++) {
+            int delta = move_deltas[di];
+            fill_random(a_, sizeof a_);
+            memcpy(ref, a_, sizeof a_);
+            uint8_t *s = a_ + 128;
+            uint8_t *d = a_ + 128 + delta;
+            memcpy(b_, s, n);
+            memcpy(ref + 128 + delta, b_, n);
+            void *r = memmove_rvv(d, s, n);
+            VT_EQ(r, d, "memmove aligned return");
+            VT_EQ(memcmp(a_, ref, 640), 0, "memmove aligned overlap");
+        }
+    }
 }
 
 /* The NUL is the last byte of the last mapped page: a plain vle8 over-read

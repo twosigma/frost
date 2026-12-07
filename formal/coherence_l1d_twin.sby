@@ -41,17 +41,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 301 t:$dff
-multi: select -assert-count 340 t:$dff
-stream: select -assert-count 444 t:$dff
-line32: select -assert-count 438 t:$dff
+single: select -assert-count 303 t:$dff
+multi: select -assert-count 342 t:$dff
+stream: select -assert-count 447 t:$dff
+line32: select -assert-count 441 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 607 t:$anyseq
-multi: select -assert-count 638 t:$anyseq
-stream: select -assert-count 687 t:$anyseq
-line32: select -assert-count 687 t:$anyseq
+single: select -assert-count 532 t:$anyseq
+multi: select -assert-count 543 t:$anyseq
+stream: select -assert-count 584 t:$anyseq
+line32: select -assert-count 584 t:$anyseq
 autoname t:$anyseq
 rename -top gold
 design -stash gold
@@ -83,17 +83,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 301 t:$dff
-multi: select -assert-count 340 t:$dff
-stream: select -assert-count 444 t:$dff
-line32: select -assert-count 438 t:$dff
+single: select -assert-count 303 t:$dff
+multi: select -assert-count 342 t:$dff
+stream: select -assert-count 447 t:$dff
+line32: select -assert-count 441 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 711 t:$anyseq
-multi: select -assert-count 766 t:$anyseq
-stream: select -assert-count 815 t:$anyseq
-line32: select -assert-count 815 t:$anyseq
+single: select -assert-count 636 t:$anyseq
+multi: select -assert-count 671 t:$anyseq
+stream: select -assert-count 712 t:$anyseq
+line32: select -assert-count 712 t:$anyseq
 autoname t:$anyseq
 rename -top gate
 design -stash gate
@@ -109,28 +109,28 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 883 t:$anyseq
-single: select -assert-count 132 t:$anyseq n:*_gold %i
-single: select -assert-count 236 t:$anyseq n:*_gate %i
-multi: select -assert-count 846 t:$anyseq
+single: select -assert-count 733 t:$anyseq
+single: select -assert-count 57 t:$anyseq n:*_gold %i
+single: select -assert-count 161 t:$anyseq n:*_gate %i
+multi: select -assert-count 751 t:$anyseq
 multi: select -assert-count 52 t:$anyseq n:*_gold %i
 multi: select -assert-count 180 t:$anyseq n:*_gate %i
-stream: select -assert-count 900 t:$anyseq
-stream: select -assert-count 82 t:$anyseq n:*_gold %i
-stream: select -assert-count 210 t:$anyseq n:*_gate %i
-line32: select -assert-count 900 t:$anyseq
-line32: select -assert-count 82 t:$anyseq n:*_gold %i
-line32: select -assert-count 210 t:$anyseq n:*_gate %i
+stream: select -assert-count 771 t:$anyseq
+stream: select -assert-count 56 t:$anyseq n:*_gold %i
+stream: select -assert-count 184 t:$anyseq n:*_gate %i
+line32: select -assert-count 771 t:$anyseq
+line32: select -assert-count 56 t:$anyseq n:*_gold %i
+line32: select -assert-count 184 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 l1d_twin_single: select -assert-min 13 @blk
 l1d_twin_multi: select -assert-min 16 @blk
 l1d_twin_stream: select -assert-min 18 @blk
 l1d_twin_line32: select -assert-min 18 @blk
-l1d_twin_single: select -assert-min 31392 t:$equiv
-l1d_twin_multi: select -assert-min 40332 t:$equiv
-l1d_twin_stream: select -assert-min 62421 t:$equiv
-l1d_twin_line32: select -assert-min 62398 t:$equiv
+l1d_twin_single: select -assert-min 31414 t:$equiv
+l1d_twin_multi: select -assert-min 40356 t:$equiv
+l1d_twin_stream: select -assert-min 62486 t:$equiv
+l1d_twin_line32: select -assert-min 62463 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

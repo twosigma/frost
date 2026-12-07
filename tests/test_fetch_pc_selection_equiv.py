@@ -29,28 +29,38 @@ LEGACY_EARLY = """\
   // behind i_pd_redirect_target and i_btb_target.
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
+  logic early_next_realign_comb;
   always_comb begin
     if (trap_or_mret) begin
-      early_next_pc_comb  = i_trap_target;
-      early_even_dir_comb = arm1_dir;
+      early_next_pc_comb      = i_trap_target;
+      early_even_dir_comb     = arm1_dir;
+      early_next_realign_comb = 1'b1;
     end else if (i_fence_i_flush) begin
-      early_next_pc_comb  = i_fence_i_target;
-      early_even_dir_comb = arm2_dir;
+      early_next_pc_comb      = i_fence_i_target;
+      early_even_dir_comb     = arm2_dir;
+      early_next_realign_comb = 1'b1;
     end else if (i_branch_taken) begin
-      early_next_pc_comb  = i_branch_target;
-      early_even_dir_comb = arm3_dir;
+      early_next_pc_comb      = i_branch_target;
+      early_even_dir_comb     = arm3_dir;
+      early_next_realign_comb = !i_ex_redirect_protect;
     end else if (i_f1_resteer) begin
-      early_next_pc_comb  = i_f1_resteer_target;
-      early_even_dir_comb = arm5_dir;
+      early_next_pc_comb      = i_f1_resteer_target;
+      early_even_dir_comb     = arm5_dir;
+      early_next_realign_comb = 1'b0;
     end else if (i_span_btb_fire) begin
-      early_next_pc_comb  = i_span_btb_target;
-      early_even_dir_comb = i_span_btb_even_dir_idx;
+      early_next_pc_comb      = i_span_btb_target;
+      early_even_dir_comb     = i_span_btb_even_dir_idx;
+      early_next_realign_comb = !i_early_entry_protect;
     end else if (i_f1_collapsed_accept && i_collapsed_btb_taken) begin
-      early_next_pc_comb  = i_collapsed_btb_target;
-      early_even_dir_comb = i_collapsed_btb_even_dir_idx;
+      early_next_pc_comb      = i_collapsed_btb_target;
+      early_even_dir_comb     = i_collapsed_btb_even_dir_idx;
+      early_next_realign_comb = !i_early_entry_protect;
     end else begin
-      early_next_pc_comb  = seq_next_pc;
+      early_next_pc_comb = seq_next_pc;
       early_even_dir_comb = arm13_dir;
+      early_next_realign_comb =
+          (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
+          1'b1 : o_realign_allowed;
     end
   end
 

@@ -180,7 +180,12 @@ module immu #(
   // while selecting the same VPN bits for ordinary Sv39 configurations.
   assign pc_vpn = VpnBits'({{VpnBits{1'bx}}, i_pc} >> 12);
   assign pc_noncanon = !riscv_pkg::sv39_va_canonical(i_pc);
-  assign pc_page_cross = &i_pc[11:2];
+  // Keep local halves for page-crossing detection so pc_page_cross stays off
+  // shared line-end fanout nets in downstream fetch providers.
+  (* keep = "true" *) logic pc_page_cross_lo, pc_page_cross_hi;
+  assign pc_page_cross_lo = &i_pc[6:2];
+  assign pc_page_cross_hi = &i_pc[11:7];
+  assign pc_page_cross = pc_page_cross_lo && pc_page_cross_hi;
   assign pc_np_va = i_pc[XLEN-1:12] + 1'b1;
   assign pc_plus4_lo = i_pc[11:2] + 1'b1;
 

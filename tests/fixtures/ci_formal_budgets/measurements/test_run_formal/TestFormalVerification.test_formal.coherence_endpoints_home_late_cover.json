@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_home_late_cover]": {
+    "seconds": 2.33,
+    "source": "local-home-fast-d-followups"
+  }
+}

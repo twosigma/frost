@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_fast_d_order_coh_home_fast_d_order_cover]": {
+    "seconds": 79.25,
+    "source": "local-home-fast-d-followups"
+  }
+}
