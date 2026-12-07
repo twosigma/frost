@@ -1681,13 +1681,14 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast and not fast_d
             timeout_minutes: 285
-          # Fast-D-port home control BMCs (32-byte, 64-byte and partitioned):
-          # 160 minutes of allowances plus ten minutes for setup stay below
-          # 80% of the 220-minute job.
+          # Fast-D-port home control BMCs (32-byte, UltraRAM, 64-byte and
+          # partitioned) plus the 64-byte and partitioned covers: 191 minutes of
+          # allowances plus ten minutes for setup stay below 80% of the
+          # 260-minute job.
           - shard: Coherence home fast D
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast_d
-            timeout_minutes: 220
+            timeout_minutes: 260
           # Admission-edge ordering oracle and per-engine result scoreboard for
           # FAST_D=1, D_DATA_LATE=1, LINE_BYTES=64 and PREFETCH_SLOTS=1: 100
           # minutes of allowances plus ten minutes for setup stay below 80% of
