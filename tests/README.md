@@ -2285,8 +2285,9 @@ dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
 triggered after `CI` check out the `CI` run's commit and compare against the
 last passing `main` commit cached by the workflow (or select the complete
 inventory if no passing baseline is cached); pull requests compare against their
-base's merge ancestor. On `main`, `CI`-triggered, scheduled, and manual runs
-share one queue (at most one running and one waiting).
+base's merge ancestor. On `main`, `CI`-triggered and manual runs share one
+queue (at most one running and one waiting), while scheduled runs keep their own
+queue.
 The checker selects modules whose source changed, their descendants and
 integration ancestors, including every elaborated parameter variant.
 Ancestors check port conversions affected by child declarations. Package,
@@ -2883,8 +2884,9 @@ also follows `run-ci` and checks changed modules, with a scheduled complete
 pass. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
 cancelled), both the ASIC flow and the frontend equivalence workflow run on the
 `CI` run's commit so they do not compete with `CI` for runners. On `main`, each
-workflow allows one running and one waiting run. `./scripts/frost.py check`
-runs the Lint and Fast Python Tests jobs locally.
+workflow allows one running and one waiting run (the weekly frontend
+equivalence schedule keeps its own queue). `./scripts/frost.py check` runs the
+Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |

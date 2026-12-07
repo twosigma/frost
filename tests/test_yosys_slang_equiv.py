@@ -482,6 +482,7 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
             "${{ github.workflow }}-${{ github.event.pull_request.number || "
             "github.ref }}${{ github.event_name == 'pull_request' && "
             "github.event.label.name != 'run-ci' && '-label' || '' }}"
+            "${{ github.event_name == 'schedule' && '-schedule' || '' }}"
             "${{ github.event_name == 'workflow_run' && "
             "(github.event.workflow_run.conclusion == 'cancelled' || "
             "github.event.workflow_run.event == 'pull_request') && "

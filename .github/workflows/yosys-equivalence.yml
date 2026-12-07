@@ -32,15 +32,17 @@ on:
 permissions:
   contents: read
 
-# On main, CI-triggered, scheduled, and manual runs share one queue: a started
-# run finishes and at most one waiting run stays queued behind it. Cancelled CI
-# runs use a separate group so they skip without displacing a waiting main run.
-# Pull requests keep one run per label and cancel earlier runs on the same
-# label.
+# On main, CI-triggered and manual runs share one queue: a started run
+# finishes and at most one waiting run stays queued behind it. Scheduled runs
+# keep their own queue so a weekly complete pass is not displaced by a
+# CI-triggered run. Cancelled CI runs use a separate group so they skip without
+# displacing a waiting main run. Pull requests keep one run per label and
+# cancel earlier runs on the same label.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
     github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && '-label' || '' }}${{
+    github.event_name == 'schedule' && '-schedule' || '' }}${{
     github.event_name == 'workflow_run' &&
     (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.event == 'pull_request') &&
     format('-skip-{0}', github.run_id) || '' }}
