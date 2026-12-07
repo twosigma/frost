@@ -19,16 +19,19 @@
  * ordered reduction (bit-exact against a scalar loop) and with per-lane
  * vfmacc (bit-exact against a scalar model of the lanes using fused
  * multiply-add), float16 with vfmacc and vfwmacc (Zvfh) and with
- * vfwcvt.f.f.v only (Zvfhmin). Float16 operands are small integers built
- * from bit patterns, so every sum is exact and the checks do not depend on
- * scalar float16 support. Build with -ffp-contract=off. Define VT_NO_ZVFH to
- * skip the Zvfh kernels on a Zvfhmin-only target.
+ * vfwcvt.f.f.v only (Zvfhmin). Exact small-integer half inputs check the
+ * original methods; grouped half methods also use rounding-sensitive inputs
+ * with conversion-only scalar models. Grouped ordered methods keep sequential
+ * rounding, and grouped FMA methods have separate two-accumulator models.
+ * Build with -ffp-contract=off. Define
+ * VT_NO_ZVFH to skip the Zvfh kernels on a Zvfhmin-only target.
  *
  * The per-lane models ask vsetvli for each strip's vl, because the specification lets an
  * implementation return fewer than VLMAX elements when VLMAX < AVL < 2 * VLMAX, which moves
  * elements between lanes and changes the rounding of the float sums.
  */
 
+#include "dot_variants.h"
 #include "vec_test.h"
 
 float dot_f32_ord(const float *a, const float *b, size_t n);
@@ -84,6 +87,43 @@ static unsigned long strip_vl(unsigned long avl, unsigned sew)
     return vl;
 }
 
+/* The grouped methods configure a full strip once, then shrink only at
+ * the tail. Independent accumulators alternate strips, combine lane-wise,
+ * and retain an ordered final reduction. Model that exact rounding order. */
+static size_t group_vl(size_t n, unsigned sew, unsigned group)
+{
+    size_t vl;
+#define GET_VL(SEW, GROUP)                                                                         \
+    __asm__ volatile("vsetvli %0, %1, e" #SEW ", m" #GROUP ", tu, ma" : "=r"(vl) : "r"(n))
+    if (sew == 16) {
+        if (group == 2) {
+            GET_VL(16, 2);
+        } else if (group == 4) {
+            GET_VL(16, 4);
+        } else {
+            GET_VL(16, 8);
+        }
+    } else if (sew == 32) {
+        if (group == 2) {
+            GET_VL(32, 2);
+        } else if (group == 4) {
+            GET_VL(32, 4);
+        } else {
+            GET_VL(32, 8);
+        }
+    } else {
+        if (group == 2) {
+            GET_VL(64, 2);
+        } else if (group == 4) {
+            GET_VL(64, 4);
+        } else {
+            GET_VL(64, 8);
+        }
+    }
+#undef GET_VL
+    return vl;
+}
+
 static void test_f32(unsigned long n)
 {
     unsigned long lanes = vt_vlenb() / 4;
@@ -107,6 +147,27 @@ static void test_f32(unsigned long n)
     for (unsigned long j = 0; j < lanes; j++)
         sum = sum + lane[j];
     VT_EQ(bits32(dot_f32_fma(fa, fb, n)), bits32(sum), "dot_f32_fma");
+    VT_EQ(bits32(dot_f32_ord_m2(fa, fb, n)), bits32(acc), "dot_f32_ord_m2");
+    VT_EQ(bits32(dot_f32_ord_m4(fa, fb, n)), bits32(acc), "dot_f32_ord_m4");
+    VT_EQ(bits32(dot_f32_ord_m8(fa, fb, n)), bits32(acc), "dot_f32_ord_m8");
+    for (unsigned g = 2; g <= 8; g *= 2) {
+        float partial[2][128] = {{0}};
+        size_t width = n ? group_vl(n, 32, g) : 0;
+        unsigned which = 0;
+        for (size_t done = 0; done < n; which ^= 1) {
+            size_t vl = n - done < width ? n - done : width;
+            for (size_t j = 0; j < vl; j++)
+                partial[which][j] = __builtin_fmaf(fa[done + j], fb[done + j], partial[which][j]);
+            done += vl;
+        }
+        float expected = 0.0f;
+        for (size_t j = 0; j < width; j++)
+            expected = expected + (partial[0][j] + partial[1][j]);
+        float got = g == 2   ? dot_f32_acc2_m2(fa, fb, n)
+                    : g == 4 ? dot_f32_acc2_m4(fa, fb, n)
+                             : dot_f32_acc2_m8(fa, fb, n);
+        VT_EQ(bits32(got), bits32(expected), "grouped f32 independent FMA rounding");
+    }
 }
 
 static void test_f64(unsigned long n)
@@ -132,6 +193,27 @@ static void test_f64(unsigned long n)
     for (unsigned long j = 0; j < lanes; j++)
         sum = sum + lane[j];
     VT_EQ(bits64(dot_f64_fma(da, db, n)), bits64(sum), "dot_f64_fma");
+    VT_EQ(bits64(dot_f64_ord_m2(da, db, n)), bits64(acc), "dot_f64_ord_m2");
+    VT_EQ(bits64(dot_f64_ord_m4(da, db, n)), bits64(acc), "dot_f64_ord_m4");
+    VT_EQ(bits64(dot_f64_ord_m8(da, db, n)), bits64(acc), "dot_f64_ord_m8");
+    for (unsigned g = 2; g <= 8; g *= 2) {
+        double partial[2][128] = {{0}};
+        size_t width = n ? group_vl(n, 64, g) : 0;
+        unsigned which = 0;
+        for (size_t done = 0; done < n; which ^= 1) {
+            size_t vl = n - done < width ? n - done : width;
+            for (size_t j = 0; j < vl; j++)
+                partial[which][j] = __builtin_fma(da[done + j], db[done + j], partial[which][j]);
+            done += vl;
+        }
+        double expected = 0.0;
+        for (size_t j = 0; j < width; j++)
+            expected = expected + (partial[0][j] + partial[1][j]);
+        double got = g == 2   ? dot_f64_acc2_m2(da, db, n)
+                     : g == 4 ? dot_f64_acc2_m4(da, db, n)
+                              : dot_f64_acc2_m8(da, db, n);
+        VT_EQ(bits64(got), bits64(expected), "grouped f64 independent FMA rounding");
+    }
 }
 
 static void test_f16(unsigned long n)
@@ -148,17 +230,93 @@ static void test_f16(unsigned long n)
     VT_EQ(dot_f16_fma(ha, hb, n) & 0xffff, sum == 0 ? 0 : int_to_f16(sum), "dot_f16_fma");
     VT_EQ(bits32(dot_f16_fwma(ha, hb, n)), bits32((float) sum), "dot_f16_fwma");
 #endif
+#ifndef VT_NO_ZVFH
+    VT_EQ(dot_f16_acc2_m2(ha, hb, n) & 0xffff, int_to_f16(sum), "dot_f16_acc2_m2");
+    VT_EQ(dot_f16_acc2_m4(ha, hb, n) & 0xffff, int_to_f16(sum), "dot_f16_acc2_m4");
+    VT_EQ(dot_f16_acc2_m8(ha, hb, n) & 0xffff, int_to_f16(sum), "dot_f16_acc2_m8");
+    VT_EQ(bits32(dot_f16_wacc2_m2(ha, hb, n)), bits32((float) sum), "dot_f16_wacc2_m2");
+    VT_EQ(bits32(dot_f16_wacc2_m4(ha, hb, n)), bits32((float) sum), "dot_f16_wacc2_m4");
+#endif
     VT_EQ(bits32(dot_f16_widen(ha, hb, n)), bits32((float) sum), "dot_f16_widen (Zvfhmin)");
+    VT_EQ(bits32(dot_f16_convert_m2(ha, hb, n)), bits32((float) sum), "dot_f16_convert_m2");
+    VT_EQ(bits32(dot_f16_convert_m4(ha, hb, n)), bits32((float) sum), "dot_f16_convert_m4");
     VT_EQ(f32_to_f16_sum((float) sum) & 0xffff, int_to_f16(sum), "vfncvt.f.f.w (Zvfhmin)");
 }
+
+#ifndef VT_NO_ZVFH
+static float half_round(float x)
+{
+    return (float) (_Float16) x;
+}
+
+static void test_half_grouped(size_t n, unsigned group)
+{
+    float wide_sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        _Float16 a = (_Float16) ((float) ((int) (vt_rand(&seed) % 33) - 16) / 8.0f);
+        _Float16 b = (_Float16) ((float) ((int) (vt_rand(&seed) % 17) - 8) / 16.0f);
+        wide_sum = __builtin_fmaf((float) a, (float) b, wide_sum);
+        memcpy(ha + i, &a, 2);
+        memcpy(hb + i, &b, 2);
+    }
+    float partial[2][256] = {{0}};
+    size_t width = n ? group_vl(n, 16, group) : 0;
+    unsigned which = 0;
+    for (size_t done = 0; done < n; which ^= 1) {
+        size_t vl = n - done < width ? n - done : width;
+        for (size_t j = 0; j < vl; j++) {
+            _Float16 a, b;
+            memcpy(&a, ha + done + j, 2);
+            memcpy(&b, hb + done + j, 2);
+            partial[which][j] = half_round(__builtin_fmaf((float) a, (float) b, partial[which][j]));
+        }
+        done += vl;
+    }
+    float sum = 0;
+    for (size_t j = 0; j < width; j++)
+        sum = half_round(sum + half_round(partial[0][j] + partial[1][j]));
+    _Float16 h = (_Float16) sum;
+    uint16_t want;
+    memcpy(&want, &h, 2);
+    unsigned long got = group == 2   ? dot_f16_acc2_m2(ha, hb, n)
+                        : group == 4 ? dot_f16_acc2_m4(ha, hb, n)
+                                     : dot_f16_acc2_m8(ha, hb, n);
+    VT_EQ(got & 0xffff, want, "grouped half independent FMA rounding");
+    /* The quantized products and all FP32 sums are exact. This also checks
+     * widening and conversion tails beyond m4 VLMAX at the widest VLEN. */
+    if (group == 2) {
+        VT_EQ(bits32(dot_f16_wacc2_m2(ha, hb, n)),
+              bits32(wide_sum),
+              "grouped half widening tails m2");
+        VT_EQ(bits32(dot_f16_convert_m2(ha, hb, n)),
+              bits32(wide_sum),
+              "grouped half conversion tails m2");
+    } else if (group == 4) {
+        VT_EQ(bits32(dot_f16_wacc2_m4(ha, hb, n)),
+              bits32(wide_sum),
+              "grouped half widening tails m4");
+        VT_EQ(bits32(dot_f16_convert_m4(ha, hb, n)),
+              bits32(wide_sum),
+              "grouped half conversion tails m4");
+    }
+}
+
+#endif
 
 int main(void)
 {
     vt_enable_vector();
     vt_trap_install();
     unsigned long v = vt_vlenb();
-    unsigned long sizes[] = {0, 1, 5, v / 8, v / 4, v / 4 + 1, v / 2 + 3, 3 * v + 1, 400};
-    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+    unsigned long sizes[40] = {0, 1, 5, 400};
+    unsigned count = 4;
+    for (size_t lanes = v / 8; lanes <= 4 * v; lanes *= 2) {
+        sizes[count++] = lanes - 1;
+        sizes[count++] = lanes;
+        sizes[count++] = lanes + 1;
+        sizes[count++] = 3 * lanes + 1;
+    }
+    for (unsigned i = 0; i < count; i++) {
         unsigned long n = sizes[i];
         for (unsigned round = 0; round < 3; round++) {
             test_f32(n);
@@ -167,6 +325,14 @@ int main(void)
                 test_f16(n);
         }
     }
+#ifndef VT_NO_ZVFH
+    for (unsigned group = 2; group <= 8; group *= 2) {
+        size_t lanes = group * v / 2;
+        size_t boundary[] = {0, 1, lanes - 1, lanes, lanes + 1, 3 * lanes + 1};
+        for (unsigned i = 0; i < sizeof boundary / sizeof boundary[0]; i++)
+            test_half_grouped(boundary[i], group);
+    }
+#endif
     /* A few exact-result sanity checks on f16 conversion helpers. */
     VT_EQ(int_to_f16(1), 0x3c00, "f16 1.0");
     VT_EQ(int_to_f16(-3), 0xc200, "f16 -3.0");
