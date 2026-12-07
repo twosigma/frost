@@ -330,7 +330,7 @@ module coherence_l1d #(
   logic zero_acquire, zero_acquire_q;
   logic look_found, look_valid_q, look_available, look_ready, borrowed_live, look_read_turn_q;
   logic [EpBits:0] borrowed_store_count;
-  logic look_priority_q, read_yield_look, look_retry;
+  logic look_priority_q, read_yield_look, look_retry, look_first;
   logic [StoreIdxBits-1:0] look_priority_index_q;
   logic [StoreIdxBits-1:0] look_index, look_index_q;
   logic [ADDR_WIDTH-1:0] look_addr_q;
@@ -2906,12 +2906,13 @@ module coherence_l1d #(
       p_zero_index_head_conflict : assert (&f_index_head_conflict);
     end
 `endif
-  assign look_ready = look_available && !(read_waiting_q && store_read_turn_q);
+  assign look_first = look_available && borrowed_store_count == '0;
+  assign look_ready = look_available && !(read_waiting_q && (store_read_turn_q || !look_first));
   assign look_retry = look_read_turn_q && rd_load_miss &&
       (!array_hit || array_state != coherence_pkg::Modified);
   assign read_yield_look = active && phase_q == LookupWait && array_valid &&
       operation_q == ReadOp && selected_kind_q == ReadLoad && !(shadow_q && shadow_path_hit) &&
-      !array_hit && !same_line && look_available && !look_read_turn_q;
+      !array_hit && !same_line && look_first && !look_read_turn_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       look_valid_q <= 1'b0;
@@ -3173,7 +3174,6 @@ module coherence_l1d #(
       default: capture_array_read = 1'b1;
     endcase
   end
-  // Separate the late array hit capture from the early flop-driven sources.
   wire capture_array_base = active && phase_q == LookupWait && array_valid &&
       capture_array_read && !shadow_q && selected_kind_q != ReadAMO && array_hit;
   for (genvar slot = 0; slot < 8; slot++) begin : gen_read_capture
@@ -3494,7 +3494,7 @@ module coherence_l1d #(
                     !array_hit && Multi && !same_line) begin
                   if (selected_kind_q == ReadLR) acq_ep_choice[choice] = '0;
                   else if (load_ep_free && !load_block && !acquisition_block &&
-                      !(look_available && !look_read_turn_q))
+                      !(look_first && !look_read_turn_q))
                     acq_ep_choice[choice] = load_ep_index;
                 end
               end
@@ -4286,7 +4286,7 @@ module coherence_l1d #(
                 end else if (selected_kind_q == ReadLR) begin
                   phase_q <= !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
                 end else if (load_ep_free && !load_block && !load_acquire_block &&
-                    !(look_available && !look_read_turn_q)) begin
+                    !(look_first && !look_read_turn_q)) begin
                   phase_q <= Acquire;
                 end else begin
                   if (read_yield_look) rd_rr_q <= selected_read_q;
