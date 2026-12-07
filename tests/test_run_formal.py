@@ -10674,7 +10674,7 @@ TWIN_COMPARISONS = {
     ),
     ("reservation_station_twin", "rs_twin_indexed"): TwinComparison(
         primitive_points=2144,
-        all_points=33038,
+        all_points=33854,
         top="reservation_station",
         gold_inputs=(
             f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}",
@@ -10733,7 +10733,7 @@ TWIN_COMPARISONS = {
     ),
     ("rs_issue_tag_banks", "int_equiv"): TwinComparison(
         primitive_points=None,
-        all_points=45396,
+        all_points=46852,
         top="reservation_station",
         gold_inputs=(f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}", RS_BANKS_GOLD_PARAMS),
         gate_inputs=(f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}", RS_BANKS_GATE_PARAMS),
@@ -10764,7 +10764,7 @@ TWIN_COMPARISONS = {
     ),
     ("rs_issue_tag_banks", "int_equiv_prims"): TwinComparison(
         primitive_points=None,
-        all_points=50036,
+        all_points=51492,
         top="reservation_station",
         gold_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",

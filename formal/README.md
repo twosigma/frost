@@ -1973,11 +1973,11 @@ its properties compiled out or reclassified as assumptions.
 
 The grouped operand-selection models leave 150 unconstrained cells in each
 indexed RS model and 264 in each issue-tag-bank model after opening undefined
-values. The combined counts are 312 and 543. Removing the intermediate
-operand-source masks leaves 33,038 indexed comparison points, 45,396 portable
-bank points and 50,036 primitive bank points. The guards retain these complete
-model counts. Register, initializer, port and free-state checks remain intact;
-no architectural output, state register or assumption is excluded.
+values. The combined counts are 312 and 543. The restructured models leave
+33,854 indexed comparison points, 46,852 portable bank points and 51,492
+primitive bank points. The guards retain these complete model counts. Register,
+initializer, port and free-state checks remain intact; no architectural output,
+state register or assumption is excluded.
 
 
 The FPGA build defines `FROST_XILINX_PRIMS`, which swaps portable logic for Xilinx

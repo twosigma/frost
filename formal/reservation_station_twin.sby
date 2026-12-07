@@ -84,7 +84,7 @@ select -assert-count 150 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 rs_twin_indexed: select -assert-min 2144 @blk
-rs_twin_indexed: select -assert-min 33038 t:$equiv
+rs_twin_indexed: select -assert-min 33854 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

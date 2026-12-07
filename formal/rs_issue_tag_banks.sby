@@ -108,8 +108,8 @@ select -assert-count 543 t:$anyseq
 select -assert-count 264 t:$anyseq n:*_gold %i
 select -assert-count 264 t:$anyseq n:*_gate %i
 # A floor on the compared points, so that a pairing that collapses fails.
-int_equiv: select -assert-min 45396 t:$equiv
-int_equiv_prims: select -assert-min 50036 t:$equiv
+int_equiv: select -assert-min 46852 t:$equiv
+int_equiv_prims: select -assert-min 51492 t:$equiv
 equiv_struct -icells
 equiv_simple
 equiv_status -assert
