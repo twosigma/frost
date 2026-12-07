@@ -454,6 +454,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_control4_ultra_fast_prove"): 1800,
     ("coherence_home", "coh_home_control4_ultra_fast_cover"): 2100,
     ("coherence_home", "coh_home_control_fast_d_bmc"): 3420,
+    ("coherence_home", "coh_home_control64_fast_d_bmc"): 3600,
+    ("coherence_home", "coh_home_control_partition_fast_d_bmc"): 3600,
+    ("coherence_d_fast_path", "coh_d_fast_path_prove"): 420,
+    ("coherence_d_fast_path", "coh_d_fast_path_cover"): 180,
+    ("coherence_home_fast_d_order", "coh_home_fast_d_order_fast_bmc"): 2700,
+    ("coherence_home_fast_d_order", "coh_home_fast_d_order_bmc"): 2700,
+    ("coherence_home_fast_d_order", "coh_home_fast_d_order_fast_cover"): 300,
+    ("coherence_home_fast_d_order", "coh_home_fast_d_order_cover"): 300,
     ("coherence_home", "coh_home_prefetch_cover"): 1200,
     ("coherence_home", "coh_home_dispatch_cover"): 1800,
     ("coherence_home", "coh_home_fast_cover"): 600,
@@ -1479,11 +1487,13 @@ FORMAL_TARGETS = [
             "coh_completions_partition_prove",
             "coh_completions_partition2_prove",
             "coh_completions_fast_prove",
+            "coh_completions_fast_late_prove",
             "coh_completions_fast_partition_prove",
             "coh_completions_cover",
             "coh_completions_partition_cover",
             "coh_completions_partition2_cover",
             "coh_completions_fast_cover",
+            "coh_completions_fast_late_cover",
             "coh_if_pair_cover",
         ),
     ),
@@ -1526,6 +1536,8 @@ FORMAL_TARGETS = [
             "coh_home_control4_ultra_fast_prove",
             "coh_home_control4_ultra_fast_cover",
             "coh_home_control_fast_d_bmc",
+            "coh_home_control64_fast_d_bmc",
+            "coh_home_control_partition_fast_d_bmc",
             "coh_home_fill_cover",
             "coh_home_cmo_cover",
             "coh_home_cmo_fast_cover",
@@ -1536,6 +1548,27 @@ FORMAL_TARGETS = [
             "coh_home_prefetch_cover",
             "coh_home_dispatch_cover",
             "coh_home_fast_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_d_fast_path.sby",
+        "Hart fast-path D arbitration: port mutual exclusion, transaction "
+        "conservation, D-port header hold, late write data and bounded wait.",
+        tasks=(
+            "coh_d_fast_path_prove",
+            "coh_d_fast_path_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_home_fast_d_order.sby",
+        "Independent admission-edge ordering oracle and per-engine result "
+        "scoreboard for the coherent home with FAST_D=1, D_DATA_LATE=1, "
+        "LINE_BYTES=64 and PREFETCH_SLOTS=1.",
+        tasks=(
+            "coh_home_fast_d_order_fast_bmc",
+            "coh_home_fast_d_order_bmc",
+            "coh_home_fast_d_order_fast_cover",
+            "coh_home_fast_d_order_cover",
         ),
     ),
     FormalTarget(
@@ -1741,6 +1774,8 @@ FORMAL_TARGETS = [
             "request_equiv_cover",
             "home_prove",
             "home_cover",
+            "home_late_prove",
+            "home_late_cover",
             "put_prove",
             "put_cover",
             "put_slot1_prove",
@@ -5096,6 +5131,10 @@ SBY_TASKS = [
         "Direct D selection and registered work metadata with completion invariants.",
     ),
     (
+        "coh_completions_fast_late_prove",
+        "Direct D selection with late write data (D_DATA_LATE=1) and completion invariants.",
+    ),
+    (
         "coh_completions_fast_partition_prove",
         "Direct D selection with a completion slot kept for prefetches.",
     ),
@@ -5114,6 +5153,10 @@ SBY_TASKS = [
     (
         "coh_completions_fast_cover",
         "Direct D selection reachability alongside blocked or prefetch admissions.",
+    ),
+    (
+        "coh_completions_fast_late_cover",
+        "Direct D selection reachability with late write data (D_DATA_LATE=1).",
     ),
     ("coh_seat_select_prove", "Fill waiter ranks match serial seat allocation."),
     (
@@ -5393,6 +5436,11 @@ SBY_TASKS = [
     ("request_equiv_cover", "Request endpoint complete lifecycle reachability"),
     ("home_prove", "Unbounded coherent endpoint safety"),
     ("home_cover", "Coherent endpoint completion reachability"),
+    ("home_late_prove", "Unbounded coherent home endpoint safety with D_DATA_LATE=1"),
+    (
+        "home_late_cover",
+        "Coherent home endpoint completion reachability with D_DATA_LATE=1",
+    ),
     ("put_prove", "Unbounded coherent endpoint safety"),
     ("put_cover", "Coherent endpoint completion reachability"),
     ("put_slot1_prove", "Unbounded coherent put endpoint safety for slot 1"),
@@ -6509,6 +6557,38 @@ SBY_TASKS = [
     (
         "coh_home_control_fast_d_bmc",
         "Bounded coherence home control with hart demands also admitted at the fast D port.",
+    ),
+    (
+        "coh_home_control64_fast_d_bmc",
+        "Bounded 64-byte coherence home control with hart demands also admitted at the fast D port.",
+    ),
+    (
+        "coh_home_control_partition_fast_d_bmc",
+        "Bounded partitioned coherence home control with hart demands also admitted at the fast D port.",
+    ),
+    (
+        "coh_d_fast_path_prove",
+        "Unbounded PDR proof of coherence_d_fast_path mutual exclusion, conservation, late write data and bounded wait.",
+    ),
+    (
+        "coh_d_fast_path_cover",
+        "Reachability of coherence_d_fast_path fast/D transitions and dynamic i_hart_fast changes.",
+    ),
+    (
+        "coh_home_fast_d_order_fast_bmc",
+        "Bounded admission-order oracle and result scoreboard with FAST_D=1, LINE_BYTES=64, PREFETCH_SLOTS=1 and FAST_TAG_LAUNCH=1.",
+    ),
+    (
+        "coh_home_fast_d_order_bmc",
+        "Bounded admission-order oracle and result scoreboard with FAST_D=1, LINE_BYTES=64, PREFETCH_SLOTS=1 and FAST_TAG_LAUNCH=0.",
+    ),
+    (
+        "coh_home_fast_d_order_fast_cover",
+        "Reachability of fast-D cancel, same-block interleaving and dual-engine result offers with FAST_TAG_LAUNCH=1.",
+    ),
+    (
+        "coh_home_fast_d_order_cover",
+        "Reachability of fast-D unsettled blocking, same-block interleaving and dual-engine result offers with FAST_TAG_LAUNCH=0.",
     ),
     (
         "coh_home_control64_cover",
@@ -14560,38 +14640,41 @@ def test_home_shard_budget() -> None:
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
     shards = workflow["jobs"]["test-formal"]["strategy"]["matrix"]["include"]
     home = next(target for target in FORMAL_TARGETS if target.name == "coherence_home")
-    shard = next(row for row in shards if row["shard"] == "Coherence home")
-    expression = Expression.compile(shard["pytest_filter"])
-    selected = []
-    for target in FORMAL_TARGETS:
-        for task in target.tasks:
-            node = f"{target.name}_{task}"
+    all_selected: list[tuple[str, str]] = []
+    for shard_name in ("Coherence home", "Coherence home fast D"):
+        shard = next(row for row in shards if row["shard"] == shard_name)
+        expression = Expression.compile(shard["pytest_filter"])
+        selected = []
+        for target in FORMAL_TARGETS:
+            for task in target.tasks:
+                node = f"{target.name}_{task}"
 
-            def matches_keyword(
-                keyword: str, /, **kwargs: str | int | bool | None
-            ) -> bool:
-                assert not kwargs
-                return keyword.casefold() in node.casefold()
+                def matches_keyword(
+                    keyword: str, /, **kwargs: str | int | bool | None
+                ) -> bool:
+                    assert not kwargs
+                    return keyword.casefold() in node.casefold()
 
-            if expression.evaluate(matches_keyword):
-                selected.append((target.name, task))
-    assert sorted(selected) == sorted((home.name, task) for task in home.tasks)
-    for target_name, task in selected:
-        options = {
-            key: value
-            for key, value in (
-                line.split(None, 1)
-                for line in formal_task_config(target_name, task)["[options]"]
+                if expression.evaluate(matches_keyword):
+                    selected.append((target.name, task))
+        all_selected.extend(selected)
+        for target_name, task in selected:
+            options = {
+                key: value
+                for key, value in (
+                    line.split(None, 1)
+                    for line in formal_task_config(target_name, task)["[options]"]
+                )
+            }
+            limit = formal_task_timeout_s(target_name, task)
+            sby_limit = int(options.get("timeout", str(limit)))
+            if (target_name, task) in SBY_TASK_TIMEOUT_OVERRIDES_S:
+                assert sby_limit == limit, task
+            assert (
+                min(sby_limit, limit) + FORMAL_SHARD_SETUP_S
+                <= shard["timeout_minutes"] * 60
             )
-        }
-        limit = formal_task_timeout_s(target_name, task)
-        sby_limit = int(options.get("timeout", str(limit)))
-        if (target_name, task) in SBY_TASK_TIMEOUT_OVERRIDES_S:
-            assert sby_limit == limit, task
-        assert (
-            min(sby_limit, limit) + FORMAL_SHARD_SETUP_S
-            <= shard["timeout_minutes"] * 60
-        )
+    assert sorted(all_selected) == sorted((home.name, task) for task in home.tasks)
 
 
 def l1d_task_config(task: str) -> dict[str, list[str]]:

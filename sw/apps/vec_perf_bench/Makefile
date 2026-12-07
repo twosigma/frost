@@ -24,11 +24,24 @@ UNROLL_LOOPS :=
 APP_TUNE_FLAGS := -fno-tree-vectorize -fno-tree-loop-distribute-patterns -ffp-contract=off -fno-math-errno
 ifeq ($(MEM_CONFIG),ddr)
 LINKER_SCRIPT := link_ddr.ld
+override EXTRA_CFLAGS += -DVPERF_STABLE_LAYOUT
 endif
 override EXTRA_CFLAGS += -DVSTR_STABLE_LAYOUT
 override EXTRA_LDFLAGS += -Wl,-u,compare_v_layout,-u,strlen_v_layout,-u,strchr_v_layout,-u,strcpy_v_layout
+override EXTRA_LDFLAGS += extra_workloads.o -Wl,--wrap=bench_crypto
 include ../../common/common.mk
+$(EXECUTABLE_ELF_FILE): extra_workloads.o
+extra_workloads.o: extra_workloads.c Makefile ../../common/common.mk $(BUILD_CONFIG_FILE)
+	$(CC) $(CFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -MMD -MP -MF .extra_workloads.d -c $< -o $@
 ifeq ($(MEM_CONFIG),ddr)
-DDR_SPLIT_SECTIONS += .text.vstr_early
+	$(OBJCOPY) --prefix-alloc-sections .vperf_extra $@
+endif
+clean: clean-extra
+.PHONY: clean-extra
+clean-extra:
+	$(RM) extra_workloads.o .extra_workloads.d
+-include .extra_workloads.d
+ifeq ($(MEM_CONFIG),ddr)
+DDR_SPLIT_SECTIONS += .text.vstr_early .text.vperf_extra .text.vdot_acc2
 $(EXECUTABLE_ELF_FILE): ../../common/link_ddr.ld
 endif

@@ -18,7 +18,10 @@
 // e8/m8), overlaps an e8/m8 vector bulk pass with a 128-byte scalar doubleword
 // tail for naturally aligned copies of at least 256 bytes (and any 0..63-byte
 // remainder via e8/m8), and uses the e8/m8 vector loop for unaligned inputs
-// and all other sizes. String entries check their first byte before vector
+// and all other sizes. memcpy_m8_rvv serves the aligned 256-byte word-copy
+// benchmark by pairing an e64/m8 vector first half with an aligned 64-bit
+// scalar tail (falling back to e8/m8 for other sizes or unaligned inputs).
+// String entries check their first byte before vector
 // setup, probe short inputs in scalar code (with a 256-byte aligned doubleword
 // prefix in memcmp_rvv_bulk), and use bounded fault-only-first chunks for
 // unknown lengths.
@@ -472,3 +475,71 @@ memmove_rvv:
     bnez    a2, 1b
     ret
     .size   memmove_rvv, . - memmove_rvv
+
+// void *memcpy_m8_rvv(void *dst, const void *src, size_t n)
+    .balign 64
+    .globl  memcpy_m8_rvv
+    .type   memcpy_m8_rvv, @function
+memcpy_m8_rvv:
+    vsetivli a4, 16, e64, m8, ta, ma
+    li      t0, 256
+    bne     a2, t0, .Lm8_general
+    vle64.v v0, (a1)
+    or      t1, a0, a1
+    andi    t1, t1, 7
+    bnez    t1, .Lm8_vec
+    addi    a1, a1, 128
+    addi    a3, a0, 128
+    vse64.v v0, (a0)
+    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
+    ld      a4, (\off+0)(a1)
+    ld      a5, (\off+8)(a1)
+    sd      a4, (\off+0)(a3)
+    sd      a5, (\off+8)(a3)
+    .endr
+    ret
+.Lm8_general:
+    li      t0, 256
+    bltu    a2, t0, .Lm8_vec
+    or      t1, a0, a1
+    andi    a4, t1, 7
+    bnez    a4, .Lm8_vec
+    addi    a5, a2, -128
+    andi    a5, a5, -64
+    sub     a2, a2, a5
+    mv      a3, a0
+.Lm8_vbulk:
+    vsetvli a4, a5, e8, m8, ta, ma
+    vle8.v  v0, (a1)
+    add     a1, a1, a4
+    sub     a5, a5, a4
+    vse8.v  v0, (a3)
+    add     a3, a3, a4
+    bnez    a5, .Lm8_vbulk
+    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
+    ld      a4, (\off+0)(a1)
+    ld      a5, (\off+8)(a1)
+    sd      a4, (\off+0)(a3)
+    sd      a5, (\off+8)(a3)
+    .endr
+    addi    a2, a2, -128
+    bnez    a2, .Lm8_tail
+    ret
+.Lm8_tail:
+    addi    a1, a1, 128
+    addi    a3, a3, 128
+    j       .Lm8_loop
+.Lm8_vec:
+    beqz    a2, .Lm8_done
+    mv      a3, a0
+.Lm8_loop:
+    vsetvli a4, a2, e8, m8, ta, ma
+    vle8.v  v0, (a1)
+    add     a1, a1, a4
+    sub     a2, a2, a4
+    vse8.v  v0, (a3)
+    add     a3, a3, a4
+    bnez    a2, .Lm8_loop
+.Lm8_done:
+    ret
+    .size   memcpy_m8_rvv, . - memcpy_m8_rvv

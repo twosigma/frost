@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ci_formal import parallel_plan_seconds
+from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES
 
 REAL_PROGRAM_BUDGET_FILE = (
     Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
@@ -291,7 +292,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_csr_order_test_v256] or "
                 "[vec_crypto_irq_test_v128_sha512] or [vec_crypto_irq_test_v128_aes_sha256] or "
                 "[vec_crypto_irq_test_v256_sha512] or [vec_crypto_irq_test_v256_aes_sha256] or "
-                "[vec_perf_bench_v)"
+                "[vec_perf_bench_v or [vec_string_)"
             ),
         },
         {
@@ -497,11 +498,27 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        *[
+            {
+                "mem_config": "bram",
+                "shard": {
+                    "name": f"Real Programs ({name})",
+                    "workers": 1,
+                    "timeout_minutes": 300,
+                    "coverage": [],
+                    "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                    "pytest_filter": " or ".join(
+                        f"[vec_string_{part.name}_v" for part in group
+                    ),
+                },
+            }
+            for name, group in zip(STRING_CI_NAMES, STRING_CI_GROUPS, strict=True)
+        ],
         {
             "mem_config": "bram",
             "shard": {
                 "name": "Real Programs (Vector programs, scalar comparisons)",
-                "workers": 3,
+                "workers": 1,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[vec_perf_bench_v",

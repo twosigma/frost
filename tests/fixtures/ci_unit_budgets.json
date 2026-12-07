@@ -217,6 +217,7 @@
     "frost_cache_l2_lines_waiters2": 73,
     "frost_cache_l2_lines_ways1": 61,
     "frost_cache_reorder": 22,
+    "frost_cluster_memory": 55,
     "frost_cache_ways1": 18,
     "frost_cache_wide_addr": 59,
     "frost_reset_release": 581,
@@ -508,7 +509,7 @@
     }
   ],
   "shard_planned_seconds": {
-    "Unit Tests A": 6772,
+    "Unit Tests A": 6801,
     "Unit Tests B": 7232,
     "Unit Tests C": 6496
   },
