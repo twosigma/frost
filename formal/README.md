@@ -1441,7 +1441,7 @@ minutes of allowances across `bmc_external`/`cover_external` and
 `bmc_resp_errors`/`cover_resp_errors`), IMSIC 2047 (all seven 2047-ID `imsic`
 tasks, 125 minutes of allowances in a 175-minute job), Memory management (the
 remaining TLB, instruction/data MMU and interrupt-controller tasks, 120, sized
-by its measured plan), two Load queue jobs (Load queue at 275 minutes for
+by its measured plan), two Load queue jobs (Load queue at 290 minutes for
 12 tasks plus the four port-1 AMO mutation checks, and Load queue core and age
 at 250 minutes for 185 minutes of allowances across `bmc_core_config`,
 `cover_core_config`, `bmc_probe_launch` and `bmc_age_order`), Load queue
@@ -1597,7 +1597,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Page table walker | 16 | 13,500 + 600 = 14,100 | 14,112 | 294 |
 | Page table walker external and errors | 4 | 7,560 + 600 = 8,160 | 8,640 | 180 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
-| Load queue | 16 | 12,240 + 600 = 12,840 | 13,200 | 275 |
+| Load queue | 16 | 13,140 + 600 = 13,740 | 13,920 | 290 |
 | Load queue core and age | 4 | 11,100 + 600 = 11,700 | 12,000 | 250 |
 | Line client links (zero and two) | 5 | 13,080 + 600 = 13,680 | 13,920 | 290 |
 | Line client links (four) | 2 | 4,800 + 600 = 5,400 | 5,760 | 120 |
