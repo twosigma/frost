@@ -1266,7 +1266,10 @@ checks; `coh_l1d_stream_snapshot_prove` proves the absorbed-PutM ownership
 lemma on the identical stream model using only the read ownership lemmas from
 `coh_l1d_stream_owned_prove`, and `coh_l1d_snapshot_cover` exercises the
 StoreConditional grant ordering constraint and snapshot probe paths.
-The unbounded stream control proof retains 163 assertions. On the identical
+The unbounded stream control proof retains 161 assertions (leaving the
+multi-borrowed store count checks `p_borrowed_store_limit` and
+`p_store_endpoint_limit` to the bounded stream BMCs alongside the other
+store-buffer assertions). On the identical
 stream model, the ownership proof retains 45 assertions: 29 read ownership
 lemmas and 16 local facts, including the five
 `p_local_{addr,tag,size,way,read}_stable` checks. Its grant-lookup lemma proves

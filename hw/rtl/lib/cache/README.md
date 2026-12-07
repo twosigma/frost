@@ -383,7 +383,20 @@ with full-line stores, a write that combines into the youngest record does not.
 Only the head installs. A Modified hit uses a tag-only lookup and the array's
 byte enables. A buffered successor can start its lookup after the head's
 masked update completes. Registered read demand gives a waiting data read a
-turn between store selections, including permission misses. Eligible demand
+turn between store selections, including permission misses. While the read
+selector's current pick (`rd_pick`) is a load in hit-path stage 1 or stage 2,
+that pick does not assert read demand for the store turn even if another read
+waits; once the selector picks a read outside stages 1 and 2 (such as a load
+that missed past stage 2 or an atomic read), demand asserts normally. Because
+`coherence_read_select` picks by round-robin distance without prioritizing
+known misses, a waiting miss can stay invisible to the store turn while fresh
+loads keep taking the pick; `p_store_read_service_bound` resets its
+store-selection counter whenever `read_service_waiting` drops and
+`p_store_yields_read` narrows the same way, so the standalone L1D service bound
+is weaker than without hit-path hiding. At the system level the hiding is
+bounded: the store buffer holds four records, and a miss at the ROB head stops
+retirement, so no new stores arrive, while younger loads already dispatched
+still issue until the load queue fills. Eligible demand
 load grants share that turn; a speculative grant does not take it. When a
 waiting store grant competes with an eligible demand load grant (including a
 speculative endpoint that already has an attached demand load), a registered
@@ -411,10 +424,17 @@ There are eight unmerged CPU read slots, two frozen PutM slots and `MISSES`
 request endpoints, set by `L1D_NUM_MSHR` and eight on X3. Endpoint 0 carries
 the head store's GetM, LR, AMO and SC acquisitions, and ordinary loads when it
 is the only endpoint; the others carry ordinary load misses and optional
-speculative GetS requests. With at least three endpoints, a nonzero endpoint can
-carry a lookahead store GetM. At most one nonzero endpoint is lent to a store.
-There are at most two live store acquisitions, including installed requests
-awaiting U. A reader ordered behind a lookahead store can keep that store's
+speculative GetS requests. With at least three endpoints, nonzero endpoints can
+carry store acquisitions (`GetM` or `GetMZero`): lookahead stores borrow a
+nonzero endpoint, and with at least four endpoints a head store whose endpoint
+0 is still releasing an installed request (`C` to `U`) can also borrow one when
+no waiting load miss holds the allocation turn. Up to three nonzero
+endpoints are lent to stores when `MISSES >= 5` (two when `MISSES == 4`, one
+when `MISSES == 3`), leaving at least one load endpoint available and keeping
+at most one younger (non-head, uninstalled) borrowed store live alongside the
+head store. There are at most two uninstalled store acquisitions in flight
+together, while installed store endpoints awaiting `U` can overlap with the
+next pair. A reader ordered behind a lookahead store can keep that store's
 home fill occupied until the store completes, so the head store's acquisition
 needs another fill. With three or more L1D endpoints the home needs at least
 two fills; `cpu_top` and the cluster test harness reject a one-fill home.

@@ -64,6 +64,10 @@ always_comb begin
   for (int slot = 0; slot < 8; slot++)
   if (rd_valid_q[slot] && rd_kind_q[slot] > ReadAMO) f_go_read_kinds = 1'b0;
   for (int ep = 0; ep < MISSES; ep++) begin
+    if (ep == 0 && live[ep] && operation_q == StoreOp &&
+        (phase_q == LookupWait || phase_q == Acquire) &&
+        f_go_sector[ep] == pending_addr_q[ADDR_WIDTH-1:5] && !ep0_store_conflict_q)
+      f_go_store_sample = 1'b0;
     if (ep != 0 && live[ep] && operation_q == StoreOp &&
         (phase_q == LookupWait || phase_q == Acquire) &&
         f_go_sector[ep] == pending_addr_q[ADDR_WIDTH-1:5] && !store_same_line_q)

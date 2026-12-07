@@ -10539,7 +10539,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=9,
-        all_points=31351,
+        all_points=31391,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10552,8 +10552,8 @@ TWIN_COMPARISONS = {
         registers=301,
         clock="i_clk",
         paired_free=476,
-        gold_only_free=109,
-        gate_only_free=109,
+        gold_only_free=131,
+        gate_only_free=131,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -10562,7 +10562,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=12,
-        all_points=40268,
+        all_points=40331,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10572,9 +10572,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=338,
+        registers=340,
         clock="i_clk",
-        paired_free=564,
+        paired_free=586,
         gold_only_free=52,
         gate_only_free=52,
         equiv_free=28,
@@ -10585,7 +10585,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=14,
-        all_points=62326,
+        all_points=62419,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10595,9 +10595,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=440,
+        registers=444,
         clock="i_clk",
-        paired_free=609,
+        paired_free=631,
         gold_only_free=56,
         gate_only_free=56,
         equiv_free=3,
@@ -18739,7 +18739,7 @@ def test_stream_owned_lemma_model_matches() -> None:
         + " t:$check %i r:FLAVOR=assert %i"
     ) in proof_commands
     assert f"chformal -assert2assume {local_lemmas}" in proof_commands
-    assert "select -assert-count 163 t:$check r:FLAVOR=assert %i" in proof_commands
+    assert "select -assert-count 161 t:$check r:FLAVOR=assert %i" in proof_commands
     assert (
         "select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i"
         in proof_commands
