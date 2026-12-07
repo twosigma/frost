@@ -678,8 +678,10 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. Waveform (`WAVES=1`) runs keep selective VPI visibility and
-run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
+f-string paths. A bench whose every registry configuration forces full VPI still
+requires valid RTL paths, but does not require selective visibility rules.
+Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
+selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
 (`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
@@ -1115,7 +1117,9 @@ Register a bench in `TEST_REGISTRY`:
 Check discovery with `./scripts/frost.py cocotb --list-tests`, then run
 `./scripts/frost.py cocotb new_feature`. If a `frost`-toplevel bench reads or
 drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
-and run `pytest tests/test_frost_signal_visibility.py`.
+and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
+`FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
+own file; the same check still validates its RTL paths and imported helpers.
 
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
@@ -2176,7 +2180,17 @@ instruction sequences to the Sail RISC-V model and to the simulated SoC over
 RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
-provides Sail and the engine.
+provides Sail and the engine. DII disables branch prediction and the cached
+instruction provider; these comparisons check retirement and recovery rather
+than instruction-cache coverage. The separate `rvfi_memory` cocotb entry runs
+`hello_world` from real DDR in the same fixture, with prediction enabled. It
+requires the selected 64-line direct provider, nonzero cached fills and hits,
+and reports provider and L1I geometry.
+`rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
+configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
+They force full VPI visibility to inspect fixture geometry and fetch activity.
+The fixture keeps response-error reporting disabled; production provider and
+memory-error benches cover that policy.
 
 ```bash
 ./scripts/frost.py run make -C tests clean

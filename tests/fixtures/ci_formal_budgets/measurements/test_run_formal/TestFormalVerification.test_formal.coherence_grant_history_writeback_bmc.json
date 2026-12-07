@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_writeback_bmc]": {
-    "seconds": 229,
-    "source": "recorded-local-grant-histories"
+    "seconds": 108,
+    "source": "local-grant-history-mem",
+    "memory_peak_bytes": 2559053824,
+    "observations": [
+      {
+        "seconds": 229,
+        "source": "recorded-local-grant-histories"
+      }
+    ]
   }
 }
