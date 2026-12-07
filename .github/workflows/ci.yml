@@ -2002,8 +2002,12 @@ jobs:
             timeout_minutes: 165
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
-            pytest_filter: coherence_l1d_grant_line and _32
-            timeout_minutes: 110
+            pytest_filter: coherence_l1d_grant_line and _32 and not snapshot_prove_32
+            timeout_minutes: 60
+          - shard: Coherence grant line snapshot 32
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line_snapshot_prove_32
+            timeout_minutes: 205
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)
@@ -2331,8 +2335,8 @@ jobs:
             timeout_minutes: 75
           # The load queue's own proofs and port-1 AMO mutation checks, split
           # into two jobs sized by summed task allowances plus ten minutes of
-          # setup below 80% of each limit (202 minutes including mutations in
-          # 275, and 185 minutes in 250 for core-config, probe-launch and
+          # setup below 80% of each limit (219 minutes including mutations in
+          # 290, and 185 minutes in 250 for core-config, probe-launch and
           # age-order).
           - shard: Load queue
             budget_convention: allowances
@@ -2341,7 +2345,7 @@ jobs:
               (load_queue_amo or bmc_core_config or cover_core_config or
               bmc_probe_launch or bmc_age_order) and not
               (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations
-            timeout_minutes: 275
+            timeout_minutes: 290
           - shard: Load queue core and age
             budget_convention: allowances
             pytest_filter: >-
