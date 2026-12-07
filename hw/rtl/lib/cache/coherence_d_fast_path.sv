@@ -189,7 +189,6 @@ module coherence_d_fast_path #(
     initial $fatal(1, "coherence_d_fast_path: invalid parameters");
   end
 `ifndef SYNTHESIS
-`ifndef FORMAL
   // The pick is coherence_d_arbiter's (the first offer at or after the
   // rotation's start, else the first offer), or none while the fast port
   // takes the hart's offer with priority. Every copy equals the held
@@ -224,6 +223,5 @@ module coherence_d_fast_path #(
       end
       if (o_fast_valid) assert (!o_d_valid);
     end
-`endif
 `endif
 endmodule
