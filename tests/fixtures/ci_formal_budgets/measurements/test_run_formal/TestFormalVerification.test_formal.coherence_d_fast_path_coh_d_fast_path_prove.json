@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_d_fast_path_coh_d_fast_path_prove]": {
+    "seconds": 98.96,
+    "source": "local-home-fast-d-followups"
+  }
+}

@@ -80,7 +80,17 @@ The [frontend equivalence workflow](../tests/README.md#automatic-frontend-equiva
 also checks the functions and state transitions produced by the native and
 slang readers on the synthesis module variants. Its scheduled pass checks
 the complete inventory; ordinary changes select touched modules, their
-descendants and integration ancestors.
+descendants and integration ancestors. A register of a two-state type
+(`bit`, `int`, or an enum based on them) states its initial value: IEEE 1800
+starts it at zero, which slang and Verilator apply and native Yosys, sv2v and
+Vivado do not. Connect a parameterized primitive's output to a packed vector,
+not to an element of an unpacked array: native Yosys drops that connection
+and reads the array as undefined. Native Yosys also drops the array dimension
+of a variable declared with a packed struct type, so an array of records
+holds plain vectors. An index that can pass the end of a vector, such as a
+three-bit slot number over six slots, reads a defined value there: an
+out-of-range bit-select reads x, and native Yosys and slang build different
+logic around it.
 Top-level synthesis also rejects implicit nets (`Synth 8-11241`) and
 names used before their declarations (`Synth 8-6901`). These message
 guards are set after vendor IP synthesis runs finish.

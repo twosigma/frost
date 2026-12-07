@@ -28,6 +28,8 @@
 module frost #(
     parameter bit ASYNC_CPU_CLOCK = 1'b0,
     parameter bit CACHE_NORMAL_MEMORY = 1'b1,
+    // Number of 32-byte Normal-memory instruction-cache lines.
+    parameter int unsigned NORMAL_FETCH_LINES = 256,
     parameter int unsigned CLK_FREQ_HZ = 322265625,
     // Low-memory size; override in simulation with Verilator -G.
     parameter int unsigned MEM_SIZE_BYTES = 2 ** 18,
@@ -452,24 +454,30 @@ module frost #(
 
   // The programming port stays in the div4 domain through this connection.
 `ifdef FROST_RVFI_DII
+  `define FROST_RVFI_PLATFORM
+`elsif FROST_RVFI_MEMORY
+  `define FROST_RVFI_PLATFORM
+`endif
+`ifdef FROST_RVFI_PLATFORM
   initial begin
-    if (ASYNC_CPU_CLOCK) $fatal(1, "TestRIG requires ASYNC_CPU_CLOCK=0");
+    if (ASYNC_CPU_CLOCK) $fatal(1, "RVFI fixture requires ASYNC_CPU_CLOCK=0");
   end
   `define FROST_PLATFORM_MODULE frost_rvfi_platform
 `else
   `define FROST_PLATFORM_MODULE platform_top
 `endif
   `FROST_PLATFORM_MODULE #(
-`ifndef FROST_RVFI_DII
+`ifndef FROST_RVFI_PLATFORM
       .ASYNC_CPU_CLOCK(ASYNC_CPU_CLOCK),
 `endif
       .MEM_SIZE_BYTES(MEM_SIZE_BYTES),
       .SIM_TIMER_SPEEDUP(SIM_TIMER_SPEEDUP),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
-`ifndef FROST_RVFI_DII
-      // The TestRIG fixture retains its fixed-latency Normal memory interface.
+`ifndef FROST_RVFI_PLATFORM
+      // The RVFI fixture retains its fixed-latency Normal memory interface.
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
 `endif
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .L1_CACHE_BYTES(L1_CACHE_BYTES),
@@ -530,7 +538,7 @@ module frost #(
       .i_power_on_rst(i_power_on_rst),
 `endif
       .i_clk,
-`ifndef FROST_RVFI_DII
+`ifndef FROST_RVFI_PLATFORM
       .i_cpu_clk,
 `endif
       .i_clk_div4,
@@ -897,4 +905,5 @@ module frost #(
   );
 
   `undef FROST_PLATFORM_MODULE
+  `undef FROST_RVFI_PLATFORM
 endmodule : frost

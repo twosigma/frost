@@ -1422,6 +1422,7 @@ def is_reference_x3_netlist(main_work: Path) -> bool:
         and config.get("cpu_base_clock_hz") == BOARD_CONFIG["x3"]["clock_freq"]
         and config.get("cpu_clock_div") == 1
         and config.get("ddr_capacity_log2_bytes") == 30
+        and config.get("normal_fetch_lines", 256) == 256
     )
 
 
@@ -1429,8 +1430,9 @@ def require_x3_netlist_configuration(
     main_work: Path,
     cpu_clock_div: int,
     ddr_capacity_log2_bytes: int,
+    normal_fetch_lines: int = 256,
 ) -> bool:
-    """Resume only a checkpoint built for the requested clock and DDR map."""
+    """Resume only a checkpoint with the requested clock, DDR map and fetch capacity."""
     try:
         config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
         if not isinstance(config, dict) or (
@@ -1438,6 +1440,7 @@ def require_x3_netlist_configuration(
             or config.get("cpu_base_clock_hz") != BOARD_CONFIG["x3"]["clock_freq"]
             or config.get("cpu_clock_div") != cpu_clock_div
             or config.get("ddr_capacity_log2_bytes") != ddr_capacity_log2_bytes
+            or config.get("normal_fetch_lines", 256) != normal_fetch_lines
         ):
             raise ValueError("checkpoint configuration differs from the X3 build")
     except (OSError, ValueError) as error:
@@ -1495,6 +1498,9 @@ def copy_results_to_main_work(
                 {
                     "schema": "x3_netlist_config_v5",
                     "perf_counters": perf_counters,
+                    "normal_fetch_lines": int(
+                        os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
+                    ),
                     "cpu_base_clock_hz": BOARD_CONFIG["x3"]["clock_freq"],
                     "cpu_clock_div": int(os.environ.get("FROST_CPU_CLK_DIV", "1")),
                     "ddr_capacity_log2_bytes": int(
@@ -3557,6 +3563,13 @@ Examples:
         "clock divider)",
     )
     parser.add_argument(
+        "--normal-fetch-lines",
+        type=int,
+        choices=(256, 512),
+        default=256,
+        help="X3 Normal-memory instruction-cache capacity in 32-byte lines (default: 256)",
+    )
+    parser.add_argument(
         "--misaligned-hw",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -3605,6 +3618,9 @@ Examples:
         args.build_dir = args.build_dir.resolve()
 
     board_name = args.board_name
+    if board_name != "x3" and args.normal_fetch_lines != 256:
+        parser.error("--normal-fetch-lines is only supported for x3")
+    os.environ["FROST_NORMAL_FETCH_LINES"] = str(args.normal_fetch_lines)
     vcu118_vector = board_name == "vcu118" and bool(args.vector)
     if board_name == "vcu118":
         os.environ["FROST_MISALIGNED_HW"] = "1" if args.misaligned_hw else "0"
@@ -3643,6 +3659,7 @@ Examples:
                 board_build / "work",
                 args.cpu_clock_div,
                 capacity,
+                args.normal_fetch_lines,
             ):
                 sys.exit(1)
         elif board_name == "vcu118":
@@ -3954,6 +3971,7 @@ Examples:
             main_work,
             functional_policy.cpu_clock_div,
             board_ddr_log2,
+            args.normal_fetch_lines,
         ):
             sys.exit(1)
         if board_name == "vcu118":

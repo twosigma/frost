@@ -1834,6 +1834,8 @@ module coherence_home_completions #(
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
   logic [SLOTS-1:0] f_granted_q;
+  coh_d_t f_work_out;
+  assign f_work_out = o_work;
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);
@@ -1933,7 +1935,17 @@ module coherence_home_completions #(
         assert (o_u_valid && o_u == $past(o_u));
       end
       if ($past(o_work_valid && !i_work_ready) && !i_fatal_stop) begin
-        assert (o_work_valid && o_work == $past(o_work));
+        if (D_DATA_LATE) begin
+          assert (o_work_valid && f_work_out.opcode == $past(f_work_out.opcode) &&
+              f_work_out.q == $past(f_work_out.q) && f_work_out.addr == $past(f_work_out.addr) &&
+              f_work_out.offset == $past(f_work_out.offset) &&
+              f_work_out.size == $past(f_work_out.size) && f_work_out.aq == $past(f_work_out.aq) &&
+              f_work_out.non_alloc == $past(f_work_out.non_alloc) &&
+              f_work_out.maintenance == $past(f_work_out.maintenance));
+          if (f_work_out.opcode == coherence_pkg::DMAWrite)
+            assert (f_work_out.mask == $past(f_work_out.mask) &&
+                f_work_out.wdata == $past(f_work_out.wdata));
+        end else assert (o_work_valid && o_work == $past(o_work));
         assert (o_work_tid == $past(o_work_tid));
         assert (o_work_buffer == $past(o_work_buffer));
         assert (o_work_error == $past(o_work_error));
@@ -1951,6 +1963,16 @@ module coherence_home_completions #(
       cover (accept_grant && grant_buffer_q == BufferBits'(ForwardBuffer));
       cover (accept_forward && accept_result);
     end
+  end
+  if (D_DATA_LATE) begin : gen_late_data_check
+    // A DMAWrite's write data and mask load on the cycle after its admission
+    // edge (coherence_home_endpoint D_DATA_LATE), so it never selects on its
+    // admission edge and never offers work until those fields have loaded.
+    always_ff @(posedge i_clk)
+      if (f_past_valid && !i_rst && !$past(i_rst) && o_work_valid &&
+          f_work_out.opcode == coherence_pkg::DMAWrite)
+        p_dma_write_waits_for_late_data :
+        assert (!($past(accept_request) && $past(free_slot_index) == work_slot_q));
   end
   if (PREFETCH_SLOTS == 0 && SLOTS >= 2) begin : gen_cmo_reader_cover
     // Slot 1 is suppressed while the older CMO in slot 0 takes its grant.

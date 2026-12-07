@@ -22,8 +22,11 @@ direct: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
 hierarchy -top fetch_provider
 script free_undefined.ys
 prep -top fetch_provider
-select -assert-count 12 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=cover %i
+# The census includes constant-disabled checks from the other mode.
+~direct: select -assert-count 14 t:$check r:FLAVOR=assert %i
+direct: select -assert-count 28 t:$check r:FLAVOR=assert %i
+~direct: select -assert-count 6 t:$check r:FLAVOR=cover %i
+direct: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

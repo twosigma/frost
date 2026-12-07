@@ -147,6 +147,8 @@ builds (`128`, `512`) are supported over JTAG loading only; SPI flash boot
 supports only scalar and default `VLEN=256` images.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
+For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
+
 ## Profiling counters
 
 `--perf-counters` includes the `mperf*` profiling counters. They are left out

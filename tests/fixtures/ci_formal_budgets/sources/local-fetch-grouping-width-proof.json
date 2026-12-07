@@ -1,0 +1,8 @@
+{
+  "local-fetch-grouping-width-proof": {
+    "description": "Successful pytest call durations for all six if_prediction_walk_past tasks (including unbounded depth-2 k-induction width_prove closing p_width_provider_held_need_word1 and width_cover) in the pinned frost image on 2026-12-04. No reuse markers were enabled; one container ran at a time.",
+    "sby_sha256": {
+      "if_prediction_walk_past": "e25dbeadf932c26b36bd79b8bc79b99fc5a66f8ef67ce3a778205e3c87d2c0e3"
+    }
+  }
+}

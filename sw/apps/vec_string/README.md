@@ -9,8 +9,12 @@ search argument use unsigned bytes; `strchr_rvv(s, 0)` returns the terminator.
 
 The bulk entries assume the first-byte checks succeeded. The original callable
 assembly symbols also perform those checks, preserving calls from assembly
-or C code that does not include the header. Memory-copy, fill, and move entries
-retain their existing vector loops.
+or C code that does not include the header. `memset_rvv` and backward
+overlapping `memmove_rvv` use e8/m8 vector loops. `memcpy_rvv` (and forward
+`memmove_rvv`) uses 64-bit word copies for naturally aligned 8-to-64-byte
+inputs, overlaps an e8/m8 vector bulk pass with a 128-byte scalar word tail
+for naturally aligned copies of at least 256 bytes, and uses the e8/m8 vector
+loop for unaligned inputs and all other sizes.
 
 The length and search routines first align their input with byte reads, then
 probe eleven naturally aligned 64-bit words. Zbb byte masks locate the first

@@ -295,13 +295,16 @@ async def test_collapsed_boundary_self_loop_eviction_requires_word1(
                 # an in-flight fill on slot 1 while keeping L0 in slot[1].
                 dut.i_branch_taken.value = 1
                 dut.i_branch_target.value = LINE_OTHER
+                dut.i_btb_update_taken.value = 0
                 phase = 1
         elif phase == 1:
             if pending_other is not None:
+                # Recover a conditional fall-through to select a complete entry.
                 # L_other is now in flight on slot 1; redirect back to PC_ENTRY_JUNK
                 # to walk sequentially to 0x8000_0ffc with realign_allowed=1.
                 dut.i_branch_taken.value = 1
                 dut.i_branch_target.value = PC_ENTRY_JUNK
+                dut.i_btb_update_taken.value = 0
                 phase = 2
         elif phase == 2:
             # Release L_other on the exact publication edge of 0x8000_0ffc so L0

@@ -22,6 +22,8 @@
 module platform_top #(
     parameter bit ASYNC_CPU_CLOCK = 1'b0,
     parameter bit CACHE_NORMAL_MEMORY = 1'b1,
+    // Number of 32-byte Normal-memory instruction-cache lines.
+    parameter int unsigned NORMAL_FETCH_LINES = 256,
     parameter logic [63:0] BOOT_ADDR = 64'd0,
     parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
     // Simulation mtime multiplier; use 1 for synthesis.
@@ -471,6 +473,7 @@ module platform_top #(
 
   cpu_top #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),

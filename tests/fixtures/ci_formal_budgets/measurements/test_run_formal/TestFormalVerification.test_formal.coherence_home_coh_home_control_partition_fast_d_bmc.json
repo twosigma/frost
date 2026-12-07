@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_fast_d_bmc]": {
+    "seconds": 949.46,
+    "source": "local-home-fast-d-followups"
+  }
+}

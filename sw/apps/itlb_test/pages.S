@@ -224,7 +224,7 @@ itlb_page_t:
      *   ddr_page_t  0x000 / 0x5E0 / 0x7E8: li a7, 139; ecall; zeros
      *   ddr_thrash  16.5 KiB of straight-line nops and a ret: run from
      *               M-mode at its physical address, it walks every L1I set
-     *               and cycles the provider's slots and victim store, so the
+     *               and overwrites the provider's 64-line direct store, so the
      *               next fetch of ddr_page_t misses all the way to L2
      *   z_s_handler the S-mode "kernel": ecall from U with state 0 is the
      *               interrupted syscall: it writes a signal frame to the

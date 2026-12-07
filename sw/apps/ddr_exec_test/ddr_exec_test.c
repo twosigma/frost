@@ -16,7 +16,7 @@
 
 /**
  * Check execution through the cached instruction path with branches, calls,
- * recursion, and a body larger than the fetch buffer. Cold and warm results
+ * recursion, and a multi-line straight-line body. Cold and warm results
  * must match the BRAM reference computations.
  */
 

@@ -40,7 +40,9 @@ module coherence_read_stream #(
     output logic [ADDR_WIDTH-1:0] o_frontier,
     output logic [STREAMS-1:0][ADDR_WIDTH-1:0] o_frontier_vec,
     output logic o_replace,
-    output logic [StreamBits-1:0] o_replace_id
+    output logic [StreamBits-1:0] o_replace_id,
+    output logic [STREAMS-1:0] o_hit_step_vec,
+    output logic o_hit_step
 );
   logic [STREAMS-1:0] seeded_q, pair_seen_q, confirmed_q;
   logic [STREAMS-1:0][ADDR_WIDTH-13:0] page_q;
@@ -144,6 +146,7 @@ module coherence_read_stream #(
     end
   end
 
+  assign o_hit_step = |o_hit_step_vec;
   assign o_replace_id = replace_idx;
   assign o_stream_id = emit_idx;
   assign o_confirmed = |confirmed_q;
@@ -165,8 +168,8 @@ module coherence_read_stream #(
     logic [7:0] cursor_plus1, cursor_demand_step, cursor_hit_step;
     wire consume_this = i_consume && o_valid && emit_idx == StreamBits'(s);
     assign advance_slot[s] = i_demand_valid && demand_adj_hit && demand_adj_idx == StreamBits'(s);
-    assign hit_advance_slot[s] = i_hit_valid && !i_demand_valid && hit_adj_hit &&
-        hit_adj_idx == StreamBits'(s);
+    assign o_hit_step_vec[s] = i_hit_valid && hit_adj_hit && hit_adj_idx == StreamBits'(s);
+    assign hit_advance_slot[s] = o_hit_step_vec[s] && !i_demand_valid;
     assign step_slot[s] = advance_slot[s] || hit_advance_slot[s];
     always_comb begin
       cursor_plus1 = cursor_q[s] + 8'd1;

@@ -1,0 +1,521 @@
+{
+  "schema_version": 2,
+  "measurements_by_vlen": {
+    "128": [
+      {
+        "kernel": "add_i32_m8_n64",
+        "scalar": 447,
+        "vector": 439
+      },
+      {
+        "kernel": "dot_i8_m4_n64",
+        "scalar": 301,
+        "vector": 262
+      },
+      {
+        "kernel": "dot_u8_m4_n64",
+        "scalar": 303,
+        "vector": 259
+      },
+      {
+        "kernel": "dot_su8_m4_n64",
+        "scalar": 352,
+        "vector": 265
+      },
+      {
+        "kernel": "memcpy_16",
+        "scalar": 104,
+        "vector": 108
+      },
+      {
+        "kernel": "memset_16",
+        "scalar": 89,
+        "vector": 118
+      },
+      {
+        "kernel": "memmove_16",
+        "scalar": 140,
+        "vector": 97
+      },
+      {
+        "kernel": "memcmp_equal_16",
+        "scalar": 170,
+        "vector": 195
+      },
+      {
+        "kernel": "strlen_16",
+        "scalar": 92,
+        "vector": 113
+      },
+      {
+        "kernel": "strchr_miss_16",
+        "scalar": 132,
+        "vector": 141
+      },
+      {
+        "kernel": "strcpy_16",
+        "scalar": 122,
+        "vector": 108
+      },
+      {
+        "kernel": "memcmp_first_16",
+        "scalar": 45,
+        "vector": 72
+      },
+      {
+        "kernel": "memcmp_last_16",
+        "scalar": 144,
+        "vector": 197
+      },
+      {
+        "kernel": "strchr_last_16",
+        "scalar": 121,
+        "vector": 96
+      },
+      {
+        "kernel": "memcpy_32",
+        "scalar": 119,
+        "vector": 78
+      },
+      {
+        "kernel": "memset_32",
+        "scalar": 72,
+        "vector": 90
+      },
+      {
+        "kernel": "memmove_32",
+        "scalar": 206,
+        "vector": 78
+      },
+      {
+        "kernel": "memcmp_equal_32",
+        "scalar": 205,
+        "vector": 224
+      },
+      {
+        "kernel": "strlen_32",
+        "scalar": 157,
+        "vector": 129
+      },
+      {
+        "kernel": "strchr_miss_32",
+        "scalar": 220,
+        "vector": 152
+      },
+      {
+        "kernel": "strcpy_32",
+        "scalar": 218,
+        "vector": 181
+      },
+      {
+        "kernel": "memcmp_first_32",
+        "scalar": 39,
+        "vector": 69
+      },
+      {
+        "kernel": "memcmp_last_32",
+        "scalar": 226,
+        "vector": 215
+      },
+      {
+        "kernel": "strchr_last_32",
+        "scalar": 196,
+        "vector": 145
+      },
+      {
+        "kernel": "memcpy_64",
+        "scalar": 101,
+        "vector": 91
+      },
+      {
+        "kernel": "memset_64",
+        "scalar": 103,
+        "vector": 86
+      },
+      {
+        "kernel": "memmove_64",
+        "scalar": 309,
+        "vector": 101
+      },
+      {
+        "kernel": "memcmp_equal_64",
+        "scalar": 382,
+        "vector": 197
+      },
+      {
+        "kernel": "strlen_64",
+        "scalar": 245,
+        "vector": 165
+      },
+      {
+        "kernel": "strchr_miss_64",
+        "scalar": 348,
+        "vector": 236
+      },
+      {
+        "kernel": "strcpy_64",
+        "scalar": 329,
+        "vector": 322
+      },
+      {
+        "kernel": "memcmp_first_64",
+        "scalar": 36,
+        "vector": 57
+      },
+      {
+        "kernel": "memcmp_last_64",
+        "scalar": 403,
+        "vector": 203
+      },
+      {
+        "kernel": "strchr_last_64",
+        "scalar": 310,
+        "vector": 239
+      }
+    ],
+    "256": [
+      {
+        "kernel": "add_i32_m8_n64",
+        "scalar": 447,
+        "vector": 287
+      },
+      {
+        "kernel": "dot_i8_m4_n64",
+        "scalar": 299,
+        "vector": 242
+      },
+      {
+        "kernel": "dot_u8_m4_n64",
+        "scalar": 303,
+        "vector": 241
+      },
+      {
+        "kernel": "dot_su8_m4_n64",
+        "scalar": 352,
+        "vector": 244
+      },
+      {
+        "kernel": "memcpy_16",
+        "scalar": 104,
+        "vector": 108
+      },
+      {
+        "kernel": "memset_16",
+        "scalar": 89,
+        "vector": 111
+      },
+      {
+        "kernel": "memmove_16",
+        "scalar": 125,
+        "vector": 97
+      },
+      {
+        "kernel": "memcmp_equal_16",
+        "scalar": 152,
+        "vector": 180
+      },
+      {
+        "kernel": "strlen_16",
+        "scalar": 92,
+        "vector": 107
+      },
+      {
+        "kernel": "strchr_miss_16",
+        "scalar": 132,
+        "vector": 141
+      },
+      {
+        "kernel": "strcpy_16",
+        "scalar": 120,
+        "vector": 104
+      },
+      {
+        "kernel": "memcmp_first_16",
+        "scalar": 70,
+        "vector": 79
+      },
+      {
+        "kernel": "memcmp_last_16",
+        "scalar": 151,
+        "vector": 240
+      },
+      {
+        "kernel": "strchr_last_16",
+        "scalar": 120,
+        "vector": 100
+      },
+      {
+        "kernel": "memcpy_32",
+        "scalar": 97,
+        "vector": 78
+      },
+      {
+        "kernel": "memset_32",
+        "scalar": 72,
+        "vector": 90
+      },
+      {
+        "kernel": "memmove_32",
+        "scalar": 198,
+        "vector": 78
+      },
+      {
+        "kernel": "memcmp_equal_32",
+        "scalar": 205,
+        "vector": 214
+      },
+      {
+        "kernel": "strlen_32",
+        "scalar": 157,
+        "vector": 129
+      },
+      {
+        "kernel": "strchr_miss_32",
+        "scalar": 220,
+        "vector": 152
+      },
+      {
+        "kernel": "strcpy_32",
+        "scalar": 212,
+        "vector": 193
+      },
+      {
+        "kernel": "memcmp_first_32",
+        "scalar": 39,
+        "vector": 59
+      },
+      {
+        "kernel": "memcmp_last_32",
+        "scalar": 213,
+        "vector": 212
+      },
+      {
+        "kernel": "strchr_last_32",
+        "scalar": 196,
+        "vector": 145
+      },
+      {
+        "kernel": "memcpy_64",
+        "scalar": 114,
+        "vector": 91
+      },
+      {
+        "kernel": "memset_64",
+        "scalar": 103,
+        "vector": 86
+      },
+      {
+        "kernel": "memmove_64",
+        "scalar": 310,
+        "vector": 101
+      },
+      {
+        "kernel": "memcmp_equal_64",
+        "scalar": 382,
+        "vector": 193
+      },
+      {
+        "kernel": "strlen_64",
+        "scalar": 245,
+        "vector": 165
+      },
+      {
+        "kernel": "strchr_miss_64",
+        "scalar": 348,
+        "vector": 236
+      },
+      {
+        "kernel": "strcpy_64",
+        "scalar": 331,
+        "vector": 322
+      },
+      {
+        "kernel": "memcmp_first_64",
+        "scalar": 36,
+        "vector": 57
+      },
+      {
+        "kernel": "memcmp_last_64",
+        "scalar": 403,
+        "vector": 199
+      },
+      {
+        "kernel": "strchr_last_64",
+        "scalar": 310,
+        "vector": 239
+      }
+    ],
+    "512": [
+      {
+        "kernel": "add_i32_m8_n64",
+        "scalar": 447,
+        "vector": 283
+      },
+      {
+        "kernel": "dot_i8_m4_n64",
+        "scalar": 299,
+        "vector": 233
+      },
+      {
+        "kernel": "dot_u8_m4_n64",
+        "scalar": 303,
+        "vector": 230
+      },
+      {
+        "kernel": "dot_su8_m4_n64",
+        "scalar": 352,
+        "vector": 236
+      },
+      {
+        "kernel": "memcpy_16",
+        "scalar": 104,
+        "vector": 97
+      },
+      {
+        "kernel": "memset_16",
+        "scalar": 89,
+        "vector": 111
+      },
+      {
+        "kernel": "memmove_16",
+        "scalar": 121,
+        "vector": 97
+      },
+      {
+        "kernel": "memcmp_equal_16",
+        "scalar": 147,
+        "vector": 180
+      },
+      {
+        "kernel": "strlen_16",
+        "scalar": 92,
+        "vector": 110
+      },
+      {
+        "kernel": "strchr_miss_16",
+        "scalar": 132,
+        "vector": 123
+      },
+      {
+        "kernel": "strcpy_16",
+        "scalar": 120,
+        "vector": 108
+      },
+      {
+        "kernel": "memcmp_first_16",
+        "scalar": 45,
+        "vector": 78
+      },
+      {
+        "kernel": "memcmp_last_16",
+        "scalar": 148,
+        "vector": 240
+      },
+      {
+        "kernel": "strchr_last_16",
+        "scalar": 133,
+        "vector": 100
+      },
+      {
+        "kernel": "memcpy_32",
+        "scalar": 97,
+        "vector": 78
+      },
+      {
+        "kernel": "memset_32",
+        "scalar": 72,
+        "vector": 96
+      },
+      {
+        "kernel": "memmove_32",
+        "scalar": 193,
+        "vector": 78
+      },
+      {
+        "kernel": "memcmp_equal_32",
+        "scalar": 205,
+        "vector": 214
+      },
+      {
+        "kernel": "strlen_32",
+        "scalar": 157,
+        "vector": 129
+      },
+      {
+        "kernel": "strchr_miss_32",
+        "scalar": 220,
+        "vector": 152
+      },
+      {
+        "kernel": "strcpy_32",
+        "scalar": 218,
+        "vector": 193
+      },
+      {
+        "kernel": "memcmp_first_32",
+        "scalar": 39,
+        "vector": 59
+      },
+      {
+        "kernel": "memcmp_last_32",
+        "scalar": 204,
+        "vector": 212
+      },
+      {
+        "kernel": "strchr_last_32",
+        "scalar": 196,
+        "vector": 145
+      },
+      {
+        "kernel": "memcpy_64",
+        "scalar": 114,
+        "vector": 91
+      },
+      {
+        "kernel": "memset_64",
+        "scalar": 103,
+        "vector": 86
+      },
+      {
+        "kernel": "memmove_64",
+        "scalar": 310,
+        "vector": 101
+      },
+      {
+        "kernel": "memcmp_equal_64",
+        "scalar": 386,
+        "vector": 190
+      },
+      {
+        "kernel": "strlen_64",
+        "scalar": 245,
+        "vector": 165
+      },
+      {
+        "kernel": "strchr_miss_64",
+        "scalar": 348,
+        "vector": 236
+      },
+      {
+        "kernel": "strcpy_64",
+        "scalar": 332,
+        "vector": 328
+      },
+      {
+        "kernel": "memcmp_first_64",
+        "scalar": 36,
+        "vector": 57
+      },
+      {
+        "kernel": "memcmp_last_64",
+        "scalar": 405,
+        "vector": 196
+      },
+      {
+        "kernel": "strchr_last_64",
+        "scalar": 310,
+        "vector": 239
+      }
+    ]
+  }
+}

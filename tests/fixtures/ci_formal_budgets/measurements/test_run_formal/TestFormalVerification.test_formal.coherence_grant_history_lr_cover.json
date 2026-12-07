@@ -1,7 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_lr_cover]": {
-    "seconds": 79.0,
-    "peak_bytes": 2079645696,
-    "source": "local-eight-record-grant-refresh"
+    "seconds": 45,
+    "source": "local-grant-history-mem",
+    "memory_peak_bytes": 793305088,
+    "observations": [
+      {
+        "seconds": 72,
+        "source": "recorded-local-grant-histories"
+      }
+    ]
   }
 }

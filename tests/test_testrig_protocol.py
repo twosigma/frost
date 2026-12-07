@@ -77,7 +77,12 @@ def test_server_ports_survive_immediate_reuse(monkeypatch: pytest.MonkeyPatch) -
             "parameter",
             r"\b((?:parameter|localparam)\s+(?:int unsigned|longint unsigned|bit|logic)"
             r"(?:\s*\[[^\]]+\])?)\s+(\w+)",
-            {"ASYNC_CPU_CLOCK", "CACHE_NORMAL_MEMORY", "BOOT_ADDR"},
+            {
+                "ASYNC_CPU_CLOCK",
+                "CACHE_NORMAL_MEMORY",
+                "NORMAL_FETCH_LINES",
+                "BOOT_ADDR",
+            },
         ),
         (
             "port",
@@ -110,7 +115,7 @@ def test_platform_interface_matches_testrig_fixture(
         interfaces.append(interface)
     production, fixture = interfaces
     # TestRIG injects instructions at reset, uses a single CPU clock, and fixes
-    # CACHE_NORMAL_MEMORY=0 on its cpu_uncached_adapter path. These controls
+    # CACHE_NORMAL_MEMORY=0 without a Normal instruction cache. These controls
     # belong to platform_top.
     for name in production_only:
         production.pop(name)

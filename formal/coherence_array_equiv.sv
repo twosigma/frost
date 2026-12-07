@@ -210,7 +210,7 @@ Rows
     if (i_rst) begin
       store_lookup_q <= 1'b0;
 `ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
-      lfsr_mirror_q <= 16'h77A1;
+      lfsr_mirror_q <= 16'h8780;
 `else
       lfsr_mirror_q <= 16'hACE1;
 `endif
@@ -218,10 +218,11 @@ Rows
       if (i_req_valid && req_ready[1])
         store_lookup_q <= i_req_no_bank && i_req_skip_data_on_hit && !(i_req_visit ||
             i_req_data_if_hit || i_req_data_if_modified || i_req_data_if_victim_modified);
-      lfsr_mirror_q <= {
-        lfsr_mirror_q[14:0],
-        lfsr_mirror_q[15] ^ lfsr_mirror_q[13] ^ lfsr_mirror_q[12] ^ lfsr_mirror_q[10]
-      };
+      if (i_update_valid && update_ready[1] && i_update_insert)
+        lfsr_mirror_q <= {
+          lfsr_mirror_q[14:0],
+          lfsr_mirror_q[15] ^ lfsr_mirror_q[13] ^ lfsr_mirror_q[12] ^ lfsr_mirror_q[10]
+        };
     end
   end
 

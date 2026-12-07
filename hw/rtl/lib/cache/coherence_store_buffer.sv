@@ -65,7 +65,7 @@ module coherence_store_buffer #(
     output logic o_ready,
     output logic o_done,
     output logic o_combined,
-    output logic [CountBits-1:0] o_count,
+    (* max_fanout = 24 *) output logic [CountBits-1:0] o_count,
     output logic [IndexBits-1:0] o_head,
     output logic [IndexBits-1:0] o_next,
     output logic [RECORDS-1:0] o_valid,

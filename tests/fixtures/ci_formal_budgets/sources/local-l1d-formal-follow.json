@@ -1,0 +1,5 @@
+{
+  "local-l1d-formal-follow": {
+    "description": "Local container runs of coh_l1d_window_q_prove and coh_l1d_stream_answer_cover via pytest tests/test_run_formal.py, recording wall time and container cgroup memory.peak."
+  }
+}

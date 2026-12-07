@@ -22,6 +22,8 @@ coh_home_control4_ultra_fast_bmc bmc4 ctl four ultra fast keepdc_opt
 coh_home_control4_ultra_fast_prove control four_ultra_fast_prove slang_ctl keepdc_opt
 coh_home_control4_ultra_fast_cover ctl_cov four_ultra_fast_cov slang_ctl keepdc_opt
 coh_home_control_fast_d_bmc fast_d_bmc fast_d_slang slang_ctl keepdc_opt
+coh_home_control64_fast_d_bmc fast_d_bmc fast_d64_slang slang_ctl keepdc_opt
+coh_home_control_partition_fast_d_bmc fast_d_bmc fast_d_part_slang slang_ctl keepdc_opt
 coh_home_fill_cover control ctl fill_covers legacy_opt
 coh_home_cmo_cover control ctl cmo_covers cmo_witness cmo_base legacy_opt
 coh_home_cmo_fast_cover control cmo_fast_ctl slang_ctl cmo_covers cmo_witness keepdc_opt
@@ -54,6 +56,8 @@ fast_d_bmc: mode bmc
 fast_d_bmc: depth 20
 fast_d_bmc: aigsmt boolector
 fast_d_bmc: timeout 2400
+fast_d64_slang: timeout 3600
+fast_d_part_slang: timeout 3600
 bmc4_cov: mode cover
 bmc4_cov: depth 21
 bmc4_cov: vcd_sim on
@@ -154,6 +158,8 @@ ultra_cov: read_slang --top coherence_home_control_harness --single-unit --no-sy
 ultra_fast: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_ULTRA_PROOF -GULTRA=1 -GPREFETCH_RESERVE=0 -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 cmo_fast_ctl: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_CMO_COVER -DCOHERENCE_HOME_CMO_FAST_COVER -DCOHERENCE_HOME_CMO_WITNESS -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 fast_d_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+fast_d64_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=64 -GWAYS=1 -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+fast_d_part_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GPREFETCH_SLOTS=1 -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 unit: chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home
 wide: chparam -set LINE_BYTES 64 -set WAYS 1 coherence_home_control_harness
 four: chparam -set WAYS 4 -set FILLS 3 -set PREFETCH_RESERVE 1 coherence_home_control_harness
@@ -187,7 +193,9 @@ fast_d_bmc: techmap
 fast_d_bmc: opt -fast -keepdc
 fast_d_bmc: setundef -anyseq
 fast_d_bmc: opt_clean
-fast_d_bmc: select -assert-count 712 t:$check r:FLAVOR=assert %i
+fast_d_slang: select -assert-count 712 t:$check r:FLAVOR=assert %i
+fast_d64_slang: select -assert-count 718 t:$check r:FLAVOR=assert %i
+fast_d_part_slang: select -assert-count 716 t:$check r:FLAVOR=assert %i
 coh_home_control_prove: select -assert-count 704 t:$check r:FLAVOR=assert %i
 coh_home_fill_cover: select -assert-count 704 t:$check r:FLAVOR=assert %i
 coh_home_cmo_cover: select -assert-count 704 t:$check r:FLAVOR=assert %i

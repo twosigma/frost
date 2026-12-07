@@ -1,0 +1,70 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+[tasks]
+coh_home_fast_d_order_fast_bmc bmc fast1
+coh_home_fast_d_order_bmc bmc fast0
+coh_home_fast_d_order_fast_cover cov fast1
+coh_home_fast_d_order_cover cov fast0
+
+[options]
+bmc: mode bmc
+bmc: depth 18
+bmc: aigsmt boolector
+bmc: timeout 2700
+cov: mode cover
+cov: depth 22
+cov: vcd_sim on
+cov: timeout 300
+
+[engines]
+bmc: abc bmc3 -g
+cov: btor btormc
+
+[script]
+fast1: read_slang --top coherence_home_fast_d_order_formal --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GFAST_TAG_LAUNCH=1 -GFAST_D=1 -GLINE_BYTES=64 -GPREFETCH_SLOTS=1 -GCOMPLETIONS=4 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_fast_d_order_formal.sv
+fast0: read_slang --top coherence_home_fast_d_order_formal --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GFAST_TAG_LAUNCH=0 -GFAST_D=1 -GLINE_BYTES=64 -GPREFETCH_SLOTS=1 -GCOMPLETIONS=4 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_fast_d_order_formal.sv
+hierarchy -top coherence_home_fast_d_order_formal
+script free_undefined.ys
+prep -flatten -top coherence_home_fast_d_order_formal
+memory_map -keepdc
+opt -keepdc
+fast1: select -assert-count 820 t:$check r:FLAVOR=assert %i
+fast0: select -assert-count 811 t:$check r:FLAVOR=assert %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
+bmc: chformal -cover -remove
+cov: chformal -assert -remove
+techmap
+opt -fast -keepdc
+setundef -anyseq
+opt_clean
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+coherence_home_fast_d_order_formal.sv
+free_undefined.ys

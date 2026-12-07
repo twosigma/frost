@@ -14,12 +14,14 @@
 
 """Prove Yosys frontend equivalence and vector FP normalization on real RTL."""
 
+import copy
 import json
 import hashlib
 import os
 import re
 import resource
 import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -60,6 +62,31 @@ LOWERING_SECONDS = 180
 PROOF_SECONDS = 420
 FRONTEND_EQUIV_SECONDS = 180
 FRONTEND_SAT_SECONDS = 600
+# A word-level comparison that runs longer, or that the stage's allowance does
+# not reach, is proved again in the second stage (prove_observations), first
+# at word level within SECOND_STAGE_WORD_SECONDS of its whole allowance.
+SAT_QUERY_SECONDS = 20
+SECOND_STAGE_SECONDS = 1200
+SECOND_STAGE_WORD_SECONDS = 120
+# The partitioned proof's allowances after extraction: collection and memory
+# mapping for each reader, ordinary equivalence and both SAT stages. A retry
+# runs within what the first attempt left of it.
+PROVE_SECONDS = (
+    4 * LOWERING_SECONDS
+    + FRONTEND_EQUIV_SECONDS
+    + FRONTEND_SAT_SECONDS
+    + SECOND_STAGE_SECONDS
+)
+# When set, no Yosys process runs past this time.monotonic() value.
+DEADLINE: float | None = None
+# A cut with more observed ports than this compares the ports of each large
+# family (names that differ only in their indices) in groups of up to
+# OBSERVATION_GROUP_BITS bits (observation_groups). The Xilinx view's
+# coherence_home observes 21,437 ports, most of them single pins of per-bit
+# LUT primitives; one query each does not fit the SAT stages' allowances.
+OBSERVATION_GROUP_THRESHOLD = 4096
+OBSERVATION_GROUP_BITS = 256
+OBSERVATION_FAMILY_MIN = 64
 MEMORY_LIMIT_BYTES = 14_000_000_000
 # These children load simulation images through file tasks or hierarchical writes.
 # Only their port declarations are needed at the proof boundary.
@@ -87,6 +114,8 @@ def run_yosys(
     log = directory / f"{name}.log"
     script.write_text("\n".join(commands) + "\n")
     started = time.monotonic()
+    if DEADLINE is not None:
+        timeout = max(1, min(timeout, round(DEADLINE - started)))
 
     def limit_memory() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
@@ -458,26 +487,55 @@ def load_cut(
             f"{frontend} instance for {case} has type {observed_name}"
         )
     model = work / f"{frontend}.json"
-    status, tail = run_yosys(
-        work,
-        f"map_{frontend}",
-        [
-            f"read_rtlil {source}",
-            "opt_clean",
-            "check -assert",
-            "memory_collect",
-            *(["memory_share -nosat -nowiden"] if not map_memories else []),
-            *(["memory_map -keepdc"] if map_memories else []),
-            "dffunmap",
-            # Memory mapping can leave undriven leaves for out-of-range read addresses.
-            "opt_expr -keepdc -undriven",
-            "opt_clean",
-            "check -assert",
-            f"write_json {model}",
-        ],
-        work,
-        LOWERING_SECONDS,
-    )
+    # A synthesis keep_hierarchy attribute on the source module would stop the
+    # miter's flatten from inlining either design.
+    read = [
+        f"read_rtlil {source}",
+        "setattr -mod -unset keep_hierarchy frost_equiv_cut",
+    ]
+    lowering = [
+        *(["memory_share -nosat -nowiden"] if not map_memories else []),
+        *(["memory_map -keepdc"] if map_memories else []),
+        "dffunmap",
+        # Memory mapping can leave undriven leaves for out-of-range read addresses.
+        "opt_expr -keepdc -undriven",
+        "opt_clean",
+        "check -assert",
+        f"write_json {model}",
+    ]
+    if map_memories:
+        status, tail = run_yosys(
+            work,
+            f"map_{frontend}",
+            [*read, "opt_clean", "check -assert", "memory_collect", *lowering],
+            work,
+            LOWERING_SECONDS,
+        )
+    else:
+        # Unpack memories before the first check: its loop analysis is
+        # quadratic in port width, and a packed word can hold 8192 bits.
+        started = time.monotonic()
+        collected = work / f"{frontend}_collected.json"
+        status, tail = run_yosys(
+            work,
+            f"collect_{frontend}",
+            [*read, "opt_clean", "memory_collect", f"write_json {collected}"],
+            work,
+            LOWERING_SECONDS,
+        )
+        if not status:
+            design = json.loads(collected.read_text())
+            unpack_memories(design["modules"]["frost_equiv_cut"])
+            collected.write_text(json.dumps(design))
+            # Both steps share one collection allowance.
+            remaining = LOWERING_SECONDS - round(time.monotonic() - started)
+            status, tail = run_yosys(
+                work,
+                f"map_{frontend}",
+                [f"read_json {collected}", "opt_clean", "check -assert", *lowering],
+                work,
+                max(remaining, 1),
+            )
     if status:
         pytest.fail(f"{case} {frontend} memory/state lowering exit {status}:\n{tail}")
     cut = json.loads(model.read_text())["modules"]["frost_equiv_cut"]
@@ -554,12 +612,16 @@ def memory_observations(module: Module, cell: dict[str, Any]) -> dict[str, list[
 
 def canonical_memory_ports(
     gold: Module, gate: Module, ref: dict[str, Any], impl: dict[str, Any]
-) -> None:
-    """Align independent ports by shared address/clock names without changing logic."""
+) -> bool:
+    """Align independent ports by shared address/clock names without changing logic.
+
+    Return whether names aligned every direction with more than one port.
+    """
     cells = (ref, impl)
     geometry = ("WIDTH", "ABITS", "SIZE", "OFFSET", "RD_PORTS", "WR_PORTS")
     if any(ref["parameters"][key] != impl["parameters"][key] for key in geometry):
-        return
+        return False
+    unaligned = []
     aliases: list[dict[int, tuple[str, int]]] = [{}, {}]
     for name in sorted(gold["netnames"].keys() & gate["netnames"].keys()):
         nets = [model["netnames"][name] for model in (gold, gate)]
@@ -579,7 +641,7 @@ def canonical_memory_ports(
 
     def keys(
         cell: dict[str, Any], names: dict[int, tuple[str, int]], prefix: str
-    ) -> list[tuple[Any, ...]] | None:
+    ) -> list[tuple[Any, ...]]:
         count = int(cell["parameters"][prefix + "_PORTS"], 2)
         field = prefix + ("_ADDR" if prefix == "RD" else "_CLK")
         width = int(cell["parameters"]["ABITS"], 2) if prefix == "RD" else 1
@@ -588,15 +650,17 @@ def canonical_memory_ports(
             signature = []
             for bit in cell["connections"][field][port * width : (port + 1) * width]:
                 if isinstance(bit, int):
-                    if bit not in names:
-                        return None
-                    signature.append(names[bit])
+                    # An internal address bit, such as another memory's read
+                    # data, still distinguishes this port from constant ones.
+                    signature.append(names.get(bit, ("!internal", 0)))
                 else:
                     signature.append(("!constant", ord(bit)))
             result.append(tuple(signature))
         return result
 
     for prefix in ("RD", "WR"):
+        if int(ref["parameters"][prefix + "_PORTS"], 2) > 1:
+            unaligned.append(prefix)
         relationships = ["RD_TRANSPARENCY_MASK", "RD_COLLISION_X_MASK"]
         relationships += (
             ["RD_WIDE_CONTINUATION"]
@@ -609,16 +673,16 @@ def canonical_memory_ports(
             for key in relationships
         ):
             continue
-        labels = [
+        lhs, rhs = (
             keys(cell, names, prefix)
             for cell, names in zip(cells, aliases, strict=True)
-        ]
-        if any(label is None for label in labels):
-            continue
-        lhs, rhs = labels
-        assert lhs is not None and rhs is not None
+        )
+        # Ports that remain indistinguishable keep their order. Any order is
+        # sound: the paired addresses, enables and write data are compared.
         if len(set(lhs)) != len(lhs) or set(lhs) != set(rhs):
             continue
+        if prefix in unaligned:
+            unaligned.remove(prefix)
         for cell, label in zip(cells, (lhs, rhs), strict=True):
             count = len(label)
             if not count:
@@ -649,15 +713,319 @@ def canonical_memory_ports(
                     for bit in bits[index * width : (index + 1) * width]
                 ]
                 cell["parameters"][parameter] = "".join(reversed(reordered))
+    return not unaligned
 
 
-def abstract_memories(gold: Module, gate: Module) -> int:
+def drop_dead_write_ports(cell: dict[str, Any]) -> None:
+    """Remove write ports whose enables are all constant zero.
+
+    Such a port never writes, so removing it with its priority, transparency
+    and collision relations leaves the memory's behavior unchanged. Native
+    read_verilog keeps a write whose enable folds to zero as a separate port
+    with an undefined address; slang merges it into a live port. Ports of a
+    wide write stay: each part takes its address and clock from the first.
+    """
+    params, connections = cell["parameters"], cell["connections"]
+    if "1" in params["WR_WIDE_CONTINUATION"]:
+        return
+    width, abits = int(params["WIDTH"], 2), int(params["ABITS"], 2)
+    ports, reads = int(params["WR_PORTS"], 2), int(params["RD_PORTS"], 2)
+    live = [
+        port
+        for port in range(ports)
+        if any(
+            bit != "0"
+            for bit in connections["WR_EN"][port * width : (port + 1) * width]
+        )
+    ]
+    if len(live) == ports:
+        return
+    for name, size in (
+        ("WR_ADDR", abits),
+        ("WR_DATA", width),
+        ("WR_EN", width),
+        ("WR_CLK", 1),
+    ):
+        bits = connections[name]
+        connections[name] = [
+            bit for port in live for bit in bits[port * size : (port + 1) * size]
+        ]
+
+    def keep(name: str, positions: list[int]) -> None:
+        bits = list(reversed(params[name]))
+        params[name] = "".join(reversed([bits[index] for index in positions]))
+
+    for name in ("WR_CLK_ENABLE", "WR_CLK_POLARITY", "WR_WIDE_CONTINUATION"):
+        keep(name, live)
+    keep("WR_PRIORITY_MASK", [port * ports + other for port in live for other in live])
+    for name in ("RD_TRANSPARENCY_MASK", "RD_COLLISION_X_MASK"):
+        keep(name, [read * ports + port for read in range(reads) for port in live])
+    params["WR_PORTS"] = format(len(live), "032b")
+
+
+def widen_addresses(cell: dict[str, Any], abits: int) -> None:
+    """Zero-extend every address port of a memory to abits.
+
+    The extension keeps each address's value, so the memory behaves the same.
+    Native read_verilog sizes address ports from the index expression, slang
+    from the array depth: axi_behavioral_memory has 30 and 24 address bits.
+    """
+    params, connections = cell["parameters"], cell["connections"]
+    width = int(params["ABITS"], 2)
+    if width >= abits:
+        return
+    for name, ports in (("RD_ADDR", "RD_PORTS"), ("WR_ADDR", "WR_PORTS")):
+        bits = connections[name]
+        connections[name] = [
+            bit
+            for port in range(int(params[ports], 2))
+            for bit in bits[port * width : (port + 1) * width] + ["0"] * (abits - width)
+        ]
+    params["ABITS"] = format(abits, "032b")
+
+
+def unpack_memories(module: Module) -> int:
+    """Give every element of a memory packed by its inner index its own word.
+
+    slang keeps a two-dimensional unpacked array as one word per outer index
+    holding every inner element: each read selects its element with $bmux and
+    each write enables one element with $demux. Native read_verilog gives each
+    element a word. fetch_provider's direct-mapped arrays hold 256 elements
+    per word. Packed word a's slot j becomes word a * K + K - 1 - j, since
+    slang puts the first element in the top slot, and every port keeps its
+    data, so the memory's state and behavior do not change. A memory with any
+    other read or write, or with clocked reads, stays as it is.
+    """
+    cells = module["cells"]
+    drivers: dict[int, tuple[str, str, int]] = {}
+    uses: dict[int, int] = {}
+    for name, cell in cells.items():
+        for port, bits in cell["connections"].items():
+            output = cell["port_directions"].get(port) == "output"
+            for index, bit in enumerate(bits):
+                if isinstance(bit, int):
+                    if output:
+                        drivers[bit] = (name, port, index)
+                    else:
+                        uses[bit] = uses.get(bit, 0) + 1
+    exposed = {
+        bit
+        for port in module["ports"].values()
+        for bit in port["bits"]
+        if isinstance(bit, int)
+    }
+    named = [bit for net in module["netnames"].values() for bit in net["bits"]]
+    next_bit = 1 + max(
+        (bit for bit in [*drivers, *uses, *exposed, *named] if isinstance(bit, int)),
+        default=1,
+    )
+
+    def driving(bits: list[Bit]) -> dict[str, Any] | None:
+        """Return the cell whose whole output Y is bits, in order."""
+        if not bits or not isinstance(bits[0], int) or bits[0] not in drivers:
+            return None
+        name = drivers[bits[0]][0]
+        driver = cells[name]
+        if driver["connections"].get("Y") != bits or any(
+            not isinstance(bit, int) or drivers.get(bit) != (name, "Y", index)
+            for index, bit in enumerate(bits)
+        ):
+            return None
+        return driver
+
+    def plan(cell: dict[str, Any]) -> tuple[Any, ...] | None:
+        params, connections = cell["parameters"], cell["connections"]
+        width, size = int(params["WIDTH"], 2), int(params["SIZE"], 2)
+        reads, writes = int(params["RD_PORTS"], 2), int(params["WR_PORTS"], 2)
+        if (
+            not reads
+            or "1" in params["OFFSET"]
+            or len(params["INIT"]) != size * width
+            or any(
+                "1" in params[key]
+                for key in (
+                    "RD_CLK_ENABLE",
+                    "RD_WIDE_CONTINUATION",
+                    "WR_WIDE_CONTINUATION",
+                    "RD_TRANSPARENCY_MASK",
+                    "RD_COLLISION_X_MASK",
+                )
+            )
+            or any(
+                set(params[key]) - {"x"}
+                for key in ("RD_ARST_VALUE", "RD_SRST_VALUE", "RD_INIT_VALUE")
+            )
+        ):
+            return None
+        element = None
+        selectors = []
+        for port in range(reads):
+            data = connections["RD_DATA"][port * width : (port + 1) * width]
+            if (
+                any(not isinstance(bit, int) for bit in data)
+                or len(set(data)) != width
+                or any(bit in exposed or uses.get(bit) != 1 for bit in data)
+            ):
+                return None
+            # Every data bit's one use is the A input of a single $bmux.
+            names = {
+                name
+                for name, other in cells.items()
+                if other["type"] == "$bmux" and other["connections"]["A"] == data
+            }
+            if len(names) != 1:
+                return None
+            (name,) = names
+            selector = cells[name]
+            shape = tuple(
+                int(selector["parameters"][key], 2) for key in ("WIDTH", "S_WIDTH")
+            )
+            if element is None:
+                element = shape
+            if shape != element or not shape[1] or shape[0] << shape[1] != width:
+                return None
+            selectors.append(name)
+        assert element is not None
+        enables = []
+        for port in range(writes):
+            enable = connections["WR_EN"][port * width : (port + 1) * width]
+            driver = driving(enable)
+            condition = None
+            if driver is not None and driver["type"] == "$mux":
+                if set(driver["connections"]["A"]) != {"0"}:
+                    return None
+                condition = driver["connections"]["S"]
+                driver = driving(driver["connections"]["B"])
+            # The enable is zero outside the slot the $demux selects.
+            if (
+                driver is None
+                or driver["type"] != "$demux"
+                or tuple(
+                    int(driver["parameters"][key], 2) for key in ("WIDTH", "S_WIDTH")
+                )
+                != element
+            ):
+                return None
+            enables.append(
+                (driver["connections"]["A"], driver["connections"]["S"], condition)
+            )
+        return element, selectors, enables
+
+    def add_cell(kind: str, connections: dict[str, list[Bit]], **params: int) -> None:
+        values = {name: format(value, "032b") for name, value in params.items()}
+        if kind == "$not":
+            values["A_SIGNED"] = "0"
+        cells[f"$frost_unpack${connections['Y'][0]}"] = {
+            "hide_name": 1,
+            "type": kind,
+            "parameters": values,
+            "attributes": {},
+            "port_directions": {
+                port: "output" if port == "Y" else "input" for port in connections
+            },
+            "connections": connections,
+        }
+
+    def fresh(width: int) -> list[Bit]:
+        nonlocal next_bit
+        next_bit += width
+        return list(range(next_bit - width, next_bit))
+
+    def element_address(select: list[Bit], address: list[Bit]) -> list[Bit]:
+        # Slot j holds element K - 1 - j: the low address bits are ~select.
+        low = fresh(len(select))
+        add_cell("$not", {"A": select, "Y": low}, A_WIDTH=len(select), Y_WIDTH=len(low))
+        return low + address
+
+    count = 0
+    for memory in [name for name, cell in cells.items() if cell["type"] == "$mem_v2"]:
+        cell = cells[memory]
+        found = plan(cell)
+        if found is None:
+            continue
+        (element, select_bits), selectors, enables = found
+        params, connections = cell["parameters"], cell["connections"]
+        width, size = int(params["WIDTH"], 2), int(params["SIZE"], 2)
+        abits = int(params["ABITS"], 2)
+        slots = 1 << select_bits
+        reads = len(selectors)
+        read_address, read_data, stale = [], [], set()
+        for port, name in enumerate(selectors):
+            selector = cells.pop(name)["connections"]
+            stale.update(selector["A"])
+            read_data += selector["Y"]
+            address = connections["RD_ADDR"][port * abits : (port + 1) * abits]
+            read_address += element_address(selector["S"], address)
+        write_address, write_data, write_enable = [], [], []
+        for port, (mask, select, condition) in enumerate(enables):
+            data = connections["WR_DATA"][port * width : (port + 1) * width]
+            if all(data[index] == data[index % element] for index in range(width)):
+                write_data += data[:element]
+            else:
+                picked = fresh(element)
+                add_cell(
+                    "$bmux",
+                    {"A": data, "S": select, "Y": picked},
+                    WIDTH=element,
+                    S_WIDTH=select_bits,
+                )
+                write_data += picked
+            if condition is None:
+                write_enable += mask
+            else:
+                gated = fresh(element)
+                add_cell(
+                    "$mux",
+                    {"A": ["0"] * element, "B": mask, "S": condition, "Y": gated},
+                    WIDTH=element,
+                )
+                write_enable += gated
+            address = connections["WR_ADDR"][port * abits : (port + 1) * abits]
+            write_address += element_address(select, address)
+        init = list(reversed(params["INIT"]))
+        flat = [
+            bit
+            for word in range(size)
+            for slot in reversed(range(slots))
+            for bit in init[
+                (word * slots + slot) * element : (word * slots + slot + 1) * element
+            ]
+        ]
+        params.update(
+            WIDTH=format(element, "032b"),
+            SIZE=format(size * slots, "032b"),
+            ABITS=format(abits + select_bits, "032b"),
+            INIT="".join(reversed(flat)),
+            **{
+                key: "x" * (reads * element)
+                for key in ("RD_ARST_VALUE", "RD_SRST_VALUE", "RD_INIT_VALUE")
+            },
+        )
+        connections.update(
+            RD_ADDR=read_address,
+            RD_DATA=read_data,
+            WR_ADDR=write_address,
+            WR_DATA=write_data,
+            WR_EN=write_enable,
+        )
+        # The packed read data no longer has a driver.
+        for net in module["netnames"].values():
+            net["bits"] = ["x" if bit in stale else bit for bit in net["bits"]]
+        count += 1
+    return count
+
+
+def abstract_memories(
+    gold: Module, gate: Module, mapped: frozenset[str] = frozenset()
+) -> dict[str, bool]:
     """Prove equal memory transactions without expanding identical array layouts.
 
     Equal initial contents and identical port semantics establish related
     memory state. Shared arbitrary read words overapproximate that state;
     comparing every read address/control and write transaction preserves the
-    relation. Layouts that differ are left for explicit state mapping.
+    relation. Layouts that differ, and the memories in mapped, are left for
+    explicit state mapping. Return each abstracted memory and whether names
+    aligned its ports; ports that names do not align keep their order.
     """
     memories = []
     for module in (gold, gate):
@@ -667,10 +1035,17 @@ def abstract_memories(gold: Module, gate: Module) -> int:
             if cell["type"] == "$mem_v2"
         }
         memories.append(found)
-    count = 0
-    for memid in sorted(memories[0].keys() & memories[1].keys()):
+    abstracted = {}
+    for memid in sorted(memories[0].keys() & memories[1].keys() - mapped):
         (gold_name, ref), (gate_name, impl) = (m[memid] for m in memories)
-        canonical_memory_ports(gold, gate, ref, impl)
+        # Normalize copies: a memory that is not abstracted keeps its own
+        # ports for state mapping.
+        ref, impl = copy.deepcopy(ref), copy.deepcopy(impl)
+        abits = max(int(cell["parameters"]["ABITS"], 2) for cell in (ref, impl))
+        for cell in (ref, impl):
+            drop_dead_write_ports(cell)
+            widen_addresses(cell, abits)
+        aligned = canonical_memory_ports(gold, gate, ref, impl)
         semantics = [
             {key: value for key, value in cell["parameters"].items() if key != "INIT"}
             for cell in (ref, impl)
@@ -683,7 +1058,7 @@ def abstract_memories(gold: Module, gate: Module) -> int:
         shapes = [{name: len(bits) for name, bits in c.items()} for c in connections]
         if shapes[0] != shapes[1]:
             raise UnsupportedModelError(f"different memory port shape: {memid}")
-        prefix = "frost_memory_" + hashlib.sha256(memid.encode()).hexdigest()[:16]
+        prefix = memory_prefix(memid)
         for module, cell in zip((gold, gate), (ref, impl), strict=True):
             connection = memory_observations(module, cell)
             reads = connection["RD_DATA"]
@@ -698,8 +1073,36 @@ def abstract_memories(gold: Module, gate: Module) -> int:
                     add_port(module, prefix + "_" + port, "output", list(bits))
         del gold["cells"][gold_name]
         del gate["cells"][gate_name]
-        count += 1
-    return count
+        abstracted[memid] = aligned
+    return abstracted
+
+
+def memory_prefix(memid: str) -> str:
+    """Name the observation ports of an abstracted memory."""
+    return "frost_memory_" + hashlib.sha256(memid.encode()).hexdigest()[:16]
+
+
+def failing_memories(work: Path, memids: list[str]) -> set[str]:
+    """Return the memories among memids whose observations a counterexample breaks."""
+    witness = work / "counterexample.json"
+    observations = work / "observations.json"
+    if not witness.exists() or not observations.exists():
+        return set()
+    names = json.loads(observations.read_text())
+    failed = set()
+    for trace in json.loads(witness.read_text()).get("signal", []):
+        if not isinstance(trace, dict):
+            continue
+        name = str(trace.get("name", "")).lstrip("\\")
+        for prefix in ("cmp_", "ok_"):
+            if name.startswith(prefix) and name[len(prefix) :] in names:
+                members = names[name[len(prefix) :]]
+                failed.update(members if isinstance(members, list) else [members])
+    return {
+        memid
+        for memid in memids
+        if any(name.startswith(memory_prefix(memid) + "_") for name in failed)
+    }
 
 
 def lower_remaining_memories(
@@ -737,14 +1140,21 @@ def lower_remaining_memories(
 
 
 def alias_packed_memories(gold: Module, gate: Module) -> None:
-    """Relate mapped ascending unpacked words that slang packs into wider words.
+    """Relate ascending unpacked words that one reader packs into wider words.
 
     These aliases propose a state relation, not an assumption about its
     correctness: initialization and every related next-state bit still prove.
     Preserve each packed element's bit order while reversing the ascending
     inner dimension, which slang places most-significant element first.
+    Mapped slang memories pack inner dimensions into each word. An array
+    assigned whole can be a single vector in either reader: slang keeps
+    async_fifo's two-entry skid array as one 136-bit register, where native
+    read_verilog makes one register per element. Native flat words can have
+    gaps where optimization removed unread words; relate the words that
+    remain.
     """
-    families = []
+    families: list[dict[str, dict[int, list[Bit]]]] = []
+    vectors: list[dict[str, list[Bit]]] = []
     for model in (gold, gate):
         groups: dict[str, dict[int, list[Bit]]] = {}
         for name, net in model["netnames"].items():
@@ -752,30 +1162,47 @@ def alias_packed_memories(gold: Module, gate: Module) -> None:
             if match and not net["hide_name"]:
                 groups.setdefault(match[1], {})[int(match[2])] = net["bits"]
         families.append(groups)
+        vectors.append(
+            {
+                name: net["bits"]
+                for name, net in model["netnames"].items()
+                if not net["hide_name"]
+            }
+        )
+    # Each candidate is (name, packed words, flat words, side of the packed
+    # words, fewest elements per packed word).
+    candidates = []
+    for name in sorted(families[0].keys() | families[1].keys()):
+        if name in families[0] and name in families[1]:
+            candidates.append((name, families[0][name], families[1][name], 0, 2))
+        elif name in families[1] and name in vectors[0] and name not in vectors[1]:
+            candidates.append((name, {0: vectors[0][name]}, families[1][name], 0, 1))
+        elif name in families[0] and name in vectors[1] and name not in vectors[0]:
+            candidates.append((name, {0: vectors[1][name]}, families[0][name], 1, 1))
     states = [flop_bits(model) for model in (gold, gate)]
-    for name in sorted(families[0].keys() & families[1].keys()):
-        packed, flat = (groups[name] for groups in families)
-        if any(set(words) != set(range(len(words))) for words in (packed, flat)):
+    for name, packed, flat, side, fewest in candidates:
+        if set(packed) != set(range(len(packed))):
             continue
-        width = len(flat[0])
+        present = sorted(flat)
+        width = len(flat[present[0]])
         entries, remainder = divmod(len(packed[0]), width)
         if (
             remainder
-            or entries <= 1
-            or len(flat) != len(packed) * entries
+            or entries < fewest
+            or present[-1] >= len(packed) * entries
             or any(len(word) != width for word in flat.values())
             or any(len(word) != width * entries for word in packed.values())
         ):
             continue
-        orders = [
-            [
-                bit
-                for index in range(len(packed))
-                for element in reversed(range(entries))
-                for bit in packed[index][element * width : (element + 1) * width]
-            ],
-            [bit for index in range(len(flat)) for bit in flat[index]],
+        # Flat word i is element i % entries of packed word i // entries.
+        packed_order = [
+            bit
+            for index in present
+            for element in [entries - 1 - index % entries]
+            for bit in packed[index // entries][element * width : (element + 1) * width]
         ]
+        flat_order = [bit for index in present for bit in flat[index]]
+        orders = [packed_order, flat_order] if side == 0 else [flat_order, packed_order]
         if any(
             len(set(bits)) != len(bits) or any(bit not in state for bit in bits)
             for bits, state in zip(orders, states, strict=True)
@@ -824,11 +1251,506 @@ def check_interface(gold: Module, gate: Module) -> int:
     return output_bits
 
 
+# Check and merge a flattened comparison netlist and add explicit
+# undefined-bit tracking, before a SAT stage selects its comparisons.
+MITER_PASSES = (
+    "check -assert",
+    "select -assert-none t:$assert t:$assume t:$check t:$any*",
+    "select -assert-none t:$mem* t:$ff t:$*dff* t:$*latch* t:$sr",
+    "opt_merge -keepdc",
+    "opt_expr -keepdc",
+    "opt_clean",
+    "xprop -required -formal -assume-def-inputs",
+    "setattr -unset keep",
+    "opt_expr -keepdc",
+    "opt_merge -keepdc",
+    "opt_clean -purge",
+)
+# Build the transition miter of two observation models.
+MITER_COMMANDS = (
+    "miter -equiv -flatten -make_outcmp -ignore_gold_x gold gate miter",
+    "hierarchy -top miter",
+    *MITER_PASSES,
+)
+
+
+def comparison_queries(
+    targets: list[str],
+    witness: Path,
+    timeout: int | None = None,
+    *,
+    prefix: str = "cmp_",
+    module: str = "miter",
+) -> list[str]:
+    """Prove each comparison on its complete input cone and defined inputs."""
+    verify = f"-timeout {timeout} -verify-no-timeout" if timeout else "-verify"
+    queries = []
+    for target in targets:
+        comparison = prefix + target
+        queries += [
+            f"select -assert-count 1 {module}/w:{comparison}",
+            f"select -set cone {module}/w:{comparison} %ci* {module}/t:$assume %u %ci*",
+            f"sat {verify} -prove {comparison} 1 -set-assumes "
+            f"-show-inputs -show {comparison} -dump_json {witness} @cone",
+        ]
+    return queries
+
+
+def sat_outcomes(log: Path, prefix: str = "cmp_") -> dict[str, str]:
+    """Read each comparison's result; a timed-out or interrupted one stays open."""
+    constraint = re.compile(rf"Import proof-constraint: \\{re.escape(prefix)}(\S+) = ")
+    outcomes: dict[str, str] = {}
+    current = None
+    with log.open(errors="replace") as lines:
+        for line in lines:
+            if match := constraint.search(line):
+                current = match[1]
+                outcomes[current] = "open"
+            elif current and "SAT proof finished - no model found: SUCCESS!" in line:
+                outcomes[current], current = "pass", None
+            elif current and "SAT proof finished - model found: FAIL!" in line:
+                outcomes[current], current = "fail", None
+            elif line.startswith("Import proof-constraint: "):
+                current = None
+    return outcomes
+
+
+def bit_level_cones(outputs: list[str], module: str) -> list[str]:
+    """Keep only the outputs' combined input cones, mapped to simplified gates.
+
+    Constant shift and select amounts fold at the bit level, and ABC merges
+    functionally equivalent nodes, before the per-output SAT queries.
+    """
+    selection = [f"select -set cone {module}/w:{outputs[0]}"]
+    selection += [
+        f"select -set cone @cone {module}/w:{output} %u" for output in outputs[1:]
+    ]
+    return [
+        *selection,
+        f"select -set cone @cone %ci* {module}/t:$assume %u %ci*",
+        "delete @cone %n",
+        "opt_clean -purge",
+        "techmap",
+        "opt -fast -keepdc -noff",
+        "abc -g simple",
+        "opt_clean",
+        "check -assert",
+    ]
+
+
+# Cells whose output can be defined while an input is undefined. Giving such
+# an input a value can change the output, so a gate with one is not refined.
+UNDEFINED_OBSERVERS = {"$eqx", "$nex", "$bweqx"}
+
+
+def second_stage_checks(model: Module, targets: list[str]) -> Module:
+    """Check the gate's undefined bits and a refined gate's values in one netlist.
+
+    The module instantiates gold, gate and gate_refined on shared inputs.
+    Output ok_<group> is 1 when every bit of the group is undefined in gold or
+    defined in the gate. Output cmp_<group> compares gold with gate_refined
+    as miter -ignore_gold_x compares gold with the gate.
+    """
+    ports: dict[str, Any] = {}
+    netnames: dict[str, Any] = {}
+    cells: dict[str, Any] = {}
+    next_bit = 2
+
+    def fresh(width: int) -> list[Bit]:
+        nonlocal next_bit
+        next_bit += width
+        return list(range(next_bit - width, next_bit))
+
+    def cell(kind: str, connections: dict[str, list[Bit]], **widths: int) -> list[Bit]:
+        output = connections["Y"]
+        parameters = {name: format(value, "032b") for name, value in widths.items()}
+        parameters.update(
+            (name.replace("WIDTH", "SIGNED"), "0")
+            for name in widths
+            if name in ("A_WIDTH", "B_WIDTH")
+        )
+        cells[f"$frost_second_stage${len(cells)}"] = {
+            "hide_name": 1,
+            "type": kind,
+            "parameters": parameters,
+            "attributes": {},
+            "port_directions": {
+                port: "output" if port == "Y" else "input" for port in connections
+            },
+            "connections": connections,
+        }
+        return output
+
+    def undefined(bits: list[Bit]) -> list[Bit]:
+        return [
+            flag
+            for bit in bits
+            for flag in cell(
+                "$eqx",
+                {"A": [bit], "B": ["x"], "Y": fresh(1)},
+                A_WIDTH=1,
+                B_WIDTH=1,
+                Y_WIDTH=1,
+            )
+        ]
+
+    def output(name: str, bits: list[Bit]) -> None:
+        ports[name] = {"direction": "output", "bits": bits}
+        netnames[name] = {"hide_name": 0, "bits": bits, "attributes": {}}
+
+    inputs = {}
+    for name, port in model["ports"].items():
+        if port["direction"] == "input":
+            inputs[name] = fresh(len(port["bits"]))
+            ports[name] = {"direction": "input", "bits": inputs[name]}
+            netnames[name] = {"hide_name": 0, "bits": inputs[name], "attributes": {}}
+    results = {}
+    for instance in ("gold", "gate", "gate_refined"):
+        connections = dict(inputs)
+        for name, port in model["ports"].items():
+            if port["direction"] == "output":
+                connections[name] = fresh(len(port["bits"]))
+        cells[instance] = {
+            "hide_name": 0,
+            "type": instance,
+            "parameters": {},
+            "attributes": {},
+            "port_directions": {
+                name: model["ports"][name]["direction"] for name in connections
+            },
+            "connections": connections,
+        }
+        results[instance] = connections
+    for target in targets:
+        gold, gate, refined = (results[name][target] for name in results)
+        width = len(gold)
+        gold_x = undefined(gold)
+        defined = cell(
+            "$not",
+            {"A": undefined(gate), "Y": fresh(width)},
+            A_WIDTH=width,
+            Y_WIDTH=width,
+        )
+        allowed = cell(
+            "$or",
+            {"A": gold_x, "B": defined, "Y": fresh(width)},
+            A_WIDTH=width,
+            B_WIDTH=width,
+            Y_WIDTH=width,
+        )
+        output(
+            "ok_" + target,
+            cell(
+                "$reduce_and", {"A": allowed, "Y": fresh(1)}, A_WIDTH=width, Y_WIDTH=1
+            ),
+        )
+        masked = [
+            cell(
+                "$or",
+                {"A": bits, "B": gold_x, "Y": fresh(width)},
+                A_WIDTH=width,
+                B_WIDTH=width,
+                Y_WIDTH=width,
+            )
+            for bits in (gold, refined)
+        ]
+        output(
+            "cmp_" + target,
+            cell(
+                "$eqx",
+                {"A": masked[0], "B": masked[1], "Y": fresh(1)},
+                A_WIDTH=width,
+                B_WIDTH=width,
+                Y_WIDTH=1,
+            ),
+        )
+    return {"attributes": {}, "ports": ports, "cells": cells, "netnames": netnames}
+
+
+def observation_groups(widths: dict[str, int]) -> list[list[str]]:
+    """Group observed ports, given their widths, for the SAT comparisons.
+
+    Each port is its own group unless the cut has more than
+    OBSERVATION_GROUP_THRESHOLD of them. Then the ports of a family with more
+    than OBSERVATION_FAMILY_MIN members, names that differ only in their
+    indices, are combined in name order into groups of up to
+    OBSERVATION_GROUP_BITS bits. Comparing a group's concatenation is the
+    conjunction of comparing its ports.
+    """
+    names = sorted(widths)
+    if len(names) <= OBSERVATION_GROUP_THRESHOLD:
+        return [[name] for name in names]
+    families: dict[str, list[str]] = {}
+    for name in names:
+        families.setdefault(re.sub(r"\[\d+\]", "[]", name), []).append(name)
+    groups: list[list[str]] = []
+    for members in families.values():
+        if len(members) <= OBSERVATION_FAMILY_MIN:
+            groups.extend([name] for name in members)
+            continue
+        current: list[str] = []
+        width = 0
+        for name in members:
+            if current and width + widths[name] > OBSERVATION_GROUP_BITS:
+                groups.append(current)
+                current, width = [], 0
+            current.append(name)
+            width += widths[name]
+        groups.append(current)
+    return sorted(groups)
+
+
+def prove_observations(work: Path, case: str, gold: Module, gate: Module) -> None:
+    """Prove every output and next-state group with complete input cones.
+
+    A cut with very many observed ports compares the ports of each large family
+    in groups (observation_groups); observations.json lists each group's ports.
+    Word-level SAT retains the small shared arithmetic structure and proves
+    most groups quickly. Groups that exceed their query limit, or that the
+    stage's allowance does not reach, are proved again in two parts on one
+    netlist. The gate must be defined wherever gold is, and a refinement of
+    the gate, with each undefined mux input and constant given a defined
+    value, must equal gold wherever gold is defined. Together these are the
+    word-level comparison: where the gate is defined, every refinement has its
+    value. That needs every gate cell to propagate undefined values, so a gate
+    that observes them is compared unrefined. The refined gate loses the
+    undefined values that native read_verilog gives function results outside
+    the branch that calls them, which kept eth10g_mac_rx's CRC chains from
+    matching slang's; word-level queries prove those parts. Parts still open
+    use the same netlist reduced to the parts' combined cones at the bit
+    level: constant shift and select amounts fold, and ABC merges
+    functionally equivalent nodes before the same queries. Every part must
+    report a completed proof.
+    """
+    observations: dict[str, str | list[str]] = {}
+    widths = {
+        name: len(port["bits"])
+        for name, port in gold["ports"].items()
+        if port["direction"] == "output"
+    }
+    for index, group in enumerate(observation_groups(widths)):
+        target = f"frost_observe_{index}"
+        observations[target] = group[0] if len(group) == 1 else group
+        for model in (gold, gate):
+            bits = [bit for name in group for bit in model["ports"].pop(name)["bits"]]
+            add_port(model, target, "output", bits)
+    (work / "observations.json").write_text(json.dumps(observations, indent=2) + "\n")
+    sat_models = work / "sat_models.json"
+    sat_models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
+    witness = work / "counterexample.json"
+    status, tail = run_yosys(
+        work,
+        "sat_fallback",
+        [
+            f"read_json {sat_models}",
+            *MITER_COMMANDS,
+            *comparison_queries(list(observations), witness, SAT_QUERY_SECONDS),
+        ],
+        work,
+        FRONTEND_SAT_SECONDS,
+    )
+    outcomes = sat_outcomes(work / "sat_fallback.log")
+    if "fail" in outcomes.values() or status not in (0, 124):
+        pytest.fail(
+            f"{case}: unproven transition equivalence; SAT exit {status} "
+            f"({work}):\n{tail}"
+        )
+    remaining = [target for target in observations if outcomes.get(target) != "pass"]
+    if not remaining:
+        return
+    checks = work / "second_stage.json"
+    checks.write_text(
+        json.dumps(
+            {
+                "modules": {
+                    "gold": gold,
+                    "gate": gate,
+                    "frost_second_stage": second_stage_checks(gold, remaining),
+                }
+            }
+        )
+    )
+    refine = not any(
+        cell["type"] in UNDEFINED_OBSERVERS for cell in gate["cells"].values()
+    )
+    top = "frost_second_stage"
+    netlist = [
+        f"read_json {checks}",
+        "copy gate gate_refined",
+        # Refine the copy's undefined values; gold and the gate keep theirs.
+        *(
+            ["opt_expr -mux_undef gate_refined", "setundef -zero gate_refined"]
+            if refine
+            else []
+        ),
+        f"hierarchy -top {top}",
+        "flatten",
+        f"hierarchy -top {top}",
+        # The passes of the comparison miter, which flattens the same way.
+        "opt_expr -keepdc -undriven",
+        "opt_clean",
+        *MITER_PASSES,
+    ]
+    parts = {prefix: remaining for prefix in ("ok_", "cmp_")}
+    started = time.monotonic()
+    for name, timeout, limit in (
+        ("sat_second", SAT_QUERY_SECONDS, SECOND_STAGE_WORD_SECONDS),
+        ("sat_bitlevel", None, SECOND_STAGE_SECONDS),
+    ):
+        limit = min(limit, SECOND_STAGE_SECONDS - round(time.monotonic() - started))
+        if timeout and limit <= 0:
+            continue
+        queries = [
+            query
+            for prefix, targets in parts.items()
+            for query in comparison_queries(
+                targets, witness, timeout, prefix=prefix, module=top
+            )
+        ]
+        if timeout is None:
+            outputs = [prefix + target for prefix in parts for target in parts[prefix]]
+            queries = [*bit_level_cones(outputs, top), *queries]
+        status, tail = run_yosys(
+            work,
+            name,
+            [*netlist, *queries],
+            work,
+            max(limit, 1),
+        )
+        proven = {
+            prefix: sat_outcomes(work / f"{name}.log", prefix) for prefix in parts
+        }
+        if (
+            status not in ((0, 124) if timeout else (0,))
+            or any("fail" in outcomes.values() for outcomes in proven.values())
+            or (
+                timeout is None
+                and any(
+                    proven[prefix].get(target) != "pass"
+                    for prefix, targets in parts.items()
+                    for target in targets
+                )
+            )
+        ):
+            level = "word-level" if timeout else "bit-level"
+            pytest.fail(
+                f"{case}: unproven transition equivalence; {level} second-stage SAT "
+                f"exit {status} ({work}):\n{tail}"
+            )
+        parts = {
+            prefix: [
+                target for target in targets if proven[prefix].get(target) != "pass"
+            ]
+            for prefix, targets in parts.items()
+        }
+        parts = {prefix: targets for prefix, targets in parts.items() if targets}
+        if not parts:
+            return
+
+
 def _logged_frontends(log: Path) -> set[str]:
     """Read the frontend execution headers from this Yosys invocation."""
     header = re.compile(r"^(?:\d+\.)+ Executing ([\w-]+) frontend[.:]")
     with log.open(errors="replace") as lines:
         return {match[1] for line in lines if (match := header.match(line))}
+
+
+def prove_partitioned(
+    directory: Path, work: Path, case: str, module_name: str | None
+) -> None:
+    """Prove the transition with memories abstracted, retrying once if needed.
+
+    Ports that names do not align keep their order, so the readers can list
+    them differently: fetch_parcel_queue reads each bank's row and next row,
+    which slang lists bank by bank and native read_verilog statement by
+    statement. When a counterexample breaks such a memory's port comparisons,
+    the proof runs once more with that memory mapped to explicit state, within
+    the time the first attempt left.
+    """
+    global DEADLINE
+    started = time.monotonic()
+    abstracted: dict[str, bool] = {}
+    work.mkdir()
+    try:
+        prove_transition(directory, work, case, module_name, frozenset(), abstracted)
+        return
+    except pytest.fail.Exception:
+        unaligned = [memid for memid, aligned in abstracted.items() if not aligned]
+        mapped = frozenset(failing_memories(work, unaligned))
+        if not mapped:
+            raise
+    first = work.with_name(work.name + ".abstracted")
+    shutil.rmtree(first, ignore_errors=True)
+    work.rename(first)
+    work.mkdir()
+    DEADLINE = started + PROVE_SECONDS
+    try:
+        prove_transition(directory, work, case, module_name, mapped, {})
+    finally:
+        DEADLINE = None
+
+
+def prove_transition(
+    directory: Path,
+    work: Path,
+    case: str,
+    module_name: str | None,
+    mapped: frozenset[str],
+    abstracted: dict[str, bool],
+) -> None:
+    """Prove one partitioned transition; record the memories it abstracted."""
+    routes = ("slang", "native")
+    gold, gate = (
+        load_cut(directory, work, route, case, module_name, map_memories=False)
+        for route in routes
+    )
+    abstracted.update(abstract_memories(gold, gate, mapped))
+    gold, gate = (
+        lower_remaining_memories(model, work, route, module_name or case)
+        for model, route in zip((gold, gate), routes, strict=True)
+    )
+    alias_packed_memories(gold, gate)
+    output_bits = check_interface(gold, gate)
+    state_bits, _, _ = paired_transition(gold, gate)
+    # Keep the same complete transition assertion, but do not group every
+    # unrelated register into one SAT query in equiv_simple.
+    for model in (gold, gate):
+        data = model["ports"].pop("frost_state_d", None)
+        if data is not None:
+            del model["netnames"]["frost_state_d"]
+            for start in range(0, len(data["bits"]), 32):
+                add_port(
+                    model,
+                    f"frost_state_d_{start}",
+                    "output",
+                    data["bits"][start : start + 32],
+                )
+    models = work / "transition.json"
+    models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
+    status, tail = run_yosys(
+        work,
+        "prove",
+        [
+            f"read_json {models}",
+            "equiv_make gold gate equiv",
+            "hierarchy -top equiv",
+            "check -assert",
+            "equiv_simple -undef",
+            "equiv_status -assert",
+        ],
+        work,
+        FRONTEND_EQUIV_SECONDS,
+    )
+    if status or "Equivalence successfully proven!" not in tail:
+        if status not in (1, 124) or (status == 1 and "unproven" not in tail):
+            pytest.fail(
+                f"{case}: transition equivalence exit {status} ({work}):\n{tail}"
+            )
+        # Internal named wires can differ while every observable output
+        # and next-state bit agrees. Check the complete transition miter
+        # directly before rejecting such a case.
+        prove_observations(work, case, gold, gate)
+    print(f"{case}: {output_bits} output bits, {state_bits} paired state bits")
 
 
 def prove(
@@ -850,124 +1772,19 @@ def prove(
             )
 
     work = directory / case
+    if partitioned:
+        prove_partitioned(directory, work, case, module_name)
+        return
     work.mkdir()
     gold, gate = (
-        load_cut(
-            directory, work, route, case, module_name, map_memories=not partitioned
-        )
+        load_cut(directory, work, route, case, module_name, map_memories=True)
         for route in routes
     )
-    if partitioned:
-        abstract_memories(gold, gate)
-        gold, gate = (
-            lower_remaining_memories(model, work, route, module_name or case)
-            for model, route in zip((gold, gate), routes, strict=True)
-        )
-        alias_packed_memories(gold, gate)
     output_bits = check_interface(gold, gate)
     state_bits, gold_free, gate_free = paired_transition(gold, gate)
-    if partitioned:
-        # Keep the same complete transition assertion, but do not group every
-        # unrelated register into one SAT query in equiv_simple.
-        for model in (gold, gate):
-            data = model["ports"].pop("frost_state_d", None)
-            if data is not None:
-                del model["netnames"]["frost_state_d"]
-                for start in range(0, len(data["bits"]), 32):
-                    add_port(
-                        model,
-                        f"frost_state_d_{start}",
-                        "output",
-                        data["bits"][start : start + 32],
-                    )
     models = work / "transition.json"
     witness = work / "counterexample.json"
     models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
-    if partitioned:
-        status, tail = run_yosys(
-            work,
-            "prove",
-            [
-                f"read_json {models}",
-                "equiv_make gold gate equiv",
-                "hierarchy -top equiv",
-                "check -assert",
-                "equiv_simple -undef",
-                "equiv_status -assert",
-            ],
-            work,
-            FRONTEND_EQUIV_SECONDS,
-        )
-        if status or "Equivalence successfully proven!" not in tail:
-            if status not in (1, 124) or (status == 1 and "unproven" not in tail):
-                pytest.fail(
-                    f"{case}: transition equivalence exit {status} ({work}):\n{tail}"
-                )
-            # Internal named wires can differ while every observable output
-            # and next-state bit agrees. Check the complete transition miter
-            # directly before rejecting such a case. Avoid Boolean mapping:
-            # word-level SAT retains the small shared arithmetic structure.
-            observations = {}
-            for index, name in enumerate(
-                name
-                for name, port in sorted(gold["ports"].items())
-                if port["direction"] == "output"
-            ):
-                target = f"frost_observe_{index}"
-                observations[target] = name
-                for model in (gold, gate):
-                    port = model["ports"].pop(name)
-                    add_port(model, target, "output", port["bits"])
-            (work / "observations.json").write_text(
-                json.dumps(observations, indent=2) + "\n"
-            )
-            sat_models = work / "sat_models.json"
-            sat_models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
-            queries = []
-            for target in observations:
-                comparison = "cmp_" + target
-                queries += [
-                    f"select -assert-count 1 miter/w:{comparison}",
-                    f"select -set cone miter/w:{comparison} %ci* "
-                    "miter/t:$assume %u %ci*",
-                    f"sat -verify -prove {comparison} 1 -set-assumes "
-                    f"-show-inputs -show {comparison} -dump_json {witness} @cone",
-                ]
-            fallback_status, fallback_tail = run_yosys(
-                work,
-                "sat_fallback",
-                [
-                    f"read_json {sat_models}",
-                    "miter -equiv -flatten -make_outcmp -ignore_gold_x gold gate miter",
-                    "hierarchy -top miter",
-                    "check -assert",
-                    "select -assert-none t:$assert t:$assume t:$check t:$any*",
-                    "select -assert-none t:$mem* t:$ff t:$*dff* t:$*latch* t:$sr",
-                    "opt_merge -keepdc",
-                    "opt_expr -keepdc",
-                    "opt_clean",
-                    "xprop -required -formal -assume-def-inputs",
-                    "setattr -unset keep",
-                    "opt_expr -keepdc",
-                    "opt_merge -keepdc",
-                    "opt_clean -purge",
-                    *queries,
-                ],
-                work,
-                FRONTEND_SAT_SECONDS,
-            )
-            with (work / "sat_fallback.log").open() as proof_log:
-                successes = sum(
-                    "SAT proof finished - no model found: SUCCESS!" in line
-                    for line in proof_log
-                )
-            if fallback_status or successes != len(observations):
-                pytest.fail(
-                    f"{case}: unproven transition equivalence; SAT exit "
-                    f"{fallback_status} ({work}):\n{fallback_tail}"
-                )
-        print(f"{case}: {output_bits} output bits, {state_bits} paired state bits")
-        return
     status, tail = run_yosys(
         work,
         "prove",

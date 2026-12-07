@@ -319,6 +319,20 @@ module frost_hart #(
     assign debug_fetch_invalidate = 1'b0;
   end
 
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (!i_rst && o_dbg_go_taken) begin
+      p_debug_go_uses_normal_memory :
+      assert (riscv_pkg::pma_fetch_ok(
+          riscv_pkg::XLEN'(debug_go_addr)
+      ) && !riscv_pkg::pma_cached_ok(
+          riscv_pkg::XLEN'(debug_go_addr)
+      ))
+      else $error("frost_hart: debug GO target must be executable uncached Normal memory");
+    end
+  end
+`endif
+
   // Zicbom requests from the store queue to the hart cache's requester.
   logic cmo_valid, cmo_ready, cmo_done;
   riscv_pkg::cmo_kind_e cmo_kind;
@@ -691,7 +705,8 @@ module frost_hart #(
   fetch_provider #(
       .LINE_BYTES(32),
       .LINE_ID_BITS(4),
-      .VICTIM_LINES(6),
+      .VICTIM_LINES(64),
+      .DIRECT_LOOKUP(1'b1),
       .ENABLE_RESPONSE_ERRORS(1'b1),
       .CACHED_PROVIDER(1'b1)
   ) cached_fetch (

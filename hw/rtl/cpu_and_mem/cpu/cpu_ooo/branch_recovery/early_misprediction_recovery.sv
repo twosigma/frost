@@ -22,7 +22,8 @@
  * branch resolves instead of waiting for the branch to reach the ROB head:
  *   cycle N   : capture the mispredicting branch's redirect/BTB/checkpoint data;
  *   cycle N+1 : early_mispredict_active -> front-end redirect + RAT restore,
- *               with dispatch and issue held (early_backend_recovery_hold);
+ *               with dispatch and issue held (o_backend_recovery_hold, which
+ *               also carries a sampled fatal stop);
  *   cycle N+2 : early_backend_recovery_pending -> backend partial flush.
  * A JALR (indirect jump, indirect call or return) recovers here too when
  * riscv_pkg::EarlyJalrRecovery is set: its redirect is its resolved target,

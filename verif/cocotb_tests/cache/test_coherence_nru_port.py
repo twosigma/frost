@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check per-way NRU hit-port touches beside controller no-op writes."""
+"""Check NRU insertion sampling and hit-port touches beside no-op writes."""
 
 from typing import Any
 
@@ -149,6 +149,33 @@ class NruPortArray:
             f"set {set_idx} way {way} load touch was dropped: "
             f"miss picked victim way {victim}, expected {expected_victim}"
         )
+
+
+@cocotb.test()
+async def insertion_order_ignores_idle_cycles(dut: Any) -> None:
+    """Keep replacement choices and data identical when only idle gaps change."""
+    traces: list[list[tuple[int, int, int]]] = []
+    for padded in (False, True):
+        arr = NruPortArray(dut)
+        await arr.reset()
+        await arr.drive(i_req_no_touch=1, i_req_data_if_hit=1)
+        trace = []
+        for index in range(1024):
+            for _ in range((index * 5 + 3) % 19 if padded else 0):
+                await arr.tick()
+            address = arr.addr(index % arr.sets, 1 + index // arr.sets)
+            hit, way, state = await arr.lookup(address)
+            trace.append((hit, way, state))
+            value = 0x13579BDF00000000 | index
+            await arr.write_line(address, way, data=value, insert=1)
+            assert await arr.lookup(address, skip=False, no_bank=False) == (
+                1,
+                way,
+                3,
+            )
+            assert arr.get("o_resp_data") == value
+        traces.append(trace)
+    assert traces[0] == traces[1], "replacement choices depend on idle cycles"
 
 
 @cocotb.test()

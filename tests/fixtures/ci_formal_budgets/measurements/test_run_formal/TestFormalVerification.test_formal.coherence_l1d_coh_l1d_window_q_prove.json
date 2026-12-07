@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_window_q_prove]": {
+    "seconds": 46.57,
+    "source": "local-l1d-formal-follow",
+    "memory_peak_bytes": 405913600,
+    "as_run_allowance_seconds": 600
+  }
+}

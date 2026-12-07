@@ -154,8 +154,8 @@ bits wide. Cached accesses have variable latency, and L1 hits proceed while
 misses are pending. The L1D, the page-table walker, the L1I, and DMA send
 their requests to the L2's coherence home, which orders them by 32-byte
 sector. DMA and page-table walks see dirty L1D data without software cache
-maintenance. Code fetched from DDR passes through a buffer of two active
-lines and six victim lines in front of the L1I. See the
+maintenance. Code fetched from DDR passes through a 64-line direct-mapped
+store with two fill engines in front of the L1I. See the
 [cache guide](lib/cache/README.md).
 
 `fence.i` drains stores through L1D installation, waits for instruction-copy

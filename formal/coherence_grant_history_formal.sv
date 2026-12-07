@@ -52,10 +52,14 @@ module coherence_grant_history_formal #(
   // Controller observation values follow phase_t and operation_t in the L1D.
   localparam logic [3:0] PhaseLookupWait = 2, PhaseFreeze = 4, PhaseUpdate = 5;
   localparam logic [3:0] OpGrant = 2, OpLookahead = 8, OpTwin = 9;
+  // Under the one-way, 512-byte home's L2 set hash (bits 9, 10, 11 XOR into
+  // 8, 7, 6; bits 9-12 into 8-5 for 32-byte lines), keep Warm's sets apart
+  // from Head, Spacer and Pair, keep Pair at Head + 128 in one 4 KiB page, and
+  // fold Spacer (Head ^ 0x480) onto Head's hashed set, apart from Pair's.
   localparam logic [31:0] Warm = 32'h80000000;
-  localparam logic [31:0] Head = 32'h80000840;
-  localparam logic [31:0] Spacer = 32'h80000c40;
-  localparam logic [31:0] Pair = 32'h800008c0;
+  localparam logic [31:0] Head = 32'h80002040;
+  localparam logic [31:0] Spacer = 32'h800024c0;
+  localparam logic [31:0] Pair = 32'h800020c0;
   logic past_q = 0;
   wire  rst = !past_q;
   // Capture arbitrary primary inputs on reset so choices stay fixed in every frontend.

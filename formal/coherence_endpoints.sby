@@ -24,6 +24,8 @@ request_equiv_wide_ptw equiv proof equiv_wide ptw
 request_equiv_cover equiv reach
 home_prove home proof
 home_cover home reach
+home_late_prove home proof late
+home_late_cover home reach late
 put_prove put proof
 put_cover put reach
 put_slot1_prove put put_slot1 proof
@@ -67,6 +69,7 @@ layout: hierarchy -top coherence_endpoints_test_harness
 layout: script free_undefined.ys
 layout: prep -top coherence_endpoints_test_harness
 wide: chparam -set ADDR_WIDTH 56 -set L2_NUM_MSHR 16 coherence_home_endpoint
+late: chparam -set D_DATA_LATE 1 coherence_home_endpoint
 request: hierarchy -top coherence_request_endpoint
 request: script free_undefined.ys
 request: prep -top coherence_request_endpoint
@@ -93,10 +96,14 @@ equiv: select -assert-count 3 t:$check r:FLAVOR=cover %i
 home_prove: select -assert-count 38 t:$check r:FLAVOR=assert %i
 home_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
 home_wide: select -assert-count 38 t:$check r:FLAVOR=assert %i
+home_late_prove: select -assert-count 39 t:$check r:FLAVOR=assert %i
+home_late_cover: select -assert-count 39 t:$check r:FLAVOR=assert %i
 home_prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
 home_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 put: select -assert-count 2 t:$check r:FLAVOR=cover %i
 home_wide: select -assert-count 2 t:$check r:FLAVOR=cover %i
+home_late_prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
+home_late_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 put: select -assert-count 7 t:$check r:FLAVOR=assert %i
 channel_prove: select -assert-count 4 t:$check r:FLAVOR=assert %i
 channel_cover: select -assert-count 4 t:$check r:FLAVOR=assert %i

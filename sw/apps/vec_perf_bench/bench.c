@@ -128,3 +128,8 @@ unsigned bench_failures(void)
 {
     return failures;
 }
+
+__asm__(".globl vperf_measure\n.set vperf_measure, measure\n"
+        ".globl vperf_pair_id\n.set vperf_pair_id, pair_id\n"
+        ".globl vperf_failures\n.set vperf_failures, failures\n"
+        ".globl vperf_reference\n.set vperf_reference, reference\n");

@@ -68,6 +68,7 @@ sw_ddr.txt
 sw_ddr.bin
 sw_imem_*.mem
 sw/apps/*/sw.S
+sw/apps/vec_perf_bench/.extra_workloads.d
 # The arch-test build's copy of the test source with its constants repaired.
 sw/apps/arch_test/test_src_repaired.S
 # Buildroot's test initramfs with the NIC module appended, rebuilt by

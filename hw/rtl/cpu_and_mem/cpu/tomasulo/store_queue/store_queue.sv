@@ -2037,7 +2037,9 @@ endmodule
   logic [3:0] bank_early_mmio, bank_early_cached, bank_early_nbuf;
   logic [3:0] bank_wr_mmio, bank_wr_cached, bank_wr_nbuf;
   (* keep = "true" *) logic [XLEN-1:0] bank_early_addr[4];
-  (* keep = "true" *) logic [XLEN-1:0] bank_wr_addr[4];
+  // Packed: native Yosys drops a parameterized primitive's output connected
+  // to an element of an unpacked array and reads the array as undefined.
+  (* keep = "true" *) logic [3:0][XLEN-1:0] bank_wr_addr;
   always_comb begin
     bank_upd_match  = '0;
     bank_early1_cap = '0;
