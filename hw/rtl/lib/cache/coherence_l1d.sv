@@ -460,7 +460,7 @@ module coherence_l1d #(
   logic [ADDR_WIDTH-6:0] ld_line_q[EpSlots];
   logic [2:0] ld_read_q[EpSlots];
   logic [EpSlots-1:0] ld_done_q, installed_q, same_line_q, ld_prefetch_q;
-  logic grant_prefetch_q;
+  logic grant_prefetch_q, grant_store_q;
   logic [1:0] ld_status_q[EpSlots];
   logic same_line, store_same_line_q, load_ep_free, load_block, amo_waiting, wait_attach;
   logic load_grant_waiting, ep0_wb_ok, drain_q;
@@ -544,7 +544,7 @@ module coherence_l1d #(
     if (i_rst) install_read_q <= 1'b0;
     else if (active && update_ready)
       install_read_q <= phase_q == Update && operation_q == GrantOp &&
-          grant_ep_q == '0 && !acquisition_store_q && !acquisition_sc_q;
+          grant_ep_q == '0 && !selected_grant_store && !acquisition_sc_q;
   end
   assign install_read = active && update_ready && install_read_q;
   assign read_fill = grant_answer || install_read;
@@ -610,7 +610,7 @@ module coherence_l1d #(
   ) read_payload (
       .i_clk,
       .i_rst,
-      .i_allocate(i_read_valid),
+      .i_allocate(i_read_valid && !rd_valid_q[i_read_id]),
       .i_allocate_id(i_read_id),
       .i_payload({i_address, i_read_kind, i_read_size, i_read_tag}),
       .o_payload(rd_payload_flat),
@@ -623,10 +623,10 @@ module coherence_l1d #(
     // (READ_KIND_PROOF), which compares rd_kind_q with it.
     assign {rd_addr_q[slot], rd_buffered_kind[slot], rd_size_q[slot], rd_tag_q[slot]} =
         rd_payload_flat[slot*ReadPayloadWidth+:ReadPayloadWidth];
-    // Selection reads the kind directly from its slot's allocation edge.
     always_ff @(posedge i_clk) begin
       if (i_rst) rd_kind_q[slot] <= ReadLoad;
-      else if (i_read_valid && i_read_id == 3'(slot)) rd_kind_q[slot] <= i_read_kind;
+      else if (i_read_valid && !rd_valid_q[slot] && i_read_id == 3'(slot))
+        rd_kind_q[slot] <= i_read_kind;
     end
   end
 `ifdef READ_KIND_PROOF
@@ -1284,7 +1284,7 @@ module coherence_l1d #(
   end
 
   assign maint_eligible = maint_q && !pending_q && !atomic_q && !any_live && wb_free;
-  assign store_push = |i_write_mask && !i_write_atomic;
+  assign store_push = |i_write_mask && !atomic_q;
   assign store_pop = active && phase_q == UpdateWait && array_ready &&
       (operation_q == StoreOp || operation_q == TwinOp ||
        (operation_q == GrantOp && selected_grant_store));
@@ -1850,7 +1850,7 @@ module coherence_l1d #(
       grant |= ep_grant[ep] & {(ADDR_WIDTH + 275) {grant_other_first[ep]}};
     if (pick_onehot[0]) grant = ep_grant[0];
   end
-  assign selected_grant_store = ep_store[grant_ep_q];
+  assign selected_grant_store = grant_store_q;
 `ifndef SYNTHESIS
   // A load, LR, atomic or prefetch grant never installs over a Modified
   // sector: its data would replace bytes that only this L1D holds.
@@ -2395,7 +2395,7 @@ module coherence_l1d #(
     end else begin
       for (int r = 0; r < 8; r++) begin
         for (int s = 0; s < STORE_RECORDS; s++) begin
-          if (i_read_valid && i_read_id == 3'(r)) begin
+          if (!rd_valid_q[r]) begin
             if (rd_store_alloc_en && store_next_alloc == StoreIdxBits'(s))
               rd_store_match_q[r][s] <=
                   i_address[5+:RdBlockBits] == rd_store_alloc_sector[0+:RdBlockBits];
@@ -3173,31 +3173,31 @@ module coherence_l1d #(
       default: capture_array_read = 1'b1;
     endcase
   end
+  // Separate the late array hit capture from the early flop-driven sources.
+  wire capture_array_base = active && phase_q == LookupWait && array_valid &&
+      capture_array_read && !shadow_q && selected_kind_q != ReadAMO && array_hit;
   for (genvar slot = 0; slot < 8; slot++) begin : gen_read_capture
-    logic grant_capture, array_capture, local_capture, path_capture, fail_capture;
-    logic controller_capture, capture_valid;
-    (* keep = "true" *) logic [3:0] capture_select;
-    logic [63:0] capture_data, capture_next;
-    // UpdateWait cannot offer an update. The array's idle output then
-    // gives the same answer as lookup readiness for this read capture.
+    logic grant_capture, array_capture, local_capture, path_capture, fail_capture, early_valid;
+    (* keep = "true" *) logic [1:0] array_capture_half;
+    logic [63:0] early_data, array_word, capture_next;
     assign grant_capture = grant_answer_slots[slot] ||
         (install_read && acquisition_read_q == 3'(slot));
-    assign array_capture = active && phase_q == LookupWait && array_valid &&
-        capture_array_read && !(shadow_q && shadow_path_hit) && selected_kind_q != ReadAMO &&
-        array_hit && ((selected_read_q == 3'(slot) && !shadow_q) || merge_hit_slots[slot]);
+    assign array_capture = capture_array_base && (selected_read_q == 3'(slot) ||
+        (operation_q == ReadOp && selected_kind_q == ReadLoad && !merge_blocked_q &&
+         merge_slot[slot]));
+    assign array_capture_half = {2{array_capture}};
     assign local_capture = active && phase_q == LocalReadReady && atomic_read_q == 3'(slot);
-    assign controller_capture = grant_capture || array_capture || local_capture;
     assign path_capture = s4_valid_q && s4_slot_q == 3'(slot);
     assign fail_capture = fail_clear_q && fail_clear_slot_q == 3'(slot);
-    assign capture_valid = controller_capture || path_capture || fail_capture;
-    assign capture_select = {local_capture, array_capture, grant_capture,
-        path_capture && !controller_capture};
-    assign capture_data =
-        ({64{capture_select[0]}} & path_data) |
-        ({64{capture_select[1]}} & grant_q.data[64*rd_addr_q[slot][4:3]+:64]) |
-        ({64{capture_select[2]}} & array_data[64*rd_addr_q[slot][4:3]+:64]) |
-        ({64{capture_select[3]}} & image_q[64*atomic_addr_q[4:3]+:64]);
-    assign capture_next = capture_valid ? capture_data : rd_data_q[slot];
+    assign early_valid = grant_capture || local_capture || path_capture || fail_capture;
+    assign early_data = local_capture ? image_q[64*atomic_addr_q[4:3]+:64] :
+        grant_capture ? grant_q.data[64*rd_addr_q[slot][4:3]+:64] :
+        path_capture ? path_data : 64'd0;
+    assign array_word = array_data[64*rd_addr_q[slot][4:3]+:64];
+    assign capture_next[31:0] = array_capture_half[0] ? array_word[31:0] :
+        (early_valid ? early_data[31:0] : rd_data_q[slot][31:0]);
+    assign capture_next[63:32] = array_capture_half[1] ? array_word[63:32] :
+        (early_valid ? early_data[63:32] : rd_data_q[slot][63:32]);
 `ifdef STORE_BANK_PROOF
     assign f_array_capture[slot] = array_capture;
     assign f_local_capture[slot] = local_capture;
@@ -3794,7 +3794,7 @@ module coherence_l1d #(
       lookup_stream_q <= hint_stream_q;
       selected_read_q <= rd_pick;
       grant_q <= grant;
-      grant_ep_q <= grant_pick;
+      grant_ep_q <= grant_pick; grant_store_q <= grant_is_store;
       grant_prefetch_q <= StreamEnabled && ld_prefetch_q[grant_pick];
     end else if (phase_q == UpdateWait && operation_q == StoreOp) lookup_addr_q <= tail_addr;
   end
@@ -7290,6 +7290,9 @@ module coherence_l1d #(
       if (active && phase_q == LookupWait && operation_q == ReadOp &&
           !(shadow_q && path_hit_q)) begin
         p_ps_sel_kind : assert (selected_kind_q == rd_kind_q[selected_read_q]);
+      end
+      if (active && operation_q == GrantOp && phase_q != Idle) begin
+        p_ps_grant_store : assert (grant_store_q == ep_store[grant_ep_q]);
       end
     end
   end

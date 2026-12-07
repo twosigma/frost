@@ -329,7 +329,7 @@ module coherence_l1d_record_equiv_formal #(
   wire  rst = !past_q;
   always_ff @(posedge i_clk) past_q <= 1'b1;
 
-  wire ordinary_write = |i_write_mask && !i_write_atomic;
+  wire ordinary_write = |i_write_mask && !atomic_live4;
   logic [2:0] push_count_q = 3'd0;
   always_comb begin
     if (!rst) begin

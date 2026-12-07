@@ -134,8 +134,30 @@ module coherence_store_buffer #(
   logic [ADDR_WIDTH-1:0] twin_addr_q;
   logic [TAG_BITS-1:0] twin_tag_q;
   assign youngest = next_q - IndexBits'(1);
-  assign same_sector = o_count != 0 && !o_sealed[youngest] &&
-      youngest_addr_q == i_addr[ADDR_WIDTH-1:5];
+  // Compare the sector address in 3-bit chunks (6 inputs per LUT6) reduced in
+  // a balanced two-level tree instead of a multi-CARRY8 chain.
+  localparam int unsigned SectorChunkBits = 3;
+  localparam int unsigned SectorChunks = (SectorBits + SectorChunkBits - 1) / SectorChunkBits;
+  localparam int unsigned SectorLoChunks = (SectorChunks > 1) ? (SectorChunks / 2) : 1;
+  (* keep = "true" *) logic [SectorChunks-1:0] sector_eq_l1;
+  for (genvar c = 0; c < SectorChunks; c++) begin : gen_sector_eq
+    localparam int unsigned FirstBit = c * SectorChunkBits;
+    localparam int unsigned ChunkWidth =
+        (SectorBits - FirstBit < SectorChunkBits) ? (SectorBits - FirstBit) : SectorChunkBits;
+    assign sector_eq_l1[c] =
+        youngest_addr_q[FirstBit+:ChunkWidth] == i_addr[5+FirstBit+:ChunkWidth];
+  end
+  (* keep = "true" *) logic sector_can_combine;
+  assign sector_can_combine = o_count != 0 && !o_sealed[youngest];
+  (* keep = "true" *) logic sector_eq_lo;
+  assign sector_eq_lo = (&sector_eq_l1[SectorLoChunks-1:0]) && sector_can_combine;
+  (* keep = "true" *) logic sector_eq_hi;
+  if (SectorChunks > 1) begin : gen_sector_hi
+    assign sector_eq_hi = &sector_eq_l1[SectorChunks-1:SectorLoChunks];
+  end else begin : gen_sector_hi_one
+    assign sector_eq_hi = 1'b1;
+  end
+  assign same_sector = sector_eq_lo && sector_eq_hi;
   assign merge = !zero_in && same_sector;
   assign allocate = i_push && !merge;
   assign o_combined = i_push && merge;
@@ -183,6 +205,18 @@ module coherence_store_buffer #(
   // next_q is invalid so overwriting it on a combine changes no valid record.
   wire addr_alloc_en = (i_push && o_count < CountBits'(RECORDS)) || o_twin_alloc;
 
+  // Replicate the distributed-RAM write index across 8 four-byte groups so
+  // each copy folds sector_eq_lo/hi, i_push, and !zero_in into one LUT6 with
+  // low fanout instead of one 592-load net.
+  localparam int unsigned DataIdxCopies = 8;
+  (* keep = "true" *) logic [DataIdxCopies-1:0][IndexBits-1:0] data_write_idx;
+  for (genvar cp = 0; cp < DataIdxCopies; cp++) begin : gen_data_widx
+    assign data_write_idx[cp] = (sector_eq_lo && sector_eq_hi && i_push && !zero_in) ?
+        youngest : next_q;
+  end
+  (* keep = "true" *) logic [IndexBits-1:0] mask_write_idx;
+  assign mask_write_idx = (sector_eq_lo && sector_eq_hi && i_push && !zero_in) ? youngest : next_q;
+
   // Distributed RAM for sector data (32 byte-enabled lanes, read at head).
 `ifdef FORMAL
   (* anyconst *) logic [IndexBits-1:0] f_slot;
@@ -196,7 +230,7 @@ module coherence_store_buffer #(
     wire byte_we = zero_write_any || o_twin_alloc ||
         (scalar_write_any && i_addr[4:3] == 2'(b / 8) && i_mask[b % 8]);
     wire [7:0] byte_wdata = (zero_write_any || o_twin_alloc) ? 8'd0 : i_data[8*(b%8)+:8];
-    always_ff @(posedge i_clk) if (byte_we) data_ram[write_idx] <= byte_wdata;
+    always_ff @(posedge i_clk) if (byte_we) data_ram[data_write_idx[b/4]] <= byte_wdata;
     assign o_head_data[8*b+:8] = data_ram[o_head];
 `ifdef FORMAL
     assign f_slot_data[8*b+:8] = data_ram[f_slot];
@@ -213,7 +247,7 @@ module coherence_store_buffer #(
 `ifdef FROST_RANDOM_START
   initial for (int row = 0; row < RECORDS; row++) mask_ram[row] = 32'($urandom);
 `endif
-  always_ff @(posedge i_clk) if (payload_we) mask_ram[write_idx] <= next_mask;
+  always_ff @(posedge i_clk) if (payload_we) mask_ram[mask_write_idx] <= next_mask;
   assign o_head_mask = mask_ram[o_head];
   assign o_read_mask = mask_ram[i_read_index];
 `ifdef COH_MAINT_OWNED

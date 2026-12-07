@@ -873,7 +873,7 @@ pathslots: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed
 pathslots: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind
 pathslots: select -assert-count 31 c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assume %i
 pathslots: select -assert-count 2 c:p_bounded_path_slots c:p_bounded_path_answer_once %u t:$check %i r:FLAVOR=assert %i
-pathslots: select -assert-count 22 t:$check r:FLAVOR=assert %i
+pathslots: select -assert-count 23 t:$check r:FLAVOR=assert %i
 streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 streamowned: select -assert-count 45 t:$check r:FLAVOR=assert %i
 streamowned: select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i
@@ -1023,6 +1023,7 @@ rdmatch: chformal -assume -remove t:$check r:FLAVOR=assume %i c:p_formal_reset %
 rdmatch: chformal -cover -remove
 rdmatch: select -assert-count 1 t:$check r:FLAVOR=assert %i
 rdmatch: select -assert-count 1 t:$check r:FLAVOR=assume %i
+rdmatch: cutpoint w:rd_response w:bypass_cand w:rd_result w:bypass_id w:o_read_valid w:atomic_q w:store_pop w:store_seal w:store_acquire
 rdmatch: delete -output w:*
 ~keepdc: memory_map
 keepdc: memory_map -keepdc
