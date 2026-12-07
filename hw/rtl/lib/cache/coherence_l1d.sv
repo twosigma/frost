@@ -494,7 +494,7 @@ module coherence_l1d #(
   logic [7:0] path_attach_slots;
   logic [2:0] path_id_q;
   logic [ADDR_WIDTH-1:0] path_addr_q;
-  logic s2_valid_q, s3_valid_q, s4_valid_q;
+  logic s2_valid_q, s3_valid_q, s4_valid_q, store_stream_q;
   logic [2:0] s2_slot_q, s3_slot_q, s4_slot_q;
   logic [ADDR_WIDTH-1:5] s2_line_q, s3_line_q;
   logic [7:0] path_owned, path_select_owned;
@@ -3253,10 +3253,13 @@ module coherence_l1d #(
       s2_valid_q <= 1'b0;
       s3_valid_q <= 1'b0;
       s4_valid_q <= 1'b0;
+      store_stream_q <= 1'b0;
     end else begin
       s2_valid_q <= path_take;
       s3_valid_q <= s2_valid_q;
       s4_valid_q <= s3_valid_q && path_hit && !bypass_path_s3;
+      store_stream_q <= ((request_live && acquisition_store_q) || borrowed_live) &&
+          |store_count[2:1];
     end
     s2_slot_q <= path_id_q;
     s2_line_q <= path_addr_q[ADDR_WIDTH-1:5];
@@ -3264,12 +3267,16 @@ module coherence_l1d #(
     s3_line_q <= s2_line_q;
     s4_slot_q <= s3_slot_q;
   end
-  // The hit path holds a slot from its stage-3 hit until its answer. Read
-  // selection leaves out both stage-3 hits and stage-4 slots, from the stage
-  // registers, so a bypassed stage-3 hit is never selected by the controller.
+  // The hit path holds a slot from its stage-3 hit until its answer. While a
+  // store-miss stream is active (registered in store_stream_q to keep the
+  // endpoint and store-count cones off read selection), read selection also
+  // skips stage-1 and stage-2 hit-path loads so hits do not launch shadow
+  // lookups ahead of store work.
   assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
-  assign path_select_owned = path_owned;
+  assign path_select_owned = path_owned |
+      ((store_stream_q && path_req_q) ? 8'd1 << path_id_q : 8'd0) |
+      ((store_stream_q && s2_valid_q) ? 8'd1 << s2_slot_q : 8'd0);
   // A read's first Lookup cycle decides from the stage registers whether its
   // lookup is a shadow, since the array takes the request flags in that cycle.
   assign first_lookup = phase_q == Lookup && prev_idle_q && operation_q == ReadOp;
