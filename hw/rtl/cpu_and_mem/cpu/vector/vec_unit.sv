@@ -584,6 +584,24 @@ module vec_unit #(
     logic [15:0] last_elem;
     logic [1:0] eew_log2;
     logic [VLEN-1:0] active_mask;
+    logic [4:0] vd_vs3;
+    logic [VmtIdxW-1:0] vmt_idx;
+    logic [SegW-1:0] seg0;
+    logic [SegW-1:0] seg1;
+  } vmem_data_t;
+  typedef struct packed {
+    logic is_store;
+    logic free_vmt;
+    logic [31:0] mask;
+  } vmem_ctrl_t;
+  typedef struct packed {
+    logic [riscv_pkg::VmtPpnBits-1:0] ppn0;
+    logic [riscv_pkg::VmtPpnBits-1:0] ppn1;
+    logic [11:0] page_offset;
+    logic [15:0] first_elem;
+    logic [15:0] last_elem;
+    logic [1:0] eew_log2;
+    logic [VLEN-1:0] active_mask;
     logic is_store;
     logic [4:0] vd_vs3;
     logic [VmtIdxW-1:0] vmt_idx;
@@ -592,13 +610,43 @@ module vec_unit #(
     logic [SegW-1:0] seg1;
     logic [31:0] mask;
   } vmem_desc_t;
-  vmem_desc_t vmem_q[2];
-  vmem_desc_t vmem_head_q, vmem_tail_q, desc_launch_payload;
+  vmem_data_t vmem_data_q[2];
+  vmem_data_t vmem_head_data, vmem_tail_data, desc_launch_data;
+  vmem_ctrl_t vmem_head_ctrl_q, vmem_tail_ctrl_q, desc_launch_ctrl;
+  vmem_desc_t vmem_head_q, vmem_tail_q;
   (* max_fanout = 64 *)logic vmem_rd_q;
   logic vmem_wr;
   assign vmem_wr                 = vmem_rd_q ^ vmem_desc_valid_q ^ vmem_tail_valid_q;
-  assign vmem_head_q             = vmem_q[vmem_rd_q];
-  assign vmem_tail_q             = vmem_q[!vmem_rd_q];
+  assign vmem_head_data          = vmem_data_q[vmem_rd_q];
+  assign vmem_tail_data          = vmem_data_q[!vmem_rd_q];
+  assign vmem_head_q.ppn0        = vmem_head_data.ppn0;
+  assign vmem_head_q.ppn1        = vmem_head_data.ppn1;
+  assign vmem_head_q.page_offset = vmem_head_data.page_offset;
+  assign vmem_head_q.first_elem  = vmem_head_data.first_elem;
+  assign vmem_head_q.last_elem   = vmem_head_data.last_elem;
+  assign vmem_head_q.eew_log2    = vmem_head_data.eew_log2;
+  assign vmem_head_q.active_mask = vmem_head_data.active_mask;
+  assign vmem_head_q.is_store    = vmem_head_ctrl_q.is_store;
+  assign vmem_head_q.vd_vs3      = vmem_head_data.vd_vs3;
+  assign vmem_head_q.vmt_idx     = vmem_head_data.vmt_idx;
+  assign vmem_head_q.free_vmt    = vmem_head_ctrl_q.free_vmt;
+  assign vmem_head_q.seg0        = vmem_head_data.seg0;
+  assign vmem_head_q.seg1        = vmem_head_data.seg1;
+  assign vmem_head_q.mask        = vmem_head_ctrl_q.mask;
+  assign vmem_tail_q.ppn0        = vmem_tail_data.ppn0;
+  assign vmem_tail_q.ppn1        = vmem_tail_data.ppn1;
+  assign vmem_tail_q.page_offset = vmem_tail_data.page_offset;
+  assign vmem_tail_q.first_elem  = vmem_tail_data.first_elem;
+  assign vmem_tail_q.last_elem   = vmem_tail_data.last_elem;
+  assign vmem_tail_q.eew_log2    = vmem_tail_data.eew_log2;
+  assign vmem_tail_q.active_mask = vmem_tail_data.active_mask;
+  assign vmem_tail_q.is_store    = vmem_tail_ctrl_q.is_store;
+  assign vmem_tail_q.vd_vs3      = vmem_tail_data.vd_vs3;
+  assign vmem_tail_q.vmt_idx     = vmem_tail_data.vmt_idx;
+  assign vmem_tail_q.free_vmt    = vmem_tail_ctrl_q.free_vmt;
+  assign vmem_tail_q.seg0        = vmem_tail_data.seg0;
+  assign vmem_tail_q.seg1        = vmem_tail_data.seg1;
+  assign vmem_tail_q.mask        = vmem_tail_ctrl_q.mask;
   assign vmem_desc_ppn0_q        = vmem_head_q.ppn0;
   assign vmem_desc_ppn1_q        = vmem_head_q.ppn1;
   assign vmem_desc_page_offset_q = vmem_head_q.page_offset;
@@ -1548,25 +1596,29 @@ module vec_unit #(
     end
   end
 
-  // Reset-free two-entry circular storage. Only the write pointer and
-  // enqueue edge enable payload writes; dequeue advances vmem_rd_q.
-  assign desc_launch_payload.ppn0 = desc_launch_ppn0;
-  assign desc_launch_payload.ppn1 = desc_launch_ppn1;
-  assign desc_launch_payload.page_offset = desc_launch_page_offset;
-  assign desc_launch_payload.first_elem = desc_launch_first_elem;
-  assign desc_launch_payload.last_elem = desc_launch_last_elem;
-  assign desc_launch_payload.eew_log2 = desc_launch_eew_log2;
-  assign desc_launch_payload.active_mask = desc_launch_active_mask;
-  assign desc_launch_payload.is_store = desc_launch_is_store;
-  assign desc_launch_payload.vd_vs3 = desc_launch_vd_vs3;
-  assign desc_launch_payload.vmt_idx = desc_launch_vmt_idx;
-  assign desc_launch_payload.free_vmt = desc_launch_free_vmt;
-  assign desc_launch_payload.seg0 = desc_launch_seg0;
-  assign desc_launch_payload.seg1 = desc_launch_seg1;
-  assign desc_launch_payload.mask = desc_launch_mask;
+  // Reset-free two-entry storage: VMU-only routing payload stays in a
+  // circular buffer so dequeue never fans out to it; hazard control fields
+  // sit directly at head and tail so issue checks read them without a mux.
+  assign desc_launch_data.ppn0 = desc_launch_ppn0;
+  assign desc_launch_data.ppn1 = desc_launch_ppn1;
+  assign desc_launch_data.page_offset = desc_launch_page_offset;
+  assign desc_launch_data.first_elem = desc_launch_first_elem;
+  assign desc_launch_data.last_elem = desc_launch_last_elem;
+  assign desc_launch_data.eew_log2 = desc_launch_eew_log2;
+  assign desc_launch_data.active_mask = desc_launch_active_mask;
+  assign desc_launch_data.vd_vs3 = desc_launch_vd_vs3;
+  assign desc_launch_data.vmt_idx = desc_launch_vmt_idx;
+  assign desc_launch_data.seg0 = desc_launch_seg0;
+  assign desc_launch_data.seg1 = desc_launch_seg1;
+  assign desc_launch_ctrl.is_store = desc_launch_is_store;
+  assign desc_launch_ctrl.free_vmt = desc_launch_free_vmt;
+  assign desc_launch_ctrl.mask = desc_launch_mask;
   always_ff @(posedge i_clk) begin
-    if (desc_launch_valid && !vmem_wr) vmem_q[0] <= desc_launch_payload;
-    if (desc_launch_valid && vmem_wr) vmem_q[1] <= desc_launch_payload;
+    if (desc_launch_valid && !vmem_wr) vmem_data_q[0] <= desc_launch_data;
+    if (desc_launch_valid && vmem_wr) vmem_data_q[1] <= desc_launch_data;
+    if (vmu_accept && vmem_tail_valid_q) vmem_head_ctrl_q <= vmem_tail_ctrl_q;
+    else if (!vmem_desc_valid_q || vmu_accept) vmem_head_ctrl_q <= desc_launch_ctrl;
+    if (desc_launch_valid) vmem_tail_ctrl_q <= desc_launch_ctrl;
   end
 
   vec_vmu #(
