@@ -529,11 +529,13 @@ configured physical-memory attributes:
 |----------|--------|----------|
 | Uncached, 8-byte blocks | Executable uncached Normal memory | Narrow AXI reads, two owned slots, no victim cache or next-block prefetch |
 | Optional Normal cache, 32-byte lines | Same Normal region with `CACHE_NORMAL_MEMORY=1` | Two AXI fill slots and a direct-mapped cache, 256 lines by default |
-| Cached, 32-byte lines | Executable cached Normal memory | Two buffers over L1I, next-line prefetch and a six-line victim store |
+| Cached, 32-byte lines | Executable cached Normal memory | Two L1I fill engines, next-line prefetch, a 64-line direct-mapped cache (2 KiB), and opposite-engine borrowing for a missing return demand behind an unrelated fill |
 
 FROST low BRAM sits behind the SoC AXI slave. Both providers generate their
 predecode metadata from returned instruction bytes. A bus error creates an
-instruction access fault and never installs a victim entry. Device regions
+instruction access fault and never installs a cache entry; direct-mode fault
+records remain indexed by physical line parity so an unrelated response cannot
+overwrite a live demand fault. Device regions
 cannot be fetched. FROST enables the optional Normal cache; its entries survive
 branches and invalidate on FENCE.I, reset, and debug GO requests. The
 [debug GO contract](../../cpu_top/README.md#optional-normal-read-caching-and-write-through-stores)

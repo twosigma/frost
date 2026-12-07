@@ -192,6 +192,8 @@
       "restore_window_stress": 679,
       "rv64_amo_test": 9,
       "rv64_smoke": 8,
+      "rvfi_memory": 300,
+      "rvfi_memory_l1i32": 300,
       "satp_drain_test": 16,
       "served_window_resteer_fetch_fuzz": 744,
       "slot2_fault_test": 85,

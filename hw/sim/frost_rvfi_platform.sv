@@ -21,10 +21,13 @@
   port A on i_clk_div4; runtime fetch and data access use port B on i_clk.
   The cached tier connects to DDR through the cache hierarchy and AXI bridge.
 */
-// Simulation-only TestRIG platform. The instruction stream is injected by
-// retirement position, so this fixture uses the pipeline's
-// fixed-latency test interface. Device accesses use shadow RAM and the
-// NIC and DMA engine AXI4-Lite ports are idle. Production builds use platform_top;
+// Simulation-only RVFI platform. FROST_RVFI_DII injects instructions by
+// retirement position through the fixed-latency test interface and disables
+// prediction and cached instruction fetch. FROST_RVFI_MEMORY instead runs real
+// instruction memory with prediction and the cached provider enabled.
+// DII device accesses use shadow RAM. Real-memory runs use the local MMIO
+// response captured when the CPU accepts a device read. NIC and DMA engine
+// AXI4-Lite ports are idle. Production builds use platform_top;
 // cpu_top's public AXI protocol is checked by the standalone integration bench.
 module frost_rvfi_platform #(
     parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
@@ -1495,11 +1498,15 @@ module frost_rvfi_platform #(
     end
 `endif
 
-    // Cached-code fetch buffer: two window slots and a victim store before
+    // Cached-code fetch buffer: two fill engines and a direct store before
     // L1I. The low-BRAM path is independent.
     fetch_provider #(
-        .LINE_BYTES  (L1LineBytes),
-        .LINE_ID_BITS(LineIdBits)
+        .LINE_BYTES(L1LineBytes),
+        .LINE_ID_BITS(LineIdBits),
+        .VICTIM_LINES(64),
+        .DIRECT_LOOKUP(1'b1),
+        // Integrated response-error checks use the production hart.
+        .ENABLE_RESPONSE_ERRORS(1'b0)
     ) u_fetch_provider (
         .i_clk(i_clk),
         .i_rst(rst_core),
@@ -1546,9 +1553,8 @@ module frost_rvfi_platform #(
         .i_line_resp_error(iup_resp_error),
         .i_line_resp_id(iup_resp_id),
         .i_line_resp_rdata(iup_resp_rdata),
-        // FENCE-class retirement: drop both buffer lines, the victim store,
-        // and any landing fill the same cycle the pipeline flushes, before
-        // refetch arrives.
+        // FENCE-class retirement invalidates cached lines and abandons any
+        // landing fill with the pipeline flush, before refetch arrives.
         .i_invalidate(fence_i_flush)
     );
   end else begin : gen_fetch_direct
@@ -2274,7 +2280,11 @@ module frost_rvfi_platform #(
               unc_state_q <= UncAlias;
             end else if (unc_is_dev) begin
               unc_state_q <= UncDevResp;
+`ifdef FROST_RVFI_DII
               if (!unc_req_write) unc_dev_rdata_q <= rvfi_dii_device_read_data;
+`else
+              if (!unc_req_write) unc_dev_rdata_q <= mmio_read_data_reg;
+`endif
             end else begin
               unc_state_q <= UncBramResp;
             end
