@@ -177,6 +177,7 @@ if (LINK_STAGES != 0) begin : gen_sc_linked_put
         ack_packet.addr==hart.wb_addr[wb];
       always_ff @(posedge i_clk)
         if (!rst && !foundation.home.engine_idle[engine] &&
+          !foundation.home.f_engine_done[engine] &&
           !foundation.home.gen_engine[engine].service.error_q &&
           foundation.home.gen_engine[engine].service.phase_q!=EngineLookup)
           p_sc_serviced_put_exclusion :
