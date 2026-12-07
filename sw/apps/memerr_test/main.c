@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "aplic.h"
+#include "cache_evict.h"
 #include "csr.h"
 #include "memory_error.h"
 #include "trap.h"
@@ -41,7 +42,7 @@
 /* Region offsets 16 MiB and 32 MiB, matching the registry's plusargs. */
 #define RD_ERROR_LINE 0x81000000ul
 #define WR_ERROR_LINE 0x82000000ul
-#define L2_SET_STRIDE (2ul << 20) /* A multiple of one L2 way's span. */
+#define L2_TAG_STRIDE (2ul << 20) /* Select a distinct physical tag. */
 #define EVICT_LINES 8
 
 /* What EccReportDriver reports. */
@@ -257,7 +258,9 @@ int main(void)
     __asm__ volatile("csrr %0, cycle" : "=r"(dependency) : : "memory");
     for (unsigned long k = 1; k <= EVICT_LINES; k++) {
         __asm__ volatile("and %0, %1, zero" : "=r"(dependency) : "r"(dependency));
-        dependency = *(volatile uint64_t *) (WR_ERROR_LINE + k * L2_SET_STRIDE + dependency);
+        dependency = *(
+            volatile uint64_t *) (cache_l2_alias(WR_ERROR_LINE, WR_ERROR_LINE + k * L2_TAG_STRIDE) +
+                                  dependency);
     }
     for (;;) {
     }

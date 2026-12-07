@@ -575,6 +575,56 @@ async def buffered_store_refill_error_stops_retirement(dut: Any) -> None:
             assert len(s.effects) == effects_after_drain
 
 
+def _jal_x0(offset: int) -> int:
+    """Encode a JAL x0 relative jump."""
+    assert -1048576 <= offset < 1048576 and offset % 2 == 0
+    imm = offset & 0x1FFFFF
+    return (
+        (((imm >> 20) & 0x1) << 31)
+        | (((imm >> 1) & 0x3FF) << 21)
+        | (((imm >> 11) & 0x1) << 20)
+        | (((imm >> 12) & 0xFF) << 12)
+        | 0x6F
+    )
+
+
+@cocotb.test()
+async def buffered_store_refill_error_holds_queued_dispatch(dut: Any) -> None:
+    """Hold dispatch on fatal stop while ALU bundles stream from the queue."""
+    # Two initial bundle phases keep at least one run on an ALU pair when the
+    # fatal stop registers, even if refill latency shifts by a cycle.
+    for pad in (0, 2):
+        s = System(dut)
+        s.allow_fatal = True
+        loop = [addi(7, 7, 1), addi(8, 8, 1)] * 4
+        s.program(
+            [
+                0x80000237,
+                (32 << 20) | (4 << 15) | (1 << 12) | (4 << 7) | 0x13,
+                (32 << 20) | (4 << 15) | (5 << 12) | (4 << 7) | 0x13,
+                store(0, 4, 0, 3),
+            ]
+            + [addi(9, 9, 1)] * pad
+            + loop
+            + [_jal_x0(-4 * len(loop))]
+        )
+        s.error_reads.add(0x80000000)
+        await s.reset()
+        for _ in range(5000):
+            await s.step()
+            if int(dut.o_fatal_error.value):
+                break
+        else:
+            raise AssertionError("buffered store failure did not assert fatal")
+        assert int(dut.o_fatal_addr.value) == 0x80000000
+        for cycle in range(50):
+            await s.step()
+            assert int(dut.o_fatal_error.value)
+            if cycle > 3:
+                assert not int(dut.o_commit_valid.value)
+                assert not int(dut.o_debug_commit_valid.value)
+
+
 @cocotb.test()
 async def uncached_byte_lanes_and_retained_memory_after_reset(dut: Any) -> None:
     """Exercise every aligned byte/halfword/word/dword lane across two boots."""

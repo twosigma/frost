@@ -783,6 +783,11 @@ module coherent_hart_cache_formal #(
       .o_image(),
       .o_fatal()
   );
+  // An engine whose result was accepted spends one cooldown cycle in Result
+  // before returning to Free; with i_stop tied low it matches this flop.
+  logic engine_result_done_q;
+  always_ff @(posedge i_clk) engine_result_done_q <= !rst && result_valid && result_ready;
+  wire engine_serving = !engine_idle && !engine_result_done_q;
 `ifdef COH_MAINT_OWNED
   // The ownership task proves these service-entry facts without assuming any
   // other assertions. The composition proof can then use them as invariants.
@@ -794,7 +799,7 @@ module coherent_hart_cache_formal #(
     f_maint_grant = 1;
     for (int n = 0; n < Slots; n++) begin
       if (state_q[n] == Serving) begin
-        if (engine_idle || engine_tid != 6'(n)) f_maint_serving = 0;
+        if (!engine_serving || engine_tid != 6'(n)) f_maint_serving = 0;
         if (result.q != request_key[n] || result.addr != request_address[n]) f_maint_request = 0;
       end
       if (state_q[n] == Result || state_q[n] == Granted || state_q[n] == Completed) begin
@@ -807,7 +812,9 @@ module coherent_hart_cache_formal #(
   always_ff @(posedge i_clk)
     if (!rst) begin
       if (!engine_idle)
-        p_maint_owned_engine : assert (engine_tid < Slots && state_q[2'(engine_tid)] == Serving);
+        p_maint_owned_engine :
+        assert (engine_result_done_q ? !result_valid :
+                (engine_tid < Slots && state_q[2'(engine_tid)] == Serving));
       p_maint_owned_serving : assert (f_maint_serving);
       p_maint_owned_request : assert (f_maint_request);
       p_maint_owned_tid : assert (f_maint_tid);
@@ -818,10 +825,12 @@ module coherent_hart_cache_formal #(
 `endif
   always_ff @(posedge i_clk)
     if (!rst) begin
-      if (!engine_idle) assert (engine_tid < Slots && state_q[2'(engine_tid)] == Serving);
+      if (!engine_idle)
+        assert (engine_result_done_q ? !result_valid :
+                (engine_tid < Slots && state_q[2'(engine_tid)] == Serving));
       for (int n = 0; n < Slots; n++)
       if (state_q[n] == Serving) begin
-        assert (!engine_idle && engine_tid == 6'(n));
+        assert (engine_serving && engine_tid == 6'(n));
         assert (result.q == request_key[n] && result.addr == request_address[n]);
       end
       for (int n = 0; n < Slots; n++)
@@ -1461,7 +1470,7 @@ module coherent_hart_cache_formal #(
         assert (home_data_q == {4{f_cache_installed}} && f_home_version == f_owner_version);
       if (read_pending_q && result.q == 0)
         p_maint_ledger_getm_read : assert (read_data_q == {4{f_cache_installed}});
-      if (!engine_idle && result.q == 0 && f_maint_home_state[1])
+      if (engine_serving && result.q == 0 && f_maint_home_state[1])
         p_maint_ledger_getm_image : assert (update_data == {4{f_cache_installed}});
       if (f_private_live && (state_q[2] == Result || (state_q[2] == Granted && !f_cache_flags[4])))
         p_maint_ledger_getm_grant : assert (f_private_grant.data == {4{f_cache_installed}});
@@ -1538,7 +1547,7 @@ module coherent_hart_cache_formal #(
       if ((|after_q) || (|if_after_q) || walk_after_q) p_maint_seq_after : assert (f_seq_final);
       if (read_pending_q && address == 32'h80000000)
         p_maint_seq_final_read : assert (read_data_q == {4{installed_word(f_home_version)}});
-      if (!engine_idle && address == 32'h80000000 && f_maint_home_state[1] && !f_dirty)
+      if (engine_serving && address == 32'h80000000 && f_maint_home_state[1] && !f_dirty)
         p_maint_seq_final_clean_image : assert (update_data == {4{installed_word(f_home_version)}});
       if (f_sampled_read && !f_dirty && f_maint_home_state[1])
         p_maint_seq_clean_published :
