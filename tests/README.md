@@ -124,7 +124,7 @@ design. The lookup's flow-specific assumptions are documented in
 
 The fast Python suite executes [`slang_frontend.py`](slang_frontend.py)
 inside FROST's pinned Yosys, without nested Docker. The dedicated CI job and
-manual hook use the same checker. The CI job reuses the FROST image artifact
+manual hook use the same checker. The CI job reuses the shared FROST image
 and skips unrelated submodule initialization. A missing Yosys or `read_slang`, a source
 error, or any nonzero frontend exit fails the check; there are no tolerated
 source errors. Run it directly or through the manual hook:
@@ -2436,8 +2436,9 @@ logical instructions at VLEN 128 against independent bit truth tables. Its
 depth-12 BMC includes restart and empty-body cases, tail preservation and
 arbitrary register overlap; 24 covers require all eight operations and four
 aliases, a positive restart and a partial beat to complete. Both tasks run in
-the dedicated Vector mask logic job, with measured task allowances and setup
-strictly below 80% of the job limit (see the formal guide).
+the `test-formal` matrix of `.github/workflows/ci.yml`, with allowances and
+parallel budgets checked against `tests/fixtures/ci_formal_budgets/` (see the
+formal guide).
 
 ```bash
 ./scripts/frost.py formal                          # every task of every target
@@ -2449,14 +2450,13 @@ strictly below 80% of the job limit (see the formal guide).
 
 Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
-The Tomasulo wrapper job contains all ten wrapper tasks and both registered
-commit-bus tasks and allows 234 minutes. The remaining 29 Block proofs tasks
-keep a separate job, which allows 210 minutes. Fast checks require disjoint, exhaustive placement
-and enforce at least 2.2 times the measured runtime, as documented in the formal guide.
-The Payload twin job runs `rs_payload_twin:cover_cmo_request` to require a
-simultaneous CMO request from both copies at the second commit comparison’s depth.
+Fast checks require disjoint, exhaustive placement across the `test-formal`
+matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
+measured runtime under parallel load, as documented in the formal guide.
+`rs_payload_twin:cover_cmo_request` requires a simultaneous CMO request from
+both copies at the second commit comparison’s depth.
 
-In the Frontend and predictor shard, `test_predictor_mutations.py` changes one
+In formal CI, `test_predictor_mutations.py` changes one
 expression, condition, or register assignment in a private copy of the RTL for
 John Goodacre's backing BTB and TAGE/ITTAGE predictor design. It corrupts the
 direction table's external folded index, reverses target correctness in the
@@ -2467,7 +2467,7 @@ branch flag on the served second slot and requires the packet checker to
 identify that flag. Each anchor must match exactly once, and each case requires
 a counterexample at a named assertion and a saved solver trace.
 
-In the Floating-point forwarding mutations shard, `test_fp_forward_wake_mutations.py` injects isolated
+In formal CI, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
 pipelined scalar FP execution and forward-wake design (`fp_engine_op_class`,
 `fp_forward_wake`, and `rs_divide_gate`). The cases cover opcode-class
@@ -2509,62 +2509,40 @@ Use `--shard` to select another formal job.
 '
 ```
 
-The default timeout is 40 minutes; the [formal guide](../formal/README.md)
-lists each task's SBY and runner allowances alongside its CI job's budget.
-The L1D control partitions, store-data word variants and AXI bridge checks
-use the separate jobs listed there. The scheduled local
-real-array checks cover 80 cycles in three parallel jobs:
-`coh_l1d_local_data_bmc` checks byte preservation and deferred probe data
-(30-minute job, 1,200-second SBY limit), `coh_l1d_local_hold_bmc` checks wide
-payload identities and holds (30-minute job, 1,200-second SBY limit), and
-`coh_l1d_local_control_bmc` checks every other assertion (80-minute job,
-3,600-second SBY and runner limit). None assumes facts from the others. A fast
-test checks that the models match the scheduled local cover, the assertion
-selections cover every property, and each task runs in exactly one CI job.
+The default runner timeout is 40 minutes; per-task SBY and runner overrides
+live in `formal/*.sby`, `tests/test_run_formal.py`, and
+`tests/fixtures/ci_formal_budgets/`, and current shard assignments and job
+limits live in the `test-formal` matrix of `.github/workflows/ci.yml`. The
+scheduled local real-array checks cover 80 cycles in three complementary
+partitions: `coh_l1d_local_data_bmc` checks byte preservation and deferred
+probe data, `coh_l1d_local_hold_bmc` checks wide payload identities and holds,
+and `coh_l1d_local_control_bmc` checks every other assertion. None assumes
+facts from the others. A fast test checks that the models match the scheduled
+local cover, the assertion selections cover every property, and each task runs
+in exactly one CI job.
 
-The scripted stream checks also use complementary property groups:
-`coh_l1d_stream_bmc` retains every assertion except five wide payload identity
-and hold assertions, checked by `coh_l1d_stream_hold_bmc` in a parallel
-75-minute job. Both use the same scripted model and interface assumptions
-through 42 cycles. The control task has 7,200 seconds in its own 165-minute
-job and includes the three snapshot checks. The hold task has 3,600 seconds.
+The scripted stream checks use the same complementary property split through 42
+cycles: `coh_l1d_stream_bmc` retains every assertion except five wide payload
+identity and hold assertions, checked by `coh_l1d_stream_hold_bmc`. The
+free-input stream control BMC with stores keeps depth 32, and the free-input
+no-store stream model uses the same split at depth 24
+(`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
 
-The free-input stream control BMC with stores keeps depth 32 and has a
-15,000-second allowance in its own 330-minute job. The four-way hit-port
-array BMC has a separate 170-minute job for its 7,500-second allowance.
-Including ten minutes for setup, each job's allowances use less than 80%
-of its limit.
-
-The free-input no-store stream model uses the same partition at depth 24.
-`coh_l1d_stream_free_nostore_hold_bmc` checks the five payload holds in its
-own 75-minute job; `coh_l1d_stream_free_nostore_bmc` checks every other
-assertion. Both keep the original no-store constraint and 3,600-second
-limit, and the same fast tests guard their model and property coverage.
-
-The four-record store-boundary BMC runs to depth 114 as eight tasks across six
-jobs (140, 225, 260, 270, 270 and 160 minutes, with task allowances from 60 to
-250 minutes). Its depth-120 cover task reaches handoff at frame 57 and drain at
-frame 92; restoring the BMC to depth 120 is an open
-[verification item](../ROADMAP.md#verification). The intervening-load BMC
-keeps depth 140 as five BMC tasks and a sticky-fatal induction across four jobs
-(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 270 minutes).
-The same-sector AMO flow BMC has its own job; the non-fatal different-sector
-AMO assertions run as four tasks in three jobs (the flow BMC, the C2b
-write-busy and home grant-state BMCs, and the home completion-identity BMC);
-AMO fatal/sticky checks, AMO owner/cover checks, and the two probe-launch
-shards each have their own jobs; and SC and the remaining boundary cases share
-a 330-minute job. Non-link store-home BMCs and covers share a 240-minute job,
-while registered-link store-home tasks run in the Coherence links (200-minute)
-and Coherence links pressure (180-minute) jobs. The
-[formal guide](../formal/README.md) records every task's allowance and the
-other CI job limits. `--verbose` prints solver output.
+The four-record store-boundary BMC runs to depth 114 as eight independent
+tasks; its depth-120 cover task reaches handoff at frame 57 and drain at frame
+92 (restoring the BMC to depth 120 is an open
+[verification item](../ROADMAP.md#verification)). The intervening-load BMC
+keeps depth 140 as five BMC tasks and a sticky-fatal induction. The
+same-sector and different-sector AMO assertions, fatal/sticky checks,
+probe-launch checks, SC checks, and direct/linked store-home checks run as
+independent tasks without cross-partition assumptions. `--verbose` prints
+solver output.
 
 The independent `coherent_hart_cache:coh_hart_maint_owned_prove` induction
-has a 20-minute timeout in both SBY and the runner. The Hart snapshot
-ownership and residual jobs run the free-state PDR ownership and visibility
-checks separately. Their task limits are 120 and 225 minutes in jobs of 170
-and 300 minutes. Every formal job declares a worker count (`workers: 1..4`) and budget convention,
+proves the ownership facts consumed by the free-state PDR composition, while
+the separate snapshot ownership and residual PDR tasks check ownership and
+visibility independently. Every formal job declares a worker count (`workers: 1..4`) and budget convention,
 enforced by `test_atomic_proof_pairs_and_formal_shards` against the per-case
 records in `fixtures/ci_formal_budgets/`. Formal jobs run up to four pytest tasks
 concurrently on 4-vCPU runners through `tests/ci_parallel.py` (longest tasks
@@ -3090,8 +3068,9 @@ timeout, including setup and coverage uploads, unless its shard sets
 `timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
 4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
-is 300 minutes. Debug and UART, CoreMark-PRO nnet, Vector crypto interrupts and
-both OpenSBI smoke variants use that ceiling. CoreMark-PRO loops has a
+is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts and
+both OpenSBI smoke variants use that ceiling (Debug and UART uses the
+240-minute default under 4-worker parallel execution). CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two

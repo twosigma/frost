@@ -27,9 +27,9 @@ from sby_config import stage_proof
 MUTATION_TIMEOUT_S = 6300
 
 ROOT = Path(__file__).resolve().parents[1]
-# The SMT engine needs up to about 2,200 seconds serially (up to ~2,900 s under
-# 4-way parallel load) to find group_sources and about 650 for aux_release;
-# each run keeps at least 2.2x that.
+# The SMT engine needs up to 1,969 seconds serially (~2,855 s under 4-way
+# 1.45x parallel contention) to find group_sources and about 650 s serially
+# for aux_release; 6,300 s keeps at least 2.2x margin (2.2 * 2,855 = 6,281 s).
 TIMEOUT_S = 6300
 
 # The arithmetic-mode properties: a memory access that meets the registers of

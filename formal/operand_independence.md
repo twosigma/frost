@@ -203,11 +203,10 @@ The preceding all-target run measured `group512_cover` at 334 seconds and
 The smallest ratio of allowance to measurement across all tasks is 2.65
 (`zvkt_exec:int512_cover`, 678 seconds against 1800 seconds).
 
-The `Operand independence` CI shard selects exactly 46 cases. The sum of
-all task allowances is 263 minutes; adding ten minutes for setup gives
-273 minutes (75.8%) of the 360-minute job limit, below its 80% cap. Fast tests
-enforce that selection, matching SBY/runner limits, and the per-task
-2.2-times margin.
+All 46 operand-independence cases run in the parallel `test-formal` matrix of
+`.github/workflows/ci.yml`. Fast tests enforce unique shard selection, matching
+SBY/runner limits, and at least a 2.2-times margin under parallel load against
+`tests/fixtures/ci_formal_budgets/`.
 
 The scalar covers require an unflushed, granted completion associated with
 differing operands; ALU witnesses use ADD so both differing source registers
