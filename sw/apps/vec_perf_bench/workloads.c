@@ -509,6 +509,7 @@ static NOINLINE void layernorm_v(void)
 int64_t dot_i32_rvv_vwmacc(const int32_t *, const int32_t *, size_t);
 int64_t dot_i32_rvv_vwmul(const int32_t *, const int32_t *, size_t);
 int32_t dot_i32_rvv_vmacc(const int32_t *, const int32_t *, size_t);
+void *memcpy_m8_rvv(void *, const void *, size_t);
 void memcpy_m1_rvv(void *, const void *, size_t);
 static NOINLINE void dot_wmac_v(void)
 {
@@ -527,6 +528,11 @@ static NOINLINE void copy_word_s(void)
     const uint64_t *src = (const uint64_t *) text;
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
+}
+/* LMUL-8 64-bit-element vector copy with an aligned 64-bit scalar tail. */
+static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
+{
+    memcpy_m8_rvv(output.bytes, text, B);
 }
 static NOINLINE void copy_m1_v(void)
 {
@@ -755,7 +761,7 @@ unsigned bench_workloads(void)
     bench_pair("dot_i32_vwmul_n64", dot_i32_s, dot_wmul_v, &output, 8, 0);
     bench_pair("dot_i32_vmacc_n64", mac_i32_s, dot_mac_v, &output, 8, 0);
     length = B;
-    bench_pair("memcpy_m8_word_256", copy_word_s, copy_v, &output, B, 0);
+    bench_pair("memcpy_m8_word_256", copy_word_s, copy_m8_v, &output, B, 0);
     bench_pair("memcpy_m1_word_256", copy_word_s, copy_m1_v, &output, B, 0);
     bench_pair("dot_f16_fma_n64", dot_half_s, dot_half_v, &output, 2, 0);
     bench_pair("dot_f16_fwma_n64", dot_halfwide_s, dot_halfwide_v, &output, 4, 0);
