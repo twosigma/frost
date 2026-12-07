@@ -2731,6 +2731,15 @@ module coherence_home #(
           put_phase_q[put] == PutAck)
         assert (put_set_q[put] == same_set(put_addr[put], array_query));
     end
+`else
+  // Track each engine's done cycle (coherence_home_engine result_taken_q)
+  // outside COHERENCE_HOME_CONTROL so a fatal stop landing on that cycle
+  // carries the same exemption as the formal check below.
+  logic [RESULTS-1:0] sim_engine_done_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) sim_engine_done_q <= '0;
+    else if (run) sim_engine_done_q <= engine_result & engine_result_ready;
+  end
 `endif
   always_ff @(posedge i_clk) begin
     // Checked on each response for the response and selection cycles.
@@ -2868,6 +2877,8 @@ module coherence_home #(
       if (!engine_idle[engine]) begin
 `ifdef COHERENCE_HOME_CONTROL
         if (!f_engine_done[engine])
+`else
+        if (!sim_engine_done_q[engine])
 `endif
           assert (int'(engine_tid[engine]) < COMPLETIONS &&
               engine_opcode[engine] == waiting_opcode[CompletionBits'(engine_tid[engine])]);
