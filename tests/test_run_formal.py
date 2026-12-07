@@ -9250,15 +9250,6 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             ],
         },
     ),
-    "coherence_grant_history": (
-        "cover-only compaction of the pending history: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the bounded tasks and the other covers stay in DONT_CARE_SAFE",
-        {
-            "pending_cover": [
-                "abc",
-                "opt -keepdc -mux_bool -fine",
-            ],
-        },
-    ),
     "coherence_home": (
         "not converted: memory_map and opt without -keepdc; no setundef",
         {

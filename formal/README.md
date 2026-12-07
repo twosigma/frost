@@ -1092,36 +1092,41 @@ Each allowance exceeds 2.2 times its measurement. These tasks and the two
 route tasks share a 150-minute CI job: 4,260 seconds of allowances plus 600
 for setup, below the 7,200-second budget at 80%.
 
-The eighteen composed history pairs pass through the repository runner.
-All durations and allowances below are in seconds.
+The eighteen composed history pairs pass through the repository runner inside a
+13.75 GB container limit. All durations and allowances below are in seconds, and
+peaks are container kernel memory peaks in decimal GB.
 
-| History prefix | Cover step | Cover seconds | BMC seconds | Cover / BMC allowances |
-| --- | --- | --- | --- | --- |
-| `pair` | 192 | 151 | 194 | 600 / 1,800 |
-| `upper_zero` | 102 | 75 | 139 | 600 / 1,800 |
-| `arrival` | 223 | 154 | 137 | 600 / 1,800 |
-| `attached` | 129 | 145 | 219 | 600 / 1,800 |
-| `snapshot` | 185 | 181 | 232 | 600 / 1,800 |
-| `writeback` | 159 | 172 | 229 | 600 / 1,800 |
-| `pending` | 254 | 155 | 443 | 1,800 / 1,800 |
-| `lr` | 46 | 72 | 223 | 600 / 1,800 |
-| `amo` | 76 | 83 | 205 | 600 / 1,800 |
-| `withdraw_s0` | 196 | 339 | 293 | 1,200 / 1,800 |
-| `withdraw_s2` | 232 | 298 | 253 | 1,200 / 1,800 |
-| `matrix_w1_l32_s0` | 205 | 89 | 198 | 1,800 / 1,800 |
-| `matrix_w1_l32_s2` | 246 | 96 | 226 | 1,800 / 1,800 |
-| `matrix_w1_l64_s2` | 232 | 196 | 346 | 1,800 / 1,800 |
-| `matrix_w4_l32_s0` | 328 | 148 | 194 | 1,800 / 1,800 |
-| `matrix_w4_l32_s2` | 393 | 180 | 194 | 1,800 / 1,800 |
-| `matrix_w4_l64_s0` | 315 | 260 | 332 | 1,800 / 1,800 |
-| `matrix_w4_l64_s2` | 379 | 358 | 342 | 1,800 / 1,800 |
+| History prefix | Cover step | Cover seconds | BMC seconds | Cover / BMC peak GB | Cover / BMC allowances |
+| --- | --- | --- | --- | --- | --- |
+| `pair` | 185 | 58 | 138 | 0.83 / 4.13 | 600 / 1,800 |
+| `upper_zero` | 99 | 57 | 112 | 0.84 / 2.53 | 600 / 1,800 |
+| `arrival` | 212 | 57 | 103 | 0.84 / 2.53 | 600 / 1,800 |
+| `attached` | 129 | 54 | 102 | 0.84 / 2.49 | 600 / 1,800 |
+| `snapshot` | 177 | 55 | 106 | 0.83 / 3.25 | 600 / 1,800 |
+| `writeback` | 152 | 50 | 108 | 0.79 / 2.56 | 600 / 1,800 |
+| `pending` | 221 | 85 | 130 | 1.18 / 3.62 | 1,800 / 1,800 |
+| `lr` | 46 | 45 | 92 | 0.79 / 2.48 | 600 / 1,800 |
+| `amo` | 75 | 47 | 96 | 0.81 / 2.58 | 600 / 1,800 |
+| `withdraw_s0` | 186 | 58 | 106 | 1.02 / 3.16 | 1,200 / 1,800 |
+| `withdraw_s2` | 226 | 73 | 124 | 1.11 / 3.64 | 1,200 / 1,800 |
+| `matrix_w1_l32_s0` | 197 | 52 | 180 | 0.63 / 7.35 | 1,800 / 1,800 |
+| `matrix_w1_l32_s2` | 242 | 67 | 204 | 0.98 / 8.24 | 1,800 / 1,800 |
+| `matrix_w1_l64_s2` | 229 | 84 | 226 | 1.01 / 10.50 | 1,800 / 1,800 |
+| `matrix_w4_l32_s0` | 320 | 68 | 206 | 0.78 / 7.62 | 1,800 / 1,800 |
+| `matrix_w4_l32_s2` | 389 | 98 | 244 | 1.47 / 8.50 | 1,800 / 1,800 |
+| `matrix_w4_l64_s0` | 308 | 72 | 226 | 0.87 / 8.23 | 1,800 / 1,800 |
+| `matrix_w4_l64_s2` | 376 | 88 | 267 | 1.53 / 10.75 | 1,800 / 1,800 |
 
 Every cover reaches its complete history, and every paired byte check passes.
-The allowances exceed 2.2 times the measured runner durations. The `pending`
-cover optimizes its model to Boolean logic before BTOR export: the word-level
-model's unrolling to its step-254 witness needs more than the 16 GB of a hosted
-runner (killed at bound 201 under a 15 GiB limit), while the optimized model
-peaks at 7.0 GB.
+The allowances exceed 2.2 times the measured runner durations. All thirty-six
+tasks bit-blast word-level cells with `techmap` and `opt -fast -keepdc` before
+export, keeping the entire target within `DONT_CARE_SAFE` and every task under
+12 GB (cover peaks 0.63 to 1.53 GB, largest `matrix_w4_l64_s2_cover` at
+1,529,376,768 bytes; BMC peaks 2.48 to 10.75 GB, largest `matrix_w4_l64_s2_bmc`
+at 10,751,193,088 bytes). Without `techmap` on covers, word-level BTOR unrolling
+pushed `matrix_w4_l32_s2_cover` to 10.22 GB, `matrix_w4_l64_s0_cover` to
+11.01 GB, and killed `matrix_w4_l64_s2_cover` at bound 375 under the 13.75 GB
+limit.
 
 | CI job | Tasks | Allowances + setup seconds | 80% job budget seconds |
 | --- | --- | --- | --- |
