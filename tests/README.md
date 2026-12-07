@@ -2550,12 +2550,14 @@ proves the ownership facts consumed by the free-state PDR composition, while
 the separate snapshot ownership and residual PDR tasks check ownership and
 visibility independently. Every formal job declares a worker count (`workers: 1..4`) and budget convention,
 enforced by `test_atomic_proof_pairs_and_formal_shards` against the per-case
-records in `fixtures/ci_formal_budgets/`. Formal jobs run up to four pytest tasks
-concurrently on 4-vCPU runners through `tests/ci_parallel.py`, scheduled by
-recorded `memory_peak_bytes` under a 12.0 GB concurrent peak budget (leaving
-4 GB headroom on a 16 GB hosted runner; tasks with no recorded peak or with a
-recorded peak above 12.0 GB run alone, longest tasks dispatched first). Every
-collected case needs a measurement record, including cases in jobs
+records in `fixtures/ci_formal_budgets/`. Formal jobs run through
+`tests/ci_parallel.py formal`, scheduled by recorded `memory_peak_bytes` under
+a 12.0 GB concurrent peak budget (leaving 4 GB headroom on a 16 GB hosted
+runner; tasks with no recorded peak or with a recorded peak above 12.0 GB run
+alone, longest tasks dispatched first). A formal shard declares `workers > 1`
+only when every task in it has a recorded `memory_peak_bytes`; every other
+formal shard runs at `workers: 1` with 2.2x planned wall time under the
+360-minute cap. Every collected case needs a measurement record, including cases in jobs
 that sum allowances, with at least a 2.2x per-task and per-job margin under
 parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
 serial-only records are scaled by the empirical 4-CPU contention factors in
@@ -2900,7 +2902,7 @@ Lint and Fast Python Tests jobs locally.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Subsystem-grouped parallel jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Each job runs up to 4 pytest tasks concurrently on its 4-vCPU runner via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (tasks without a recorded `memory_peak_bytes` or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and parallel budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time under 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 35 jobs into a report |

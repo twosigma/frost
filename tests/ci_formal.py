@@ -414,6 +414,13 @@ def check_formal_shard_budgets(
                     (measured_s[node], parallel_measured_s[node], peak, node)
                 )
         if memory_budget_bytes is not None and memory_budget_bytes > 0 and workers > 1:
+            missing_peaks = [node for node in cases if memory_peaks.get(node) is None]
+            if missing_peaks:
+                errors.append(
+                    f"{name}: workers={workers} requires memory_peak_bytes for "
+                    f"every task ({len(missing_peaks)} missing, e.g. "
+                    f"{missing_peaks[0]})"
+                )
             total = Decimal(SETUP_SECONDS) + memory_parallel_plan_seconds(
                 plan_mem_tasks, workers, memory_budget_bytes
             )
@@ -440,11 +447,14 @@ def check_formal_shard_budgets(
                 job_seconds = Decimal(str(seconds))
                 total = max(total, job_seconds + SETUP_SECONDS)
                 measured_exec = max(measured_exec, job_seconds)
-        if workers > 1 and measured_costs:
+        if (
+            workers > 1 or (memory_budget_bytes is not None and memory_budget_bytes > 0)
+        ) and measured_costs:
             measured_wall = Decimal(SETUP_SECONDS) + measured_exec
             if 5 * (minutes * 60) < 11 * measured_wall:
+                kind_label = "parallel measured" if workers > 1 else "measured"
                 errors.append(
-                    f"{name}: {minutes}m timeout is below 2.2 x parallel measured "
+                    f"{name}: {minutes}m timeout is below 2.2 x {kind_label} "
                     f"job wall {measured_wall}s ({workers} workers)"
                 )
         if 5 * total >= 4 * minutes * 60:

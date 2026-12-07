@@ -1586,13 +1586,14 @@ jobs:
           path: .ci-reuse
           key: ${{ env.REUSE_CACHE }}${{ github.run_id }}-${{ github.run_attempt }}
 
-  # SymbiYosys formal verification. Shards run up to 4 pytest tasks in parallel
-  # on 4-vCPU runners via tests/ci_parallel.py, bounded by a 12.0 GB concurrent
-  # recorded-peak memory budget (--memory-budget-bytes 12000000000, leaving 4 GB
+  # SymbiYosys formal verification. Shards run tasks in parallel via
+  # tests/ci_parallel.py (--memory-budget-bytes 12000000000, leaving 4 GB
   # headroom on a 16 GB hosted runner; tasks without memory_peak_bytes or above
-  # 12.0 GB run alone). Matrix entries are ordered longest-first by planned wall
-  # time. tests/fixtures/ci_formal_budgets/ records measurements and sources.
-  # The fast suite validates every selection, including mutations and tool checks.
+  # 12.0 GB run alone) only when every task in the shard has a recorded
+  # memory_peak_bytes. Every other shard uses workers: 1, split so 2.2x planned
+  # wall time stays under the 360-minute cap. Matrix entries are ordered
+  # longest-first by planned wall time. tests/fixtures/ci_formal_budgets/
+  # records measurements and sources; the fast suite validates every selection.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})
     permissions:
@@ -1606,181 +1607,336 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: Coherence L1D heavy 1
-            workers: 2
+          - shard: Tomasulo and ROB
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: '(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc)) or (tomasulo_wrapper)'
+          - shard: Coherence L1D 5a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 355
+            pytest_filter: '(coh_l1d_zero_stream_upper_ep0_bmc or coh_l1d_zero_stream_upper_ep2_bmc) or (coh_l1d_multi_grant_ep and not coh_l1d_multi_grant_ep1_bmc) or (coh_l1d_full_payload_bmc)'
+          - shard: Store boundary 1a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 355
+            pytest_filter: '(coherence_store_boundary_bmc_intervening_same_value) or (coherence_store_boundary_bmc_intervening_same_flow or coherence_store_boundary_bmc_intervening_fatal or coherence_store_boundary_prove_intervening_fatal_sticky)'
+          - shard: Coherence L1D 2a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 355
+            pytest_filter: '(coh_l1d_stream_free_bmc) or (coh_l1d_zero_multi_bmc)'
+          - shard: Memory management and interrupts
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 355
+            pytest_filter: '(ptw and (external or resp_errors) and not (coherence_ or coherent_ or _twin)) or (ptw and not (coherence_ or coherent_ or _twin or external or resp_errors)) or (imsic and ids2047) or ((tlb or imsic or aplic or immu or dmmu) and not (ids2047 or coherence_ or coherent_ or _twin or dmmu_ppn_equiv))'
+          - shard: Coherence L1D 8a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 350
+            pytest_filter: '(coherence_l1d_link_s1) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)'
+          - shard: Store boundary 3a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 350
+            pytest_filter: '(coherence_store_boundary and (bmc_amo_other_c2b or bmc_amo_other_home_state)) or (coherence_store_boundary and not (coherence_store_boundary_bmc_four or coherence_store_boundary_bmc_intervening or coherence_store_boundary_prove_intervening_fatal_sticky or amo or probe))'
+          - shard: Coherence L1D 3a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 350
+            pytest_filter: '(coh_l1d_control_stores_bmc) or (coh_l1d_multi_store_bmc) or (coh_l1d_zero_payload_bmc or coh_l1d_zero_lookahead_cover or coh_l1d_zero_stream_bmc)'
+          - shard: Coherence L1D 2b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 350
+            pytest_filter: '(coh_l1d_multi_atomic_bmc) or (coh_l1d_full_multi_bmc) or (coh_l1d_stream_hold_bmc) or (coh_l1d_local_hold_bmc)'
+          - shard: Coherence harts 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 350
+            pytest_filter: '(coherent_hart_cache or coherent_cpu or coherence_dma_ingress or coherence_home_completions) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))'
+          - shard: Coherence L1D 7a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 350
+            pytest_filter: '(coherence_l1d_link_s3)'
+          - shard: Coherence L1D 7b
+            workers: 1
             budget_convention: measured
             timeout_minutes: 345
-            pytest_filter: '(coh_l1d_control_ownership_bmc) or (coh_l1d_withdraw_zero_bmc)'
-          - shard: Vector 1
-            workers: 4
+            pytest_filter: '(coherence_l1d_link_s2) or (coh_l1d_zero_stream_upper_ep1_)'
+          - shard: Vector 1a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 345
+            pytest_filter: '(csr_file_vector_bmc) or (vec_unit_prepare_store_walk)'
+          - shard: Vector 1b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 345
+            pytest_filter: '(vec_unit_prepare and not (store_walk or test_vec_unit_prepare_mutations)) or (test_vec_unit_prepare_mutations) or ((vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker)'
+          - shard: Store boundary 3b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 340
+            pytest_filter: '(coherence_store_boundary_bmc_four_value_0_w3) or (coherence_store_boundary and amo and fatal) or (coherence_store_boundary_bmc_four_control or coherence_store_boundary_bmc_four_value_3)'
+          - shard: Coherence home
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 340
+            pytest_filter: '(coherence_home_coh_home_ and fast) or (coherence_home_coh_home_ and not fast and (control4 or ways4 or ultra or prefetch or dispatch)) or (coherence_home_coh_home_ and not (fast or control4 or ways4 or ultra or prefetch or dispatch))'
+          - shard: Coherence L1D 8b
+            workers: 1
             budget_convention: measured
             timeout_minutes: 330
-            pytest_filter: '(csr_file_vector_bmc) or (vec_unit_prepare_store_walk) or (vec_unit_prepare and not (store_walk or test_vec_unit_prepare_mutations)) or (test_vec_unit_prepare_mutations) or ((vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker)'
-          - shard: Coherence L1D 5
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: '(coh_l1d_zero_stream_upper_ep0_bmc or coh_l1d_zero_stream_upper_ep2_bmc) or (coh_l1d_multi_grant_ep and not coh_l1d_multi_grant_ep1_bmc) or (coh_l1d_data) or (coh_l1d_full_payload_bmc)'
-          - shard: Coherence L1D 3
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: '(coh_l1d_control_stores_bmc) or (coh_l1d_multi_store_bmc) or (coh_l1d_multi_acquire_bmc) or (coh_l1d_store_ and not coh_l1d_store_payload_bmc) or (coh_l1d_zero_payload_bmc or coh_l1d_zero_lookahead_cover or coh_l1d_zero_stream_bmc)'
-          - shard: Store boundary 2
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 325
-            pytest_filter: '(coherence_store_boundary_bmc_intervening_other_flow) or (coherence_store_boundary and bmc_amo_other and not (fatal or home or c2b)) or ((coherence_store_boundary and probe and same) or test_probe_launch_mutations) or (coherence_store_boundary_bmc_four_value_2) or (coherence_store_boundary and amo and (owner or cover))'
-          - shard: Store boundary 3
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 325
-            pytest_filter: '(coherence_store_boundary and (bmc_amo_other_c2b or bmc_amo_other_home_state)) or (coherence_store_boundary_bmc_four_value_0_w3) or (coherence_store_boundary and not (coherence_store_boundary_bmc_four or coherence_store_boundary_bmc_intervening or coherence_store_boundary_prove_intervening_fatal_sticky or amo or probe)) or (coherence_store_boundary and amo and fatal) or (coherence_store_boundary_bmc_four_control or coherence_store_boundary_bmc_four_value_3)'
-          - shard: Coherence L1D 1
-            workers: 4
+            pytest_filter: '(axi_coherent_bridge or (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or coherence_l1d_link or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or coh_l1d_withdraw or coh_l1d_buffer_contract or coh_l1d_multi_data or coh_l1d_store_ or coh_l1d_ways_data or (coh_l1d_local and (prove or bmc)))))'
+          - shard: Floating-point
+            workers: 1
             budget_convention: measured
             timeout_minutes: 320
-            pytest_filter: '(coh_l1d_control_grants_bmc) or (coh_l1d_zero_bmc or coh_l1d_zero_buffer) or (coh_l1d_control_paths_bmc) or (coh_l1d_ways_data) or (coh_l1d_multi_grant_bmc)'
-          - shard: Store boundary heavy 1
-            workers: 2
+            pytest_filter: '(fp_forward_wake_delivery_) or (fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)) or (fp_forward_wake_slot2_) or (fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations) or (fp_shim_pipe or fp_engine_op_class) or (test_fp_forward_wake_mutations) or (fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations) or (fp_launch_squash) or (fp_shim and not fp_shim_pipe)'
+          - shard: Coherence L1D 3b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 320
+            pytest_filter: '(coh_l1d_multi_acquire_bmc) or (coh_l1d_store_ and not coh_l1d_store_payload_bmc)'
+          - shard: Coherence L1D heavy 1a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 335
+            pytest_filter: '(coh_l1d_control_ownership_bmc)'
+          - shard: Coherence L1D 5b
+            workers: 1
             budget_convention: measured
             timeout_minutes: 315
-            pytest_filter: '(coherence_store_boundary_bmc_intervening_other_value) or (coherence_store_boundary_bmc_four_value_1)'
-          - shard: Coherence L1D 4
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 315
-            pytest_filter: '(coh_l1d_multi_data2 or coh_l1d_multi_data3) or (coh_l1d_multi_bmc) or (coh_l1d_multi_data0 or coh_l1d_multi_data1) or (coh_l1d_control_probes_bmc)'
-          - shard: Store boundary 1
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 315
-            pytest_filter: '(coherence_store_boundary and bmc_amo_same and not (fatal or owner)) or (coherence_store_boundary and bmc_amo_other_home_id) or (coherence_store_boundary_bmc_intervening_same_value) or (coherence_store_boundary_bmc_intervening_same_flow or coherence_store_boundary_bmc_intervening_fatal or coherence_store_boundary_prove_intervening_fatal_sticky)'
-          - shard: Coherence harts heavy
-            workers: 2
+            pytest_filter: '(coh_l1d_data)'
+          - shard: Coherence L1D 6a
+            workers: 1
             budget_convention: measured
             timeout_minutes: 310
-            pytest_filter: '(coh_hart_maint_free_prove) or (coherent_hart_cache_production) or (coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_l1d_stream_free_nostore_bmc or coh_l1d_stream_outlier_prove) or (coh_hart_maint_free_owned_prove) or (coh_hart_maint_four_free_ or coh_hart_maint_owned_cover)'
-          - shard: Store boundary heavy 2
-            workers: 2
+            pytest_filter: '(coh_l1d_zero_stream_hint_bmc or coh_l1d_zero_stream_line_bmc or coh_l1d_zero_progress_cover or coh_l1d_zero_request_cover) or (coh_l1d_multi_hold_bmc) or (coh_l1d_full_cover or coh_l1d_full_lookahead_cover or coh_l1d_withdraw_full_cover) or (coh_l1d_local_control_bmc) or (coh_l1d_store_payload_bmc)'
+          - shard: Coherence L1D 4a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 310
+            pytest_filter: '(coh_l1d_multi_bmc) or (coh_l1d_multi_data0 or coh_l1d_multi_data1)'
+          - shard: Payload twin and retire
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: '(rs_payload_twin and not rs_payload_twin_bmc_operands) or (rob_retire_successor)'
+          - shard: Coherence L1D 4b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: '(coh_l1d_multi_data2 or coh_l1d_multi_data3) or (coh_l1d_control_probes_bmc)'
+          - shard: Coherence grant history
+            workers: 1
             budget_convention: measured
             timeout_minutes: 300
-            pytest_filter: '(coherence_store_boundary_bmc_probe_kept_other_value) or (coherence_store_boundary_bmc_four_value_0_w2) or (coherence_store_boundary and probe and other and not other_value) or (coherence_store_boundary_bmc_four_value_0_w0 or coherence_store_boundary_bmc_four_value_0_w1)'
-          - shard: Coherence L1D heavy 2
-            workers: 2
+            pytest_filter: 'coherence_grant_history'
+          - shard: Frontend and fetch 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 300
+            pytest_filter: '(if_prediction_walk_past or fetch_parcel_queue) or (fetch_shadow_capture or (backing_btb and not _twin))'
+          - shard: Coherence array 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 300
+            pytest_filter: '(coh_array4_port_bmc) or (coh_array_equiv4 and not (uram or bimodal_promote))'
+          - shard: Coherence grant line
+            workers: 1
             budget_convention: measured
             timeout_minutes: 295
-            pytest_filter: '(coh_l1d_full_bmc) or (coh_l1d_multi_grant_ep1_bmc)'
-          - shard: Tomasulo, ROB and payload twin
-            workers: 4
+            pytest_filter: 'coherence_l1d_grant_line'
+          - shard: Coherence store and links 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 295
+            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
+          - shard: Load queue
+            workers: 1
             budget_convention: measured
             timeout_minutes: 290
-            pytest_filter: '(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc)) or (rs_payload_twin and not rs_payload_twin_bmc_operands) or (tomasulo_wrapper) or (rob_retire_successor)'
-          - shard: Coherence L1D 6
-            workers: 4
+            pytest_filter: '(load_queue_ and (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or ((load_queue_amo or lq_) and not (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)) or ((load_queue_ and not (load_queue_amo or bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations)'
+          - shard: Coherence store and links 2
+            workers: 1
             budget_convention: measured
             timeout_minutes: 290
-            pytest_filter: '(coh_l1d_zero_cover) or (coh_l1d_stream_bmc) or (coh_l1d_withdraw and payload) or (coh_l1d_zero_stream_hint_bmc or coh_l1d_zero_stream_line_bmc or coh_l1d_zero_progress_cover or coh_l1d_zero_request_cover) or (coh_l1d_multi_hold_bmc) or (coh_l1d_full_cover or coh_l1d_full_lookahead_cover or coh_l1d_withdraw_full_cover) or (coh_l1d_local_control_bmc) or (coh_l1d_store_payload_bmc)'
-          - shard: Coherence L1D 7
-            workers: 4
+            pytest_filter: '(coherence_store_home and _free_pressure) or (coherence_store_bank) or (coherence_store_home and _free_siblings)'
+          - shard: Coherence L1D 6b
+            workers: 1
             budget_convention: measured
             timeout_minutes: 290
-            pytest_filter: '(coherence_l1d_link_s2) or (coherence_l1d_link_s3) or (coh_l1d_zero_stream_upper_ep1_)'
-          - shard: Coherence L1D 2
-            workers: 4
+            pytest_filter: '(coh_l1d_zero_cover) or (coh_l1d_stream_bmc) or (coh_l1d_withdraw and payload)'
+          - shard: Store boundary heavy 1a
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 310
-            pytest_filter: '(coh_l1d_stream_free_bmc) or (coh_l1d_zero_multi_bmc) or (coh_l1d_multi_atomic_bmc) or (coh_l1d_full_multi_bmc) or (coh_l1d_stream_hold_bmc) or (coh_l1d_local_hold_bmc)'
-          - shard: Coherence L1D 8
-            workers: 4
+            timeout_minutes: 305
+            pytest_filter: '(coherence_store_boundary_bmc_intervening_other_value)'
+          - shard: Core blocks and equivalence 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 285
+            pytest_filter: '(cache_flash_valid or vec_vmt or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or rs_payload_twin_bmc_operands) or ((_twin and not rs_payload_twin) or (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence)'
+          - shard: Coherence array 2
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 285
+            pytest_filter: '(coherence_array_equiv and not coh_array_equiv4) or (coh_array_equiv4 and (uram or bimodal_promote)) or (coherence_array_reset_promote) or (coherence_array_progress)'
+          - shard: Coherence L1D heavy 1b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 295
+            pytest_filter: '(coh_l1d_withdraw_zero_bmc)'
+          - shard: CSR profiling
+            workers: 1
             budget_convention: measured
             timeout_minutes: 280
-            pytest_filter: '(axi_coherent_bridge or (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or coherence_l1d_link or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or coh_l1d_withdraw or coh_l1d_buffer_contract or coh_l1d_multi_data or coh_l1d_store_ or coh_l1d_ways_data or (coh_l1d_local and (prove or bmc))))) or (coherence_l1d_link_s1) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)'
-          - shard: Coherence grant
-            workers: 4
+            pytest_filter: '((csr_file_bmc and not csr_file_bmc_perf_off) or (coherence_l1d and coh_l1d_local and prove) or (coherent_local_atomic and sc_cover)) or (csr_file_bmc_perf_off or (coherent_local_atomic and (amo_bmc or reservation_prove)))'
+          - shard: Coherence harts heavy 1
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 275
-            pytest_filter: '(coherence_l1d_grant_line_snapshot_prove_32) or (coherence_l1d_grant_line and not _32) or (coherence_l1d_grant and not coherence_l1d_grant_line) or (coherence_home_grant or coherence_grant_routes) or (coherence_grant_history and (pending_ or lr_ or amo_)) or (coherence_grant_history and matrix_w4_l64_) or (coherence_grant_history and matrix_w1_) or (coherence_grant_history and withdraw_) or (coherence_l1d_grant_line and _32 and not snapshot_prove_32) or (coherence_grant_history and (attached_ or snapshot_ or writeback_)) or (coherence_home_serial) or (coherence_grant_history and (pair_ or upper_zero_ or arrival_)) or (coherence_grant_history and matrix_w4_l32_)'
-          - shard: Coherence L1D heavy 3
-            workers: 2
+            timeout_minutes: 270
+            pytest_filter: '(coherent_hart_cache_production) or (coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_l1d_stream_free_nostore_bmc or coh_l1d_stream_outlier_prove) or (coh_hart_maint_free_owned_prove) or (coh_hart_maint_four_free_ or coh_hart_maint_owned_cover)'
+          - shard: Coherence L1D heavy 2a
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 265
-            pytest_filter: '(coh_l1d_withdraw_full_bmc) or (coh_l1d_multi_path_bmc)'
-          - shard: Coherence array
-            workers: 4
+            timeout_minutes: 285
+            pytest_filter: '(coh_l1d_full_bmc)'
+          - shard: Coherence L1D heavy 2b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 280
+            pytest_filter: '(coh_l1d_multi_grant_ep1_bmc)'
+          - shard: Store boundary 2a
+            workers: 1
             budget_convention: measured
             timeout_minutes: 260
-            pytest_filter: '(coh_array4_port_bmc) or (coh_array_equiv4 and not (uram or bimodal_promote)) or (coherence_array_equiv and not coh_array_equiv4) or (coh_array_equiv4 and (uram or bimodal_promote)) or (coherence_array_reset_promote) or (coherence_array_progress)'
-          - shard: Coherence store and links
-            workers: 4
+            pytest_filter: '(coherence_store_boundary_bmc_intervening_other_flow) or (coherence_store_boundary and amo and (owner or cover))'
+          - shard: Store boundary heavy 1b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 270
+            pytest_filter: '(coherence_store_boundary_bmc_four_value_1)'
+          - shard: Store boundary heavy 2a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 260
+            pytest_filter: '(coherence_store_boundary_bmc_probe_kept_other_value)'
+          - shard: Coherence harts heavy 2
+            workers: 1
             budget_convention: measured
             timeout_minutes: 255
-            pytest_filter: '(coherence_store_home and _free_pressure) or (coherence_store_bank) or (coherence_store_home and _free_siblings) or (coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
-          - shard: Core blocks and equivalence
-            workers: 4
+            pytest_filter: '(coh_hart_maint_free_prove)'
+          - shard: Vector 2a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 245
+            pytest_filter: '(vec_head_mmu_uncached_) or (vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations)) or (vec_head_mmu_index_ and not lemma) or (vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold))'
+          - shard: Store boundary 2b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 245
+            pytest_filter: '(coherence_store_boundary and bmc_amo_other and not (fatal or home or c2b)) or (coherence_store_boundary_bmc_four_value_2)'
+          - shard: Coherence L1D heavy 3a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 255
+            pytest_filter: '(coh_l1d_withdraw_full_bmc)'
+          - shard: Other tasks
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 240
+            pytest_filter: 'not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)'
+          - shard: Store boundary heavy 2b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 250
+            pytest_filter: '(coherence_store_boundary_bmc_four_value_0_w2) or (coherence_store_boundary and probe and other and not other_value) or (coherence_store_boundary_bmc_four_value_0_w0 or coherence_store_boundary_bmc_four_value_0_w1)'
+          - shard: Coherence L1D heavy 3b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 265
+            pytest_filter: '(coh_l1d_multi_path_bmc)'
+          - shard: Coherence core 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 235
+            pytest_filter: '((coherence_ or coherent_) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or coherent_hart_cache or coherent_cpu or coherence_dma_ingress or coherence_home_completions)) or (coherent_local_atomic and amo_cover)'
+          - shard: Coherence L1D 1a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: '(coh_l1d_control_grants_bmc)'
+          - shard: Store boundary 1b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: '(coherence_store_boundary and bmc_amo_same and not (fatal or owner))'
+          - shard: Coherence L1D 1b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 300
+            pytest_filter: '(coh_l1d_zero_bmc or coh_l1d_zero_buffer)'
+          - shard: Coherence L1D 1d
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 290
+            pytest_filter: '(coh_l1d_ways_data) or (coh_l1d_multi_grant_bmc)'
+          - shard: Store boundary 2c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 220
+            pytest_filter: '((coherence_store_boundary and probe and same) or test_probe_launch_mutations)'
+          - shard: Store boundary 1c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 290
+            pytest_filter: '(coherence_store_boundary and bmc_amo_other_home_id)'
+          - shard: Coherence L1D 1c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 290
+            pytest_filter: '(coh_l1d_control_paths_bmc)'
+          - shard: Line client links
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 205
+            pytest_filter: '(line_link0_bmc or line_link0_cover or line_link1_bmc or line_link1_two_cover or line_link1_cover) or (line_link1_four_bmc or line_link1_four_cover) or (line_link1_eight_bmc or line_link1_eight_cover)'
+          - shard: Vector 2b
+            workers: 1
             budget_convention: measured
             timeout_minutes: 195
-            pytest_filter: '(cache_flash_valid or vec_vmt or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or rs_payload_twin_bmc_operands) or ((_twin and not rs_payload_twin) or (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence) or (zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)'
-          - shard: Vector 2
-            workers: 4
+            pytest_filter: '(vec_head_prepare) or (vec_hold_rows and not lq_) or (vec_vmu_ctx or test_vec_vmu_mutations) or (vec_vrf_read_arbiter) or (vec_int_exec_mask) or (vec_unit_csr_memory) or (vec_scalar_boundary) or (csr_file_vector and not csr_file_vector_bmc) or (vec_lmul_legality)'
+          - shard: Core blocks and equivalence 2
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 180
-            pytest_filter: '(vec_head_prepare) or (vec_hold_rows and not lq_) or (vec_vmu_ctx or test_vec_vmu_mutations) or (vec_head_mmu_uncached_) or (vec_head_mmu and not (index_ or uncached_ or reuse_ or page_reuse or lemma_ or run_hold or mutations)) or (vec_head_mmu_index_ and not lemma) or (vec_vrf_read_arbiter) or (vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold)) or (vec_int_exec_mask) or (vec_unit_csr_memory) or (vec_scalar_boundary) or (csr_file_vector and not csr_file_vector_bmc) or (vec_lmul_legality)'
-          - shard: Floating-point
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 180
-            pytest_filter: '(fp_forward_wake_delivery_) or (fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)) or (fp_forward_wake_slot2_) or (fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations) or (fp_shim_pipe or fp_engine_op_class) or (test_fp_forward_wake_mutations) or (fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations) or (fp_launch_squash) or (fp_shim and not fp_shim_pipe)'
-          - shard: Coherence core
-            workers: 4
+            timeout_minutes: 185
+            pytest_filter: '(zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)'
+          - shard: Coherence core 2
+            workers: 1
             budget_convention: measured
             timeout_minutes: 175
-            pytest_filter: '((coherence_ or coherent_) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or coherent_hart_cache or coherent_cpu or coherence_dma_ingress or coherence_home_completions)) or (coherent_local_atomic and amo_cover)'
-          - shard: Frontend and fetch
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 175
-            pytest_filter: '(if_prediction_walk_past or fetch_parcel_queue) or (fetch_shadow_capture or (backing_btb and not _twin)) or ((predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or test_predictor_mutations) or (predictor_fetch_contract_cover_backing) or (fetch_error_ownership)'
-          - shard: Memory management and interrupts
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 170
-            pytest_filter: '(ptw and (external or resp_errors) and not (coherence_ or coherent_ or _twin)) or (ptw and not (coherence_ or coherent_ or _twin or external or resp_errors)) or (imsic and ids2047) or ((tlb or imsic or aplic or immu or dmmu) and not (ids2047 or coherence_ or coherent_ or _twin or dmmu_ppn_equiv))'
-          - shard: CSR profiling
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 170
-            pytest_filter: '((csr_file_bmc and not csr_file_bmc_perf_off) or (coherence_l1d and coh_l1d_local and prove) or (coherent_local_atomic and sc_cover)) or (csr_file_bmc_perf_off or (coherent_local_atomic and (amo_bmc or reservation_prove)))'
-          - shard: Coherence harts 1
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 160
-            pytest_filter: '(coherent_hart_cache or coherent_cpu or coherence_dma_ingress or coherence_home_completions) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))'
-          - shard: Coherence home
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 160
-            pytest_filter: '(coherence_home_coh_home_ and fast) or (coherence_home_coh_home_ and not fast and (control4 or ways4 or ultra or prefetch or dispatch)) or (coherence_home_coh_home_ and not (fast or control4 or ways4 or ultra or prefetch or dispatch))'
+            pytest_filter: 'coherence_array and not (coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coh_array4_port_bmc or _twin)'
           - shard: Coherence L1D home premises
             workers: 2
             budget_convention: measured
             timeout_minutes: 155
             pytest_filter: 'coherence_l1d_home'
-          - shard: Load queue
-            workers: 4
+          - shard: Coherence grant ownership
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 145
-            pytest_filter: '(load_queue_ and (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or ((load_queue_amo or lq_) and not (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)) or ((load_queue_ and not (load_queue_amo or bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations)'
-          - shard: Other tasks
-            workers: 4
+            timeout_minutes: 120
+            pytest_filter: '(coherence_l1d_grant and not coherence_l1d_grant_line) or (coherence_home_grant or coherence_grant_routes) or (coherence_home_serial)'
+          - shard: Frontend and fetch 2
+            workers: 1
             budget_convention: measured
-            timeout_minutes: 110
-            pytest_filter: 'not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)'
-          - shard: Line client links
-            workers: 4
-            budget_convention: measured
-            timeout_minutes: 110
-            pytest_filter: '(line_link0_bmc or line_link0_cover or line_link1_bmc or line_link1_two_cover or line_link1_cover) or (line_link1_four_bmc or line_link1_four_cover) or (line_link1_eight_bmc or line_link1_eight_cover)'
+            timeout_minutes: 100
+            pytest_filter: '((predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or test_predictor_mutations) or (predictor_fetch_contract_cover_backing) or (fetch_error_ownership)'
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.

@@ -8664,7 +8664,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         assert len(matches) == 1, (node, matches)
         shard_name = matches[0]
         if node.startswith("tests/test_predictor_mutations.py::"):
-            assert shard_name == "Frontend and fetch", node
+            assert shard_name.startswith("Frontend and fetch"), node
         if node.startswith("tests/test_fp_forward_wake_mutations.py::"):
             assert shard_name == "Floating-point", node
         if node.startswith("tests/test_vec_head_mmu_run_hold_mutations.py::"):
@@ -8678,7 +8678,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_vmt_mutations.py::"):
-            assert shard_name == "Core blocks and equivalence", node
+            assert shard_name.startswith("Core blocks and equivalence"), node
         if node.startswith("tests/test_vec_vrf_read_arbiter_mutations.py::"):
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):

@@ -820,14 +820,44 @@ def test_check_formal_shard_budgets_enforces_memory_serialized_wall() -> None:
             memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
         )
 
-    # Unrecorded tasks also run alone under the memory cap and fail the 60m timeout.
+    # Parallel shards must record memory_peak_bytes for every task.
     unrec_fixture = deepcopy(fixture)
     for rec in unrec_fixture["measurements"].values():
         rec.pop("memory_peak_bytes")
-    with pytest.raises(AssertionError, match="below 2.2 x parallel measured job wall"):
+    with pytest.raises(
+        AssertionError, match="workers=4 requires memory_peak_bytes for every task"
+    ):
         check_formal_shard_budgets(
             shards,
             selected,
+            limits,
+            unrec_fixture,
+            memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
+        )
+
+    # A workers=1 shard may omit memory_peak_bytes, and still requires 2.2x wall margin.
+    serial_shards = [
+        {
+            "shard": "Serial",
+            "timeout_minutes": 170,
+            "budget_convention": "measured",
+            "workers": 1,
+        }
+    ]
+    serial_selected = {"Serial": names}
+    # Wall = 600 + 4000 = 4600s; 2.2x = 10120s (168.7m) <= 170m passes.
+    check_formal_shard_budgets(
+        serial_shards,
+        serial_selected,
+        limits,
+        unrec_fixture,
+        memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
+    )
+    serial_shards[0]["timeout_minutes"] = 165
+    with pytest.raises(AssertionError, match="below 2.2 x measured job wall"):
+        check_formal_shard_budgets(
+            serial_shards,
+            serial_selected,
             limits,
             unrec_fixture,
             memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,

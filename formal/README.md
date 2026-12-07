@@ -279,7 +279,7 @@ The ordinary and accelerated-seed formal views are also token-identical.
 
 The home's 32 tasks (11 one-way and single-transaction tasks, 12 four-way,
 UltraRAM, prefetch and dispatch tasks, and 9 `FAST_TAG_LAUNCH=1` plus fast-D
-tasks) run in the `Coherence home` parallel CI job in
+tasks) run in the `Coherence home` CI job in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), with matching SBY
 and runner limits enforced by `tests/test_run_formal.py` against
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
@@ -1096,7 +1096,7 @@ specialization, registration, shard membership and allowances.
 
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
 that lengthen the boundary tasks; all formal tasks are grouped into
-subsystem-balanced parallel CI jobs in the `test-formal` matrix of
+subsystem-balanced CI jobs in the `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so every task
 executes in exactly one shard with `workers` in `1..4`. The exact shard
 filters, worker counts, and job limits live in `.github/workflows/ci.yml`,
@@ -1106,12 +1106,14 @@ and every per-task measurement and parallel-calibrated limit lives in
 
 Every formal matrix entry declares `workers` (`1..4`, default `1`) and
 `budget_convention: allowances` or `budget_convention: measured` in
-`.github/workflows/ci.yml`, ordered longest-first by parallel planned wall time.
-Formal jobs run independent pytest tasks concurrently across `workers` persistent
-workers via `tests/ci_parallel.py formal`, ordered longest-first and capped at a
-12.0 GB concurrent recorded-peak memory budget (leaving 4 GB headroom on a 16 GB
-hosted runner; tasks without a recorded `memory_peak_bytes` or above 12.0 GB run
-alone). The fast shard check collects the workflow's actual test
+`.github/workflows/ci.yml`, ordered longest-first by planned wall time.
+Formal jobs run independent pytest tasks via `tests/ci_parallel.py formal`,
+ordered longest-first and capped at a 12.0 GB concurrent recorded-peak memory
+budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
+recorded `memory_peak_bytes` or above 12.0 GB run alone). A shard declares
+`workers > 1` only when every task in it has a recorded `memory_peak_bytes`;
+all other formal shards run at `workers: 1` with 2.2x planned wall time under
+the 360-minute job cap. The fast shard check collects the workflow's actual test
 command and checks every selected proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
 machine-readable per-case records, with sources. Every collected case needs a
@@ -1121,8 +1123,9 @@ on a 4-CPU container include `"parallel_workers"`; serial-only records are scale
 by the empirically calibrated 4-CPU contention factors in `tests/ci_formal.py`
 (`1.00x`, `1.10x`, `1.28x`, `1.45x` for 1 to 4 workers). Missing declarations,
 missing measurements, stale cases, limits below 2.2 times the parallel-load
-measurement, parallel job timeouts below 2.2 times the parallel measured wall
-time, unusable task allowances, and equality at the 80% boundary all fail the
+measurement, job timeouts below 2.2 times the measured wall
+time, `workers > 1` shards missing `memory_peak_bytes` on any task, unusable
+task allowances, and equality at the 80% boundary all fail the
 fast suite. Summed plans charge the runner allowance, including its fallback,
 even when an inner SBY timeout is shorter. The margin check uses the smaller of
 the runner and SBY limits. A timed-out measurement is a lower bound and cannot
