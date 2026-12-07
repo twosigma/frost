@@ -476,11 +476,7 @@ probe input under probe priority and from the selected grant otherwise; only a
 launch requests from Idle. The endpoint's own load leaves on the response
 register in the answering cycle when no other response is ready and the
 register is free, and its slot ends there; attached loads answer through their
-ready flags. The launch and the bypassed answer each take one cycle from a
-dependent L2 hit's hop, which needs both: the next load reaches read selection
-when the installation completes, and the shorter installation and the earlier
-answer meet one cycle sooner (one cycle per hop for `l2_capacity_chase`'s
-1 MiB L2 hits). An acceptance-edge answer does not change the installation or
+ready flags. An acceptance-edge answer does not change the installation or
 endpoint release protocol. Backpressure retains the ordinary captured-grant
 answer path.
 
