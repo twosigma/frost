@@ -78,8 +78,15 @@ module vec_vrf #(
       end
       for (genvar r = 0; r < NR; r++) begin : gen_r
         logic [PortBits-1:0] sel_q;
+        // The byte from each write port's copy. Selecting from these bytes,
+        // not from all of copy_q, keeps native Yosys's part-select offset
+        // small; it computed one over every copy for each byte.
+        logic [8*NW-1:0] byte_copy;
         always_ff @(posedge i_clk) sel_q <= lvt[i_raddr[r]];
-        assign o_rdata[r][8*b+:8] = copy_q[sel_q][r][8*b+:8];
+        for (genvar w = 0; w < NW; w++) begin : gen_copy
+          assign byte_copy[8*w+:8] = copy_q[w][r][8*b+:8];
+        end
+        assign o_rdata[r][8*b+:8] = byte_copy[8*sel_q+:8];
       end
     end
   end else begin : gen_single
