@@ -329,18 +329,6 @@ module coherence_l1d_record_equiv_formal #(
   wire  rst = !past_q;
   always_ff @(posedge i_clk) past_q <= 1'b1;
 
-  wire ordinary_write = |i_write_mask && !atomic_live4;
-  logic [2:0] push_count_q = 3'd0;
-  always_comb begin
-    if (!rst) begin
-      if (push_count_q >= 3'(MAX_PUSHES)) assume (!ordinary_write);
-    end
-  end
-  always_ff @(posedge i_clk) begin
-    if (rst) push_count_q <= 3'd0;
-    else if (ordinary_write && push_count_q < 3'd7) push_count_q <= push_count_q + 3'd1;
-  end
-
   // Outputs of u4 (STORE_RECORDS=4, STREAM_COUNT=1)
   logic read_valid4, read_error4, write_done4, write_inflight4, store_ready4;
   logic twin_push4, pending_store4, sc_write_pending4, atomic_live4;
@@ -359,6 +347,18 @@ module coherence_l1d_record_equiv_formal #(
   logic [ADDR_WIDTH+274:0] r4;
   logic [ADDR_WIDTH+259:0] w4;
   cache_perf_pkg::cache_instance_perf_events_t perf4;
+
+  wire ordinary_write = |i_write_mask && !atomic_live4;
+  logic [2:0] push_count_q = 3'd0;
+  always_comb begin
+    if (!rst) begin
+      if (push_count_q >= 3'(MAX_PUSHES)) assume (!ordinary_write);
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (rst) push_count_q <= 3'd0;
+    else if (ordinary_write && push_count_q < 3'd7) push_count_q <= push_count_q + 3'd1;
+  end
 
   // Outputs of u8 (STORE_RECORDS=8, STREAM_COUNT=4)
   logic read_valid8, read_error8, write_done8, write_inflight8, store_ready8;

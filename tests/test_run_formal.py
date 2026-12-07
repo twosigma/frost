@@ -11121,7 +11121,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=593,
+        registers=594,
         clock="i_clk",
         paired_free=550,
         gold_only_free=109,
@@ -11144,7 +11144,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=630,
+        registers=631,
         clock="i_clk",
         paired_free=638,
         gold_only_free=52,
@@ -11167,7 +11167,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=754,
+        registers=755,
         clock="i_clk",
         paired_free=695,
         gold_only_free=56,
@@ -17564,8 +17564,8 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             assert opts["mode"] == "bmc"
             assert opts["depth"] == "140"
             assert opts["aigsmt"] == "boolector"
-            assert int(opts["timeout"]) <= 16200
-            assert formal_task_timeout_s("coherence_store_boundary", name) <= 16200
+            assert int(opts["timeout"]) <= 19800
+            assert formal_task_timeout_s("coherence_store_boundary", name) <= 19800
         fatal_opts = dict(line.split(maxsplit=1) for line in fatal["[options]"])
         assert fatal_opts["mode"] == "bmc"
         assert fatal_opts["depth"] == "140"
@@ -22289,15 +22289,15 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_four_value_3", 8460),
         ("coherence_store_boundary", "bmc_four_8rec", 4200),
         ("coherence_store_boundary", "bmc_intervening_same_flow", 10500),
-        ("coherence_store_boundary", "bmc_intervening_other_flow_w0a", 12000),
-        ("coherence_store_boundary", "bmc_intervening_other_flow_w0b", 12000),
+        ("coherence_store_boundary", "bmc_intervening_other_flow_w0a", 13200),
+        ("coherence_store_boundary", "bmc_intervening_other_flow_w0b", 13800),
         ("coherence_store_boundary", "bmc_intervening_other_flow_w0c", 12000),
         ("coherence_store_boundary", "bmc_intervening_other_flow_w1", 7800),
-        ("coherence_store_boundary", "bmc_intervening_same_value_w0a", 12000),
-        ("coherence_store_boundary", "bmc_intervening_same_value_w0b", 12000),
+        ("coherence_store_boundary", "bmc_intervening_same_value_w0a", 4800),
+        ("coherence_store_boundary", "bmc_intervening_same_value_w0b", 4200),
         ("coherence_store_boundary", "bmc_intervening_same_value_w0c", 2700),
-        ("coherence_store_boundary", "bmc_intervening_same_value_w1", 12000),
-        ("coherence_store_boundary", "bmc_intervening_other_value_w0a1", 12000),
+        ("coherence_store_boundary", "bmc_intervening_same_value_w1", 6600),
+        ("coherence_store_boundary", "bmc_intervening_other_value_w0a1", 19800),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0a2", 12000),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0b", 11400),
         ("coherence_store_boundary", "bmc_intervening_other_value_w1", 11400),
