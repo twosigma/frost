@@ -716,13 +716,13 @@ arrives, the L1D offers it to the array's hit port from registers, unless a
 probe is in service, an owner holds its slot, or a holder blocks its sector
 by the rule above. The sector hold lasts through the older store's masked
 write, including when another sector reads beside its ownership lookup.
-A bank refusal during a controller lookup keeps the offer for another attempt
-if no new load arrives, provided a read lookup addresses a different slot and
-sector. A new load replaces that offer; the older load remains in the read
-queue. An allocated store, a pending zero twin or a writeback holding its
-sector blocks the retained offer, which then falls back to the controller.
-Same-sector read lookups keep the controller fallback, which avoids attaching
-a delayed hit-path attempt to their sampled merge set.
+A bank refusal during a non-read controller lookup keeps the offer for another
+attempt if no new load arrives. A refusal during a read lookup falls back to
+the controller, so delayed hit-path retries do not disturb read merges or
+multi-stream selection. A new load replaces a retained offer; the older load
+remains in the read queue. An allocated store, a pending zero twin or a
+writeback holding its sector blocks the retained offer, which then falls back
+to the controller.
 A hit on an immediately accepted offer bypasses `o_hp_dword` straight to the
 read output register three cycles after arrival when it can accept and no
 buffered ready read waits, retiring the slot directly; otherwise it advances to

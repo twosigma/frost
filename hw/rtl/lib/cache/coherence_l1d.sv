@@ -2460,8 +2460,8 @@ module coherence_l1d #(
   // takes them: the sampled comparison leaves out the slots the hit path holds
   // on the next cycle, from its stage-1 take, its stage-2 slot and its stage-3
   // hit. An initial stage-1 offer was allocated on the previous cycle, so
-  // it held no read on the sampled cycle. A retained offer following a read
-  // lookup names another sector and cannot join that lookup's sampled merge.
+  // it held no read on the sampled cycle. A read lookup does not retain a
+  // refused offer, so no delayed hit-path attempt can race its sampled merge.
   localparam int unsigned MergeBlockBits = 18;
   logic merge_blocked;
   logic [7:0] merge_path_next;
@@ -3184,17 +3184,15 @@ module coherence_l1d #(
   // while the hit path holds it gets a shadow lookup, which reads tags only
   // and answers nothing when either lookup hits; a read that misses both
   // takes the miss path from that lookup.
-  // Retry a bank refusal when the next cycle has no new request. A read
-  // lookup permits a retry only for another slot and sector, so the delayed
-  // offer cannot race its sampled merge set or answer the selected slot twice.
-  // A newly allocated read always replaces the retained offer.
+  // Retry a bank refusal from a non-read controller lookup when the next
+  // cycle has no new request; a read lookup falls back to the controller so
+  // delayed hit-path retries do not disturb read merges or multi-stream
+  // selection. A newly allocated read always replaces the retained offer.
   always_ff @(posedge i_clk) begin
     if (i_rst) path_req_q <= 1'b0;
     else if (i_read_valid) path_req_q <= i_read_kind == ReadLoad;
     else path_req_q <= path_offer && !path_ready && phase_q == LookupWait &&
-        (operation_q != ReadOp ||
-         (path_id_q != selected_read_q &&
-          path_addr_q[ADDR_WIDTH-1:5] != lookup_addr_q[ADDR_WIDTH-1:5]));
+        operation_q != ReadOp;
     if (i_read_valid) begin
       path_id_q <= i_read_id;
       path_addr_q <= i_address;

@@ -3190,7 +3190,7 @@ async def hit_port_retries_a_load_refused_by_a_grant(dut: Any, replace: bool) ->
 @cocotb.test()
 @cocotb.parametrize(same_sector=[False, True])
 async def hit_port_retry_respects_a_read_lookup(dut: Any, same_sector: bool) -> None:
-    """Retry an independent sector and retain fallback for the selected sector."""
+    """Drop a refused hit-port offer during a read lookup and answer via the controller."""
     b = StreamPrivate(dut)
     await b.reset()
     base = 0x80006000
@@ -3211,9 +3211,7 @@ async def hit_port_retry_respects_a_read_lookup(dut: Any, same_sector: bool) -> 
     assert b.get("phase_q") == 2 and b.get("operation_q") == 0
     assert b.get("path_offer") and not b.get("path_ready")
     await b.tick()
-    assert bool(b.get("path_req_q")) == (not same_sector)
-    if not same_sector:
-        assert b.get("path_take")
+    assert not b.get("path_req_q")
     await b.drain(2)
     await b.tick(40)
     assert sorted(b.responses) == [(1, b.word(base), 0), (2, b.word(address), 0)]
