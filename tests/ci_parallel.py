@@ -92,7 +92,8 @@ def _collect_pytest_nodes(
         cwd=ROOT,
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     combined = (result.stdout or "") + (result.stderr or "")
@@ -189,6 +190,30 @@ def _local_model_stats(
     return shared, max(1, len(counts))
 
 
+def _cgroup_memory_peak_gib() -> float | None:
+    """Return container cgroup peak memory in GiB when available."""
+    for candidate in (
+        Path("/sys/fs/cgroup/memory.peak"),
+        Path("/sys/fs/cgroup/memory/memory.max_usage_in_bytes"),
+    ):
+        try:
+            raw = candidate.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                return int(raw) / (1024**3)
+        except OSError:
+            continue
+    return None
+
+
+def _command_label(cmd_idx: int, cmd_str: str) -> str:
+    """Format a compact display label for a shell command without failing on quoting."""
+    try:
+        short = shlex.join(shlex.split(cmd_str)[:6])
+    except ValueError:
+        short = " ".join(cmd_str.split())[:80]
+    return f"cmd[{cmd_idx}]: {short}"
+
+
 def _stream_pipe(stream: Any, prefix: str, lock: threading.Lock) -> None:
     """Forward lines from a worker subprocess with a stable worker prefix."""
     try:
@@ -198,6 +223,23 @@ def _stream_pipe(stream: Any, prefix: str, lock: threading.Lock) -> None:
                 sys.stdout.flush()
     finally:
         stream.close()
+
+
+def _stream_pipe_guarded(
+    stream: Any,
+    prefix: str,
+    lock: threading.Lock,
+    errors: list[str],
+    errors_lock: threading.Lock,
+) -> None:
+    """Run _stream_pipe in a background reader thread and record any exception."""
+    try:
+        _stream_pipe(stream, prefix, lock)
+    except Exception as exc:
+        with errors_lock:
+            errors.append(f"{prefix.strip()} reader error: {exc!r}")
+        with lock:
+            print(f"{prefix}ERROR: stream reader failed: {exc!r}", flush=True)
 
 
 def _extract_pytest_args(command: list[str]) -> list[str]:
@@ -248,9 +290,11 @@ def _print_summary(
 ) -> None:
     counts = Counter(r["outcome"] for r in records)
     task_sum = sum(float(r.get("seconds", 0.0)) for r in records)
+    peak_gib = _cgroup_memory_peak_gib()
+    peak_note = f", cgroup peak {peak_gib:.2f} GiB" if peak_gib is not None else ""
     print(
         f"\n=== Parallel {mode} summary ({workers} workers, wall {wall_s:.2f}s, "
-        f"task sum {task_sum:.2f}s) ===",
+        f"task sum {task_sum:.2f}s{peak_note}) ===",
         flush=True,
     )
     print("Slowest durations:", flush=True)
@@ -358,6 +402,8 @@ def run_pytest_parallel(
             ]
 
             print_lock = threading.Lock()
+            reader_errors_lock = threading.Lock()
+            reader_errors: list[str] = []
             procs: list[tuple[int, subprocess.Popen[str], threading.Thread]] = []
             for idx in range(active_workers):
                 w_env = env.copy()
@@ -388,13 +434,20 @@ def run_pytest_parallel(
                     env=w_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     bufsize=1,
                 )
                 assert proc.stdout is not None
                 reader = threading.Thread(
-                    target=_stream_pipe,
-                    args=(proc.stdout, f"[w{idx}] ", print_lock),
+                    target=_stream_pipe_guarded,
+                    args=(
+                        proc.stdout,
+                        f"[w{idx}] ",
+                        print_lock,
+                        reader_errors,
+                        reader_errors_lock,
+                    ),
                     daemon=True,
                 )
                 reader.start()
@@ -407,10 +460,22 @@ def run_pytest_parallel(
 
             wall_s = time.monotonic() - started
             records: list[dict[str, Any]] = []
-            for line in (queue_dir / "results.jsonl").read_text().splitlines():
-                if line.strip():
+            parse_errors: list[str] = []
+            for lineno, line in enumerate(
+                (queue_dir / "results.jsonl")
+                .read_text(encoding="utf-8", errors="replace")
+                .splitlines(),
+                1,
+            ):
+                if not line.strip():
+                    continue
+                try:
                     records.append(json.loads(line))
-            seen = {r["nodeid"] for r in records}
+                except json.JSONDecodeError as exc:
+                    parse_errors.append(f"results.jsonl:{lineno}: {exc}")
+            seen = {
+                r["nodeid"] for r in records if isinstance(r, dict) and "nodeid" in r
+            }
             missing = [node for node in ordered if node not in seen]
             _print_summary(mode, active_workers, wall_s, records, missing)
             _write_report(report_json, mode, active_workers, wall_s, records, missing)
@@ -429,7 +494,19 @@ def run_pytest_parallel(
                     file=sys.stderr,
                     flush=True,
                 )
-            if failed or missing or bad_workers:
+            if reader_errors:
+                print(
+                    f"ERROR: stream reader failures: {reader_errors}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if parse_errors:
+                print(
+                    f"ERROR: malformed result record(s): {parse_errors}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if failed or missing or bad_workers or reader_errors or parse_errors:
                 return 1
             return 0
     finally:
@@ -469,6 +546,7 @@ def run_cocotb_names_parallel(
     cleanup_paths: list[Path] = []
     started = time.monotonic()
     records: list[dict[str, Any]] = []
+    worker_errors: list[str] = []
     queue_lock = threading.Lock()
     print_lock = threading.Lock()
     remaining = list(ordered)
@@ -488,22 +566,30 @@ def run_cocotb_names_parallel(
             base_cov_dir = ROOT / base_cov_dir
 
         def worker_loop(idx: int) -> None:
-            work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
-            work_dir.mkdir(parents=True, exist_ok=True)
-            cleanup_paths.append(work_dir)
-            w_env = env.copy()
-            w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
-            w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
-            w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
-            w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
-            w_env["FROST_COCOTB_LOCAL_SHARED_KEYS"] = shared_local_keys
-            w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
-            w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
-            w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
-            if env.get("FROST_COVERAGE") == "1":
-                w_cov = base_cov_dir / f"w{idx}"
-                w_cov.mkdir(parents=True, exist_ok=True)
-                w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+            try:
+                work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
+                work_dir.mkdir(parents=True, exist_ok=True)
+                with queue_lock:
+                    cleanup_paths.append(work_dir)
+                w_env = env.copy()
+                w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
+                w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
+                w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
+                w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
+                w_env["FROST_COCOTB_LOCAL_SHARED_KEYS"] = shared_local_keys
+                w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
+                w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
+                w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
+                if env.get("FROST_COVERAGE") == "1":
+                    w_cov = base_cov_dir / f"w{idx}"
+                    w_cov.mkdir(parents=True, exist_ok=True)
+                    w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+            except Exception as exc:
+                with queue_lock:
+                    worker_errors.append(f"worker {idx} setup failed: {exc!r}")
+                with print_lock:
+                    print(f"[w{idx}] ERROR: setup failed: {exc!r}", flush=True)
+                return
 
             while True:
                 with queue_lock:
@@ -511,32 +597,46 @@ def run_cocotb_names_parallel(
                         return
                     test_name = remaining.pop(0)
                 t0 = time.monotonic()
-                proc = subprocess.Popen(
-                    [sys.executable, str(TESTS / "test_run_cocotb.py"), test_name],
-                    cwd=ROOT,
-                    env=w_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
-                assert proc.stdout is not None
-                _stream_pipe(proc.stdout, f"[w{idx}] ", print_lock)
-                rc = proc.wait()
-                dt = time.monotonic() - t0
-                outcome = "passed" if rc == 0 else "failed"
-                with queue_lock:
-                    records.append(
-                        {
-                            "worker": str(idx),
-                            "nodeid": test_name,
-                            "outcome": outcome,
-                            "seconds": round(dt, 3),
-                        }
+                proc: subprocess.Popen[str] | None = None
+                err_text = ""
+                try:
+                    proc = subprocess.Popen(
+                        [sys.executable, str(TESTS / "test_run_cocotb.py"), test_name],
+                        cwd=ROOT,
+                        env=w_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        encoding="utf-8",
+                        errors="replace",
+                        bufsize=1,
                     )
+                    assert proc.stdout is not None
+                    _stream_pipe(proc.stdout, f"[w{idx}] ", print_lock)
+                    rc = proc.wait()
+                    outcome = "passed" if rc == 0 else "failed"
+                    if rc != 0:
+                        err_text = f"exit status {rc}"
+                except Exception as exc:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+                    outcome = "error"
+                    err_text = f"worker exception: {exc!r}"
+                dt = time.monotonic() - t0
+                record: dict[str, Any] = {
+                    "worker": str(idx),
+                    "nodeid": test_name,
+                    "outcome": outcome,
+                    "seconds": round(dt, 3),
+                }
+                if err_text:
+                    record["error"] = err_text
+                with queue_lock:
+                    records.append(record)
                 with print_lock:
+                    detail = f" ({err_text})" if outcome == "error" else ""
                     print(
-                        f"[w{idx}] {outcome.upper():7s} {dt:7.2f}s  {test_name}",
+                        f"[w{idx}] {outcome.upper():7s} {dt:7.2f}s  {test_name}{detail}",
                         flush=True,
                     )
 
@@ -556,8 +656,20 @@ def run_cocotb_names_parallel(
         _write_report(
             report_json, "cocotb-names", active_workers, wall_s, records, missing
         )
+        if missing:
+            print(
+                f"ERROR: {len(missing)} test(s) did not report completion: {missing[:10]}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if worker_errors:
+            print(
+                f"ERROR: worker failures: {worker_errors}",
+                file=sys.stderr,
+                flush=True,
+            )
         failed = [r for r in records if r["outcome"] != "passed"]
-        return 1 if (failed or missing) else 0
+        return 1 if (failed or missing or worker_errors) else 0
     finally:
         for path in cleanup_paths:
             shutil.rmtree(path, ignore_errors=True)
@@ -584,8 +696,10 @@ def run_commands_parallel(
     cleanup_paths: list[Path] = []
     started = time.monotonic()
     records: list[dict[str, Any]] = []
+    worker_errors: list[str] = []
     queue_lock = threading.Lock()
     print_lock = threading.Lock()
+    labels = [_command_label(i, cmd) for i, cmd in enumerate(commands)]
     remaining = list(enumerate(commands))
 
     try:
@@ -596,56 +710,79 @@ def run_commands_parallel(
         cleanup_paths.extend([lock_dir, local_cache_dir])
 
         def worker_loop(idx: int) -> None:
-            work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
-            work_dir.mkdir(parents=True, exist_ok=True)
-            cleanup_paths.append(work_dir)
-            w_env = env.copy()
-            w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
-            w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
-            w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
-            w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
-            w_env["FROST_COCOTB_LOCAL_SHARE_ALL"] = "1"
-            w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
-            w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
-            w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
-            if env.get("FROST_COVERAGE") == "1":
-                w_cov = base_cov_dir / f"w{idx}"
-                w_cov.mkdir(parents=True, exist_ok=True)
-                w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+            try:
+                work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
+                work_dir.mkdir(parents=True, exist_ok=True)
+                with queue_lock:
+                    cleanup_paths.append(work_dir)
+                w_env = env.copy()
+                w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
+                w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
+                w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
+                w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
+                w_env["FROST_COCOTB_LOCAL_SHARE_ALL"] = "1"
+                w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
+                w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
+                w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
+                if env.get("FROST_COVERAGE") == "1":
+                    w_cov = base_cov_dir / f"w{idx}"
+                    w_cov.mkdir(parents=True, exist_ok=True)
+                    w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+            except Exception as exc:
+                with queue_lock:
+                    worker_errors.append(f"worker {idx} setup failed: {exc!r}")
+                with print_lock:
+                    print(f"[w{idx}] ERROR: setup failed: {exc!r}", flush=True)
+                return
 
             while True:
                 with queue_lock:
                     if not remaining:
                         return
                     cmd_idx, cmd_str = remaining.pop(0)
+                label = labels[cmd_idx]
                 t0 = time.monotonic()
-                proc = subprocess.Popen(
-                    ["bash", "-euo", "pipefail", "-c", cmd_str],
-                    cwd=ROOT,
-                    env=w_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
-                assert proc.stdout is not None
-                _stream_pipe(proc.stdout, f"[w{idx}] ", print_lock)
-                rc = proc.wait()
-                dt = time.monotonic() - t0
-                outcome = "passed" if rc == 0 else "failed"
-                label = f"cmd[{cmd_idx}]: {shlex.join(shlex.split(cmd_str)[:6])}"
-                with queue_lock:
-                    records.append(
-                        {
-                            "worker": str(idx),
-                            "nodeid": label,
-                            "outcome": outcome,
-                            "seconds": round(dt, 3),
-                        }
+                proc: subprocess.Popen[str] | None = None
+                err_text = ""
+                try:
+                    proc = subprocess.Popen(
+                        ["bash", "-euo", "pipefail", "-c", cmd_str],
+                        cwd=ROOT,
+                        env=w_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        encoding="utf-8",
+                        errors="replace",
+                        bufsize=1,
                     )
+                    assert proc.stdout is not None
+                    _stream_pipe(proc.stdout, f"[w{idx}] ", print_lock)
+                    rc = proc.wait()
+                    outcome = "passed" if rc == 0 else "failed"
+                    if rc != 0:
+                        err_text = f"exit status {rc}"
+                except Exception as exc:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+                    outcome = "error"
+                    err_text = f"worker exception: {exc!r}"
+                dt = time.monotonic() - t0
+                record: dict[str, Any] = {
+                    "worker": str(idx),
+                    "cmd_idx": cmd_idx,
+                    "nodeid": label,
+                    "outcome": outcome,
+                    "seconds": round(dt, 3),
+                }
+                if err_text:
+                    record["error"] = err_text
+                with queue_lock:
+                    records.append(record)
                 with print_lock:
+                    detail = f" ({err_text})" if outcome == "error" else ""
                     print(
-                        f"[w{idx}] {outcome.upper():7s} {dt:7.2f}s  {label}",
+                        f"[w{idx}] {outcome.upper():7s} {dt:7.2f}s  {label}{detail}",
                         flush=True,
                     )
 
@@ -659,10 +796,26 @@ def run_commands_parallel(
             thread.join()
 
         wall_s = time.monotonic() - started
-        _print_summary("commands", active_workers, wall_s, records, [])
-        _write_report(report_json, "commands", active_workers, wall_s, records, [])
+        seen_indices = {
+            r["cmd_idx"] for r in records if isinstance(r.get("cmd_idx"), int)
+        }
+        missing = [labels[i] for i in range(len(commands)) if i not in seen_indices]
+        _print_summary("commands", active_workers, wall_s, records, missing)
+        _write_report(report_json, "commands", active_workers, wall_s, records, missing)
+        if missing:
+            print(
+                f"ERROR: {len(missing)} command(s) did not report completion: {missing[:10]}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if worker_errors:
+            print(
+                f"ERROR: worker failures: {worker_errors}",
+                file=sys.stderr,
+                flush=True,
+            )
         failed = [r for r in records if r["outcome"] != "passed"]
-        return 1 if failed else 0
+        return 1 if (failed or missing or worker_errors) else 0
     finally:
         for path in cleanup_paths:
             shutil.rmtree(path, ignore_errors=True)

@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +144,314 @@ def test_parallel_commands_runner_isolates_workdirs_and_propagates_status(
     assert all(not Path(d).exists() for d in dirs)
 
     assert ci_parallel.main(["commands", "--workers", "2", "--", "true", "false"]) != 0
+
+
+def test_commands_mode_decodes_non_utf8_and_reports_nonzero_exit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Non-UTF-8 output is decoded with replacement and never drops a failing command."""
+    bad_cmd = (
+        f"{sys.executable} -c "
+        '\'import sys; sys.stdout.buffer.write(b"bad\\xffbyte\\n"); '
+        "sys.stdout.buffer.flush(); sys.exit(3)'"
+    )
+    report = tmp_path / "nonutf8_fail.json"
+    rc = ci_parallel.main(
+        [
+            "commands",
+            "--workers",
+            "2",
+            "--report-json",
+            str(report),
+            "--",
+            "true",
+            bad_cmd,
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "\ufffd" in out
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    by_idx = {task["cmd_idx"]: task for task in data["tasks"]}
+    assert by_idx[0]["outcome"] == "passed"
+    assert by_idx[1]["outcome"] == "failed"
+
+    ok_nonutf8 = (
+        f"{sys.executable} -c "
+        '\'import sys; sys.stdout.buffer.write(b"ok\\xffbyte\\n"); '
+        "sys.stdout.buffer.flush()'"
+    )
+    ok_report = tmp_path / "nonutf8_ok.json"
+    assert (
+        ci_parallel.main(
+            [
+                "commands",
+                "--workers",
+                "2",
+                "--report-json",
+                str(ok_report),
+                "--",
+                "true",
+                ok_nonutf8,
+            ]
+        )
+        == 0
+    )
+    ok_data = json.loads(ok_report.read_text())
+    assert ok_data["missing"] == []
+    assert all(task["outcome"] == "passed" for task in ok_data["tasks"])
+
+
+def test_commands_mode_nonzero_exit_returns_failure(tmp_path: Path) -> None:
+    """Any command exiting non-zero fails the run and records its status."""
+    report = tmp_path / "nonzero.json"
+    rc = ci_parallel.main(
+        [
+            "commands",
+            "--workers",
+            "2",
+            "--report-json",
+            str(report),
+            "--",
+            "true",
+            "exit 7",
+        ]
+    )
+    assert rc == 1
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    outcomes = {task["cmd_idx"]: task["outcome"] for task in data["tasks"]}
+    assert outcomes == {0: "passed", 1: "failed"}
+
+
+def test_commands_mode_records_worker_exception_and_kills_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker-thread exception kills the child, records an error, and exits non-zero."""
+
+    def explode(stream: Any, _prefix: str, _lock: threading.Lock) -> None:
+        stream.close()
+        raise RuntimeError("injected stream boom")
+
+    monkeypatch.setattr(ci_parallel, "_stream_pipe", explode)
+    report = tmp_path / "worker_exc.json"
+    started = time.monotonic()
+    rc = ci_parallel.main(
+        [
+            "commands",
+            "--workers",
+            "2",
+            "--report-json",
+            str(report),
+            "--",
+            "sleep 30",
+            "sleep 30",
+        ]
+    )
+    elapsed = time.monotonic() - started
+    assert rc == 1
+    assert elapsed < 10.0
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    assert len(data["tasks"]) == 2
+    assert all(task["outcome"] == "error" for task in data["tasks"])
+    assert all("injected stream boom" in task["error"] for task in data["tasks"])
+
+
+def test_commands_mode_fails_on_missing_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unreported commands fail the run via the missing-task check."""
+
+    class _NoOpThread:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def join(self) -> None:
+            pass
+
+    monkeypatch.setattr(ci_parallel.threading, "Thread", _NoOpThread)
+    report = tmp_path / "missing_cmds.json"
+    rc = ci_parallel.main(
+        [
+            "commands",
+            "--workers",
+            "2",
+            "--report-json",
+            str(report),
+            "--",
+            "true",
+            "true",
+        ]
+    )
+    assert rc == 1
+    data = json.loads(report.read_text())
+    assert data["tasks"] == []
+    assert len(data["missing"]) == 2
+
+
+def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cocotb-names decodes non-UTF-8 output cleanly and records worker exceptions."""
+    fake_tests = tmp_path / "fake_tests"
+    fake_tests.mkdir()
+    (fake_tests / "test_run_cocotb.py").write_text(
+        "import sys, time\n"
+        "name = sys.argv[1]\n"
+        "if name == 'bad_bytes':\n"
+        "    sys.stdout.buffer.write(b'bad\\xff\\n')\n"
+        "    sys.stdout.buffer.flush()\n"
+        "    sys.exit(3)\n"
+        "if name == 'slow_case':\n"
+        "    time.sleep(30)\n"
+    )
+    monkeypatch.setattr(ci_parallel, "TESTS", fake_tests)
+    monkeypatch.setattr(
+        ci_parallel, "_local_model_stats", lambda _names, _env: (set(), 1)
+    )
+    monkeypatch.setattr(ci_parallel, "_cocotb_duration_estimates", lambda _cfg: {})
+
+    report = tmp_path / "names_nonutf8.json"
+    rc = ci_parallel.main(
+        [
+            "cocotb-names",
+            "--workers",
+            "2",
+            "--report-json",
+            str(report),
+            "--",
+            "good_case",
+            "bad_bytes",
+        ]
+    )
+    assert rc == 1
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    outcomes = {task["nodeid"]: task["outcome"] for task in data["tasks"]}
+    assert outcomes == {"good_case": "passed", "bad_bytes": "failed"}
+
+    def explode(stream: Any, _prefix: str, _lock: threading.Lock) -> None:
+        stream.close()
+        raise RuntimeError("cocotb worker boom")
+
+    monkeypatch.setattr(ci_parallel, "_stream_pipe", explode)
+    exc_report = tmp_path / "names_exc.json"
+    started = time.monotonic()
+    exc_rc = ci_parallel.main(
+        [
+            "cocotb-names",
+            "--workers",
+            "1",
+            "--report-json",
+            str(exc_report),
+            "--",
+            "slow_case",
+        ]
+    )
+    assert exc_rc == 1
+    assert time.monotonic() - started < 10.0
+    exc_data = json.loads(exc_report.read_text())
+    assert exc_data["missing"] == []
+    assert exc_data["tasks"][0]["outcome"] == "error"
+    assert "cocotb worker boom" in exc_data["tasks"][0]["error"]
+
+
+def test_pytest_parallel_handles_non_utf8_and_worker_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pytest parallel modes decode non-UTF-8 output and catch hard worker exits."""
+    suite = tmp_path / "test_nonutf8_and_crash.py"
+    suite.write_text(
+        "import os, sys, pytest\n\n"
+        "@pytest.mark.parametrize('case', ['ok_bytes', 'fail_bytes', 'crash'])\n"
+        "def test_behavior(case: str, capsys: pytest.CaptureFixture[str]) -> None:\n"
+        "    if case == 'ok_bytes':\n"
+        "        with capsys.disabled():\n"
+        "            sys.stdout.buffer.write(b'ok\\xff\\n')\n"
+        "            sys.stdout.buffer.flush()\n"
+        "    elif case == 'fail_bytes':\n"
+        "        with capsys.disabled():\n"
+        "            sys.stdout.buffer.write(b'fail\\xff\\n')\n"
+        "            sys.stdout.buffer.flush()\n"
+        "        if os.environ.get('DO_FAIL') == '1':\n"
+        "            assert False, 'failed after raw byte'\n"
+        "    elif case == 'crash' and os.environ.get('DO_CRASH') == '1':\n"
+        "        os._exit(137)\n"
+    )
+    ok_report = tmp_path / "pytest_ok.json"
+    assert (
+        ci_parallel.main(
+            [
+                "formal",
+                "--workers",
+                "2",
+                "--report-json",
+                str(ok_report),
+                "--",
+                "pytest",
+                str(suite),
+                "-s",
+            ]
+        )
+        == 0
+    )
+    assert "\ufffd" in capsys.readouterr().out
+    assert json.loads(ok_report.read_text())["missing"] == []
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("DO_FAIL", "1")
+    fail_report = tmp_path / "pytest_fail.json"
+    try:
+        rc = ci_parallel.main(
+            [
+                "formal",
+                "--workers",
+                "2",
+                "--report-json",
+                str(fail_report),
+                "--",
+                "pytest",
+                str(suite),
+                "-s",
+            ]
+        )
+    finally:
+        monkey.undo()
+    assert rc == 1
+    fail_data = json.loads(fail_report.read_text())
+    assert fail_data["missing"] == []
+    outcomes = {
+        task["nodeid"].rsplit("[", 1)[-1][:-1]: task["outcome"]
+        for task in fail_data["tasks"]
+    }
+    assert outcomes["fail_bytes"] == "failed"
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("DO_CRASH", "1")
+    crash_report = tmp_path / "pytest_crash.json"
+    try:
+        crash_rc = ci_parallel.main(
+            [
+                "formal",
+                "--workers",
+                "2",
+                "--report-json",
+                str(crash_report),
+                "--",
+                "pytest",
+                str(suite),
+            ]
+        )
+    finally:
+        monkey.undo()
+    assert crash_rc == 1
+    crash_data = json.loads(crash_report.read_text())
+    assert any(node.endswith("[crash]") for node in crash_data["missing"])
 
 
 def test_crypto_irq_case_mask_partitions_sha_expectations(

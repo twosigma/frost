@@ -119,7 +119,18 @@ class _ParallelWorkerPlugin:
             self._current_outcome = "passed"
             self._current_error = ""
             started = time.monotonic()
-            item.ihook.pytest_runtest_protocol(item=item, nextitem=None)
+            caught: BaseException | None = None
+            try:
+                item.ihook.pytest_runtest_protocol(item=item, nextitem=None)
+            except BaseException as exc:
+                caught = exc
+                self._current_outcome = "error"
+                detail = f"worker protocol exception: {exc!r}"
+                self._current_error = (
+                    f"{self._current_error}\n{detail}".strip()
+                    if self._current_error
+                    else detail
+                )
             elapsed = time.monotonic() - started
             outcome = self._current_outcome
             error = self._current_error
@@ -139,6 +150,8 @@ class _ParallelWorkerPlugin:
             )
             if error:
                 print(error, flush=True)
+            if caught is not None:
+                raise caught
             if session.shouldfail or session.shouldstop:
                 break
         return True
