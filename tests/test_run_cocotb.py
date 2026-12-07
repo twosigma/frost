@@ -53,6 +53,7 @@ from ci_sim_models import (
     selective_visibility_enabled,
     settings,
 )
+from vector_string_shards import STRING_SHARDS, STRING_SIM_THREADS
 
 SW_APPS_DIR = Path(__file__).resolve().parent.parent / "sw" / "apps"
 # Simulation-only TestRIG harness and its recorder unit bench.
@@ -7461,9 +7462,11 @@ TEST_REGISTRY["debug_fatal_stop_with_engine"] = replace(
 # registered but left out of pytest and CI: they need the vector unit, which the
 # default build does not have; run one with
 # `./scripts/frost.py cocotb vec_smoke_v128`, and to include them, drop
-# include_in_pytest=False below. COCOTB_MAX_CYCLES is a ceiling of about ten
-# times each program's Spike instruction count at VLEN 128 (vec_string counted
-# with -DVT_QUICK; vec_dot_fp estimated); tighten it from the first simulation.
+# include_in_pytest=False below. COCOTB_MAX_CYCLES bounds each correctness
+# sweep. String correctness has separate bounded CI entries below. The
+# remaining expanded CLI sweep watchdogs reserve
+# ten cycles per reference instruction at the largest of the three widths,
+# rounded up to ten million cycles. These are planning ceilings.
 VECTOR_BRING_UP_PROGRAMS = {
     "vec_smoke": (
         "vsetvl and CSR configuration, VS states and advertised misa.V",
@@ -7476,8 +7479,12 @@ VECTOR_BRING_UP_PROGRAMS = {
         "",
     ),
     "vec_string": ("vector string routines", 180_000_000, "-DVT_QUICK"),
-    "vec_dot_int": ("integer dot products and multiply-accumulate", 16_000_000, ""),
-    "vec_dot_fp": ("floating-point dot products, Zvfh and Zvfhmin", 30_000_000, ""),
+    "vec_dot_int": (
+        "integer dots, grouped strips and independent accumulators",
+        90_000_000,
+        "",
+    ),
+    "vec_dot_fp": ("ordered and grouped FP dots, Zvfh and Zvfhmin", 60_000_000, ""),
     "vec_crypto": (
         "AES, AES-GCM and SHA-256 with the vector crypto extensions",
         90_000_000,
@@ -7510,6 +7517,28 @@ for _program, (_what, _budget, _cflags) in VECTOR_BRING_UP_PROGRAMS.items():
                 *((("EXTRA_CFLAGS", _cflags),) if _cflags else ()),
             ),
         )
+for _part in STRING_SHARDS:
+    for _vlen in (128, 256, 512):
+        TEST_REGISTRY[_part.test_name(_vlen)] = CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_string_sweep",
+            nic_mac_clocks=False,
+            description=(
+                f"String correctness {_part.name}, lengths {_part.first}..{_part.last}, "
+                f"at VLEN {_vlen}"
+            ),
+            rerun_after_reset=False,
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={_vlen}"),
+            extra_env=(
+                ("VLEN", str(_vlen)),
+                ("EXTRA_CFLAGS", _part.cflags),
+                ("FROST_VERILATOR_THREADS", str(STRING_SIM_THREADS)),
+                ("COCOTB_MAX_CYCLES", str(_part.max_cycles)),
+                ("COCOTB_PROGRESS_INTERVAL", "200000"),
+            ),
+        )
+
 # Misaligned vector loads and stores execute only in cached DDR (low BRAM
 # enforces natural alignment), so vec_ldst also runs in the DDR tier where a
 # program built with the vector extension places its static data and stack in
@@ -7579,6 +7608,7 @@ for _vlen in (128, 256, 512):
             ("VLEN", str(_vlen)),
             ("COCOTB_MAX_CYCLES", str(_VECTOR_PERF_CYCLE_LIMITS[_vlen])),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("FROST_VERILATOR_THREADS", "4"),
             ("COCOTB_RANDOM_SEED", "1"),
             # Match the recorded performance samples across simulator builds.
             ("FROST_RANDOM_START_SEED", ""),
@@ -7971,6 +8001,7 @@ DDR_TIER_EXCLUDE = {
     if name.endswith("_fetch_fuzz")
     or name.startswith("ddr_")
     or name.startswith("vec_perf_bench_v")
+    or name.startswith("vec_string_")
     or name
     in {
         "ecc_scrub_test",
