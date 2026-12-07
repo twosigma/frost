@@ -1039,8 +1039,14 @@ SRAM and large-cache models use their own per-seed cost estimates.
 The allocation reserves three starts per cached-tier model: two assertion
 controls that must fail after reset with their original diagnostics, and
 one that must complete with arming deliberately withheld. BRAM-tier models
-reserve no control starts. The cumulative startup time across a job's models
-has a 300-second hard limit; exceeding it fails the check.
+reserve no control starts. The cumulative startup time across a job's models has a 300-second serial hard
+limit; when `tests/ci_parallel.py` runs concurrent workers, it exports
+`FROST_PARALLEL_WORKERS` so `tests/random_start_sweep.py` scales that
+cumulative hard limit by the calibrated 4-vCPU contention factor (`1.00x`,
+`1.35x`, `1.75x`, and `2.10x` for one to four workers: `300`, `405`, `525`, and
+`630` seconds) without reducing the 180-second seed allocation, preserving at
+least 2.2x margin under worst-case parallel load. Exceeding the limit fails the
+check.
 
 Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
@@ -3028,8 +3034,9 @@ to minutes, floored at 45 minutes and capped at 360 minutes. Record the
 per-program and per-job costs and the partitions in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json).
 The fast checks require each selected program to run once per covered tier.
-The toggle program jobs allow a cumulative 40 minutes for startup seeds and
-assertion controls across the simulator builds in each job.
+The toggle program jobs allow a cumulative 40 minutes serially (scaled by the
+same worker contention factor under `tests/ci_parallel.py`) for startup seeds
+and assertion controls across the simulator builds in each job.
 
 The [Verilator matrix](ci_verilator.py) has the exact job filters for regular
 CI. The named real-program shards select

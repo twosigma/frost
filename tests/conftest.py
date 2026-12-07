@@ -57,7 +57,8 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
     """Allocate startup seeds across the selected system configurations."""
     if os.environ.get("FROST_STARTUP_SWEEP") != "1":
         return
-    # Parallel worker subprocesses reuse the plan written during collection.
+    # Parallel collection and worker subprocesses let ci_parallel.py write the
+    # startup plan once active_workers is known.
     if os.environ.get("FROST_PARALLEL_WORKER_ID"):
         return
     from random_start_sweep import plan_startup_sweeps

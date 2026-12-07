@@ -334,7 +334,12 @@ def run_pytest_parallel(
     if tests_str not in existing_pp.split(":"):
         env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
 
-    collect_rc, nodes, collect_out = _collect_pytest_nodes(pytest_args, env)
+    collect_env = env.copy()
+    if mode == "cocotb":
+        # Defer startup-sweep planning until active_workers is known so
+        # plan.json records the same parallel-scaled limit as the workers.
+        collect_env["FROST_PARALLEL_WORKER_ID"] = "collect"
+    collect_rc, nodes, collect_out = _collect_pytest_nodes(pytest_args, collect_env)
     if collect_rc != 0:
         sys.stdout.write(collect_out)
         sys.stdout.flush()
@@ -353,6 +358,21 @@ def run_pytest_parallel(
         ordered = _order_longest_first(nodes, estimates, by_test_name=True)
 
     active_workers = min(workers, len(ordered))
+    env["FROST_PARALLEL_WORKERS"] = str(active_workers)
+    if mode == "cocotb" and env.get("FROST_STARTUP_SWEEP") == "1":
+        if str(TESTS) not in sys.path:
+            sys.path.insert(0, str(TESTS))
+        from random_start_sweep import plan_startup_sweeps
+        from test_run_cocotb import DDR_TIER_EXCLUDE, TEST_REGISTRY
+
+        mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
+        plan_names = [
+            name
+            for name in (_node_test_name(node) for node in ordered)
+            if name in TEST_REGISTRY
+            and not (mem_config == "ddr" and name in DDR_TIER_EXCLUDE)
+        ]
+        plan_startup_sweeps(plan_names, parallel_workers=active_workers)
     print(
         f"Parallel {mode}: {len(ordered)} tasks across {active_workers} worker(s)",
         flush=True,
@@ -529,17 +549,18 @@ def run_cocotb_names_parallel(
     if tests_str not in existing_pp.split(":"):
         env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
 
+    mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
+    estimates = _cocotb_duration_estimates(mem_config)
+    ordered = _order_longest_first(test_names, estimates, by_test_name=False)
+    active_workers = min(workers, len(ordered))
+    env["FROST_PARALLEL_WORKERS"] = str(active_workers)
+
     if env.get("FROST_STARTUP_SWEEP") == "1":
         if str(TESTS) not in sys.path:
             sys.path.insert(0, str(TESTS))
         from random_start_sweep import plan_startup_sweeps
 
-        plan_startup_sweeps(test_names)
-
-    mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
-    estimates = _cocotb_duration_estimates(mem_config)
-    ordered = _order_longest_first(test_names, estimates, by_test_name=False)
-    active_workers = min(workers, len(ordered))
+        plan_startup_sweeps(ordered, parallel_workers=active_workers)
     per_worker_cores = max(1, available_cpus() // active_workers)
 
     run_tag = f"{os.getpid()}_{int(time.time() * 1000) % 1000000}"
@@ -687,6 +708,7 @@ def run_commands_parallel(
     active_workers = min(workers, len(commands))
     per_worker_cores = max(1, available_cpus() // active_workers)
     env = os.environ.copy()
+    env["FROST_PARALLEL_WORKERS"] = str(active_workers)
     raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
     base_cov_dir = Path(raw_cov)
     if not base_cov_dir.is_absolute():

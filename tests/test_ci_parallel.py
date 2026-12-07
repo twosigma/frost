@@ -477,3 +477,89 @@ def test_crypto_irq_case_mask_partitions_sha_expectations(
     monkeypatch.setenv("FROST_CRYPTO_IRQ_CASE_MASK", "0")
     with pytest.raises(ValueError, match="invalid FROST_CRYPTO_IRQ_CASE_MASK"):
         watch_cls.expected_sha_cases()
+
+
+def test_parallel_modes_export_active_worker_count_for_startup_sweeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All parallel modes export FROST_PARALLEL_WORKERS matching active_workers."""
+    out_cmds = tmp_path / "cmds_workers.txt"
+    rc = ci_parallel.main(
+        [
+            "commands",
+            "--workers",
+            "3",
+            "--",
+            f"echo $FROST_PARALLEL_WORKERS >> {out_cmds}",
+            f"echo $FROST_PARALLEL_WORKERS >> {out_cmds}",
+        ]
+    )
+    assert rc == 0
+    assert out_cmds.read_text().splitlines() == ["2", "2"]
+
+    fake_tests = tmp_path / "fake_tests"
+    fake_tests.mkdir()
+    out_names = tmp_path / "names_workers.txt"
+    (fake_tests / "test_run_cocotb.py").write_text(
+        "import os\n"
+        f"with open({str(out_names)!r}, 'a') as f:\n"
+        "    f.write(os.environ.get('FROST_PARALLEL_WORKERS', '') + '\\n')\n"
+    )
+    monkeypatch.setattr(ci_parallel, "TESTS", fake_tests)
+    monkeypatch.setattr(
+        ci_parallel, "_local_model_stats", lambda _names, _env: (set(), 1)
+    )
+    monkeypatch.setattr(ci_parallel, "_cocotb_duration_estimates", lambda _cfg: {})
+    rc = ci_parallel.main(
+        [
+            "cocotb-names",
+            "--workers",
+            "4",
+            "--",
+            "case_a",
+            "case_b",
+            "case_c",
+        ]
+    )
+    assert rc == 0
+    assert out_names.read_text().splitlines() == ["3", "3", "3"]
+
+    suite = tmp_path / "test_worker_env.py"
+    out_pytest = tmp_path / "pytest_workers.txt"
+    suite.write_text(
+        "import os, pytest\n\n"
+        "@pytest.mark.parametrize('test_name', ['hello_world', 'uart_echo', 'uart_burst'])\n"
+        "def test_case(test_name: str) -> None:\n"
+        f"    with open({str(out_pytest)!r}, 'a') as f:\n"
+        "        f.write(os.environ.get('FROST_PARALLEL_WORKERS', '') + '\\n')\n"
+    )
+    planned: list[tuple[list[str], int | None]] = []
+    import random_start_sweep
+
+    monkeypatch.setattr(
+        random_start_sweep,
+        "plan_startup_sweeps",
+        lambda names, *, parallel_workers=None: planned.append(
+            (list(names), parallel_workers)
+        ),
+    )
+    monkeypatch.setattr(
+        ci_parallel, "TESTS", Path(ci_parallel.__file__).resolve().parent
+    )
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    rc = ci_parallel.main(
+        [
+            "cocotb",
+            "--workers",
+            "4",
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert rc == 0
+    assert out_pytest.read_text().splitlines() == ["3", "3", "3"]
+    assert len(planned) == 1
+    assert set(planned[0][0]) == {"hello_world", "uart_echo", "uart_burst"}
+    assert planned[0][1] == 3
