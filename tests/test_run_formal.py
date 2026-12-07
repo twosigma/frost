@@ -352,7 +352,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
     ("fetch_shadow_capture", "prove"): 360,
-    ("fetch_shadow_capture", "prove_direct"): 240,
+    ("fetch_shadow_capture", "prove_direct"): 300,
     ("fetch_shadow_capture", "prove_victim0"): 240,
     ("fetch_shadow_capture", "prove_victim1"): 360,
     ("fetch_shadow_capture", "prove_pair"): 60,

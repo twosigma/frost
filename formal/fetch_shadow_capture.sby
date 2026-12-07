@@ -22,11 +22,12 @@ cover_pair_uncached: timeout 60
 cover: timeout 60
 cover_direct: timeout 60
 prove: timeout 360
-prove_direct: timeout 240
+prove_direct: timeout 300
 prove_victim0: timeout 240
 prove_victim1: timeout 360
 proof: mode prove
 proof: depth 6
+prove_direct: depth 7
 reach: mode cover
 reach: depth 20
 
@@ -48,9 +49,9 @@ hierarchy -top fetch_provider
 setattr -unset keep
 script free_undefined.ys
 prep -top fetch_provider
-shadow: select -assert-count 13 t:$check r:FLAVOR=assert %i
+shadow: select -assert-count 14 t:$check r:FLAVOR=assert %i
 shadow: select -assert-count 3 t:$check r:FLAVOR=cover %i
-direct: select -assert-count 22 t:$check r:FLAVOR=assert %i
+direct: select -assert-count 23 t:$check r:FLAVOR=assert %i
 direct: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 paircached: select -assert-count 18 t:$check r:FLAVOR=assert %i
