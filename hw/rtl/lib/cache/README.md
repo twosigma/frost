@@ -718,8 +718,8 @@ by the rule above. The sector hold lasts through the older store's masked
 write, including when another sector reads beside its ownership lookup.
 A bank refusal during a non-read controller lookup keeps the offer for another
 attempt if no new load arrives. A refusal during a read lookup falls back to
-the controller, so delayed hit-path retries do not disturb read merges or
-multi-stream selection. A new load replaces a retained offer; the older load
+the controller, so delayed hit-path retries do not add shadow lookups to
+multi-stream read selection. A new load replaces a retained offer; the older load
 remains in the read queue. An allocated store, a pending zero twin or a
 writeback holding its sector blocks the retained offer, which then falls back
 to the controller.
@@ -729,7 +729,11 @@ buffered ready read waits, retiring the slot directly; otherwise it advances to
 stage 4 (`o_hp_data`) and completes the slot four cycles after arrival, leaving
 like any other ready read. Retained offers start that pipeline when the hit
 port accepts them. Both stage-3 hits and stage-4 slots are excluded from read
-selection. A
+selection. While a store miss is live and at least two store records are
+buffered (as of the previous cycle), read selection also leaves out the load at
+stage 1, including a retained offer, and the stage-2 slot, so loads on the hit
+path do not take shadow lookups ahead of the store work; a stage-3 miss returns
+the load to read selection. A
 read that the controller selects while the hit path holds it gets a shadow
 lookup, which reads tags only, leaves replacement state alone and answers
 nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
