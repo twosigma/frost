@@ -6593,6 +6593,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GFETCH_BYTES=32"),
         description="CPU fabric response ownership and word-lane selection for full fetch lines",
     ),
+    "frost_cluster_memory": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_cluster_memory",
+        hdl_toplevel_module="frost_cluster_memory",
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_CACHED_TIER=1",
+            "-GENABLE_COHERENCE=1",
+            "-GL2_CACHE_BYTES=2048",
+            "-GL2_WAYS=4",
+            "-GL2_NUM_MSHR=4",
+            "-GL2_NUM_WB=2",
+            "-GL2_PREFETCH=1",
+            "-GL2_PREFETCH_DISTANCE=2",
+            "-GL2_PREFETCH_INFLIGHT=2",
+            "-GL2_LINE_BYTES=64",
+            "-GHOME_FAST_TAG_LAUNCH=1",
+            "-GSIM_FAST_MAINT=1",
+        ),
+        description=(
+            "Production frost_cluster_memory fast D path, late write data across "
+            "hart/DMA/line-client transitions, G/U routing, and prefetcher training"
+        ),
+    ),
     "cpu_axi_master": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_axi_master",
         hdl_toplevel_module="cpu_axi_master",
