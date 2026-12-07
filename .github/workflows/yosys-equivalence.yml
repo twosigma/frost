@@ -15,7 +15,12 @@
 name: Yosys Frontend Equivalence
 
 on:
-  push:
+  # Run on main after the CI workflow finishes (whether it passed or failed,
+  # but not when it was cancelled), so equivalence proofs do not compete with
+  # main CI for runners.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   pull_request:
     branches: [main]
@@ -27,20 +32,34 @@ on:
 permissions:
   contents: read
 
+# On main, CI-triggered, scheduled, and manual runs share one queue: a started
+# run finishes and at most one waiting run stays queued behind it. Cancelled CI
+# runs use a separate group so they skip without displacing a waiting main run.
+# Pull requests keep one run per label and cancel earlier runs on the same
+# label.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{
-    github.event_name == 'pull_request' && github.event.label.name || github.event_name }}
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
+    github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && '-label' || '' }}${{
+    github.event_name == 'workflow_run' &&
+    (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.event == 'pull_request') &&
+    format('-skip-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image:
     name: Build frontend comparison image
-    if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'run-ci' }}
+    if: >-
+      ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
       - uses: docker/setup-buildx-action@v4.4.1
       - name: Build the pinned frost image
         uses: docker/build-push-action@v7.4.0
@@ -80,6 +99,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
       - uses: actions/download-artifact@v8.0.2
         with:
           name: frontend-frost-image
@@ -88,18 +108,29 @@ jobs:
         run: |
           docker load --input /tmp/frost-dev.tar
           rm -f /tmp/frost-dev.tar
+      - name: Restore last passing commit
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .yfe-last-commit
+          key: yfe-last-passed-${{ github.run_id }}
+          restore-keys: yfe-last-passed-
       - name: Select changed RTL or the complete pass
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
           BASE: ${{ github.event.pull_request.base.sha }}
           FROST_SKIP_SUBMODULE_INIT: "1"
         run: |
           args=()
           if [ "$EVENT" = pull_request ]; then
             args=(--base "$(git merge-base "$BASE" HEAD)")
-          elif [ "$EVENT" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            args=(--base "$BEFORE")
+          elif [ "$EVENT" = workflow_run ]; then
+            BEFORE=$(tr -d '[:space:]' < .yfe-last-commit/sha 2>/dev/null || true)
+            rm -rf .yfe-last-commit
+            if [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+              args=(--base "$BEFORE")
+            fi
           fi
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/yosys_slang_equiv.py prepare \
@@ -180,6 +211,7 @@ jobs:
       view: generic
       matrix: ${{ toJSON(matrix.proofs) }}
       page: ${{ matrix.page }}
+      ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
   xilinx:
     name: Frontend xilinx (${{ matrix.page }})
@@ -193,6 +225,7 @@ jobs:
       view: xilinx
       matrix: ${{ toJSON(matrix.proofs) }}
       page: ${{ matrix.page }}
+      ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
   asic:
     name: Frontend asic (${{ matrix.page }})
@@ -206,6 +239,7 @@ jobs:
       view: asic
       matrix: ${{ toJSON(matrix.proofs) }}
       page: ${{ matrix.page }}
+      ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
   vector:
     name: Frontend vector (${{ matrix.page }})
@@ -219,6 +253,7 @@ jobs:
       view: vector
       matrix: ${{ toJSON(matrix.proofs) }}
       page: ${{ matrix.page }}
+      ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
   pa37:
     name: Frontend pa37 (${{ matrix.page }})
@@ -232,3 +267,34 @@ jobs:
       view: pa37
       matrix: ${{ toJSON(matrix.proofs) }}
       page: ${{ matrix.page }}
+      ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+
+  record:
+    name: Record passing frontend commit
+    needs: [prepare, generic, xilinx, asic, vector, pa37]
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name == 'workflow_run' ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
+      needs.prepare.result == 'success' &&
+      (needs.generic.result == 'success' || needs.generic.result == 'skipped') &&
+      (needs.xilinx.result == 'success' || needs.xilinx.result == 'skipped') &&
+      (needs.asic.result == 'success' || needs.asic.result == 'skipped') &&
+      (needs.vector.result == 'success' || needs.vector.result == 'skipped') &&
+      (needs.pa37.result == 'success' || needs.pa37.result == 'skipped') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Write passing commit marker
+        env:
+          PASSED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          mkdir -p .yfe-last-commit
+          echo "$PASSED_SHA" > .yfe-last-commit/sha
+      - name: Save last passing commit
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .yfe-last-commit
+          key: yfe-last-passed-${{ github.run_id }}-${{ github.run_attempt }}
