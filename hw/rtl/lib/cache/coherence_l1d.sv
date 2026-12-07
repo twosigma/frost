@@ -1032,7 +1032,7 @@ module coherence_l1d #(
   // (hint_addr_q in Idle, lookup_addr_q thereafter) across both hit-advance
   // outcomes. Neither Idle nor PrefetchOp asserts demand_report, so the stream
   // frontier advances only on stream_hit_step (by +1 sector, without wrap) and
-  // lookup_in_window_q matches lookup_in_window on every PrefetchOp cycle.
+  // lookup_in_window_q is exact in each PrefetchOp Lookup/LookupWait/Acquire.
   logic [ADDR_WIDTH-1:5] win_addr;
   logic [7:0] win_diff;
   logic win_page_ok, win_same, win_step;
