@@ -175,7 +175,13 @@ module coherence_cluster_test_harness #(
   coh_c_t home_c;
   coh_u_t release_message;
   logic [L1D_MISSES-1:0] hart_d_valid, hart_d_ready, hart_c_valid, hart_c_ready;
-  logic home_d_valid, home_d_ready;
+  logic home_d_valid, home_d_ready, home_fast_valid, home_fast_ready;
+  coh_d_t home_fast_d;
+  // The home's D admissions, from either of its ports, and the admitted
+  // header.
+  wire home_d_taken = (home_d_valid && home_d_ready) || (home_fast_valid && home_fast_ready);
+  coh_d_t home_d_taken_d;
+  assign home_d_taken_d = home_fast_valid ? home_fast_d : home_d;
   logic p_valid, p_ready, r_valid, r_ready, w_valid, w_ready, wa_valid, wa_ready;
   logic g_valid, g_ready, hart_g_ready, home_c_valid, home_c_ready;
   logic u_valid, u_ready, hart_u_ready;
@@ -228,7 +234,7 @@ module coherence_cluster_test_harness #(
   assign o_reply_state = reply.state;
   assign o_reply_data_valid = reply.data_valid;
   assign o_reply_data = reply.data;
-  assign o_getm_taken = home_d_valid && home_d_ready && coherence_pkg::is_getm(home_d.opcode);
+  assign o_getm_taken = home_d_taken && coherence_pkg::is_getm(home_d_taken_d.opcode);
 `endif
   assign o_held_puts = accepted_puts_q | (w_valid ? (2'b01 << put.put_id) : 2'b00);
   assign o_load_grant = g_valid && g_ready && grant.q.src == 0 &&
@@ -244,9 +250,9 @@ module coherence_cluster_test_harness #(
     if (i_rst) o_live_stores <= '0;
     else begin
       for (int ep = 0; ep < L1D_MISSES; ep++) begin
-        if (home_d_valid && home_d_ready && home_d.q.src == 0 && coherence_pkg::is_getm(
-                home_d.opcode
-            ) && home_d.q.id == 4'(ep))
+        if (home_d_taken && home_d_taken_d.q.src == 0 && coherence_pkg::is_getm(
+                home_d_taken_d.opcode
+            ) && home_d_taken_d.q.id == 4'(ep))
           o_live_stores[ep] <= 1'b1;
         if (u_valid && u_ready && release_message.q.src == 0 && release_message.q.id == 4'(ep))
           o_live_stores[ep] <= 1'b0;
@@ -693,19 +699,48 @@ module coherence_cluster_test_harness #(
       .o_u_ready(cmo_u_ready),
       .i_u(release_message)
   );
+  // The hart's own D arbiter (coherent_hart_cache: the L1D misses and the
+  // Zicbom requester, idle pass-through) feeds the fast path.
+  localparam int unsigned OTHERS = 2;
+  logic hart_fast_valid, hart_fast_ready;
+  coh_d_t hart_fast;
   coherence_d_arbiter #(
       .WIDTH(ADDR_WIDTH + 312),
-      .PORTS(L1D_MISSES + 3)
-  ) arbiter (
+      .PORTS(L1D_MISSES + 1),
+      .BYPASS_IDLE(1)
+  ) hart_arbiter (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid({cmo_d_valid, home_line_d_valid, i_agent_valid, hart_d_valid}),
-      .o_ready({cmo_d_ready, home_line_d_ready, o_agent_ready, hart_d_ready}),
-      .i_payload({cmo_d, home_line_d, i_agent_d, hart_d}),
-      .o_valid(home_d_valid),
+      .i_valid({cmo_d_valid, hart_d_valid}),
+      .o_ready({cmo_d_ready, hart_d_ready}),
+      .i_payload({cmo_d, hart_d}),
+      .o_valid(hart_fast_valid),
       .o_selected(),
-      .i_ready(home_d_ready),
-      .o_payload(home_d)
+      .i_ready(hart_fast_ready),
+      .o_payload(hart_fast)
+  );
+  // As in frost_cluster_memory: the hart's demands reach the home's fast
+  // port while the registered arbiter of the D sources holds no selection
+  // and the home reports room, and take that arbiter otherwise.
+  coherence_d_fast_path #(
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .OTHERS(OTHERS)
+  ) demands (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_hart_valid(hart_fast_valid),
+      .o_hart_ready(hart_fast_ready),
+      .i_hart(hart_fast),
+      .i_hart_fast(1'b1),
+      .i_valid({home_line_d_valid, i_agent_valid}),
+      .o_ready({home_line_d_ready, o_agent_ready}),
+      .i_payload({home_line_d, i_agent_d}),
+      .o_d_valid(home_d_valid),
+      .i_d_ready(home_d_ready),
+      .o_d(home_d),
+      .o_fast_valid(home_fast_valid),
+      .i_fast_ready(home_fast_ready),
+      .o_fast_d(home_fast_d)
   );
   // The agent port carries DMA (source 2) and prefetch (source 3) traffic.
   // The home takes a source-3 G as accepted when it is presented, so the
@@ -742,7 +777,9 @@ module coherence_cluster_test_harness #(
       .FILLS(HOME_FILLS),
       .PREFETCH_SLOTS(HOME_PREFETCH_SLOTS),
       .LINE_BYTES(LINE_BYTES),
-      .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH)
+      .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
+      .D_DATA_LATE(1'b1),
+      .FAST_D(1'b1)
   ) home (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -750,6 +787,9 @@ module coherence_cluster_test_harness #(
       .i_d_valid(home_d_valid),
       .o_d_ready(home_d_ready),
       .i_d(home_d),
+      .i_fast_valid(home_fast_valid),
+      .o_fast_ready(home_fast_ready),
+      .i_fast_d(home_fast_d),
       .o_p_valid(p_valid),
       .i_p_ready(p_ready),
       .o_p(probe),

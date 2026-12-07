@@ -299,7 +299,7 @@ The Zicbom programs and cluster benches run the following cases.
 | Registry entry | Checks |
 | --- | --- |
 | `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
-| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. |
+| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
@@ -825,6 +825,7 @@ of its memory and ALU loop.
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
+| `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
 
 Entries with `nic_mac_clocks=False` run as on a board with no NIC link
@@ -1361,6 +1362,122 @@ memory and strides CI shard in both BRAM and DDR tiers. It checks that partial u
 strided vector loads in Debug Mode write the completed elements before a page
 fault re-parks the hart and leave `mstatus.VS` Dirty.
 
+String correctness runs in regular CI as `vec_string_<part>_v128`,
+`vec_string_<part>_v256` and `vec_string_<part>_v512`. These entries build
+`sw/apps/vec_string_sweep`, whose assembly shim and header include the shared
+`sw/apps/vec_string` routines without copying their implementation. The
+[string partition table](fixtures/vector_string_shards.json) selects a routine,
+length range and, for the dense prefix comparisons, source and direction.
+Each entry uses 4 simulator threads, capped to the available cores, and
+prints its section cycles, check count, case count and case signature.
+Case-local input seeds make a case identical in the combined reference sweep
+and in an independently built piece. `test_string_shards_preserve_every_case`
+runs both forms on Spike and requires an exact partition without duplicates.
+
+The `VT_QUICK` grid covers all seven memset values, every memmove displacement
+at lengths 63, 64 and 65, and every prefix length, alignment, early match and
+mismatch through 80. Ordinary buffers stay in BRAM; page-crossing and page-end
+buffers stay in cached memory. Setup initializes every source byte and
+destination guard that its checks read.
+
+The CLI-only dot-product sweeps have watchdog planning ceilings of at least
+ten times their largest matched-ISA reference instruction count at
+VLEN 128/256/512, rounded up to ten million cycles:
+
+| Program | Largest reference instruction count | Cycle ceiling |
+|---|---:|---:|
+| vec_dot_int | 8,604,058 | 90,000,000 |
+| vec_dot_fp | 5,229,393 | 60,000,000 |
+
+These are planning ceilings; string correctness limits use measured RTL
+cycles, and the paired performance program uses separate measured limits
+for each vector length.
+
+String cycle ceilings retain the established measurements. New or revised
+ceilings reserve 2.2 times the largest observed complete-program count across
+the three widths, rounded up to 10,000 cycles.
+Each execution allowance uses 2.2 times the largest observed program build
+and complete execution across the three widths, rounded up to 30 seconds.
+The observations include any simulator model build triggered by the run.
+The `build-sim-models` job builds one model per width once, and each string
+job downloads and restores them. Each CI job reserves 600 seconds for setup,
+which covers that download.
+
+<!-- vector-string-ci-table -->
+
+| Coverage family | Pieces per width | Largest cycle ceiling | Largest allowance (s) |
+|---|---:|---:|---:|
+| memcpy | 2 | 2,490,000 | 1440 |
+| Aligned copies | 1 | 510,000 | 330 |
+| memmove | 7 | 2,040,000 | 1710 |
+| memset | 1 | 1,780,000 | 1020 |
+| memcmp | 2 | 2,180,000 | 1410 |
+| strlen, strchr, strcpy | 2 | 2,580,000 | 1890 |
+| Page-end strings | 1 | 360,000 | 210 |
+| Scalar-prefix boundaries | 421 | 6,930,000 | 1890 |
+| Page-crossing destinations | 2 | 2,060,000 | 1380 |
+| Callable entries and dispatch | 7 | 4,390,000 | 840 |
+
+Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
+for all three widths; every row reserves another 600 seconds and remains
+below 80% of its timeout. The setup allowance includes the capped startup
+checks. These are regular jobs with coverage collection disabled.
+
+| CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
+|---|---:|---:|---:|---:|
+| Vector strings 001 | 2 | 9,090 | 600 | 300 |
+| Vector strings 002 | 3 | 9,270 | 600 | 300 |
+| Vector strings 003 | 2 | 9,270 | 600 | 300 |
+| Vector strings 004 | 3 | 9,270 | 600 | 300 |
+| Vector strings 005 | 3 | 9,270 | 600 | 300 |
+| Vector strings 006 | 3 | 9,090 | 600 | 300 |
+| Vector strings 007 | 4 | 9,270 | 600 | 300 |
+| Vector strings 008 | 4 | 9,270 | 600 | 300 |
+| Vector strings 009 | 4 | 9,270 | 600 | 300 |
+| Vector strings 010 | 4 | 9,270 | 600 | 300 |
+| Vector strings 011 | 4 | 9,270 | 600 | 300 |
+| Vector strings 012 | 5 | 9,270 | 600 | 300 |
+| Vector strings 013 | 5 | 9,270 | 600 | 300 |
+| Vector strings 014 | 5 | 9,270 | 600 | 300 |
+| Vector strings 015 | 5 | 9,270 | 600 | 300 |
+| Vector strings 016 | 6 | 9,270 | 600 | 300 |
+| Vector strings 017 | 6 | 9,270 | 600 | 300 |
+| Vector strings 018 | 6 | 9,270 | 600 | 300 |
+| Vector strings 019 | 6 | 9,180 | 600 | 300 |
+| Vector strings 020 | 7 | 9,270 | 600 | 300 |
+| Vector strings 021 | 7 | 9,270 | 600 | 300 |
+| Vector strings 022 | 7 | 9,270 | 600 | 300 |
+| Vector strings 023 | 8 | 9,270 | 600 | 300 |
+| Vector strings 024 | 8 | 9,270 | 600 | 300 |
+| Vector strings 025 | 8 | 9,270 | 600 | 300 |
+| Vector strings 026 | 8 | 9,270 | 600 | 300 |
+| Vector strings 027 | 9 | 9,270 | 600 | 300 |
+| Vector strings 028 | 9 | 9,270 | 600 | 300 |
+| Vector strings 029 | 9 | 9,270 | 600 | 300 |
+| Vector strings 030 | 10 | 9,270 | 600 | 300 |
+| Vector strings 031 | 10 | 9,270 | 600 | 300 |
+| Vector strings 032 | 10 | 9,000 | 600 | 300 |
+| Vector strings 033 | 10 | 9,000 | 600 | 300 |
+| Vector strings 034 | 10 | 9,000 | 600 | 300 |
+| Vector strings 035 | 11 | 9,270 | 600 | 300 |
+| Vector strings 036 | 12 | 9,270 | 600 | 300 |
+| Vector strings 037 | 12 | 9,270 | 600 | 300 |
+| Vector strings 038 | 12 | 9,270 | 600 | 300 |
+| Vector strings 039 | 13 | 9,270 | 600 | 300 |
+| Vector strings 040 | 13 | 9,270 | 600 | 300 |
+| Vector strings 041 | 13 | 9,270 | 600 | 300 |
+| Vector strings 042 | 15 | 9,270 | 600 | 300 |
+| Vector strings 043 | 15 | 9,270 | 600 | 300 |
+| Vector strings 044 | 16 | 9,000 | 600 | 300 |
+| Vector strings 045 | 17 | 9,180 | 600 | 300 |
+| Vector strings 046 | 17 | 9,180 | 600 | 300 |
+| Vector strings 047 | 20 | 9,000 | 600 | 300 |
+| Vector strings 048 | 20 | 9,000 | 600 | 300 |
+| Vector strings 049 | 22 | 9,090 | 600 | 300 |
+| Vector strings 050 | 8 | 2,880 | 600 | 300 |
+
+<!-- /vector-string-ci-table -->
+
 The `vec_page_reuse` bench drives the head's translation reuse helper with
 directed sequences and random traffic against a cycle model of its two
 entries, registered per-page lookups and least-recently-used replacement: a
@@ -1387,26 +1504,39 @@ counterexample.
 
 The vector performance goal is a strict win over scalar for every kernel at
 every supported VLEN. `vec_perf_bench_v128`, `vec_perf_bench_v256` and
-`vec_perf_bench_v512` compare 53 complete workloads with compiler-generated
+`vec_perf_bench_v512` compare 81 `PAIR` workloads and 79 alternative methods with compiler-generated
 `-O2` scalar code, including word-copy library baselines. See the
 [benchmark guide](../sw/apps/vec_perf_bench/README.md) for inputs, numerical
 contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
-Each slower pair must appear in the checked-in
-[known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
-fail; a listed pair that beats scalar also fails until its entry is removed.
+The nine additional memcpy, memmove and memset probes at 16/32/64 bytes
+report measured results without a performance requirement. The three original
+early-exit workloads and all 24 admitted short-string workloads remain strict.
+The measured memory probes cannot appear in the exception list or replace
+an admitted workload. An unlisted ordinary loss
+or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline retains 96 pairs (36/31/29 at VLEN
-128/256/512) out of 231 total across 77 workloads, using warmed measurements so
-predictor and cache state come from the measured kernel itself; the earlier
-single-warmup schema-2 counts are superseded while preserving full workload
-coverage. `test_vector_perf.py` checks that the list only shrinks against
-`FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
-locally), and that historical measurements and workload coverage remain within a
-schema epoch. Missing history fails instead of skipping this check. Its negative
-controls cover new losses, recovered exceptions, rounded ratios,
-missing/duplicate rows, wrong widths, incorrect results and re-added exceptions.
+128/256/512) out of 231 total across 77 workloads on main, using warmed
+measurements so predictor and cache state come from the measured kernel itself;
+the earlier single-warmup schema-2 counts are superseded while preserving full
+workload coverage. The
+[known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
+against that baseline. No new workload may
+establish an ordinary exception. The separate added exception file is forbidden.
+The four grouped strict methods have no exceptions. `VARIANT` rows remain
+separately visible and require complete coverage, valid ratios and correct
+results; five wrapping alternatives also retain strict performance checks.
+The other 74 remain exploratory and cannot replace strict rows.
+
+`test_vector_perf.py` checks the ledger against `FROST_VEC_PERF_BASE` (the
+PR base or push predecessor in CI, `origin/main` locally), retaining
+historical measurements and workload coverage within a schema epoch. Missing
+history fails instead of skipping this check.
+Negative controls cover the closed set of measured memory probes,
+ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
+incorrect results, missing manifests, reassigned classes and re-added exceptions.
 
 All three widths run in Vector programs, scalar comparisons. This shard
 selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
@@ -1835,15 +1965,14 @@ this runs in the Fast Python job and needs no vector hardware.
 ./scripts/frost.py run pytest tests/test_vector_reference.py -v
 ```
 
-On a core built with the vector unit, the registry runs each program in
-simulation at each vector length as `vec_<program>_v<VLEN>`, for example
-`./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512; the programs
-are `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
-`vec_crypto` and `vec_zvbb`). These entries are command-line only
-(`include_in_pytest=False`) because the default build has no vector unit; their
-cycle budgets are ceilings to tighten after the first run. To put them in the
-default pytest collection, remove `include_in_pytest=False` from the loop under
-`VECTOR_BRING_UP_PROGRAMS` in `test_run_cocotb.py`. Vector loads and stores
+The registry runs vector programs at each vector length as
+`vec_<program>_v<VLEN>`, for example
+`./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
+The `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
+`vec_crypto` and `vec_zvbb` bring-up programs are command-line entries. The
+complete string sweep uses the regular-CI partitions listed above; for example,
+`./scripts/frost.py cocotb vec_string_aligned_copy_v512`.
+Vector loads and stores
 reach low BRAM, device windows, and Svpbmt NC/IO pages as well as cached DDR,
 requiring natural alignment outside cached DDR just as scalar accesses do.
 Because `vec_ldst` exercises misaligned vector accesses on its static and stack

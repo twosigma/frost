@@ -380,6 +380,11 @@ module cpu_ooo #(
   logic [31:0] perf_counter_count;
   logic [7:0] wrapper_perf_counter_select;
   logic [63:0] wrapper_perf_counter_data;
+  // Profiling events on the HPM counters: the back-end counters' pulses,
+  // csr_file's per-counter profiling index, and the routed pulse per counter.
+  logic [63:0] wrapper_perf_event_pulse_q;
+  logic [riscv_pkg::HpmCounterLast-3:0][7:0] hpm_perf_event_select;
+  logic [riscv_pkg::HpmCounterLast-3:0] hpm_perf_event_q;
   // Width-funnel perf observers from the tomasulo_wrapper (registered at
   // their sources): MEM_RS single-issue-port limiter and CDB oversubscription.
   logic perf_mem_rs_two_ready_one_issued;
@@ -828,7 +833,6 @@ module cpu_ooo #(
   logic early_mispredict_is_jal;
   logic early_recovery_en;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] early_recovery_tag;
-  logic early_backend_recovery_hold;
   logic backend_recovery_hold;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
   logic early_recovery_trap_taken_reg;
@@ -3257,6 +3261,7 @@ module cpu_ooo #(
       .i_perf_snapshot_capture(perf_snapshot_capture),
       .i_perf_counter_select (wrapper_perf_counter_select),
       .o_perf_counter_data   (wrapper_perf_counter_data),
+      .o_perf_event_pulse_q  (wrapper_perf_event_pulse_q),
 
       // Width-funnel perf observers (registered inside the wrapper; counted
       // as top-level counters by perf_counter_aggregator).
@@ -3503,11 +3508,12 @@ module cpu_ooo #(
       .i_lq_full_for_2(lq_full_for_2),
       .i_sq_full_for_2(sq_full_for_2),
 
-      // Flush / early-recovery hold
+      // Flush / recovery, fatal, and misaligned-engine hold
       .i_flush(dispatch_flush),
-      // The misaligned-access engine also holds dispatch: the router's hold
-      // alone drops the RS write but still allocates the ROB entry.
-      .i_hold (early_backend_recovery_hold || ma_hold_q),
+      // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
+      // with the RS router: the router's hold alone drops RS writes while
+      // allowing ROB allocation.
+      .i_hold (backend_recovery_hold || ma_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3515,6 +3521,14 @@ module cpu_ooo #(
       // Stall output
       .o_stall(dispatch_stall)
   );
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !i_rst && backend_recovery_hold) begin
+      p_backend_hold_no_alloc :
+      assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
+    end
+  end
+`endif
 
   // ===========================================================================
   // Branch Resolution Unit
@@ -3732,7 +3746,7 @@ module cpu_ooo #(
   // progress, instead of at commit:
   //   Cycle N:   branch_update reports the misprediction; capture its data
   //   Cycle N+1: early_mispredict_active: redirect fetch, restore the RAT,
-  //              hold dispatch and issue (early_backend_recovery_hold)
+  //              hold dispatch and issue (backend_recovery_hold)
   //   Cycle N+2: early_backend_recovery_pending: back-end partial flush
   // A mispredicted JAL is known when it allocates (no BTB prediction, or a
   // stale BTB target): it is staged at allocation and launches the same
@@ -3836,7 +3850,7 @@ module cpu_ooo #(
       .o_early_mispredict_is_jal(early_mispredict_is_jal),
       .o_early_recovery_en(early_recovery_en),
       .o_early_recovery_tag(early_recovery_tag),
-      .o_early_backend_recovery_hold(early_backend_recovery_hold),
+      .o_early_backend_recovery_hold(),
       .o_backend_recovery_hold(backend_recovery_hold)
   );
 
@@ -5000,6 +5014,8 @@ module cpu_ooo #(
       .i_l1i_refill(hpm_l1i_refill_q),
       .i_l2_demand_miss(hpm_l2_demand_miss_q),
       .i_l2_prefetch_miss(hpm_l2_prefetch_miss_q),
+      .i_hpm_perf_event(hpm_perf_event_q),
+      .o_hpm_perf_event_select(hpm_perf_event_select),
       .i_l1d_miss(i_cache_perf_events.hierarchy.l1d.miss),
       .i_sq_full_stall(dispatch_status.sq_full ||
           (dispatch_status.slot2_block_lsq_full2 && from_id_to_ex_2.needs_sq &&
@@ -6604,7 +6620,10 @@ module cpu_ooo #(
           .o_wrapper_perf_counter_select(wrapper_perf_counter_select),
           .o_perf_counter_data_q(perf_counter_data_q),
           .o_perf_counter_csr_half_q(perf_counter_csr_half_q),
-          .o_perf_counter_count(perf_counter_count)
+          .o_perf_counter_count(perf_counter_count),
+          .i_wrapper_perf_event_pulse_q(wrapper_perf_event_pulse_q),
+          .i_hpm_perf_event_select(hpm_perf_event_select),
+          .o_hpm_perf_event_q(hpm_perf_event_q)
       );
     end else begin : gen_no_perf_counters
       // With counters disabled, mperf CSRs read zero and never trigger a snapshot.
@@ -6613,9 +6632,11 @@ module cpu_ooo #(
       assign perf_counter_data_q = '0;
       assign perf_counter_csr_half_q = '0;
       assign perf_counter_count = '0;
+      assign hpm_perf_event_q = '0;
       logic unused_perf_events;
       assign unused_perf_events = &{
-          1'b0, if_width_events, dispatch_status, perf_mem_rs_two_ready_one_issued,
+          1'b0, wrapper_perf_event_pulse_q, hpm_perf_event_select, if_width_events,
+          dispatch_status, perf_mem_rs_two_ready_one_issued,
           perf_cdb_oversubscribed,
           i_cache_perf_events, perf_counter_select, perf_snapshot_capture,
           perf_cache_previous_select, wrapper_perf_counter_data, post_flush_holdoff_q,
