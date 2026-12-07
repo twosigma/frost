@@ -108,7 +108,7 @@ The ordinary memcpy and memset baselines call the repository C library,
 including its word-copy paths. Memmove uses the library's byte-wise scalar
 version, and memcmp an inline byte-wise loop with the same algorithm as the
 library's; the memmove sample uses non-overlapping buffers.
-Both m1 and m8 copies also have a paired 64-bit scalar loop, so byte-at-a-time references cannot hide their overhead.
+Both m1 and m8 copies also have a paired 64-bit scalar loop, so byte-at-a-time references cannot hide their overhead; the m8 copy pairs that loop against an LMUL-8 64-bit-element vector half followed by an aligned 64-bit scalar tail (with an LMUL-8 byte-element loop fallback).
 The scalar half-precision baseline uses Zfhmin conversions and single-precision
 arithmetic with explicit half rounding; the scalar unit does not implement full
 Zfh arithmetic. Any unexpected trap fails the whole program.
