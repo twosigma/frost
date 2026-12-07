@@ -170,11 +170,12 @@ def test_full_line_write_matches_native_capture_read_count() -> None:
 
 
 def test_store_lookahead_excludes_live_owner_until_release() -> None:
-    """An installed store still owns its home set until its endpoint takes U."""
+    """An installed store still owns its hashed home set until its endpoint takes U."""
     memory, _ = hierarchy(l2_bytes=256, l2_ways=1)
     cache = memory.l1d
     cache.push_store(BASE + 64)
-    cache.push_store(BASE + 256)
+    # In a 4-set, 1-way, 64B-line L2, BASE+256 hashes to set 2 while BASE+384 folds bit 8 into bit 7 to collide with BASE in set 0.
+    cache.push_store(BASE + 384)
     cache._endpoint_lines[2] = BASE // 32
     cache._store_endpoints.add(2)
     assert not cache._store_candidates()
