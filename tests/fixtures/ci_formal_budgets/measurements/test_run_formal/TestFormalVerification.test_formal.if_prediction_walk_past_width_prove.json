@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_prove]": {
-    "seconds": 49.054,
-    "source": "local-complete-fetch-windows-composed"
+    "seconds": 9.63,
+    "source": "local-fetch-grouping-width-proof"
   }
 }
