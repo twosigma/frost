@@ -57,7 +57,7 @@ runs:
         cache-from: type=gha
         cache-to: type=gha,mode=max
 
-    - name: Publish image to registry or prepare fallback archive
+    - name: Publish image to registry and prepare fallback archive
       id: publish
       shell: bash
       env:
@@ -68,7 +68,6 @@ runs:
           --archive /tmp/frost-dev.tar
 
     - name: Upload Docker image artifact (fallback)
-      if: steps.publish.outputs.image_source == 'artifact'
       uses: actions/upload-artifact@v7.0.2
       with:
         name: ${{ inputs.artifact_name }}
@@ -76,6 +75,6 @@ runs:
         retention-days: ${{ inputs.retention_days }}
 
     - name: Remove temporary fallback archive
-      if: steps.publish.outputs.image_source == 'artifact'
+      if: always()
       shell: bash
       run: rm -f /tmp/frost-dev.tar

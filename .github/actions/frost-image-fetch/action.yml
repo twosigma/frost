@@ -37,24 +37,37 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Download Docker image artifact (fallback)
-      if: inputs.image_source == 'artifact'
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: ${{ inputs.artifact_name }}
-        path: /tmp
-
-    - name: Pull or load Docker image
+    - name: Pull Docker image from registry
+      id: ghcr
+      if: inputs.image_source == 'ghcr'
       shell: bash
       env:
-        IMAGE_SOURCE: ${{ inputs.image_source }}
         IMAGE_REF: ${{ inputs.image_ref }}
         TOOLS_ID: ${{ inputs.tools_id }}
         GITHUB_TOKEN: ${{ inputs.token }}
       run: |
         python3 tests/ci_image.py fetch \
-          --source "$IMAGE_SOURCE" \
+          --source ghcr \
           --ref "$IMAGE_REF" \
+          --tools-id "$TOOLS_ID" \
+          --image frost-dev:latest \
+          --allow-fallback
+
+    - name: Download Docker image artifact (fallback)
+      if: inputs.image_source == 'artifact' || steps.ghcr.outputs.loaded != 'true'
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: /tmp
+
+    - name: Load Docker image from fallback artifact
+      if: inputs.image_source == 'artifact' || steps.ghcr.outputs.loaded != 'true'
+      shell: bash
+      env:
+        TOOLS_ID: ${{ inputs.tools_id }}
+      run: |
+        python3 tests/ci_image.py fetch \
+          --source artifact \
           --tools-id "$TOOLS_ID" \
           --archive /tmp/frost-dev.tar \
           --image frost-dev:latest

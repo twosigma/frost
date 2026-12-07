@@ -2914,14 +2914,15 @@ The shared CI container image (`frost-dev:latest`) is built once per workflow
 run via `.github/actions/frost-image-publish` and `tests/ci_image.py`, tagged
 with the layer-and-environment content identity computed by
 `tests/ci_reuse.py` (`image-<sha256>`), and published to GitHub Container
-Registry (`ghcr.io/<repository>/frost-dev:<tools_id>`). When the exact tag
-already exists in the registry, publishing skips the push. If registry
-authentication or package publishing is not permitted or unavailable, the
-action automatically falls back to saving `/tmp/frost-dev.tar` and uploading
-it as a workflow artifact. Every consumer job in `ci.yml`, `asic.yml`, and
-`yosys-equivalence.yml` uses `.github/actions/frost-image-fetch` to pull from
-`ghcr.io` (or load the fallback artifact) and verify the loaded image's
-`tools_id`.
+Registry (`ghcr.io/<repository>/frost-dev:<tools_id>`). The publish step also
+saves `/tmp/frost-dev.tar` and uploads it as a backup workflow artifact so that
+both publish failures (such as read-only fork tokens or disabled packages) and
+consumer GHCR pull or identity-check failures fall back automatically to the
+tar artifact without failing the run. Every consumer job in `ci.yml`,
+`asic.yml`, and `yosys-equivalence.yml` uses `.github/actions/frost-image-fetch`
+to pull from `ghcr.io` (downloading and loading the fallback artifact only when
+`image_source` is `artifact` or the GHCR pull/verification fails) and verify
+the loaded image's `tools_id`.
 
 The Build simulator jobs compile the Verilator configurations used more than
 once in the run. The workflow derives them from the selected shards, registry

@@ -161,7 +161,7 @@ def publish(
     token: str = "",
     push_disabled: bool = False,
 ) -> dict[str, str]:
-    """Publish ``image`` to GHCR tagged by ``tools_id``, or save a tar fallback."""
+    """Publish ``image`` to GHCR tagged by ``tools_id`` and save a tar backup."""
     tools_id = ci_reuse.docker_identity(image)
     ref = image_ref(repository, tools_id, registry) if repository.strip() else ""
     source = "artifact"
@@ -171,23 +171,24 @@ def publish(
             registry, actor.strip() or "github-actions", token
         )
         if logged_in:
-            if _manifest_exists(ref):
+            pushed, push_error = _push_with_retries(image, ref)
+            if pushed:
+                print(f"Published {ref} to {registry}.", flush=True)
+                source = "ghcr"
+            elif _is_permission_error(push_error) and _manifest_exists(ref):
                 print(
-                    f"Image {ref} already exists in {registry}; skipping push.",
+                    f"Registry push to {ref} not permitted ({push_error}), "
+                    f"but {ref} already exists in {registry}; consumers will "
+                    "pull from GHCR with tar artifact fallback.",
                     flush=True,
                 )
                 source = "ghcr"
             else:
-                pushed, push_error = _push_with_retries(image, ref)
-                if pushed:
-                    print(f"Published {ref} to {registry}.", flush=True)
-                    source = "ghcr"
-                else:
-                    print(
-                        f"Registry push to {ref} failed ({push_error}); "
-                        "falling back to tar artifact.",
-                        flush=True,
-                    )
+                print(
+                    f"Registry push to {ref} failed ({push_error}); "
+                    "falling back to tar artifact.",
+                    flush=True,
+                )
         else:
             print(
                 f"Registry login to {registry} failed ({login_error}); "
@@ -205,14 +206,13 @@ def publish(
             flush=True,
         )
 
-    if source == "artifact":
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["docker", "save", image, "-o", str(archive)],
-            check=True,
-            timeout=600,
-        )
-        print(f"Saved fallback Docker archive to {archive}.", flush=True)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["docker", "save", image, "-o", str(archive)],
+        check=True,
+        timeout=600,
+    )
+    print(f"Saved fallback Docker archive to {archive}.", flush=True)
 
     outputs = {
         "tools_id": tools_id,
@@ -233,41 +233,58 @@ def fetch(
     tools_id: str = "",
     actor: str = "",
     token: str = "",
+    allow_fallback: bool = False,
 ) -> str:
     """Pull ``image`` from GHCR or load it from ``archive`` and verify ``tools_id``."""
     if source == "ghcr":
-        if not ref.strip():
-            raise ValueError("image_ref is required when image_source is 'ghcr'")
-        registry = _registry_from_ref(ref)
-        if token:
-            logged_in, login_error = _docker_login(
-                registry, actor.strip() or "github-actions", token
-            )
-            if not logged_in:
+        try:
+            if not ref.strip():
+                raise ValueError("image_ref is required when image_source is 'ghcr'")
+            registry = _registry_from_ref(ref)
+            if token:
+                logged_in, login_error = _docker_login(
+                    registry, actor.strip() or "github-actions", token
+                )
+                if not logged_in:
+                    print(
+                        f"Registry login to {registry} failed ({login_error}); "
+                        "attempting anonymous pull.",
+                        flush=True,
+                    )
+            attempts = len(PULL_RETRY_DELAYS) + 1
+            for attempt in range(attempts):
+                pull = subprocess.run(
+                    ["docker", "pull", ref],
+                    timeout=600,
+                    check=False,
+                )
+                if pull.returncode == 0:
+                    break
+                if attempt == attempts - 1:
+                    raise subprocess.CalledProcessError(pull.returncode, pull.args)
+                delay = PULL_RETRY_DELAYS[attempt]
                 print(
-                    f"Registry login to {registry} failed ({login_error}); "
-                    "attempting anonymous pull.",
+                    f"docker pull {ref} failed (exit {pull.returncode}); "
+                    f"retrying in {delay}s",
                     flush=True,
                 )
-        attempts = len(PULL_RETRY_DELAYS) + 1
-        for attempt in range(attempts):
-            pull = subprocess.run(
-                ["docker", "pull", ref],
-                timeout=600,
-                check=False,
-            )
-            if pull.returncode == 0:
-                break
-            if attempt == attempts - 1:
-                raise subprocess.CalledProcessError(pull.returncode, pull.args)
-            delay = PULL_RETRY_DELAYS[attempt]
-            print(
-                f"docker pull {ref} failed (exit {pull.returncode}); "
-                f"retrying in {delay}s",
-                flush=True,
-            )
-            time.sleep(delay)
-        subprocess.run(["docker", "tag", ref, image], check=True, timeout=60)
+                time.sleep(delay)
+            loaded_id = ci_reuse.docker_identity(ref)
+            if tools_id and loaded_id != tools_id:
+                raise ValueError(
+                    f"loaded image identity {loaded_id} does not match expected {tools_id}"
+                )
+            subprocess.run(["docker", "tag", ref, image], check=True, timeout=60)
+        except (subprocess.SubprocessError, ValueError) as exc:
+            if allow_fallback:
+                print(
+                    f"Registry pull of {ref or '<unset>'} failed ({exc}); "
+                    "falling back to tar artifact.",
+                    flush=True,
+                )
+                ci_reuse.write_output("loaded", "false")
+                return ""
+            raise
     elif source == "artifact":
         if not archive.is_file():
             raise FileNotFoundError(f"fallback Docker archive not found: {archive}")
@@ -277,14 +294,15 @@ def fetch(
             timeout=600,
         )
         archive.unlink(missing_ok=True)
+        loaded_id = ci_reuse.docker_identity(image)
+        if tools_id and loaded_id != tools_id:
+            raise ValueError(
+                f"loaded image identity {loaded_id} does not match expected {tools_id}"
+            )
     else:
         raise ValueError(f"unsupported image source: {source!r}")
 
-    loaded_id = ci_reuse.docker_identity(image)
-    if tools_id and loaded_id != tools_id:
-        raise ValueError(
-            f"loaded image identity {loaded_id} does not match expected {tools_id}"
-        )
+    ci_reuse.write_output("loaded", "true")
     print(f"Ready: {image} ({loaded_id}) via {source}.", flush=True)
     return loaded_id
 
@@ -312,6 +330,11 @@ def main(argv: list[str] | None = None) -> int:
     get.add_argument("--image", default=DEFAULT_IMAGE)
     get.add_argument("--tools-id", default="")
     get.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR", ""))
+    get.add_argument(
+        "--allow-fallback",
+        action="store_true",
+        help="emit loaded=false instead of failing when GHCR pull fails",
+    )
 
     args = parser.parse_args(argv)
     token = os.environ.get("GITHUB_TOKEN", "")
@@ -335,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
             tools_id=args.tools_id,
             actor=args.actor,
             token=token,
+            allow_fallback=args.allow_fallback,
         )
     return 0
 

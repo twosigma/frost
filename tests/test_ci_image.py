@@ -45,10 +45,10 @@ def test_image_ref_normalizes_repository_and_validates_inputs() -> None:
         ci_image.image_ref("twosigma/frost", "bad:tag")
 
 
-def test_publish_skips_push_when_manifest_already_exists(
+def test_publish_pushes_to_ghcr_and_writes_backup_tar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An existing content-addressed manifest avoids both push and tar export."""
+    """Publish always tags, pushes (skipping existing blobs), and saves a backup tar."""
     calls: list[list[str]] = []
     output_file = tmp_path / "github_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
@@ -56,6 +56,8 @@ def test_publish_skips_push_when_manifest_already_exists(
 
     def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
+        if cmd[:2] == ["docker", "save"]:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"backup-tar")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(ci_image.subprocess, "run", fake_run)
@@ -72,27 +74,33 @@ def test_publish_skips_push_when_manifest_already_exists(
         "image_ref": expected_ref,
         "image_source": "ghcr",
     }
-    assert not archive.exists()
+    assert archive.read_bytes() == b"backup-tar"
     assert calls == [
         ["docker", "login", "ghcr.io", "-u", "tester", "--password-stdin"],
-        ["docker", "manifest", "inspect", expected_ref],
+        ["docker", "tag", "frost-dev:latest", expected_ref],
+        ["docker", "push", expected_ref],
+        ["docker", "save", "frost-dev:latest", "-o", str(archive)],
     ]
     assert "image_source=ghcr\n" in output_file.read_text()
     assert f"tools_id={TOOLS_ID}\n" in output_file.read_text()
 
 
-def test_publish_pushes_when_manifest_absent(
+def test_publish_reuses_existing_manifest_when_push_denied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When the tag is not yet in GHCR, publish tags and pushes it."""
+    """Read-only tokens still select GHCR when the exact tag already exists, plus backup tar."""
     calls: list[list[str]] = []
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(ci_image.ci_reuse, "docker_identity", lambda _img: TOOLS_ID)
 
     def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
-        if cmd[:3] == ["docker", "manifest", "inspect"]:
-            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not found")
+        if cmd[:2] == ["docker", "push"]:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="denied: permission_denied: write_package"
+            )
+        if cmd[:2] == ["docker", "save"]:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"backup-tar")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(ci_image.subprocess, "run", fake_run)
@@ -101,16 +109,17 @@ def test_publish_pushes_when_manifest_absent(
         archive=archive,
         repository="twosigma/frost",
         actor="tester",
-        token="secret-token",
+        token="readonly-token",
     )
     expected_ref = f"ghcr.io/twosigma/frost/frost-dev:{TOOLS_ID}"
     assert result["image_source"] == "ghcr"
-    assert not archive.exists()
+    assert archive.read_bytes() == b"backup-tar"
     assert calls == [
         ["docker", "login", "ghcr.io", "-u", "tester", "--password-stdin"],
-        ["docker", "manifest", "inspect", expected_ref],
         ["docker", "tag", "frost-dev:latest", expected_ref],
         ["docker", "push", expected_ref],
+        ["docker", "manifest", "inspect", expected_ref],
+        ["docker", "save", "frost-dev:latest", "-o", str(archive)],
     ]
 
 
@@ -206,11 +215,71 @@ def test_fetch_pulls_from_ghcr_with_retry_and_verifies_identity(
 
     monkeypatch.setattr(ci_image.subprocess, "run", fake_run)
     ref = f"ghcr.io/twosigma/frost/frost-dev:{TOOLS_ID}"
-    loaded = ci_image.fetch("ghcr", ref=ref, tools_id=TOOLS_ID, token="tok")
-    assert loaded == TOOLS_ID
-    assert pulls == 2
-    assert sleeps == [ci_image.PULL_RETRY_DELAYS[0]]
-    assert tagged == [["docker", "tag", ref, "frost-dev:latest"]]
+    output_file = Path("/tmp") / f"ci_image_ok_{id(fake_run)}"
+    try:
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
+        loaded = ci_image.fetch("ghcr", ref=ref, tools_id=TOOLS_ID, token="tok")
+        assert loaded == TOOLS_ID
+        assert pulls == 2
+        assert sleeps == [ci_image.PULL_RETRY_DELAYS[0]]
+        assert tagged == [["docker", "tag", ref, "frost-dev:latest"]]
+        assert "loaded=true\n" in output_file.read_text()
+    finally:
+        output_file.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("failure_mode", ["pull_error", "identity_mismatch"])
+def test_fetch_ghcr_falls_back_to_artifact_when_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_mode: str
+) -> None:
+    """With allow_fallback, GHCR pull or identity failures emit loaded=false cleanly."""
+    output_file = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
+    monkeypatch.setattr(ci_image.time, "sleep", lambda _s: None)
+    tagged: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["docker", "login"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:2] == ["docker", "pull"]:
+            rc = 1 if failure_mode == "pull_error" else 0
+            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="503")
+        if cmd[:2] == ["docker", "tag"]:
+            tagged.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(ci_image.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        ci_image.ci_reuse,
+        "docker_identity",
+        lambda _img: (
+            "image-" + "b" * 64 if failure_mode == "identity_mismatch" else TOOLS_ID
+        ),
+    )
+    ref = f"ghcr.io/twosigma/frost/frost-dev:{TOOLS_ID}"
+
+    # Without allow_fallback, GHCR failures still raise.
+    with pytest.raises((subprocess.CalledProcessError, ValueError)):
+        ci_image.fetch("ghcr", ref=ref, tools_id=TOOLS_ID, token="tok")
+    assert tagged == []
+
+    # With allow_fallback (and via CLI), GHCR failure emits loaded=false and exits 0.
+    rc = ci_image.main(
+        [
+            "fetch",
+            "--source",
+            "ghcr",
+            "--ref",
+            ref,
+            "--tools-id",
+            TOOLS_ID,
+            "--allow-fallback",
+        ]
+    )
+    assert rc == 0
+    assert tagged == []
+    assert "loaded=false\n" in output_file.read_text()
 
 
 def test_fetch_loads_fallback_tar_removes_it_and_rejects_identity_mismatch(
@@ -237,7 +306,9 @@ def test_fetch_loads_fallback_tar_removes_it_and_rejects_identity_mismatch(
         ci_image.ci_reuse, "docker_identity", lambda _img: "image-" + "b" * 64
     )
     with pytest.raises(ValueError, match="does not match expected"):
-        ci_image.fetch("artifact", archive=archive, tools_id=TOOLS_ID)
+        ci_image.fetch(
+            "artifact", archive=archive, tools_id=TOOLS_ID, allow_fallback=True
+        )
 
 
 def test_all_workflows_use_ghcr_image_actions_with_tar_fallback() -> None:
@@ -248,14 +319,33 @@ def test_all_workflows_use_ghcr_image_actions_with_tar_fallback() -> None:
     fetch_action = yaml.safe_load(
         (ROOT / ".github/actions/frost-image-fetch/action.yml").read_text()
     )
+    # Publish always uploads the backup tar artifact so pull failures can fall back.
     assert any(
-        s.get("uses", "").startswith("actions/upload-artifact@")
-        and "image_source == 'artifact'" in str(s.get("if", ""))
+        s.get("uses", "").startswith("actions/upload-artifact@") and "if" not in s
         for s in publish_action["runs"]["steps"]
+    )
+    assert any(
+        "rm -f /tmp/frost-dev.tar" in str(s.get("run", ""))
+        and s.get("if") == "always()"
+        for s in publish_action["runs"]["steps"]
+    )
+    # Fetch tries GHCR with --allow-fallback, then falls back to artifact download+load.
+    assert any(
+        s.get("id") == "ghcr"
+        and "image_source == 'ghcr'" in str(s.get("if", ""))
+        and "--allow-fallback" in str(s.get("run", ""))
+        for s in fetch_action["runs"]["steps"]
     )
     assert any(
         s.get("uses", "").startswith("actions/download-artifact@")
         and "image_source == 'artifact'" in str(s.get("if", ""))
+        and "steps.ghcr.outputs.loaded != 'true'" in str(s.get("if", ""))
+        for s in fetch_action["runs"]["steps"]
+    )
+    assert any(
+        "--source artifact" in str(s.get("run", ""))
+        and "image_source == 'artifact'" in str(s.get("if", ""))
+        and "steps.ghcr.outputs.loaded != 'true'" in str(s.get("if", ""))
         for s in fetch_action["runs"]["steps"]
     )
 
