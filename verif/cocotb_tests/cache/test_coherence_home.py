@@ -1240,6 +1240,35 @@ async def fatal_and_single_cycle_reset(dut: Any) -> None:
 
 
 @cocotb.test()
+async def fatal_stop_in_engine_done_cycle_allows_idle_slot_drain(dut: Any) -> None:
+    """Verify fatal stop in an engine's done cycle does not fire the opcode check after U."""
+    b = Home(dut)
+    await b.reset()
+    base = 0x80000000
+    assert await b.read(base) == b.expected(base)
+    while int(dut.fill_live_q.value):
+        await b.tick()
+    # Hit in L2 so an engine serves the demand and offers its result. Assert
+    # i_fatal_stop on the offer cycle so run drops on the same edge that accepts
+    # the result into grant_q: that freezes the engine in Result (its done cycle,
+    # result_taken_q=1) while G, C and U return the completion slot to Idle,
+    # where it loads the idle i_d bus into demand_q.
+    await b.submit(0, base)
+    await b.wait("engine_result")
+    await b.set(i_fatal_stop=1)
+    await b.tick()
+    assert not b.get("run") and b.get("o_g_valid")
+    assert int(dut.engine_idle.value) != (1 << len(dut.engine_idle)) - 1
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    await b.finish(grant)
+    _, other = b.demand(7, base + b.line)
+    await b.set(i_d_valid=0, i_d=other)
+    await b.tick(4)
+    assert not b.get("o_fatal")
+    assert int(dut.engine_idle.value) != (1 << len(dut.engine_idle)) - 1
+
+
+@cocotb.test()
 async def refill_events_count_held_reads_after_fatal_stop(dut: Any) -> None:
     """Count a buffered read once when accepted after service stops."""
     for opcode in (0, PREFETCH):
