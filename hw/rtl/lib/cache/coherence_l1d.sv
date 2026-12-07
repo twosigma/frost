@@ -3404,7 +3404,8 @@ module coherence_l1d #(
          !acquisition_block && !(look_available && !look_read_turn_q));
     wire acq_set_prefetch = active && (phase_q == LookupWait) && (operation_q == PrefetchOp) &&
         acq_prefetch_miss && prefetch_ep_free && !prefetch_cancel && lookup_in_window_q &&
-        !lookup_conflict_q && !i_p_valid && !acquisition_block;
+        !lookup_conflict_q && !i_p_valid && !acquisition_block &&
+        (array_valid || !PrefetchPort || !store_push);
     always_comb begin
       if (acq_set_zero) acq_ep_choice[choice] = '0;
       else if (acq_set_load) acq_ep_choice[choice] = load_ep_index;
@@ -4195,8 +4196,11 @@ module coherence_l1d #(
             endcase
           end else if (prefetch_fast) begin
             // The hit port found the hint absent, and no update has written
-            // its set since: the decision of a missing PrefetchOp lookup.
-            phase_q <= prefetch_ep_free && prefetch_accept ? Acquire : Idle;
+            // its set since: the decision of a missing PrefetchOp lookup. Its
+            // conflict sample is from Idle, so a store that pushes in this
+            // cycle (a cbo.zero's twin among them) ends the prefetch here:
+            // Acquire's sample, taken in this cycle, cannot see that push.
+            phase_q <= prefetch_ep_free && prefetch_accept && !store_push ? Acquire : Idle;
           end
           LocalCheck: begin
             if (local_decision) begin
