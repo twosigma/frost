@@ -22,7 +22,38 @@ from pathlib import Path
 from typing import Any
 
 SETUP_SECONDS = 600
+MAX_FORMAL_WORKERS = 4
+# Empirical 4-vCPU contention multipliers derived from 4-CPU / 15 GiB container
+# runs (1-worker vs 2-worker and 4-worker concurrent formal execution).
+PARALLEL_CONTENTION_FACTOR: dict[int, Decimal] = {
+    1: Decimal("1.00"),
+    2: Decimal("1.10"),
+    3: Decimal("1.28"),
+    4: Decimal("1.45"),
+}
 FORMAL_BUDGET_DIR = Path(__file__).with_name("fixtures") / "ci_formal_budgets"
+
+
+def parallel_plan_seconds(costs: list[Decimal], workers: int) -> Decimal:
+    """Bound makespan when tasks run longest-first across ``workers`` workers.
+
+    With one worker this is the exact sum. When every task starts at t=0
+    (``len(costs) <= workers``) it is the longest single task. Otherwise,
+    longest-first dynamic dispatch starts the first ``workers`` tasks at t=0;
+    any later task k >= workers has duration at most ``ordered[workers]`` and
+    starts only while every worker is busy, so its completion is bounded by
+    ``sum(costs) / workers + (workers - 1) / workers * ordered[workers]``.
+    """
+    if not costs:
+        return Decimal(0)
+    if workers <= 1 or len(costs) == 1:
+        return sum(costs, Decimal(0))
+    ordered = sorted(costs, reverse=True)
+    if len(ordered) <= workers:
+        return ordered[0]
+    total = sum(ordered, Decimal(0))
+    bound = (total + Decimal(workers - 1) * ordered[workers]) / Decimal(workers)
+    return max(ordered[0], bound)
 
 
 def load_formal_budgets(directory: Path = FORMAL_BUDGET_DIR) -> dict[str, Any]:
@@ -103,22 +134,42 @@ def check_formal_shard_budgets(
     job_measurements = fixture.get("job_measurements", {})
     if stale_jobs := set(job_measurements) - set(names):
         errors.append(f"stale formal job measurements: {sorted(stale_jobs)}")
+    node_workers: dict[str, int] = {}
+    for row in shards:
+        shard_workers = row.get("workers", 1)
+        if type(shard_workers) is int and 1 <= shard_workers <= MAX_FORMAL_WORKERS:
+            for node in selected.get(row["shard"], []):
+                node_workers[node] = shard_workers
     measured_s: dict[str, Decimal] = {}
+    parallel_measured_s: dict[str, Decimal] = {}
     for node, record in measurements.items():
         seconds = record.get("seconds")
+        recorded_workers = record.get("parallel_workers", 1)
         if (
             type(seconds) not in (int, float)
             or not math.isfinite(seconds)
             or seconds <= 0
+            or type(recorded_workers) is not int
+            or recorded_workers < 1
             or record.get("source") not in fixture["sources"]
             or record.get("kind", "pass") not in ("pass", "timeout_lower_bound")
         ):
             errors.append(f"{node}: invalid measurement or missing source")
             continue
-        measured_s[node] = Decimal(str(seconds))
-        if node in limits and 5 * limits[node].effective_s < 11 * measured_s[node]:
+        raw_s = Decimal(str(seconds))
+        measured_s[node] = raw_s
+        assigned_workers = node_workers.get(node, 1)
+        factor = (
+            Decimal("1.00")
+            if recorded_workers >= assigned_workers
+            else PARALLEL_CONTENTION_FACTOR[assigned_workers]
+        )
+        parallel_s = raw_s * factor
+        parallel_measured_s[node] = parallel_s
+        if node in limits and 5 * limits[node].effective_s < 11 * parallel_s:
             errors.append(
-                f"{node}: {limits[node].effective_s}s limit is below 2.2 x {seconds}s"
+                f"{node}: {limits[node].effective_s}s limit is below 2.2 x "
+                f"{parallel_s}s (measured {seconds}s, workers {assigned_workers})"
             )
         if record.get("kind") == "timeout_lower_bound":
             errors.append(f"{node}: timed-out measurement needs a completed proof")
@@ -134,10 +185,17 @@ def check_formal_shard_budgets(
         if type(minutes) is not int or not 0 < minutes <= 360:
             errors.append(f"{name}: timeout_minutes must be within 1..360")
             continue
+        workers = row.get("workers", 1)
+        if type(workers) is not int or not 1 <= workers <= MAX_FORMAL_WORKERS:
+            errors.append(
+                f"{name}: workers must be an integer within 1..{MAX_FORMAL_WORKERS}"
+            )
+            continue
         cases = selected.get(name, [])
         if not cases:
             errors.append(f"{name}: empty formal job")
-        total = Decimal(SETUP_SECONDS)
+        plan_costs: list[Decimal] = []
+        measured_costs: list[Decimal] = []
         for node in cases:
             if node not in limits:
                 continue
@@ -157,9 +215,13 @@ def check_formal_shard_budgets(
             if limit.runner_s + SETUP_SECONDS > minutes * 60:
                 errors.append(f"{name}: {node} allowance plus setup exceeds the job")
             if convention == "allowances":
-                total += limit.runner_s
-            elif node in measured_s:
-                total += measured_s[node]
+                plan_costs.append(Decimal(limit.runner_s))
+            elif node in parallel_measured_s:
+                plan_costs.append(parallel_measured_s[node])
+            if node in parallel_measured_s:
+                measured_costs.append(parallel_measured_s[node])
+        total = Decimal(SETUP_SECONDS) + parallel_plan_seconds(plan_costs, workers)
+        measured_exec = parallel_plan_seconds(measured_costs, workers)
         if name in job_measurements:
             record = job_measurements[name]
             seconds = record.get("seconds")
@@ -174,7 +236,16 @@ def check_formal_shard_budgets(
             else:
                 # Retain larger historical group measurements without assigning
                 # invented costs to individual cases or hiding new cases.
-                total = max(total, Decimal(str(seconds)) + SETUP_SECONDS)
+                job_seconds = Decimal(str(seconds))
+                total = max(total, job_seconds + SETUP_SECONDS)
+                measured_exec = max(measured_exec, job_seconds)
+        if workers > 1 and measured_costs:
+            measured_wall = Decimal(SETUP_SECONDS) + measured_exec
+            if 5 * (minutes * 60) < 11 * measured_wall:
+                errors.append(
+                    f"{name}: {minutes}m timeout is below 2.2 x parallel measured "
+                    f"job wall {measured_wall}s ({workers} workers)"
+                )
         if 5 * total >= 4 * minutes * 60:
             errors.append(
                 f"{name}: {convention} plan plus setup is {total}s; "

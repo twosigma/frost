@@ -89,6 +89,10 @@ cmo_fast_ctl: timeout 600
 fast_covers: mode cover
 fast_covers: depth 30
 fast_covers: timeout 600
+coh_home_control4_bmc: timeout 2040
+coh_home_control4_ultra_fast_bmc: timeout 1560
+coh_home_control_fast_d_bmc: timeout 3420
+coh_home_wb_prove: timeout 240
 
 [engines]
 control: smtbmc boolector

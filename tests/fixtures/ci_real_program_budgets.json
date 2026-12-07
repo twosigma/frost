@@ -234,7 +234,6 @@
       "vec_arith_test_v256": 47,
       "vec_crypto_exec_test_v128": 833,
       "vec_crypto_exec_test_v256": 48,
-      "vec_crypto_irq_test_v256": 4662,
       "vec_debug_partial": 1400,
       "vec_device_shield_test_v256": 80,
       "vec_ff_test_v256": 187,
@@ -272,11 +271,14 @@
       "zawrs_test": 209,
       "zicbop_test": 252,
       "zihpm_test": 108,
-      "vec_crypto_irq_test_v128": 4517,
       "vec_alloc_fault_test_v256": 800,
       "rva23_priv_test": 3000,
       "rva23_vm_test": 3000,
-      "vec_csr_order_test_v256": 2400
+      "vec_csr_order_test_v256": 2400,
+      "vec_crypto_irq_test_v128_sha512": 6407,
+      "vec_crypto_irq_test_v128_aes_sha256": 6452,
+      "vec_crypto_irq_test_v256_sha512": 3894,
+      "vec_crypto_irq_test_v256_aes_sha256": 7202
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -469,7 +471,6 @@
       "vec_arith_test_v256": 24,
       "vec_crypto_exec_test_v128": 247,
       "vec_crypto_exec_test_v256": 46,
-      "vec_crypto_irq_test_v256": 2874,
       "vec_debug_partial": 1100,
       "vec_device_shield_test_v256": 120,
       "vec_ff_test_v256": 154,
@@ -503,11 +504,14 @@
       "zawrs_test": 74,
       "zicbop_test": 90,
       "zihpm_test": 36,
-      "vec_crypto_irq_test_v128": 2981,
       "vec_alloc_fault_test_v256": 650,
       "rva23_priv_test": 3000,
       "rva23_vm_test": 3000,
-      "vec_csr_order_test_v256": 1800
+      "vec_csr_order_test_v256": 1800,
+      "vec_crypto_irq_test_v128_sha512": 1405,
+      "vec_crypto_irq_test_v128_aes_sha256": 1278,
+      "vec_crypto_irq_test_v256_sha512": 797,
+      "vec_crypto_irq_test_v256_aes_sha256": 1351
     }
   },
   "job_overhead_seconds": {
@@ -556,7 +560,7 @@
       "Zicboz eviction": 136,
       "Zicboz large cache": 129,
       "Zicboz pages": 225,
-      "Vector crypto interrupts": 600,
+      "Vector crypto interrupts": 2452,
       "Vector programs, scalar comparisons": 500,
       "RVA23 privilege properties": 600,
       "Vector programs, CSR ordering": 142
@@ -596,7 +600,7 @@
       "Zicboz": 152,
       "Zicboz eviction": 136,
       "Zicboz pages": 154,
-      "Vector crypto interrupts": 600,
+      "Vector crypto interrupts": 1230,
       "RVA23 privilege properties": 600,
       "Vector programs, CSR ordering": 150
     }
@@ -608,54 +612,6 @@
     }
   },
   "local_measurements": [
-    {
-      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
-      "description": "SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
-      "program": "vec_crypto_irq_test_v256",
-      "measured_seconds": {
-        "bram": 1486.126,
-        "ddr": 727.971
-      },
-      "allowance_multiplier": 2.2
-    },
-    {
-      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
-      "description": "Two-beat SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
-      "program": "vec_crypto_irq_test_v128",
-      "measured_seconds": {
-        "bram": 1421.724,
-        "ddr": 618.954
-      },
-      "allowance_multiplier": 2.2
-    },
-    {
-      "base_commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
-      "test_source_sha256": {
-        "sw/apps/vec_crypto_irq_test/main.c": "a6cf13582dcefc4b66ba50dba8b4eeee34870c67221924cc319916bc4100d298",
-        "verif/cocotb_tests/vector/crypto_irq_watch.py": "32236bfeaec4d5d9a6ff1df1615981303e226abf1c63f3f9db620da69dc4460e"
-      },
-      "description": "Both SHA widths with interrupts, immediate scalar consumers and younger-exception distances including zero; allowances retain previous maxima and at least 2.2 times container elapsed time.",
-      "program": "vec_crypto_irq_test_v128",
-      "measured_seconds": {
-        "bram": 2052.781,
-        "ddr": 1354.908
-      },
-      "allowance_multiplier": 2.2
-    },
-    {
-      "base_commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
-      "test_source_sha256": {
-        "sw/apps/vec_crypto_irq_test/main.c": "a6cf13582dcefc4b66ba50dba8b4eeee34870c67221924cc319916bc4100d298",
-        "verif/cocotb_tests/vector/crypto_irq_watch.py": "32236bfeaec4d5d9a6ff1df1615981303e226abf1c63f3f9db620da69dc4460e"
-      },
-      "description": "Both SHA widths with interrupts, immediate scalar consumers and younger-exception distances including zero; allowances retain previous maxima and at least 2.2 times container elapsed time.",
-      "program": "vec_crypto_irq_test_v256",
-      "measured_seconds": {
-        "bram": 2118.978,
-        "ddr": 1306.198
-      },
-      "allowance_multiplier": 2.2
-    },
     {
       "commit": "0c1bdd1c5fdc219d615b359d422b4ad46c7e9ae7",
       "test_source_sha256": {
@@ -747,12 +703,86 @@
         "bram": 1828051
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "393da5929df05136056f0f12221959ef55ec66979dfac11649d4e30b3e94c2be",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "b2aa54243a702c5be1beedac63683605a9b1d1b1ab4872f0239424043bab9e80"
+      },
+      "description": "Four-worker 4-CPU/15 GiB container run of the split VLEN=128 SHA-512 crypto-interrupt slice; measured_seconds records the parallel simulation wall time after the shared serialized Verilator build (charged in job_overhead_seconds). Planned seconds retain a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v128_sha512",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 2912.04,
+        "ddr": 638.19
+      },
+      "measured_cycles": {
+        "bram": 2007341
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "393da5929df05136056f0f12221959ef55ec66979dfac11649d4e30b3e94c2be",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "b2aa54243a702c5be1beedac63683605a9b1d1b1ab4872f0239424043bab9e80"
+      },
+      "description": "Four-worker 4-CPU/15 GiB container run of the split VLEN=128 AES and SHA-256 crypto-interrupt slice; measured_seconds records the parallel simulation wall time after the shared serialized Verilator build (charged in job_overhead_seconds). Planned seconds retain a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v128_aes_sha256",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 2932.38,
+        "ddr": 580.81
+      },
+      "measured_cycles": {
+        "bram": 1999403
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "393da5929df05136056f0f12221959ef55ec66979dfac11649d4e30b3e94c2be",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "b2aa54243a702c5be1beedac63683605a9b1d1b1ab4872f0239424043bab9e80"
+      },
+      "description": "Four-worker 4-CPU/15 GiB container run of the split VLEN=256 SHA-512 crypto-interrupt slice; measured_seconds records the parallel simulation wall time after the shared serialized Verilator build (charged in job_overhead_seconds). Planned seconds retain a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v256_sha512",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 1769.78,
+        "ddr": 362.0
+      },
+      "measured_cycles": {
+        "bram": 1159586
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "393da5929df05136056f0f12221959ef55ec66979dfac11649d4e30b3e94c2be",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "b2aa54243a702c5be1beedac63683605a9b1d1b1ab4872f0239424043bab9e80"
+      },
+      "description": "Four-worker 4-CPU/15 GiB container run of the split VLEN=256 AES and SHA-256 crypto-interrupt slice; measured_seconds records the parallel simulation wall time after the shared serialized Verilator build (charged in job_overhead_seconds). Planned seconds retain a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v256_aes_sha256",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 3273.34,
+        "ddr": 613.85
+      },
+      "measured_cycles": {
+        "bram": 2168684
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "projection_notes": {
     "vec_perf_bench": "The dedicated comparison shard runs all 77 pairs without coverage collection. Fresh fixed-start simulator builds and complete runs are measured at all three vector widths. Per-width planned seconds retain the previous estimates and at least 2.2 times each complete container run, including its simulator build; 500 seconds of job overhead is separate.",
     "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
-    "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
+    "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs.",
+    "Vector crypto interrupts": "Split across VLEN=128/256 and disjoint SHA-512 (0x038) vs AES+SHA-256 (0x1c7) case masks so four workers execute all four slices concurrently on one 4-vCPU runner (peak cgroup RAM 7.51 GiB). Local Verilator builds for the two VLEN configurations are serialized across workers using all four cores and charged in job_overhead_seconds (2452s BRAM with coverage, 1230s DDR without coverage); per-case seconds retain 2.2x the measured 4-worker simulation wall time.",
+    "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s)."
   },
   "hosted_measurements": [
     {
@@ -768,5 +798,96 @@
         "ddr": "https://github.com/twosigma/frost/actions/runs/46467959797/job/142052077131"
       }
     }
-  ]
+  ],
+  "shard_planned_seconds": {
+    "bram": {
+      "32 KiB L1I": 1129,
+      "AMO and timer torture": 2464,
+      "C library and RTOS": 1072,
+      "CPU and fetch": 1218,
+      "Cache counters over OpenOCD": 5469,
+      "Cache management and memory errors": 2674,
+      "Cache stress": 1140,
+      "CoreMark": 858,
+      "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 1527,
+      "CoreMark-PRO / core": 3222,
+      "CoreMark-PRO / loops": 4432,
+      "CoreMark-PRO / nnet": 2953,
+      "DDR probes and fetch fuzz": 999,
+      "DMA, NIC and coherence": 2493,
+      "Debug and UART": 3604,
+      "Fence.i JIT benchmark": 3617,
+      "Fetch and branch prediction": 2090,
+      "Full-line stores": 3110,
+      "ISA, NAPOT and pointer masking": 2658,
+      "Interrupts": 2145,
+      "Load queue slots": 2575,
+      "Memory link stage, DDR programs": 1000,
+      "Memory link stage, full-line stores": 3498,
+      "Memory link stage, other programs": 3840,
+      "Memory stress": 2681,
+      "NIC stress": 2061,
+      "Node reuse": 2672,
+      "OpenSBI cold reset": 2283,
+      "OpenSBI smoke": 10107,
+      "OpenSBI smoke, no misaligned hardware": 10058,
+      "OpenSBI warm reset": 1953,
+      "Privilege and MMU": 2275,
+      "RVA23 privilege properties": 4050,
+      "Runtime and other": 2412,
+      "Runtime benchmarks": 1052,
+      "SRAM macros": 1554,
+      "Self-modifying code and fence.i": 5659,
+      "Store-stream benchmark": 3949,
+      "Vector crypto interrupts": 9654,
+      "Vector programs": 2544,
+      "Vector programs, CSR ordering": 2542,
+      "Vector programs, memory and strides": 3006,
+      "Vector programs, scalar comparisons": 3350,
+      "Zicboz": 828,
+      "Zicboz clearing benchmark": 6409,
+      "Zicboz eviction": 2442,
+      "Zicboz large cache": 5918,
+      "Zicboz pages": 2384
+    },
+    "ddr": {
+      "32 KiB L1I": 741,
+      "AMO and timer torture": 2950,
+      "C library and RTOS": 1468,
+      "CPU and fetch": 1291,
+      "Cache management and memory errors": 1363,
+      "Cache stress": 980,
+      "CoreMark": 1137,
+      "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 1537,
+      "CoreMark-PRO / core": 4138,
+      "CoreMark-PRO / loops": 4527,
+      "CoreMark-PRO / nnet": 2860,
+      "DMA, NIC and coherence": 1955,
+      "Debug and UART": 2149,
+      "Fetch and branch prediction": 792,
+      "Full-line stores": 1824,
+      "ISA, NAPOT and pointer masking": 913,
+      "Interrupts": 2026,
+      "Load queue slots": 3016,
+      "Memory link stage, DDR programs": 0,
+      "Memory link stage, full-line stores": 2106,
+      "Memory link stage, other programs": 2956,
+      "Memory stress": 1039,
+      "NIC stress": 851,
+      "Node reuse": 1585,
+      "Privilege and MMU": 2815,
+      "RVA23 privilege properties": 4050,
+      "Runtime and other": 987,
+      "Runtime benchmarks": 403,
+      "Self-modifying code and fence.i": 2496,
+      "Store-stream benchmark": 2463,
+      "Vector crypto interrupts": 2635,
+      "Vector programs": 1369,
+      "Vector programs, CSR ordering": 1950,
+      "Vector programs, memory and strides": 1992,
+      "Zicboz": 699,
+      "Zicboz eviction": 1029,
+      "Zicboz pages": 1375
+    }
+  }
 }

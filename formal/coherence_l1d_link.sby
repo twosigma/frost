@@ -139,6 +139,20 @@ profile7: depth 641
 profile7: skip 640
 profile8: depth 161
 profile8: skip 160
+s1_endpoints_cover: timeout 660
+s1_writeback_prove: timeout 1620
+s2_channel_prove: timeout 1740
+s2_prove: timeout 4560
+s2_routing_prove: timeout 3600
+s2_writeback_prove: timeout 1980
+s3_channel_prove: timeout 2400
+s3_endpoints_cover: timeout 720
+s3_env_prove: timeout 480
+s3_owned_prove: timeout 2460
+s3_prove: timeout 4140
+s3_queue_prove: timeout 1500
+s3_routing_prove: timeout 4500
+s3_wcontrol_prove: timeout 1920
 
 [engines]
 ~covers: smtbmc --nopresat boolector -- --noincr

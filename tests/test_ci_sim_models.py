@@ -29,7 +29,7 @@ import sys
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from ci_matrix import expand_matrix
+from ci_matrix import expand_matrix, workflow_jobs
 import ci_sim_models as models
 from ci_sim_plan import (
     aperture_tests,
@@ -93,11 +93,14 @@ def test_shared_models_match_the_consumers() -> None:
     producers, consumers = plan(True, matrix("rotation", 1, "", 20), event="push")
     _assert_plan_consistent(producers, consumers)
     assert set(consumers) == set(CONSUMER_JOBS)
-    covered = consumers["test-arch-compliance"]["0"]["shared"]
-    plain = consumers["test-arch-compliance"]["1"]["shared"]
+    arch_rows = workflow_jobs()["test-arch-compliance"]["strategy"]["matrix"]["include"]
+    covered_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 1))
+    plain_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 0))
+    covered = consumers["test-arch-compliance"][covered_idx]["shared"]
+    plain = consumers["test-arch-compliance"][plain_idx]["shared"]
     assert len(covered) == len(plain) == 1 and covered != plain
     assert consumers["test-riscv-tests"]["0"]["shared"] == covered
-    assert consumers["test-riscv-benchmarks"]["3"]["shared"] == plain
+    assert consumers["test-riscv-benchmarks"]["0"]["shared"] == plain
     assert consumers["test-rvv"]["512"]["shared"] == ["rvv-512"]
     assert len(consumers["test-testrig"]["1"]["shared"]) == 1
     assert len(consumers["test-testrig"]["1"]["local"]) == 1
@@ -953,11 +956,15 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.
     if full:
-        plain_selection = consumers["test-arch-compliance"]["1"]
+        arch_rows = workflow_jobs()["test-arch-compliance"]["strategy"]["matrix"][
+            "include"
+        ]
+        plain_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 0))
+        plain_selection = consumers["test-arch-compliance"][plain_idx]
         (store / "selection.json").write_text(json.dumps(plain_selection))
         models.selection.cache_clear()
         base_env = {
-            "FROST_RANDOM_START_SEED": "999-test-arch-compliance-1",
+            "FROST_RANDOM_START_SEED": f"999-test-arch-compliance-{plain_idx}",
             "FROST_COVERAGE": "0",
             "FROST_VERILATOR_THREADS": "1",
         }

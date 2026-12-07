@@ -20,6 +20,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal
 from math import ceil
 from pathlib import Path
 from typing import Any
@@ -27,10 +28,18 @@ from typing import Any
 import pytest
 from _pytest.mark.expression import Expression
 
+from ci_formal import parallel_plan_seconds
 from ci_matrix import WORKFLOW, workflow_jobs
 from ci_sim_models import DOWNLOAD_RETRY_DELAYS, DOWNLOAD_TIMEOUT_SECONDS
 from ci_sim_plan import plan
-from ci_verilator import TOGGLE_BUDGET_FILE, VERILATOR_MATRIX, job_matrix
+from ci_verilator import (
+    REAL_PROGRAM_PARALLEL_FACTOR,
+    TOGGLE_BUDGET_FILE,
+    UNIT_PARALLEL_FACTOR,
+    VERILATOR_MATRIX,
+    job_matrix,
+    toggle_job_minutes,
+)
 from real_program_limits import real_program_cycle_limit
 from rvv_ci import matrix
 from test_run_cocotb import (
@@ -85,6 +94,7 @@ class ProgramShard:
     tier: str
     coverage: bool
     timeout_minutes: int
+    workers: int
     selected: frozenset[str]
 
     @property
@@ -180,6 +190,7 @@ def _program_shards(
                 tier,
                 tier in shard["coverage"],
                 shard.get("timeout_minutes", DEFAULT_TIMEOUT_MINUTES),
+                int(shard.get("workers", 1)),
                 frozenset(selected),
             )
         )
@@ -195,7 +206,7 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
         for row in rows
         if row["shard"]["pytest_filter"].lstrip().startswith("not (")
     ]
-    assert complements == [
+    assert sorted(complements) == [
         (tier, f"{SHARD_TITLE_PREFIX}{COMPLEMENT})") for tier in ("bram", "ddr")
     ], complements
     return _program_shards(rows, program_nodes)
@@ -275,27 +286,41 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
         if "excluded_cases" in budget:
             continue
         if name.startswith("Unit Tests"):
-            assert emitted[tier, name]["timeout_minutes"] == min(
-                360, ceil(1.8 * observed / 60)
+            assert emitted[tier, name]["timeout_minutes"] == toggle_job_minutes(
+                observed
             )
             continue
         parts = budget["parts"]
         if observed > 216 * 60:
             assert len(parts) > 1, (tier, name)
-        planned = 0
+        serial_planned = 0
         for part in parts:
-            wall = part["overhead_seconds"] + sum(part["case_seconds"].values())
-            assert all(seconds > 0 for seconds in part["case_seconds"].values())
-            assert 0 < wall <= 216 * 60, (tier, name, part)
+            cases = part["case_seconds"]
+            workers = min(4, max(1, len(cases)))
+            factor = (
+                Decimal("1.00")
+                if part.get("parallel_measured") or workers <= 1
+                else REAL_PROGRAM_PARALLEL_FACTOR
+            )
+            serial_wall = part["overhead_seconds"] + sum(cases.values())
+            exec_s = int(
+                parallel_plan_seconds(
+                    [Decimal(s) * factor for s in cases.values()], workers
+                )
+            )
+            parallel_wall = part["overhead_seconds"] + exec_s
+            assert all(seconds > 0 for seconds in cases.values())
+            assert 0 < parallel_wall <= 216 * 60, (tier, name, part)
             child_name = (
                 f"{name.removesuffix(')')}, {part['name']})" if "name" in part else name
             )
             timeout = emitted[tier, child_name]["timeout_minutes"]
-            assert timeout == min(360, ceil(1.8 * wall / 60))
+            assert emitted[tier, child_name]["workers"] == workers
+            assert timeout == toggle_job_minutes(parallel_wall)
             assert timeout > 40, (tier, name, part)
-            assert sum(part["case_seconds"].values()) + 600 < timeout * 60 * 80 // 100
-            planned += wall
-        assert planned >= observed, (tier, name)
+            assert exec_s + 600 < timeout * 60 * 80 // 100
+            serial_planned += serial_wall
+        assert serial_planned >= observed, (tier, name)
 
 
 @pytest.fixture(scope="module")
@@ -335,6 +360,24 @@ def test_registered_programs_have_one_ci_shard(
         for name in REAL_PROGRAM_TESTS
         if _is_opensbi(name) or name.endswith("_sram_macros")
     }
+    crypto_irq_split = {
+        "vec_crypto_irq_test_v128_sha512",
+        "vec_crypto_irq_test_v128_aes_sha256",
+        "vec_crypto_irq_test_v256_sha512",
+        "vec_crypto_irq_test_v256_aes_sha256",
+    }
+    for vlen in (128, 256):
+        masks = [
+            int(
+                dict(TEST_REGISTRY[f"vec_crypto_irq_test_v{vlen}_{part}"].extra_env)[
+                    "FROST_CRYPTO_IRQ_CASE_MASK"
+                ],
+                0,
+            )
+            for part in ("sha512", "aes_sha256")
+        ]
+        assert masks[0] & masks[1] == 0, (vlen, masks)
+        assert masks[0] | masks[1] == 0x1FF, (vlen, masks)
     errors: list[tuple[str, str, list[str], int | str | list[str]]] = []
     for name in REAL_PROGRAM_TESTS:
         for tier in ("bram", "ddr"):
@@ -353,15 +396,9 @@ def test_registered_programs_have_one_ci_shard(
                 "debug_fatal_stop_with_engine",
             ) and matches != ["Debug and UART"]:
                 errors.append((name, tier, matches, ["Debug and UART"]))
-            if name in (
-                "vec_crypto_irq_test_v128",
-                "vec_crypto_irq_test_v256",
-            ) and matches != ["Vector crypto interrupts"]:
+            if name in crypto_irq_split and matches != ["Vector crypto interrupts"]:
                 errors.append((name, tier, matches, ["Vector crypto interrupts"]))
-            if (
-                name not in ("vec_crypto_irq_test_v128", "vec_crypto_irq_test_v256")
-                and "Vector crypto interrupts" in matches
-            ):
+            if name not in crypto_irq_split and "Vector crypto interrupts" in matches:
                 errors.append(
                     (name, tier, matches, "outside the crypto interrupt shard")
                 )
@@ -505,6 +542,15 @@ def test_program_shards_fit_wall_time_budgets(
 ) -> None:
     """Charge every selection against its shard's setup and execution allowance."""
     assert budgets["case_seconds"].keys() == {"bram", "ddr"}
+    parallel_workers_by_case: dict[tuple[str, str], int] = {}
+    for record in budgets.get("local_measurements", []):
+        pw = int(record.get("parallel_workers", 1))
+        if pw > 1:
+            for tier in record.get("measured_seconds", {}):
+                key = (tier, record["program"])
+                parallel_workers_by_case[key] = max(
+                    parallel_workers_by_case.get(key, 1), pw
+                )
     failures = []
     for tier in ("bram", "ddr"):
         shards = [shard for shard in real_program_shards if shard.tier == tier]
@@ -523,6 +569,8 @@ def test_program_shards_fit_wall_time_budgets(
         assert all(
             type(seconds) is int and seconds >= 0 for seconds in overhead.values()
         ), tier
+        shard_planned = budgets["shard_planned_seconds"][tier]
+        assert shard_planned.keys() == overhead.keys(), tier
         for shard in shards:
             missing = shard.cases - case_seconds.keys()
             if missing:
@@ -530,6 +578,11 @@ def test_program_shards_fit_wall_time_budgets(
                     f"{tier} / {shard.name}: supply case seconds for {sorted(missing)}"
                 )
                 continue
+            expected_workers = min(4, max(1, len(shard.cases)))
+            if shard.cases and shard.workers != expected_workers:
+                failures.append(
+                    f"{tier} / {shard.name}: workers={shard.workers}, expected {expected_workers}"
+                )
             timeout = shard.timeout_minutes * 60
             # The planned elapsed seconds must fit with the 1.8x allowance.
             # For ceiling-limited jobs, freeze growth at the recorded plan.
@@ -554,19 +607,42 @@ def test_program_shards_fit_wall_time_budgets(
                     shard.name,
                 )
                 plan_limit = capped[shard.name]
-            planned = overhead[shard.name] + sum(
-                case_seconds[name] for name in shard.cases
-            )
-            assert (
-                sum(case_seconds[name] for name in shard.cases) + 600
-                < timeout * 80 // 100
-            )
+            scaled_costs = [
+                Decimal(case_seconds[name])
+                * (
+                    Decimal("1.00")
+                    if shard.workers <= 1
+                    or parallel_workers_by_case.get((tier, name), 1) >= shard.workers
+                    else REAL_PROGRAM_PARALLEL_FACTOR
+                )
+                for name in shard.cases
+            ]
+            exec_s = int(parallel_plan_seconds(scaled_costs, shard.workers))
+            planned = overhead[shard.name] + exec_s if shard.cases else 0
+            if shard_planned[shard.name] != planned:
+                failures.append(
+                    f"{tier} / {shard.name}: shard_planned_seconds={shard_planned[shard.name]} "
+                    f"differs from parallel plan {planned}s"
+                )
+            assert exec_s + 600 < timeout * 80 // 100
             if planned > plan_limit:
                 failures.append(
                     f"{tier} / {shard.name}: {planned}s planned, {plan_limit}s allowed "
                     f"with a {shard.timeout_minutes}min job timeout"
                 )
     assert not failures, "CI real-program budget exceeded:\n" + "\n".join(failures)
+    # Verify ordinary matrix rows are ordered longest-first by parallel planned wall time.
+    unit_planned = json.loads(UNIT_BUDGET_FILE.read_text())["shard_planned_seconds"]
+    ordered_walls = []
+    for row in job_matrix(coverage_only=False)["include"]:
+        name = row["shard"]["name"]
+        tier = row["mem_config"]
+        if name.startswith("Unit Tests"):
+            ordered_walls.append(unit_planned[name])
+        else:
+            short = name.removeprefix(SHARD_TITLE_PREFIX).removesuffix(")")
+            ordered_walls.append(budgets["shard_planned_seconds"][tier][short])
+    assert ordered_walls == sorted(ordered_walls, reverse=True), ordered_walls
 
 
 def test_recorded_program_measurements_retain_allowance(
@@ -651,12 +727,28 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     overhead = budgets["job_overhead_seconds"]
     assert type(overhead) is int and overhead >= 0
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
+    unit_planned = budgets["shard_planned_seconds"]
+    assert set(unit_planned) == {"Unit Tests A", "Unit Tests B", "Unit Tests C"}
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
         assert cases, job["name"]
-        planned = overhead + sum(case_seconds[name] for name in cases)
+        workers = int(job.get("workers", 1))
+        assert workers == 4, job["name"]
+        exec_s = int(
+            parallel_plan_seconds(
+                [Decimal(case_seconds[name]) * UNIT_PARALLEL_FACTOR for name in cases],
+                workers,
+            )
+        )
+        planned = overhead + exec_s
+        assert unit_planned[job["name"]] == planned, (
+            job["name"],
+            unit_planned[job["name"]],
+            planned,
+        )
         timeout = job.get("timeout_minutes", 360) * 60
         assert planned < timeout * 80 // 100, (job["name"], planned, timeout)
+        assert 5 * timeout >= 11 * planned, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
@@ -670,7 +762,9 @@ def test_shard_time_limits_stay_within_github_and_policy(
         for shard in real_program_shards
         if shard.timeout_minutes > TIMEOUT_CEILING_MINUTES
     ]
-    assert exceptions == [
-        ("CoreMark-PRO / loops", tier, 340, {"coremark_pro_loops"})
-        for tier in ("bram", "ddr")
-    ], exceptions
+    assert sorted(exceptions) == sorted(
+        [
+            ("CoreMark-PRO / loops", tier, 340, {"coremark_pro_loops"})
+            for tier in ("bram", "ddr")
+        ]
+    ), exceptions

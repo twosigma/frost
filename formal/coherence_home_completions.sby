@@ -20,6 +20,11 @@ covers: depth 40
 timeout 180
 proof: timeout 600
 partition2: timeout 900
+coh_completions_fast_partition_prove: timeout 660
+coh_completions_fast_prove: timeout 780
+coh_completions_pairs_prove: timeout 780
+coh_completions_partition2_prove: timeout 960
+coh_completions_prove: timeout 720
 
 [engines]
 proof: abc pdr

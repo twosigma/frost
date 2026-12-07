@@ -7,7 +7,7 @@ cover: mode cover
 bmc: mode bmc
 depth 200
 cover: timeout 300
-bmc: timeout 600
+bmc: timeout 720
 vcd_sim on
 bmc: aigsmt boolector
 

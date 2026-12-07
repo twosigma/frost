@@ -1474,20 +1474,28 @@ measurements. These are per-task solver allowances. The table above sizes
 job budgets from complete allowance sums and setup with a separate 20%
 reserve; proof depths and engines are unchanged.
 
-Every formal matrix entry declares `budget_convention: allowances` or
-`budget_convention: measured` in `.github/workflows/ci.yml`. The fast shard
-check collects the workflow's actual test command and checks every selected
-proof, mutation and installed-tool check. The
+Every formal matrix entry declares `workers` (`1..4`, default `1`) and
+`budget_convention: allowances` or `budget_convention: measured` in
+`.github/workflows/ci.yml`, ordered longest-first by parallel planned wall time.
+Formal jobs run independent pytest tasks concurrently across `workers` persistent
+workers via `tests/ci_parallel.py formal` (longest tasks dispatched first; two
+workers for the heaviest `> 5,700 s` tasks and `Coherence L1D home premises`,
+four workers otherwise). The fast shard check collects the workflow's actual test
+command and checks every selected proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
 machine-readable per-case records, with sources. Every collected case needs a
 record with `seconds` and `source` under `measurements/<test-module>/`,
-regardless of its job's convention. Missing declarations, missing measurements,
-stale cases, limits below 2.2 times a recorded measurement, unusable task
-allowances, and equality at the 80% boundary all fail the fast suite. Summed
-plans charge the runner allowance, including its fallback, even when an
-inner SBY timeout is shorter. The margin check uses
-the smaller of the runner and SBY limits. A timed-out measurement is a lower
-bound and cannot certify a completed plan.
+regardless of its job's convention. Records measured directly under parallel load
+on a 4-CPU container include `"parallel_workers"`; serial-only records are scaled
+by the empirically calibrated 4-CPU contention factors in `tests/ci_formal.py`
+(`1.00x`, `1.10x`, `1.28x`, `1.45x` for 1 to 4 workers). Missing declarations,
+missing measurements, stale cases, limits below 2.2 times the parallel-load
+measurement, parallel job timeouts below 2.2 times the parallel measured wall
+time, unusable task allowances, and equality at the 80% boundary all fail the
+fast suite. Summed plans charge the runner allowance, including its fallback,
+even when an inner SBY timeout is shorter. The margin check uses the smaller of
+the runner and SBY limits. A timed-out measurement is a lower bound and cannot
+certify a completed plan.
 
 The recorded plans combine fresh CI call durations with successful local
 container receipts for new and updated proofs. The merged-source receipts

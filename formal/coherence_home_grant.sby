@@ -17,6 +17,7 @@ covers: vcd_sim on
 timeout 1200
 range: timeout 180
 covers: timeout 300
+boundary64_prove: timeout 1500
 
 [engines]
 range: smtbmc boolector

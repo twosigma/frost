@@ -141,7 +141,7 @@ streamsnap: depth 3
 localschedule: depth 80
 ~covermode: timeout 1200
 # Measured locally at 1,105 s at depth 80; allow 3,600 s for slower CI runners.
-coh_l1d_local_control_bmc: timeout 3600
+coh_l1d_local_control_bmc: timeout 4200
 streamsnap: timeout 600
 covermode: mode cover
 covermode: depth 80
@@ -215,58 +215,58 @@ nostore: timeout 3600
 control_single: depth 40
 control_single: timeout 10800
 # Independent assertion groups on the original depth-40 model.
-coh_l1d_control_ownership_bmc: timeout 17520
-coh_l1d_control_grants_bmc: timeout 12120
-coh_l1d_control_probes_bmc: timeout 4860
-coh_l1d_control_stores_bmc: timeout 7380
-coh_l1d_control_paths_bmc: timeout 11460
+coh_l1d_control_ownership_bmc: timeout 19320
+coh_l1d_control_grants_bmc: timeout 17580
+coh_l1d_control_probes_bmc: timeout 7020
+coh_l1d_control_stores_bmc: timeout 10680
+coh_l1d_control_paths_bmc: timeout 16560
 control_multi: timeout 18000
 # The seven assertion groups have no cross-partition assumptions. The grant
 # group is subdivided below without restricting histories. Other measured
 # times: hold 1,935 s, atomic 4,367 s, store 3,146 s, acquire 3,314 s,
 # path 6,106 s, complement 3,000 s; allowances include execution margin.
-coh_l1d_multi_bmc: timeout 7740
-coh_l1d_multi_hold_bmc: timeout 4260
-coh_l1d_multi_atomic_bmc: timeout 10740
-coh_l1d_multi_store_bmc: timeout 8760
+coh_l1d_multi_bmc: timeout 9060
+coh_l1d_multi_hold_bmc: timeout 4680
+coh_l1d_multi_atomic_bmc: timeout 13500
+coh_l1d_multi_store_bmc: timeout 10380
 coh_l1d_multi_grant_bmc: timeout 16620
-coh_l1d_multi_grant_ep0_bmc: timeout 1920
-coh_l1d_multi_grant_ep1_bmc: timeout 14760
-coh_l1d_multi_grant_ep2_bmc: timeout 6060
-coh_l1d_multi_grant_ep3_bmc: timeout 180
-coh_l1d_multi_acquire_bmc: timeout 7980
+coh_l1d_multi_grant_ep0_bmc: timeout 2700
+coh_l1d_multi_grant_ep1_bmc: timeout 16200
+coh_l1d_multi_grant_ep2_bmc: timeout 8760
+coh_l1d_multi_grant_ep3_bmc: timeout 240
+coh_l1d_multi_acquire_bmc: timeout 10260
 coh_l1d_multi_path_bmc: timeout 15120
 # Single-endpoint data words share an allowance above 2.2 times the largest
 # recorded word result, rounded up to five minutes.
-coh_l1d_data_bmc: timeout 5100
-coh_l1d_data1_bmc: timeout 5100
-coh_l1d_data2_bmc: timeout 5100
-coh_l1d_data3_bmc: timeout 5100
-coh_l1d_store_payload_bmc: timeout 1800
-coh_l1d_zero_bmc: timeout 16500
+coh_l1d_data_bmc: timeout 7020
+coh_l1d_data1_bmc: timeout 6660
+coh_l1d_data2_bmc: timeout 6060
+coh_l1d_data3_bmc: timeout 5520
+coh_l1d_store_payload_bmc: timeout 2460
+coh_l1d_zero_bmc: timeout 17340
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
 # took 41 minutes and gets about 2.2 times that for slower CI runners.
 # The zero case completed in 2630 seconds; this gives 2.74 times that.
 coh_l1d_zero_payload_bmc: timeout 7200
-coh_l1d_full_payload_bmc: timeout 5700
+coh_l1d_full_payload_bmc: timeout 6480
 # The withdrawn zero control case passed in 6,817 seconds; retain execution margin.
-coh_l1d_withdraw_zero_bmc: timeout 16500
+coh_l1d_withdraw_zero_bmc: timeout 17100
 # The withdrawn zero case completed in 3447 seconds; this gives 2.61 times that.
 coh_l1d_withdraw_zero_payload_bmc: timeout 9000
 coh_l1d_withdraw_full_payload_bmc: timeout 5400
 coh_l1d_store_grant_bmc: timeout 3600
-coh_l1d_store_multi_payload_bmc: timeout 2100
+coh_l1d_store_multi_payload_bmc: timeout 3000
 # With the grant launched from Idle, the three-endpoint data BMCs measured
 # 4,352 s (store grant), 4,215 s (the slowest data word) and 6,771 s (ways)
 # beside one other formal job. Each gets about 2.2 times that, rounded up to
 # five minutes; the data words share the slowest word's allowance.
-coh_l1d_store_multi_grant_bmc: timeout 9600
+coh_l1d_store_multi_grant_bmc: timeout 9780
 coh_l1d_multi_data0_bmc: timeout 9300
 coh_l1d_multi_data1_bmc: timeout 9300
 coh_l1d_multi_data2_bmc: timeout 9300
-coh_l1d_multi_data3_bmc: timeout 9300
-coh_l1d_ways_data_bmc: timeout 15000
+coh_l1d_multi_data3_bmc: timeout 9480
+coh_l1d_ways_data_bmc: timeout 15900
 # The zero-write BMC with three endpoints stops short of the control BMC's
 # depth to stay inside its allowance with the extra write kind. With streaming
 # enabled on the same three-endpoint geometry, a prefetch into a cbo.zero twin
@@ -315,10 +315,14 @@ bufprove: depth 4
 bufcover: mode cover
 bufcover: depth 12
 buflemmas: timeout 60
-coh_l1d_full_bmc: timeout 15000
-coh_l1d_withdraw_full_bmc: timeout 13200
-coh_l1d_stream_prove: timeout 3000
-coh_l1d_local_cover: timeout 1080
+coh_l1d_full_bmc: timeout 16260
+coh_l1d_withdraw_full_bmc: timeout 14460
+coh_l1d_stream_prove: timeout 3960
+coh_l1d_local_cover: timeout 1560
+coh_l1d_buffer_contract_bmc: timeout 1560
+coh_l1d_cover: timeout 1260
+coh_l1d_perf_prove: timeout 240
+coh_l1d_zero_stream_line_bmc: timeout 5460
 
 [engines]
 bufprove: abc pdr

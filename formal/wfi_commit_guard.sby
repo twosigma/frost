@@ -16,7 +16,7 @@ retirement_prove: depth 5
 retirement_prove: timeout 90
 retirement_cover: mode cover
 retirement_cover: depth 7
-retirement_cover: timeout 120
+retirement_cover: timeout 180
 
 [engines]
 smtbmc boolector

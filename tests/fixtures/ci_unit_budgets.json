@@ -506,5 +506,38 @@
       },
       "allowance_multiplier": 2.2
     }
-  ]
+  ],
+  "shard_planned_seconds": {
+    "Unit Tests A": 6772,
+    "Unit Tests B": 7232,
+    "Unit Tests C": 6496
+  },
+  "parallel_benchmark": {
+    "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+    "workers": 4,
+    "cpu_limit": 4,
+    "memory_limit_gib": 15,
+    "peak_memory_gib": 7.38,
+    "description": "Four coherence_full_line* unit benches run with FROST_COVERAGE=1 and FROST_COVERAGE_TOGGLE=1 in a 4-CPU/15 GiB container: 4-worker wall 450.73s vs 1-worker 900.64s (2.00x speedup). Pure simulation scaled at 0.864x; per-case compile+run slowdown peaked at 2.080x due to -j1 vs -j4 unit builds, which calibrates UNIT_PARALLEL_FACTOR=2.08.",
+    "serial_wall_seconds": 900.64,
+    "parallel_wall_seconds": 450.73,
+    "cases": {
+      "coherence_full_line": {
+        "serial_s": 208.93,
+        "parallel_s": 434.55
+      },
+      "coherence_full_line_equal_lines": {
+        "serial_s": 238.67,
+        "parallel_s": 449.7
+      },
+      "coherence_full_line_misses": {
+        "serial_s": 241.0,
+        "parallel_s": 446.01
+      },
+      "coherence_full_line_pressure": {
+        "serial_s": 211.11,
+        "parallel_s": 421.94
+      }
+    }
+  }
 }

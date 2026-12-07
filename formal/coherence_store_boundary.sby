@@ -64,40 +64,43 @@ timeout 2400
 # four-record and intervening-load tasks are split by assertion partition
 # (control/flow, value, and fatal) and watched-store / sector case so every
 # partition has an allowance of at most 16,200 s for slower runners.
-bmc_four_control: timeout 3900
+bmc_four_control: timeout 5220
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 6000
 bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15000
-bmc_four_value_1: timeout 15000
-bmc_four_value_2: timeout 8400
-bmc_four_value_3: timeout 3900
+bmc_four_value_1: timeout 15540
+bmc_four_value_2: timeout 9480
+bmc_four_value_3: timeout 5400
 cover_four: timeout 7200
-bmc_intervening_same_flow: timeout 9000
+bmc_intervening_same_flow: timeout 13080
 bmc_intervening_other_flow: timeout 13200
-bmc_intervening_same_value: timeout 10800
-bmc_intervening_other_value: timeout 16200
+bmc_intervening_same_value: timeout 15000
+bmc_intervening_other_value: timeout 17520
 bmc_intervening_fatal: timeout 1200
-bmc_load_same: timeout 3300
-bmc_amo_same: timeout 12600
-bmc_amo_other: timeout 6900
-bmc_amo_other_home_state: timeout 960
-bmc_amo_other_home_id: timeout 14700
-bmc_amo_other_c2b: timeout 6900
-bmc_amo_same_owner: timeout 3300
+bmc_load_same: timeout 3780
+bmc_amo_same: timeout 17520
+bmc_amo_other: timeout 9660
+bmc_amo_other_home_state: timeout 1380
+bmc_amo_other_home_id: timeout 16800
+bmc_amo_other_c2b: timeout 9360
+bmc_amo_same_owner: timeout 4740
 bmc_amo_same_fatal: timeout 3000
-bmc_amo_other_fatal: timeout 4800
-bmc_load_same_probe_launch: timeout 3600
-bmc_probe_kept_same: timeout 6900
-bmc_probe_kept_other_flow: timeout 3480
-bmc_probe_kept_other_value: timeout 13500
+bmc_amo_other_fatal: timeout 6060
+bmc_load_same_probe_launch: timeout 5220
+bmc_probe_kept_same: timeout 9600
+bmc_probe_kept_other_flow: timeout 3840
+bmc_probe_kept_other_value: timeout 14880
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
 # times as long.
-bmc_sc: timeout 6000
+bmc_sc: timeout 6480
 bmc: aigsmt boolector
 sticky: mode prove
 sticky: depth 2
 sticky: timeout 120
+prove_amo_other_fatal_sticky: timeout 180
+prove_amo_same_fatal_sticky: timeout 180
+prove_intervening_fatal_sticky: timeout 180
 
 [engines]
 regular: abc bmc3 -c

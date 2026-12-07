@@ -47,6 +47,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -383,16 +384,34 @@ def start_frost(
     if records_log is not None:
         environment["FROST_RVFI_DII_RECORDS_LOG"] = str(records_log)
     environment["FROST_RVFI_DII_WFI_OBSERVE"] = "1" if wfi_timeout_cycles else "0"
-    if runner._verilator_needs_rebuild(sim_build_dir):
-        subprocess.run(["make", "clean"], cwd=TESTS_DIR, check=False)
+    work_dir = getattr(runner, "work_directory", TESTS_DIR)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    make_argv = (
+        runner._make_argv()
+        if hasattr(runner, "_make_argv")
+        else ["make", "-f", str(TESTS_DIR / "Makefile")]
+    )
+    prebuilt_local = False
+    if hasattr(runner, "_prepare_local_shared_model"):
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(work_dir)
+            prebuilt_local = runner._prepare_local_shared_model(
+                environment, sim_build_dir
+            )
+        finally:
+            os.chdir(original_cwd)
+    if not prebuilt_local and runner._verilator_needs_rebuild(sim_build_dir):
+        subprocess.run([*make_argv, "clean"], cwd=work_dir, check=False)
+    make_prefix = shlex.join(make_argv)
     command = (
-        "make COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
+        f"{make_prefix} COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
         "touch .rvfi_dii_build_ok"
     )
     log = log_path.open("w", encoding="utf-8")
     process = subprocess.Popen(
         ["bash", "-c", command],
-        cwd=TESTS_DIR,
+        cwd=work_dir,
         env=environment,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -906,7 +925,12 @@ def run(arguments: argparse.Namespace) -> int:
         stop(frost, grace=120)
         stop(sail, grace=10)
         frost_text = frost_log.read_text(encoding="utf-8", errors="replace")
-        if (TESTS_DIR / ".rvfi_dii_build_ok").exists():
+        build_ok_dir = (
+            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
+            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+            else TESTS_DIR
+        )
+        if (build_ok_dir / ".rvfi_dii_build_ok").exists():
             record_frost_build()
         harness_failed = "FAIL=0" not in frost_text or "harness errors" in frost_text
         if harness_failed:
@@ -970,7 +994,12 @@ def run(arguments: argparse.Namespace) -> int:
         stop(sail, grace=1)
         for image in images:
             image.unlink(missing_ok=True)
-        (TESTS_DIR / ".rvfi_dii_build_ok").unlink(missing_ok=True)
+        build_ok_dir = (
+            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
+            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+            else TESTS_DIR
+        )
+        (build_ok_dir / ".rvfi_dii_build_ok").unlink(missing_ok=True)
 
 
 def positive_count(value: str) -> int:

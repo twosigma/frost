@@ -15,8 +15,9 @@ prefetch: depth 160
 prefetch: skip 64
 covers: vcd_sim on
 timeout 600
-install_bmc: timeout 2100
+install_bmc: timeout 2880
 prefetch: timeout 300
+cover: timeout 900
 
 [engines]
 prove: smtbmc boolector

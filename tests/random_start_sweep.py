@@ -18,6 +18,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -180,26 +181,39 @@ def check_built_model(binary: Path, environment: dict[str, str]) -> None:
     """Check each model once and charge its elapsed time to the shared job limit."""
     base = startup_base(environment)
     directory = Path(__file__).resolve().parent / "startup_sweep"
+    directory.mkdir(parents=True, exist_ok=True)
     cost = startup_seed_cost(environment)
     controls = has_assertion_controls(
         (binary.parent / "Vtop__verFiles.dat").read_text()
     )
     plan_path = directory / "plan.json"
-    plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
+    plan_lock_path = directory / "plan.lock"
     requested = environment.get("FROST_STARTUP_SEEDS", "").strip()
     _, timeout = startup_limits()
-    if (
-        plan.get("base") != base
-        or plan.get("limit_seconds") != timeout
-        or plan.get("requested_seeds", "") != requested
-    ):
-        plan = {
-            "base": base,
-            "count": startup_count(cost, CONTROL_STARTS * cost if controls else 0),
-            "limit_seconds": timeout,
-            "used_seconds": 0,
-            "requested_seeds": requested,
-        }
+
+    def load_plan() -> dict[str, Any]:
+        plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
+        if (
+            plan.get("base") != base
+            or plan.get("limit_seconds") != timeout
+            or plan.get("requested_seeds", "") != requested
+        ):
+            plan = {
+                "base": base,
+                "count": startup_count(cost, CONTROL_STARTS * cost if controls else 0),
+                "limit_seconds": timeout,
+                "used_seconds": 0,
+                "requested_seeds": requested,
+            }
+        return plan
+
+    with plan_lock_path.open("a+") as plan_lock:
+        fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)
+        try:
+            plan = load_plan()
+        finally:
+            fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
+
     count = plan["count"]
     with binary.open("rb") as executable:
         digest = hashlib.file_digest(executable, "sha256").hexdigest()
@@ -211,23 +225,49 @@ def check_built_model(binary: Path, environment: dict[str, str]) -> None:
     marker = output / "passed"
     if marker.exists():
         return
-    started = time.monotonic()
-    try:
-        passed = run_startup_sweep(
-            binary,
-            environment,
-            output,
-            count=count,
-            workers=1,
-            budget_seconds=plan["limit_seconds"] - plan["used_seconds"],
-        )
-    finally:
-        plan["used_seconds"] += time.monotonic() - started
-        directory.mkdir(exist_ok=True)
-        plan_path.write_text(json.dumps(plan) + "\n")
-    if not passed or plan["used_seconds"] > plan["limit_seconds"]:
-        raise RuntimeError(f"Random-start startup check failed; logs: {output}")
-    marker.touch()
+
+    model_lock_path = directory / f"{identity}.lock"
+    with model_lock_path.open("a+") as model_lock:
+        fcntl.flock(model_lock.fileno(), fcntl.LOCK_EX)
+        try:
+            if marker.exists():
+                return
+            with plan_lock_path.open("a+") as plan_lock:
+                fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)
+                try:
+                    plan = load_plan()
+                    remaining_budget = plan["limit_seconds"] - plan["used_seconds"]
+                finally:
+                    fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
+            started = time.monotonic()
+            try:
+                passed = run_startup_sweep(
+                    binary,
+                    environment,
+                    output,
+                    count=count,
+                    workers=1,
+                    budget_seconds=remaining_budget,
+                )
+            finally:
+                elapsed = time.monotonic() - started
+                with plan_lock_path.open("a+") as plan_lock:
+                    fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)
+                    try:
+                        plan = load_plan()
+                        plan["used_seconds"] += elapsed
+                        tmp = plan_path.with_suffix(f".tmp.{os.getpid()}")
+                        tmp.write_text(json.dumps(plan) + "\n")
+                        os.replace(tmp, plan_path)
+                        used_seconds = plan["used_seconds"]
+                        limit_seconds = plan["limit_seconds"]
+                    finally:
+                        fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
+            if not passed or used_seconds > limit_seconds:
+                raise RuntimeError(f"Random-start startup check failed; logs: {output}")
+            marker.touch()
+        finally:
+            fcntl.flock(model_lock.fileno(), fcntl.LOCK_UN)
 
 
 def require_assertion_controls(directory: Path, base: str) -> bool:

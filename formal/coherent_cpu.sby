@@ -46,12 +46,16 @@ d4: depth 4
 is_cover: depth 10
 selector: depth 1
 ~lq: timeout 180
-coh_lq_selector16_prove: timeout 300
+coh_lq_selector16_prove: timeout 360
 lq_prove: timeout 660
 lq_cover: timeout 420
 coh_lq_forward_normal_prove: timeout 660
 coh_lq_forward_probe_launch_prove: timeout 660
 coh_lq_reg_sector_prove: timeout 1800
+coh_lq_busy_probe_launch_cover: timeout 480
+coh_lq_forward_normal_probe_launch_cover: timeout 480
+coh_lq_normal_fill_probe_launch_cover: timeout 480
+coh_lq_reg_sector_cover: timeout 480
 
 [engines]
 smtbmc boolector

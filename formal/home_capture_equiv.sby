@@ -26,6 +26,7 @@ depth 6
 timeout 120
 array_cover: mode cover
 array_cover: depth 20
+home_default: timeout 180
 
 [engines]
 smtbmc boolector

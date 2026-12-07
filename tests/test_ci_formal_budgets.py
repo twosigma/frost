@@ -16,12 +16,18 @@
 
 import json
 from copy import deepcopy
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ci_formal import TaskBudget, check_formal_shard_budgets, load_formal_budgets
+from ci_formal import (
+    TaskBudget,
+    check_formal_shard_budgets,
+    load_formal_budgets,
+    parallel_plan_seconds,
+)
 
 
 def plan(
@@ -277,4 +283,76 @@ def test_formal_shard_budget_sum_rejects_overcommitted_shard() -> None:
     check_formal_shard_budgets(shards, selected, limits, fixture)
     limits["mutation"] = TaskBudget(1800)
     with pytest.raises(AssertionError):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+def test_parallel_plan_seconds_bounds_serial_and_parallel_work() -> None:
+    """Check serial sum, concurrent start, and LPT Graham bound."""
+    costs = [Decimal(1000), Decimal(900), Decimal(800), Decimal(700)]
+    assert parallel_plan_seconds(costs, 1) == Decimal(3400)
+    assert parallel_plan_seconds(costs, 4) == Decimal(1000)
+    five = [*costs, Decimal(200)]
+    # sum = 3600; 3600/4 + 3/4 * 200 = 1050 > 1000.
+    assert parallel_plan_seconds(five, 4) == Decimal(1050)
+    assert parallel_plan_seconds([], 4) == Decimal(0)
+
+
+@pytest.mark.parametrize("bad_workers", [0, -1, 5, "4", True])
+def test_formal_budget_rejects_invalid_worker_count(bad_workers: Any) -> None:
+    """Worker counts must be integers within 1..4."""
+    shards, selected, limits, fixture = plan("measured")
+    shards[0]["workers"] = bad_workers
+    with pytest.raises(AssertionError, match="workers must be an integer"):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+def test_formal_budget_enforces_parallel_margin_and_allows_concurrent_pack() -> None:
+    """Four 1000s parallel-measured tasks fit a 60m parallel job with >= 2.2x margin."""
+    names = [f"t{i}" for i in range(4)]
+    shards = [
+        {
+            "shard": "Packed",
+            "timeout_minutes": 60,
+            "budget_convention": "measured",
+            "workers": 4,
+        }
+    ]
+    selected = {"Packed": names}
+    limits = {n: TaskBudget(2400, 2200) for n in names}
+    fixture = {
+        "sources": {"r": {"description": "4-CPU parallel run"}},
+        "measurements": {
+            n: {"seconds": 1000, "source": "r", "parallel_workers": 4} for n in names
+        },
+    }
+    # Measured wall = 600 + 1000 = 1600s; 2.2x = 3520s <= 3600s (60m).
+    check_formal_shard_budgets(shards, selected, limits, fixture)
+    # 58m = 3480s < 3520s must fail the 2.2x parallel job margin.
+    shards[0]["timeout_minutes"] = 58
+    with pytest.raises(AssertionError, match="below 2.2 x parallel measured job wall"):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+def test_formal_budget_scales_serial_measurements_under_parallel_workers() -> None:
+    """Serial task records are scaled by the 4-CPU contention factor when workers > 1."""
+    names = [f"t{i}" for i in range(4)]
+    shards = [
+        {
+            "shard": "Packed",
+            "timeout_minutes": 90,
+            "budget_convention": "measured",
+            "workers": 4,
+        }
+    ]
+    selected = {"Packed": names}
+    # 1000s serial * 1.45 (4-worker contention) = 1450s; 2.2 * 1450 = 3190s.
+    limits = {n: TaskBudget(3200, 3200) for n in names}
+    fixture = {
+        "sources": {"r": {"description": "Serial run"}},
+        "measurements": {n: {"seconds": 1000, "source": "r"} for n in names},
+    }
+    check_formal_shard_budgets(shards, selected, limits, fixture)
+    # A serial-only 2.2x limit (2200s) must be rejected under 4 parallel workers.
+    limits["t0"] = TaskBudget(2200, 2200)
+    with pytest.raises(AssertionError, match="t0: 2200s limit is below 2.2"):
         check_formal_shard_budgets(shards, selected, limits, fixture)

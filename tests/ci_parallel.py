@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Run independent formal, cocotb, or TestRIG tasks concurrently across runner cores.
+
+The container image omits pytest-xdist, so CI uses this module to dispatch
+collected pytest nodes (or standalone commands) dynamically across a bounded
+pool of worker processes, ordered longest-first by recorded duration budgets.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+
+
+def available_cpus() -> int:
+    """Return the usable CPU count inside the current container or host."""
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        return int(env_cores)
+    process_cpus = getattr(os, "process_cpu_count", None)
+    if process_cpus is not None:
+        count = process_cpus()
+        if count:
+            return count
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+def _strip_pytest_reporting_flags(args: list[str]) -> list[str]:
+    """Strip output-only flags when running --collect-only."""
+    cleaned: list[str] = []
+    skip_next = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ("-v", "--verbose", "-vv", "-s"):
+            continue
+        if arg == "--durations":
+            skip_next = True
+            continue
+        if arg.startswith("--durations="):
+            continue
+        cleaned.append(arg)
+    return cleaned
+
+
+def _parse_collected_nodes(stdout: str) -> list[str]:
+    """Extract pytest node IDs from ``pytest --collect-only -q`` output."""
+    nodes = [line.strip() for line in stdout.splitlines() if "::" in line]
+    return nodes
+
+
+def _collect_pytest_nodes(
+    pytest_args: list[str], env: dict[str, str]
+) -> tuple[int, list[str], str]:
+    """Run pytest --collect-only -q and return (returncode, nodeids, output)."""
+    collect_args = _strip_pytest_reporting_flags(pytest_args)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", *collect_args, "--collect-only", "-q"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = (result.stdout or "") + (result.stderr or "")
+    return result.returncode, _parse_collected_nodes(result.stdout or ""), combined
+
+
+def _formal_duration_estimates() -> dict[str, float]:
+    """Load recorded per-node formal durations for longest-first ordering."""
+    if str(TESTS) not in sys.path:
+        sys.path.insert(0, str(TESTS))
+    try:
+        from ci_formal import load_formal_budgets
+
+        fixture = load_formal_budgets()
+        return {
+            node: float(record["seconds"])
+            for node, record in fixture.get("measurements", {}).items()
+            if isinstance(record.get("seconds"), (int, float))
+        }
+    except Exception:
+        return {}
+
+
+def _cocotb_duration_estimates(mem_config: str) -> dict[str, float]:
+    """Load recorded per-test cocotb durations keyed by test name."""
+    estimates: dict[str, float] = {}
+    rp_file = TESTS / "fixtures" / "ci_real_program_budgets.json"
+    if rp_file.is_file():
+        try:
+            data = json.loads(rp_file.read_text())
+            for name, seconds in (
+                data.get("case_seconds", {}).get(mem_config, {}).items()
+            ):
+                estimates[name] = float(seconds)
+        except Exception:
+            pass
+    unit_file = TESTS / "fixtures" / "ci_unit_budgets.json"
+    if unit_file.is_file():
+        try:
+            data = json.loads(unit_file.read_text())
+            for name, seconds in data.get("case_seconds", {}).items():
+                estimates[name] = float(seconds)
+        except Exception:
+            pass
+    return estimates
+
+
+def _node_test_name(nodeid: str) -> str:
+    """Extract parametrized test name from a node ID like ...[name]."""
+    if "[" in nodeid and nodeid.endswith("]"):
+        return nodeid.rsplit("[", 1)[-1][:-1]
+    return nodeid
+
+
+def _order_longest_first(
+    items: list[str], estimates: dict[str, float], *, by_test_name: bool = False
+) -> list[str]:
+    """Order items by descending estimated duration, with deterministic tie-breaking."""
+    return sorted(
+        items,
+        key=lambda item: (
+            -estimates.get(_node_test_name(item) if by_test_name else item, 0.0),
+            item,
+        ),
+    )
+
+
+def _local_model_stats(
+    test_names: list[str], env: dict[str, str]
+) -> tuple[set[str], int]:
+    """Return (keys shared by >=2 tests, count of distinct model configs)."""
+    if str(TESTS) not in sys.path:
+        sys.path.insert(0, str(TESTS))
+    try:
+        from ci_sim_models import group, settings
+        from test_run_cocotb import DDR_TIER_EXCLUDE, TEST_REGISTRY
+    except Exception:
+        return set(), len(test_names) or 1
+
+    mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
+    counts: Counter[str] = Counter()
+    for name in test_names:
+        if name not in TEST_REGISTRY:
+            continue
+        if mem_config == "ddr" and name in DDR_TIER_EXCLUDE:
+            continue
+        config = TEST_REGISTRY[name]
+        merged = {**env, **dict(config.extra_env)}
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (*config.verilator_extra_args, env.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        ).strip()
+        counts[group(settings(config.hdl_toplevel_module, merged))] += 1
+    shared = {key for key, count in counts.items() if count > 1}
+    return shared, max(1, len(counts))
+
+
+def _stream_pipe(stream: Any, prefix: str, lock: threading.Lock) -> None:
+    """Forward lines from a worker subprocess with a stable worker prefix."""
+    try:
+        for line in stream:
+            with lock:
+                sys.stdout.write(f"{prefix}{line}")
+                sys.stdout.flush()
+    finally:
+        stream.close()
+
+
+def _extract_pytest_args(command: list[str]) -> list[str]:
+    """Accept either ``pytest ...`` or ``python3 -m pytest ...`` after ``--``."""
+    if not command:
+        raise ValueError("missing command after --")
+    if Path(command[0]).name == "pytest":
+        return command[1:]
+    if (
+        len(command) >= 3
+        and Path(command[0]).name.startswith("python")
+        and command[1] == "-m"
+        and command[2] == "pytest"
+    ):
+        return command[3:]
+    raise ValueError(f"expected a pytest command after --, got: {command!r}")
+
+
+def _write_report(
+    report_path: str | None,
+    mode: str,
+    workers: int,
+    wall_s: float,
+    records: list[dict[str, Any]],
+    missing: list[str],
+) -> None:
+    if not report_path:
+        return
+    payload = {
+        "mode": mode,
+        "workers": workers,
+        "wall_seconds": round(wall_s, 3),
+        "task_sum_seconds": round(sum(r.get("seconds", 0.0) for r in records), 3),
+        "tasks": records,
+        "missing": missing,
+    }
+    target = Path(report_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def _print_summary(
+    mode: str,
+    workers: int,
+    wall_s: float,
+    records: list[dict[str, Any]],
+    missing: list[str],
+) -> None:
+    counts = Counter(r["outcome"] for r in records)
+    task_sum = sum(float(r.get("seconds", 0.0)) for r in records)
+    print(
+        f"\n=== Parallel {mode} summary ({workers} workers, wall {wall_s:.2f}s, "
+        f"task sum {task_sum:.2f}s) ===",
+        flush=True,
+    )
+    print("Slowest durations:", flush=True)
+    for rec in sorted(records, key=lambda r: -float(r.get("seconds", 0.0))):
+        print(
+            f"  {float(rec['seconds']):8.2f}s  [{rec['outcome']:7s}]  {rec['nodeid']}",
+            flush=True,
+        )
+    parts = [
+        f"{counts[k]} {k}"
+        for k in ("passed", "failed", "error", "skipped")
+        if counts[k]
+    ]
+    if missing:
+        parts.append(f"{len(missing)} missing")
+    print("Summary: " + (", ".join(parts) or "no tasks"), flush=True)
+
+
+def run_pytest_parallel(
+    mode: str,
+    workers: int,
+    command: list[str],
+    report_json: str | None = None,
+) -> int:
+    """Collect pytest nodes and run them dynamically across persistent workers."""
+    pytest_args = _extract_pytest_args(command)
+    workers = max(1, workers)
+    if workers == 1 and not report_json:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", *pytest_args], cwd=ROOT
+        )
+        return result.returncode
+
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    tests_str = str(TESTS)
+    if tests_str not in existing_pp.split(":"):
+        env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
+
+    collect_rc, nodes, collect_out = _collect_pytest_nodes(pytest_args, env)
+    if collect_rc != 0:
+        sys.stdout.write(collect_out)
+        sys.stdout.flush()
+        return collect_rc
+    if not nodes:
+        sys.stdout.write(collect_out)
+        sys.stdout.flush()
+        return 5
+
+    if mode == "formal":
+        estimates = _formal_duration_estimates()
+        ordered = _order_longest_first(nodes, estimates, by_test_name=False)
+    else:
+        mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
+        estimates = _cocotb_duration_estimates(mem_config)
+        ordered = _order_longest_first(nodes, estimates, by_test_name=True)
+
+    active_workers = min(workers, len(ordered))
+    print(
+        f"Parallel {mode}: {len(ordered)} tasks across {active_workers} worker(s)",
+        flush=True,
+    )
+
+    started = time.monotonic()
+    cleanup_paths: list[Path] = []
+    run_tag = f"{os.getpid()}_{int(time.time() * 1000) % 1000000}"
+    try:
+        with tempfile.TemporaryDirectory(prefix=f"frost_par_{mode}_") as queue_tmp:
+            queue_dir = Path(queue_tmp)
+            (queue_dir / "queue.json").write_text(json.dumps(ordered))
+            (queue_dir / "results.jsonl").write_text("")
+
+            lock_dir: Path | None = None
+            local_cache_dir: Path | None = None
+            shared_local_keys = ""
+            base_cov_dir: Path | None = None
+            per_worker_cores = max(1, available_cpus() // active_workers)
+
+            if mode == "cocotb":
+                lock_dir = ROOT / f".ci-cocotb-locks-{run_tag}"
+                local_cache_dir = ROOT / f".ci-cocotb-local-{run_tag}"
+                lock_dir.mkdir(parents=True, exist_ok=True)
+                local_cache_dir.mkdir(parents=True, exist_ok=True)
+                cleanup_paths.extend([lock_dir, local_cache_dir])
+                test_names = [_node_test_name(n) for n in ordered]
+                shared_set, _distinct_models = _local_model_stats(test_names, env)
+                shared_local_keys = ",".join(sorted(shared_set))
+                per_worker_cores = max(1, available_cpus() // active_workers)
+                raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
+                base_cov_dir = Path(raw_cov)
+                if not base_cov_dir.is_absolute():
+                    base_cov_dir = ROOT / base_cov_dir
+
+            worker_args = _strip_pytest_reporting_flags(pytest_args)
+            worker_cmd = [
+                sys.executable,
+                "-m",
+                "pytest",
+                *worker_args,
+                "-p",
+                "ci_parallel_worker",
+                "-q",
+                "--no-header",
+                "--no-summary",
+            ]
+
+            print_lock = threading.Lock()
+            procs: list[tuple[int, subprocess.Popen[str], threading.Thread]] = []
+            for idx in range(active_workers):
+                w_env = env.copy()
+                w_env["FROST_PARALLEL_QUEUE_DIR"] = str(queue_dir)
+                w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
+                if mode == "cocotb":
+                    # Worker directory sits one level under ROOT so ../verif/...
+                    # and ../sw/... relative paths resolve identically to tests/.
+                    work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
+                    work_dir.mkdir(parents=True, exist_ok=True)
+                    cleanup_paths.append(work_dir)
+                    w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
+                    assert lock_dir is not None and local_cache_dir is not None
+                    w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
+                    w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
+                    w_env["FROST_COCOTB_LOCAL_SHARED_KEYS"] = shared_local_keys
+                    w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
+                    w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
+                    w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
+                    if env.get("FROST_COVERAGE") == "1" and base_cov_dir is not None:
+                        w_cov = base_cov_dir / f"w{idx}"
+                        w_cov.mkdir(parents=True, exist_ok=True)
+                        w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+
+                proc = subprocess.Popen(
+                    worker_cmd,
+                    cwd=ROOT,
+                    env=w_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                reader = threading.Thread(
+                    target=_stream_pipe,
+                    args=(proc.stdout, f"[w{idx}] ", print_lock),
+                    daemon=True,
+                )
+                reader.start()
+                procs.append((idx, proc, reader))
+
+            exit_codes: dict[int, int] = {}
+            for idx, proc, reader in procs:
+                exit_codes[idx] = proc.wait()
+                reader.join()
+
+            wall_s = time.monotonic() - started
+            records: list[dict[str, Any]] = []
+            for line in (queue_dir / "results.jsonl").read_text().splitlines():
+                if line.strip():
+                    records.append(json.loads(line))
+            seen = {r["nodeid"] for r in records}
+            missing = [node for node in ordered if node not in seen]
+            _print_summary(mode, active_workers, wall_s, records, missing)
+            _write_report(report_json, mode, active_workers, wall_s, records, missing)
+
+            failed = [r for r in records if r["outcome"] in ("failed", "error")]
+            bad_workers = {idx: rc for idx, rc in exit_codes.items() if rc != 0}
+            if missing:
+                print(
+                    f"ERROR: {len(missing)} collected task(s) did not report completion: {missing[:10]}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if bad_workers:
+                print(
+                    f"ERROR: worker exit codes: {bad_workers}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if failed or missing or bad_workers:
+                return 1
+            return 0
+    finally:
+        for path in cleanup_paths:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def run_cocotb_names_parallel(
+    workers: int,
+    test_names: list[str],
+    report_json: str | None = None,
+) -> int:
+    """Run named test_run_cocotb.py tests concurrently across isolated workers."""
+    if not test_names:
+        return 0
+    workers = max(1, workers)
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    tests_str = str(TESTS)
+    if tests_str not in existing_pp.split(":"):
+        env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
+
+    if env.get("FROST_STARTUP_SWEEP") == "1":
+        if str(TESTS) not in sys.path:
+            sys.path.insert(0, str(TESTS))
+        from random_start_sweep import plan_startup_sweeps
+
+        plan_startup_sweeps(test_names)
+
+    mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
+    estimates = _cocotb_duration_estimates(mem_config)
+    ordered = _order_longest_first(test_names, estimates, by_test_name=False)
+    active_workers = min(workers, len(ordered))
+    per_worker_cores = max(1, available_cpus() // active_workers)
+
+    run_tag = f"{os.getpid()}_{int(time.time() * 1000) % 1000000}"
+    cleanup_paths: list[Path] = []
+    started = time.monotonic()
+    records: list[dict[str, Any]] = []
+    queue_lock = threading.Lock()
+    print_lock = threading.Lock()
+    remaining = list(ordered)
+
+    try:
+        lock_dir = ROOT / f".ci-cocotb-locks-{run_tag}"
+        local_cache_dir = ROOT / f".ci-cocotb-local-{run_tag}"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        local_cache_dir.mkdir(parents=True, exist_ok=True)
+        cleanup_paths.extend([lock_dir, local_cache_dir])
+        shared_set, _distinct_models = _local_model_stats(ordered, env)
+        shared_local_keys = ",".join(sorted(shared_set))
+        per_worker_cores = max(1, available_cpus() // active_workers)
+        raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
+        base_cov_dir = Path(raw_cov)
+        if not base_cov_dir.is_absolute():
+            base_cov_dir = ROOT / base_cov_dir
+
+        def worker_loop(idx: int) -> None:
+            work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            cleanup_paths.append(work_dir)
+            w_env = env.copy()
+            w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
+            w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
+            w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
+            w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
+            w_env["FROST_COCOTB_LOCAL_SHARED_KEYS"] = shared_local_keys
+            w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
+            w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
+            w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
+            if env.get("FROST_COVERAGE") == "1":
+                w_cov = base_cov_dir / f"w{idx}"
+                w_cov.mkdir(parents=True, exist_ok=True)
+                w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+
+            while True:
+                with queue_lock:
+                    if not remaining:
+                        return
+                    test_name = remaining.pop(0)
+                t0 = time.monotonic()
+                proc = subprocess.Popen(
+                    [sys.executable, str(TESTS / "test_run_cocotb.py"), test_name],
+                    cwd=ROOT,
+                    env=w_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                _stream_pipe(proc.stdout, f"[w{idx}] ", print_lock)
+                rc = proc.wait()
+                dt = time.monotonic() - t0
+                outcome = "passed" if rc == 0 else "failed"
+                with queue_lock:
+                    records.append(
+                        {
+                            "worker": str(idx),
+                            "nodeid": test_name,
+                            "outcome": outcome,
+                            "seconds": round(dt, 3),
+                        }
+                    )
+                with print_lock:
+                    print(
+                        f"[w{idx}] {outcome.upper():7s} {dt:7.2f}s  {test_name}",
+                        flush=True,
+                    )
+
+        threads = [
+            threading.Thread(target=worker_loop, args=(idx,))
+            for idx in range(active_workers)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        wall_s = time.monotonic() - started
+        seen = {r["nodeid"] for r in records}
+        missing = [t for t in ordered if t not in seen]
+        _print_summary("cocotb-names", active_workers, wall_s, records, missing)
+        _write_report(
+            report_json, "cocotb-names", active_workers, wall_s, records, missing
+        )
+        failed = [r for r in records if r["outcome"] != "passed"]
+        return 1 if (failed or missing) else 0
+    finally:
+        for path in cleanup_paths:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def run_commands_parallel(
+    workers: int,
+    commands: list[str],
+    report_json: str | None = None,
+) -> int:
+    """Run independent shell commands concurrently with isolated cocotb workdirs."""
+    if not commands:
+        return 0
+    workers = max(1, workers)
+    active_workers = min(workers, len(commands))
+    per_worker_cores = max(1, available_cpus() // active_workers)
+    env = os.environ.copy()
+    raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
+    base_cov_dir = Path(raw_cov)
+    if not base_cov_dir.is_absolute():
+        base_cov_dir = ROOT / base_cov_dir
+
+    run_tag = f"{os.getpid()}_{int(time.time() * 1000) % 1000000}"
+    cleanup_paths: list[Path] = []
+    started = time.monotonic()
+    records: list[dict[str, Any]] = []
+    queue_lock = threading.Lock()
+    print_lock = threading.Lock()
+    remaining = list(enumerate(commands))
+
+    try:
+        lock_dir = ROOT / f".ci-cocotb-locks-{run_tag}"
+        local_cache_dir = ROOT / f".ci-cocotb-local-{run_tag}"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        local_cache_dir.mkdir(parents=True, exist_ok=True)
+        cleanup_paths.extend([lock_dir, local_cache_dir])
+
+        def worker_loop(idx: int) -> None:
+            work_dir = ROOT / f".ci-cocotb-w{idx}-{run_tag}"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            cleanup_paths.append(work_dir)
+            w_env = env.copy()
+            w_env["FROST_PARALLEL_WORKER_ID"] = str(idx)
+            w_env["FROST_COCOTB_WORK_DIR"] = str(work_dir)
+            w_env["FROST_COCOTB_LOCK_DIR"] = str(lock_dir)
+            w_env["FROST_COCOTB_LOCAL_CACHE"] = str(local_cache_dir)
+            w_env["FROST_COCOTB_LOCAL_SHARE_ALL"] = "1"
+            w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
+            w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
+            w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
+            if env.get("FROST_COVERAGE") == "1":
+                w_cov = base_cov_dir / f"w{idx}"
+                w_cov.mkdir(parents=True, exist_ok=True)
+                w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+
+            while True:
+                with queue_lock:
+                    if not remaining:
+                        return
+                    cmd_idx, cmd_str = remaining.pop(0)
+                t0 = time.monotonic()
+                proc = subprocess.Popen(
+                    ["bash", "-euo", "pipefail", "-c", cmd_str],
+                    cwd=ROOT,
+                    env=w_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                _stream_pipe(proc.stdout, f"[w{idx}] ", print_lock)
+                rc = proc.wait()
+                dt = time.monotonic() - t0
+                outcome = "passed" if rc == 0 else "failed"
+                label = f"cmd[{cmd_idx}]: {shlex.join(shlex.split(cmd_str)[:6])}"
+                with queue_lock:
+                    records.append(
+                        {
+                            "worker": str(idx),
+                            "nodeid": label,
+                            "outcome": outcome,
+                            "seconds": round(dt, 3),
+                        }
+                    )
+                with print_lock:
+                    print(
+                        f"[w{idx}] {outcome.upper():7s} {dt:7.2f}s  {label}",
+                        flush=True,
+                    )
+
+        threads = [
+            threading.Thread(target=worker_loop, args=(idx,))
+            for idx in range(active_workers)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        wall_s = time.monotonic() - started
+        _print_summary("commands", active_workers, wall_s, records, [])
+        _write_report(report_json, "commands", active_workers, wall_s, records, [])
+        failed = [r for r in records if r["outcome"] != "passed"]
+        return 1 if failed else 0
+    finally:
+        for path in cleanup_paths:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments and run the requested parallel mode."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="mode", required=True)
+
+    for mode_name in ("formal", "cocotb"):
+        sub = subparsers.add_parser(mode_name)
+        sub.add_argument("--workers", type=int, default=1)
+        sub.add_argument("--report-json", default=None)
+        sub.add_argument("command", nargs=argparse.REMAINDER)
+
+    names_sub = subparsers.add_parser("cocotb-names")
+    names_sub.add_argument("--workers", type=int, default=1)
+    names_sub.add_argument("--report-json", default=None)
+    names_sub.add_argument("names", nargs=argparse.REMAINDER)
+
+    cmd_sub = subparsers.add_parser("commands")
+    cmd_sub.add_argument("--workers", type=int, default=1)
+    cmd_sub.add_argument("--report-json", default=None)
+    cmd_sub.add_argument("commands", nargs=argparse.REMAINDER)
+
+    args = parser.parse_args(argv)
+    if args.mode in ("formal", "cocotb"):
+        cmd = list(args.command)
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        return run_pytest_parallel(args.mode, args.workers, cmd, args.report_json)
+    if args.mode == "cocotb-names":
+        names = list(args.names)
+        if names and names[0] == "--":
+            names = names[1:]
+        return run_cocotb_names_parallel(args.workers, names, args.report_json)
+    if args.mode == "commands":
+        cmds = list(args.commands)
+        if cmds and cmds[0] == "--":
+            cmds = cmds[1:]
+        return run_commands_parallel(args.workers, cmds, args.report_json)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

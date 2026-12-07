@@ -25,7 +25,7 @@ soc4proof: mode prove
 soc4proof: depth 3
 soc8proof: mode prove
 soc8proof: depth 3
-soc8proof: timeout 1800
+soc8proof: timeout 2340
 bmc_soc: mode bmc
 bmc_soc: depth 8
 cover: mode cover

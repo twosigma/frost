@@ -26,7 +26,7 @@ from sby_config import stage_proof
 MUTATION_TIMEOUTS_S = {
     "test_probe_zero_hold_removed_rejected": 300,
     "test_probe_zero_hold_flush_clear_rejected": 300,
-    "test_probe_sampled_one_cycle_late_rejected": 600,
+    "test_probe_sampled_one_cycle_late_rejected": 660,
     "test_c2b_sector_hold_push_prev_removed_rejected": 600,
 }
 

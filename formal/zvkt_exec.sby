@@ -26,8 +26,8 @@ cover: depth 90
 prove: timeout 180
 cover: timeout 600
 int128_cover: timeout 1200
-int256_cover: timeout 1200
-int512_cover: timeout 1800
+int256_cover: timeout 1320
+int512_cover: timeout 2220
 
 [engines]
 prove: smtbmc boolector

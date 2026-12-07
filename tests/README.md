@@ -821,7 +821,7 @@ of its memory and ALU loop.
 | Entries that run once | Reason |
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
-| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
+| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
@@ -1989,9 +1989,13 @@ wake or exceptional completion.
 and exception mutation controls; it is excluded from the default program shard.
 It reads v16
 after SHA-256 and v17 after SHA-512 without an intervening vector CSR read.
-The VLEN 128 and 256 programs share a
-separate CI shard, retaining the two-beat interrupt check and allowing room for
-the expanded sweep. The split-engine bench drives `i_crypto_valid` between ALU
+The VLEN 128 and 256 programs run in a dedicated CI shard split into two
+disjoint case masks per width (`vec_crypto_irq_test_v{128,256}_sha512` with
+`0x038` and `vec_crypto_irq_test_v{128,256}_aes_sha256` with `0x1c7`, union
+`0x1ff`), so all four halves run concurrently across the runner's four cores
+while keeping every two-beat, ECALL-gate, and distance-sweep check intact. The
+full single-run `vec_crypto_irq_test_v{128,256,512}` targets remain registered
+for standalone local runs. The split-engine bench drives `i_crypto_valid` between ALU
 producers and dependent ALU/integer consumers, checking all registers after each
 burst.
 
@@ -2554,10 +2558,17 @@ The independent `coherent_hart_cache:coh_hart_maint_owned_prove` induction
 has a 20-minute timeout in both SBY and the runner. The Hart snapshot
 ownership and residual jobs run the free-state PDR ownership and visibility
 checks separately. Their task limits are 120 and 225 minutes in jobs of 170
-and 300 minutes. Every formal job declares a budget convention, enforced by
-`test_atomic_proof_pairs_and_formal_shards` against the per-case records in
-`fixtures/ci_formal_budgets/`. Every collected case needs a measurement record,
-including cases in jobs that sum allowances. The former oversized L1D control
+and 300 minutes. Every formal job declares a worker count (`workers: 1..4`) and budget convention,
+enforced by `test_atomic_proof_pairs_and_formal_shards` against the per-case
+records in `fixtures/ci_formal_budgets/`. Formal jobs run up to four pytest tasks
+concurrently on 4-vCPU runners through `tests/ci_parallel.py` (longest tasks
+dispatched first; two workers on the heaviest `> 5,700 s` tasks and on
+`Coherence L1D home premises` to stay comfortably within the 15 GiB runner RAM
+budget). Every collected case needs a measurement record, including cases in jobs
+that sum allowances, with at least a 2.2x per-task and per-job margin under
+parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
+serial-only records are scaled by the empirical 4-CPU contention factors in
+`tests/ci_formal.py`). The former oversized L1D control
 and other-sector probe proofs use independent assertion groups at their
 original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
@@ -2881,21 +2892,21 @@ and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; the three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by parallel planned wall time. The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (three jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b` and `cocotb_unit_c` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
-| Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB; generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
-| Architecture compliance | BRAM and DDR, in groups of extensions, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
-| riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
+| Cocotb unit benches (three 4-worker parallel jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b` and `cocotb_unit_c` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
+| Architecture compliance | BRAM and DDR, in groups of extensions ordered longest-first, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
+| riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | BRAM, DDR, and paged DDR |
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |
 | TestRIG vector | Three jobs (`core`, `segment` and `ext`) at each of VLEN 128, 256, and 512 (nine jobs total) on main pushes and pull requests labelled `run-ci`. Across the three shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, fused multiply-add, FP comparison, FP conversion, cached DDR probe, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, scalar NC/IO ordering behind cached vector stores, vector PTE publication before translated loads without a fence, page translation reuse, posted-store ordering, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces), and all eight RVA23 vector extension traces against Sail, plus VLEN 128 result-control checks |
-| Vector RTL | [Native shards](#generated-vector-programs-in-ci) |
-| TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` |
+| Vector RTL | [Native shards](#generated-vector-programs-in-ci) ordered longest-first (VLEN 512, 256, 128) |
+| TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` in parallel |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Thirty-five subsystem-grouped parallel jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Each job runs 2 to 4 pytest tasks concurrently on its 4-vCPU runner via `tests/ci_parallel.py formal` (2 workers for the heaviest `> 5,700 s` tasks and `Coherence L1D home premises` for memory headroom, 4 workers otherwise). See the [formal guide](../formal/README.md) for the task partitions and parallel budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 35 jobs into a report |
@@ -3000,17 +3011,17 @@ single workload. The smoke configurations with and without misaligned hardware
 run only in regular coverage. The cold and warm reset tests collect toggles
 in separate jobs, each with its own toggle-mode time limit.
 
-The toggle budgets use hosted per-job and per-program wall times. Split a
+The toggle budgets use hosted per-job and per-program wall times, adjusted for
+up to four parallel workers per runner via `tests/ci_parallel.py`. Split a
 toggle shard above 216 minutes (60 percent of the hosted limit), and account
 for cold model builds, extra startup sweeps and artifact uploads in the
-new shards. The timeout is 1.8 times the plan, rounded up to minutes and
-capped at 360 minutes. Record the per-program and per-job costs and the
-partitions in [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json).
+new shards. The timeout is 2.2 times the planned parallel wall time, rounded up
+to minutes, floored at 45 minutes and capped at 360 minutes. Record the
+per-program and per-job costs and the partitions in
+[ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json).
 The fast checks require each selected program to run once per covered tier.
 The toggle program jobs allow a cumulative 40 minutes for startup seeds and
-assertion controls across the simulator builds in each job. The shortest
-toggle program job allows 65 minutes, including the startup allowance, its
-programs and coverage upload.
+assertion controls across the simulator builds in each job.
 
 The [Verilator matrix](ci_verilator.py) has the exact job filters for regular
 CI. The named real-program shards select
@@ -3033,23 +3044,37 @@ both memory tiers, with BRAM coverage. Its complete local BRAM run took
 seconds; DDR took 818 seconds and has a 1,800-second allowance. Separating it
 keeps the other Vector programs plan at 6,220 seconds and memory and strides
 at 7,771 seconds, below each 8,000-second BRAM ceiling.
-Vector crypto interrupts holds the SHA-256 and SHA-512 interrupt and exception sweeps.
+Vector crypto interrupts holds the SHA-256, AES and SHA-512 interrupt and
+exception sweeps, split into four slices across `VLEN=128/256` and disjoint
+case masks (`0x038` for SHA-512 and `0x1c7` for AES and SHA-256) so four
+workers run all four slices in parallel on one runner.
 Vector programs, scalar comparisons selects all three performance widths.
 Vector programs selects every remaining registry name that starts
 with `vec_`, so a vector program added later joins it without a workflow
-change; "Runtime and other" excludes the same prefix. In regular CI, each
-real-program job has a four-hour timeout, including setup and coverage uploads,
-unless its shard sets `timeout_minutes`. Size the timeout at 1.8 times the planned wall
-time, rounded up to whole minutes. The real-program ceiling is 300 minutes.
-Debug and UART, CoreMark-PRO nnet and both OpenSBI smoke variants use that ceiling.
-CoreMark-PRO loops has a 340-minute exception for its single workload.
-Vector crypto interrupts uses a 294-minute limit for the expanded SHA sweeps.
+change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
+shards run up to four independent cases concurrently via `tests/ci_parallel.py`
+in isolated worker directories with a shared local model cache and serialized
+full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
+longest-first by planned wall time. Each real-program job has a four-hour
+timeout, including setup and coverage uploads, unless its shard sets
+`timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
+time (with every local measurement retaining at least 2.2 times its measured
+4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
+is 300 minutes. Debug and UART, CoreMark-PRO nnet, Vector crypto interrupts and
+both OpenSBI smoke variants use that ceiling. CoreMark-PRO loops has a
+340-minute exception for its single workload. The OpenSBI smoke boots stay
+single-test shards because cold OpenSBI boot before S-mode `main()` accounts
+for 97 percent of simulation time, so splitting test sections saves under two
+percent of wall time while duplicating the boot across runners.
 
-The fast budget check adds the job overhead and the cost of every selected
-program in that memory tier. The wall-time inputs come from hosted job elapsed
-times and pytest call durations, with estimates for configurations that lack
-a complete measurement. Record each program's cost for the tiers where it
-runs in `tests/fixtures/ci_real_program_budgets.json`. The node-reuse plan uses
+The fast budget check combines the job overhead with the longest-first parallel
+schedule (`parallel_plan_seconds`) over the selected programs in that memory
+tier, applying a 1.15x contention factor to multi-worker real-program cases not
+directly measured under 4-worker load. The wall-time inputs come from hosted
+job elapsed times, pytest call durations, and 4-CPU/15 GiB container runs, with
+estimates for configurations that lack a complete measurement. Record each
+program's cost and every shard's parallel `shard_planned_seconds` for the tiers
+where it runs in `tests/fixtures/ci_real_program_budgets.json`. The node-reuse plan uses
 successful hosted maxima of 1,149 seconds for BRAM and 658 seconds for DDR,
 including setup conservatively, with 2.2-times allowances rounded up to
 2,528 and 1,448 seconds. The fixture records the source jobs, and fast tests
@@ -3167,18 +3192,28 @@ pending hosted measurements. This conservative plan changes as follows:
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 193.4 | 194.0 | 172.4 |
+| Three-way split (serial) | 193.4 | 194.0 | 172.4 |
+| Current (three-way split, 4 workers per job) | 112.9 | 120.5 | 108.3 |
+
+Unit Tests A, B and C run four unit benches concurrently per runner via
+`tests/ci_parallel.py`. Because unit benches compile their own small Verilator
+models inside each worker, [ci_verilator.py](ci_verilator.py) scales serial
+unit-case budgets by `UNIT_PARALLEL_FACTOR = 2.08` (measured across four
+concurrent `coherence_full_line*` benches with full coverage in a 4-CPU/15 GiB
+container, peaking at 7.38 GiB RAM and cutting wall time by 2.0x) before
+scheduling across four workers. Each job's 360-minute timeout retains more than
+2.2 times its parallel planned wall time.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
-exactly one selection and a budget for every unit bench, and enforces the 80%
-limit. Refresh the per-test measurements when workloads or compilation costs
-change. The unit entries in
-[ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same planned
-totals in `observed_seconds`, with their own source runs; the remaining toggle
-entries retain the file's original source run. All three manual unit jobs use
-`toggle_job_minutes` within the 360-minute limit. The 216-minute split policy
-above applies to toggle program jobs; unit benches follow the 288-minute policy
-here.
+exactly one selection and a budget for every unit bench, and enforces both the
+80% limit and the 2.2-times parallel budget margin. Refresh the per-test
+measurements when workloads or compilation costs change. The unit entries in
+[ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same
+parallel planned totals in `observed_seconds`, with their own source runs; the
+remaining toggle entries retain the file's original source run. All three
+manual unit jobs use `toggle_job_minutes` within the 360-minute limit. The
+216-minute split policy above applies to toggle program jobs; unit benches
+follow the 288-minute policy here.
 
 ### Reusing formal and synthesis results
 
