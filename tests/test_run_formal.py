@@ -590,6 +590,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep2_bmc"): 2700,
     ("coherence_l1d", "coh_l1d_answer_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_answer_bmc"): 3600,
+    ("coherence_l1d", "coh_l1d_stream_answer_cover"): 1200,
+    ("coherence_l1d", "coh_l1d_window_q_prove"): 600,
     ("coherence_store_boundary", "bmc_four_control"): 3900,
     ("coherence_store_boundary", "bmc_four_value_0_w0"): 6300,
     ("coherence_store_boundary", "bmc_four_value_0_w1"): 6000,
@@ -1408,6 +1410,7 @@ FORMAL_TARGETS = [
             "coh_l1d_cover",
             "coh_l1d_path_cover",
             "coh_l1d_put_select_prove",
+            "coh_l1d_window_q_prove",
             "coh_l1d_data_bmc",
             "coh_l1d_data1_bmc",
             "coh_l1d_data2_bmc",
@@ -1454,6 +1457,7 @@ FORMAL_TARGETS = [
             "coh_l1d_buffer_contract_bmc",
             "coh_l1d_answer_bmc",
             "coh_l1d_stream_answer_bmc",
+            "coh_l1d_stream_answer_cover",
         ),
     ),
     FormalTarget(
@@ -4643,6 +4647,10 @@ SBY_TASKS = [
         "Speculative grants answer attached loads; merges keep store and probe order.",
     ),
     (
+        "coh_l1d_stream_answer_cover",
+        "Speculative grant service answering an attached ordinary load.",
+    ),
+    (
         "coh_l1d_data_bmc",
         "Arbitrary-byte store and probe images in the production array.",
     ),
@@ -4654,6 +4662,10 @@ SBY_TASKS = [
     (
         "coh_l1d_put_select_prove",
         "The W selection releases a slot without a put on the next edge.",
+    ),
+    (
+        "coh_l1d_window_q_prove",
+        "Registered acquire-window match across PrefetchOp lookups and acquisitions.",
     ),
     (
         "lookup_prove",
@@ -8651,6 +8663,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_l1d_stream_outlier_prove",
             "coh_l1d_snapshot_cover",
             "coh_l1d_hint_cover",
+            "coh_l1d_window_q_prove",
+            "coh_l1d_stream_answer_cover",
             "coh_l1d_stream_free_bmc",
             "coh_l1d_stream_bmc",
             "coh_l1d_stream_hold_bmc",
@@ -9367,7 +9381,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
+            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
                 "memory_map",
                 "opt",
                 "opt -fast",

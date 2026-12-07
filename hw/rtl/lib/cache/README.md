@@ -391,16 +391,15 @@ turn between store selections, including permission misses. Eligible demand
 load grants share that turn. A speculative grant that answers an attached
 demand load clears the turn only when the head store already holds a waiting
 grant and either another load grant is eligible or no read candidate waits;
-store lookups, look-ahead records, and unattached speculative grants leave the
-turn intact. When a
-waiting store grant competes with an eligible demand load grant (including a
-speculative endpoint that already has an attached demand load), a registered
-hold flag (`demand_load_grant_hold_q`) gives demand load grants priority for
-one turn and then yields to the waiting store grant through
-`grant_store_turn_q`. Lookahead lookups and store grant
-installations also yield to waiting reads. Probes and atomic operations have
-priority. A selected array operation completes before probe capture; queued
-bytes and held grants are excluded from probe replies.
+store lookups, look-ahead lookups and store grant pops set the turn, while an
+unattached speculative grant leaves it intact. When a waiting store grant
+competes with an eligible demand load grant (including a speculative endpoint
+that already has an attached demand load), a registered hold flag
+(`demand_load_grant_hold_q`) gives demand load grants priority for one turn and
+then yields to the waiting store grant through `grant_store_turn_q`. Lookahead
+lookups and store grant installations also yield to waiting reads. Probes and
+atomic operations have priority. A selected array operation completes before
+probe capture; queued bytes and held grants are excluded from probe replies.
 
 Four sector holds block local loads until their records install. Atomic
 ownership uses the first hold while the ordinary store records are empty.
