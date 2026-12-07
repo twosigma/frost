@@ -16,6 +16,7 @@
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -23,6 +24,11 @@ from typing import Any
 
 SETUP_SECONDS = 600
 MAX_FORMAL_WORKERS = 4
+# Cap concurrent formal tasks' recorded container peaks at 12.0 GB (11.18 GiB)
+# on 16 GB standard hosted runners, leaving 4.0 GB for host OS, Docker, runner
+# overhead, and ~10-15% simultaneous solver variance (staying below the repo's
+# 13.75-14.0 GB single-task container ceiling).
+FORMAL_MEMORY_BUDGET_BYTES = 12_000_000_000
 # Empirical 4-vCPU contention multipliers derived from 4-CPU / 15 GiB container
 # runs (1-worker vs 2-worker and 4-worker concurrent formal execution).
 PARALLEL_CONTENTION_FACTOR: dict[int, Decimal] = {
@@ -32,6 +38,171 @@ PARALLEL_CONTENTION_FACTOR: dict[int, Decimal] = {
     4: Decimal("1.45"),
 }
 FORMAL_BUDGET_DIR = Path(__file__).with_name("fixtures") / "ci_formal_budgets"
+
+
+def _valid_peak_bytes(value: Any) -> int | None:
+    """Return a positive integer byte count or None when invalid."""
+    if type(value) is bool or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return int(math.ceil(value))
+
+
+def _memory_peak_errors(node: str, record: dict[str, Any]) -> list[str]:
+    """Validate optional memory peak fields in a measurement record."""
+    errors: list[str] = []
+    for field in ("memory_peak_bytes", "peak_bytes"):
+        if field in record and _valid_peak_bytes(record[field]) is None:
+            errors.append(f"{node}: invalid {field}")
+    observations = record.get("observations")
+    if isinstance(observations, list):
+        for idx, obs in enumerate(observations):
+            if not isinstance(obs, dict):
+                continue
+            for field in ("memory_peak_bytes", "peak_bytes"):
+                if field in obs and _valid_peak_bytes(obs[field]) is None:
+                    errors.append(f"{node}: invalid observations[{idx}].{field}")
+    return errors
+
+
+def recorded_memory_peak_bytes(record: dict[str, Any]) -> int | None:
+    """Return the largest recorded container memory peak in bytes, or None.
+
+    Reads both ``memory_peak_bytes`` and ``peak_bytes`` from the top-level
+    measurement record and from any retained ``observations`` entries.
+    """
+    peaks: list[int] = []
+    for field in ("memory_peak_bytes", "peak_bytes"):
+        if field in record:
+            peak = _valid_peak_bytes(record[field])
+            if peak is not None:
+                peaks.append(peak)
+    observations = record.get("observations")
+    if isinstance(observations, list):
+        for obs in observations:
+            if not isinstance(obs, dict):
+                continue
+            for field in ("memory_peak_bytes", "peak_bytes"):
+                if field in obs:
+                    peak = _valid_peak_bytes(obs[field])
+                    if peak is not None:
+                        peaks.append(peak)
+    return max(peaks) if peaks else None
+
+
+def memory_parallel_plan_seconds(
+    tasks: Sequence[tuple[Decimal, Decimal, int | None, str]],
+    workers: int,
+    memory_budget_bytes: int | None,
+) -> Decimal:
+    """Simulate longest-first parallel execution under a concurrent memory cap.
+
+    Each tuple in ``tasks`` is ``(serial_cost, parallel_cost, peak_bytes, nodeid)``.
+    When ``memory_budget_bytes`` is None or ``workers <= 1``, this matches
+    ``parallel_plan_seconds``. Otherwise, any task with no recorded peak
+    (``None``) or a peak above ``memory_budget_bytes`` is exclusive (runs alone
+    at ``serial_cost`` with no sibling contention), and concurrent tasks run at
+    ``parallel_cost`` subject to ``sum(peak_bytes) <= memory_budget_bytes``.
+    """
+    if not tasks:
+        return Decimal(0)
+    if workers <= 1 or len(tasks) == 1:
+        return sum((serial for serial, _, _, _ in tasks), Decimal(0))
+    if memory_budget_bytes is None or memory_budget_bytes <= 0:
+        return parallel_plan_seconds(
+            [parallel for _, parallel, _, _ in tasks],
+            workers,
+        )
+    pending = sorted(tasks, key=lambda item: (-item[0], item[3]))
+    # Each running entry is (finish_time, peak_bytes, exclusive).
+    running: list[tuple[Decimal, int | None, bool]] = []
+    now = Decimal(0)
+    while pending or running:
+        while pending and len(running) < workers:
+            if any(excl for _, _, excl in running):
+                break
+            used = sum(pk for _, pk, _ in running if pk is not None)
+            picked_idx: int | None = None
+            for idx, (_serial, _parallel, peak, _node) in enumerate(pending):
+                if peak is None or peak <= 0 or peak > memory_budget_bytes:
+                    if not running:
+                        picked_idx = idx
+                        break
+                elif used + peak <= memory_budget_bytes:
+                    picked_idx = idx
+                    break
+            if picked_idx is None:
+                break
+            serial, parallel, peak, _node = pending.pop(picked_idx)
+            exclusive = peak is None or peak <= 0 or peak > memory_budget_bytes
+            duration = serial if exclusive else parallel
+            running.append((now + duration, peak, exclusive))
+        if not running:
+            break
+        now = min(finish for finish, _, _ in running)
+        running = [entry for entry in running if entry[0] > now]
+    return now
+
+
+def worst_case_concurrent_memory_bytes(
+    peaks: Sequence[int | None],
+    workers: int,
+    memory_budget_bytes: int | None = None,
+) -> tuple[int, int]:
+    """Return ``(max_concurrent_recorded_bytes, unrecorded_count)`` for a shard.
+
+    Without a memory cap, returns the sum of the ``workers`` largest recorded
+    peaks. With a memory cap, returns the largest sum of up to ``workers``
+    concurrently eligible peaks ``<= memory_budget_bytes`` (or the largest
+    single exclusive recorded peak if it exceeds the budget); unrecorded tasks
+    run alone and never add to concurrent memory.
+    """
+    unrecorded = sum(1 for pk in peaks if pk is None or pk <= 0)
+    recorded = sorted((pk for pk in peaks if pk is not None and pk > 0), reverse=True)
+    if not recorded or workers <= 0:
+        return 0, unrecorded
+    if workers == 1:
+        return recorded[0], unrecorded
+    if memory_budget_bytes is None or memory_budget_bytes <= 0:
+        return sum(recorded[:workers]), unrecorded
+
+    best = recorded[0]
+    eligible = [pk for pk in recorded if pk <= memory_budget_bytes]
+    if not eligible:
+        return best, unrecorded
+
+    # Exact bounded search over up to ``workers`` (at most 4) eligible tasks.
+    # Suffix sums and sorted order prune rapidly even on large shards.
+    cap = memory_budget_bytes
+    limit = min(workers, len(eligible))
+    n = len(eligible)
+
+    def search(start: int, slots_left: int, current: int) -> None:
+        nonlocal best
+        if current > best:
+            best = current
+        if slots_left == 0 or start >= n or best == cap:
+            return
+        # Upper bound if we took the largest remaining values.
+        max_add = sum(eligible[start : start + slots_left])
+        if current + max_add <= best:
+            return
+        prev: int | None = None
+        for idx in range(start, n):
+            val = eligible[idx]
+            if val == prev:
+                continue
+            prev = val
+            nxt = current + val
+            if nxt > cap:
+                continue
+            search(idx + 1, slots_left - 1, nxt)
+            if best == cap:
+                return
+
+    search(0, limit, 0)
+    return best, unrecorded
 
 
 def parallel_plan_seconds(costs: list[Decimal], workers: int) -> Decimal:
@@ -105,6 +276,8 @@ def check_formal_shard_budgets(
     selected: dict[str, list[str]],
     limits: dict[str, TaskBudget],
     fixture: dict[str, Any],
+    *,
+    memory_budget_bytes: int | None = None,
 ) -> None:
     """Require complete plans, usable task margins and strict job headroom.
 
@@ -142,9 +315,12 @@ def check_formal_shard_budgets(
                 node_workers[node] = shard_workers
     measured_s: dict[str, Decimal] = {}
     parallel_measured_s: dict[str, Decimal] = {}
+    memory_peaks: dict[str, int | None] = {}
     for node, record in measurements.items():
         seconds = record.get("seconds")
         recorded_workers = record.get("parallel_workers", 1)
+        errors.extend(_memory_peak_errors(node, record))
+        memory_peaks[node] = recorded_memory_peak_bytes(record)
         if (
             type(seconds) not in (int, float)
             or not math.isfinite(seconds)
@@ -159,9 +335,15 @@ def check_formal_shard_budgets(
         raw_s = Decimal(str(seconds))
         measured_s[node] = raw_s
         assigned_workers = node_workers.get(node, 1)
+        peak = memory_peaks[node]
+        runs_alone = assigned_workers <= 1 or (
+            memory_budget_bytes is not None
+            and memory_budget_bytes > 0
+            and (peak is None or peak > memory_budget_bytes)
+        )
         factor = (
             Decimal("1.00")
-            if recorded_workers >= assigned_workers
+            if runs_alone or recorded_workers >= assigned_workers
             else PARALLEL_CONTENTION_FACTOR[assigned_workers]
         )
         parallel_s = raw_s * factor
@@ -196,6 +378,8 @@ def check_formal_shard_budgets(
             errors.append(f"{name}: empty formal job")
         plan_costs: list[Decimal] = []
         measured_costs: list[Decimal] = []
+        plan_mem_tasks: list[tuple[Decimal, Decimal, int | None, str]] = []
+        measured_mem_tasks: list[tuple[Decimal, Decimal, int | None, str]] = []
         for node in cases:
             if node not in limits:
                 continue
@@ -214,14 +398,31 @@ def check_formal_shard_budgets(
                 errors.append(f"{node}: invalid runner or SBY allowance")
             if limit.runner_s + SETUP_SECONDS > minutes * 60:
                 errors.append(f"{name}: {node} allowance plus setup exceeds the job")
+            peak = memory_peaks.get(node)
             if convention == "allowances":
-                plan_costs.append(Decimal(limit.runner_s))
+                cost = Decimal(limit.runner_s)
+                plan_costs.append(cost)
+                plan_mem_tasks.append((cost, cost, peak, node))
             elif node in parallel_measured_s:
                 plan_costs.append(parallel_measured_s[node])
+                plan_mem_tasks.append(
+                    (measured_s[node], parallel_measured_s[node], peak, node)
+                )
             if node in parallel_measured_s:
                 measured_costs.append(parallel_measured_s[node])
-        total = Decimal(SETUP_SECONDS) + parallel_plan_seconds(plan_costs, workers)
-        measured_exec = parallel_plan_seconds(measured_costs, workers)
+                measured_mem_tasks.append(
+                    (measured_s[node], parallel_measured_s[node], peak, node)
+                )
+        if memory_budget_bytes is not None and memory_budget_bytes > 0 and workers > 1:
+            total = Decimal(SETUP_SECONDS) + memory_parallel_plan_seconds(
+                plan_mem_tasks, workers, memory_budget_bytes
+            )
+            measured_exec = memory_parallel_plan_seconds(
+                measured_mem_tasks, workers, memory_budget_bytes
+            )
+        else:
+            total = Decimal(SETUP_SECONDS) + parallel_plan_seconds(plan_costs, workers)
+            measured_exec = parallel_plan_seconds(measured_costs, workers)
         if name in job_measurements:
             record = job_measurements[name]
             seconds = record.get("seconds")

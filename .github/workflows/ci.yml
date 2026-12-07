@@ -1587,11 +1587,11 @@ jobs:
           key: ${{ env.REUSE_CACHE }}${{ github.run_id }}-${{ github.run_attempt }}
 
   # SymbiYosys formal verification. Shards run up to 4 pytest tasks in parallel
-  # on 4-vCPU runners via tests/ci_parallel.py (2 workers for the heaviest >5700s
-  # tasks and Coherence L1D home premises to keep RAM well under 15 GiB and every
-  # per-task and per-job budget >= 2.2x under parallel load). Matrix entries are
-  # ordered longest-first by parallel planned wall time.
-  # tests/fixtures/ci_formal_budgets/ records measurements and sources.
+  # on 4-vCPU runners via tests/ci_parallel.py, bounded by a 12.0 GB concurrent
+  # recorded-peak memory budget (--memory-budget-bytes 12000000000, leaving 4 GB
+  # headroom on a 16 GB hosted runner; tasks without memory_peak_bytes or above
+  # 12.0 GB run alone). Matrix entries are ordered longest-first by planned wall
+  # time. tests/fixtures/ci_formal_budgets/ records measurements and sources.
   # The fast suite validates every selection, including mutations and tool checks.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})
@@ -1853,7 +1853,8 @@ jobs:
         if: steps.plan.outputs.need_image == 'true'
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/ci_parallel.py formal --workers "$FORMAL_WORKERS" -- \
+            python3 tests/ci_parallel.py formal --workers "$FORMAL_WORKERS" \
+            --memory-budget-bytes 12000000000 -- \
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \

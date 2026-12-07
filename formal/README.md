@@ -1108,9 +1108,10 @@ Every formal matrix entry declares `workers` (`1..4`, default `1`) and
 `budget_convention: allowances` or `budget_convention: measured` in
 `.github/workflows/ci.yml`, ordered longest-first by parallel planned wall time.
 Formal jobs run independent pytest tasks concurrently across `workers` persistent
-workers via `tests/ci_parallel.py formal` (longest tasks dispatched first; two
-workers for the heaviest `> 5,700 s` tasks and `Coherence L1D home premises`,
-four workers otherwise). The fast shard check collects the workflow's actual test
+workers via `tests/ci_parallel.py formal`, ordered longest-first and capped at a
+12.0 GB concurrent recorded-peak memory budget (leaving 4 GB headroom on a 16 GB
+hosted runner; tasks without a recorded `memory_peak_bytes` or above 12.0 GB run
+alone). The fast shard check collects the workflow's actual test
 command and checks every selected proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
 machine-readable per-case records, with sources. Every collected case needs a

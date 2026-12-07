@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 import ci_parallel
+import ci_parallel_worker
 
 
 def _load_crypto_irq_watch() -> Any:
@@ -82,6 +83,8 @@ def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
             "formal",
             "--workers",
             "3",
+            "--memory-budget-bytes",
+            "0",
             "--report-json",
             str(report),
             "--",
@@ -107,6 +110,8 @@ def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
                 "formal",
                 "--workers",
                 "3",
+                "--memory-budget-bytes",
+                "0",
                 "--report-json",
                 str(fail_report),
                 "--",
@@ -563,3 +568,290 @@ def test_parallel_modes_export_active_worker_count_for_startup_sweeps(
     assert len(planned) == 1
     assert set(planned[0][0]) == {"hello_world", "uart_echo", "uart_burst"}
     assert planned[0][1] == 3
+
+
+def test_select_next_task_enforces_memory_budget_and_exclusive_rules() -> None:
+    """Memory-aware selection bounds concurrent sums and isolates unrecorded/oversized tasks."""
+    budget = 12_000_000_000
+    mem: dict[str, int | None] = {
+        "heavy_a": 10_750_000_000,
+        "heavy_b": 7_350_000_000,
+        "med_a": 3_500_000_000,
+        "cover_a": 1_180_000_000,
+        "tiny_a": 500_000_000,
+        "unknown": None,
+        "over_budget": 12_700_000_000,
+    }
+    assert ci_parallel_worker.select_next_task([], {}, mem, budget) == ("done", None)
+    assert ci_parallel_worker.select_next_task(["heavy_a"], {}, mem, 0) == ("run", 0)
+
+    # With heavy_a (10.75 GB) running, heavy_b (7.35 GB) and med_a (3.50 GB)
+    # do not fit, while cover_a (1.18 GB -> 11.93 GB <= 12.0 GB) backfills.
+    running_heavy = {
+        "0": {"nodeid": "heavy_a", "memory_bytes": mem["heavy_a"], "exclusive": False}
+    }
+    assert ci_parallel_worker.select_next_task(
+        ["heavy_b", "med_a", "cover_a", "tiny_a"], running_heavy, mem, budget
+    ) == ("run", 2)
+
+    # Once heavy_a + cover_a (11.93 GB) are running, even tiny_a (0.50 GB) waits.
+    running_full = {
+        **running_heavy,
+        "1": {"nodeid": "cover_a", "memory_bytes": mem["cover_a"], "exclusive": False},
+    }
+    assert ci_parallel_worker.select_next_task(
+        ["heavy_b", "tiny_a"], running_full, mem, budget
+    ) == ("wait", None)
+
+    # Unrecorded and over-budget tasks must wait until nothing is running.
+    assert ci_parallel_worker.select_next_task(
+        ["unknown", "over_budget"], running_heavy, mem, budget
+    ) == ("wait", None)
+    assert ci_parallel_worker.select_next_task(
+        ["unknown", "tiny_a"], {}, mem, budget
+    ) == ("run", 0)
+    assert ci_parallel_worker.select_next_task(
+        ["over_budget", "tiny_a"], {}, mem, budget
+    ) == ("run", 0)
+
+    # While an exclusive task runs, no other task (not even tiny_a) may start.
+    running_excl = {"0": {"nodeid": "unknown", "memory_bytes": None, "exclusive": True}}
+    assert ci_parallel_worker.select_next_task(
+        ["tiny_a"], running_excl, mem, budget
+    ) == ("wait", None)
+
+
+def _peak_overlapping_memory(
+    intervals: list[tuple[float, float, str]], peaks: dict[str, int | None]
+) -> tuple[int, dict[str, int]]:
+    """Return (max concurrent sum of known peaks, max overlap count per task)."""
+    events: list[tuple[float, int, str]] = []
+    for start, end, name in intervals:
+        events.append((start, 1, name))
+        events.append((end, -1, name))
+    # Process endings before starts at identical timestamps.
+    events.sort(key=lambda item: (item[0], item[1]))
+    active: set[str] = set()
+    max_mem = 0
+    max_overlap: dict[str, int] = {name: 0 for _, _, name in intervals}
+    for _t, delta, name in events:
+        if delta > 0:
+            active.add(name)
+            known_sum = sum(pk for n in active if (pk := peaks.get(n)) is not None)
+            max_mem = max(max_mem, known_sum)
+            for item in active:
+                max_overlap[item] = max(max_overlap[item], len(active))
+        else:
+            active.discard(name)
+    return max_mem, max_overlap
+
+
+def test_formal_memory_scheduler_prevents_heavy_overlap_and_backfills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Heavy tasks never exceed the budget together while small tasks backfill beside them."""
+    trace_file = tmp_path / "intervals.jsonl"
+    suite = tmp_path / "test_mem_pack.py"
+    suite.write_text(
+        "import fcntl, json, time, pytest\n"
+        f"TRACE = {str(trace_file)!r}\n\n"
+        "@pytest.mark.parametrize('case', "
+        "['heavy_a', 'heavy_b', 'heavy_c', 'med_a', 'cover_a', 'cover_b'])\n"
+        "def test_case(case: str) -> None:\n"
+        "    t0 = time.monotonic()\n"
+        "    time.sleep(0.18)\n"
+        "    t1 = time.monotonic()\n"
+        "    with open(TRACE, 'a') as f:\n"
+        "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
+        "        f.write(json.dumps([t0, t1, case]) + '\\n')\n"
+        "        f.flush()\n"
+        "        fcntl.flock(f.fileno(), fcntl.LOCK_UN)\n"
+    )
+    # Match pytest's collected node ID format regardless of tmp_path location.
+    _, collected, _ = ci_parallel._collect_pytest_nodes(
+        [str(suite)], dict(ci_parallel.os.environ)
+    )
+    by_case = {ci_parallel._node_test_name(n): n for n in collected}
+    peaks_by_case: dict[str, int | None] = {
+        "heavy_a": 10_750_000_000,
+        "heavy_b": 10_500_000_000,
+        "heavy_c": 7_350_000_000,
+        "med_a": 4_130_000_000,
+        "cover_a": 1_180_000_000,
+        "cover_b": 1_010_000_000,
+    }
+    durs_by_case = {
+        "heavy_a": 267.0,
+        "heavy_b": 226.0,
+        "heavy_c": 180.0,
+        "med_a": 138.0,
+        "cover_a": 85.0,
+        "cover_b": 84.0,
+    }
+    monkeypatch.setattr(
+        ci_parallel,
+        "_formal_memory_peaks",
+        lambda: {by_case[k]: int(v) for k, v in peaks_by_case.items() if v is not None},
+    )
+    monkeypatch.setattr(
+        ci_parallel,
+        "_formal_duration_estimates",
+        lambda: {by_case[k]: v for k, v in durs_by_case.items()},
+    )
+    monkeypatch.setenv("FROST_PARALLEL_POLL_SEC", "0.01")
+
+    report = tmp_path / "mem_pack_report.json"
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "4",
+            "--memory-budget-bytes",
+            "12000000000",
+            "--report-json",
+            str(report),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert rc == 0
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    assert len(data["tasks"]) == 6
+    assert data["memory_budget_bytes"] == 12_000_000_000
+    assert data["max_scheduled_bytes"] <= 12_000_000_000
+    assert data["max_concurrent_workers"] >= 2
+
+    intervals = [
+        (float(a), float(b), str(c))
+        for a, b, c in (
+            json.loads(line) for line in trace_file.read_text().splitlines()
+        )
+    ]
+    max_wall_mem, _ = _peak_overlapping_memory(intervals, peaks_by_case)
+    assert max_wall_mem <= 12_000_000_000
+
+
+def test_formal_memory_scheduler_runs_unrecorded_and_overbudget_tasks_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tasks without memory_peak_bytes or above budget run alone; small recorded tasks overlap."""
+    trace_file = tmp_path / "exclusive_intervals.jsonl"
+    suite = tmp_path / "test_mem_excl.py"
+    suite.write_text(
+        "import fcntl, json, time, pytest\n"
+        f"TRACE = {str(trace_file)!r}\n\n"
+        "@pytest.mark.parametrize('case', "
+        "['unknown_a', 'unknown_b', 'over_budget', 'small_a', 'small_b'])\n"
+        "def test_case(case: str) -> None:\n"
+        "    t0 = time.monotonic()\n"
+        "    time.sleep(0.15)\n"
+        "    t1 = time.monotonic()\n"
+        "    with open(TRACE, 'a') as f:\n"
+        "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
+        "        f.write(json.dumps([t0, t1, case]) + '\\n')\n"
+        "        f.flush()\n"
+        "        fcntl.flock(f.fileno(), fcntl.LOCK_UN)\n"
+    )
+    _, collected, _ = ci_parallel._collect_pytest_nodes(
+        [str(suite)], dict(ci_parallel.os.environ)
+    )
+    by_case = {ci_parallel._node_test_name(n): n for n in collected}
+    peaks_by_case: dict[str, int | None] = {
+        "unknown_a": None,
+        "unknown_b": None,
+        "over_budget": 12_700_000_000,
+        "small_a": 1_000_000_000,
+        "small_b": 1_000_000_000,
+    }
+    monkeypatch.setattr(
+        ci_parallel,
+        "_formal_memory_peaks",
+        lambda: {by_case[k]: int(v) for k, v in peaks_by_case.items() if v is not None},
+    )
+    monkeypatch.setattr(ci_parallel, "_formal_duration_estimates", lambda: {})
+    monkeypatch.setenv("FROST_PARALLEL_POLL_SEC", "0.01")
+
+    report = tmp_path / "excl_report.json"
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "3",
+            "--memory-budget-bytes",
+            "12000000000",
+            "--report-json",
+            str(report),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert rc == 0
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    excl_by_case = {
+        ci_parallel._node_test_name(t["nodeid"]): t["exclusive"] for t in data["tasks"]
+    }
+    assert excl_by_case == {
+        "unknown_a": True,
+        "unknown_b": True,
+        "over_budget": True,
+        "small_a": False,
+        "small_b": False,
+    }
+
+    intervals = [
+        (float(a), float(b), str(c))
+        for a, b, c in (
+            json.loads(line) for line in trace_file.read_text().splitlines()
+        )
+    ]
+    _, max_overlap = _peak_overlapping_memory(intervals, peaks_by_case)
+    assert max_overlap["unknown_a"] == 1
+    assert max_overlap["unknown_b"] == 1
+    assert max_overlap["over_budget"] == 1
+    assert max_overlap["small_a"] == 2
+    assert max_overlap["small_b"] == 2
+
+
+def test_formal_memory_scheduler_unblocks_when_exclusive_worker_crashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If a worker hard-exits while holding an exclusive task, surviving workers do not hang."""
+    suite = tmp_path / "test_excl_crash.py"
+    suite.write_text(
+        "import os, time, pytest\n\n"
+        "@pytest.mark.parametrize('case', ['a_crash', 'b_ok', 'c_ok'])\n"
+        "def test_case(case: str) -> None:\n"
+        "    if case == 'a_crash':\n"
+        "        os._exit(137)\n"
+        "    time.sleep(0.05)\n"
+    )
+    monkeypatch.setattr(ci_parallel, "_formal_memory_peaks", lambda: {})
+    monkeypatch.setattr(ci_parallel, "_formal_duration_estimates", lambda: {})
+    monkeypatch.setenv("FROST_PARALLEL_POLL_SEC", "0.01")
+
+    report = tmp_path / "excl_crash_report.json"
+    started = time.monotonic()
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "2",
+            "--memory-budget-bytes",
+            "12000000000",
+            "--report-json",
+            str(report),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert time.monotonic() - started < 15.0
+    assert rc == 1
+    data = json.loads(report.read_text())
+    assert any(node.endswith("[a_crash]") for node in data["missing"])
+    passed = {ci_parallel._node_test_name(t["nodeid"]) for t in data["tasks"]}
+    assert passed == {"b_ok", "c_ok"}

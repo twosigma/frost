@@ -25,10 +25,14 @@ import pytest
 
 import sby_config
 from ci_formal import (
+    FORMAL_MEMORY_BUDGET_BYTES,
     TaskBudget,
     check_formal_shard_budgets,
     load_formal_budgets,
+    memory_parallel_plan_seconds,
     parallel_plan_seconds,
+    recorded_memory_peak_bytes,
+    worst_case_concurrent_memory_bytes,
 )
 
 
@@ -680,3 +684,151 @@ def test_formal_doc_timeout_checker_catches_stale_figures() -> None:
         for h in hits
     ), hits
     assert any("zkt_scalar:mul_cover: doc=120s, sby=180s" in h for h in hits), hits
+
+
+def test_recorded_memory_peak_bytes_reads_top_level_and_observations() -> None:
+    """Extract the largest valid peak across memory_peak_bytes, peak_bytes, and observations."""
+    assert recorded_memory_peak_bytes({"seconds": 10}) is None
+    assert recorded_memory_peak_bytes({"seconds": 10, "memory_peak_bytes": 500}) == 500
+    assert recorded_memory_peak_bytes({"seconds": 10, "peak_bytes": 750}) == 750
+    assert (
+        recorded_memory_peak_bytes(
+            {
+                "seconds": 10,
+                "memory_peak_bytes": 500,
+                "observations": [
+                    {"seconds": 9, "peak_bytes": 900},
+                    {"seconds": 11, "memory_peak_bytes": 800},
+                ],
+            }
+        )
+        == 900
+    )
+
+
+@pytest.mark.parametrize("bad_peak", [0, -1, True, "123", float("nan")])
+def test_formal_budget_rejects_invalid_memory_peak_bytes(bad_peak: Any) -> None:
+    """Malformed memory_peak_bytes or observation peaks fail budget validation."""
+    shards, selected, limits, fixture = deepcopy(plan("measured"))
+    fixture["measurements"]["proof"]["memory_peak_bytes"] = bad_peak
+    with pytest.raises(AssertionError, match="proof: invalid memory_peak_bytes"):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+
+    shards2, selected2, limits2, fixture2 = deepcopy(plan("measured"))
+    fixture2["measurements"]["proof"]["observations"] = [
+        {"seconds": 900, "peak_bytes": bad_peak}
+    ]
+    with pytest.raises(
+        AssertionError, match=r"proof: invalid observations\[0\]\.peak_bytes"
+    ):
+        check_formal_shard_budgets(shards2, selected2, limits2, fixture2)
+
+
+def test_memory_parallel_plan_seconds_serializes_heavy_and_unrecorded_tasks() -> None:
+    """Memory-capped simulation prevents heavy overlap, backfills small tasks, and isolates unknowns."""
+    budget = FORMAL_MEMORY_BUDGET_BYTES  # 12.0 GB
+    gb = 1_000_000_000
+    # Two 10 GB tasks cannot overlap -> 200s; two 1 GB covers backfill cleanly beside them.
+    tasks = [
+        (Decimal(100), Decimal(100), 10 * gb, "heavy_a"),
+        (Decimal(100), Decimal(100), 10 * gb, "heavy_b"),
+        (Decimal(80), Decimal(80), 1 * gb, "cover_a"),
+        (Decimal(80), Decimal(80), 1 * gb, "cover_b"),
+    ]
+    assert memory_parallel_plan_seconds(tasks, 4, budget) == Decimal(200)
+
+    # An unrecorded task runs alone at serial_cost, while recorded small tasks overlap.
+    mixed = [
+        (Decimal(100), Decimal(145), None, "unknown"),
+        (Decimal(80), Decimal(80), 1 * gb, "small_a"),
+        (Decimal(80), Decimal(80), 1 * gb, "small_b"),
+    ]
+    assert memory_parallel_plan_seconds(mixed, 2, budget) == Decimal(180)
+
+    # An over-budget task (12.7 GB > 12.0 GB) runs alone at serial_cost without deadlocking.
+    over = [
+        (Decimal(100), Decimal(145), 12_700_000_000, "huge"),
+        (Decimal(80), Decimal(80), 1 * gb, "small_a"),
+        (Decimal(80), Decimal(80), 1 * gb, "small_b"),
+    ]
+    assert memory_parallel_plan_seconds(over, 2, budget) == Decimal(180)
+
+
+def test_worst_case_concurrent_memory_bytes_bounds_and_unrecorded_counts() -> None:
+    """Report uncapped top-W sums, capped subset maxima, and unrecorded task counts."""
+    gb = 1_000_000_000
+    peaks: list[int | None] = [
+        int(10.75 * gb),
+        int(10.50 * gb),
+        int(8.50 * gb),
+        int(8.24 * gb),
+        int(1.18 * gb),
+        None,
+    ]
+    uncapped, unrec = worst_case_concurrent_memory_bytes(peaks, 4, None)
+    assert unrec == 1
+    assert uncapped == int((10.75 + 10.50 + 8.50 + 8.24) * gb)
+
+    capped, unrec_c = worst_case_concurrent_memory_bytes(
+        peaks, 4, FORMAL_MEMORY_BUDGET_BYTES
+    )
+    assert unrec_c == 1
+    assert capped == int((10.75 + 1.18) * gb)
+
+    # Single recorded peak above the budget is still reported as the single-task worst case.
+    oversized, _ = worst_case_concurrent_memory_bytes(
+        [int(12.7 * gb), int(1.0 * gb)], 4, FORMAL_MEMORY_BUDGET_BYTES
+    )
+    assert oversized == int(12.7 * gb)
+
+
+def test_check_formal_shard_budgets_enforces_memory_serialized_wall() -> None:
+    """Memory-constrained validation rejects shards whose heavy or unrecorded tasks serialize past timeout."""
+    gb = 1_000_000_000
+    names = [f"h{i}" for i in range(4)]
+    shards = [
+        {
+            "shard": "Heavy",
+            "timeout_minutes": 60,
+            "budget_convention": "measured",
+            "workers": 4,
+        }
+    ]
+    selected = {"Heavy": names}
+    limits = {n: TaskBudget(2400, 2200) for n in names}
+    fixture: dict[str, Any] = {
+        "sources": {"r": {"description": "4-CPU parallel run"}},
+        "measurements": {
+            n: {
+                "seconds": 1000,
+                "source": "r",
+                "parallel_workers": 4,
+                "memory_peak_bytes": 8 * gb,
+            }
+            for n in names
+        },
+    }
+    # Without a memory cap all four run concurrently (wall = 600 + 1000 = 1600s).
+    check_formal_shard_budgets(shards, selected, limits, fixture)
+    # Under a 12 GB budget no two 8 GB tasks can overlap (wall = 600 + 4000 = 4600s > 60m).
+    with pytest.raises(AssertionError, match="below 2.2 x parallel measured job wall"):
+        check_formal_shard_budgets(
+            shards,
+            selected,
+            limits,
+            fixture,
+            memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
+        )
+
+    # Unrecorded tasks also run alone under the memory cap and fail the 60m timeout.
+    unrec_fixture = deepcopy(fixture)
+    for rec in unrec_fixture["measurements"].values():
+        rec.pop("memory_peak_bytes")
+    with pytest.raises(AssertionError, match="below 2.2 x parallel measured job wall"):
+        check_formal_shard_budgets(
+            shards,
+            selected,
+            limits,
+            unrec_fixture,
+            memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
+        )

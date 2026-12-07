@@ -39,6 +39,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
+DEFAULT_FORMAL_MEMORY_BUDGET_BYTES = 12_000_000_000
 
 
 def available_cpus() -> int:
@@ -114,6 +115,34 @@ def _formal_duration_estimates() -> dict[str, float]:
             if isinstance(record.get("seconds"), (int, float))
         }
     except Exception:
+        return {}
+
+
+def _formal_memory_peaks() -> dict[str, int]:
+    """Load recorded per-node formal memory peaks (bytes) for memory scheduling.
+
+    Missing or unreadable fixtures return an empty mapping so every formal task
+    falls back to running alone rather than risking an out-of-memory kill.
+    """
+    if str(TESTS) not in sys.path:
+        sys.path.insert(0, str(TESTS))
+    try:
+        from ci_formal import load_formal_budgets, recorded_memory_peak_bytes
+
+        fixture = load_formal_budgets()
+        peaks: dict[str, int] = {}
+        for node, record in fixture.get("measurements", {}).items():
+            peak = recorded_memory_peak_bytes(record)
+            if peak is not None:
+                peaks[node] = peak
+        return peaks
+    except Exception as exc:
+        print(
+            f"WARNING: failed to load formal memory peaks ({exc!r}); "
+            "unrecorded tasks will run alone",
+            file=sys.stderr,
+            flush=True,
+        )
         return {}
 
 
@@ -265,10 +294,11 @@ def _write_report(
     wall_s: float,
     records: list[dict[str, Any]],
     missing: list[str],
+    extra: dict[str, Any] | None = None,
 ) -> None:
     if not report_path:
         return
-    payload = {
+    payload: dict[str, Any] = {
         "mode": mode,
         "workers": workers,
         "wall_seconds": round(wall_s, 3),
@@ -276,6 +306,8 @@ def _write_report(
         "tasks": records,
         "missing": missing,
     }
+    if extra:
+        payload.update(extra)
     target = Path(report_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
@@ -287,11 +319,22 @@ def _print_summary(
     wall_s: float,
     records: list[dict[str, Any]],
     missing: list[str],
+    *,
+    memory_budget_bytes: int | None = None,
+    max_scheduled_bytes: int | None = None,
 ) -> None:
     counts = Counter(r["outcome"] for r in records)
     task_sum = sum(float(r.get("seconds", 0.0)) for r in records)
     peak_gib = _cgroup_memory_peak_gib()
-    peak_note = f", cgroup peak {peak_gib:.2f} GiB" if peak_gib is not None else ""
+    notes: list[str] = []
+    if memory_budget_bytes and max_scheduled_bytes is not None:
+        notes.append(
+            f"scheduled peak {max_scheduled_bytes / 1e9:.2f}/"
+            f"{memory_budget_bytes / 1e9:.2f} GB"
+        )
+    if peak_gib is not None:
+        notes.append(f"cgroup peak {peak_gib:.2f} GiB")
+    peak_note = (", " + ", ".join(notes)) if notes else ""
     print(
         f"\n=== Parallel {mode} summary ({workers} workers, wall {wall_s:.2f}s, "
         f"task sum {task_sum:.2f}s{peak_note}) ===",
@@ -318,10 +361,15 @@ def run_pytest_parallel(
     workers: int,
     command: list[str],
     report_json: str | None = None,
+    memory_budget_bytes: int | None = None,
 ) -> int:
     """Collect pytest nodes and run them dynamically across persistent workers."""
     pytest_args = _extract_pytest_args(command)
     workers = max(1, workers)
+    if mode == "formal" and memory_budget_bytes is None:
+        memory_budget_bytes = DEFAULT_FORMAL_MEMORY_BUDGET_BYTES
+    if memory_budget_bytes is not None and memory_budget_bytes <= 0:
+        memory_budget_bytes = None
     if workers == 1 and not report_json:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *pytest_args], cwd=ROOT
@@ -349,9 +397,13 @@ def run_pytest_parallel(
         sys.stdout.flush()
         return 5
 
+    memory_by_node: dict[str, int | None] = {}
     if mode == "formal":
         estimates = _formal_duration_estimates()
         ordered = _order_longest_first(nodes, estimates, by_test_name=False)
+        if memory_budget_bytes is not None:
+            peaks = _formal_memory_peaks()
+            memory_by_node = {node: peaks.get(node) for node in ordered}
     else:
         mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
         estimates = _cocotb_duration_estimates(mem_config)
@@ -373,8 +425,21 @@ def run_pytest_parallel(
             and not (mem_config == "ddr" and name in DDR_TIER_EXCLUDE)
         ]
         plan_startup_sweeps(plan_names, parallel_workers=active_workers)
+    budget_note = ""
+    if memory_budget_bytes is not None:
+        concurrent_count = sum(
+            1
+            for node in ordered
+            if (pk := memory_by_node.get(node)) is not None
+            and 0 < pk <= memory_budget_bytes
+        )
+        alone_count = len(ordered) - concurrent_count
+        budget_note = (
+            f" (memory budget {memory_budget_bytes / 1e9:.2f} GB: "
+            f"{concurrent_count} concurrent-eligible, {alone_count} alone)"
+        )
     print(
-        f"Parallel {mode}: {len(ordered)} tasks across {active_workers} worker(s)",
+        f"Parallel {mode}: {len(ordered)} tasks across {active_workers} worker(s){budget_note}",
         flush=True,
     )
 
@@ -384,7 +449,15 @@ def run_pytest_parallel(
     try:
         with tempfile.TemporaryDirectory(prefix=f"frost_par_{mode}_") as queue_tmp:
             queue_dir = Path(queue_tmp)
-            (queue_dir / "queue.json").write_text(json.dumps(ordered))
+            initial_state = {
+                "pending": ordered,
+                "running": {},
+                "memory_bytes": memory_by_node,
+                "memory_budget_bytes": memory_budget_bytes,
+                "max_scheduled_bytes": 0,
+                "max_concurrent_workers": 0,
+            }
+            (queue_dir / "queue.json").write_text(json.dumps(initial_state))
             (queue_dir / "results.jsonl").write_text("")
 
             lock_dir: Path | None = None
@@ -473,12 +546,39 @@ def run_pytest_parallel(
                 reader.start()
                 procs.append((idx, proc, reader))
 
+            if str(TESTS) not in sys.path:
+                sys.path.insert(0, str(TESTS))
+            from ci_parallel_worker import release_worker_slot
+
             exit_codes: dict[int, int] = {}
-            for idx, proc, reader in procs:
-                exit_codes[idx] = proc.wait()
-                reader.join()
+            exit_lock = threading.Lock()
+
+            def wait_worker(
+                w_idx: int,
+                w_proc: subprocess.Popen[str],
+                w_reader: threading.Thread,
+            ) -> None:
+                rc = w_proc.wait()
+                w_reader.join()
+                # Release any slot held by a hard-exiting worker so surviving
+                # workers never block waiting on a dead exclusive task.
+                release_worker_slot(queue_dir, str(w_idx))
+                with exit_lock:
+                    exit_codes[w_idx] = rc
+
+            waiters = [
+                threading.Thread(target=wait_worker, args=(idx, proc, reader))
+                for idx, proc, reader in procs
+            ]
+            for waiter in waiters:
+                waiter.start()
+            for waiter in waiters:
+                waiter.join()
 
             wall_s = time.monotonic() - started
+            final_state = json.loads((queue_dir / "queue.json").read_text())
+            max_scheduled_bytes = int(final_state.get("max_scheduled_bytes", 0))
+            max_concurrent_workers = int(final_state.get("max_concurrent_workers", 0))
             records: list[dict[str, Any]] = []
             parse_errors: list[str] = []
             for lineno, line in enumerate(
@@ -497,8 +597,30 @@ def run_pytest_parallel(
                 r["nodeid"] for r in records if isinstance(r, dict) and "nodeid" in r
             }
             missing = [node for node in ordered if node not in seen]
-            _print_summary(mode, active_workers, wall_s, records, missing)
-            _write_report(report_json, mode, active_workers, wall_s, records, missing)
+            _print_summary(
+                mode,
+                active_workers,
+                wall_s,
+                records,
+                missing,
+                memory_budget_bytes=memory_budget_bytes,
+                max_scheduled_bytes=max_scheduled_bytes,
+            )
+            extra_report: dict[str, Any] = {
+                "max_concurrent_workers": max_concurrent_workers,
+            }
+            if memory_budget_bytes is not None:
+                extra_report["memory_budget_bytes"] = memory_budget_bytes
+                extra_report["max_scheduled_bytes"] = max_scheduled_bytes
+            _write_report(
+                report_json,
+                mode,
+                active_workers,
+                wall_s,
+                records,
+                missing,
+                extra=extra_report,
+            )
 
             failed = [r for r in records if r["outcome"] in ("failed", "error")]
             bad_workers = {idx: rc for idx, rc in exit_codes.items() if rc != 0}
@@ -852,6 +974,16 @@ def main(argv: list[str] | None = None) -> int:
         sub = subparsers.add_parser(mode_name)
         sub.add_argument("--workers", type=int, default=1)
         sub.add_argument("--report-json", default=None)
+        if mode_name == "formal":
+            sub.add_argument(
+                "--memory-budget-bytes",
+                type=int,
+                default=DEFAULT_FORMAL_MEMORY_BUDGET_BYTES,
+                help=(
+                    "Maximum sum of recorded memory_peak_bytes for concurrently "
+                    "running formal tasks (0 disables memory-based scheduling)."
+                ),
+            )
         sub.add_argument("command", nargs=argparse.REMAINDER)
 
     names_sub = subparsers.add_parser("cocotb-names")
@@ -869,7 +1001,14 @@ def main(argv: list[str] | None = None) -> int:
         cmd = list(args.command)
         if cmd and cmd[0] == "--":
             cmd = cmd[1:]
-        return run_pytest_parallel(args.mode, args.workers, cmd, args.report_json)
+        budget = args.memory_budget_bytes if args.mode == "formal" else None
+        return run_pytest_parallel(
+            args.mode,
+            args.workers,
+            cmd,
+            args.report_json,
+            memory_budget_bytes=budget,
+        )
     if args.mode == "cocotb-names":
         names = list(args.names)
         if names and names[0] == "--":
