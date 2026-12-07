@@ -2608,19 +2608,32 @@ module frost_rvfi_platform #(
         .o_u_ready(line_u_ready),
         .i_u(release_message)
     );
-    coherence_d_arbiter #(
-        .WIDTH((riscv_pkg::PhysAddrBits + 312)),
-        .PORTS(3)
+    // Match frost_cluster_memory's D path: the hart's demands reach the
+    // home's fast port on the cycle they are presented while the registered
+    // arbiter holds no selection and the home reports room, and take the
+    // arbiter with DMA and the line client otherwise. Write data and byte
+    // masks follow each header by one cycle (D_DATA_LATE).
+    logic home_fast_valid, home_fast_ready;
+    coh_d_t home_fast_d;
+    coherence_d_fast_path #(
+        .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
+        .OTHERS(2)
     ) demands (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
-        .i_valid({line_d_valid, dma_d_valid, hart_d_valid}),
-        .o_ready({line_d_ready, dma_d_ready, hart_d_ready}),
-        .i_payload({line_d, dma_d, hart_d}),
-        .o_valid(home_d_valid),
-        .o_selected(),
-        .i_ready(home_d_ready),
-        .o_payload(home_d)
+        .i_hart_valid(hart_d_valid),
+        .o_hart_ready(hart_d_ready),
+        .i_hart(hart_d),
+        .i_hart_fast(1'b1),
+        .i_valid({line_d_valid, dma_d_valid}),
+        .o_ready({line_d_ready, dma_d_ready}),
+        .i_payload({line_d, dma_d}),
+        .o_d_valid(home_d_valid),
+        .i_d_ready(home_d_ready),
+        .o_d(home_d),
+        .o_fast_valid(home_fast_valid),
+        .i_fast_ready(home_fast_ready),
+        .o_fast_d(home_fast_d)
     );
     assign hart_g_valid = g_valid && grant_hart && !grant_line;
     assign line_g_valid = g_valid && grant_line;
@@ -2661,7 +2674,9 @@ module frost_rvfi_platform #(
         .WAYS(L2_WAYS),
         .NUM_WB(L2_NUM_WB),
         .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
-        .SIM_FAST_MAINT(SIM_FAST_MAINT)
+        .SIM_FAST_MAINT(SIM_FAST_MAINT),
+        .D_DATA_LATE(1'b1),
+        .FAST_D(1'b1)
     ) home (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
@@ -2669,9 +2684,9 @@ module frost_rvfi_platform #(
         .i_d_valid(home_d_valid),
         .o_d_ready(home_d_ready),
         .i_d(home_d),
-        .i_fast_valid(1'b0),
-        .o_fast_ready(),
-        .i_fast_d('0),
+        .i_fast_valid(home_fast_valid),
+        .o_fast_ready(home_fast_ready),
+        .i_fast_d(home_fast_d),
         .o_p_valid(hart_p_valid),
         .i_p_ready(hart_p_ready),
         .o_p(hart_p),

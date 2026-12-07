@@ -1,0 +1,19 @@
+{
+  "local-home-fast-d-followups": {
+    "description": "Successful complete runner invocations of the D_DATA_LATE, coherence_d_fast_path, fast-D home control, and fast-D admission-order formal tasks in the pinned frost image on 2026-12-07, with no reuse markers and at most two containers running concurrently; elapsed time includes invocation startup and artifact validation.",
+    "sby_sha256": {
+      "home_late_prove": "0574fd459a2bd521d5a79bb398a6516ccf4dfc6337c5282a7f2a85cca9f01eaa",
+      "home_late_cover": "0574fd459a2bd521d5a79bb398a6516ccf4dfc6337c5282a7f2a85cca9f01eaa",
+      "coh_completions_fast_late_prove": "d34181260d75646d6fbfabcd26ddd1fc8e39e116454181d50656ffcc2d7a4ada",
+      "coh_completions_fast_late_cover": "d34181260d75646d6fbfabcd26ddd1fc8e39e116454181d50656ffcc2d7a4ada",
+      "coh_d_fast_path_prove": "1e8ea6203aee757c92fab3e100293659778f1b069a4a5d7dc37b6dcadf82d08f",
+      "coh_d_fast_path_cover": "1e8ea6203aee757c92fab3e100293659778f1b069a4a5d7dc37b6dcadf82d08f",
+      "coh_home_fast_d_order_fast_bmc": "711f75e54d9e25feda984d489dddeb06b64d792908a96df22aff7148974e5f11",
+      "coh_home_fast_d_order_bmc": "711f75e54d9e25feda984d489dddeb06b64d792908a96df22aff7148974e5f11",
+      "coh_home_fast_d_order_fast_cover": "711f75e54d9e25feda984d489dddeb06b64d792908a96df22aff7148974e5f11",
+      "coh_home_fast_d_order_cover": "711f75e54d9e25feda984d489dddeb06b64d792908a96df22aff7148974e5f11",
+      "coh_home_control64_fast_d_bmc": "514c59e36d8cfa6d15bd2d6c25f668604f514a61186ba511ed2f1174a038ecac",
+      "coh_home_control_partition_fast_d_bmc": "514c59e36d8cfa6d15bd2d6c25f668604f514a61186ba511ed2f1174a038ecac"
+    }
+  }
+}
