@@ -19,7 +19,8 @@ bmc_intervening_same_value_w0a bmc rec4 regular intervening same int_partition i
 bmc_intervening_same_value_w0b bmc rec4 regular intervening same int_partition int_value issue_h5
 bmc_intervening_same_value_w0c bmc rec4 regular intervening same int_partition int_value issue_h3
 bmc_intervening_same_value_w1 bmc rec4 regular intervening same int_partition int_value issue_h1
-bmc_intervening_other_value_w0a1 bmc rec4 regular intervening other int_partition int_value issue_h4
+bmc_intervening_other_value_w0a1a bmc rec4 regular intervening other int_partition int_value issue_h6
+bmc_intervening_other_value_w0a1b bmc rec4 regular intervening other int_partition int_value issue_h7
 bmc_intervening_other_value_w0a2 bmc rec4 regular intervening other int_partition int_value issue_h5
 bmc_intervening_other_value_w0b bmc rec4 regular intervening other int_partition int_value issue_h3
 bmc_intervening_other_value_w1 bmc rec4 regular intervening other int_partition int_value issue_h1
@@ -79,10 +80,13 @@ sc: depth 140
 timeout 2400
 # Opening undefined values with free_undefined.ys prevents merging duplicate
 # RAM write-enable muxes across the store queue, load queue and L1D. Deep
-# tasks run on four store records (proven equivalent to eight under the
-# three/four-store harness envelope in coherence_store_record_equiv.sby), while
-# cover_four, bmc_four_8rec and bmc_amo_same_8rec exercise eight records
-# directly. Every partition stays within CI limits with at least 2.2x margin.
+# tasks run on four store records under the three/four-store harness envelope;
+# in coherence_store_record_equiv.sby the four- and eight-record store buffers
+# are proven equivalent (unbounded), while the whole-L1D miter is a 14-frame
+# BMC. Eight records are checked directly to 70 (bmc_four_8rec), 80
+# (bmc_probe_kept_other_{flow,value}) and 85 (bmc_amo_same_8rec) frames and
+# covered to 120 (cover_four). Every intervening partition stays within the
+# 16,200 s cap for slower runners with at least 2.2x margin.
 bmc_four_control: timeout 7800
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 7140
@@ -103,7 +107,8 @@ bmc_intervening_same_value_w0a: timeout 4800
 bmc_intervening_same_value_w0b: timeout 4200
 bmc_intervening_same_value_w0c: timeout 2700
 bmc_intervening_same_value_w1: timeout 6600
-bmc_intervening_other_value_w0a1: timeout 19800
+bmc_intervening_other_value_w0a1a: timeout 14400
+bmc_intervening_other_value_w0a1b: timeout 6600
 bmc_intervening_other_value_w0a2: timeout 12000
 bmc_intervening_other_value_w0b: timeout 11400
 bmc_intervening_other_value_w1: timeout 11400
@@ -205,6 +210,8 @@ issue_h1: chparam -set ISSUE_HALF 2 coherence_store_boundary_formal
 issue_h3: chparam -set ISSUE_HALF 4 coherence_store_boundary_formal
 issue_h4: chparam -set ISSUE_HALF 5 coherence_store_boundary_formal
 issue_h5: chparam -set ISSUE_HALF 6 coherence_store_boundary_formal
+issue_h6: chparam -set ISSUE_HALF 7 coherence_store_boundary_formal
+issue_h7: chparam -set ISSUE_HALF 8 coherence_store_boundary_formal
 watched1: chparam -set WATCHED_STORE 1 coherence_store_boundary_formal
 watched2: chparam -set WATCHED_STORE 2 coherence_store_boundary_formal
 watched3: chparam -set WATCHED_STORE 3 coherence_store_boundary_formal

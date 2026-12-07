@@ -2196,11 +2196,12 @@ jobs:
               coherence_store_boundary_bmc_amo_same_8rec
             timeout_minutes: 290
           # The intervening-load boundary checks keep depth 140, split into
-          # same/other flow (17 assertions, other split into <36, 36..47,
+          # same/other flow (17 assertions, other split into <26, 26..47,
           # 48..69 and >=70 issue windows), same/other value (1 assertion,
-          # each split into <36, 36..47, 48..69 and >=70 issue windows), and
-          # the frame-139 fatal check plus sticky induction across both sector
-          # cases with a maximum task allowance of 19,800 s.
+          # same split into <26, 26..47, 48..69 and >=70, other split into
+          # <13, 13..25, 26..47, 48..69 and >=70), and the frame-139 fatal
+          # check plus sticky induction across both sector cases with a
+          # maximum task allowance of 16,200 s.
           - shard: Store boundary intervening same flow
             budget_convention: measured
             pytest_filter: >-
@@ -2240,10 +2241,14 @@ jobs:
             budget_convention: measured
             pytest_filter: coherence_store_boundary_bmc_intervening_same_value_w1
             timeout_minutes: 125
-          - shard: Store boundary intervening other value early 0
+          - shard: Store boundary intervening other value early 0a
             budget_convention: measured
-            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a1
-            timeout_minutes: 345
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a1a
+            timeout_minutes: 255
+          - shard: Store boundary intervening other value early 0b
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a1b
+            timeout_minutes: 125
           - shard: Store boundary intervening other value early 1
             budget_convention: measured
             pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a2
@@ -2257,9 +2262,10 @@ jobs:
             pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w1
             timeout_minutes: 205
           # The AMO flow BMCs each have their own job with a ten-minute setup reserve.
-          # The same-sector flow BMC runs on four store records (proven equivalent
-          # to eight under the three-store envelope), with direct 8-record coverage
-          # in bmc_amo_same_8rec.
+          # The same-sector flow BMC runs on four store records under the
+          # three-store envelope (store buffers proven equivalent unboundedly;
+          # whole-L1D miter 14-frame BMC), with direct 8-record coverage in
+          # bmc_amo_same_8rec.
           - shard: Store boundary AMO same
             budget_convention: measured
             pytest_filter: >-

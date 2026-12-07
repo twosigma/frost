@@ -18,8 +18,10 @@
 
 // Unbounded lockstep equivalence between a four-record store buffer and an
 // eight-record store buffer under free non-zero inputs with at most MAX_PUSHES
-// pushes (3 or 4). Used to justify running the deep coherence_store_boundary
-// BMCs on four records while retaining exact eight-record behavior.
+// pushes (3 or 4). Paired with the 14-frame whole-L1D miter below; in
+// coherence_store_boundary.sby the deep tasks run on four store records under
+// the three/four-store harness envelope, while eight records are checked
+// directly to 70, 80 and 85 frames and covered to 120.
 module coherence_store_buffer_equiv_formal #(
     parameter int unsigned MAX_PUSHES = 3,
     parameter int unsigned ADDR_WIDTH = 32,

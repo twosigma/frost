@@ -507,19 +507,21 @@ load; an attached LR waits for installation, and a read that attaches after
 installation, when the installed sector has been replaced, waits for release;
 each then looks up again. Load and lookahead acquisitions stop
 while an atomic is active or an AMO, SC or maintenance operation waits for
-admission. Contending eligible load misses and lookahead acquisitions alternate
-successful allocations. Permission lookups precede endpoint-allocation arbitration.
-A lookahead miss that yields its allocation remains eligible for another lookup.
-Read hits do not clear the allocation turn. They permit
-store borrowing when no eligible load miss waits. Miss demand qualifies ordinary
-loads separately from AMO selection, so it is independent of the atomic guard.
-It applies the same ownership, waiting, retry and address-blocking conditions.
-A read miss can finish a lookup
-before yielding endpoint allocation to lookahead; when it yields, the circular
-read pointer is restored to that read's slot so it keeps the next ordinary
-selection. A lookahead Modified hit
-consumes no endpoint and yields its allocation turn. A yielded read miss reserves
-lookahead service ahead of head-store hits. The reservation ends after lookahead
+admission. With no borrowed store live, contending eligible load misses and
+look-ahead acquisitions alternate successful allocations; once a borrowed store
+is live, a waiting read goes first, a load miss no longer yields, and look-ahead
+takes only Idle turns that no read wants. Permission lookups precede
+endpoint-allocation arbitration. A lookahead miss that yields its allocation
+remains eligible for another lookup. Read hits do not clear the allocation turn.
+They permit store borrowing when no eligible load miss waits. Miss demand
+qualifies ordinary loads separately from AMO selection, so it is independent of
+the atomic guard. It applies the same ownership, waiting, retry and
+address-blocking conditions. When no borrowed store is live, a read miss can
+finish a lookup before yielding endpoint allocation to look-ahead; when it
+yields, the circular read pointer is restored to that read's slot so it keeps
+the next ordinary selection. A lookahead Modified hit consumes no endpoint and
+yields its allocation turn. A yielded read miss reserves lookahead service ahead
+of head-store hits. The reservation ends after lookahead
 service, endpoint allocation, record promotion or removal, or an atomic or
 maintenance drain request. Each acquired
 store record contributes to the outstanding-miss count until installation.

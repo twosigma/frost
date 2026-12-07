@@ -89,7 +89,9 @@ module coherence_store_boundary_formal #(
           ISSUE_HALF == 3 ? (issue_cycle_q < 7'd48) :
           ISSUE_HALF == 4 ? (issue_cycle_q >= 7'd48 && issue_cycle_q < 7'd70) :
           ISSUE_HALF == 5 ? (issue_cycle_q < 7'd26) :
-                            (issue_cycle_q >= 7'd26 && issue_cycle_q < 7'd48));
+          ISSUE_HALF == 6 ? (issue_cycle_q >= 7'd26 && issue_cycle_q < 7'd48) :
+          ISSUE_HALF == 7 ? (issue_cycle_q < 7'd13) :
+                            (issue_cycle_q >= 7'd13 && issue_cycle_q < 7'd26));
     end else begin : gen_issue_quad
       assign offer_window = rst || (
           ISSUE_WINDOW == 1 ? (issue_cycle_q < 7'd48) :

@@ -650,7 +650,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_intervening_same_value_w0b"): 4200,
     ("coherence_store_boundary", "bmc_intervening_same_value_w0c"): 2700,
     ("coherence_store_boundary", "bmc_intervening_same_value_w1"): 6600,
-    ("coherence_store_boundary", "bmc_intervening_other_value_w0a1"): 19800,
+    ("coherence_store_boundary", "bmc_intervening_other_value_w0a1a"): 14400,
+    ("coherence_store_boundary", "bmc_intervening_other_value_w0a1b"): 6600,
     ("coherence_store_boundary", "bmc_intervening_other_value_w0a2"): 12000,
     ("coherence_store_boundary", "bmc_intervening_other_value_w0b"): 11400,
     ("coherence_store_boundary", "bmc_intervening_other_value_w1"): 11400,
@@ -988,7 +989,8 @@ FORMAL_TARGETS = [
             "bmc_intervening_same_value_w0b",
             "bmc_intervening_same_value_w0c",
             "bmc_intervening_same_value_w1",
-            "bmc_intervening_other_value_w0a1",
+            "bmc_intervening_other_value_w0a1a",
+            "bmc_intervening_other_value_w0a1b",
             "bmc_intervening_other_value_w0a2",
             "bmc_intervening_other_value_w0b",
             "bmc_intervening_other_value_w1",
@@ -4602,8 +4604,12 @@ SBY_TASKS = [
         "A younger same-sector store cannot change an intervening load result (load issue cycles >= 70).",
     ),
     (
-        "bmc_intervening_other_value_w0a1",
-        "A younger different-sector store cannot change an intervening load result (load issue cycles < 26).",
+        "bmc_intervening_other_value_w0a1a",
+        "A younger different-sector store cannot change an intervening load result (load issue cycles < 13).",
+    ),
+    (
+        "bmc_intervening_other_value_w0a1b",
+        "A younger different-sector store cannot change an intervening load result (load issue cycles 13..25).",
     ),
     (
         "bmc_intervening_other_value_w0a2",
@@ -8957,7 +8963,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_intervening_same_value_w0b",
             "bmc_intervening_same_value_w0c",
             "bmc_intervening_same_value_w1",
-            "bmc_intervening_other_value_w0a1",
+            "bmc_intervening_other_value_w0a1a",
+            "bmc_intervening_other_value_w0a1b",
             "bmc_intervening_other_value_w0a2",
             "bmc_intervening_other_value_w0b",
             "bmc_intervening_other_value_w1",
@@ -9265,8 +9272,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_store_boundary_bmc_intervening_same_value_w1": (
             "Store boundary intervening same value late"
         ),
-        "coherence_store_boundary_bmc_intervening_other_value_w0a1": (
-            "Store boundary intervening other value early 0"
+        "coherence_store_boundary_bmc_intervening_other_value_w0a1a": (
+            "Store boundary intervening other value early 0a"
+        ),
+        "coherence_store_boundary_bmc_intervening_other_value_w0a1b": (
+            "Store boundary intervening other value early 0b"
         ),
         "coherence_store_boundary_bmc_intervening_other_value_w0a2": (
             "Store boundary intervening other value early 1"
@@ -9935,7 +9945,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_store_boundary": (
         "plain memory_map and opt: its BMC tasks run them before their setundef, its cover and sticky tasks have none",
         {
-            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1_w0 bmc_four_value_1_w1 bmc_four_value_2 bmc_four_value_3 bmc_four_8rec bmc_intervening_same_flow bmc_intervening_other_flow_w0a bmc_intervening_other_flow_w0b bmc_intervening_other_flow_w0c bmc_intervening_other_flow_w1 bmc_intervening_same_value_w0a bmc_intervening_same_value_w0b bmc_intervening_same_value_w0c bmc_intervening_same_value_w1 bmc_intervening_other_value_w0a1 bmc_intervening_other_value_w0a2 bmc_intervening_other_value_w0b bmc_intervening_other_value_w1 bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_same_8rec bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old bmc_envelope_four bmc_envelope_intervening bmc_envelope_amo bmc_envelope_sc": [
+            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1_w0 bmc_four_value_1_w1 bmc_four_value_2 bmc_four_value_3 bmc_four_8rec bmc_intervening_same_flow bmc_intervening_other_flow_w0a bmc_intervening_other_flow_w0b bmc_intervening_other_flow_w0c bmc_intervening_other_flow_w1 bmc_intervening_same_value_w0a bmc_intervening_same_value_w0b bmc_intervening_same_value_w0c bmc_intervening_same_value_w1 bmc_intervening_other_value_w0a1a bmc_intervening_other_value_w0a1b bmc_intervening_other_value_w0a2 bmc_intervening_other_value_w0b bmc_intervening_other_value_w1 bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_same_8rec bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old bmc_envelope_four bmc_envelope_intervening bmc_envelope_amo bmc_envelope_sc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -17383,7 +17393,9 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             "ISSUE_HALF == 3 ? (issue_cycle_q < 7'd48) :",
             "ISSUE_HALF == 4 ? (issue_cycle_q >= 7'd48 && issue_cycle_q < 7'd70) :",
             "ISSUE_HALF == 5 ? (issue_cycle_q < 7'd26) :",
-            "(issue_cycle_q >= 7'd26 && issue_cycle_q < 7'd48));",
+            "ISSUE_HALF == 6 ? (issue_cycle_q >= 7'd26 && issue_cycle_q < 7'd48) :",
+            "ISSUE_HALF == 7 ? (issue_cycle_q < 7'd13) :",
+            "(issue_cycle_q >= 7'd13 && issue_cycle_q < 7'd26));",
             "assign offer_window = rst || (",
         ):
             assert snippet in sv_source, snippet
@@ -17511,8 +17523,10 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
         # (p_load_value) + 1 fatal (p_no_fatal, frame 139 + sticky induction)
         # equals all 19 assertions of bmc_intervening with zero assumptions.
         # For SECTOR_CASE = 1 (other), flow splits exhaustively by ISSUE_HALF
-        # in {1, 2} (<70, >=70) and value splits exhaustively by ISSUE_HALF in
-        # {3, 4, 2} (<48, 48..69, >=70).
+        # in {5, 6, 4, 2} (<26, 26..47, 48..69, >=70) and value splits
+        # exhaustively by ISSUE_HALF in {7, 8, 6, 4, 2} (<13, 13..25, 26..47,
+        # 48..69, >=70); for SECTOR_CASE = 0 (same), value splits exhaustively
+        # by ISSUE_HALF in {5, 6, 4, 2}.
         flow_part = [
             "select -assert-count 19 t:$check r:FLAVOR=assert %i",
             "chformal -assert -remove c:p_load_value c:p_no_fatal",
@@ -17534,7 +17548,8 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             ("bmc_intervening_other_flow_w0b", 1, 6, flow_part),
             ("bmc_intervening_other_flow_w0c", 1, 4, flow_part),
             ("bmc_intervening_other_flow_w1", 1, 2, flow_part),
-            ("bmc_intervening_other_value_w0a1", 1, 5, val_part),
+            ("bmc_intervening_other_value_w0a1a", 1, 7, val_part),
+            ("bmc_intervening_other_value_w0a1b", 1, 8, val_part),
             ("bmc_intervening_other_value_w0a2", 1, 6, val_part),
             ("bmc_intervening_other_value_w0b", 1, 4, val_part),
             ("bmc_intervening_other_value_w1", 1, 2, val_part),
@@ -17564,8 +17579,8 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             assert opts["mode"] == "bmc"
             assert opts["depth"] == "140"
             assert opts["aigsmt"] == "boolector"
-            assert int(opts["timeout"]) <= 19800
-            assert formal_task_timeout_s("coherence_store_boundary", name) <= 19800
+            assert int(opts["timeout"]) <= 16200
+            assert formal_task_timeout_s("coherence_store_boundary", name) <= 16200
         fatal_opts = dict(line.split(maxsplit=1) for line in fatal["[options]"])
         assert fatal_opts["mode"] == "bmc"
         assert fatal_opts["depth"] == "140"
@@ -22297,7 +22312,8 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_intervening_same_value_w0b", 4200),
         ("coherence_store_boundary", "bmc_intervening_same_value_w0c", 2700),
         ("coherence_store_boundary", "bmc_intervening_same_value_w1", 6600),
-        ("coherence_store_boundary", "bmc_intervening_other_value_w0a1", 19800),
+        ("coherence_store_boundary", "bmc_intervening_other_value_w0a1a", 14400),
+        ("coherence_store_boundary", "bmc_intervening_other_value_w0a1b", 6600),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0a2", 12000),
         ("coherence_store_boundary", "bmc_intervening_other_value_w0b", 11400),
         ("coherence_store_boundary", "bmc_intervening_other_value_w1", 11400),
