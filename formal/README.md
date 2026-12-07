@@ -1971,9 +1971,9 @@ its properties compiled out or reclassified as assumptions.
 
 ### Primitive twins
 
-The grouped operand-selection models leave 156 unconstrained cells in each
-indexed RS model and 272 in each issue-tag-bank model after opening undefined
-values. The combined counts are 324 and 559. Removing the intermediate
+The grouped operand-selection models leave 150 unconstrained cells in each
+indexed RS model and 264 in each issue-tag-bank model after opening undefined
+values. The combined counts are 312 and 543. Removing the intermediate
 operand-source masks leaves 33,038 indexed comparison points, 45,396 portable
 bank points and 50,036 primitive bank points. The guards retain these complete
 model counts. Register, initializer, port and free-state checks remain intact;
