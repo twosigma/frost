@@ -3002,7 +3002,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, entry-line guard, direction index, load/hold, history events and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
     ),
     FormalTarget(
@@ -6426,11 +6426,11 @@ SBY_TASKS = [
     ),
     (
         "coh_array_equiv4_bimodal_promote_bmc",
-        "Bounded four-way array equivalence with cycle-604 bimodal-promotion LFSR seed.",
+        "Bounded four-way array equivalence from the first reachable insertion-promotion sample.",
     ),
     (
         "coh_array_equiv4_bimodal_promote_cover",
-        "Reachability of four-way bimodal replacement promotion from the cycle-604 LFSR seed.",
+        "Reachability of four-way replacement promotion from its first insertion-promotion sample.",
     ),
     (
         "coh_array_equiv4_uram_cover",
@@ -6835,7 +6835,7 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d_home", "other_cover"): 190,
     ("coherence_l1d_home", "endpoints_cover"): 50,
     ("coherence_snapshot", "coh_snapshot_free_cover"): 210,
-    ("coherence_array_reset_promote", "cover"): 620,
+    ("coherence_array_reset_promote", "cover"): 4934,
     ("coherent_hart_cache_production", "cover"): 185,
     ("coherence_store_home", "cover_free_siblings"): 105,
     ("coherence_store_home", "cover_free_pressure"): 225,
@@ -14645,8 +14645,8 @@ def test_array_reset_promotion_model() -> None:
         assert "select -assert-count 5 t:$check r:FLAVOR=assume %i" in script
         assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
         options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
-        assert options["depth"] == "635"
-        assert options.get("skip") == ("620" if task == "cover" else None)
+        assert options["depth"] == "4950"
+        assert options.get("skip") == ("4934" if task == "cover" else None)
 
 
 def test_store_home_cover_budgets() -> None:

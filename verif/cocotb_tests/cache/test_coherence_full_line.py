@@ -171,6 +171,34 @@ def block_stores(
 
 
 @cocotb.test()
+async def partial_stream_preserves_independent_lookahead(dut: Any) -> None:
+    """Overlap two partial blocks while preserving every untouched byte."""
+    for more_last in (False, True):
+        b = FullCluster(dut)
+        await b.reset()
+        await b.tick(2500)
+        b.read_delay = 80
+        blocks = [0x80180000, 0x80180040]
+        for n, block in enumerate(blocks):
+            b.preload(block, 0x70 + n)
+        stores = [
+            store
+            for n, block in enumerate(blocks)
+            for store in block_stores(block, 0x90 + n, range(0, 48, 8))
+        ]
+        await b.stream(stores, gap=1, more_last=more_last)
+        await b.drain()
+        if b.line == 64 and len(dut.hart_d_valid) >= 3:
+            addresses = [request[3] for request in b.requests]
+            assert addresses[:2] == blocks, (
+                "independent block was delayed by its sibling: "
+                f"{[hex(address) for address in addresses]}"
+            )
+        for block in blocks:
+            await b.check(block)
+
+
+@cocotb.test()
 async def full_blocks_read_no_memory(dut: Any) -> None:
     """Fully written blocks install without a memory read, at both cadences."""
     b = FullCluster(dut)

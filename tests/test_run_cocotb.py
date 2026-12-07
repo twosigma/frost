@@ -5157,7 +5157,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description="Buffered stores, masked hits, fast load bursts beside held store acquisitions and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -5326,7 +5326,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_full_line",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Full-line stores with three L1D request endpoints and look-ahead pairs",
+        description="Full-line stores with three L1D request endpoints, look-ahead pairs "
+        "and overlapping independent partial blocks",
     ),
     "coherence_full_line_equal_lines": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINE_BYTES=32"),
@@ -5491,7 +5492,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_array_nru_hit_port": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_nru_port",
         hdl_toplevel_module="coherence_array",
-        description="Per-way NRU hit-port touches beside controller no-op writes",
+        description="NRU insertion sampling across idle gaps and hit-port touches beside no-op writes",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=512",
@@ -7149,7 +7150,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
         description=(
-            "Instruction-fetch integration with complete entry and predicted windows, "
+            "Instruction-fetch integration with protected entries and certified predicted windows, "
             "short sequential windows, boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),
