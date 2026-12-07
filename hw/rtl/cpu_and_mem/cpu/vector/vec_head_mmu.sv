@@ -1228,11 +1228,12 @@ module vec_head_mmu #(
           end
 
           HM_DECODE: begin
-            // The illegal-instruction cause and value are loaded whatever the
-            // checks say: they are read only with a fault, and every later
-            // fault writes its own.
+            // The illegal-instruction cause, value, and run-element reset are
+            // loaded whatever the checks say: faults ignore run_elem_q, and
+            // later states overwrite these registers for every active form.
             fault_cause_q <= riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcIllegalInstr);
             fault_tval_q  <= XLEN'(insn_q);
+            run_elem_q    <= 16'd0;
             if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
             end else begin
@@ -1259,16 +1260,13 @@ module vec_head_mmu #(
               // unit-stride span fallback reuses stride_q without an extra
               // write cone; a strided form overwrites stride_q in HM_STRIDE_CAP.
               stride_q           <= XLEN'(dec_seg_bytes);
-              // Preload ordinary-span bounds and clear the segment metadata
-              // unconditionally here; fault paths ignore them, and later
-              // states overwrite them for every non-ordinary or active form.
+              // Preload ordinary-span bounds unconditionally here; fault paths
+              // ignore them, HM_COMMIT_ARM builds empty segments when
+              // zero_active_q is set, and later states overwrite them for
+              // every non-ordinary or active form.
               zero_active_q      <= (vl_q == 16'd0);
               first_p0_elem_q    <= 16'd0;
               last_active_elem_q <= dec_span_last;
-              run_elem_q         <= 16'd0;
-              has_p1_q           <= 1'b0;
-              seg0_q             <= '0;
-              seg1_q             <= '0;
               if (dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
@@ -1302,9 +1300,6 @@ module vec_head_mmu #(
           HM_SPAN1: begin
             if (!red_lo_any) begin
               zero_active_q <= 1'b1;
-              has_p1_q      <= 1'b0;
-              seg0_q        <= '0;
-              seg1_q        <= '0;
               state_q       <= HM_COMMIT_ARM;
             end else begin
               zero_active_q      <= 1'b0;
