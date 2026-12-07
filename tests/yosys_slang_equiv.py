@@ -42,20 +42,20 @@ from test_yosys_equivalence import (
     ELABORATION_SECONDS,
     LOWERING_SECONDS,
     MEMORY_LIMIT_BYTES,
-    FRONTEND_EQUIV_SECONDS,
-    FRONTEND_SAT_SECONDS,
+    PROVE_SECONDS,
     prove,
     run_yosys,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 TOP = "platform_top"
-CASES_PER_SHARD = 8
+CASES_PER_SHARD = 5
 JOB_MINUTES = 360
 SETUP_SECONDS = 600
-# Extraction, collection and optional state mapping for each frontend, followed
-# by ordinary equivalence and, when needed, a direct SAT transition miter.
-CASE_SECONDS = 6 * LOWERING_SECONDS + FRONTEND_EQUIV_SECONDS + FRONTEND_SAT_SECONDS
+# Extraction for each frontend, then the proof: collection and optional state
+# mapping for each frontend, ordinary equivalence and, when needed, the two SAT
+# stages of the direct transition miter. A retry runs within the same time.
+CASE_SECONDS = 2 * LOWERING_SECONDS + PROVE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -677,9 +677,11 @@ def prove_cases(directory: Path, view: str, selected: list[str]) -> None:
         except BaseException as error:
             if isinstance(error, (KeyboardInterrupt, SystemExit)):
                 raise
-            record.update(status="fail", error=str(error))
+            # A MemoryError, for one, has no message: keep its type.
+            message = str(error) or type(error).__name__
+            record.update(status="fail", error=message)
             failed = True
-            print(f"{ident}: FAIL: {error}", file=sys.stderr, flush=True)
+            print(f"{ident}: FAIL: {message}", file=sys.stderr, flush=True)
         record["seconds"] = round(time.monotonic() - started, 3)
         results.append(record)
         (work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
