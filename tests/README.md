@@ -2917,10 +2917,31 @@ The AXI bridge unit tests cover all eight power-of-two capacities in CI.
 The standalone `test_ddr_width_config.sv` and `test_ptw_high_addr.sv`
 harnesses are not registered with the test runners or invoked by CI.
 
+The shared CI container image (`frost-dev:latest`) is built once per workflow
+run via `.github/actions/frost-image-publish` and `tests/ci_image.py`, tagged
+with the layer-and-environment content identity computed by
+`tests/ci_reuse.py` (`image-<sha256>`), and published to GitHub Container
+Registry (`ghcr.io/<repository>/frost-dev:<tools_id>`). When the exact tag
+already exists in the registry, publishing skips the push. If registry
+authentication or package publishing is not permitted or unavailable, the
+action automatically falls back to saving `/tmp/frost-dev.tar` and uploading
+it as a workflow artifact. Every consumer job in `ci.yml`, `asic.yml`, and
+`yosys-equivalence.yml` uses `.github/actions/frost-image-fetch` to pull from
+`ghcr.io` (or load the fallback artifact) and verify the loaded image's
+`tools_id`.
+
 The Build simulator jobs compile the Verilator configurations used more than
 once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
-settings, random-start mode, clock selection and memory geometry. Jobs that use
+settings, random-start mode, clock selection and memory geometry. Compiled
+bundles are cached across runs with `actions/cache` (`tests/ci_sim_models.py`),
+keyed by a canonical SHA-256 over the image content identity (`tools_id`),
+Verilator version, compiler flags, model configurations, `tests/Makefile`, and
+every RTL source, header, `.vlt` file, file list, SRAM macro, board source, and
+C/C++ simulation source. On a cache hit, `restore-cache` verifies every
+binary's checksum, compiler flags, and source digest (or native `use_native`
+verification for `rvv-*` models) before re-stamping the current run's scope; a
+corrupt or mismatched entry falls back cleanly to a fresh build. Jobs that use
 the same set of small benches download those executables together. A
 configuration used once builds in its test job.
 
@@ -3241,8 +3262,9 @@ computes a key for each one, a SHA-256 over:
 - `tests/conftest.py`, the pytest settings in `pyproject.toml`, other pytest
   configuration files (present or absent), and `scripts/frost.py`;
 - the identity of the tool image (a digest of its layers and environment,
-  which the image build job computes and each job checks after loading the
-  image), a schema version and a salt constant in `tests/ci_reuse.py`.
+  which the image build job computes and tags on `ghcr.io`, and each job checks
+  after pulling or loading the image), a schema version and a salt constant in
+  `tests/ci_reuse.py`.
 
 A `[files]` entry must be one relative path to a file in the repository, and
 a synthesis source or include directory must lie in the repository or the

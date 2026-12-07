@@ -381,7 +381,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert int(default) == ci.SLICES == 20
     run = next(s for s in job["steps"] if s.get("name") == "Run vector programs")
     setup = [s["timeout-minutes"] for s in job["steps"][: job["steps"].index(run)]]
-    assert setup == [5, 5, 15, 5, 5]
+    assert setup == [5, 5, 20, 5]
     setup_minutes = sum(setup)
     assert ci.FORM_PLANS == {
         128: ci.ShardPlan(4, 92, 135),
@@ -478,7 +478,9 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert "failure" in summary.read_text()
     assert (tmp_path / "rvv-results/summary.md").read_text() == summary.read_text()
     assert any(
-        s.get("with", {}).get("name") == "frost-docker-image" for s in job["steps"]
+        s.get("uses") == "./.github/actions/frost-image-fetch"
+        and s.get("with", {}).get("artifact_name") == "frost-docker-image"
+        for s in job["steps"]
     )
     assert any(
         "sw/apps/riscv_tests/riscv-tests" in s.get("run", "") for s in job["steps"]
@@ -495,22 +497,16 @@ def test_vector_workflow(tmp_path: Path) -> None:
 
 
 def test_campaign_report_image_lifetime() -> None:
-    """A report queued after the last shard can still load the campaign's image."""
+    """A report queued after the last shard can still fetch the campaign's image."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     report = jobs["rvv-campaign-report"]
     assert set(report["needs"]) == {"build-docker", "test-rvv"}
-    (image,) = (
+    (publish_step,) = (
         s["with"]
         for s in jobs["build-docker"]["steps"]
-        if s.get("uses", "").startswith("actions/upload-artifact@")
-        and s["with"]["name"] == "frost-docker-image"
+        if s.get("uses") == "./.github/actions/frost-image-publish"
     )
-    (build,) = (
-        s["with"]
-        for s in jobs["build-docker"]["steps"]
-        if s.get("uses", "").startswith("docker/build-push-action@")
-    )
-    assert build["outputs"] == f"type=docker,dest={image['path']}"
+    assert publish_step["artifact_name"] == "frost-docker-image"
     (shards,) = (
         s["with"]
         for s in jobs["test-rvv"]["steps"]
@@ -520,22 +516,32 @@ def test_campaign_report_image_lifetime() -> None:
     days = shards["retention-days"]
     assert days >= 14
     condition = "inputs.campaign == 'complete' && !inputs.toggle_coverage"
-    assert image["retention-days"] == "${{ " + f"{condition} && {days} || 1" + " }}"
-    (download,) = (
+    assert (
+        publish_step["retention_days"] == "${{ " + f"{condition} && {days} || 1" + " }}"
+    )
+    (fetch_step,) = (
         s["with"]
         for s in report["steps"]
-        if s.get("uses", "").startswith("actions/download-artifact@")
-        and s["with"].get("name") == image["name"]
+        if s.get("uses") == "./.github/actions/frost-image-fetch"
     )
-    archive = Path(image["path"])
-    assert download == {"name": image["name"], "path": str(archive.parent)}
-    assert any(
-        f"docker load --input {archive}" in s.get("run", "") for s in report["steps"]
+    assert fetch_step["artifact_name"] == publish_step["artifact_name"]
+    assert (
+        fetch_step["image_source"] == "${{ needs.build-docker.outputs.image_source }}"
+    )
+    assert fetch_step["image_ref"] == "${{ needs.build-docker.outputs.image_ref }}"
+    assert fetch_step["tools_id"] == "${{ needs.build-docker.outputs.tools_id }}"
+    publish_action = yaml.safe_load(
+        (ROOT / ".github/actions/frost-image-publish/action.yml").read_text()
+    )
+    (build_step,) = (
+        s["with"]
+        for s in publish_action["runs"]["steps"]
+        if s.get("uses", "").startswith("docker/build-push-action@")
     )
     (collector,) = (
         s for s in report["steps"] if "tests/rvv_ci.py collect" in s.get("run", "")
     )
-    assert f"--image {build['tags']} run" in collector["run"]
+    assert f"--image {build_step['tags']} run" in collector["run"]
     assert (
         collector["env"]["FROST_RVV_IMAGE_ID"]
         == "${{ needs.build-docker.outputs.tools_id }}"

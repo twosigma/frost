@@ -1,0 +1,81 @@
+# Copyright 2026 Two Sigma Open Source, LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Build and publish FROST Docker image
+description: Build frost-dev:latest, publish to GHCR by content identity, or fall back to a tar artifact
+inputs:
+  build_args:
+    description: Optional newline-separated Docker build-args
+    required: false
+    default: ""
+  artifact_name:
+    description: Fallback artifact name when registry publish is unavailable
+    required: false
+    default: frost-docker-image
+  retention_days:
+    description: Retention days for the fallback tar artifact
+    required: false
+    default: "1"
+  token:
+    description: Registry token (typically github.token)
+    required: false
+    default: ""
+outputs:
+  tools_id:
+    description: Content identity computed by tests/ci_reuse.py
+    value: ${{ steps.publish.outputs.tools_id }}
+  image_ref:
+    description: Full GHCR image reference tagged by tools_id
+    value: ${{ steps.publish.outputs.image_ref }}
+  image_source:
+    description: Delivery mechanism used by this run (ghcr or artifact)
+    value: ${{ steps.publish.outputs.image_source }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4.4.1
+
+    - name: Build Docker image
+      uses: docker/build-push-action@v7.4.0
+      with:
+        context: .
+        tags: frost-dev:latest
+        build-args: ${{ inputs.build_args }}
+        load: true
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Publish image to registry or prepare fallback archive
+      id: publish
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+      run: |
+        python3 tests/ci_image.py publish \
+          --image frost-dev:latest \
+          --archive /tmp/frost-dev.tar
+
+    - name: Upload Docker image artifact (fallback)
+      if: steps.publish.outputs.image_source == 'artifact'
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: /tmp/frost-dev.tar
+        retention-days: ${{ inputs.retention_days }}
+
+    - name: Remove temporary fallback archive
+      if: steps.publish.outputs.image_source == 'artifact'
+      shell: bash
+      run: rm -f /tmp/frost-dev.tar
