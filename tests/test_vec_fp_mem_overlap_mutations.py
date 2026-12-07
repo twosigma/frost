@@ -145,13 +145,13 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
     # The AIG engine finds the counterexample, but its witness conversion
     # cannot represent all undefined memory bits in this composition.
     config = proof.read_text(encoding="utf-8")
-    assert config.count("bmc: abc bmc3") == 1
-    assert config.count("bmc: timeout 1800") == 1
+    assert config.count("\nbmc: abc bmc3") == 1
+    assert config.count("\nbmc: timeout 1800") == 1
     count = "~queue: select -assert-count 10 t:$check r:FLAVOR=assert %i"
     assert config.count(count) == 1
-    config = config.replace("bmc: abc bmc3", "bmc: smtbmc boolector")
+    config = config.replace("\nbmc: abc bmc3", "\nbmc: smtbmc boolector")
     config = config.replace(
-        "bmc: timeout 1800", f"bmc: timeout {DROPPED_MASK_TIMEOUT_S}"
+        "\nbmc: timeout 1800", f"\nbmc: timeout {DROPPED_MASK_TIMEOUT_S}"
     )
     config = config.replace(
         count,
