@@ -244,10 +244,11 @@ static void note_error(unsigned long va)
  * A deferred PutM from the L1D hits the line in the L2 and updates tree-PLRU
  * to most recently used; leaving a finished group's initial block Modified in
  * the L1D lets a late PutM re-touch it mid-round and survive the round's
- * colliding pages. L1D_EVICT_BASE differs from DATA_BASE in bits 21 and 22,
- * which fold into hashed L2 index bits 18 (2 MiB) and 19 (4 MiB), above the
- * eight 32 KiB L1D-way steps, so none of these reads collide with DATA_BASE
- * in the L2. */
+ * colliding pages. The top hashed L2 index bit is address bit 18 XOR bit 21
+ * (2 MiB) or bit 19 XOR bit 22 (4 MiB). These reads set bits 21 and 22 and
+ * stay below bit 18, and every set this program's pages use is that of
+ * DATA_BASE + round * PAGE, where all four bits are clear, so none of these
+ * reads collide with the data pages in the L2. */
 static void evict_l1d_block(unsigned long pa)
 {
     uint64_t sink = 0;
