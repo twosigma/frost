@@ -3247,7 +3247,23 @@ module coherence_l1d #(
       p_path_store_occ_mirror :
       assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
 `endif
-  assign path_store_defer = (path_store_nonzero_q && pending_miss_q) || path_store_four_q;
+  // Track recent hit-path hit rate so store-miss load deferral only pauses
+  // early controller lookups while loads are hitting on the hit port.
+  // Streaming miss bursts decay confidence quickly (-3 per miss) and restore
+  // early shadow lookups, while hit bursts (+1 per hit) keep hits off the
+  // controller. Full store-buffer deferral remains unconditional.
+  logic [2:0] path_hit_conf_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) path_hit_conf_q <= 3'd7;
+    else if (s3_valid_q) begin
+      if (path_hit)
+        path_hit_conf_q <= (path_hit_conf_q == 3'd7) ? 3'd7 : path_hit_conf_q + 3'd1;
+      else
+        path_hit_conf_q <= (path_hit_conf_q <= 3'd3) ? 3'd0 : path_hit_conf_q - 3'd3;
+    end
+  end
+  assign path_store_defer =
+      (path_store_nonzero_q && pending_miss_q && path_hit_conf_q[2]) || path_store_four_q;
   assign path_select_owned = path_owned | (path_store_defer ?
       ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
        (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
