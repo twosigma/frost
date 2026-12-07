@@ -651,7 +651,7 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 | `snapshot_prove` | 970 | 2,400 |
 | `prove` | 469 | 1,200 |
 | `owned_prove_32` | 290 | 900 |
-| `snapshot_prove_32` | 732 | 2,400 |
+| `snapshot_prove_32` | 3,980 | 9,000 |
 | `prove_32` | 297 | 1,200 |
 | `cover` | 213 | 600 |
 | `zero_cover` | 182 | 600 |
@@ -660,9 +660,13 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute
 64-byte CI job (`Coherence grant line ownership`) reserves 7,200 seconds for
 its six tasks and 600 for setup: 7,800 seconds, below its 7,920-second budget
-at 80%. The 110-minute 32-byte CI job (`Coherence grant line ownership 32`)
-reserves 4,500 seconds for its three proofs and 600 for setup: 5,100 seconds,
-below its 5,280-second budget at 80%.
+at 80%. The 60-minute 32-byte ownership CI job
+(`Coherence grant line ownership 32`) reserves 2,100 seconds for
+`owned_prove_32` and `prove_32` and 600 for setup: 2,700 seconds, below its
+2,880-second budget at 80%. The 205-minute 32-byte snapshot CI job
+(`Coherence grant line snapshot 32`) reserves 9,000 seconds for
+`snapshot_prove_32` and 600 for setup: 9,600 seconds, below its 9,840-second
+budget at 80%.
 
 The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not
@@ -1427,7 +1431,7 @@ minutes of allowances across `bmc_external`/`cover_external` and
 `bmc_resp_errors`/`cover_resp_errors`), IMSIC 2047 (all seven 2047-ID `imsic`
 tasks, 125 minutes of allowances in a 175-minute job), Memory management (the
 remaining TLB, instruction/data MMU and interrupt-controller tasks, 120, sized
-by its measured plan), two Load queue jobs (Load queue at 275 minutes for
+by its measured plan), two Load queue jobs (Load queue at 290 minutes for
 12 tasks plus the four port-1 AMO mutation checks, and Load queue core and age
 at 250 minutes for 185 minutes of allowances across `bmc_core_config`,
 `cover_core_config`, `bmc_probe_launch` and `bmc_age_order`), Load queue
@@ -1583,7 +1587,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Page table walker | 16 | 13,500 + 600 = 14,100 | 14,112 | 294 |
 | Page table walker external and errors | 4 | 7,560 + 600 = 8,160 | 8,640 | 180 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
-| Load queue | 16 | 12,240 + 600 = 12,840 | 13,200 | 275 |
+| Load queue | 16 | 13,140 + 600 = 13,740 | 13,920 | 290 |
 | Load queue core and age | 4 | 11,100 + 600 = 11,700 | 12,000 | 250 |
 | Line client links (zero and two) | 5 | 13,080 + 600 = 13,680 | 13,920 | 290 |
 | Line client links (four) | 2 | 4,800 + 600 = 5,400 | 5,760 | 120 |
