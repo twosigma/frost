@@ -605,20 +605,13 @@ module if_stage #(
   logic [3:0] stall_cool_q;
   logic fetch_miss_active_q;
 
-  logic early_pred_ret, early_pred_jump, early_pred_strong;
-  logic early_target_halfword, early_target_line_end, eff_ras_top_line_end;
+  logic early_pred_ret, early_pred_jump, early_pred_strong, early_target_halfword;
   assign early_pred_ret = span_btb_valid_q ? span_btb_pending_q.is_return : f1_req_q.btb_is_return;
   assign early_pred_jump = span_btb_valid_q ? span_btb_pending_q.is_jump : f1_req_q.btb_is_jump;
   assign early_pred_strong =
       span_btb_valid_q ? span_btb_pending_q.counter_strong : f1_req_q.btb_strong;
   assign early_target_halfword =
       span_btb_valid_q ? span_btb_pending_q.target[1] : f1_req_q.btb_target[1];
-  assign early_target_line_end = span_btb_valid_q ? (&span_btb_pending_q.target[$clog2(
-      FETCH_LINE_BYTES
-  )-1:2]) : (&f1_req_q.btb_target[$clog2(
-      FETCH_LINE_BYTES
-  )-1:2]);
-  assign eff_ras_top_line_end = eff_ras_nonempty && (&eff_ras_top[$clog2(FETCH_LINE_BYTES)-1:2]);
 
   // Separate early (EX/PD/spanning/collapsed) policy updates from live F0 BTB
   // steering so live BTB hits cross only one mux behind btb_steer_raw.
@@ -723,29 +716,35 @@ module if_stage #(
   // cached class protects jumps, calls, and conditionals unless a
   // strongly-taken word-aligned conditional fires while recent multi-cycle
   // fetch waits are active; cached returns follow the calling path's recovery
-  // state and also retain complete windows for well-predicted line-end
-  // returns while no fetch waits are active. EX call redirects to cached
-  // halfword-aligned targets also retain a complete first window.
+  // state and also retain complete windows for well-predicted returns while
+  // no fetch waits are active. EX call redirects to cached halfword-aligned
+  // targets and cross-tier uncached-to-cached PD call redirects also retain a
+  // complete first window.
   assign early_entry_protect = pc_is_cached ?
       ((early_pred_jump && !early_pred_ret) ||
        (early_pred_ret &&
-        (call_recovery_q ||
-         (early_target_line_end && !early_pred_strong && !fetch_miss_active_q))) ||
+        (call_recovery_q || (!early_pred_strong && !fetch_miss_active_q))) ||
        (!early_pred_jump &&
         (!early_pred_strong || early_target_halfword || !fetch_miss_active_q))) :
       (early_pred_ret || !path_recovery_q);
   assign f0_entry_protect = pc_is_cached ?
       ((btb_is_jump && !btb_is_return_raw) ||
        (btb_is_return_raw &&
-        (call_recovery_q ||
-         (eff_ras_top_line_end && !btb_strong && !fetch_miss_active_q))) ||
+        (call_recovery_q || (!btb_strong && !fetch_miss_active_q))) ||
        (!btb_is_jump &&
         (!btb_strong || btb_target_halfword || !fetch_miss_active_q))) :
       (btb_is_return_raw || !path_recovery_q);
   assign ex_redirect_protect = !i_from_ex_comb.btb_update_call ||
       i_from_ex_comb.btb_update_return ||
       (pc_is_cached && i_from_ex_comb.branch_target_address[1]);
-  assign pd_redirect_protect = !i_pd_redirect_ras_push || i_pd_redirect_ras_pop;
+  // Check only the physical address bits so late PD redirect targets do not
+  // traverse a 64-bit upper-half reduction before o_realign_allowed.
+  logic pd_redirect_target_cached;
+  assign pd_redirect_target_cached = riscv_pkg::pma_cached_ok(
+      XLEN'(i_pd_redirect_target[riscv_pkg::PhysAddrBits-1:0])
+  );
+  assign pd_redirect_protect = !i_pd_redirect_ras_push || i_pd_redirect_ras_pop ||
+      (!pc_is_cached && !i_fetch_translation_active && pd_redirect_target_cached);
   logic f0_btb_steer_now;
   logic [XLEN-1:0] f0_btb_link;
   logic f0_btb_link_cached;

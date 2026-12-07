@@ -4519,10 +4519,8 @@ async def test_cached_stall_clears_miss_detector_and_holds_cooldown(dut: Any) ->
 
 @cocotb.test()
 @cocotb.parametrize(collapsed=(False, True))
-async def test_cached_weak_line_end_return_protection_policy(
-    dut: Any, collapsed: bool
-) -> None:
-    """Cached weak line-end returns protect while idle; interior, miss-active, and strong realign."""
+async def test_cached_weak_return_protection_policy(dut: Any, collapsed: bool) -> None:
+    """Cached weak returns protect while idle (line-end and interior); miss-active and strong realign."""
     region = 0x80000000
     call_end = region + 24
     entry_end = call_end + 4  # offset 28 (line-end)
@@ -4581,8 +4579,16 @@ async def test_cached_weak_line_end_return_protection_policy(
     assert int(dut.pc_realign_allowed.value) == 0
     assert int(dut.o_fetch_need_word1.value) == 1
 
-    # Weak interior cached return with no active fetch waits: realigns.
+    # Weak interior cached return with no active fetch waits: also protects.
     await _redirect_fence(dut, call_int)
+    await _run_call_ret(call_int, ret_int, entry_int)
+    assert int(dut.pc_realign_allowed.value) == 0
+
+    # Weak interior cached return while fetch_miss_active_q=1: realigns.
+    await _drive_fetch_wait_and_redirect(
+        dut, call_int, wait_cycles=3, wait_pc=region + 0x100
+    )
+    assert int(dut.fetch_miss_active_q.value) == 1
     await _run_call_ret(call_int, ret_int, entry_int)
     assert int(dut.pc_realign_allowed.value) == 1
 
@@ -4600,6 +4606,79 @@ async def test_cached_weak_line_end_return_protection_policy(
     assert int(dut.fetch_miss_active_q.value) == 0
     await _run_call_ret(call_end, ret_end, entry_end)
     assert int(dut.pc_realign_allowed.value) == 1
+
+
+@cocotb.test()
+async def test_cross_tier_pd_call_redirect_protection_policy(dut: Any) -> None:
+    """Uncached-to-cached PD pure calls protect; same-tier pure PD calls realign."""
+    cached_src = 0x80000000
+    cached_tgt = cached_src + 28
+    uncached_src = BASE_PC
+    uncached_tgt = uncached_src + 28
+
+    async def _pd_redirect(
+        src: int,
+        tgt: int,
+        *,
+        ras_push: bool,
+        ras_pop: bool,
+        translation_active: bool = False,
+    ) -> None:
+        await _reset_dut(dut, boot_addr=src, enable_bp=True)
+        dut.i_fetch_translation_active.value = int(translation_active)
+        dut.i_pd_redirect.value = 1
+        dut.i_pd_redirect_target.value = tgt
+        dut.i_pd_redirect_ras_push.value = int(ras_push)
+        dut.i_pd_redirect_ras_pop.value = int(ras_pop)
+        dut.i_pd_redirect_ras_link.value = src + 4
+        await _step(dut)
+        dut.i_pd_redirect.value = 0
+        dut.i_pd_redirect_target.value = 0
+        dut.i_pd_redirect_ras_push.value = 0
+        dut.i_pd_redirect_ras_pop.value = 0
+        dut.i_pd_redirect_ras_link.value = 0
+        await _settle()
+        assert int(dut.o_pc.value) == tgt
+
+    # Cross-tier uncached -> cached pure PD call in bare mode: protects.
+    await _pd_redirect(uncached_src, cached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    # Under virtual-address translation, pure PD calls realign even when the
+    # truncated low bits fall in the bare cached range.
+    await _pd_redirect(
+        uncached_src,
+        cached_tgt,
+        ras_push=True,
+        ras_pop=False,
+        translation_active=True,
+    )
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Same-tier uncached -> uncached pure PD call: realigns.
+    await _pd_redirect(uncached_src, uncached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Same-tier cached -> cached pure PD call: realigns.
+    await _pd_redirect(cached_src, cached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Cross-tier cached -> uncached pure PD call: realigns.
+    await _pd_redirect(cached_src, uncached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Non-call and push+pop PD redirects continue to protect.
+    await _pd_redirect(cached_src, cached_tgt, ras_push=False, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+    await _pd_redirect(cached_src, cached_tgt, ras_push=True, ras_pop=True)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
 
 
 @cocotb.test()
