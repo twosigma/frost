@@ -50,7 +50,9 @@
 #define CBO_PAGES_ALIAS 8
 #endif
 /* The marked page needs seven other tags to force replacement in a
- * four-way tree-PLRU set, including a partially occupied initial set. */
+ * four-way tree-PLRU set, including a partially occupied initial set, once
+ * each group drains its initial block from the L1D so deferred PutMs cannot
+ * re-touch an earlier group's L2 way mid-round. */
 _Static_assert(CBO_PAGES_ALIAS >= 2u * CACHE_L2_WAYS,
                "Eviction coverage needs at least eight colliding pages");
 #ifndef CBO_PAGES_ROUNDS
@@ -77,6 +79,7 @@ _Static_assert(CBO_PAGES_ALIAS >= 2u * CACHE_L2_WAYS,
 #define WAY_SPAN (1ul << 20)
 #define DATA_BASE 0x82000000ul
 #define META_BASE 0x83000000ul
+#define L1D_EVICT_BASE 0x83600000ul
 #define DIRTY_PATTERN 0x5EEDF00DCAFE0000ul
 
 #define CAUSE_ECALL_S 9ul
@@ -235,6 +238,36 @@ static void note_error(unsigned long va)
     g_errors = g_errors + 1;
 }
 
+/* Push a 64-byte block's two 32-byte L1D sectors into the L2 before the next
+ * colliding page runs, without touching the block's hashed L2 set.
+ *
+ * A deferred PutM from the L1D hits the line in the L2 and updates tree-PLRU
+ * to most recently used; leaving a finished group's initial block Modified in
+ * the L1D lets a late PutM re-touch it mid-round and survive the round's
+ * colliding pages. L1D_EVICT_BASE differs from DATA_BASE in bits 21 and 22,
+ * which fold into hashed L2 index bits 18 (2 MiB) and 19 (4 MiB), above the
+ * eight 32 KiB L1D-way steps, so none of these reads collide with DATA_BASE
+ * in the L2. */
+static void evict_l1d_block(unsigned long pa)
+{
+    uint64_t sink = 0;
+    unsigned long set_off = pa & (CACHE_L1D_WAY_BYTES - 1ul);
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    for (unsigned long k = 0; k < CACHE_EVICTING_LINES; k++) {
+        unsigned long line = L1D_EVICT_BASE + k * CACHE_L1D_WAY_BYTES + set_off;
+        if (frost_l2_collision_addr(pa, line) == line)
+            note_error(line);
+        sink += cache_touch_line(to_va(line, 0));
+    }
+    for (unsigned long k = 0; k <= CACHE_EVICTING_LINES; k++) {
+        unsigned long line = L1D_EVICT_BASE + k * CACHE_L1D_WAY_BYTES + set_off + 32ul;
+        if (frost_l2_collision_addr(pa, line) == line)
+            note_error(line);
+        sink += cache_touch_line(to_va(line, 0));
+    }
+    __asm__ volatile("" : : "r"(sink) : "memory");
+}
+
 /* The workload: runs in S (translated) or, with CBO_PAGES_MMODE, in M. */
 static void workload(void)
 {
@@ -284,6 +317,7 @@ static void workload(void)
                 for (unsigned long obj = 0; obj < PAGE; obj += CBO_PAGES_OBJ)
                     if (p[obj / 8] != va + obj + CBO_PAGES_OBJ)
                         note_error(va + obj);
+                evict_l1d_block(pa);
                 count++;
                 g_pages = count;
             }
