@@ -186,9 +186,6 @@ jobs:
   # Shared image for all jobs.
   build-docker:
     name: Build Docker Image
-    permissions:
-      contents: read
-      packages: write
     runs-on: ubuntu-26.04
     needs: gate
     if: >-
@@ -196,9 +193,7 @@ jobs:
       (needs.gate.result == 'success' &&
       needs.gate.outputs.full == 'true')) }}
     outputs:
-      tools_id: ${{ steps.image.outputs.tools_id }}
-      image_ref: ${{ steps.image.outputs.image_ref }}
-      image_source: ${{ steps.image.outputs.image_source }}
+      tools_id: ${{ steps.identity.outputs.tools_id }}
       verilator_matrix: ${{ steps.verilator.outputs.matrix }}
       rvv_matrix: ${{ steps.rvv.outputs.matrix }}
       sim_matrix: ${{ steps.models.outputs.sim_matrix }}
@@ -237,20 +232,30 @@ jobs:
             --campaign "$CAMPAIGN" --slice "$SLICE")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
-      # Build frost-dev:latest, compute ci_reuse.py's layer+env content identity,
-      # and publish to GHCR under that tag. Falls back to uploading the tar
-      # artifact if registry publish is not permitted or unavailable.
-      - name: Build and publish Docker image
-        id: image
-        uses: ./.github/actions/frost-image-publish
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build and export Docker image
+        uses: docker/build-push-action@v7.4.0
         with:
-          build_args: |
+          context: .
+          tags: frost-dev:latest
+          build-args: |
             VERILATOR_VERSION=${{ env.VERILATOR_VERSION }}
             YOSYS_VERSION=${{ env.YOSYS_VERSION }}
             SBY_VERSION=${{ env.SBY_VERSION }}
-          artifact_name: frost-docker-image
-          retention_days: ${{ inputs.campaign == 'complete' && !inputs.toggle_coverage && 14 || 1 }}
-          token: ${{ github.token }}
+          outputs: type=docker,dest=/tmp/frost-dev.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The digest of the image's layers and environment. Layers restored
+      # from the build cache keep their digests, so an unchanged image keeps
+      # its identity; reuse keys include it.
+      - name: Compute the image identity
+        id: identity
+        run: |
+          echo "tools_id=$(python3 tests/ci_reuse.py image-id --archive /tmp/frost-dev.tar)" \
+            >> "$GITHUB_OUTPUT"
 
       - name: Group the selected simulations by build configuration
         id: models
@@ -261,16 +266,21 @@ jobs:
           VECTORS: ${{ steps.rvv.outputs.matrix }}
           FROST_SKIP_SUBMODULE_INIT: "1"
         run: |
+          docker load --input /tmp/frost-dev.tar
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_sim_plan.py --full "$FULL" --toggle "$TOGGLE" \
               --event "$EVENT" --vectors "$VECTORS" > sim-plan.txt
           cat sim-plan.txt >> "$GITHUB_OUTPUT"
 
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp/frost-dev.tar
+          retention-days: ${{ inputs.campaign == 'complete' && !inputs.toggle_coverage && 14 || 1 }}
+
   build-sim-models:
     name: Build simulator (${{ matrix.artifact }})
-    permissions:
-      contents: read
-      packages: read
     needs: build-docker
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.build-docker.outputs.sim_matrix != '{}' }}
     runs-on: ubuntu-26.04
@@ -280,15 +290,14 @@ jobs:
       matrix: ${{ fromJSON(needs.build-docker.outputs.sim_matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1
-
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Compute Verilator model cache key
         id: model-cache-key
@@ -363,7 +372,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models]
     if: >-
@@ -384,14 +392,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -506,7 +516,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -553,14 +562,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -615,9 +626,6 @@ jobs:
   # Standalone Ethernet uses the shared image but has no CPU/software dependencies.
   test-net10g:
     name: Ethernet MAC/PCS (cocotb and synthesis)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -631,14 +639,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Run all standalone Ethernet simulations
         timeout-minutes: 15
@@ -678,7 +688,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
     needs: [build-docker, gate, build-sim-models]
@@ -708,14 +717,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -766,7 +777,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -793,14 +803,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -849,7 +861,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -869,14 +880,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -901,7 +914,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -918,14 +930,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -978,7 +992,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -1005,14 +1018,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -1094,7 +1109,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: >-
@@ -1117,14 +1131,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -1317,9 +1333,6 @@ jobs:
   # their hit counts, and each module's coverage, also shown on the job page.
   coverage-report:
     name: Coverage Report
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs:
       - build-docker
@@ -1340,14 +1353,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       # The pattern leaves out coverage-report, which a rerun of this job
       # would otherwise merge into its own inputs.
@@ -1392,9 +1407,6 @@ jobs:
   # partition has a two-hour limit. The matrix sets the limit for each shard.
   test-synthesis:
     name: Yosys Synthesis Check (${{ matrix.shard }})
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -1449,14 +1461,18 @@ jobs:
           key: ${{ steps.cache-name.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ steps.cache-name.outputs.prefix }}
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
+          test "$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)" = \
+            "$FROST_REUSE_TOOLS_ID"
 
       - name: Run synthesis tests
         run: |
@@ -1496,9 +1512,6 @@ jobs:
   # performs full slang elaboration, with two additional RTLIL import checks.
   test-slang-frontend:
     name: SystemVerilog Front End (yosys-slang)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -1507,14 +1520,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Read the RTL with yosys-slang
         env:
@@ -1526,9 +1541,6 @@ jobs:
   # supported PA width, 128 GiB, with the same RTL build setting.
   test-pa-synthesis-width:
     name: PA synthesis aperture (${{ matrix.capacity_log2_bytes }} log2 bytes)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -1557,14 +1569,18 @@ jobs:
           key: ${{ env.REUSE_CACHE }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ env.REUSE_CACHE }}
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
+          test "$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)" = \
+            "$FROST_REUSE_TOOLS_ID"
 
       - name: Synthesize the selected PA-width endpoint
         env:
@@ -1596,9 +1612,6 @@ jobs:
   # records measurements and sources; the fast suite validates every selection.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -1979,15 +1992,20 @@ jobs:
             --expression "$PYTEST_FILTER" --report "$FROST_REUSE_REPORT" \
             --host-keys "$FROST_REUSE_HOST_KEYS"
 
-      - name: Fetch Docker image
+      - name: Download Docker image
         if: steps.plan.outputs.need_image == 'true'
-        uses: ./.github/actions/frost-image-fetch
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        if: steps.plan.outputs.need_image == 'true'
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
+          test "$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)" = \
+            "$FROST_REUSE_TOOLS_ID"
 
       - name: Record the selected tests
         if: steps.plan.outputs.need_image == 'true'
@@ -2036,9 +2054,6 @@ jobs:
   # Run the pinned pre-commit environment in Docker.
   lint:
     name: Lint
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -2056,14 +2071,16 @@ jobs:
             sw/apps/coremark_pro/coremark-pro \
             sw/apps/riscv_tests/riscv-tests
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Run pre-commit hooks
         run: |
@@ -2074,9 +2091,6 @@ jobs:
   # Python/tooling tests only. The runner UID/GID also tests non-root containers.
   test-python:
     name: Fast Python Tests
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -2086,14 +2100,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Run fast Python tests as the host user
         env:
@@ -2119,7 +2135,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -2132,14 +2147,16 @@ jobs:
         run: |
           git submodule update --init --recursive sw/apps/coremark/coremark
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
@@ -2161,7 +2178,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}
@@ -2181,15 +2197,16 @@ jobs:
         run: |
           git submodule update --init --recursive \
             sw/apps/riscv_tests/riscv-tests
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
-        timeout-minutes: 20
+      - uses: actions/download-artifact@v8.0.2
+        timeout-minutes: 15
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+      - name: Load Docker image
+        timeout-minutes: 5
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
         timeout-minutes: 5
@@ -2231,9 +2248,6 @@ jobs:
 
   rvv-campaign-report:
     name: Complete vector campaign results
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, test-rvv]
     if: >-
@@ -2242,14 +2256,14 @@ jobs:
       !inputs.toggle_coverage && inputs.campaign == 'complete' }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
       - uses: actions/download-artifact@v8.0.2
         with:
           pattern: rvv-v*
@@ -2282,9 +2296,6 @@ jobs:
   # single-application invocation.
   test-demo-image:
     name: Demo Docker Image (build and run)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -2297,17 +2308,16 @@ jobs:
         run: |
           git submodule update --init --recursive sw/apps/coremark/coremark
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
 
-      - name: Tag base Docker image
+      - name: Load Docker image
         run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
           docker tag frost-dev:latest frost:latest
 
       - name: Build demo Docker image
@@ -2384,9 +2394,6 @@ jobs:
   # Upload the components for QEMU and board-specific repacking by load_software.py.
   build-frost-linux-mmu:
     name: Build FROST MMU Linux Image (Debian kernel + Buildroot userspace + OpenSBI)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -2401,14 +2408,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       # Cache downloads and ccache entries, keeping OpenSBI output directories
       # and firmware outside the caches. The post-image hook builds firmware.
@@ -2475,9 +2484,6 @@ jobs:
   # against the pinned release before printing its token.
   linux-boot-qemu-mmu:
     name: QEMU MMU Linux Boot (bundled and FROST OpenSBI)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-frost-linux-mmu]
     if: ${{ needs.gate.outputs.full == 'true' }}
@@ -2486,14 +2492,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       - name: Download FROST MMU Linux boot images
         uses: actions/download-artifact@v8.0.2

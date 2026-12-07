@@ -1455,9 +1455,16 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     """build-sim-models restores and saves compiled bundles via actions/cache."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     producer = workflow["jobs"]["build-sim-models"]
-    assert producer["permissions"] == {"contents": "read", "packages": "read"}
+    assert "permissions" not in producer
     steps = producer["steps"]
-    assert any(s.get("uses") == "./.github/actions/frost-image-fetch" for s in steps)
+    assert any(
+        s.get("uses", "").startswith("actions/download-artifact@")
+        and s.get("with") == {"name": "frost-docker-image", "path": "/tmp"}
+        for s in steps
+    )
+    assert any(
+        "docker load --input /tmp/frost-dev.tar" in str(s.get("run", "")) for s in steps
+    )
     restore = next(
         s for s in steps if s.get("uses", "").startswith("actions/cache/restore@")
     )

@@ -2549,10 +2549,7 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
         str(step.get("run", "")) for step in demo_job.get("steps", [])
     )
     assert "sw/apps/coremark/coremark" in demo_cmds
-    assert any(
-        step.get("uses") == "./.github/actions/frost-image-fetch"
-        for step in demo_job.get("steps", [])
-    )
+    assert "docker load --input /tmp/frost-dev.tar" in demo_cmds
     assert "docker tag frost-dev:latest frost:latest" in demo_cmds
     assert "docker build -f demo/Dockerfile -t frost-demo:local ." in demo_cmds
     assert "docker run --rm frost-demo:local --quick" in demo_cmds

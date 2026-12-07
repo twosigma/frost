@@ -2913,20 +2913,6 @@ The AXI bridge unit tests cover all eight power-of-two capacities in CI.
 The standalone `test_ddr_width_config.sv` and `test_ptw_high_addr.sv`
 harnesses are not registered with the test runners or invoked by CI.
 
-The shared CI container image (`frost-dev:latest`) is built once per workflow
-run via `.github/actions/frost-image-publish` and `tests/ci_image.py`, tagged
-with the layer-and-environment content identity computed by
-`tests/ci_reuse.py` (`image-<sha256>`), and published to GitHub Container
-Registry (`ghcr.io/<repository>/frost-dev:<tools_id>`). The publish step also
-saves `/tmp/frost-dev.tar` and uploads it as a backup workflow artifact so that
-both publish failures (such as read-only fork tokens or disabled packages) and
-consumer GHCR pull or identity-check failures fall back automatically to the
-tar artifact without failing the run. Every consumer job in `ci.yml`,
-`asic.yml`, and `yosys-equivalence.yml` uses `.github/actions/frost-image-fetch`
-to pull from `ghcr.io` (downloading and loading the fallback artifact only when
-`image_source` is `artifact` or the GHCR pull/verification fails) and verify
-the loaded image's `tools_id`.
-
 The Build simulator jobs compile the Verilator configurations used more than
 once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
@@ -3261,9 +3247,8 @@ computes a key for each one, a SHA-256 over:
 - `tests/conftest.py`, the pytest settings in `pyproject.toml`, other pytest
   configuration files (present or absent), and `scripts/frost.py`;
 - the identity of the tool image (a digest of its layers and environment,
-  which the image build job computes and tags on `ghcr.io`, and each job checks
-  after pulling or loading the image), a schema version and a salt constant in
-  `tests/ci_reuse.py`.
+  which the image build job computes and each job checks after loading the
+  image), a schema version and a salt constant in `tests/ci_reuse.py`.
 
 A `[files]` entry must be one relative path to a file in the repository, and
 a synthesis source or include directory must lie in the repository or the

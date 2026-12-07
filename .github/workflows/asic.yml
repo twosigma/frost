@@ -100,33 +100,37 @@ jobs:
   # The frost image that prepares the sources for the flow.
   build-docker:
     name: Build Docker Image (ASIC Flow)
-    permissions:
-      contents: read
-      packages: write
     runs-on: ubuntu-26.04
     needs: gate
     if: ${{ needs.gate.outputs.run == 'true' }}
-    outputs:
-      tools_id: ${{ steps.image.outputs.tools_id }}
-      image_ref: ${{ steps.image.outputs.image_ref }}
-      image_source: ${{ steps.image.outputs.image_source }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
-      - name: Build and publish Docker image
-        id: image
-        uses: ./.github/actions/frost-image-publish
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build and export Docker image
+        uses: docker/build-push-action@v7.4.0
         with:
-          build_args: |
+          context: .
+          tags: frost-dev:latest
+          build-args: |
             VERILATOR_VERSION=${{ env.VERILATOR_VERSION }}
             YOSYS_VERSION=${{ env.YOSYS_VERSION }}
             SBY_VERSION=${{ env.SBY_VERSION }}
-          artifact_name: frost-docker-image
-          retention_days: "1"
-          token: ${{ github.token }}
+          outputs: type=docker,dest=/tmp/frost-dev.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp/frost-dev.tar
+          retention-days: 1
 
   # Synthesis and floorplanning in OpenROAD-flow-scripts on Nangate45, with
   # the RAM wrappers' memories as the OpenRAM SRAM macros in asic/sram and
@@ -152,21 +156,17 @@ jobs:
   #
   # Every step has a time limit of its own. The existing setup steps' limits
   # are at least three times their earlier measured maxima (2.75 minutes
-  # at most); swap setup gets five minutes of its own, and image fetch gets
-  # ten minutes to cover either a GHCR pull or the fallback archive load. The
-  # run step keeps 265 minutes: the longest of the recent passing steps was
-  # 200m25s (job 142624736508), leaving 64m35s, about 32%, for swapping and
-  # other growth. Heavier swapping has not yet been measured. The steps after
-  # the run take seconds. The job's 315 minutes are the sum of the steps'
-  # limits plus four for the runner's own setup and completion.
+  # at most); swap setup gets five minutes of its own. The run step keeps
+  # 265 minutes: the longest of the recent passing steps was 200m25s (job
+  # 142624736508), leaving 64m35s, about 32%, for swapping and other growth.
+  # Heavier swapping has not yet been measured. The steps after the run
+  # take seconds. The job's 320 minutes are the sum of the steps' limits
+  # plus four for the runner's own setup and completion.
   asic-flow-synth:
     name: ASIC Flow (synthesis and floorplan)
-    permissions:
-      contents: read
-      packages: read
     runs-on: ubuntu-26.04
     needs: build-docker
-    timeout-minutes: 315
+    timeout-minutes: 320
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -194,15 +194,18 @@ jobs:
           free -h
           df -h / /mnt
 
-      - name: Fetch Docker image
-        uses: ./.github/actions/frost-image-fetch
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
         timeout-minutes: 10
         with:
-          image_source: ${{ needs.build-docker.outputs.image_source }}
-          image_ref: ${{ needs.build-docker.outputs.image_ref }}
-          tools_id: ${{ needs.build-docker.outputs.tools_id }}
-          artifact_name: frost-docker-image
-          token: ${{ github.token }}
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        timeout-minutes: 5
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
 
       # The runner stops a step at its time limit, or when the run is
       # canceled, by signaling the step's process. exec makes that process

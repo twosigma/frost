@@ -244,12 +244,12 @@ def test_asic_workflow_gate_runs_the_flow_for_the_run_asic_label(
 
 
 # The longest that each setup step took in four earlier runs of the job, in
-# seconds; each step's limit is at least three times that. Fetch Docker image
-# combines the earlier download (98s) and load (49s) fallback steps (147s).
+# seconds; each step's limit is at least three times that.
 MEASURED_SETUP_SECONDS = {
     "Checkout repository": 5,
     "Free disk space": 165,
-    "Fetch Docker image": 147,
+    "Download Docker image": 98,
+    "Load Docker image": 49,
 }
 
 
@@ -267,14 +267,14 @@ def test_asic_workflow_runs_one_flow_job_within_its_limits() -> None:
         "Checkout repository",
         "Free disk space",
         "Enable swap",
-        "Fetch Docker image",
+        "Download Docker image",
+        "Load Docker image",
         "Run synthesis and floorplanning",
         "Remove the flow's containers",
         "Show disk and memory use",
         "Publish the summary",
         "Upload logs and reports",
     ]
-    assert steps["Fetch Docker image"]["uses"] == "./.github/actions/frost-image-fetch"
     run = steps["Run synthesis and floorplanning"]
     assert " ".join(str(run["run"]).replace("\\\n", " ").split()) == (
         "exec ./asic/orfs.py run --frost-image frost-dev:latest --target floorplan "
