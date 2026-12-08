@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ultra_fast_d_bmc]": {
+    "seconds": 516.23,
+    "source": "local-home-fast-d-covers",
+    "memory_peak_bytes": 759619584
+  }
+}
