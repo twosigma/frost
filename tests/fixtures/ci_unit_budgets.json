@@ -63,7 +63,7 @@
     "cdc_mailbox": 15,
     "cdc_reset_pair": 14,
     "cdc_reset_pair_waves": 16,
-    "coherence_array_nru_hit_port": 16,
+    "coherence_array_nru_hit_port": 18,
     "coherence_array_reset_bram_fast": 15,
     "coherence_array_reset_bram_sweep": 15,
     "coherence_array_reset_uram_fast": 16,
@@ -98,7 +98,7 @@
     "coherence_full_line_misses": 64,
     "coherence_full_line_misses_link1": 70,
     "coherence_full_line_pressure": 63,
-    "coherence_full_line_pressure_link1": 70,
+    "coherence_full_line_pressure_link1": 83,
     "coherence_home": 112,
     "coherence_home_array": 17,
     "coherence_home_array_bram": 16,
@@ -506,11 +506,27 @@
         "vec_engine_split_v512": 49.313
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "source": "local-insertion-sampling",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cache/test_coherence_full_line.py": "e6b114da6fbbd48351008ecbc77cdb654d51ddd72dd2f121a06c22af2917c220",
+        "verif/cocotb_tests/cache/test_coherence_nru_port.py": "f4b998be233c1c00ebfb6d7773dbd6542b9e3d3f323b70eeee76fd2ce80daa1a"
+      },
+      "description": "Clean-build cocotb invocations in the pinned frost image on 2026-12-04, including the independent partial-block and idle-gap insertion checks. Existing larger planning values are retained.",
+      "measured_seconds": {
+        "coherence_full_line_misses": 63,
+        "coherence_full_line_pressure": 59,
+        "coherence_full_line_equal_lines": 60,
+        "coherence_full_line_misses_link1": 63,
+        "coherence_full_line_pressure_link1": 83,
+        "coherence_array_nru_hit_port": 18
+      }
     }
   ],
   "shard_planned_seconds": {
-    "Unit Tests A": 6801,
-    "Unit Tests B": 7232,
+    "Unit Tests A": 6802,
+    "Unit Tests B": 7239,
     "Unit Tests C": 6496
   },
   "parallel_benchmark": {

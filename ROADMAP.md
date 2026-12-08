@@ -205,9 +205,8 @@ them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
 Planned: `-keepdc` in those files, re-measured.
 `rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
 runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
-covers, `coherence_sc_wa.sby`'s covers and the grant history's pending cover
-run `abc` and `opt -keepdc -mux_bool -fine`, which merges equal multiplexer
-output bits;
+covers and `coherence_sc_wa.sby`'s covers run `abc` and
+`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
 the load-queue capture checks run `abc` after cutting every flip-flop; and
 the AXI bridge's partitions map their assertions with a file of their own. In
 files named above, the L1D conflict proofs run `opt -full` and `sat` after

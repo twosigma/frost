@@ -39,7 +39,7 @@
 #define NUM_CMP 7
 /* Windows differ by the CSR instructions at their ends and the HPM
  * counters' extra routing register. */
-#define TOLERANCE 64u
+#define TOLERANCE 16u
 
 #define csr_read_num(num)                                                                          \
     ({                                                                                             \

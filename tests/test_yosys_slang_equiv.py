@@ -19,6 +19,7 @@ import json
 import math
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from test_yosys_equivalence import (
     FRONTEND_EQUIV_SECONDS,
     FRONTEND_SAT_SECONDS,
     SECOND_STAGE_SECONDS,
+    SECOND_STAGE_WORD_SECONDS,
     UnsupportedModelError,
     abstract_memories,
     canonical_memory_ports,
@@ -570,6 +572,23 @@ def test_frontend_process_limits_have_measured_margin() -> None:
         assert limits[record["phase"]] * 5 >= seconds * 11, name
         if peak := record.get("yosys_peak_mb"):
             assert peak * 1024**2 < MEMORY_LIMIT_BYTES, name
+        source_meta = fixture["sources"][record["source"]]
+        artifacts = record.get("artifacts") or (
+            [record["artifact"]] if "artifact" in record else []
+        )
+        assert artifacts, name
+        if "view" in source_meta or "views" in source_meta:
+            allowed_views = (
+                {source_meta["view"]}
+                if "view" in source_meta
+                else set(source_meta.get("views", ()))
+                | set(source_meta.get("partial_views", ()))
+            )
+            assert all(Path(a).parts[0] in allowed_views for a in artifacts), name
+        if record["phase"] == "second_stage" and seconds > SECOND_STAGE_WORD_SECONDS:
+            assert any(a.endswith("/sat_second.log") for a in artifacts), name
+            assert any(a.endswith("/sat_bitlevel.log") for a in artifacts), name
+    assert {"largest_second_stage_memory", "largest_lowering"} <= measurements.keys()
 
 
 def test_filename_conversion_preserves_initialization_and_logic(tmp_path: Path) -> None:
@@ -1852,3 +1871,196 @@ def test_unaligned_memory_ports_retry_with_mapping(tmp_path: Path, fault: str) -
     # The first attempt abstracted the memory and found its ports paired wrongly.
     first = tmp_path / (module + ".abstracted")
     assert (first / "counterexample.json").exists()
+
+
+@pytest.mark.synthesis
+def test_load_cut_checks_mapped_netlist_once(tmp_path: Path) -> None:
+    """Run check -assert once after lowering instead of duplicating it before memory_share."""
+    module = "check_once"
+    source = "module check_once(input logic a, output logic y);\n  assign y = a;\nendmodule\n"
+    elaborate_pair(tmp_path, module, {"slang": source, "native": source})
+    prove(tmp_path, module, partitioned=True)
+    for frontend in ("slang", "native"):
+        commands = (tmp_path / module / f"map_{frontend}.ys").read_text().splitlines()
+        assert commands.count("check -assert") == 1
+        assert commands[-2] == "check -assert"
+
+
+def test_unpack_memories_ignores_synthesized_cells() -> None:
+    """Do not let a synthesized $bmux unpack a memory whose RD_DATA feeds WR_DATA."""
+    module = packed_memory_module(gated=False)
+    dst_ram = module["cells"]["ram"]
+    mid_bits = list(range(200, 208))
+    src_en = list(range(208, 216))
+    dst_ram["connections"]["WR_DATA"] = mid_bits
+    src_ports = module["ports"]
+    # Reorder cells so dst_ram is unpacked before src_ram is visited.
+    reordered = {
+        "read": module["cells"]["read"],
+        "slot": module["cells"]["slot"],
+        "src_slot": {
+            "hide_name": 1,
+            "type": "$demux",
+            "parameters": dict(module["cells"]["slot"]["parameters"]),
+            "attributes": {},
+            "port_directions": {"A": "input", "S": "input", "Y": "output"},
+            "connections": {
+                "A": src_ports["en"]["bits"],
+                "S": src_ports["ws"]["bits"],
+                "Y": src_en,
+            },
+        },
+        "ram": dst_ram,
+        "src_ram": {
+            "hide_name": 1,
+            "type": "$mem_v2",
+            "parameters": {
+                **dst_ram["parameters"],
+                "MEMID": "\\src_ram",
+            },
+            "attributes": {},
+            "port_directions": {"RD_DATA": "output"},
+            "connections": {
+                "RD_ADDR": src_ports["ra"]["bits"],
+                "RD_DATA": mid_bits,
+                "RD_EN": ["1"],
+                "RD_CLK": ["x"],
+                "RD_ARST": ["0"],
+                "RD_SRST": ["0"],
+                "WR_ADDR": src_ports["wa"]["bits"],
+                "WR_DATA": src_ports["wd"]["bits"],
+                "WR_EN": src_en,
+                "WR_CLK": src_ports["clk"]["bits"],
+            },
+        },
+    }
+    module["cells"] = reordered
+    assert unpack_memories(module) == 1
+    assert int(module["cells"]["src_ram"]["parameters"]["WIDTH"], 2) == 8
+    assert any(
+        name.startswith("$frost_unpack$") and cell["type"] == "$bmux"
+        for name, cell in module["cells"].items()
+    )
+
+
+def test_run_yosys_fails_when_deadline_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not grant 1 s to run_yosys when DEADLINE has already passed."""
+    monkeypatch.setattr(equivalence, "DEADLINE", time.monotonic() - 1.0)
+    with pytest.raises(pytest.fail.Exception, match="deadline"):
+        run_yosys(tmp_path, "expired", ["help"], tmp_path, 60)
+    log = (tmp_path / "expired.log").read_text()
+    assert "deadline" in log.lower()
+    assert "End of script." not in log
+
+
+@pytest.mark.synthesis
+def test_retry_stops_when_prove_deadline_elapsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not launch a partitioned retry once PROVE_SECONDS has already elapsed."""
+    module = "order"
+    elaborate_pair(
+        tmp_path, module, {"slang": PORT_ORDER_SOURCE, "native": PORT_ORDER_SOURCE}
+    )
+    monkeypatch.setattr(equivalence, "PROVE_SECONDS", 0)
+    with pytest.raises(pytest.fail.Exception):
+        prove(tmp_path, module, partitioned=True)
+    assert not (tmp_path / (module + ".abstracted")).exists()
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("cell_kind", ["div", "shiftx", "pmux"])
+@pytest.mark.parametrize("fault", ["none", "defined_vs_x", "value"])
+def test_second_stage_rejects_mismatches_with_x_producing_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cell_kind: str,
+    fault: str,
+) -> None:
+    """Cells outside UNDEFINED_OBSERVERS that can produce x cannot hide a mismatch.
+
+    $div (division by zero), $shiftx (out-of-range slice), and $pmux
+    (overlapping parallel_case selects) are monotonic under Yosys xprop, so
+    second-stage refinement remains sound: equivalent cuts pass while both
+    value mismatches and gate-x vs gold-defined cases fail.
+    """
+    module = f"xcell_{cell_kind}"
+    if cell_kind == "div":
+        base = (
+            "module xcell_div(input logic [1:0] sel, input logic [3:0] a, b, "
+            "output logic [3:0] y);\n"
+            "  assign y = a / b;\n"
+            "endmodule\n"
+        )
+        gold_src = (
+            base.replace("a / b", "(b == 4'd0) ? 4'd0 : (a / b)")
+            if fault == "defined_vs_x"
+            else base
+        )
+        gate_src = base.replace("a / b", "(a / b) ^ 4'h1") if fault == "value" else base
+    elif cell_kind == "shiftx":
+        base = (
+            "module xcell_shiftx(input logic [1:0] sel, input logic [3:0] a, b, "
+            "output logic [3:0] y);\n"
+            "  assign y = a[sel +: 4];\n"
+            "endmodule\n"
+        )
+        gold_src = (
+            base.replace("a[sel +: 4]", "(sel == 2'd0) ? a : 4'h0")
+            if fault == "defined_vs_x"
+            else base
+        )
+        gate_src = (
+            base.replace("a[sel +: 4]", "a[sel +: 4] ^ 4'h1")
+            if fault == "value"
+            else base
+        )
+    else:
+        base = (
+            "module xcell_pmux(input logic [1:0] sel, input logic [3:0] a, b, "
+            "output logic [3:0] y);\n"
+            "  always_comb begin\n"
+            "    y = 4'h0;\n"
+            "    (* parallel_case *)\n"
+            "    case (1'b1)\n"
+            "      sel[0]: y = a;\n"
+            "      sel[1]: y = b;\n"
+            "    endcase\n"
+            "  end\n"
+            "endmodule\n"
+        )
+        gold_src = (
+            "module xcell_pmux(input logic [1:0] sel, input logic [3:0] a, b, "
+            "output logic [3:0] y);\n"
+            "  always_comb begin\n"
+            "    if (sel[0]) y = a;\n"
+            "    else if (sel[1]) y = b;\n"
+            "    else y = 4'h0;\n"
+            "  end\n"
+            "endmodule\n"
+            if fault == "defined_vs_x"
+            else base
+        )
+        gate_src = (
+            base.replace("sel[1]: y = b;", "sel[1]: y = ~b;")
+            if fault == "value"
+            else base
+        )
+    elaborate_pair(tmp_path, module, {"slang": gold_src, "native": gate_src})
+    monkeypatch.setattr(equivalence, "FRONTEND_EQUIV_SECONDS", 0)
+    monkeypatch.setattr(equivalence, "FRONTEND_SAT_SECONDS", 0)
+    if fault == "none":
+        prove(tmp_path, module, partitioned=True)
+    else:
+        with pytest.raises(pytest.fail.Exception, match="unproven.*second-stage"):
+            prove(tmp_path, module, partitioned=True)
+        assert (tmp_path / module / "counterexample.json").exists()
+    second_ys = (tmp_path / module / "sat_second.ys").read_text()
+    assert "setundef -zero gate_refined" in second_ys
+    gate_model = json.loads((tmp_path / module / "native.json").read_text())["modules"][
+        "frost_equiv_cut"
+    ]
+    assert any(cell["type"] == f"${cell_kind}" for cell in gate_model["cells"].values())
+    assert f"${cell_kind}" not in equivalence.UNDEFINED_OBSERVERS

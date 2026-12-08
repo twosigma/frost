@@ -1,0 +1,11 @@
+{
+  "local-fetch-direct-capture-proof": {
+    "description": "Successful pytest call duration for fetch_shadow_capture_prove_direct in the pinned frost image on 2026-12-06, with two active containers and no reuse markers.",
+    "sby_sha256": {
+      "fetch_shadow_capture": "17698473d013893c8521532cf7e1416e5557ce6e57ddca493dc5ae0cd6c01503"
+    },
+    "rtl_sha256": {
+      "hw/rtl/cpu_and_mem/fetch_provider.sv": "9bd5a7dc18c00410ff05c3375b95c6549f366bf47cc3546b72e881aafce5cffc"
+    }
+  }
+}

@@ -34,7 +34,8 @@ module coherence_read_stream #(
     output logic [ADDR_WIDTH-1:0] o_addr,
     output logic o_confirmed,
     output logic [ADDR_WIDTH-1:0] o_frontier,
-    output logic o_replace
+    output logic o_replace,
+    output logic o_hit_step
 );
   logic seeded_q, pair_seen_q, confirmed_q;
   logic [ADDR_WIDTH-1:12] page_q;
@@ -50,7 +51,8 @@ module coherence_read_stream #(
   assign advance = i_demand_valid && adjacent && (confirmed_q || i_demand_miss);
   assign hit_adjacent = seeded_q && i_hit_addr[ADDR_WIDTH-1:12] == page_q &&
       {1'b0, i_hit_addr[11:5]} == {1'b0, frontier_q} + 8'd1;
-  assign hit_advance = i_hit_valid && !i_demand_valid && confirmed_q && hit_adjacent;
+  assign o_hit_step = i_hit_valid && confirmed_q && hit_adjacent;
+  assign hit_advance = o_hit_step && !i_demand_valid;
   assign step = advance || hit_advance;
   assign step_addr = advance ? i_demand_addr : i_hit_addr;
   assign o_replace = i_demand_valid && i_demand_miss && !same_sector && !adjacent;
