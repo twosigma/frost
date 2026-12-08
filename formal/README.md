@@ -1331,30 +1331,31 @@ peaks are container kernel memory peaks in decimal GB.
 
 | History prefix | Cover step | Cover seconds | BMC seconds | Cover / BMC peak GB | Cover / BMC allowances |
 | --- | --- | --- | --- | --- | --- |
-| `pair` | 185 | 58 | 138 | 0.83 / 4.13 | 600 / 1,800 |
-| `upper_zero` | 99 | 57 | 112 | 0.84 / 2.53 | 600 / 1,800 |
-| `arrival` | 212 | 57 | 103 | 0.84 / 2.53 | 600 / 1,800 |
-| `attached` | 129 | 54 | 102 | 0.84 / 2.49 | 600 / 1,800 |
-| `snapshot` | 177 | 55 | 106 | 0.83 / 3.25 | 600 / 1,800 |
-| `writeback` | 152 | 50 | 108 | 0.79 / 2.56 | 600 / 1,800 |
-| `pending` | 221 | 85 | 130 | 1.18 / 3.62 | 1,800 / 1,800 |
-| `lr` | 46 | 45 | 92 | 0.79 / 2.48 | 600 / 1,800 |
-| `amo` | 75 | 47 | 96 | 0.81 / 2.58 | 600 / 1,800 |
-| `withdraw_s0` | 186 | 58 | 106 | 1.02 / 3.16 | 1,200 / 1,800 |
-| `withdraw_s2` | 226 | 73 | 124 | 1.11 / 3.64 | 1,200 / 1,800 |
-| `matrix_w1_l32_s0` | 197 | 52 | 180 | 0.63 / 7.35 | 1,800 / 1,800 |
-| `matrix_w1_l32_s2` | 242 | 67 | 204 | 0.98 / 8.24 | 1,800 / 1,800 |
-| `matrix_w1_l64_s2` | 229 | 84 | 226 | 1.01 / 10.50 | 1,800 / 1,800 |
-| `matrix_w4_l32_s0` | 320 | 68 | 206 | 0.78 / 7.62 | 1,800 / 1,800 |
-| `matrix_w4_l32_s2` | 389 | 98 | 244 | 1.47 / 8.50 | 1,800 / 1,800 |
-| `matrix_w4_l64_s0` | 308 | 72 | 226 | 0.87 / 8.23 | 1,800 / 1,800 |
-| `matrix_w4_l64_s2` | 376 | 88 | 267 | 1.53 / 10.75 | 1,800 / 1,800 |
+| `pair` | 185 | 62 | 139 | 1.04 / 4.51 | 600 / 1,800 |
+| `upper_zero` | 99 | 49 | 104 | 0.97 / 3.31 | 600 / 1,800 |
+| `arrival` | 212 | 58 | 106 | 0.97 / 3.35 | 600 / 1,800 |
+| `attached` | 129 | 56 | 117 | 0.98 / 3.33 | 600 / 1,800 |
+| `snapshot` | 177 | 62 | 110 | 0.98 / 3.65 | 600 / 1,800 |
+| `writeback` | 152 | 56 | 106 | 0.97 / 3.34 | 600 / 1,800 |
+| `pending` | 221 | 69 | 119 | 1.30 / 3.61 | 1,800 / 1,800 |
+| `lr` | 46 | 45 | 106 | 1.00 / 3.31 | 600 / 1,800 |
+| `amo` | 75 | 45 | 98 | 1.00 / 3.36 | 600 / 1,800 |
+| `withdraw_s0` | 186 | 60 | 109 | 1.23 / 3.48 | 1,200 / 1,800 |
+| `withdraw_s2` | 226 | 72 | 125 | 1.24 / 4.00 | 1,200 / 1,800 |
+| `matrix_w1_l32_s0` | 197 | 52 | 176 | 0.78 / 7.85 | 1,800 / 1,800 |
+| `matrix_w1_l32_s2` | 242 | 65 | 214 | 0.95 / 10.43 | 1,800 / 1,800 |
+| `matrix_w1_l64_s2` | 229 | 71 | 229 | 1.19 / 11.25 | 1,800 / 1,800 |
+| `matrix_w4_l32_s0` | 320 | 82 | 196 | 0.80 / 8.14 | 1,800 / 1,800 |
+| `matrix_w4_l32_s2` | 389 | 98 | 216 | 1.45 / 10.69 | 1,800 / 1,800 |
+| `matrix_w4_l64_s0` | 308 | 77 | 219 | 1.14 / 10.57 | 1,800 / 1,800 |
+| `matrix_w4_l64_s2` | 376 | 95 | 240 | 1.62 / 11.50 | 1,800 / 1,800 |
 
 Every cover reaches its complete history, and every paired byte check passes.
 The allowances exceed 2.2 times the measured runner durations. All thirty-six
 tasks bit-blast word-level cells with `techmap` and `opt -fast -keepdc` before
 export, keeping the entire target within `DONT_CARE_SAFE` and every task under
-12 GB, and the bounded histories use ABC `dc2` compaction before `bmc3 -g`.
+12 GB (`11.50 GB` / `10.71 GiB` peak on `matrix_w4_l64_s2_bmc`), and the
+bounded histories use plain `abc bmc3`.
 
 | CI job | Tasks | Allowances + setup seconds | 80% job budget seconds |
 | --- | --- | --- | --- |

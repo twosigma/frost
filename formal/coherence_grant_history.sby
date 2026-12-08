@@ -71,10 +71,7 @@ matrix_w4_l64_s2_bmc: depth 800
 
 [engines]
 covers: btor btormc
-# With four home fills and completions, the four-way 64-byte-line BMC peaked
-# at 18.1 GiB on the plain engine and 3.6 GiB with dc2 and Glucose, which
-# keep the transition relation, inputs, assertions and depth.
-safety: abc dc2; bmc3 -g
+safety: abc bmc3
 
 [script]
 pair_cover: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=0 -GCOVER_MODE=1 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
