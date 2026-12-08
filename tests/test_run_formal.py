@@ -10232,6 +10232,7 @@ class TwinComparison:
     opt_clean_purge: bool = False
     pre_initialized_nets: int = 0
     initialized_nets: int = 0
+    unset_init_wires: tuple[str, ...] = ()
     delete_after_copy: bool = False
     equiv_struct: bool = False
     gold_post_open: tuple[str, ...] = ()
@@ -10307,6 +10308,12 @@ RS_TWIN_SOURCES = (
     "riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv "
     "rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv "
     "coherent_rs_payload_store.sv reservation_station.sv"
+)
+RS_UNSET_INIT_WIRES = (
+    "reservation_station/w:stage2_op",
+    "reservation_station/w:stage2_branch_op",
+    "reservation_station/w:gen_issue2.stage2b_op",
+    "reservation_station/w:gen_issue2.stage2b_branch_op",
 )
 RS_TWIN_INDEXED_PARAMS = (
     "chparam -set PREPARE_ISSUE_CONTROLS 1 -set TAG_INDEXED_BRANCH_PAYLOAD 1 "
@@ -10866,6 +10873,7 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
         pre_initialized_nets=18,
         initialized_nets=139,
+        unset_init_wires=RS_UNSET_INIT_WIRES,
     ),
     ("id_stage_kill_equiv", "id_kill_equiv"): TwinComparison(
         primitive_points=None,
@@ -10918,6 +10926,7 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
         pre_initialized_nets=34,
         initialized_nets=181,
+        unset_init_wires=RS_UNSET_INIT_WIRES,
         equiv_struct=True,
         gold_post_flatten=(
             "delete reservation_station/w:i_issue_cdb_tag_bank "
@@ -10957,6 +10966,7 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
         pre_initialized_nets=34,
         initialized_nets=181,
+        unset_init_wires=RS_UNSET_INIT_WIRES,
         equiv_struct=True,
         gold_post_flatten=(
             "delete reservation_station/w:i_issue_cdb_tag_bank "
@@ -11108,6 +11118,8 @@ def twin_form_commands(spec: TwinComparison, form: str) -> list[str]:
             "script free_undefined.ys",
         ]
     )
+    if spec.unset_init_wires:
+        commands.append(f"setattr -unset init {' '.join(spec.unset_init_wires)}")
     if spec.pre_initialized_nets:
         commands.extend(
             [
@@ -11196,11 +11208,18 @@ def check_twin_forms(
             "or no clock for zero registers"
         )
     actual = iter(commands)
+    allowed_unset_init = (
+        f"setattr -unset init {' '.join(spec.unset_init_wires)}"
+        if spec.unset_init_wires
+        else None
+    )
     for form in ("gold", "gate"):
         arm = []
         for command in actual:
-            if command.startswith("setattr ") and re.search(
-                r" -(?:un)?set init(?: |$)", command
+            if (
+                command.startswith("setattr ")
+                and re.search(r" -(?:un)?set init(?: |$)", command)
+                and command != allowed_unset_init
             ):
                 raise sby_config.ConfigError(
                     f"{target}:{task}: {form} form cannot change initial values with {command!r}"
@@ -11522,6 +11541,48 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         match=r"pm_mode_select:bmc_ddr36: define inputs differ.*BYTES=36.*BYTES=35",
     ):
         runner.run_formal(target, task)
+
+
+def test_home_control_ultra_fast_d_bmc_parameters() -> None:
+    """Require -GULTRA=1, fast-D parameters, and the 745-assert pin on coh_home_control_ultra_fast_d_bmc."""
+    root = Path(__file__).resolve().parents[1]
+    sby = root / FORMAL_DIR / "coherence_home.sby"
+    text = sby.read_text()
+
+    def check(config: str) -> None:
+        source = sby_config.read_source(sby, config)
+        ultra_script = [
+            " ".join(cmd)
+            for cmd in source.task("coh_home_control_ultra_fast_d_bmc").commands(
+                sby.parent
+            )
+        ]
+        ultra_read = next(
+            line for line in ultra_script if line.startswith("read_slang ")
+        )
+        ultra_tokens = ultra_read.split()
+        assert "-GULTRA=1" in ultra_tokens, (
+            "coherence_home:coh_home_control_ultra_fast_d_bmc must pass -GULTRA=1 "
+            f"to read_slang; got {ultra_read!r}"
+        )
+        for param in ("-GPREFETCH_RESERVE=0", "-GFAST_TAG_LAUNCH=1", "-GFAST_D=1"):
+            assert param in ultra_tokens, (
+                f"coherence_home:coh_home_control_ultra_fast_d_bmc must pass {param} "
+                f"to read_slang; got {ultra_read!r}"
+            )
+        assert "select -assert-count 745 t:$check r:FLAVOR=assert %i" in ultra_script
+
+    check(text)
+    dropped = re.sub(
+        r"^(fast_d_ultra_slang:.*?) -GULTRA=1\b",
+        r"\1",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    assert dropped != text
+    with pytest.raises(AssertionError, match=r"-GULTRA=1"):
+        check(dropped)
 
 
 @pytest.mark.parametrize(("target", "task"), TWIN_COMPARISONS)

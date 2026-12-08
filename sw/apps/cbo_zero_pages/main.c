@@ -260,7 +260,7 @@ static void evict_l1d_block(unsigned long pa)
             note_error(line);
         sink += cache_touch_line(to_va(line, 0));
     }
-    for (unsigned long k = 0; k <= CACHE_EVICTING_LINES; k++) {
+    for (unsigned long k = 0; k < CACHE_EVICTING_LINES; k++) {
         unsigned long line = L1D_EVICT_BASE + k * CACHE_L1D_WAY_BYTES + set_off + 32ul;
         if (frost_l2_collision_addr(pa, line) == line)
             note_error(line);
