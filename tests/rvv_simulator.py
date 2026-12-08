@@ -34,6 +34,7 @@ NATIVE_INPUTS = (
     "sim/native/frost_native.vlt",
     "sim/native/main.cpp",
     "sim/sim_assertions.cpp",
+    "sim/fix_verilator_mtask_ids.py",
 )
 
 
