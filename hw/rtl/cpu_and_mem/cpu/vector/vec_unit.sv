@@ -610,8 +610,10 @@ module vec_unit #(
     logic [SegW-1:0] seg1;
     logic [31:0] mask;
   } vmem_desc_t;
-  vmem_data_t vmem_data_q[2];
   vmem_data_t vmem_head_data, vmem_tail_data, desc_launch_data;
+  // Plain vectors: native Yosys drops the array dimension of a variable
+  // declared with a packed struct type.
+  logic [$bits(vmem_head_data)-1:0] vmem_data_q[2];
   vmem_ctrl_t vmem_head_ctrl_q, vmem_tail_ctrl_q, desc_launch_ctrl;
   vmem_desc_t vmem_head_q, vmem_tail_q;
   (* max_fanout = 64 *)logic vmem_rd_q;
