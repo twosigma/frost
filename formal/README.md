@@ -1953,7 +1953,12 @@ its declared pre-flattening count of initialized nets (zero for modules without
 initialized RAMs). Before the register cut it checks its declared post-mapping
 count of initialized nets, rejects unsupported state cells and checks its
 declared register count. Commands that remove or overwrite initialization are
-forbidden. Most targets reject explicit register initializers in either form;
+forbidden, except where a comparison explicitly declares `unset_init_wires`
+(used by `reservation_station_twin` and `rs_issue_tag_banks` right after
+`free_undefined.ys` to clear `init` on the four two-state enum registers
+`stage2_op`, `stage2_branch_op`, `gen_issue2.stage2b_op`, and
+`gen_issue2.stage2b_branch_op` so those registers start from any state). Most
+targets reject explicit register initializers in either form;
 the five RAM-containing targets (`coherence_home_twin`,
 `coherence_l1d_twin`, `reservation_station_twin`, `rs_issue_tag_banks`, and
 `store_queue_twin`) preserve their compiled `a:init` attributes and the runner
