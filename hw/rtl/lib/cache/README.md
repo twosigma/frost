@@ -399,8 +399,8 @@ store-selection counter whenever `read_service_waiting` drops and
 `p_store_yields_read` narrows the same way, so the standalone L1D service bound
 is weaker than without hit-path hiding. At the system level the hiding is
 bounded: the store buffer holds four records, and a miss at the ROB head stops
-retirement, so no new stores arrive, while younger loads already dispatched
-still issue until the load queue fills. Eligible demand load grants share that
+retirement, so no new stores arrive, and new loads stop once the load queue
+fills. Eligible demand load grants share that
 turn. A speculative grant that answers an attached demand load clears the turn
 only when the head store already holds a waiting grant and either another load
 grant is eligible or no read candidate waits; store lookups, look-ahead lookups
