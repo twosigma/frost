@@ -39,18 +39,24 @@ STRING_ENTRIES = {
     "strlen_v",
     "strchr_v",
     "strcpy_v",
-    "gemm_v",
-    "softmax_v",
 }
 STRINGS = STRING_ENTRIES | {
     "memcmp_rvv_bulk",
     "strlen_rvv_bulk",
     "strchr_rvv_bulk",
     "strcpy_rvv_bulk",
+}
+FP_ENTRIES = {
+    "gemm_v",
+    "softmax_v",
+}
+FP_SYMBOLS = FP_ENTRIES | {
     "gemm_f32_tile4",
     "softmax_f32_group16_n64",
 }
-RETAINED_STRINGS = {name + "_layout" for name in STRING_ENTRIES}
+OVERRIDDEN_ENTRIES = STRING_ENTRIES | FP_ENTRIES
+MOVED_SYMBOLS = STRINGS | FP_SYMBOLS
+RETAINED_STRINGS = {name + "_layout" for name in OVERRIDDEN_ENTRIES}
 UPDATED_KERNELS = {
     "dot_i8",
     "dot_u8",
@@ -180,24 +186,30 @@ def check(reference: Path, candidate: Path) -> dict:
     old, new = symbols(reference), symbols(candidate)
     failures = []
     for name, values in old.items():
-        if name not in STRINGS and [(a, s) for a, s, _ in values] != [
+        if name not in MOVED_SYMBOLS and [(a, s) for a, s, _ in values] != [
             (a, s) for a, s, _ in new.get(name, [])
         ]:
             failures.append(f"address or size changed: {name}")
     before, after = reference.read_bytes(), candidate.read_bytes()
     old_sections, new_sections = sections(reference), sections(candidate)
-    start, _, size = new_sections[".text.vstr_early"]
-    for name in STRINGS:
-        address = new[name][0][0]
-        if not start <= address < start + size:
-            failures.append(f"string entry outside appended section: {name}")
-        if name in STRING_ENTRIES:
-            expected = old.get(name + "_layout", old[name])[0][0]
-            if new.get(name + "_layout", [(None,)])[0][0] != expected:
-                failures.append(f"original string slot moved: {name}")
+    str_start, _, str_size = new_sections[".text.vstr_early"]
+    fp_start, _, fp_size = new_sections[".text.vdot_acc2"]
+    for section_name, symbols_set, message in (
+        (".text.vstr_early", STRINGS, "string entry outside appended section"),
+        (".text.vdot_acc2", FP_SYMBOLS, "FP entry outside appended section"),
+    ):
+        sec_start, _, sec_size = new_sections[section_name]
+        for name in sorted(symbols_set):
+            address = new[name][0][0]
+            if not sec_start <= address < sec_start + sec_size:
+                failures.append(f"{message}: {name}")
+            if name in OVERRIDDEN_ENTRIES:
+                expected = old.get(name + "_layout", old[name])[0][0]
+                if new.get(name + "_layout", [(None,)])[0][0] != expected:
+                    failures.append(f"original string slot moved: {name}")
     unchanged = 0
     for name, values in old.items():
-        if name in STRINGS | RETAINED_STRINGS or name == "bench_workloads":
+        if name in MOVED_SYMBOLS | RETAINED_STRINGS or name == "bench_workloads":
             continue
         for address, length, kind in values:
             if kind.lower() not in {"t", "w"} or not length:
@@ -233,11 +245,15 @@ def check(reference: Path, candidate: Path) -> dict:
     return {
         "reference_sha256": hashlib.sha256(before).hexdigest(),
         "candidate_sha256": hashlib.sha256(after).hexdigest(),
-        "unchanged_non_string_symbols": len(old.keys() - STRINGS - RETAINED_STRINGS),
+        "unchanged_non_string_symbols": len(
+            old.keys() - MOVED_SYMBOLS - RETAINED_STRINGS
+        ),
         "retained_string_slots": len(old.keys() & RETAINED_STRINGS),
         "unchanged_function_bodies": unchanged,
-        "string_section_address": hex(start),
-        "string_section_bytes": size,
+        "string_section_address": hex(str_start),
+        "string_section_bytes": str_size,
+        "fp_section_address": hex(fp_start),
+        "fp_section_bytes": fp_size,
         "failures": [],
     }
 

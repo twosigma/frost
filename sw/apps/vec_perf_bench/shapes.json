@@ -6,16 +6,16 @@
       "reference": "gemm_f32_8x8x8",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3256,
-          "vector": 2142
+          "scalar": 2962,
+          "vector": 2120
         },
         "256": {
-          "scalar": 3256,
-          "vector": 1748
+          "scalar": 2962,
+          "vector": 1726
         },
         "512": {
-          "scalar": 3256,
-          "vector": 1748
+          "scalar": 2962,
+          "vector": 1726
         }
       }
     },
@@ -24,16 +24,16 @@
       "reference": "softmax_poly6_f32_n64",
       "measurements_by_vlen": {
         "128": {
-          "scalar": 3285,
-          "vector": 3108
+          "scalar": 3112,
+          "vector": 3090
         },
         "256": {
-          "scalar": 3285,
-          "vector": 2590
+          "scalar": 3112,
+          "vector": 2576
         },
         "512": {
-          "scalar": 3285,
-          "vector": 2341
+          "scalar": 3112,
+          "vector": 2328
         }
       }
     }
