@@ -39,8 +39,14 @@ module if_fetch_provider_tb #(
     input logic i_stall,
 
     // Redirects and flushes
+    input logic            i_trap_taken,
+    input logic            i_mret_taken,
+    input logic [XLEN-1:0] i_trap_target,
     input logic            i_branch_taken,
     input logic [XLEN-1:0] i_branch_target,
+    input logic            i_pd_redirect,
+    input logic            i_pd_redirect_taken,
+    input logic [XLEN-1:0] i_pd_redirect_target,
     input logic            i_fence_i_flush,
     input logic [XLEN-1:0] i_fence_i_target,
     input logic            i_btb_invalidate,
@@ -129,6 +135,9 @@ module if_fetch_provider_tb #(
 
   always_comb begin
     trap_ctrl = '0;
+    trap_ctrl.trap_taken = i_trap_taken;
+    trap_ctrl.mret_taken = i_mret_taken;
+    trap_ctrl.trap_target = i_trap_target;
 
     from_ex_comb = '0;
     from_ex_comb.branch_taken = i_branch_taken;
@@ -144,7 +153,9 @@ module if_fetch_provider_tb #(
 
     pipeline_ctrl = '0;
     pipeline_ctrl.reset = i_rst;
-    pipeline_ctrl.flush = i_fence_i_flush || i_branch_taken;
+    pipeline_ctrl.flush = i_fence_i_flush || i_branch_taken || i_trap_taken || i_mret_taken;
+    pipeline_ctrl.trap_taken_registered = i_trap_taken;
+    pipeline_ctrl.mret_taken_registered = i_mret_taken;
     pipeline_ctrl.stall = i_stall && !i_rst && !pipeline_ctrl.flush;
     pipeline_ctrl.stall_registered = stall_q;
 
@@ -237,7 +248,7 @@ module if_fetch_provider_tb #(
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_trap_ctrl(trap_ctrl),
       .i_frontend_state_flush(pipeline_ctrl.flush),
-      .i_flush_all(i_fence_i_flush),
+      .i_flush_all(i_fence_i_flush || i_trap_taken || i_mret_taken),
       .i_fence_i_flush(i_fence_i_flush),
       .i_fence_i_target(i_fence_i_target),
       .i_btb_invalidate(i_btb_invalidate),
@@ -246,9 +257,9 @@ module if_fetch_provider_tb #(
       .i_dir_update_valid(1'b0),
       .i_dir_update_idx('0),
       .i_dir_update_taken(1'b0),
-      .i_pd_redirect(1'b0),
-      .i_pd_redirect_taken(1'b0),
-      .i_pd_redirect_target('0),
+      .i_pd_redirect(i_pd_redirect),
+      .i_pd_redirect_taken(i_pd_redirect_taken),
+      .i_pd_redirect_target(i_pd_redirect_target),
       .i_pd_redirect_ras_push(1'b0),
       .i_pd_redirect_ras_pop(1'b0),
       .i_pd_redirect_ras_link('0),

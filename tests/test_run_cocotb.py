@@ -7208,6 +7208,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert",),
     ),
+    "if_fetch_provider_direct": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_fetch_provider_direct",
+        hdl_toplevel_module="if_fetch_provider_tb",
+        description=(
+            "Coupled if_stage and direct cached fetch_provider xRET refill-priority "
+            "hint preservation across PD redirects, F1 resteers and collapsed-boundary retargets"
+        ),
+        verilator_extra_args=("--assert", "-GDIRECT_LOOKUP=1", "-GVICTIM_LINES=64"),
+    ),
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",

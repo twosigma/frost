@@ -51,8 +51,14 @@ def _clear_inputs(dut: Any, *, boot_addr: int) -> None:
     dut.i_boot_addr.value = boot_addr
     dut.i_disable_branch_prediction.value = 0
     dut.i_stall.value = 0
+    dut.i_trap_taken.value = 0
+    dut.i_mret_taken.value = 0
+    dut.i_trap_target.value = 0
     dut.i_branch_taken.value = 0
     dut.i_branch_target.value = 0
+    dut.i_pd_redirect.value = 0
+    dut.i_pd_redirect_taken.value = 0
+    dut.i_pd_redirect_target.value = 0
     dut.i_fence_i_flush.value = 0
     dut.i_fence_i_target.value = 0
     dut.i_btb_invalidate.value = 0

@@ -1733,11 +1733,29 @@ module fetch_provider #(
     end
   end
   logic [1:0] f_borrowed_q;
+  logic f_xret_after_intervening_q;
+  logic f_xret_spent_after_intervening_q;
   always_ff @(posedge i_clk) begin
     for (int e = 0; e < 2; e++) begin
       if (i_rst) f_borrowed_q[e] <= 1'b0;
       else if (!fill_busy_q[e] && want_fill[e])
         f_borrowed_q[e] <= borrow_demand && (fill_line0[0] != 1'(e));
+    end
+    if (i_rst || i_invalidate || !CACHED_PROVIDER || !DIRECT_LOOKUP) begin
+      f_xret_after_intervening_q <= 1'b0;
+      f_xret_spent_after_intervening_q <= 1'b0;
+    end else begin
+      if (xret_seen_q && i_retarget && !i_xret_retarget)
+        f_xret_after_intervening_q <= 1'b1;
+      else if (i_retarget && i_xret_retarget)
+        f_xret_after_intervening_q <= 1'b0;
+
+      if (i_retarget) begin
+        f_xret_spent_after_intervening_q <=
+            f_xret_after_intervening_q && xret_seen_q && i_xret_retarget;
+      end else if (o_instr_valid && served_addr_q == ask_q) begin
+        f_xret_spent_after_intervening_q <= 1'b0;
+      end
     end
   end
   logic f_error_past_valid = 1'b0;
@@ -1753,10 +1771,20 @@ module fetch_provider #(
               f_direct_error_line[win_line0[0]] == win_line0));
       assert (error_present1 == (!retarget_now && f_direct_error_valid[win_line1[0]] &&
               f_direct_error_line[win_line1[0]] == win_line1));
+      if ($past(!i_rst && !i_invalidate && CACHED_PROVIDER && i_retarget && !i_xret_retarget)) begin
+        assert (!xret_refill_priority_q);
+        if ($past(xret_seen_q || published_xret)) assert (xret_seen_q);
+      end
+      if ($past(!i_rst && !i_invalidate && CACHED_PROVIDER && i_retarget && i_xret_retarget)) begin
+        assert (!xret_seen_q && (xret_refill_priority_q == $past(xret_seen_q || published_xret)));
+      end
     end
     if (f_error_past_valid) begin
       if (DIRECT_LOOKUP) begin
         cover (!i_rst && borrow_demand);
+        cover (!i_rst && f_xret_spent_after_intervening_q &&
+               xret_refill_priority_q && !xret_seen_q);
+        cover (!i_rst && f_xret_spent_after_intervening_q && borrow_demand);
         cover (!i_rst && !i_invalidate && !fill_discard_q[0] &&
                resp_for_slot[0] && i_line_resp_error &&
                f_fill_owned[0] && f_borrowed_q[0]);
