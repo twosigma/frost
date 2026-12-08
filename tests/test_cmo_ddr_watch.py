@@ -118,3 +118,36 @@ def test_eviction_program_geometry_and_floor(
         2 * 1024**2,
     )
     assert rtl_capacity == cache_bytes
+
+
+@pytest.mark.parametrize("cache_bytes", [2 * 1024**2, 4 * 1024**2])
+def test_cbo_zero_pages_l1d_evict_region_disjoint_from_l2_data_sets(
+    cache_bytes: int,
+) -> None:
+    """L1D drain reads must share the L1D set without colliding in the hashed L2."""
+    l2_index = importlib.import_module("cocotb_tests.cache.l2_index")
+    source = (ROOT / "sw/apps/cbo_zero_pages/main.c").read_text()
+    constants: dict[str, int] = {}
+    for macro in ("DATA_BASE", "L1D_EVICT_BASE"):
+        prefix = f"#define {macro} "
+        line = next(entry for entry in source.splitlines() if entry.startswith(prefix))
+        constants[macro] = int(line.split()[2].rstrip("ulUL"), 0)
+
+    data_base = constants["DATA_BASE"]
+    evict_base = constants["L1D_EVICT_BASE"]
+    l1d_way_bytes = 32 * 1024
+    page_bytes = 4096
+    data_sets = {
+        l2_index.l2_set(data_base + round_index * page_bytes, cache_bytes)
+        for round_index in range(16)
+    }
+    for round_index in range(16):
+        pa = data_base + round_index * page_bytes
+        set_off = pa & (l1d_way_bytes - 1)
+        for step in range(8):
+            for sector in (0, 32):
+                evict_addr = evict_base + step * l1d_way_bytes + set_off + sector
+                assert (evict_addr & (l1d_way_bytes - 1)) == (
+                    (pa + sector) & (l1d_way_bytes - 1)
+                )
+                assert l2_index.l2_set(evict_addr, cache_bytes) not in data_sets

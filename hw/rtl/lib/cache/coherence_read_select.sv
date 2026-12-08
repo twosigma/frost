@@ -212,8 +212,10 @@ module coherence_read_select #(
 `endif
   // Prepare circular selection for both buffered-address blocking outcomes.
   // The late shared comparison selects the index and data after priority.
-  (* keep = "true" *) logic [2:0] index_choice[2];
-  (* keep = "true" *) logic [ADDR_WIDTH-1:0] address_choice[2];
+  // Packed: native Yosys drops a parameterized primitive's output connected
+  // to an element of an unpacked array and reads the array as undefined.
+  (* keep = "true" *) logic [1:0][2:0] index_choice;
+  (* keep = "true" *) logic [1:0][ADDR_WIDTH-1:0] address_choice;
   for (genvar choice = 0; choice < 2; choice++) begin : gen_priority_choice
     localparam bit WriteBlocked = choice != 0;
     localparam logic [63:0] CandidateInit =

@@ -678,8 +678,10 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. Waveform (`WAVES=1`) runs keep selective VPI visibility and
-run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
+f-string paths. A bench whose every registry configuration forces full VPI still
+requires valid RTL paths, but does not require selective visibility rules.
+Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
+selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
 (`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
@@ -1115,7 +1117,9 @@ Register a bench in `TEST_REGISTRY`:
 Check discovery with `./scripts/frost.py cocotb --list-tests`, then run
 `./scripts/frost.py cocotb new_feature`. If a `frost`-toplevel bench reads or
 drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
-and run `pytest tests/test_frost_signal_visibility.py`.
+and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
+`FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
+own file; the same check still validates its RTL paths and imported helpers.
 
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
@@ -2249,7 +2253,17 @@ instruction sequences to the Sail RISC-V model and to the simulated SoC over
 RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
-provides Sail and the engine.
+provides Sail and the engine. DII disables branch prediction and the cached
+instruction provider; these comparisons check retirement and recovery rather
+than instruction-cache coverage. The separate `rvfi_memory` cocotb entry runs
+`hello_world` from real DDR in the same fixture, with prediction enabled. It
+requires the selected 64-line direct provider, nonzero cached fills and hits,
+and reports provider and L1I geometry.
+`rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
+configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
+They force full VPI visibility to inspect fixture geometry and fetch activity.
+The fixture keeps response-error reporting disabled; production provider and
+memory-error benches cover that policy.
 
 ```bash
 ./scripts/frost.py run make -C tests clean
@@ -2481,9 +2495,15 @@ elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 
 The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
-runs for pushes to `main`, pull requests labeled `run-ci`, manual dispatches,
-and a complete pass every Sunday at 04:23 UTC. Pushes compare against the
-previous commit; pull requests compare against their base's merge ancestor.
+runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
+but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
+dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+triggered after `CI` check out the `CI` run's commit and compare against the
+last passing `main` commit cached by the workflow (or select the complete
+inventory if no passing baseline is cached); pull requests compare against their
+base's merge ancestor. On `main`, `CI`-triggered and manual runs share one
+queue (at most one running and one waiting), while scheduled runs keep their own
+queue.
 The checker selects modules whose source changed, their descendants and
 integration ancestors, including every elaborated parameter variant.
 Ancestors check port conversions affected by child declarations. Package,
@@ -2544,16 +2564,51 @@ ports are ignored. Active synchronous clocks are always compared. Matching
 initial contents establish the memory relation, and matching
 transactions preserve it. This avoids expanding large FIFO or cache arrays
 into individual state bits. `memory_share -nosat -nowiden` merges duplicate
-reads and compatible byte writes while preserving array dimensions. Independent
+reads and compatible byte writes while preserving array dimensions. Slang can
+store a two-dimensional unpacked array as one word per outer index, reading
+each element with `$bmux` and enabling its write with `$demux`; native
+`read_verilog` gives each element a word. Before the first `check`, such a
+memory gets the native layout, with every port's data and the stored state
+unchanged. `fetch_provider`'s direct-mapped arrays hold 256 elements per
+word, and the check pass's loop analysis is quadratic in port width. A write
+port whose enables are all constant zero never writes; it is removed, with
+its priority, transparency and collision relations, before the port semantics
+are compared, unless it is part of a wide write, whose parts take their
+address and clock from the first. Native `read_verilog` keeps such a write as
+its own port with an undefined address, where slang merges it into the live
+port. Native `read_verilog` also sizes address ports from the index
+expression, and slang from the array depth; both are zero-extended to the
+wider width, which keeps every address value. These changes apply to copies:
+a memory that is not abstracted is mapped with its own ports. Independent
 ports are aligned by shared address or clock names only when no priority,
-forwarding, collision or wide-port relationships would be reordered. Read
+forwarding, collision or wide-port relationships would be reordered. An
+address bit without a shared name, such as another memory's read data, still
+separates its port from constant-address ports; ports that remain
+indistinguishable keep their order. Any order is sound, because each pair's
+addresses, enables and write data are compared, but the readers can list
+such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
+reads bank by bank, and native `read_verilog` statement by statement. When a
+counterexample breaks the comparisons of a memory whose port names did not
+align, the proof runs once more with that memory mapped to explicit state,
+within the time the first attempt left. Read
 and write route mutations verify this alignment. Different layouts use
 explicit memory mapping, including the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
-slang, preserving the bits within each element. These aliases propose a
+slang, preserving the bits within each element. An array assigned whole can
+be one vector in either reader, with element 0 in its most significant word:
+slang keeps `async_fifo`'s two-entry skid array as one register, where native
+`read_verilog` makes one per element. Native flat words that optimization
+removed because nothing reads them leave gaps in the numbering; the words
+that remain are related. These aliases propose a
 state relation whose initial values and complete next-state functions must
 still agree. Memory regressions check read and write addresses, write data
 and enable, clocks and initial contents.
+
+Slang gives `bit`, `int` and enum variables based on them the zero initial
+value that IEEE 1800 specifies for two-state types. Native `read_verilog`,
+the NIC's sv2v conversion and Vivado give them none. A register of such a
+type therefore states its initial value, or the comparison reports
+different initialization.
 
 The proof uses the state and initialization checks described above, then
 `equiv_make`, `equiv_simple -undef`, and `equiv_status -assert` on the
@@ -2563,21 +2618,52 @@ state bit remains compared. This avoids multiplication-heavy Boolean
 preprocessing and needs no temporal induction or reset reachability
 assumption. When every equivalence cell proves, the transition is equivalent.
 Otherwise a SAT miter checks every observable output and paired next-state bit
-with undefined-bit tracking. It proves one output group at a time, selecting
-its complete input cone and the generated defined-input assumptions. Every
-comparison must report a completed proof; `observations.json` maps groups
-back to the original ports. This fallback permits different internal wires
-without accepting a different transition. Neither proof attempt performs
-Boolean technology mapping. Do not add `equiv_simple -short`: the signed
-FMA regression passes incorrectly with that option in the pinned tool.
-Unsupported state layouts, mismatched initialization, tool errors and
-timeouts fail the job.
+with undefined-bit tracking. A synthesis `keep_hierarchy` attribute on the
+module is removed first, so the miter flattens both designs. The miter proves
+one output group at a time, selecting its complete input cone and the
+generated defined-input assumptions. A cut with more than 4,096 observed
+ports compares each large family of them, names that differ only in their
+indices, in groups of up to 256 bits: the Xilinx view's `coherence_home`
+observes 21,437 ports, most of them single pins of per-bit LUT primitives,
+and one query each does not fit the stages' allowances. Word-level queries
+come first: they keep shared arithmetic merged and prove most groups quickly.
+Each query has 20 seconds. Groups that it leaves open, or that the stage's
+allowance does not reach, go to a second stage that proves the same
+comparison in two parts,
+on one netlist that holds gold, the gate and a refined copy of the gate and
+gets the miter's passes. First, the gate must be defined wherever gold is,
+as the miter's undefined-bit tracking reads both designs. Second, the refined
+copy, in which every undefined mux input and constant takes a defined value
+(`opt_expr -mux_undef`, `setundef -zero`), must equal gold wherever gold is
+defined. Where the gate is defined, every refinement has its value, so the
+two parts together are the original comparison. That holds only when every
+gate cell propagates undefined values: `$eqx`, `$nex` and `$bweqx` can be
+defined for an undefined input, so a gate with one is compared unrefined.
+Native `read_verilog` makes
+a function's result undefined outside the branch that calls it; in
+`eth10g_mac_rx` and `nic_pause_rx_wire` those undefined values interleave the
+CRC chains, which then share no structure with slang's, and SAT on the
+combined comparison does not finish. Their refined parts prove at word level,
+where the second stage queries each part first, 20 seconds per query within
+120 seconds. Parts still open go to the same netlist reduced to their
+combined input cones, mapped to gates with constants folded and equivalent
+nodes merged by ABC (`techmap`, `opt -fast`, `abc -g simple`), and are
+queried again. Shift and part-select amounts with few run-time bits fold
+there: `coherence_home_engine` writes bytes at a run-time half-line offset,
+and at word level each 32-bit group of its 512-bit line kept every 512-bit
+shift whole. Every comparison must report completed proofs;
+`observations.json` maps groups back to the original ports. This fallback
+permits different internal wires without accepting a different transition.
+Do not add `equiv_simple -short`: the signed FMA regression passes
+incorrectly with that option in the pinned tool. Unsupported state layouts,
+mismatched initialization, tool errors and timeouts fail the job.
 
-Each source view has its own matrix, with at most eight module variants per
+Each source view has its own matrix, with at most five module variants per
 job and pages of at most 256 jobs. Each extraction, collection and optional
 memory mapping has 180 seconds. The ordinary equivalence attempt has 180
-seconds and the SAT fallback has 600 seconds. The eight variants' complete
-allowances plus 600 seconds for setup total 15,480 seconds, below 80% of the
+seconds, the word-level SAT stage 600 seconds and the second stage 1,200
+seconds, its word-level queries included. The five variants' complete
+allowances plus 600 seconds for setup total 15,900 seconds, below 80% of the
 360-minute job limit. Preparation allows 900 seconds for each conversion
 and reader, plus one SRAM pin import: sixteen allowances plus setup total
 15,000 seconds, below 80% of its 330-minute limit. Every Yosys process and
@@ -2597,16 +2683,34 @@ For a representative local run, use a new output directory:
 
 The regression tests restore the original signed FMA clamp, both vector
 executor `~16'(...)` masks and the JALR `~XLEN'(1)` mask in scratch sources.
+They also cover two declarations that native `read_verilog` misreads: an
+array of a packed struct type loses its dimension (`tomasulo_wrapper`'s
+vector-config records), and a parameterized primitive's output connected to
+an element of an unpacked array is dropped (`coherence_read_select`'s choice
+arrays and `store_queue`'s bank write addresses with Xilinx primitives).
 Each restored spelling must fail; each corrected spelling must pass.
 FMA and JALR use the actual modules; the 16-bit test isolates both pending
 executor expressions in a small cut. The local receipt also checks the full
 pending executor, with its real child interfaces, corrected and reverted.
+Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
+indexed read, a dead write port, differing address widths, packed arrays
+with removed words or a whole-array vector, a two-dimensional array that
+slang packs, read ports the readers list in different orders, two-state
+register initial values, both parts of the second stage, a gate that
+tests for an undefined value, x-producing cells outside
+`UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
+`check -assert` per lowering, `unpack_memories` ignoring synthesized
+cells, stopped retries past the deadline, and grouped observations; each
+fix regression fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
+memory that is not abstracted, and a bounded check shows that an unpacked
+memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
 completed representative stages and peak memory. A fast test requires
 at least 2.2 times every recorded duration in its process limit. Refresh
 these receipts from hosted results as coverage grows.
-The receipts include complete preparation in all five views and sample
-proofs covering every ASIC variant requiring generate-path normalization.
+The receipts include complete preparation in all five views, sample
+proofs covering every ASIC variant requiring generate-path normalization,
+and the longest second stage of complete local runs.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
@@ -3077,9 +3181,12 @@ workflow's run in progress on the pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
 on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 also follows `run-ci` and checks changed modules, with a scheduled complete
-pass. Pushes to `main` run regular CI and the ASIC flow's
-synthesis and floorplanning. `./scripts/frost.py check` runs the Lint
-and Fast Python Tests jobs locally.
+pass. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
+cancelled), both the ASIC flow and the frontend equivalence workflow run on the
+`CI` run's commit so they do not compete with `CI` for runners. On `main`, each
+workflow allows one running and one waiting run (the weekly frontend
+equivalence schedule keeps its own queue). `./scripts/frost.py check` runs the
+Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
@@ -3098,7 +3205,7 @@ and Fast Python Tests jobs locally.
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
+| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 35 jobs into a report |
 

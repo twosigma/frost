@@ -1623,7 +1623,7 @@ jobs:
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or
-              coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
+              coh_array4_port_bmc or coherence_home_coh_home_ or coherence_home_fast_d_order or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions)) or
               (coherent_local_atomic and amo_cover)
@@ -1675,13 +1675,28 @@ jobs:
               coherence_home_coh_home_ and not fast and
               (control4 or ways4 or ultra or prefetch or dispatch)
             timeout_minutes: 355
-          # Direct-tag-launch and fast-D-port home task limits total 255
-          # minutes; with ten minutes for setup they stay below 80% of the
-          # 335-minute job.
+          # Direct-tag-launch home task limits total 215 minutes; with ten
+          # minutes for setup they stay below 80% of the 285-minute job.
           - shard: Coherence home fast
             budget_convention: allowances
-            pytest_filter: coherence_home_coh_home_ and fast
-            timeout_minutes: 335
+            pytest_filter: coherence_home_coh_home_ and fast and not fast_d
+            timeout_minutes: 285
+          # Fast-D-port home control BMCs (32-byte, UltraRAM, 64-byte and
+          # partitioned) plus the 64-byte and partitioned covers: 191 minutes of
+          # allowances plus ten minutes for setup stay below 80% of the
+          # 260-minute job.
+          - shard: Coherence home fast D
+            budget_convention: allowances
+            pytest_filter: coherence_home_coh_home_ and fast_d
+            timeout_minutes: 260
+          # Admission-edge ordering oracle and per-engine result scoreboard for
+          # FAST_D=1, D_DATA_LATE=1, LINE_BYTES=64 and PREFETCH_SLOTS=1: 100
+          # minutes of allowances plus ten minutes for setup stay below 80% of
+          # the 145-minute job.
+          - shard: Coherence home fast D order
+            budget_convention: allowances
+            pytest_filter: coherence_home_fast_d_order
+            timeout_minutes: 145
           # Keep array progress separate so both sets of runner allowances
           # fit with setup below 80% of their job limits.
           - shard: Coherence array progress

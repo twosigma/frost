@@ -99,17 +99,28 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   window `{W+1, W}` in parallel. A taken fast-BTB hit steers `o_pc` to the
   predicted target immediately on the launching edge (or steps to `W+2` first
   for a 32-bit branch spanning out of the upper halfword of `W+1`).
-  Sequential fetch advances the word address eight bytes through the entry
-  line after reset or a control transfer. After that first line crossing, a
-  window at the last word of a 32-byte fetch line can supply only `W` and step
-  four bytes to the next line. This retains complete windows in short branch
-  blocks while long odd-entry streams realign at the second crossing. The
-  guard clears on every taken transfer, including a same-PC target; when a
-  collapsed-lead transfer clears it onto a fetch-line boundary,
-  `o_fetch_cached_retarget` pulses so `fetch_provider` immediately reloads its
-  word-1 requirement (in strict uncached mode with `CACHE_NORMAL_MEMORY=0`, the
-  same pulse also invalidates the uncached provider's slots safely on that
-  boundary entry cycle).
+  Sequential fetch normally realigns at the last word of a 32-byte fetch
+  line, supplying only `W` and stepping four bytes. Selected control-flow
+  entries retain a complete first line to preserve useful instruction pairs.
+  The source PC's bare PMA class supplies a grouping hint, including under
+  translation: in the uncached class, predicted returns keep a complete first
+  line and other predicted branches, jumps, and calls keep a complete first line
+  on a stable path without conditional fall-through recovery; in the cached
+  class, jumps, calls, and conditional branches keep a complete first line
+  unless a strongly-taken word-aligned conditional branch fires while recent
+  multi-cycle fetch waits are active (back-end stalls clear the wait detector
+  and hold a short cooldown), and predicted returns use the calling path's
+  recovery state while also keeping complete windows for well-predicted
+  line-end returns when no fetch waits are active. EX and PD redirects other
+  than pure calls retain a complete first line, as do cached EX call redirects
+  to halfword-aligned targets. Reset, traps, instruction fences, and
+  non-retargeting flushes allow immediate realignment.
+  This speculative hint neither selects the physical provider nor certifies
+  response bytes or virtual/physical pairing.
+  A collapsed transfer that changes a boundary request from short to complete
+  pulses `o_fetch_cached_retarget`, including a same-PC target, so the provider
+  reloads its word-1 requirement. In strict uncached mode with
+  `CACHE_NORMAL_MEMORY=0`, that pulse also invalidates the uncached slots.
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction
@@ -175,8 +186,8 @@ PD redirect, F1 validation resteer (served-word tag mismatch or false fast-BTB
 hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
 prediction, then the sequential next window: the current word address plus
-eight bytes, or plus four bytes for a short line-end window after the entry
-line. F1's sequential resteer advances by the width it actually consumed,
+eight bytes, or plus four bytes for a short line-end window when the entry
+policy allows realignment. F1's sequential resteer advances by the width it actually consumed,
 including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
@@ -518,11 +529,13 @@ configured physical-memory attributes:
 |----------|--------|----------|
 | Uncached, 8-byte blocks | Executable uncached Normal memory | Narrow AXI reads, two owned slots, no victim cache or next-block prefetch |
 | Optional Normal cache, 32-byte lines | Same Normal region with `CACHE_NORMAL_MEMORY=1` | Two AXI fill slots and a direct-mapped cache, 256 lines by default |
-| Cached, 32-byte lines | Executable cached Normal memory | Two buffers over L1I, next-line prefetch and a six-line victim store |
+| Cached, 32-byte lines | Executable cached Normal memory | Two L1I fill engines, next-line prefetch, a 64-line direct-mapped cache (2 KiB), and opposite-engine borrowing for a missing return demand behind an unrelated fill |
 
 FROST low BRAM sits behind the SoC AXI slave. Both providers generate their
 predecode metadata from returned instruction bytes. A bus error creates an
-instruction access fault and never installs a victim entry. Device regions
+instruction access fault and never installs a cache entry; direct-mode fault
+records remain indexed by physical line parity so an unrelated response cannot
+overwrite a live demand fault. Device regions
 cannot be fetched. FROST enables the optional Normal cache; its entries survive
 branches and invalidate on FENCE.I, reset, and debug GO requests. The
 [debug GO contract](../../cpu_top/README.md#optional-normal-read-caching-and-write-through-stores)
@@ -532,11 +545,13 @@ CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presen
 serves only the positional TestRIG fixture and component tests.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
-boundary (`FETCH_LINE_BYTES`). IF requests word 1 at the entry-line crossing
-and when a non-spanning F0 prediction needs it. The provider captures this
-requirement with the owed virtual PC, physical word pair and faults; a live
-predictor change cannot change a held request. Such a request waits for both
-words or an owned fault. Other boundary requests may publish word 0 alone.
+boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
+crossings and for non-spanning F0 predictions that need it.
+Cached return recovery suppresses optional predicted-word waits. The provider
+captures this requirement with the owed virtual PC, physical word pair and
+faults; a live predictor change cannot change a held request. Such a request
+waits for both words or an owned fault. Other boundary requests may publish word
+0 alone.
 The registered `o_instr_word1_ready` certificate accompanies the response
 identity and denotes resident word-1 bytes or its fault. F1 can expand a
 short predicted window only with that certificate. A word-1 fault remains
