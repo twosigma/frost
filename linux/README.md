@@ -384,8 +384,10 @@ perf stat -a -e r100,r120,r117,r118 -- sleep 5
 ```
 
 Named events need a registered `marchid` and a `tools/perf/pmu-events/arch/riscv`
-entry. Without the profiling counters the codes, and the two stall events,
-count zero.
+entry. Without the profiling counters (`PERF_COUNTERS=0`), the `0x100 + index`
+codes and the four generic events mapped to them (`stalled-cycles-frontend`,
+`stalled-cycles-backend`, `L1-icache-loads`, and `LLC-loads`) count zero;
+`L1-dcache-load-misses` uses counter 7's fixed event and counts in every build.
 
 HPM storage and event counting are independent of the optional profiling
 counters. `frost_stress --counters` counts a child process

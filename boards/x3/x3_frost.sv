@@ -23,9 +23,11 @@ module x3_frost #(
     parameter int unsigned CPU_CLK_DIV = 1,
 
     // Profiling counters (build.py --perf-counters exports FROST_PERF_COUNTERS
-    // and synthesis passes it as a generic): 1 includes them. build.py's
-    // default is 0 at full rate and 1 in divided-clock builds.
-    parameter int unsigned PERF_COUNTERS = 0
+    // and synthesis passes it as a generic): 1 includes them; build.py's
+    // default is 0 at every clock divider.
+    parameter int unsigned PERF_COUNTERS = 0,
+    // Number of 32-byte Normal-memory instruction-cache lines.
+    parameter int unsigned NORMAL_FETCH_LINES = 256
 ) (
     input logic i_sysclk_n,  // Differential system clock negative
     input logic i_sysclk_p,  // Differential system clock positive (300 MHz)
@@ -467,6 +469,7 @@ module x3_frost #(
       .L2_NUM_MSHR(8),
       .L2_PREFETCH_INFLIGHT(3),
       .PERF_COUNTERS(PERF_COUNTERS),
+      .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       // Misaligned loads and stores to cached DDR in hardware.
       .MISALIGNED_HW(1'b1),
       // The vector unit, at a vector length of 256 bits.

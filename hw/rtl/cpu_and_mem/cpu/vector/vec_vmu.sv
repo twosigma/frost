@@ -291,6 +291,17 @@ module vec_vmu #(
   logic signed [14:0] buf_vrf_base_q[NumSlots];
   logic [2:0] buf_reg_lo_q[NumSlots], buf_reg_hi_q[NumSlots];
   logic [PhysAddrBits-1:0] buf_pa_q[NumSlots];
+  // The slot flags at every index value. An index from NumSlots up, which no
+  // slot or response uses, reads as occupied and as not a store. Read from
+  // the flags themselves it is x, and native Yosys and slang resolve the
+  // branches that test it differently.
+  logic [2**SlotBits-1:0] buf_valid_any, buf_store_any;
+  always_comb begin
+    buf_valid_any = '1;
+    buf_store_any = '0;
+    buf_valid_any[NumSlots-1:0] = buf_valid_q;
+    buf_store_any[NumSlots-1:0] = buf_store_q;
+  end
 
   // Stage G: streaming store-gather & request staging registers
   logic g_rd_valid_q, g_cap_valid_q, g_last_cap_q;
@@ -474,10 +485,10 @@ module vec_vmu #(
   // An empty last sector clears the command only once stage G has emptied.
   assign l_skip = l_valid_q && l_empty && (!l_last_q || !g_valid_q);
   assign l_load_alloc = l_valid_q && !is_store_q && !l_empty &&
-      !buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q];
+      !buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q];
   assign l_handoff_slot_ok = g_valid_q
-      ? (g_last_cap && !buf_valid_q[alloc_ptr_next_q] && !pay_valid_q[!pay_wr_q])
-      : (!buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
+      ? (g_last_cap && !buf_valid_any[alloc_ptr_next_q] && !pay_valid_q[!pay_wr_q])
+      : (!buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
   assign l_handoff = l_valid_q && is_store_q && !l_empty && l_handoff_slot_ok;
   assign l_adv = l_skip || l_load_alloc || l_handoff;
   assign l_can_accept = !l_valid_q || l_adv;
@@ -773,7 +784,7 @@ module vec_vmu #(
         // data array takes one write at the response's slot, so it maps to
         // distributed RAM instead of a register per bit with a decoded enable.
         if (i_lc_resp_valid) begin
-          if (buf_store_q[resp_slot]) begin
+          if (buf_store_any[resp_slot]) begin
             buf_valid_q[resp_slot] <= 1'b0;
             buf_ready_q[resp_slot] <= 1'b0;
           end else begin

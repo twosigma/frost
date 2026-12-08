@@ -74,6 +74,34 @@
       "canonicalized_module_variants": 0,
       "proven_canonicalized_variants": 0,
       "artifact_root": "tests/sim_build/frontend-r3/vector-prepare"
+    },
+    "complete_local": {
+      "description": "Complete generic, pa37 and xilinx inventories proved locally in the pinned frost image with the frontend-equivalence fixes; the asic and vector runs covered every variant that failed in CI and every variant those views do not share with the other three. The receipts record the longest completed second stage and highest peak memory across these runs.",
+      "base": "a789b229c",
+      "yosys": "0.70",
+      "views": [
+        "generic",
+        "pa37",
+        "xilinx"
+      ],
+      "partial_views": [
+        "asic",
+        "vector"
+      ],
+      "artifact_root": "tests/sim_build/final2"
+    },
+    "follow_up_sample": {
+      "description": "Complete five-view preparation and representative single-module proofs after removing the duplicate check -assert in load_cut.",
+      "base": "b072f981a",
+      "yosys": "0.70",
+      "views": [
+        "generic",
+        "pa37",
+        "xilinx",
+        "asic",
+        "vector"
+      ],
+      "artifact_root": "tests/sim_build/feqfollow-ci"
     }
   },
   "measurements": {
@@ -359,6 +387,43 @@
       "source": "vector_sample",
       "artifact": "vector/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
       "yosys_peak_mb": 39.24
+    },
+    "largest_second_stage": {
+      "seconds": 538.71,
+      "phase": "second_stage",
+      "source": "complete_local",
+      "artifacts": [
+        "vector/coherence_l1d-13447f6a6cf14d09/sat_second.log",
+        "vector/coherence_l1d-13447f6a6cf14d09/sat_bitlevel.log"
+      ],
+      "yosys_peak_mb": 2632.71
+    },
+    "largest_second_stage_memory": {
+      "seconds": 343.35,
+      "phase": "second_stage",
+      "source": "complete_local",
+      "artifacts": [
+        "pa37/coherence_home_engine-8244e2e67b1571c4/sat_second.log",
+        "pa37/coherence_home_engine-8244e2e67b1571c4/sat_bitlevel.log"
+      ],
+      "yosys_peak_mb": 7990.59
+    },
+    "largest_lowering": {
+      "seconds": 7.16,
+      "phase": "lowering",
+      "source": "follow_up_sample",
+      "artifact": "vector/native/cut-vec_fma-c153f93a122f71a4.log",
+      "yosys_peak_mb": 827.27
+    },
+    "dtlb_lowering": {
+      "seconds": 2.11,
+      "phase": "lowering",
+      "source": "follow_up_sample",
+      "artifacts": [
+        "pa37/dtlb-8c646681f879c319/collect_native.log",
+        "pa37/dtlb-8c646681f879c319/map_native.log"
+      ],
+      "yosys_peak_mb": 135.05
     }
   },
   "regressions": {

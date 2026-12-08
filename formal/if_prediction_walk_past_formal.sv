@@ -43,6 +43,10 @@ module if_prediction_walk_past_formal (
   (* anyseq *) logic raw_fence_i_flush;
   (* anyseq *) logic [XLEN-2:0] raw_fence_i_target_hw;
   (* anyseq *) logic raw_branch_taken;
+  (* anyseq *) logic raw_update_taken;
+  (* anyseq *) logic raw_update_jump;
+  (* anyseq *) logic raw_update_call;
+  (* anyseq *) logic raw_update_return;
   (* anyseq *) logic [XLEN-2:0] raw_branch_target_hw;
   (* anyseq *) logic raw_pd_redirect;
   (* anyseq *) logic raw_pd_redirect_taken;
@@ -105,6 +109,10 @@ module if_prediction_walk_past_formal (
 
     from_ex_comb = '0;
     from_ex_comb.branch_taken = raw_branch_taken && !i_reset;
+    from_ex_comb.btb_update_taken = raw_update_taken;
+    from_ex_comb.btb_update_jump = raw_update_jump;
+    from_ex_comb.btb_update_call = raw_update_call;
+    from_ex_comb.btb_update_return = raw_update_return;
     from_ex_comb.branch_target_address = {raw_branch_target_hw, 1'b0};
 
     flush_all = trap_ctrl.trap_taken || trap_ctrl.mret_taken || fence_i_flush;
@@ -388,8 +396,62 @@ module if_prediction_walk_past_formal (
     end
 
     if (f_prov_past_valid && !i_reset) begin
-      if (($past(i_reset) || fetch_cached_retarget || tage_hist_push) && (&if_pc[4:2])) begin
-        p_width_entry_boundary_need_word1 : assert (fetch_need_word1);
+      // Every captured complete boundary request must have requested word 1
+      // on the same cycle as its VA, PA and control metadata were sampled.
+      if ($past(
+              !i_reset && u_if_stage.f1_req_data_we
+          ) && (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win) begin
+        p_width_entry_boundary_need_word1 : assert ($past(fetch_need_word1));
+      end
+      p_width_even_dir_idx_inv :
+      assert ((u_if_stage.pc_even_dir_idx ==
+               (if_pc[riscv_pkg::BpDirIdxBits:3] +
+                (riscv_pkg::BpDirIdxBits - 2)'(if_pc[2]))) &&
+              (!u_if_stage.f1_req_valid_q ||
+               (u_if_stage.f1_req_q.even_dir_idx ==
+                (u_if_stage.f1_req_q.pc[riscv_pkg::BpDirIdxBits:3] +
+                 (riscv_pkg::BpDirIdxBits - 2)'(u_if_stage.f1_req_q.pc[2])))) &&
+              (!u_if_stage.collapsed_armed_q ||
+               (u_if_stage.f1_req_q.btb_even_dir_idx ==
+                (u_if_stage.f1_req_q.btb_target[riscv_pkg::BpDirIdxBits:3] +
+                 (riscv_pkg::BpDirIdxBits - 2)'(u_if_stage.f1_req_q.btb_target[2])))) &&
+              (!(u_if_stage.span_btb_valid_q ||
+                 (u_if_stage.f1_req_valid_q &&
+                  (u_if_stage.f1_req_q.span_tail || u_if_stage.f1_req_q.span_veto))) ||
+               (u_if_stage.span_btb_pending_q.even_dir_idx ==
+                (u_if_stage.span_btb_pending_q.target[riscv_pkg::BpDirIdxBits:3] +
+                 (riscv_pkg::BpDirIdxBits - 2)'(u_if_stage.span_btb_pending_q.target[2])))));
+      if (u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) begin
+        p_width_short_veto_inv :
+        assert ((u_if_stage.f1_start_off_q == u_if_stage.f1_req_q.pc[1]) &&
+                (!u_if_stage.f1_req_q.short_win || (&u_if_stage.f1_req_q.pc[4:2])) &&
+                (!u_if_stage.f1_req_q.span_veto || u_if_stage.f1_req_q.btb_veto) &&
+                (!u_if_stage.f1_req_q.btb_taken || (u_if_stage.f1_req_q.btb_pos != 2'd3) ||
+                 u_if_stage.f1_req_q.btb_comp || u_if_stage.f1_req_q.btb_is_span) &&
+                (!u_if_stage.f1_req_q.short_win ||
+                 !(u_if_stage.f1_req_q.btb_pos[1] ||
+                   ((u_if_stage.f1_req_q.btb_pos == 2'd1) && !u_if_stage.f1_req_q.btb_comp)) ||
+                 u_if_stage.f1_req_q.btb_veto));
+      end
+      if (u_if_stage.f1_req_valid_q) begin
+        p_width_inflight_prov_sync :
+        assert (!fetch_cached_retarget &&
+                (f_prov_accepted_prev_q || (if_pc == f_prov_pc_prev_q)) &&
+                (((f_prov_ask_q == u_if_stage.f1_req_q.pc) && f_prov_pa_valid_q &&
+                  (!(&u_if_stage.f1_req_q.pc[4:2]) || u_if_stage.f1_req_q.short_win ||
+                   f_prov_need_word1_q)) ||
+                 ((f_prov_ask_q == if_pc) && (if_pc != u_if_stage.f1_req_q.pc))));
+      end
+      if (u_if_stage.collapsed_armed_q) begin
+        p_width_collapsed_tracks_pc :
+        assert (!u_if_stage.f1_req_valid_q && (u_if_stage.f1_req_q.pc == if_pc) &&
+                (u_if_stage.f1_req_q.short_win ==
+                 ((&if_pc[4:2]) && u_if_stage.pc_realign_allowed)));
+      end
+      if (!u_if_stage.f1_req_valid_q && (&if_pc[4:2]) && !u_if_stage.pc_realign_allowed &&
+          !i_instr_valid && !f_prov_retarget_now && f_prov_pa_valid_q &&
+          (f_prov_ask_q == if_pc)) begin
+        p_width_idle_boundary_need_word1 : assert (f_prov_need_word1_q);
       end
       if ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&
           (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win &&
@@ -562,7 +624,13 @@ module fetch_btb_2w #(
     output logic                      o_compressed,
     output logic                      o_is_call,
     output logic                      o_is_return,
+    output logic                      o_is_call_raw,
+    output logic                      o_is_return_raw,
+    output logic                      o_is_jump,
+    output logic                      o_strong,
+    output logic                      o_target_halfword,
     output logic                      o_is_span,
+    output logic                      o_need_word1,
     output logic                      o_target_is_cached,
     output logic                      o_w0_hit,
     output logic                      o_w1_hit,
@@ -572,6 +640,8 @@ module fetch_btb_2w #(
     output logic [      BIM_BITS-3:0] o_w1_even_dir_idx,
     output logic                      o_w1_is_call,
     output logic                      o_w1_is_return,
+    output logic                      o_w1_is_jump,
+    output logic                      o_w1_strong,
     output logic                      o_w0_link_inc,
     output logic                      o_w1_link_inc,
     output logic                      o_w0_link_hw,
@@ -583,6 +653,7 @@ module fetch_btb_2w #(
     input  logic                      i_update_compressed,
     input  logic                      i_update_call,
     input  logic                      i_update_return,
+    input  logic                      i_update_jump,
     input  logic                      i_early_update_active,
     input  logic [          XLEN-1:0] i_early_update_pc,
     input  logic                      i_early_update_taken,
@@ -592,6 +663,10 @@ module fetch_btb_2w #(
 );
   (* anyseq *) logic f_taken, f_comp, f_call, f_ret, f_tgt_cached, f_w0, f_w1;
   (* anyseq *) logic [1:0] f_pos;
+  (* anyseq *) logic f_jump, f_strong, f_tgt_halfword;
+  assign o_is_jump         = f_jump;
+  assign o_strong          = f_strong;
+  assign o_target_halfword = f_tgt_halfword;
   (* anyseq *) logic [XLEN-2:0] f_target_hw;
 
   logic [XLEN-1:0] eff_target;
@@ -608,8 +683,11 @@ module fetch_btb_2w #(
   assign o_target              = eff_target;
   assign o_target_even_dir_idx = eff_target[BIM_BITS:3] + (BIM_BITS - 2)'(eff_target[2]);
   assign o_compressed          = f_comp;
+  assign o_is_call_raw         = f_call;
+  assign o_is_return_raw       = f_ret;
   assign o_is_call             = o_taken && f_call;
   assign o_is_return           = o_taken && f_ret;
+  assign o_need_word1          = o_taken && !o_is_span && (f_pos[1] || (f_pos == 2'd1 && !f_comp));
   assign o_target_is_cached    = eff_cached;
   assign o_w0_hit              = f_w0;
   assign o_w1_hit              = f_w1;
@@ -619,6 +697,8 @@ module fetch_btb_2w #(
   assign o_w1_even_dir_idx     = eff_target[BIM_BITS:3] + (BIM_BITS - 2)'(eff_target[2]);
   assign o_w1_is_call          = f_call;
   assign o_w1_is_return        = f_ret;
+  assign o_w1_is_jump          = f_jump;
+  assign o_w1_strong           = f_strong;
   assign o_w0_link_inc         = f_pos[0] || !f_comp;
   assign o_w1_link_inc         = f_pos[0] || !f_comp;
   assign o_w0_link_hw          = f_pos[0] ^ f_comp;

@@ -5,7 +5,6 @@
     "dot_f32_ord_n64",
     "dot_f64_fma_n64",
     "dot_f64_ord_n64",
-    "dot_i16_n64",
     "dot_i16_wrap_n64",
     "dot_i32_n64",
     "dot_i32_vmacc_n64",

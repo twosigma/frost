@@ -49,9 +49,10 @@ from test_run_cocotb import (
     UNIT_TESTS_IN_JOB_D,
     UNIT_TESTS_IN_JOB_E,
 )
+from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS, STRING_SIM_THREADS
 
 
-VECTOR_SHARDS = frozenset(
+VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
     {
         "Vector programs",
         "Vector programs, memory and strides",
@@ -217,6 +218,39 @@ def test_vector_comparisons_use_one_normal_build_shard(
     shard = selected[0]
     assert shard.tier == "bram" and not shard.coverage
     assert shard.cases == comparisons
+
+
+def test_string_correctness_runs_every_piece_at_every_width(
+    real_program_shards: list[ProgramShard], budgets: dict[str, Any]
+) -> None:
+    """Regular CI includes all string cases with room for setup and variation."""
+    assert len(job_matrix(coverage_only=False)["include"]) <= 256
+    expected = {
+        part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)
+    }
+    actual: Counter[str] = Counter()
+    for shard in real_program_shards:
+        if shard.name not in STRING_CI_NAMES:
+            assert not (shard.cases & expected)
+            continue
+        assert shard.tier == "bram" and not shard.coverage
+        assert shard.cases and shard.cases <= expected
+        actual.update(shard.cases)
+        overhead = budgets["job_overhead_seconds"]["bram"][shard.name]
+        assert overhead == 600
+        allowance = sum(budgets["case_seconds"]["bram"][name] for name in shard.cases)
+        assert allowance + overhead < shard.timeout_minutes * 60 * 80 // 100
+    assert actual == Counter(dict.fromkeys(expected, 1))
+    for part in STRING_SHARDS:
+        for width in (128, 256, 512):
+            name = part.test_name(width)
+            config = TEST_REGISTRY[name]
+            assert config.app_name == "vec_string_sweep" and config.include_in_pytest
+            env = dict(config.extra_env)
+            assert env["EXTRA_CFLAGS"] == part.cflags
+            assert env["FROST_VERILATOR_THREADS"] == str(STRING_SIM_THREADS)
+            assert real_program_cycle_limit("vec_string_sweep", env) == part.max_cycles
+            assert budgets["case_seconds"]["bram"][name] == part.allowance_seconds
 
 
 def test_toggle_shards_partition_covered_real_programs(
