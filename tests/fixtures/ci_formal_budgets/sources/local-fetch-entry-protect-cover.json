@@ -1,8 +1,8 @@
 {
   "local-fetch-entry-protect-cover": {
-    "description": "Successful pytest call durations for if_prediction_walk_past protect_cover, width_prove, and width_cover (with PD RAS push/pop/link free) in the pinned frost image on 2026-12-08. No reuse markers were enabled; at most two containers ran concurrently.",
+    "description": "Successful pytest call duration for if_prediction_walk_past protect_cover (six covers with PD RAS push/pop/link free) in the pinned frost image on 2026-12-08. No reuse markers were enabled; one container ran at a time.",
     "sby_sha256": {
-      "if_prediction_walk_past": "85f55582711e4a788e874e4342fba884c64081371b7794a54cff4106bdc09408"
+      "if_prediction_walk_past": "bfe135576a0fa2ce5b5276bff86dcc55b81169dade0854531d1d98e38baf6485"
     }
   }
 }

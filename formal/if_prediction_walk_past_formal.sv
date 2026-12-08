@@ -649,8 +649,9 @@ module if_prediction_walk_past_formal (
   logic f_f0_cached_weak_ret_interior_fire;
   logic f_early_cached_weak_ret_interior_fire;
   logic f_pd_cross_tier_bare_call_fire;
-  logic f_pd_pure_call_unprotected_fire;
+  logic f_pd_cached_to_cached_bare_call_fire;
   logic f_pd_cross_tier_translated_call_fire;
+  logic f_pd_uncached_to_uncached_bare_call_fire;
 
   assign f_f0_cached_weak_ret_interior_fire =
       u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_f0_btb &&
@@ -675,15 +676,23 @@ module if_prediction_walk_past_formal (
       pd_redirect_target
   ) && (&pd_redirect_target[4:2]) && u_if_stage.pd_redirect_protect;
 
-  assign f_pd_pure_call_unprotected_fire =
+  assign f_pd_cached_to_cached_bare_call_fire =
       u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_pd_redir &&
-      pd_redirect_ras_push && !pd_redirect_ras_pop && !u_if_stage.pd_redirect_protect;
+      pd_redirect_ras_push && !pd_redirect_ras_pop &&
+      u_if_stage.pc_is_cached && !i_fetch_translation_active &&
+      u_if_stage.pd_redirect_target_cached && !u_if_stage.pd_redirect_protect;
 
   assign f_pd_cross_tier_translated_call_fire =
       u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_pd_redir &&
       pd_redirect_ras_push && !pd_redirect_ras_pop &&
       !u_if_stage.pc_is_cached && i_fetch_translation_active &&
       u_if_stage.pd_redirect_target_cached && !u_if_stage.pd_redirect_protect;
+
+  assign f_pd_uncached_to_uncached_bare_call_fire =
+      u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_pd_redir &&
+      pd_redirect_ras_push && !pd_redirect_ras_pop &&
+      !u_if_stage.pc_is_cached && !i_fetch_translation_active &&
+      !u_if_stage.pd_redirect_target_cached && !u_if_stage.pd_redirect_protect;
 
   always_ff @(posedge i_clk) begin
     f_prot_past_valid <= 1'b1;
@@ -700,11 +709,17 @@ module if_prediction_walk_past_formal (
       cover ($past(
           !i_reset && f_pd_cross_tier_bare_call_fire
       ) && !u_if_stage.pc_realign_allowed && fetch_need_word1);
-      c_realign_pd_pure_call_unprotected :
-      cover ($past(!i_reset && f_pd_pure_call_unprotected_fire) && u_if_stage.pc_realign_allowed);
+      c_realign_pd_cached_to_cached_bare_call :
+      cover ($past(
+          !i_reset && f_pd_cached_to_cached_bare_call_fire
+      ) && u_if_stage.pc_realign_allowed);
       c_realign_pd_cross_tier_translated_call :
       cover ($past(
           !i_reset && f_pd_cross_tier_translated_call_fire
+      ) && u_if_stage.pc_realign_allowed);
+      c_realign_pd_uncached_to_uncached_bare_call :
+      cover ($past(
+          !i_reset && f_pd_uncached_to_uncached_bare_call_fire
       ) && u_if_stage.pc_realign_allowed);
     end
   end

@@ -7204,7 +7204,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="if_fetch_provider_tb",
         description=(
             "Coupled if_stage and cached fetch_provider word-1 certification across "
-            "page-crossing translation, victim eviction and collapsed-lead self-loops"
+            "page-crossing translation, victim eviction and collapsed-lead self-loops, "
+            "plus bare-mode above-PhysAddrBits access-fault no-fetch suppression"
         ),
         verilator_extra_args=("--assert",),
     ),

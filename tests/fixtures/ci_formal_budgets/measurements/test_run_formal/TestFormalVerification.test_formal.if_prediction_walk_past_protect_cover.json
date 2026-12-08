@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_protect_cover]": {
-    "seconds": 30.63,
+    "seconds": 25.94,
     "source": "local-fetch-entry-protect-cover"
   }
 }

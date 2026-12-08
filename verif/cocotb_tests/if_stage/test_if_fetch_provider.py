@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Coupled if_stage + fetch_provider regression tests for boundary word-1 certification."""
+"""Coupled if_stage + fetch_provider tests for word-1 certification and bare access-fault suppression."""
 
 from typing import Any
 

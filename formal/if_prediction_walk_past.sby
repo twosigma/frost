@@ -64,7 +64,7 @@ width: select -assert-count 1 t:$check r:FLAVOR=assume %i
 width: select -assert-count 11 t:$check r:FLAVOR=cover %i
 protect: select -assert-count 0 t:$check r:FLAVOR=assert %i
 protect: select -assert-count 1 t:$check r:FLAVOR=assume %i
-protect: select -assert-count 5 t:$check r:FLAVOR=cover %i
+protect: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 # Establish the queue representation independently, then reuse it for all
 # nine walk-past assertions with their original depth and inputs.

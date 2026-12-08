@@ -4681,8 +4681,9 @@ async def test_cross_tier_pd_call_redirect_protection_policy(dut: Any) -> None:
     assert int(dut.o_fetch_need_word1.value) == 1
 
     # Bare-mode PD call redirect above PhysAddrBits whose truncated low bits
-    # lie in cached DDR still raises a bare access fault and suppresses BTB
-    # prediction and non-faulting fetch delivery.
+    # lie in cached DDR still raises bare access faults on words 0 and 1,
+    # suppresses BTB prediction (f0_pred_en=0), and forwards a provider fault
+    # packet cleanly (no-fetch suppression is checked in test_if_fetch_provider).
     high_tgt = (1 << 32) | cached_tgt
     await _pd_redirect(uncached_src, high_tgt, ras_push=True, ras_pop=False)
     assert int(dut.pc_realign_allowed.value) == 0
