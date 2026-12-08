@@ -84,7 +84,7 @@ MUTATIONS = {
         (
             (
                 "  assign l_load_alloc = l_valid_q && !is_store_q && !l_empty &&\n"
-                "      !buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q];",
+                "      !buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q];",
                 "  assign l_load_alloc = l_valid_q && !is_store_q && !l_empty &&\n"
                 "      !pay_valid_q[pay_wr_q];",
             ),
