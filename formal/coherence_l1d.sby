@@ -242,7 +242,7 @@ control_multi: timeout 18000
 coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
-coh_l1d_multi_store_bmc: timeout 9900
+coh_l1d_multi_store_bmc: timeout 12000
 coh_l1d_conf1_multi_store_bmc: timeout 12600
 coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_grant_ep0_bmc: timeout 1920

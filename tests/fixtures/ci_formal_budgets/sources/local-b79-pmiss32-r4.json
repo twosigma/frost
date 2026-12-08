@@ -1,5 +1,5 @@
 {
   "local-b79-pmiss32-r4": {
-    "description": "Local container runs of coherence_l1d pmiss32 1-bit confidence BMCs, release/re-arm covers, and 6-bit multi_store_bmc via pytest tests/test_run_formal.py on merged head."
+    "description": "Successful complete pinned-container pytest/SymbiYosys runs (2026-12-08, shared host, up to two containers concurrently) for the coherence_l1d narrow-counter confidence tasks (PATH_CONF_BITS=1), path covers, and three-endpoint store BMC."
   }
 }

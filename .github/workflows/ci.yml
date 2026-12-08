@@ -1829,7 +1829,7 @@ jobs:
           - shard: Coherence L1D multi-endpoint store
             budget_convention: measured
             pytest_filter: coh_l1d_multi_store_bmc
-            timeout_minutes: 180
+            timeout_minutes: 215
           # Preserve the shared grant task's allowance separately from the
           # endpoint partitions, with setup below 80% of each job limit.
           - shard: Coherence L1D multi-endpoint grant
