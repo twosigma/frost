@@ -181,8 +181,9 @@ fetch driver and a data memory model, and check results by waiting on commit
 events and reading the architectural register files through `DUTInterface`.
 They follow the out-of-order core's own timing rather than fixed pipeline
 offsets. (`cpu_tb` packs sequential 32-bit instruction words into 64-bit fetch
-windows with `riscv_pkg::imem_make_sideband` metadata and holds an unclaimed
-window until `o_fetch_live_claim` or a redirect.)
+windows with `riscv_pkg::imem_make_sideband` metadata, serves single-word
+short windows at 32-byte fetch-line ends when `o_fetch_need_word1` is low,
+and holds an unclaimed window until `o_fetch_live_claim` or a redirect.)
 Random instruction streams run as compiled programs instead: the
 riscv-torture suite checks them against Spike.
 

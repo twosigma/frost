@@ -687,8 +687,14 @@ every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
 `NUMBER_OF_CPU_CORES` and the container's CPU affinity; thread counts above 1
-are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
-`tests/retire_trace.log` in `frost` runs.
+are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
+in `*_mtask0` while its threaded message queue reserves `0` for calls outside
+any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
+verilation on multithreaded local builds to shift 0-based mtask IDs to 1-based
+before C++ compilation, so assertion `$stop` calls in `mtask0` queue cleanly
+for `evalEnd()` on the main thread instead of deadlocking.
+`FROST_RETIRE_TRACE=1` compiles and writes `tests/retire_trace.log` in `frost`
+runs.
 
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
@@ -1077,7 +1083,8 @@ measures a model with checks enabled from its first evaluation.
 
 After the seeded starts, the cached-tier check deliberately violates the
 NIC AXI single-beat response check and the NIC reset identity assertion in
-separate processes. Each control requires a matching
+separate processes, keeping `+verilator+noassert` so assertions arm only after
+cold reset just like the seeded starts. Each control requires a matching
 `+frost_startup_assertion_control=bridge` or
 `+frost_startup_assertion_control=nic_reset` plusarg, the matching
 `FROST_STARTUP_ASSERTION_CONTROL` environment value, and a bench write to
@@ -1762,9 +1769,10 @@ covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
 directory. All RTL file lists, modules and included headers for this model
 are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `frost_native.vlt` and the DPI glue in
-`hw/sim/sim_assertions.cpp`. These supply the build recipe, C++ harness,
-signal visibility and assertion control. Build and consume artifacts in the
+Makefile, `main.cpp`, `frost_native.vlt`, the DPI glue in
+`hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
+supply the build recipe, C++ harness, signal visibility, assertion control,
+and multithreaded mtask ID normalization. Build and consume artifacts in the
 pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
 and reordering settings in both backends. Give every shard the build job's
