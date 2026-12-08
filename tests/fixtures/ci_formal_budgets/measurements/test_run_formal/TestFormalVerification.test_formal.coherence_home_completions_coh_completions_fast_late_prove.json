@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_completions_coh_completions_fast_late_prove]": {
+    "seconds": 478.77,
+    "source": "local-home-fast-d-followups"
+  }
+}

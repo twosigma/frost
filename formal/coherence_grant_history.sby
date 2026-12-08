@@ -126,16 +126,13 @@ setattr -unset keep
 opt_clean -purge
 memory_map -keepdc
 opt -keepdc
-safety: techmap
-safety: opt -fast -keepdc
-# The pending history's witness is at step 254. Its word-level BTOR model
-# needs about 16 GB by bound 200 in btormc, the memory of a hosted CI
-# runner. A Boolean optimization of the same model before BTOR export keeps
-# the run below 7 GB.
-pending_cover: techmap
-pending_cover: opt -fast -keepdc
-pending_cover: abc
-pending_cover: opt -keepdc -mux_bool -fine
+# Bit-blast word-level muxes and arithmetic before BTOR and AIGER export while
+# preserving unknown initial state (-keepdc). Unrolling word-level BTOR over
+# deep histories (such as pending and matrix_w4_l64_s2) exceeds a 13.75 GB
+# container; techmap and opt -fast -keepdc keep every cover below 2 GB within
+# DONT_CARE_SAFE.
+techmap
+opt -fast -keepdc
 setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge

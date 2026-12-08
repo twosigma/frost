@@ -667,6 +667,15 @@ if {$step eq "synth"} {
     }
     # build.py --cpu-clock-div exports FROST_CPU_CLK_DIV as the board's CPU_CLK_DIV.
     # It selects the GTY or MMCM clock division and the software clock frequency.
+    if {$board_name eq "x3"} {
+        set normal_fetch_lines [getenv_default FROST_NORMAL_FETCH_LINES 256]
+        if {$normal_fetch_lines ni {256 512}} {
+            error "FROST_NORMAL_FETCH_LINES must be 256 or 512"
+        }
+        if {$normal_fetch_lines ne "256"} {
+            lappend synth_args -generic NORMAL_FETCH_LINES=$normal_fetch_lines
+        }
+    }
     set cpu_clk_div [getenv_default FROST_CPU_CLK_DIV 1]
     if {$cpu_clk_div ne "1"} {
         lappend synth_args -generic CPU_CLK_DIV=$cpu_clk_div

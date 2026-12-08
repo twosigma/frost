@@ -509,6 +509,7 @@ static NOINLINE void layernorm_v(void)
 int64_t dot_i32_rvv_vwmacc(const int32_t *, const int32_t *, size_t);
 int64_t dot_i32_rvv_vwmul(const int32_t *, const int32_t *, size_t);
 int32_t dot_i32_rvv_vmacc(const int32_t *, const int32_t *, size_t);
+void *memcpy_m8_rvv(void *, const void *, size_t);
 void memcpy_m1_rvv(void *, const void *, size_t);
 static NOINLINE void dot_wmac_v(void)
 {
@@ -527,6 +528,11 @@ static NOINLINE void copy_word_s(void)
     const uint64_t *src = (const uint64_t *) text;
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
+}
+/* LMUL-8 64-bit-element vector copy with an aligned 64-bit scalar tail. */
+static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
+{
+    memcpy_m8_rvv(output.bytes, text, B);
 }
 static NOINLINE void copy_m1_v(void)
 {
@@ -755,7 +761,7 @@ unsigned bench_workloads(void)
     bench_pair("dot_i32_vwmul_n64", dot_i32_s, dot_wmul_v, &output, 8, 0);
     bench_pair("dot_i32_vmacc_n64", mac_i32_s, dot_mac_v, &output, 8, 0);
     length = B;
-    bench_pair("memcpy_m8_word_256", copy_word_s, copy_v, &output, B, 0);
+    bench_pair("memcpy_m8_word_256", copy_word_s, copy_m8_v, &output, B, 0);
     bench_pair("memcpy_m1_word_256", copy_word_s, copy_m1_v, &output, B, 0);
     bench_pair("dot_f16_fma_n64", dot_half_s, dot_half_v, &output, 2, 0);
     bench_pair("dot_f16_fwma_n64", dot_halfwide_s, dot_halfwide_v, &output, 4, 0);
@@ -763,3 +769,60 @@ unsigned bench_workloads(void)
     bench_pair("popcount_u64_n64", popcount_s, popcount_v, &output, N * 8, 0);
     return bench_short_workloads();
 }
+
+__asm__(".globl vperf_a8\n.set vperf_a8, a8\n"
+        ".globl vperf_b8\n.set vperf_b8, b8\n"
+        ".globl vperf_a16\n.set vperf_a16, a16\n"
+        ".globl vperf_b16\n.set vperf_b16, b16\n"
+        ".globl vperf_a32\n.set vperf_a32, a32\n"
+        ".globl vperf_b32\n.set vperf_b32, b32\n"
+        ".globl vperf_a64\n.set vperf_a64, a64\n"
+        ".globl vperf_b64\n.set vperf_b64, b64\n"
+        ".globl vperf_af\n.set vperf_af, af\n"
+        ".globl vperf_bf\n.set vperf_bf, bf\n"
+        ".globl vperf_ad\n.set vperf_ad, ad\n"
+        ".globl vperf_bd\n.set vperf_bd, bd\n"
+        ".globl vperf_text\n.set vperf_text, text\n"
+        ".globl vperf_equal_text\n.set vperf_equal_text, equal_text\n"
+        ".globl vperf_output\n.set vperf_output, output\n"
+        ".globl vperf_length\n.set vperf_length, length\n"
+        ".globl vperf_ah\n.set vperf_ah, ah\n"
+        ".globl vperf_bh\n.set vperf_bh, bh\n"
+        ".globl vperf_add_s\n.set vperf_add_s, add_s\n"
+        ".globl vperf_compare_s\n.set vperf_compare_s, compare_s\n"
+        ".globl vperf_copy_s\n.set vperf_copy_s, copy_s\n"
+        ".globl vperf_copy_v\n.set vperf_copy_v, copy_v\n"
+        ".globl vperf_copy_word_s\n.set vperf_copy_word_s, copy_word_s\n"
+        ".globl vperf_daxpy_s\n.set vperf_daxpy_s, daxpy_s\n"
+        ".globl vperf_dot_f32_fma_s\n.set vperf_dot_f32_fma_s, dot_f32_fma_s\n"
+        ".globl vperf_dot_f32_ord_s\n.set vperf_dot_f32_ord_s, dot_f32_ord_s\n"
+        ".globl vperf_dot_f64_fma_s\n.set vperf_dot_f64_fma_s, dot_f64_fma_s\n"
+        ".globl vperf_dot_f64_ord_s\n.set vperf_dot_f64_ord_s, dot_f64_ord_s\n"
+        ".globl vperf_dot_half_s\n.set vperf_dot_half_s, dot_half_s\n"
+        ".globl vperf_dot_halfwide_s\n.set vperf_dot_halfwide_s, dot_halfwide_s\n"
+        ".globl vperf_dot_i16_s\n.set vperf_dot_i16_s, dot_i16_s\n"
+        ".globl vperf_dot_i32_s\n.set vperf_dot_i32_s, dot_i32_s\n"
+        ".globl vperf_dot_i64_s\n.set vperf_dot_i64_s, dot_i64_s\n"
+        ".globl vperf_dot_i8_s\n.set vperf_dot_i8_s, dot_i8_s\n"
+        ".globl vperf_dot_su8_s\n.set vperf_dot_su8_s, dot_su8_s\n"
+        ".globl vperf_dot_u8_s\n.set vperf_dot_u8_s, dot_u8_s\n"
+        ".globl vperf_gemm_s\n.set vperf_gemm_s, gemm_s\n"
+        ".globl vperf_gemv_s\n.set vperf_gemv_s, gemv_s\n"
+        ".globl vperf_layernorm_s\n.set vperf_layernorm_s, layernorm_s\n"
+        ".globl vperf_mac_i16_s\n.set vperf_mac_i16_s, mac_i16_s\n"
+        ".globl vperf_mac_i32_s\n.set vperf_mac_i32_s, mac_i32_s\n"
+        ".globl vperf_mac_i64_s\n.set vperf_mac_i64_s, mac_i64_s\n"
+        ".globl vperf_mac_i8_s\n.set vperf_mac_i8_s, mac_i8_s\n"
+        ".globl vperf_max_s\n.set vperf_max_s, max_s\n"
+        ".globl vperf_move_s\n.set vperf_move_s, move_s\n"
+        ".globl vperf_move_v\n.set vperf_move_v, move_v\n"
+        ".globl vperf_popcount_s\n.set vperf_popcount_s, popcount_s\n"
+        ".globl vperf_saxpy_s\n.set vperf_saxpy_s, saxpy_s\n"
+        ".globl vperf_set_s\n.set vperf_set_s, set_s\n"
+        ".globl vperf_set_v\n.set vperf_set_v, set_v\n"
+        ".globl vperf_softmax_s\n.set vperf_softmax_s, softmax_s\n"
+        ".globl vperf_strchr_s\n.set vperf_strchr_s, strchr_s\n"
+        ".globl vperf_strcpy_s\n.set vperf_strcpy_s, strcpy_s\n"
+        ".globl vperf_stride_s\n.set vperf_stride_s, stride_s\n"
+        ".globl vperf_strlen_s\n.set vperf_strlen_s, strlen_s\n"
+        ".globl vperf_sum_s\n.set vperf_sum_s, sum_s\n");

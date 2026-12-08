@@ -80,10 +80,12 @@ module eth10g_mac_tx #(
   // buffer_full hides uninitialized memory. The frame RAM uses buffer select
   // as its top address bit and prefetches during preamble and payload.
   logic [1:0] buffer_full;
-  int unsigned frame_length[2];
+  // The two-state lengths start at zero (IEEE 1800 6.8). The NIC's sv2v
+  // conversion and Vivado drop that implicit value; the initializers state it.
+  int unsigned frame_length[2] = '{default: 0};
   logic write_buffer;
   logic read_buffer;
-  int unsigned write_length;
+  int unsigned write_length = 0;
   logic write_discard;
   tx_state_t tx_state;
   logic [31:0] tx_crc;

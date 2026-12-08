@@ -314,7 +314,7 @@ can be debugged and where each one first stops.
 | `csr_test/` | `mstatus.MIE` writes and the M-mode counter controls: `mcountinhibit`, 64-bit `mcycle`/`minstret` writes, HPM counter storage and fixed-event selectors, pure reads checked against the independent timer/retirement count, and the Zicsr rule that a `minstret` write replaces the writing instruction's own increment |
 | `ddr_atomic_test/` | Word LR/SC and AMOs on cached DDR, printing a progress letter before each step |
 | `ddr_bench/` | Memory-bound kernels on cold cached-DDR regions (sequential, strided, interleaved, interleaved within one cache set, random, dependent, copy, write); separate cycle reads bracket each kernel, with both profiling snapshots outside that interval. Instruction and cache-counter deltas span the snapshots, including the starting snapshot's read loop; `DDR_BENCH_SHIFT` shrinks the kernels for simulation |
-| `ddr_exec_test/` | Code in DDR: calls into BRAM, recursion, a body larger than the fetch buffer, cold and warm runs |
+| `ddr_exec_test/` | Code in DDR: calls into BRAM, recursion, a multi-line straight-line body, cold and warm runs |
 | `ddr_heap_test/` | Multi-MiB `malloc` from the DDR heap, checked for address aliasing |
 | `ddr_hpm_refill_test/` | Full-SoC HPM refill events on cached DDR (`mhpmevent3=19` L1I refills, `mhpmevent6=20` L2 demand misses, `mhpmevent5=21` L2 prefetch misses) |
 | `ddr_mlp_test/` | Independent cold DDR loads must overlap their L1D misses, measured with the profiling counters; a pointer chase is the control. The default eviction window targets 4 KiB caches. `DDR_MLP_FULL_CACHE=1` constructs hash collisions for the 128 KiB L1D and configured L2 (`FROST_L2_CACHE_BYTES`, 2 MiB by default); the CLI-only `ddr_mlp_test_full_cache` bench selects this mode |
@@ -367,6 +367,7 @@ can be debugged and where each one first stops.
 | `vec_smoke/` | `vsetvli`, `vsetivli` and `vsetvl` for every SEW and LMUL, reserved `vtype` setting `vill`, `vstart`, `vxrm`, `vxsat` and `vcsr`, `mstatus.VS` states, and read-only vector CSRs trapping |
 | `vec_ldst/` | Unit-stride, mask, whole-register, strided, indexed and segment loads and stores, fault-only-first, masked forms, and precise faults reporting `vstart` and `mtval` |
 | `vec_string/` | Vector `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strchr` and `strcpy` for lengths 0 to 300, including strings that end at the last mapped byte; `-DVT_QUICK` steps lengths by 7 for simulation |
+| `vec_string_sweep/` | Complete string-correctness sweep using the shared `vec_string` routines, partitioned for regular CI; includes every early offset through 80, seven fill values, and overlap lengths 63/64/65 at every displacement |
 | `vec_dot_int/` | int8, uint8, mixed-sign, int16, int32 and int64 dot products and per-lane multiply-accumulate with tail-undisturbed policy |
 | `vec_dot_fp/` | float32 and float64 dot products bit-exact against a scalar model, and float16 with Zvfh or, with `-DVT_NO_ZVFH`, through conversions only |
 | `vec_crypto/` | AES-128 and AES-256 key schedule, encryption and decryption, AES-GCM, and a SHA-256 block, against published answers and a scalar implementation |
