@@ -138,6 +138,13 @@ COMPILE_ARGS := \
         -CFLAGS -I/usr/local/include \
         -LDFLAGS '-L/usr/local/lib -Wl,-rpath,/usr/local/lib -lsoftfloat'
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_ordered_add_equiv_harness)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv \
+        $(ROOT)/hw/sim/vec_ordered_add_equiv_harness.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),fp_fma_pipe_equiv_harness)
 # Pipelined FP multiply-add against Berkeley SoftFloat, one operation per cycle.
 COMPILE_ARGS := \
