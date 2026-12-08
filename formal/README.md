@@ -1201,7 +1201,7 @@ proves ten register-consistency checks and the one-way selector bounds, using
 only the earlier ownership and probe facts. A separate four-step `classes_prove`
 stage proves eleven grant-class checks, the probe-format check and equality of
 endpoint zero's saved acquisition and request packets from the earlier routing
-results. A four-step `queue_prove` stage then proves 69 assertions, including 50
+results. A four-step `queue_prove` stage then proves 70 assertions, including 51
 more of the 81 snapshot facts and nineteen store and atomic control checks, using
 only the ownership, controller, phase and receiver-class results, together with
 the eight saved-grant class checks already proved by routing. It does not
@@ -1209,8 +1209,8 @@ consume home-engine assertions. The twin lookup snapshot relates its address to
 the pending store head and requires a free victim slot. A further queue check
 proves that an owed twin has no acquired store record using its endpoint. The
 same-sector twin/writeback exclusion remains a joint assertion. The three-step
-joint proof retains 92, 100, 108 assertions for one, two and three stages
-respectively, including the remaining 21 snapshot facts together with the
+joint proof retains 91, 99, 107 assertions for one, two and three stages
+respectively, including the remaining 20 snapshot facts together with the
 sixteen original interface premises and the remaining link receiver and credit
 checks. Other link checks are established by the earlier transport stages. The
 joint proof consumes only the earlier home and matched private-stage results and
@@ -1610,7 +1610,8 @@ C2b write-busy assertions) and `bmc_amo_other_home_state` in a 180-minute job,
 and `bmc_amo_other_home_id` (the home completion identity) in a
 265-minute job; the fatal assertion stays in `bmc_amo_other_fatal`. The fatal checks (50- and
 80-minute allowances) and their sticky proofs run in a 150-minute job; the
-owner check (55 minutes) and the four AMO covers run in a 240-minute job;
+owner check (180-minute allowance) runs in its own 195-minute job and the four
+AMO covers run in a 200-minute job;
 SC with the load, old-order, four-record cover and edge tasks run in a
 330-minute job; and the probe-launch jobs allow 235 minutes (other-sector)
 and 235 minutes (same-sector, including the four mutation checks). Opening
