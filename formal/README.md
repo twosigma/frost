@@ -1304,7 +1304,8 @@ The companion `coh_l1d_stream_borrow_cover` runs on the `coh_l1d_stream_free_bmc
 depth-32 model (with unrelated non-store inputs tied off and cover queries
 starting from frame 18, preserving every transition from reset) and witnesses
 both `c_stream_head_borrow` (frame 19) and `c_stream_two_borrowed` (frame 27)
-within the stream BMC's bound (measured at 580 seconds, 1,800-second allowance).
+within the stream BMC's bound (measured at 738 seconds solo and 829 seconds
+under load, 1,920-second allowance).
 On the identical
 stream model, the ownership proof retains 45 assertions: 29 read ownership
 lemmas and 16 local facts, including the five

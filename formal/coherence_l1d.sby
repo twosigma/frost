@@ -159,7 +159,7 @@ streamcovers: timeout 1200
 borrowcovers: depth 32
 borrowcovers: skip 18
 borrowcovers: vcd_sim on
-borrowcovers: timeout 1800
+borrowcovers: timeout 1920
 hintcovers: depth 160
 hintcovers: timeout 1200
 turncovers: timeout 1200

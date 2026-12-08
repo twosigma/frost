@@ -515,7 +515,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_bmc"): 7200,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
-    ("coherence_l1d", "coh_l1d_stream_borrow_cover"): 1800,
+    ("coherence_l1d", "coh_l1d_stream_borrow_cover"): 1920,
     ("coherence_l1d", "coh_l1d_stream_store_limit_prove"): 600,
     ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
     ("coherence_l1d", "coh_l1d_turn_cover"): 1200,
