@@ -73,6 +73,9 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
         "Vector programs, memory and strides",
         "Vector crypto interrupts",
         "Vector programs, scalar comparisons",
+        "Vector programs, FP software shapes VLEN128",
+        "Vector programs, FP software shapes VLEN256",
+        "Vector programs, FP software shapes VLEN512",
         "Vector programs, CSR ordering",
     }
 )
@@ -84,6 +87,9 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Vector programs, memory and strides",
         "Vector programs",
         "Vector programs, scalar comparisons",
+        "Vector programs, FP software shapes VLEN128",
+        "Vector programs, FP software shapes VLEN256",
+        "Vector programs, FP software shapes VLEN512",
         "Vector programs, CSR ordering",
         "NIC stress",
         "Memory stress",
@@ -225,16 +231,19 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
     return _program_shards(rows, program_nodes)
 
 
-def test_vector_comparisons_use_one_normal_build_shard(
+@pytest.mark.parametrize("program", ("vec_perf_bench", "vec_perf_bench_shapes"))
+def test_vector_comparisons_use_dedicated_normal_build_shards(
     real_program_shards: list[ProgramShard],
+    program: str,
 ) -> None:
-    """Keep all widths together without duplicate tiers or coverage overhead."""
-    comparisons = {f"vec_perf_bench_v{width}" for width in (128, 256, 512)}
+    """Keep originals together and shape widths separate, without duplicate tiers."""
+    comparisons = {f"{program}_v{width}" for width in (128, 256, 512)}
     selected = [shard for shard in real_program_shards if shard.cases & comparisons]
-    assert len(selected) == 1
-    shard = selected[0]
-    assert shard.tier == "bram" and not shard.coverage
-    assert shard.cases == comparisons
+    assert len(selected) == (1 if program == "vec_perf_bench" else 3)
+    assert all(shard.tier == "bram" and not shard.coverage for shard in selected)
+    assert set().union(*(shard.cases for shard in selected)) == comparisons
+    if program == "vec_perf_bench_shapes":
+        assert all(len(shard.cases) == 1 for shard in selected)
 
 
 def test_string_correctness_runs_every_piece_at_every_width(
@@ -719,6 +728,30 @@ def test_program_shards_fit_wall_time_budgets(
             short = name.removeprefix(SHARD_TITLE_PREFIX).removesuffix(")")
             ordered_walls.append(budgets["shard_planned_seconds"][tier][short])
     assert ordered_walls == sorted(ordered_walls, reverse=True), ordered_walls
+
+
+def test_vector_comparison_allowances_cover_measured_runs(
+    real_program_shards: list[ProgramShard], budgets: dict[str, Any]
+) -> None:
+    """Reserve 2.2 times each measured run, plus setup below 80% of each job."""
+    measured = budgets["measured_vector_seconds"]
+    names = {
+        f"{program}_v{width}"
+        for program in ("vec_perf_bench", "vec_perf_bench_shapes")
+        for width in (128, 256, 512)
+    }
+    assert measured.keys() == names
+    for shard in real_program_shards:
+        if shard.tier != "bram" or not shard.cases & names:
+            continue
+        allowances = budgets["case_seconds"][shard.tier]
+        for name in shard.cases:
+            assert type(measured[name]) is int and measured[name] > 0
+            assert allowances[name] * 10 >= measured[name] * 22, name
+        total = budgets["job_overhead_seconds"][shard.tier][shard.name] + sum(
+            allowances[name] for name in shard.cases
+        )
+        assert (total + 600) * 5 < shard.timeout_minutes * 60 * 4, shard.name
 
 
 def test_recorded_program_measurements_retain_allowance(

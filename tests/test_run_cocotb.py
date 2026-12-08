@@ -7736,6 +7736,20 @@ for _vlen in (128, 256, 512):
         ),
     )
 
+for _vlen in (128, 256, 512):
+    _original = TEST_REGISTRY[f"vec_perf_bench_v{_vlen}"]
+    TEST_REGISTRY[f"vec_perf_bench_shapes_v{_vlen}"] = replace(
+        _original,
+        app_name="vec_perf_bench_shapes",
+        description=(
+            f"FP software shapes, strict scalar wins and numerical contracts at VLEN {_vlen}"
+        ),
+        extra_env=tuple(
+            (key, "12000000" if key == "COCOTB_MAX_CYCLES" else value)
+            for key, value in _original.extra_env
+        ),
+    )
+
 # The full power-of-two raw-DDR capacity matrix. Keep the historical 64 GiB
 # entry above for existing callers; all entries use the same byte-level
 # bridge test, including the last representable line and +4 GiB separation.
@@ -8141,13 +8155,13 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
-#   - vec_perf_bench: all widths already force cached DDR; select them once.
+#   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith(("ddr_", "rvfi_memory"))
-    or name.startswith("vec_perf_bench_v")
+    or name.startswith("vec_perf_bench_")
     or name.startswith("vec_string_")
     or name
     in {
