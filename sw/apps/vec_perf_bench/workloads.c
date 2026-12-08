@@ -586,17 +586,22 @@ static NOINLINE void popcount_v(void)
 /* Expose aliases without changing the compiler's original callback layout.
  * Strong string callbacks live in the appended section. The linker retains
  * these original slots through their layout aliases. */
-__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v\n"
-        ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout\n"
+__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v, gemm_v, softmax_v\n"
+        ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout, "
+        "gemm_v_layout, softmax_v_layout\n"
         ".set compare_v_layout, compare_v\n"
         ".set strlen_v_layout, strlen_v\n"
         ".set strchr_v_layout, strchr_v\n"
         ".set strcpy_v_layout, strcpy_v\n"
-        ".globl vstr_text, vstr_equal_text, vstr_output, vstr_length\n"
+        ".set gemm_v_layout, gemm_v\n"
+        ".set softmax_v_layout, softmax_v\n"
+        ".globl vstr_text, vstr_equal_text, vstr_output, vstr_length, vstr_af, vstr_bf\n"
         ".set vstr_text, text\n"
         ".set vstr_equal_text, equal_text\n"
         ".set vstr_output, output\n"
-        ".set vstr_length, length\n");
+        ".set vstr_length, length\n"
+        ".set vstr_af, af\n"
+        ".set vstr_bf, bf\n");
 
 /* Keep the new cases and their names outside the original code/data slots. */
 static const char short_names[3][8][16] __attribute__((section(".vstr_early.names"))) = {
@@ -769,6 +774,153 @@ unsigned bench_workloads(void)
     bench_pair("popcount_u64_n64", popcount_s, popcount_v, &output, N * 8, 0);
     return bench_short_workloads();
 }
+
+#ifdef VEC_PERF_FP_SHAPES
+#include "fp_shapes.h"
+
+static NOINLINE void gemm_tile4_v(void)
+{
+    gemm_f32_tile4(af, bf, output.f32);
+}
+static NOINLINE void softmax_group16_v(void)
+{
+    softmax_f32_group16_n64(af, output.f32);
+}
+
+static uint32_t fp_bits(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+static float fp_value(uint32_t bits)
+{
+    float value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+static void fp_close(float got, float want)
+{
+    if (__builtin_isnan(want))
+        VT_EQ(__builtin_isnan(got), 1, "FP shape NaN");
+    else if (__builtin_isinf(want))
+        VT_EQ(fp_bits(got), fp_bits(want), "FP shape infinity");
+    else
+        VT_EQ(__builtin_fabsf(got - want) <= 0.00001f * (1.0f + __builtin_fabsf(want)),
+              1,
+              "FP shape tolerance");
+}
+
+static void softmax_reference(const float *a, float *out, size_t n)
+{
+    if (!n)
+        return;
+    float max = a[0], sum = 0;
+    for (size_t i = 1; i < n; i++)
+        if (a[i] > max)
+            max = a[i];
+    for (size_t i = 0; i < n; i++) {
+        float x = a[i] - max;
+        float y = 1.0f / 720.0f;
+        y = __builtin_fmaf(y, x, 1.0f / 120.0f);
+        y = __builtin_fmaf(y, x, 1.0f / 24.0f);
+        y = __builtin_fmaf(y, x, 1.0f / 6.0f);
+        y = __builtin_fmaf(y, x, 0.5f);
+        y = __builtin_fmaf(y, x, 1.0f);
+        y = __builtin_fmaf(y, x, 1.0f);
+        out[i] = y;
+        sum += y;
+    }
+    float inverse = 1.0f / sum;
+    for (size_t i = 0; i < n; i++)
+        out[i] *= inverse;
+}
+
+static void check_fp_shapes(void)
+{
+    static float a[65], got[67], want[65];
+    static const size_t lengths[] = {0, 1, 3, 17, 63, 64, 65};
+    static const uint32_t values[] = {
+        0x4b800000,
+        0xcb800000,
+        0x3f800001,
+        0xbf800001,
+        0x00000001,
+        0x80000001,
+        0x00800000,
+        0x80800000,
+        0x3f000001,
+        0xbf000001,
+        0x00000000,
+        0x80000000,
+        0x7fc00001,
+        0x7f800001,
+        0x7f800000,
+        0xff800000,
+    };
+    /* Cover every tail at RNE, the measured n64 shape at every rounding mode,
+     * and separate exceptional/subnormal cases without duplicating the matrix. */
+    for (unsigned scenario = 0; scenario < 7; scenario++) {
+        unsigned mode = scenario < 5 ? scenario : 0;
+        __asm__ volatile("csrw frm, %0" ::"r"(mode) : "memory");
+        for (size_t i = 0; i < 64; i++) {
+            af[i] = fp_value(values[(i + mode) % (scenario == 5 ? 16 : 12)]);
+            bf[i] = fp_value(values[(i * 3 + mode) % (scenario == 5 ? 16 : 12)]);
+        }
+        gemm_s();
+        memcpy(want, output.f32, 64 * sizeof(float));
+        gemm_f32_tile4(af, bf, got);
+        for (size_t i = 0; i < 64; i++)
+            VT_EQ(fp_bits(got[i]), fp_bits(want[i]), "tiled GEMM k order");
+
+        for (size_t j = 0; j < sizeof lengths / sizeof lengths[0]; j++) {
+            size_t n = lengths[j];
+            if ((scenario > 0 && scenario < 5 && n != N) || (scenario == 5 && n != 17) ||
+                (scenario == 6 && n != 65))
+                continue;
+            for (size_t i = 0; i < n; i++) {
+                if (scenario == 6)
+                    a[i] = fp_value((i & 1 ? 0x80000000 : 0) | (uint32_t) (i + 1));
+                else
+                    a[i] = (float) ((int) (i % 9) - 4) / 8.0f + fp_value(0x33000001);
+            }
+            if (scenario == 5 && n > 1)
+                a[n / 2] = fp_value(0x7fc00001);
+            softmax_reference(a, want, n);
+            got[0] = got[n + 1] = fp_value(0xdeadbeef);
+            if (n == N)
+                softmax_f32_group16_n64(a, got + 1);
+            else
+                softmax_f32_group16(a, got + 1, n);
+            VT_EQ(fp_bits(got[0]), 0xdeadbeef, "FP shape leading guard");
+            VT_EQ(fp_bits(got[n + 1]), 0xdeadbeef, "FP shape tail guard");
+            for (size_t i = 0; i < n; i++)
+                fp_close(got[i + 1], want[i]);
+        }
+    }
+    __asm__ volatile("csrw fcsr, zero" ::: "memory");
+}
+
+unsigned bench_fp_shapes(void)
+{
+    /* Use precisely the existing scalar functions and the same dyadic inputs.
+     * A separate executable preserves every original method's image layout. */
+    for (size_t i = 0; i < N * 8; i++) {
+        af[i] = (float) ((int) (i % 9) - 4) / 8;
+        bf[i] = (float) ((int) (i % 7) - 3) / 8;
+    }
+    bench_pair("gemm_f32_8x8x8_tile4", gemm_s, gemm_tile4_v, &output, 64 * 4, 0);
+    for (size_t i = 0; i < N; i++)
+        af[i] -= 2.0f;
+    bench_pair(
+        "softmax_poly6_f32_n64_group16", softmax_s, softmax_group16_v, &output, N * 4, 0.00001f);
+    check_fp_shapes();
+    vt_puts("FP shape checks=");
+    vt_dec(vt_checks);
+    vt_puts("\r\n");
+    return bench_failures() + vt_failures;
+}
+#endif
 
 __asm__(".globl vperf_a8\n.set vperf_a8, a8\n"
         ".globl vperf_b8\n.set vperf_b8, b8\n"

@@ -227,7 +227,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # Vector memory programs, CSR ordering, crypto interrupts and scalar
+        # Vector memory programs, CSR ordering, crypto interrupts and paired
         # comparisons have dedicated shards. Other vec_ names share a shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
@@ -257,7 +257,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
                 "[vec_csr_order_test_v256] or "
                 "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256] or "
-                "[vec_perf_bench_v or [vec_string_)"
+                "[vec_perf_bench_ or [vec_string_)"
             ),
         },
         {
@@ -472,6 +472,18 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[vec_perf_bench_v",
             },
         },
+        *(
+            {
+                "mem_config": "bram",
+                "shard": {
+                    "name": f"Real Programs (Vector programs, FP software shapes VLEN{width})",
+                    "coverage": [],
+                    "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                    "pytest_filter": f"[vec_perf_bench_shapes_v{width}]",
+                },
+            }
+            for width in (128, 256, 512)
+        ),
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {

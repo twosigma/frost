@@ -14,9 +14,9 @@
 
 # Engine probes and paired application kernels; see README.md.
 # One vector-length-agnostic executable is used at all three widths.
-SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c bench.c workloads.c crypto_bench.c string_wrappers.c
+SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c bench.c workloads.c crypto_bench.c string_wrappers.c fp_shapes.c
 EXTRA_ASM_SRC := kernels.S ../vec_string/string_rvv.S ../vec_dot_int/dot_rvv.S \
-                 ../vec_dot_fp/dot_fp_rvv.S ../vec_crypto/crypto_rvv.S
+                 ../vec_dot_fp/dot_fp_rvv.S ../vec_crypto/crypto_rvv.S fp_shapes.S
 INCLUDE_DIR := ../vec_common
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zfhmin_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh_zvl128b
 OPT_LEVEL := -O2
@@ -27,7 +27,7 @@ LINKER_SCRIPT := link_ddr.ld
 override EXTRA_CFLAGS += -DVPERF_STABLE_LAYOUT
 endif
 override EXTRA_CFLAGS += -DVSTR_STABLE_LAYOUT
-override EXTRA_LDFLAGS += -Wl,-u,compare_v_layout,-u,strlen_v_layout,-u,strchr_v_layout,-u,strcpy_v_layout
+override EXTRA_LDFLAGS += -Wl,-u,compare_v_layout,-u,strlen_v_layout,-u,strchr_v_layout,-u,strcpy_v_layout,-u,gemm_v_layout,-u,softmax_v_layout
 override EXTRA_LDFLAGS += extra_workloads.o -Wl,--wrap=bench_crypto
 include ../../common/common.mk
 $(EXECUTABLE_ELF_FILE): extra_workloads.o
