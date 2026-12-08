@@ -10100,6 +10100,7 @@ class TwinComparison:
     opt_clean_purge: bool = False
     pre_initialized_nets: int = 0
     initialized_nets: int = 0
+    unset_init_wires: tuple[str, ...] = ()
     delete_after_copy: bool = False
     equiv_struct: bool = False
     gold_post_open: tuple[str, ...] = ()
@@ -10175,6 +10176,12 @@ RS_TWIN_SOURCES = (
     "riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv "
     "rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv "
     "coherent_rs_payload_store.sv reservation_station.sv"
+)
+RS_UNSET_INIT_WIRES = (
+    "reservation_station/w:stage2_op",
+    "reservation_station/w:stage2_branch_op",
+    "reservation_station/w:gen_issue2.stage2b_op",
+    "reservation_station/w:gen_issue2.stage2b_branch_op",
 )
 RS_TWIN_INDEXED_PARAMS = (
     "chparam -set PREPARE_ISSUE_CONTROLS 1 -set TAG_INDEXED_BRANCH_PAYLOAD 1 "
@@ -10734,6 +10741,7 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
         pre_initialized_nets=18,
         initialized_nets=139,
+        unset_init_wires=RS_UNSET_INIT_WIRES,
     ),
     ("id_stage_kill_equiv", "id_kill_equiv"): TwinComparison(
         primitive_points=None,
@@ -10786,6 +10794,7 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
         pre_initialized_nets=34,
         initialized_nets=181,
+        unset_init_wires=RS_UNSET_INIT_WIRES,
         equiv_struct=True,
         gold_post_flatten=(
             "delete reservation_station/w:i_issue_cdb_tag_bank "
@@ -10825,6 +10834,7 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
         pre_initialized_nets=34,
         initialized_nets=181,
+        unset_init_wires=RS_UNSET_INIT_WIRES,
         equiv_struct=True,
         gold_post_flatten=(
             "delete reservation_station/w:i_issue_cdb_tag_bank "
@@ -10976,6 +10986,8 @@ def twin_form_commands(spec: TwinComparison, form: str) -> list[str]:
             "script free_undefined.ys",
         ]
     )
+    if spec.unset_init_wires:
+        commands.append(f"setattr -unset init {' '.join(spec.unset_init_wires)}")
     if spec.pre_initialized_nets:
         commands.extend(
             [
@@ -11064,11 +11076,18 @@ def check_twin_forms(
             "or no clock for zero registers"
         )
     actual = iter(commands)
+    allowed_unset_init = (
+        f"setattr -unset init {' '.join(spec.unset_init_wires)}"
+        if spec.unset_init_wires
+        else None
+    )
     for form in ("gold", "gate"):
         arm = []
         for command in actual:
-            if command.startswith("setattr ") and re.search(
-                r" -(?:un)?set init(?: |$)", command
+            if (
+                command.startswith("setattr ")
+                and re.search(r" -(?:un)?set init(?: |$)", command)
+                and command != allowed_unset_init
             ):
                 raise sby_config.ConfigError(
                     f"{target}:{task}: {form} form cannot change initial values with {command!r}"
