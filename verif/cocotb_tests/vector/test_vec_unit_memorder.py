@@ -23,7 +23,10 @@ order. Each test also counts the overlap it is meant to exercise. A directed FP
 case holds both memory contexts through flags and a full flush after retirement.
 """
 
+import ctypes
+import math
 import random
+import struct
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,6 +47,60 @@ from cocotb_tests.vector.test_vec_unit_offhead import (
 )
 
 BASE = 0x8000_4000
+_LIBM = ctypes.CDLL("libm.so.6")
+_LIBM.fmaf.argtypes = (ctypes.c_float, ctypes.c_float, ctypes.c_float)
+_LIBM.fmaf.restype = ctypes.c_float
+
+
+def f32_to_u32(val: float) -> int:
+    """Pack a Python float as IEEE-754 binary32 bits with RISC-V canonical NaN."""
+    if math.isnan(val):
+        return 0x7FC0_0000
+    return struct.unpack("<I", struct.pack("<f", val))[0]
+
+
+def u32_to_f32(bits: int) -> float:
+    """Unpack IEEE-754 binary32 bits as a Python float."""
+    return struct.unpack("<f", struct.pack("<I", bits & 0xFFFF_FFFF))[0]
+
+
+def enc_vfadd_vv(vd: int, vs2: int, vs1: int) -> int:
+    """Encode vfadd.vv vd, vs2, vs1 (unmasked OPFVV add)."""
+    return (
+        (0x00 << 26)
+        | (1 << 25)
+        | (vs2 << 20)
+        | (vs1 << 15)
+        | (1 << 12)
+        | (vd << 7)
+        | 0x57
+    )
+
+
+def enc_vfmacc_vv(vd: int, vs1: int, vs2: int) -> int:
+    """Encode vfmacc.vv vd, vs1, vs2 (unmasked OPFVV fused multiply-add)."""
+    return (
+        (0x2C << 26)
+        | (1 << 25)
+        | (vs2 << 20)
+        | (vs1 << 15)
+        | (1 << 12)
+        | (vd << 7)
+        | 0x57
+    )
+
+
+def enc_vfmv_vf(vd: int, fs1: int = 1) -> int:
+    """Encode vfmv.v.f vd, fs1 (unmasked OPFVF broadcast)."""
+    return (
+        (0x17 << 26)
+        | (1 << 25)
+        | (0 << 20)
+        | (fs1 << 15)
+        | (5 << 12)
+        | (vd << 7)
+        | 0x57
+    )
 
 
 def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
@@ -61,7 +118,7 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
 
 @dataclass(frozen=True)
 class Op:
-    """One instruction: kind in {vle, vse, vadd, vmv, vmacc}."""
+    """One instruction: kind in {vle, vse, vadd, vmv, vmacc, vfadd, vfmacc, vfmv}."""
 
     kind: str
     vd: int = 0
@@ -80,6 +137,12 @@ class Op:
             return enc_vadd_vx(self.vd, self.vs2)
         if self.kind == "vmv":
             return enc_vmv_vx(self.vd)
+        if self.kind == "vfadd":
+            return enc_vfadd_vv(self.vd, self.vs2, self.vs1)
+        if self.kind == "vfmacc":
+            return enc_vfmacc_vv(self.vd, self.vs1, self.vs2)
+        if self.kind == "vfmv":
+            return enc_vfmv_vf(self.vd)
         assert self.kind == "vmacc"
         return enc_vmacc_vv(self.vd, self.vs1, self.vs2)
 
@@ -87,36 +150,68 @@ class Op:
 class Reference:
     """Architectural model: 32 registers of VLEN bits and a byte memory."""
 
-    def __init__(self, vlen: int, mem: dict[int, int]) -> None:
+    def __init__(self, vlen: int, mem: dict[int, int], lmul: int = 1) -> None:
         """Start from the given memory image."""
         self.vlen = vlen
+        self.lmul = lmul
         self.regs = [0] * 32
         self.mem = dict(mem)
 
     def elems(self, r: int) -> list[int]:
-        """Return the e32 elements of register r."""
-        return [
-            (self.regs[r] >> (32 * i)) & 0xFFFF_FFFF for i in range(self.vlen // 32)
-        ]
+        """Return the e32 elements of register group r..r+lmul-1."""
+        epr = self.vlen // 32
+        out: list[int] = []
+        for g in range(self.lmul):
+            reg = self.regs[r + g]
+            out.extend((reg >> (32 * i)) & 0xFFFF_FFFF for i in range(epr))
+        return out
 
     def put(self, r: int, values: list[int]) -> None:
-        """Write the e32 elements of register r."""
-        self.regs[r] = sum((v & 0xFFFF_FFFF) << (32 * i) for i, v in enumerate(values))
+        """Write the e32 elements of register group r..r+lmul-1."""
+        epr = self.vlen // 32
+        for g in range(self.lmul):
+            chunk = values[g * epr : (g + 1) * epr]
+            self.regs[r + g] = sum(
+                (v & 0xFFFF_FFFF) << (32 * i) for i, v in enumerate(chunk)
+            )
 
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
         nbytes = self.vlen // 8
         if op.kind == "vle":
-            data = bytes(self.mem.get(op.addr + b, 0) for b in range(nbytes))
-            self.regs[op.vd] = int.from_bytes(data, "little")
+            for g in range(self.lmul):
+                base = op.addr + g * nbytes
+                data = bytes(self.mem.get(base + b, 0) for b in range(nbytes))
+                self.regs[op.vd + g] = int.from_bytes(data, "little")
         elif op.kind == "vse":
-            data = self.regs[op.vd].to_bytes(nbytes, "little")
-            for b in range(nbytes):
-                self.mem[op.addr + b] = data[b]
+            for g in range(self.lmul):
+                base = op.addr + g * nbytes
+                data = self.regs[op.vd + g].to_bytes(nbytes, "little")
+                for b in range(nbytes):
+                    self.mem[base + b] = data[b]
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
         elif op.kind == "vmv":
-            self.put(op.vd, [op.scalar] * (self.vlen // 32))
+            self.put(op.vd, [op.scalar] * (self.lmul * (self.vlen // 32)))
+        elif op.kind == "vfmv":
+            self.put(op.vd, [op.scalar & 0xFFFF_FFFF] * (self.lmul * (self.vlen // 32)))
+        elif op.kind == "vfadd":
+            lhs, rhs = self.elems(op.vs2), self.elems(op.vs1)
+            self.put(
+                op.vd,
+                [f32_to_u32(u32_to_f32(x) + u32_to_f32(y)) for x, y in zip(lhs, rhs)],
+            )
+        elif op.kind == "vfmacc":
+            x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
+            self.put(
+                op.vd,
+                [
+                    f32_to_u32(
+                        _LIBM.fmaf(u32_to_f32(xi), u32_to_f32(yi), u32_to_f32(ai))
+                    )
+                    for xi, yi, ai in zip(x, y, acc)
+                ],
+            )
         else:
             x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
             self.put(op.vd, [acc[i] + x[i] * y[i] for i in range(len(x))])
@@ -186,6 +281,23 @@ class Harness:
             bool(int(dut.pop.value))
             and any(live >> c & 1 and wr & (masks >> (32 * c)) for c in range(2)),
         )
+        fp_owners = int(dut.u_engine.u_fp_exec.u_contexts.valid_q.value)
+        self.note("two_fp_contexts", fp_owners == 3)
+        self.note("fp_beside_memory", bool(int(dut.pop_fp_exec.value)) and vmu_busy)
+        self.note(
+            "memory_beside_fp",
+            bool(int(dut.vmu_accept.value)) and fp_owners != 0,
+        )
+        desc_mask = int(dut.vmem_desc_mask_q.value)
+        arith_wr = int(dut.arith_res_wr_q.value)
+        self.note(
+            "vle_war_held_by_fp",
+            bool(int(dut.vmem_desc_valid_q.value))
+            and not bool(int(dut.vmem_desc_is_store_q.value))
+            and bool(int(dut.desc_arith_hazard.value))
+            and (desc_mask & arith_wr) == 0
+            and fp_owners != 0,
+        )
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
@@ -222,11 +334,12 @@ class Harness:
         delay = self.rng.choice([1, 2, 5, 9, 17, 23])
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
-    async def run(self, program: list[Op], limit: int = 20000) -> None:
+    async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
-        vtype = make_vtype(32)
-        b.set_state(i_vl=self.vlen // 32, i_vtype=vtype, i_grant=1)
+        lmul_code = {1: 0, 2: 1}[lmul]
+        vtype = make_vtype(32, lmul_code=lmul_code)
+        b.set_state(i_vl=lmul * (self.vlen // 32), i_vtype=vtype, i_grant=1)
         rob: list[dict[str, Any]] = []
         next_op = 0
         next_tag = 0
@@ -314,15 +427,22 @@ def initial_memory(rng: random.Random) -> dict[int, int]:
     return {BASE + i: rng.randrange(256) for i in range(8192)}
 
 
-async def check_program(dut: Any, seed: int, program: list[Op]) -> dict[str, int]:
+async def check_program(
+    dut: Any,
+    seed: int,
+    program: list[Op],
+    *,
+    lmul: int = 1,
+    mem: dict[int, int] | None = None,
+) -> dict[str, int]:
     """Run program on the DUT and against the reference; return overlap counts."""
     Clock(dut.i_clk, 10, unit="ns").start()
     rng = random.Random(seed)
-    mem = initial_memory(rng)
-    h = Harness(dut, rng, mem)
+    init_mem = dict(mem) if mem is not None else initial_memory(rng)
+    h = Harness(dut, rng, init_mem)
     await h.bench.reset()
-    await h.run(program)
-    ref = Reference(h.vlen, mem)
+    await h.run(program, lmul=lmul)
+    ref = Reference(h.vlen, init_mem, lmul=lmul)
     for op in program:
         ref.run(op)
     for addr in sorted(set(ref.mem) | set(h.mem)):
@@ -571,3 +691,71 @@ async def test_fp_csr_pending_with_posted_store_and_two_contexts(dut: Any) -> No
     after = bytes(h.mem[BASE + 6144 + b] for b in range(h.vlen // 8))
     assert after == bytes.fromhex("0000807f") * (h.vlen // 32)
     assert int(dut.o_csr_pending.value) == 0
+
+
+def initial_fp_memory(rng: random.Random) -> dict[int, int]:
+    """Fill 8 KiB above BASE with small exact IEEE-754 binary32 values."""
+    palette = (-2.0, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 3.0)
+    mem: dict[int, int] = {}
+    for word in range(2048):
+        raw = struct.pack("<f", rng.choice(palette))
+        for b, byte in enumerate(raw):
+            mem[BASE + 4 * word + b] = byte
+    return mem
+
+
+@cocotb.test()
+async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
+    """Randomized overlapping FP ops and loads/stores preserve WAR, RAW and WAW order."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    palette = (-2.0, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 3.0)
+    total_events: dict[str, int] = {}
+    for lmul, regs in ((1, (1, 2, 3, 4, 5, 6)), (2, (2, 4, 6, 8, 10))):
+        rng = random.Random(0xF900 + lmul * 31 + vlen)
+        mem = initial_fp_memory(rng)
+        program: list[Op] = [
+            Op(
+                "vfmv",
+                vd=v,
+                scalar=0xFFFF_FFFF_0000_0000 | f32_to_u32(palette[i % len(palette)]),
+            )
+            for i, v in enumerate(regs)
+        ]
+        # Seed a few back-to-back overlapping FP pairs followed by conflicting
+        # and disjoint loads, then a randomized stream on the small register pool.
+        span = lmul * r
+        for k in range(3):
+            a, b_reg, c, d, e = regs[0], regs[1], regs[2], regs[3], regs[4]
+            program += [
+                Op("vfmacc", vd=c, vs1=a, vs2=b_reg),
+                Op("vfmacc", vd=e, vs1=d, vs2=a),
+                Op("vle", vd=b_reg if k % 2 == 0 else a, addr=BASE + (k + 1) * span),
+                Op("vse", vd=c, addr=BASE + 4096 + 2 * k * span),
+                Op("vse", vd=e, addr=BASE + 4096 + (2 * k + 1) * span),
+            ]
+        for _ in range(45):
+            kind = rng.choice(["vle", "vse", "vfadd", "vfmacc", "vfmacc", "vfmv"])
+            vd = rng.choice(regs)
+            if kind in ("vle", "vse"):
+                program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(6) * span))
+            elif kind == "vfmv":
+                val = 0xFFFF_FFFF_0000_0000 | f32_to_u32(rng.choice(palette))
+                program.append(Op(kind, vd=vd, scalar=val))
+            else:
+                vs1 = rng.choice(regs)
+                vs2 = rng.choice(regs)
+                program.append(Op(kind, vd=vd, vs1=vs1, vs2=vs2))
+        program += [
+            Op("vse", vd=v, addr=BASE + 6144 + i * span) for i, v in enumerate(regs)
+        ]
+        events = await check_program(
+            dut, 0xF90 + lmul * 17 + vlen, program, lmul=lmul, mem=mem
+        )
+        for key, count in events.items():
+            total_events[key] = total_events.get(key, 0) + count
+        dut._log.info(f"VLEN={vlen} LMUL={lmul} FP/mem overlap events {events}")
+    assert total_events.get("two_fp_contexts", 0) > 0, total_events
+    assert total_events.get("fp_beside_memory", 0) > 0, total_events
+    assert total_events.get("memory_beside_fp", 0) > 0, total_events
+    assert total_events.get("vle_war_held_by_fp", 0) > 0, total_events

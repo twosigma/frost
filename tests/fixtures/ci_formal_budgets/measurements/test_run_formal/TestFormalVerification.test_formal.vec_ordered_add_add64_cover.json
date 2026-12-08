@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ordered_add_add64_cover]": {
+    "seconds": 18.023,
+    "source": "local-vector-fp"
+  }
+}

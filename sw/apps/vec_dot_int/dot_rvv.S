@@ -46,50 +46,54 @@ dot_i8:
     ret
     .size   dot_i8, . - dot_i8
 
-// uint8 x uint8 into uint32
+// uint8 x uint8 into uint32, with m4 inputs and m8 widening products.
     .globl  dot_u8
     .type   dot_u8, @function
 dot_u8:
     vsetivli zero, 1, e32, m1, ta, ma
-    vmv.s.x v31, zero
+    vmv.v.i v31, 0
     beqz    a2, 2f
-1:  vsetvli t0, a2, e8, m1, ta, ma
-    vle8.v v0, (a0)
-    vle8.v v1, (a1)
-    vwmulu.vv v2, v0, v1
-    vsetvli zero, t0, e16, m2, ta, ma
-    vwredsumu.vs v31, v2, v31
-    slli    t1, t0, 0
-    add     a0, a0, t1
-    add     a1, a1, t1
+1:  vsetvli t0, a2, e8, m4, ta, ma
+    vle8.v  v0, (a0)
+    vle8.v  v4, (a1)
+    vwmulu.vv v8, v0, v4
+    vsetvli zero, t0, e16, m8, ta, ma
+    vwredsumu.vs v31, v8, v31
+    add     a0, a0, t0
+    add     a1, a1, t0
     sub     a2, a2, t0
     bnez    a2, 1b
 2:  vsetivli zero, 1, e32, m1, ta, ma
     vmv.x.s a0, v31
     ret
+#ifdef VPERF_STABLE_LAYOUT
+    .org    dot_u8 + 58, 0
+#endif
     .size   dot_u8, . - dot_u8
 
-// int8 (a) x uint8 (b) into int32
+// int8 (a) x uint8 (b) into int32, with m4 inputs and m8 widening products.
     .globl  dot_su8
     .type   dot_su8, @function
 dot_su8:
     vsetivli zero, 1, e32, m1, ta, ma
-    vmv.s.x v31, zero
+    vmv.v.i v31, 0
     beqz    a2, 2f
-1:  vsetvli t0, a2, e8, m1, ta, ma
-    vle8.v v0, (a0)
-    vle8.v v1, (a1)
-    vwmulsu.vv v2, v0, v1
-    vsetvli zero, t0, e16, m2, ta, ma
-    vwredsum.vs v31, v2, v31
-    slli    t1, t0, 0
-    add     a0, a0, t1
-    add     a1, a1, t1
+1:  vsetvli t0, a2, e8, m4, ta, ma
+    vle8.v  v0, (a0)
+    vle8.v  v4, (a1)
+    vwmulsu.vv v8, v0, v4
+    vsetvli zero, t0, e16, m8, ta, ma
+    vwredsum.vs v31, v8, v31
+    add     a0, a0, t0
+    add     a1, a1, t0
     sub     a2, a2, t0
     bnez    a2, 1b
 2:  vsetivli zero, 1, e32, m1, ta, ma
     vmv.x.s a0, v31
     ret
+#ifdef VPERF_STABLE_LAYOUT
+    .org    dot_su8 + 58, 0
+#endif
     .size   dot_su8, . - dot_su8
 
 // int16 x int16 into int64, with m4 inputs and m8 widening products.
@@ -227,26 +231,28 @@ dot_i16_vmacc:
     ret
     .size   dot_i16_vmacc, . - dot_i16_vmacc
 
-// int32 dot product, per-lane vmacc, wraps modulo 2^32
+// int32 dot product, per-lane m8 vmacc, wraps modulo 2^32
     .globl  dot_i32_vmacc
     .type   dot_i32_vmacc, @function
 dot_i32_vmacc:
-    vsetvli t0, zero, e32, m1, ta, ma
-    vmv.v.i v4, 0
     beqz    a2, 2f
-1:  vsetvli t0, a2, e32, m1, tu, ma
+    vsetvli a3, a2, e32, m8, tu, ma
+    vmv.v.i v16, 0
+1:  vsetvli a4, a2, e32, m8, tu, ma
     vle32.v v0, (a0)
-    vle32.v v1, (a1)
-    vmacc.vv v4, v0, v1
-    slli    t1, t0, 2
-    add     a0, a0, t1
-    add     a1, a1, t1
-    sub     a2, a2, t0
+    vle32.v v8, (a1)
+    vmv.v.i v24, 0
+    vmacc.vv v16, v0, v8
+    sub     a2, a2, a4
+    slli    a4, a4, 2
+    add     a0, a0, a4
+    add     a1, a1, a4
     bnez    a2, 1b
-2:  vsetvli t0, zero, e32, m1, ta, ma
-    vmv.s.x v31, zero
-    vredsum.vs v31, v4, v31
-    vmv.x.s a0, v31
+    vsetvli zero, a3, e32, m8, ta, ma
+    vredsum.vs v24, v16, v24
+    vmv.x.s a0, v24
+    ret
+2:  li      a0, 0
     ret
     .size   dot_i32_vmacc, . - dot_i32_vmacc
 

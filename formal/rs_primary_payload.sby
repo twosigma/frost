@@ -26,6 +26,7 @@ selector: hierarchy -top reservation_station
 # All readiness states, with arbitrary RAM outputs and no environment assumptions.
 selector: delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread
 selector: script free_undefined.ys
+selector: setattr -unset init reservation_station/w:stage2_op reservation_station/w:stage2_branch_op reservation_station/w:gen_issue2.stage2b_op reservation_station/w:gen_issue2.stage2b_branch_op
 selector: setundef -undriven -anyseq
 selector: delete -port reservation_station/o:*
 selector: opt

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ordered_add_add32_bmc]": {
+    "seconds": 205.512,
+    "source": "local-vector-fp"
+  }
+}

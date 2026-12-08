@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MUTATION_TIMEOUT_S = 300
 BUGS = {
     "missing_capture": (
-        "active_csr_q <= viq_csr_q[head_q];",
+        "active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);",
         "active_csr_q <= 2'b00;",
     ),
     "flush_clears_retired": (

@@ -1,0 +1,104 @@
+# Ordered floating-point accumulation
+
+`vec_ordered_add` adds one pair of raw FP32 or FP64 values with one rounding.
+FP32 uses four registers: magnitude sorting, alignment and addition,
+normalization, and rounding/packing. FP64 separates alignment from addition
+for five registers. A dependent operation may consume the output on the next
+edge, giving four/five clocks per step. Independent pairs can arrive each
+clock. Reset clears the valid pipeline; consumers ignore invalid data.
+Magnitude ordering selects the significands, sign and maximum exponent.
+FP64 registers both directional exponent distances, each saturated to the
+alignment width, alongside the magnitude ordering. Its alignment stage chooses
+the registered distance, so subtraction precedes that choice. FP32 bounds both
+directional distances before selecting with an effective-exponent comparison
+and capturing the result in the first register. Equal effective exponents give
+zero distance regardless of the significands' order.
+
+The arithmetic keeps a precision-wide significand plus guard, round and
+sticky bits. Opposite-sign cancellation with exponent distance zero or one
+has exact alignment. Larger distances permit at most one normalizing left
+shift, keeping the jammed bit below the guard. Normalization stops at the
+smallest normal exponent: a barrier bit, registered beside the sum, limits the
+leading-zero count. Rounding forms the incremented significand, the
+incremented exponent and both overflow verdicts beside the rounding decision,
+which selects among them. Addition of same-format finite operands cannot
+produce an inexact subnormal: both inputs are integer multiples of the least
+subnormal. Thus UF and DZ are always clear, while NV, OF and NX follow the
+RISC-V rules. Results use the canonical NaN; exact cancellation and signed
+zero honor the rounding mode.
+
+`vec_ordered_sum` is the integration boundary: request valid, source width,
+accumulator width, rounding mode, source and accumulator enter; result valid,
+result bits and flags leave. Widths remain fixed from the cycle before a
+request until its completion. An exact
+nine-register `vec_f2f` conversion precedes a widening add and its NV flag
+follows the result. This gives thirteen/fourteen registers through the
+widening unit before executor state overhead. Same-width operations bypass
+conversion. FP16 sums, the other reductions and all other arithmetic use
+`vec_fp_lane`.
+
+`vec_fp_exec` selects this unit for `vfredosum` and `vfredusum` at FP32/FP64,
+and for `vfwredosum` and `vfwredusum`. The unordered forms use the same
+sequential evaluation and rounding as the ordered forms. It forwards each rounded result
+directly to the next same-width step within the current source-register snapshot.
+At register boundaries it
+returns to the existing read sequence. The next source and continuation
+decision are registered while the current add is in flight, which needs at
+least two adder clocks; the adder has four or five (thirteen or fourteen
+when widening). Masked elements
+retain the previous accumulator and contribute no flags. Operand and result
+selection use the stable width and continuation state, and the adder's operand
+choices and width comparison are registered a cycle ahead; result valid
+qualifies the next launch. Widening steps use the serial launch sequence. No reduction
+step moves ahead of its predecessor. A sum occupies the executor exclusively:
+it starts after older FP instructions complete their writes, and younger FP
+instructions wait for its single write, so the two parallel lanes never run
+beside it. The executor requests one-hot synthesis encoding for its control state,
+preserving its transition schedule. The VIQ stores FP overlap eligibility
+with each instruction, using
+the same classification as the standalone executor, so admission reads a stored
+bit. The current head's read and write masks are also registered. They
+advance with a queue pop, with a bypass for insertion into an empty queue or
+simultaneous replacement of its last entry, preserving the issue edge. The
+queue states that choice to `vec_fp_contexts`, which registers each owner's
+conflict with the head on the edges that change the head or allocate the
+owner, so admission reads two registered verdicts.
+The reduction finishes its owner with that write and supplies its
+complete accumulated flags at the same edge. The context releases only after
+the write drains, and keeps its final exception pulse visible before idle.
+
+Initial and subsequent streamed beats share the operand extraction logic,
+whose byte offsets for the next capture are registered on the edge before it.
+A stream launch reads each lane's readiness and the in-order return check from
+registers set a cycle ahead (`o_ready_next`); the lane controls change only
+before the read sequence. The end-of-instruction comparison of the element
+index with its limit and the merge and slide operand choice are also registered.
+Broadcasts register their remaining-data and
+last-word decisions with the starting position and each accepted advance.
+These decisions preserve the format, write and next-instruction admission
+edges while keeping progress comparisons out of completion and write enables.
+The stream proof checks the broadcast decisions against the byte positions and
+the end-of-instruction verdict against the index; simulation assertions
+compare every other registered verdict with the decision it replaces.
+
+The cocotb `vec_ordered_add32/64` benches compare the dedicated adder and the
+reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
+both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
+instruction semantics, masked and unmasked dependent launch intervals, and
+reset during ordered and unordered accumulation; `vec_fp_overlap_v*` checks
+that sums stay exclusive among FP contexts. `formal/vec_ordered_add.sby`
+compares the arithmetic and valid schedule with the reference `vec_fma` add
+operation over all operand encodings and legal rounding modes within its stated
+bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
+addition in flight and feeds it the previous active element's rounded result.
+
+Retired CSR effects stay pending through every queued and active FP owner,
+including the registered exception pulse after the last owner releases its
+writes. A younger independent FP instruction preserves the active effect
+bits. The pending status clears on the first edge that observes an idle
+executor with no new admission; register-write ownership still comes from
+the FP contexts, so a completed destination does not wait for unrelated work.
+`vec_fp_vmu_v*` checks an exceptional FMA, a flag-free broadcast and a second
+exceptional FMA in sequence with two live owners. `vec_csr_pending` composes
+the production retired queue and effect tracking with `vec_fp_contexts` and
+proves pending coverage through overlap, final flags, drain and reset.

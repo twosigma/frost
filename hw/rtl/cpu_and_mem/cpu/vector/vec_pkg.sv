@@ -15,7 +15,7 @@
  */
 
 /*
-  Types shared by the vector unit's datapath blocks.
+  Types and execution helpers shared by the vector unit's datapath blocks.
 */
 package vec_pkg;
 
@@ -160,5 +160,22 @@ package vec_pkg;
     VS_CL = 2'd1,  // vsha2cl: two rounds with the low message words
     VS_CH = 2'd2   // vsha2ch: two rounds with the high message words
   } sha_op_e;
+
+  // Classification shared by VIQ admission and the standalone FP executor.
+  // The queue stores overlap eligibility when it stores the instruction.
+  function automatic logic vector_fp_stream(input logic [31:0] insn);
+    logic [5:0] f6;
+    f6 = insn[31:26];
+    vector_fp_stream = !(insn[14:12] != 5 &&
+        (f6 == 1 || f6 == 3 || f6 == 5 || f6 == 7 || f6 == 6'h31 || f6 == 6'h33)) &&
+        !(f6 >= 6'h18 && f6 <= 6'h1f) && f6 != 6'h10 && f6 != 6'h17 &&
+        f6 != 6'h0e && f6 != 6'h0f;
+  endfunction
+
+  function automatic logic vector_fp_overlap(input logic [31:0] insn);
+    vector_fp_overlap = (insn[31:26] == 6'h17 && insn[25]) ||
+        (vector_fp_stream(insn) && insn[31:26] != 6'h20 && insn[31:26] != 6'h21 &&
+         !(insn[31:26] == 6'h13 && insn[19:15] != 16));
+  endfunction
 
 endpackage

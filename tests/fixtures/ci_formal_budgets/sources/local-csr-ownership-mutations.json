@@ -1,0 +1,5 @@
+{
+  "local-csr-ownership-mutations": {
+    "description": "Successful pinned-container pytest mutation call durations for the CSR ownership mutations once the planted missing-capture bug matched the retained active CSR assignment. Larger historical measurements remain in force."
+  }
+}

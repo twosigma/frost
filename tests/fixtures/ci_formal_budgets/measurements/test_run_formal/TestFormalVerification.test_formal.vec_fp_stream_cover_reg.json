@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_stream_cover_reg]": {
+    "seconds": 20.632,
+    "source": "local-vector-fp"
+  }
+}

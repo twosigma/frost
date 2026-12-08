@@ -1,0 +1,7 @@
+{
+  "local-vector-retirement": {
+    "description": "Complete per-task container runs including runner startup and SymbiYosys; proof models unchanged. The fast shard check requires every selected task and at least 2.2 times each measurement.",
+    "base_commit": "dc548db4c64bf0f06be18a8e0402168f1efebfa1",
+    "command": "python3 tests/test_run_formal.py --target TARGET --task TASK --verbose"
+  }
+}

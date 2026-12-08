@@ -5858,6 +5858,10 @@ async def test_real_program(dut: Any) -> None:
         from cocotb_tests.vector.perf_trace import capture as capture_vector_perf
 
         cocotb.start_soon(capture_vector_perf(dut, cpu_clock(dut), trace_path))
+    if trace_path := os.environ.get("FROST_VEC_FP_PROFILE"):
+        from cocotb_tests.vector.fp_profile import capture as capture_fp_profile
+
+        cocotb.start_soon(capture_fp_profile(dut, cpu_clock(dut), trace_path))
     # i_clk_div4 exists only in frost.sv, not in the cpu_tb.sv testbench. It is
     # derived from i_clk rather than started as an independent Clock because the
     # dc_fifo clock domain crossing needs a fixed phase relationship.

@@ -2925,12 +2925,15 @@ static void special_cases(void)
     ILLEGAL(0x00305073); /* csrrwi zero, fcsr, 0 */
     VT_EQ(VT_CSR_READ(mstatus) & VT_MSTATUS_FS, 0, "illegal FP CSR accesses preserve FS Off");
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
+    ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* FP_RS scalar operand with FS Off. */
     VT_CSR_WRITE(mstatus, status);
     VT_CSR_WRITE(mstatus, status & ~VT_MSTATUS_VS);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
+    ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* FP_RS scalar operand with VS Off. */
     VT_CSR_WRITE(mstatus, status);
     VT_CSR_WRITE(frm, 5);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
+    ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* Reserved dynamic rounding mode. */
     VT_CSR_WRITE(frm, 0);
     setvl(~0ul, 0);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16)); /* FP add has no eight-bit format. */
@@ -2952,6 +2955,9 @@ static void special_cases(void)
     VT_CSR_WRITE(vstart, 1);
     ILLEGAL(OPV(0, 1, 8, 24, 1, 16));
     VT_EQ(vt_trap_vstart, 1, "arithmetic nonzero vstart is reserved");
+    VT_CSR_WRITE(vstart, 1);
+    ILLEGAL(OPV(0, 1, 8, 24, 5, 16));
+    VT_EQ(vt_trap_vstart, 1, "scalar FP arithmetic nonzero vstart is reserved");
     setvl(0, 16);
     VT_CSR_WRITE(vstart, 1);
     __asm__ volatile(".word %1\nfmv.x.d %0,f11"
@@ -2962,6 +2968,236 @@ static void special_cases(void)
     VT_EQ(VT_CSR_READ(vstart), 0, "FP scalar extract clears vstart");
 #endif
     vt_trap_clear();
+}
+
+#ifndef VT_SPIKE
+/* The executor's 16-bit broadcast byte cursor requires vstart << log2(EEW/8)
+ * to fit. The CPU supplies only clog2(VLEN) CSR bits and rejects nonzero vstart
+ * on broadcasts. Exercise the standalone overflow values through both guards. */
+static void broadcast_restart_bounds(void)
+{
+    const uint64_t sentinel = 0x5555555555555555ull;
+    for (unsigned width = 1; width <= 3; width++) {
+        const unsigned long overflow = 1ul << (16 - width);
+        const uint64_t scalar = width == 1   ? 0xffffffffffff3c00ull
+                                : width == 2 ? 0xffffffff3f800000ull
+                                             : 0x3ff0000000000000ull;
+        const uint64_t expected = width == 1   ? 0x3c003c003c003c00ull
+                                  : width == 2 ? 0x3f8000003f800000ull
+                                               : scalar;
+        setvl(~0ul, width << 3);
+        VT_CSR_WRITE(fflags, 0);
+        VT_CSR_WRITE(vstart, overflow);
+        VT_EQ(VT_CSR_READ(vstart), 0, "broadcast overflow bit is outside vstart WARL width");
+        vt_trap_clear();
+        __asm__ volatile("fmv.d.x f10, %0" : : "r"(scalar) : "f10", "memory");
+        EMIT(OPV(0x17, 1, 0, 10, 5, 16));
+        VT_EQ(vt_trap_count, 0, "broadcast after truncated vstart executes");
+        VT_EQ(VT_CSR_READ(fflags), 0, "broadcast raises no FP flags");
+        setvl(~0ul, 24);
+        for (unsigned word = 0; word < VEC_VLEN / 64; word++)
+            VT_EQ(extract(16), expected, "broadcast uses zero restart after WARL truncation");
+
+        const unsigned long starts[] = {
+            1, VEC_VLEN - 1, overflow | 1, overflow | (VEC_VLEN - 1), ~0ul};
+        for (unsigned k = 0; k < sizeof(starts) / sizeof(starts[0]); k++) {
+            setvl(~0ul, 24);
+            splat(16, sentinel);
+            setvl(~0ul, width << 3);
+            VT_CSR_WRITE(vstart, starts[k]);
+            VT_EQ(VT_CSR_READ(vstart), starts[k] & (VEC_VLEN - 1), "vstart CSR width bound");
+            ILLEGAL(OPV(0x17, 1, 0, 10, 5, 16));
+            VT_EQ(vt_trap_vstart, starts[k] & (VEC_VLEN - 1), "nonzero broadcast restart traps");
+            VT_EQ(VT_CSR_READ(fflags), 0, "trapped broadcast preserves FP flags");
+            setvl(~0ul, 24);
+            for (unsigned word = 0; word < VEC_VLEN / 64; word++)
+                VT_EQ(extract(16), sentinel, "trapped broadcast preserves destination");
+        }
+    }
+    vt_trap_clear();
+}
+#endif
+
+/* An OPFVF consumer must keep the producer's version across younger writes,
+ * and a discarded consumer must not publish data or flags. */
+static void scalar_dependencies(void)
+{
+    const uint64_t one = 0x3ff0000000000000ull;
+    const uint64_t two = 0x4000000000000000ull;
+    setvl(~0ul, 24);
+    VT_CSR_WRITE(fflags, 0);
+    __asm__ volatile(
+        "fmv.d.x f10, %0\n\t"
+        "fmv.d.x f11, %1\n\t"
+        "fdiv.d f12, f10, f11\n\t"
+        ".word %2\n\t"
+        "fmv.d.x f12, %1\n\t"
+        ".word %3"
+        :
+        : "r"(two), "r"(one), "i"(OPV(0x17, 1, 0, 12, 5, 16)), "i"(OPV(0x17, 1, 0, 12, 5, 24))
+        : "f10", "f11", "f12", "memory");
+    for (unsigned word = 0; word < VEC_VLEN / 64; word++) {
+        VT_EQ(extract(16), two, "FP consumer keeps the older scalar version");
+        VT_EQ(extract(24), one, "FP consumer sees the younger scalar version");
+    }
+    VT_EQ(VT_CSR_READ(fflags), 0, "scalar transport and broadcast preserve flags");
+
+    for (unsigned iteration = 0; iteration < 9; iteration++) {
+        setvl(~0ul, 16);
+        splat(8, 0x3f8000003f800000ull);
+        splat(16, 0x3f8000003f800000ull);
+        VT_CSR_WRITE(fflags, 0);
+        __asm__ volatile("fmv.d.x f10, %0\n\t"
+                         "fmv.d.x f11, %1\n\t"
+                         "fmv.d.x f12, %2\n\t"
+                         "fdiv.d f10, f10, f11\n\t"
+                         "fmv.x.d t0, f10\n\t"
+                         "bnez t0, 1f\n\t"
+                         ".word %3\n\t"
+                         "1:"
+                         :
+                         : "r"(iteration == 8 ? one : 0),
+                           "r"(one),
+                           "r"(0xffffffff7f800001ull),
+                           "i"(OPV(0, 1, 8, 12, 5, 16))
+                         : "t0", "f10", "f11", "f12", "memory");
+        VT_EQ(VT_CSR_READ(fflags),
+              iteration == 8 ? 0 : 16,
+              "discarded FP scalar consumer cannot publish flags");
+        setvl(~0ul, 24);
+        for (unsigned word = 0; word < VEC_VLEN / 64; word++)
+            VT_EQ(extract(16),
+                  iteration == 8 ? 0x3f8000003f800000ull : 0x7fc000007fc00000ull,
+                  "discarded FP scalar consumer cannot publish data");
+    }
+    VT_CSR_WRITE(fflags, 0);
+}
+
+static uint32_t fp32_bits(float value)
+{
+    union {
+        float value;
+        uint32_t bits;
+    } u = {.value = value};
+    return u.bits;
+}
+
+static float fp32_value(uint32_t bits)
+{
+    union {
+        float value;
+        uint32_t bits;
+    } u = {.bits = bits};
+    return u.value;
+}
+
+#define FP_SCALAR(word, value)                                                                     \
+    __asm__ volatile("fmv.w.x f10, %0\n\t.word %1"                                                 \
+                     :                                                                             \
+                     : "r"((uint64_t) fp32_bits(value)), "i"(word)                                 \
+                     : "f10", "memory")
+
+static float reduction_result(void)
+{
+    uint64_t bits;
+    __asm__ volatile(".word %1\n\tfmv.x.w %0, f10"
+                     : "=r"(bits)
+                     : "i"(OPV(0x10, 1, 4, 0, 1, 10))
+                     : "f10", "memory");
+    return fp32_value((uint32_t) bits);
+}
+
+/* Sweep max-subtracted softmax inputs across [-1, 0]. The alternating
+ * polynomial is bounded by its next term; compare normalized output with
+ * a double-precision exponential series as well as the scalar polynomial.
+ * Layer normalization includes equal and nearly equal inputs, where epsilon
+ * controls the denominator, and the full [-0.5, 0.5] input range. */
+static void inference_numerics(void)
+{
+    const unsigned count = VEC_VLEN / 32;
+    const float coefficients[] = {1.0f / 120, 1.0f / 24, 1.0f / 6, 0.5f, 1, 1};
+    VT_CSR_WRITE(frm, 0);
+    for (unsigned sample = 0; sample <= 32; sample++) {
+        float x = -0.5f + (float) sample / 32;
+        float y = sample == 16 ? x : sample == 17 ? x + 0x1p-24f : 0.5f;
+        const float inputs[] = {x, y};
+        uint64_t pair = fp32_bits(x) | ((uint64_t) fp32_bits(y) << 32);
+        float max = x > y ? x : y;
+        float polynomial[2];
+        double exponential[2];
+        for (unsigned k = 0; k < 2; k++) {
+            float d = inputs[k] - max;
+            polynomial[k] = 1.0f / 720;
+            for (unsigned c = 0; c < 6; c++)
+                polynomial[k] = __builtin_fmaf(polynomial[k], d, coefficients[c]);
+            double term = 1;
+            exponential[k] = 1;
+            for (unsigned c = 1; c <= 18; c++) {
+                term *= (double) d / c;
+                exponential[k] += term;
+            }
+        }
+        float scalar_sum = 0;
+        for (unsigned k = 0; k < count; k++)
+            scalar_sum += polynomial[k & 1];
+        setvl(~0ul, 24);
+        splat(8, pair);
+        splat(4, 0);
+        setvl(~0ul, 16);
+        FP_SCALAR(OPV(2, 1, 8, 10, 5, 16), max);
+        FP_SCALAR(OPV(0x17, 1, 0, 10, 5, 24), 1.0f / 720);
+        for (unsigned c = 0; c < 6; c++) {
+            FP_SCALAR(OPV(0x17, 1, 0, 10, 5, 28), coefficients[c]);
+            EMIT(OPV(0x28, 1, 28, 16, 1, 24));
+        }
+        EMIT(OPV(3, 1, 24, 4, 1, 4));
+        FP_SCALAR(OPV(0x24, 1, 24, 10, 5, 24), 1.0f / reduction_result());
+        setvl(~0ul, 24);
+        for (unsigned word = 0; word < VEC_VLEN / 64; word++) {
+            uint64_t values = extract(24);
+            for (unsigned k = 0; k < 2; k++) {
+                float got = fp32_value((uint32_t) (values >> (32 * k)));
+                float scalar = polynomial[k] * (1.0f / scalar_sum);
+                double exact = exponential[k] / ((count / 2) * (exponential[0] + exponential[1]));
+                VT_EQ(__builtin_fabsf(got - scalar) <= 1e-5f * (1 + __builtin_fabsf(scalar)),
+                      1,
+                      "softmax agrees with the scalar polynomial");
+                VT_EQ(__builtin_fabs((double) got - exact) <= 1e-4,
+                      1,
+                      "softmax approximation error on [-1, 0]");
+            }
+        }
+
+        splat(4, 0);
+        setvl(~0ul, 16);
+        EMIT(OPV(3, 1, 8, 4, 1, 4));
+        float mean = reduction_result() / count;
+        FP_SCALAR(OPV(2, 1, 8, 10, 5, 16), mean);
+        EMIT(OPV(0x24, 1, 16, 16, 1, 24));
+        FP_SCALAR(OPV(0x17, 1, 0, 10, 5, 4), 0);
+        EMIT(OPV(3, 1, 24, 4, 1, 4));
+        float denominator = reduction_result() / count + 0.00001f;
+        __asm__("fsqrt.s %0, %1" : "=f"(denominator) : "f"(denominator));
+        FP_SCALAR(OPV(0x24, 1, 16, 10, 5, 16), 1.0f / denominator);
+        FP_SCALAR(OPV(0x17, 1, 0, 10, 5, 24), 0.125f);
+        FP_SCALAR(OPV(0x2c, 1, 16, 10, 5, 24), 0.75f);
+        double exact_mean = ((double) x + y) / 2;
+        double delta = ((double) x - y) / 2;
+        double exact_denominator = delta * delta + 0.00001;
+        __asm__("fsqrt.d %0, %1" : "=f"(exact_denominator) : "f"(exact_denominator));
+        setvl(~0ul, 24);
+        for (unsigned word = 0; word < VEC_VLEN / 64; word++) {
+            uint64_t values = extract(24);
+            for (unsigned k = 0; k < 2; k++) {
+                double got = fp32_value((uint32_t) (values >> (32 * k)));
+                double exact = (inputs[k] - exact_mean) / exact_denominator * 0.75 + 0.125;
+                VT_EQ(__builtin_fabs(got - exact) <= 1e-5 * (1 + __builtin_fabs(exact)),
+                      1,
+                      "layer normalization error including zero variance");
+            }
+        }
+    }
+    VT_CSR_WRITE(fflags, 0);
 }
 
 int main(void)
@@ -2997,5 +3233,10 @@ int main(void)
         VT_EQ(vt_trap_count, 0, "legal floating point does not trap");
     }
     special_cases();
+#ifndef VT_SPIKE
+    broadcast_restart_bounds();
+#endif
+    scalar_dependencies();
+    inference_numerics();
     return vt_finish("vec_fp_test");
 }

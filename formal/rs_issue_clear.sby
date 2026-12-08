@@ -27,6 +27,9 @@ hierarchy -top reservation_station
 # initial contents included.
 delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread t:coherent_rs_payload_store
 script free_undefined.ys
+# Clear init from the four two-state enum registers initialized in commit
+# 2032dd162 so the proof starts from any state.
+setattr -unset init reservation_station/w:stage2_op reservation_station/w:stage2_branch_op reservation_station/w:gen_issue2.stage2b_op reservation_station/w:gen_issue2.stage2b_branch_op
 setundef -undriven -anyseq
 opt
 prep -top reservation_station -flatten

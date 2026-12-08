@@ -185,6 +185,25 @@ def unbox(value: int, sew: int) -> int:
     return value & ((1 << sew) - 1)
 
 
+def reduction_patterns(width: int) -> tuple[tuple[int, ...], ...]:
+    """Sequential ties, alignment, cancellation, specials and range boundaries."""
+    frac = {16: 10, 32: 23, 64: 52}[width]
+    exp = width - frac - 1
+    bias = (1 << (exp - 1)) - 1
+    sign = 1 << (width - 1)
+    one = bias << frac
+    half_ulp = (bias - frac - 1) << frac
+    inf = ((1 << exp) - 1) << frac
+    return (
+        (one | 1, half_ulp, one ^ sign, sign),
+        (1, one, one ^ sign, 3),
+        (one, one ^ sign, one ^ sign, one),
+        (inf, inf ^ sign, inf | 1, inf | (1 << (frac - 1))),
+        (1, sign | 1, (1 << frac) - 1, 1 << frac),
+        (inf - 1, inf - 1, (inf - 1) | sign, (inf - 1) | sign),
+    )
+
+
 def element(name: str, sew: int, a: int, b: int, c: int, rm: int) -> tuple[int, int]:
     """Independent element operation using the architectural formula."""
     aw, dw, wide, _ = geometry(name, sew)
@@ -321,13 +340,24 @@ async def floating_point_families(dut: Any) -> None:
     """Every instruction form, width, rounding mode, mask, tail and flag result."""
     vlen = len(dut.o_wdata)
     reg_data = int(dut.VRF_REG_DATA.value) == 1
+    lanes = int(dut.LANES.value)
     model = Model(vlen)
     memory = [0] * 32
+    activity = dict(
+        inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0, parallel=0
+    )
+    throughput_checks = 0
+    ordered_checks = 0
+    masked_ordered_checks = 0
+    reduction_checks: dict[tuple[str, int, int], int] = {}
+    ordered_launch_cycles: list[int] = []
 
     async def memory_port() -> None:
         stage1 = 0
+        clock_count = 0
         while True:
             await FallingEdge(dut.i_clk)
+            clock_count += 1
             addresses = int(dut.o_raddr.value)
             reads = sum(
                 memory[(addresses >> (5 * k)) & 31] << (vlen * k) for k in range(4)
@@ -336,6 +366,25 @@ async def floating_point_families(dut: Any) -> None:
             addr = int(dut.o_waddr.value)
             data = int(dut.o_wdata.value)
             enable = int(dut.o_wbe.value)
+            launch = int(dut.lane_launch.value).bit_count()
+            ordered_launch = int(dut.ordered_launch.value)
+            launch += ordered_launch
+            result = int(dut.lane_returns.value).bit_count() + int(
+                dut.ordered_valid.value
+            )
+            if ordered_launch and not int(dut.i_rst.value):
+                ordered_launch_cycles.append(clock_count)
+            if int(dut.i_rst.value):
+                activity.update({key: 0 for key in activity})
+            else:
+                activity["inflight"] += launch - result
+                assert activity["inflight"] >= 0, "lane result has no accepted element"
+                activity["peak"] = max(activity["peak"], activity["inflight"])
+                activity["streak"] = activity["streak"] + 1 if launch else 0
+                activity["longest"] = max(activity["longest"], activity["streak"])
+                activity["writes"] += we
+                activity["launches"] += launch
+                activity["parallel"] = max(activity["parallel"], launch)
             await RisingEdge(dut.i_clk)
             await Timer(1, unit="ns")
             if we:
@@ -352,6 +401,8 @@ async def floating_point_families(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     dut.i_rst.value = 1
     dut.i_valid.value = 0
+    dut.i_rw_mask.value = 0xFFFFFFFF
+    dut.i_wr_mask.value = 0xFFFFFFFF
     dut.i_insn.value = 0
     dut.i_sew.value = 1
     dut.i_vl.value = 0
@@ -365,19 +416,47 @@ async def floating_point_families(dut: Any) -> None:
     dut.i_rst.value = 0
     rng = random.Random(9027 + vlen)
     cases = [
-        (spec, w, rm)
+        (spec, w, rm, lm, boundary)
         for spec in SPECS
         for w in (8, 16, 32, 64)
         for rm in range(5)
+        for lm in (0.125, 0.25, 0.5, 1, 2, 4, 8)
+        for boundary in (False, True)
         if allowed(spec[0], w)
+        and w <= 64 * lm
+        and max(geometry(spec[0], w)[:2]) * lm <= 8 * w
     ]
     rng.shuffle(cases)
-    for n, ((name, f6, f3, code), sew, rm) in enumerate(cases):
+    random_count = len(cases)
+    directed = [
+        (spec, sew, rm, mask, pattern)
+        for spec in SPECS
+        if spec[0] in {"redosum", "redusum", "wredosum", "wredusum"}
+        for sew in (16, 32, 64)
+        if allowed(spec[0], sew)
+        for rm in range(5)
+        for mask in range(3)
+        for pattern in range(6)
+    ]
+    cases.extend((spec, sew, rm, 2, False) for spec, sew, rm, _, _ in directed)
+    overlaps: list[
+        tuple[tuple[str, int, int, int | None], int, int, float | int, bool, int]
+    ] = [
+        (spec, w, rm, lm, False, source)
+        for spec in SPECS
+        if spec[0] in {"wadd", "wsub", "wmul"} and spec[2] == 1
+        for w in (16, 32)
+        for rm in range(5)
+        for lm in (1, 2, 4)
+        for source in (1, 2)
+    ]
+    for n, ((name, f6, f3, code), sew, rm, lm, boundary, overlap) in enumerate(
+        [(*case, 0) for case in cases] + overlaps
+    ):
         aw, dw, _, red = geometry(name, sew)
-        lm = rng.choice((1, 2, 4) if max(aw, dw) > sew else (1, 2, 4, 8))
-        vlmax = vlen // sew * lm
-        vl = rng.choice((0, 1, vlmax, rng.randrange(vlmax + 1)))
-        vm = rng.randrange(2)
+        vlmax = int(vlen // sew * lm)
+        vl = rng.choice((0, 1, vlmax, rng.randrange(vlmax + 1))) if boundary else vlmax
+        vm = rng.randrange(2) if boundary else 1
         vd, vs2, vs1 = (5, 8, 3) if red else (16, 8, 24)
         if name in {"mv_s_f", "mv_v_f"}:
             vs2 = 0
@@ -386,14 +465,38 @@ async def floating_point_families(dut: Any) -> None:
             vm = 0
         if name in {"add", "macc", "slide1down"} and rng.randrange(2):
             vd = vs2
+        if not red and dw > aw and lm >= 1 and rng.randrange(2):
+            # A narrow source with EMUL >= 1 may occupy the highest registers
+            # of its widening destination group.
+            vs2 = vd + int(lm)
+        if not red and dw > sew and aw == dw and rng.randrange(2):
+            vs2 = vd
+        if name.startswith("cvt") and aw > dw and rng.randrange(2):
+            # A narrowing result may overlap the lowest part of its source.
+            vs2 = vd
+        if overlap:
+            # Exercise each vector source separately, with the other disjoint.
+            vs1 = vd + int(lm) if overlap == 1 else 24
+            vs2 = vd + int(lm) if overlap == 2 else 8
         for r in range(32):
             fw = max(16, sew)
             value = sum(fp_value(rng, fw) << (k * fw) for k in range(vlen // fw))
             memory[r] = model.regs[r] = value
+        if random_count <= n < random_count + len(directed):
+            _, _, _, mask, pattern = directed[n - random_count]
+            vm = int(mask == 0)
+            model.regs[0] = sum(1 << i for i in range(0, vl, 2)) if mask == 1 else 0
+            values = reduction_patterns(sew)[pattern]
+            for i in range(vl):
+                model.set_elem(vs2, i, sew, values[i % len(values)])
+            # An all-inactive reduction must preserve even a signaling NaN seed.
+            seed = reduction_patterns(dw)[3][2] if mask == 2 else 0
+            model.set_elem(vs1, 0, dw, seed)
+            memory[:] = model.regs
         scalar = fp_value(rng, max(16, sew))
         if sew < 64 and rng.randrange(3):
             scalar |= ((1 << (64 - sew)) - 1) << sew
-        start = rng.choice((0, 1, vl, vl + 1)) if name == "mv_s_f" else 0
+        start = rng.choice((0, 0, 1, vl, vl + 1)) if boundary and not red else 0
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
@@ -408,6 +511,8 @@ async def floating_point_families(dut: Any) -> None:
         dut.i_vstart.value = start
         dut.i_scalar.value = scalar
         dut.i_frm.value = rm
+        activity.update({key: 0 for key in activity})
+        ordered_launch_cycles.clear()
         dut.i_valid.value = 1
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
@@ -422,7 +527,64 @@ async def floating_point_families(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout {name}")
-        context = f"{name} f3={f3} sew={sew} vl={vl} vm={vm} rm={rm}"
+        context = (
+            f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm} "
+            f"overlap={overlap}"
+        )
+        assert activity["inflight"] == 0, f"{context}: idle before lane drained"
+        if red:
+            assert activity["peak"] <= 1, f"{context}: overlapping ordered additions"
+        if name in {"redosum", "redusum", "wredosum", "wredusum"}:
+            key = (name, sew, vm)
+            reduction_checks[key] = reduction_checks.get(key, 0) + 1
+            if dw >= 32:
+                assert len(ordered_launch_cycles) == vl, (
+                    f"{context}: missing dedicated sum additions"
+                )
+        if name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
+            interval = 4 if sew == 32 else 5
+            for k in range(1, vl):
+                if k % (vlen // sew):
+                    assert (
+                        ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
+                        == interval
+                    ), context
+                    ordered_checks += 1
+                    masked_ordered_checks += int(not vm)
+        if name == "mv_v_f":
+            assert activity["launches"] == 0, f"{context}: broadcast used FP arithmetic"
+            registers = (vl * sew + vlen - 1) // vlen - start * sew // vlen
+            assert activity["writes"] == (registers if start < vl else 0)
+        group = vlen // max(aw, dw)
+        first_group = (start + group - 1) // group * group
+        if name in {"mul", "macc", "wmacc"} and vm and vl >= first_group + group:
+            assert activity["longest"] >= (group + lanes - 1) // lanes, (
+                f"{context}: element launch bubbles"
+            )
+            assert activity["peak"] >= min(group, 4), f"{context}: serialized elements"
+            assert activity["parallel"] == min(lanes, group), (
+                f"{context}: did not launch a complete parallel beat"
+            )
+            throughput_checks += 1
+        if not red and name not in {
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "slide1up",
+            "slide1down",
+            "merge",
+            "mv_v_f",
+            "mv_s_f",
+        }:
+            active = [i for i in range(start, vl) if vm or (memory[0] >> i) & 1]
+            assert activity["launches"] == len(active), (
+                f"{context}: inactive lane launch"
+            )
+            beats = {i // lanes for i in active}
+            assert activity["writes"] == len(beats), f"{context}: unpacked or lost beat"
         assert got_flags == expected_flags, (
             f"{context}: flags {got_flags:#x} != {expected_flags:#x}"
         )
@@ -436,4 +598,132 @@ async def floating_point_families(dut: Any) -> None:
             assert memory[r] == model.regs[r], (
                 f"{context}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
-    dut._log.info("%d FP instruction/width/rounding cases matched", len(cases))
+    dut._log.info(
+        "%d FP instruction/width/LMUL/rounding cases, %d directed sums and %d "
+        "directed source overlaps matched",
+        random_count,
+        len(directed),
+        len(overlaps),
+    )
+    assert ordered_checks > 0
+    dut._log.info("%d ordered-add recurrence checks", ordered_checks)
+    assert masked_ordered_checks > 0
+    dut._log.info("%d masked sum recurrence checks", masked_ordered_checks)
+    for (name, sew, vm), count in sorted(reduction_checks.items()):
+        assert count > 0
+        dut._log.info("%s sew=%d vm=%d: %d SoftFloat cases", name, sew, vm, count)
+    assert throughput_checks > 0
+    dut._log.info(
+        "%d independent-element initiation interval checks", throughput_checks
+    )
+
+    # Reset an instruction with several arithmetic results still in flight.
+    # A later broadcast must receive neither writes nor flags from that epoch.
+    activity.update({key: 0 for key in activity})
+    dut.i_insn.value = (
+        0x24 << 26 | 1 << 25 | 8 << 20 | 24 << 15 | 1 << 12 | 16 << 7 | 0x57
+    )
+    dut.i_sew.value = 2
+    dut.i_vl.value = vlen // 4
+    dut.i_vstart.value = 0
+    dut.i_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_valid.value = 0
+    for _ in range(100):
+        if activity["inflight"] >= 4:
+            break
+        await FallingEdge(dut.i_clk)
+    else:
+        raise AssertionError("reset case never reached four in-flight elements")
+    dut.i_rst.value = 1
+    for _ in range(2):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    for _ in range(40):
+        assert int(dut.o_idle.value)
+        assert not int(dut.o_we.value)
+        assert not int(dut.o_flags_valid.value)
+        await FallingEdge(dut.i_clk)
+    scalar = 0xFFFF_FFFF_7F80_0001
+    dut.i_insn.value = 0x17 << 26 | 1 << 25 | 5 << 12 | 16 << 7 | 0x57
+    dut.i_scalar.value = scalar
+    dut.i_vl.value = vlen // 32
+    dut.i_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_valid.value = 0
+    for _ in range(100):
+        assert not int(dut.o_flags_valid.value)
+        if int(dut.o_idle.value):
+            break
+        await FallingEdge(dut.i_clk)
+    else:
+        raise AssertionError("broadcast after reset did not complete")
+    assert memory[16] == sum((scalar & 0xFFFF_FFFF) << k for k in range(0, vlen, 32))
+
+    # Abort each sum form after two results have fed back and a third addition
+    # is pending. A fresh reduction must not inherit its accumulator or flags.
+    reset_checks = 0
+    for name, f6, _, _ in SPECS:
+        if name not in {"redosum", "redusum", "wredosum", "wredusum"}:
+            continue
+        for sew in (16, 32, 64):
+            if not allowed(name, sew) or geometry(name, sew)[1] < 32:
+                continue
+            dw = geometry(name, sew)[1]
+            for vm in (0, 1):
+                vl = 2 * vlen // sew
+                model.regs = memory.copy()
+                model.regs[0] = sum(1 << i for i in range(0, vl, 2))
+                for i in range(vl):
+                    model.set_elem(8, i, sew, reduction_patterns(sew)[3][2])
+                model.set_elem(3, 0, dw, 0)
+                memory[:] = model.regs
+                before = memory.copy()
+                activity.update({key: 0 for key in activity})
+                dut.i_insn.value = (
+                    f6 << 26 | vm << 25 | 8 << 20 | 3 << 15 | 1 << 12 | 5 << 7 | 0x57
+                )
+                dut.i_sew.value = sew.bit_length() - 4
+                dut.i_vl.value = vl
+                dut.i_frm.value = 0
+                dut.i_valid.value = 1
+                await FallingEdge(dut.i_clk)
+                dut.i_valid.value = 0
+                for _ in range(300):
+                    if activity["launches"] >= 3 and activity["inflight"] == 1:
+                        break
+                    await FallingEdge(dut.i_clk)
+                else:
+                    raise AssertionError(f"{name}/{sew}/{vm}: no pending third sum")
+                assert not activity["writes"]
+                assert int(dut.acc_flags_q.value) & 0x10
+                dut.i_rst.value = 1
+                for _ in range(2):
+                    await FallingEdge(dut.i_clk)
+                dut.i_rst.value = 0
+                for _ in range(40):
+                    assert int(dut.o_idle.value)
+                    assert not int(dut.o_we.value)
+                    assert not int(dut.o_flags_valid.value)
+                    await FallingEdge(dut.i_clk)
+                assert memory == before
+                for i in range(vl):
+                    model.set_elem(8, i, sew, reduction_patterns(sew)[2][i % 4])
+                model.set_elem(3, 0, dw, 0)
+                memory[:] = model.regs
+                expected_flags = execute(model, name, sew, vl, vm, 5, 8, 3, 0, False, 0)
+                assert expected_flags == 0
+                dut.i_valid.value = 1
+                await FallingEdge(dut.i_clk)
+                dut.i_valid.value = 0
+                for _ in range(5000):
+                    assert not int(dut.o_flags_valid.value)
+                    if int(dut.o_idle.value):
+                        break
+                    await FallingEdge(dut.i_clk)
+                else:
+                    raise AssertionError(f"{name}/{sew}/{vm}: restart timeout")
+                assert memory == model.regs
+                reset_checks += 1
+    assert reset_checks == 16
+    dut._log.info("%d ordered/unordered mid-reduction reset checks", reset_checks)

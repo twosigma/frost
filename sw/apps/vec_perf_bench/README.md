@@ -57,9 +57,10 @@ The [baseline](baseline.json) retains the 53 original workloads and the
 snapshot (`96` losses on main: `36`, `31` and `29` by VLEN). The
 [known-slower list](known_slower.json) can only shrink; recoveries leave in the
 same change.
-The current set contains 95 entries (35/31/29 by VLEN), dropping `dot_i16_n64`
-at VLEN 128 (`348` scalar vs `292` vector cycles) while retaining main's string
-entries.
+The current set contains 86 entries (31/28/27 by VLEN), having dropped
+`dot_i16_n64` and `memcpy_256` at VLEN 128, `add_i32_n64` at VLEN 128 and 256,
+and `memcpy_8` and `memcpy_m8_word_256` across all three widths while retaining
+main's string entries.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
@@ -163,14 +164,18 @@ alternate strips between lane accumulators, add those vectors, then reduce
 active lanes in order from +0. Conversion variants keep one accumulator when
 m4 exhausts the register file.
 
-The i16 widening dot uses m4 inputs and m8 products, reduced into a 64-bit
-seed without narrowing a partial sum. Wrapping alternatives retain two lane
-sums. Complete aligned strip pairs can use whole-register loads; partial
-inputs retain bounded element loads. The larger i16 and half-FMA implementations
-use the original entry slots to dispatch to appended bodies in the DDR
-benchmark. Other programs call their implementations directly. Wrapping
-alternatives dispatch to bodies in `.text.vdot_acc2`, after a fixed reserve
-following the string section.
+The u8, su8 and i16 widening dots use m4 inputs and m8 products, reduced into
+32-bit (u8/su8) or 64-bit (i16) seeds without narrowing a partial sum; `dot_u8`
+and `dot_su8` keep their original 58-byte slots in the DDR benchmark. The
+wrapping `dot_i32_vmacc` and `dot_i32_rvv_vmacc` kernels accumulate e32/m8
+lanes with `vmacc.vv`, overlap `vmv.v.i` reduction seed initialization with the
+vector loads, and keep their original 58-byte slots in the DDR benchmark.
+Wrapping alternatives retain two lane sums. Complete aligned strip pairs can use
+whole-register loads; partial inputs retain bounded element loads. The larger
+i16 and half-FMA implementations use the original entry slots to dispatch to
+appended bodies in the DDR benchmark. Other programs call their implementations
+directly. Wrapping alternatives dispatch to bodies in `.text.vdot_acc2`, after a
+fixed reserve following the string section.
 
 GEMM tiles four output rows at m2/m4 and two at m8, sharing each B strip while
 preserving each output's k-order FMA chain. FP setup and coefficient

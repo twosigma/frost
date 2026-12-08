@@ -28,8 +28,8 @@
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
                                       input logic [TagW-1:0] flush_tag,
                                       input logic [TagW-1:0] head);
-    // Exactly one wrapped tag reverses ordinary tag order. Compare tags
-    // in parallel rather than comparing two subtracted ages.
+    // Tags on the same side of the head retain numeric order. Crossing the
+    // wrap boundary reverses that order; equal tags are never younger.
     is_younger = (entry_tag > flush_tag) ^ (entry_tag < head) ^ (flush_tag < head);
   endfunction
 
@@ -191,8 +191,8 @@
                    port4_grant[1] ? vhead_vrf_read_addr :
                    (ov_state_q == OV_RD0) ? 5'd0 : ov_vs2;
 
-  assign ov_done = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed &&
-      i_grant && !vhead_complete.valid && !vtox_only_complete.valid;
+  assign ov_done = ov_complete.valid && i_grant &&
+      !vhead_complete.valid && !vtox_only_complete.valid;
 
   assign o_idle = vec_backend_idle && (xs == X_IDLE) &&
       ((ov_state_q == OV_IDLE) || flush_spec_d1_q) && !o_vmem_head_shield;
@@ -302,9 +302,11 @@
     else if (ov_state_q == OV_REDUCE) ov_res_q <= ov_red_res;
   end
 
+  // Pause all off-head returns during a partial flush. Younger work is removed
+  // at the edge; an older result remains in OV_OUT for the following grant.
   always_comb begin
     ov_complete       = '0;
-    ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed;
+    ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;
     ov_complete.tag   = ov_tag_q;
     ov_complete.value = riscv_pkg::FLEN'(ov_res_q);
   end

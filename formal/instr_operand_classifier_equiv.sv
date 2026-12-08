@@ -166,11 +166,12 @@ module instr_operand_classifier_equiv #(
       riscv_pkg::FNMADD_S, riscv_pkg::FNMSUB_S,
       riscv_pkg::FMADD_D, riscv_pkg::FMSUB_D,
       riscv_pkg::FNMADD_D, riscv_pkg::FNMSUB_D,
-      riscv_pkg::FDIV_S, riscv_pkg::FSQRT_S, riscv_pkg::FDIV_D, riscv_pkg::FSQRT_D:
+      riscv_pkg::FDIV_S, riscv_pkg::FSQRT_S, riscv_pkg::FDIV_D, riscv_pkg::FSQRT_D,
+      riscv_pkg::VARITH_F:
       rs_type_pre = riscv_pkg::RS_FP;
 
       riscv_pkg::JAL, riscv_pkg::WFI, riscv_pkg::MRET, riscv_pkg::SRET, riscv_pkg::DRET,
-      riscv_pkg::VTOX, riscv_pkg::VTOF, riscv_pkg::VARITH_F, riscv_pkg::VARITH_C,
+      riscv_pkg::VTOX, riscv_pkg::VTOF, riscv_pkg::VARITH_C,
       riscv_pkg::VLOAD, riscv_pkg::VSTORE:
       rs_type_pre = riscv_pkg::RS_NONE;
 
@@ -354,7 +355,7 @@ module instr_operand_classifier_equiv #(
       riscv_pkg::FMINM_S, riscv_pkg::FMAXM_S, riscv_pkg::FMINM_D, riscv_pkg::FMAXM_D,
       riscv_pkg::FROUND_S, riscv_pkg::FROUNDNX_S, riscv_pkg::FROUND_D, riscv_pkg::FROUNDNX_D,
       riscv_pkg::FCVTMOD_W_D, riscv_pkg::FLEQ_S, riscv_pkg::FLTQ_S,
-      riscv_pkg::FLEQ_D, riscv_pkg::FLTQ_D:
+      riscv_pkg::FLEQ_D, riscv_pkg::FLTQ_D, riscv_pkg::VARITH_F:
       uses_fp_rs1_pre = 1'b1;
       default: uses_fp_rs1_pre = 1'b0;
     endcase

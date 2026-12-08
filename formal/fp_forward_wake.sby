@@ -54,6 +54,7 @@ delivery_cover: mode cover
 delivery_cover: depth 20
 cover: mode cover
 cover: depth 22
+cover: timeout 3600
 
 slot2_bmc: mode bmc
 slot2_bmc: depth 12
@@ -106,6 +107,7 @@ credit: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_S
 route: read_slang --top tomasulo_wrapper --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_ROUTE_PROOF riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv
 wrapper: hierarchy -top fp_forward_wake_formal
 wrapper: script free_undefined.ys
+wrapper: setattr -unset init fp_forward_wake_formal/w:dut.u_*_rs.stage2_op fp_forward_wake_formal/w:dut.u_*_rs.stage2_branch_op fp_forward_wake_formal/w:dut.u_*_rs.gen_issue2.stage2b_op fp_forward_wake_formal/w:dut.u_*_rs.gen_issue2.stage2b_branch_op
 wrapper: setattr -mod -unset keep_hierarchy *
 wrapper: setattr -unset keep_hierarchy */c:*
 wrapper: flatten
@@ -155,6 +157,7 @@ abc_frames: opt_clean
 # Prove the pipeline credit interlock unboundedly with an arbitrary fp_pipe_busy.
 credit: hierarchy -top fp_forward_wake_formal
 credit: script free_undefined.ys
+credit: setattr -unset init fp_forward_wake_formal/w:dut.u_*_rs.stage2_op fp_forward_wake_formal/w:dut.u_*_rs.stage2_branch_op fp_forward_wake_formal/w:dut.u_*_rs.gen_issue2.stage2b_op fp_forward_wake_formal/w:dut.u_*_rs.gen_issue2.stage2b_branch_op
 credit: setattr -mod -unset keep_hierarchy *
 credit: setattr -unset keep_hierarchy */c:*
 credit: flatten
@@ -170,6 +173,7 @@ credit: select -assert-count 1 t:$check r:FLAVOR=cover %i
 # and recovery. The adapter, slot-6 mux, arbiter and both output registers stay.
 route: hierarchy -top tomasulo_wrapper
 route: script free_undefined.ys
+route: setattr -unset init tomasulo_wrapper/w:u_*_rs.stage2_op tomasulo_wrapper/w:u_*_rs.stage2_branch_op tomasulo_wrapper/w:u_*_rs.gen_issue2.stage2b_op tomasulo_wrapper/w:u_*_rs.gen_issue2.stage2b_branch_op
 route: setattr -mod -unset keep_hierarchy *
 route: flatten
 route: cutpoint w:cdb_arb_in_0 w:cdb_arb_in_1 w:cdb_arb_in_2 w:cdb_arb_in_3 w:cdb_arb_in_4 w:cdb_arb_in_5 w:cdb_arb_in_7 w:head_tag w:alu_value_is_live w:alu2_value_is_live w:alu_tree_fallback_value w:alu2_tree_fallback_value w:alu_adapter_held_value w:alu2_adapter_held_value

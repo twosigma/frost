@@ -23,6 +23,7 @@ cover: read_slang --top rs_mem_broadcast_formal --single-unit -GCOVER_TRACES=1 r
 prove_prims: read_verilog -formal +/xilinx/cells_sim.v
 hierarchy -top rs_mem_broadcast_formal
 script free_undefined.ys
+setattr -unset init rs_mem_broadcast_formal/w:gen_station[*].dut.stage2_op rs_mem_broadcast_formal/w:gen_station[*].dut.stage2_branch_op rs_mem_broadcast_formal/w:gen_station[*].dut.gen_issue2.stage2b_op rs_mem_broadcast_formal/w:gen_station[*].dut.gen_issue2.stage2b_branch_op
 prep -top rs_mem_broadcast_formal -flatten
 proof: memory_map -keepdc
 proof: opt -keepdc

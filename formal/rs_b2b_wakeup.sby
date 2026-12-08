@@ -45,6 +45,7 @@ mul_bmc: chparam -set STATION 2 -set DEPTH 4 rs_b2b_wakeup_formal
 mul_cover: chparam -set STATION 2 -set DEPTH 4 rs_b2b_wakeup_formal
 hierarchy -top rs_b2b_wakeup_formal
 script free_undefined.ys
+setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
 # reservation_station.sby checks the station's own assertions and covers in
 # this configuration. Each task keeps the station's assumptions and the
 # RS_B2B_WAKEUP_PROOF checks of its kind.

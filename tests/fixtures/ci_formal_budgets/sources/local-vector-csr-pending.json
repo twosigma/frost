@@ -1,0 +1,5 @@
+{
+  "local-vector-csr-pending": {
+    "description": "Successful complete pinned-container runner durations for the retired FP queue and CSR effect composition, including setup and all solver work."
+  }
+}

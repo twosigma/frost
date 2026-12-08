@@ -713,6 +713,7 @@ module csr_file #(
   logic next_mstatus_mpie;
   logic [1:0] next_mstatus_mpp;
   logic next_mstatus_mprv;
+  logic mprv_next;
   logic [1:0] next_mstatus_fs;
   logic next_mstatus_sie;
   logic next_mstatus_spie;
@@ -1745,7 +1746,7 @@ module csr_file #(
       mstatus_mie <= next_mstatus_mie;
       mstatus_mpie <= next_mstatus_mpie;
       mstatus_mpp <= next_mstatus_mpp;
-      mstatus_mprv <= next_mstatus_mprv;
+      mstatus_mprv <= mprv_next;
       mstatus_fs <= next_mstatus_fs;
       mstatus_sie <= next_mstatus_sie;
       mstatus_spie <= next_mstatus_spie;
@@ -2360,6 +2361,16 @@ module csr_file #(
   assign fetch_translation_next = next_satp_mode_sv39 &&
       (fetch_returns_enabled ? fetch_return_not_m : fetch_override_not_m);
 `endif
+  // Factor MPRV's CSR write path from the xRET clear select so return controls
+  // combine directly with the prepared CSR next value.
+  (* keep = "true", dont_touch = "true" *) wire mprv_csr_next;
+  assign mprv_csr_next = (status_csr_write && (i_csr_address == riscv_pkg::CsrMstatus)) ?
+      mstatus_new_value[riscv_pkg::MstatusMprvBit] : mstatus_mprv;
+  (* keep = "true", dont_touch = "true" *) wire mprv_return_clear;
+  assign mprv_return_clear = i_mret_taken ? fetch_mpp_not_m :
+      i_sret_taken ? 1'b1 :
+      i_dret_taken ? fetch_dcsr_not_m : 1'b0;
+  assign mprv_next = mprv_csr_next && !(fetch_returns_enabled && mprv_return_clear);
   (* max_fanout = 16 *) logic fetch_translation_active_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) fetch_translation_active_q <= 1'b0;

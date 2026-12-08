@@ -1,8 +1,6 @@
 {
   "128": [
     "axpy_f64_n64",
-    "dot_f16_fwma_n64",
-    "dot_f16_widen_n64",
     "dot_f32_fma_n64",
     "dot_f32_ord_n64",
     "dot_f64_fma_n64",
@@ -34,8 +32,6 @@
   ],
   "256": [
     "axpy_f64_n64",
-    "dot_f16_fwma_n64",
-    "dot_f16_widen_n64",
     "dot_f32_fma_n64",
     "dot_f32_ord_n64",
     "dot_f64_fma_n64",
@@ -64,10 +60,6 @@
   ],
   "512": [
     "axpy_f64_n64",
-    "dot_f16_fma_n64",
-    "dot_f16_fwma_n64",
-    "dot_f16_widen_n64",
-    "dot_f32_fma_n64",
     "dot_f32_ord_n64",
     "dot_f64_fma_n64",
     "dot_f64_ord_n64",
@@ -77,13 +69,11 @@
     "dot_i64_n64",
     "dot_i64_wrap_n64",
     "gemm_f32_8x8x8",
-    "gemv_f32_8x64",
     "layernorm_f32_n64",
     "max_i32_n64",
     "memcpy_m1_word_256",
     "popcount_u64_n64",
     "saxpy_f32_n64",
-    "softmax_poly6_f32_n64",
     "strchr_last_255",
     "strchr_miss_255",
     "strcpy_255",

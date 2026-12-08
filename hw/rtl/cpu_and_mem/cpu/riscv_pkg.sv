@@ -1150,7 +1150,7 @@ package riscv_pkg;
     // zero to rd. It reads no register and selects no ALU result group.
     MOP,
     VARITH_F,                   // V: vector FP arithmetic with an f-register scalar operand,
-                                // read at the ROB head; the engine executes it after commit
+                                // captured through FP_RS; the engine executes it after commit
     VTOF,                       // V: vfmv.f.s, executed off the ROB head once source writes
                                 // drain; no reservation station
     VARITH_C,                   // Cryptographic element groups
@@ -3579,6 +3579,10 @@ package riscv_pkg;
   // widths, register groups and overlaps are checked against vtype by
   // vector_fp_illegal.
   function automatic logic vector_fp_ok(input logic [31:0] insn);
+    localparam logic [63:0] CommonOps = 64'hf155ff111b000755;
+    localparam logic [63:0] ReductionOps = 64'h000a0000000000aa;
+    localparam logic [63:0] ScalarOps = 64'h00000082a000c000;
+    localparam logic [31:0] ConversionOps = 32'h00ffdfcf;
     logic [5:0] f6;
     logic vf, vv, vm;
     logic [4:0] sub;
@@ -3587,26 +3591,12 @@ package riscv_pkg;
     vv = insn[14:12] == 1;
     vm = insn[25];
     sub = insn[19:15];
-    vector_fp_ok = 1'b0;
-    if (vf || vv) begin
-      case (f6)
-        6'h00, 6'h02, 6'h04, 6'h06, 6'h08, 6'h09, 6'h0a, 6'h18, 6'h19, 6'h1b, 6'h1c, 6'h20, 6'h24,
-        6'h28, 6'h29, 6'h2a, 6'h2b, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h30, 6'h32, 6'h34, 6'h36,
-        6'h38, 6'h3c, 6'h3d, 6'h3e, 6'h3f:
-        vector_fp_ok = 1'b1;
-        6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33: vector_fp_ok = vv;
-        6'h0e, 6'h0f, 6'h1d, 6'h1f, 6'h21, 6'h27: vector_fp_ok = vf;
-        6'h10: vector_fp_ok = vm && (vf ? insn[24:20] == 0 : sub == 0);
-        6'h17: vector_fp_ok = vf && (!vm || insn[24:20] == 0);
-        6'h12:
-        vector_fp_ok = vv && (sub == 0 || sub == 1 || sub == 2 || sub == 3 || sub == 6 ||
-            sub == 7 || sub == 8 || sub == 9 || sub == 10 || sub == 11 || sub == 12 ||
-            sub == 14 || sub == 15 || sub == 16 || sub == 17 || sub == 18 || sub == 19 ||
-            sub == 20 || sub == 21 || sub == 22 || sub == 23);
-        6'h13: vector_fp_ok = vv && (sub == 0 || sub == 4 || sub == 5 || sub == 16);
-        default: ;
-      endcase
-    end
+    vector_fp_ok = ((vf || vv) && CommonOps[f6]) || (vv && ReductionOps[f6]) ||
+        (vf && ScalarOps[f6]) ||
+        ((vf || vv) && f6 == 6'h10 && vm && (vf ? insn[24:20] == 0 : sub == 0)) ||
+        (vf && f6 == 6'h17 && (!vm || insn[24:20] == 0)) ||
+        (vv && f6 == 6'h12 && ConversionOps[sub]) ||
+        (vv && f6 == 6'h13 && (sub == 0 || sub == 4 || sub == 5 || sub == 16));
   endfunction
 
   // Geometry of an accepted FP instruction: FP element widths of 16 to 64
@@ -3860,15 +3850,15 @@ package riscv_pkg;
       FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D,
       FCLASS_S, FCLASS_D,
       FSGNJ_S, FSGNJN_S, FSGNJX_S,
-      FSGNJ_D, FSGNJN_D, FSGNJX_D:
+      FSGNJ_D, FSGNJN_D, FSGNJX_D, VARITH_F:
       get_rs_type = RS_FP;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
-      // the ROB head; VTOX and VTOF complete in its off-head path.
-      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_F, VARITH_C, VLOAD, VSTORE:
-      get_rs_type = RS_NONE;
+      // VARITH_C, VLOAD and VSTORE complete from the vector unit at the ROB
+      // head; VTOX and VTOF complete in its off-head path. VARITH_F captures
+      // its scalar operand through FP_RS (above).
+      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
 
       default: get_rs_type = RS_INT;  // Default fallback
     endcase
@@ -3972,7 +3962,7 @@ package riscv_pkg;
       FCVT_S_D, FCVT_D_S, FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D,
       // Zfa (FLI reads no register)
       FMINM_S, FMAXM_S, FMINM_D, FMAXM_D, FROUND_S, FROUNDNX_S, FROUND_D, FROUNDNX_D,
-      FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D:
+      FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D, VARITH_F:
       uses_fp_rs1 = 1'b1;
 
       default: uses_fp_rs1 = 1'b0;

@@ -20,7 +20,11 @@
 module zvkt_exec_formal #(
     parameter int unsigned KIND = 0,
     parameter int unsigned VLEN = 256,
-    parameter bit REG_DATA = 1'b1
+    parameter bit REG_DATA = 1'b1,
+    // The FP slide cover tasks read idle stand-ins for both FP lanes and the
+    // ordered-sum adder (zvkt_fp_idle_units.sv); the slide proofs use the real
+    // units and check that slides leave both lanes empty.
+    parameter bit IDLE_FP_UNITS = 1'b0
 ) (
     input logic i_clk
 );
@@ -121,6 +125,9 @@ module zvkt_exec_formal #(
       else begin
         assume (insn[6:0] == 7'h57 && insn[14:12] == 5);
         assume (f6 == 6'h0e || f6 == 6'h0f);
+        // The FP executor accepts an instruction only while ready; o_idle
+        // equals o_ready for FP slides, which never overlap.
+        if (started && !rst && valid) assume (idle[0]);
       end
     operand_data = data;
     scalar_data  = scalar;
@@ -187,6 +194,11 @@ module zvkt_exec_formal #(
           .i_vstart(vstart),
           .i_scalar(scalar_data[c]),
           .i_frm(3'b0),
+          .i_rw_mask('1),
+          .i_wr_mask('1),
+          .o_ready(),
+          .o_wr_mask(),
+          .o_rw_mask(),
           .o_idle(idle[c]),
           .o_flags_valid(),
           .o_flags(),
@@ -387,12 +399,6 @@ module zvkt_exec_formal #(
             !gen_copy[0].gen_fp_slide.dut.o_flags_valid
             && !gen_copy[1].gen_fp_slide.dut.o_flags_valid
         );
-        assert (
-            gen_copy[0].gen_fp_slide.dut.u_lane.state
-            == 0
-            && gen_copy[1].gen_fp_slide.dut.u_lane.state
-            == 0
-        );
         if (issued) begin
           assert (gen_copy[0].gen_fp_slide.dut.insn_q == gen_copy[1].gen_fp_slide.dut.insn_q);
           assert (gen_copy[0].gen_fp_slide.dut.sew_q == gen_copy[1].gen_fp_slide.dut.sew_q);
@@ -422,6 +428,90 @@ module zvkt_exec_formal #(
           end
           if (gen_copy[0].gen_fp_slide.dut.state >= 11) begin
             assert (gen_copy[0].gen_fp_slide.dut.write_q == gen_copy[1].gen_fp_slide.dut.write_q);
+          end
+        end
+      end
+    end
+    // FP slides use neither lane, the ordered adder nor the beat FIFO, and
+    // own one context from acceptance through their final write.
+    if (!IDLE_FP_UNITS) begin : gen_lanes_empty
+      for (genvar c = 0; c < 2; c++) begin : gen_copy_lanes
+        always_ff @(posedge i_clk) begin
+          if (started && !rst) begin
+            assert (
+                !gen_copy[c].gen_fp_slide.dut.u_lane.entry_valid_q
+                && gen_copy[c].gen_fp_slide.dut.u_lane.select_valid_q == 0
+                && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.entry_valid_q
+                && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.select_valid_q == 0
+            );
+          end
+        end
+      end
+    end
+    for (genvar c = 0; c < 2; c++) begin : gen_slide_owner
+      always_ff @(posedge i_clk) begin
+        if (started && !rst) begin
+          assert (
+              gen_copy[c].gen_fp_slide.dut.tag_count_q == 0
+              && !gen_copy[c].gen_fp_slide.dut.return_valid_q
+              && !gen_copy[c].gen_fp_slide.dut.stream_we_q
+              && !gen_copy[c].gen_fp_slide.dut.broadcast_pending_q
+          );
+          // WAIT_RESULT, STREAM, DRAIN, BCAST_FORMAT and BCAST_WRITE.
+          assert (
+              !(gen_copy[c].gen_fp_slide.dut.state inside {5'd11, 5'd15, 5'd16, 5'd17, 5'd18})
+          );
+          // A context's flags are cleared when it is allocated.
+          assert (
+              (!gen_copy[c].gen_fp_slide.dut.u_contexts.valid_q[0]
+               || gen_copy[c].gen_fp_slide.dut.u_contexts.flags_q[0] == 0)
+              && (!gen_copy[c].gen_fp_slide.dut.u_contexts.valid_q[1]
+                  || gen_copy[c].gen_fp_slide.dut.u_contexts.flags_q[1] == 0)
+          );
+          if (gen_copy[c].gen_fp_slide.dut.state == 0) begin
+            assert (
+                gen_copy[c].gen_fp_slide.dut.u_contexts.valid_q == 0
+                && gen_copy[c].gen_fp_slide.dut.u_contexts.head_q
+                == gen_copy[c].gen_fp_slide.dut.u_contexts.tail_q
+            );
+          end else begin
+            assert (
+                gen_copy[c].gen_fp_slide.dut.u_contexts.valid_q
+                == (2'b01 << gen_copy[c].gen_fp_slide.dut.context_q)
+            );
+            assert (
+                gen_copy[c].gen_fp_slide.dut.u_contexts.head_q
+                == gen_copy[c].gen_fp_slide.dut.context_q
+                && gen_copy[c].gen_fp_slide.dut.u_contexts.tail_q
+                != gen_copy[c].gen_fp_slide.dut.context_q
+            );
+            assert (
+                !gen_copy[c].gen_fp_slide.dut.u_contexts.finished_q[
+                gen_copy[c].gen_fp_slide.dut.context_q]
+            );
+            // WRITE (13) holds the one reserved write until it issues.
+            assert (
+                gen_copy[c].gen_fp_slide.dut.u_contexts.pending_q[
+                gen_copy[c].gen_fp_slide.dut.context_q]
+                == ((gen_copy[c].gen_fp_slide.dut.state == 13 &&
+                     gen_copy[c].gen_fp_slide.dut.write_q) ? 6'd1 : 6'd0)
+            );
+            assert (
+                !gen_copy[c].gen_fp_slide.dut.stream_q
+                && !gen_copy[c].gen_fp_slide.dut.broadcast_q
+            );
+          end
+          // Registered decode is valid after PRE.
+          if (gen_copy[c].gen_fp_slide.dut.state >= 2) begin
+            assert (
+                gen_copy[c].gen_fp_slide.dut.slide_op
+                && !gen_copy[c].gen_fp_slide.dut.scalar_move
+                && !gen_copy[c].gen_fp_slide.dut.merge_op
+                && !gen_copy[c].gen_fp_slide.dut.reduce_op
+                && !gen_copy[c].gen_fp_slide.dut.ordered_sum_q
+                && !gen_copy[c].gen_fp_slide.dut.mask_dest
+                && !gen_copy[c].gen_fp_slide.dut.conversion
+            );
           end
         end
       end
