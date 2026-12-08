@@ -466,6 +466,7 @@ async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
         Op("vmv", vd=1, scalar=3),
         Op("vmv", vd=2, scalar=5),
         Op("vmv", vd=6, scalar=7),
+        *(Op("vmv", vd=8 + k, scalar=0) for k in range(6)),
     ]
     for k in range(6):
         program += [

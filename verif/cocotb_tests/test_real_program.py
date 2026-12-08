@@ -6122,6 +6122,13 @@ async def test_real_program(dut: Any) -> None:
 
             rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
             cocotb.log.info("Vector/scalar ratchet checked %d pairs", len(rows))
+        elif app_name == "vec_perf_bench_shapes":
+            from vector_perf_shapes import check_shapes_output
+
+            rows = check_shapes_output(
+                uart_monitor.get_output(), int(os.environ["VLEN"])
+            )
+            cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
             await check_uart_line(dut, uart_monitor, line_monitor)
         if coverage is not None:

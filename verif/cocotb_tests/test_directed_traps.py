@@ -1966,3 +1966,72 @@ async def test_directed_interrupt_commit_race_loads(dut: Any) -> None:
     and data memory.
     """
     await run_directed_interrupt_commit_race_test(dut, mode="load")
+
+
+@cocotb.test()
+async def test_directed_line_end_short_window(dut: Any) -> None:
+    """Fetch across a 32-byte fetch-line end in cpu_tb must deliver every word.
+
+    Both a direct MRET to the last word of a 32-byte fetch line (0x71c) and
+    sequential fetch arriving there from an odd word (0x70c) trigger if_stage's
+    single-word realignment window. cpu_tb must serve 0x71c as a short window
+    and advance by +4 so the instruction at 0x720 is neither dropped nor
+    re-fetched as a NOP.
+    """
+    from encoders.instruction_encode import CSRAddress
+
+    bench = WfiBench(dut)
+    cases = (
+        # (mepc target, privilege mode, register base, count)
+        (0x71C, 0, 5, 3),  # direct landing on line end: 0x71c, 0x720, 0x724
+        (0x70C, 1, 10, 7),  # sequential crossing: 0x70c..0x71c..0x724
+    )
+    for target, mode, reg_base, count in cases:
+        await bench.reset()
+        for reg in range(reg_base, reg_base + count):
+            bench.dut_if.write_register(reg, 0)
+        await bench.write_csr(CSRAddress.MEPC, 3, target)
+        await bench.write_csr(CSRAddress.MSTATUS, 4, mode << 11)
+        await bench.feed(bench.mret)
+
+        seen_pcs: list[int] = []
+        fed = 0
+        for _ in range(60):
+            await FallingEdge(bench.clk)
+            await bench.dut_if.wait_ready()
+            pc = int(dut.o_pc.value)
+            if fed == 0:
+                if pc == target:
+                    bench.dut_if.instruction = bench.addi(reg_base, 0, 0x20)
+                    seen_pcs.append(pc)
+                    fed = 1
+                else:
+                    bench.dut_if.instruction = bench.nop
+            else:
+                bench.dut_if.instruction = bench.addi(reg_base + fed, 0, 0x20 + fed)
+                seen_pcs.append(pc)
+                fed += 1
+            await RisingEdge(bench.clk)
+            if fed == count:
+                break
+
+        assert fed == count, f"MRET to 0x{target:x} never reached target"
+        for _ in range(40):
+            await bench.feed(bench.nop)
+
+        expected_pcs = [target + 4 * i for i in range(count)]
+        assert seen_pcs == expected_pcs, (
+            f"target=0x{target:x}: fetched PCs {[hex(p) for p in seen_pcs]}, "
+            f"expected {[hex(p) for p in expected_pcs]}"
+        )
+        assert int(bench.core.csr_priv.value) == mode, (
+            f"target=0x{target:x}: csr_priv={int(bench.core.csr_priv.value)}, "
+            f"expected {mode}"
+        )
+        for i in range(count):
+            got = bench.dut_if.read_register(reg_base + i)
+            want = 0x20 + i
+            assert got == want, (
+                f"target=0x{target:x} pc=0x{target + 4 * i:x}: "
+                f"x{reg_base + i}=0x{got:x}, expected 0x{want:x}"
+            )

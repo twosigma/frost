@@ -195,3 +195,49 @@ twice the row ID for scalar and twice the ID plus one for vector, and zero
 outside a sample. `FROST_VEC_PERF_TRACE_MARKERS` limits the capture to selected
 windows. Marker overhead is excluded from the printed counts. Occupancies
 can overlap and should not be added as disjoint latency.
+
+## Additional FP software methods
+
+Run `./scripts/frost.py cocotb vec_perf_bench_shapes_v128` (and `_v256`,
+`_v512`) for the two retained FP method `PAIR` rows (`gemm_f32_8x8x8_tile4`
+and `softmax_poly6_f32_n64_group16`) and their 1,025 rounding-mode and tail
+numerical checks. The companion executable builds from this directory's scalar
+functions and `bench.c`, with the same options, warmup, counter reads and
+completion fence. The same two vector kernels (`gemm_f32_tile4` and
+`softmax_f32_group16_n64`) also serve as the vector implementations (`gemm_v` and
+`softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in `vec_perf_bench`
+via `.vstr_early.fp`, preserving the original scalar code and addresses.
+
+| Method suffix | Kernel | Numerical contract |
+| --- | --- | --- |
+| `_tile4` | `gemm_f32_8x8x8` | Bit-exact against scalar, including arbitrary inputs: retain k=0..7 FMA order for each output (`m2` at VLEN128, `m1` at VLEN256/512). |
+| `_group16` | `softmax_poly6_f32_n64` | Hoisted Horner with 16 logical elements: m4/m2/m1 at VLEN128/256/512. Relative-plus-absolute tolerance `1e-5 * (1 + abs(reference))` permits unordered-sum association changes. |
+
+GEMM reads each B slice once for four rows: 16 vector loads at all three widths
+(using `m2` at VLEN128 so all eight columns fit in one strip), with four
+consecutive independent FMAs and unchanged per-row recurrence order.
+The softmax polynomial uses aligned coefficient groups, x and y in 28 registers
+at m4, plus separate m1 reduction seeds. No second polynomial tile is live.
+
+The fixed-n64 softmax entry point keeps loop bounds constant; the general-length
+entry point checks empty inputs, short lengths and tails. After measuring, the
+companion checks cancellation, subnormals, signed zeros, rounding-sensitive
+data in all five rounding modes, and NaN/infinity cases. GEMM uses the existing
+scalar kernel bit-exactly; softmax checks scalar outputs and destination
+guards, including lengths 0/1/3/17/63/64/65. No exceptional-value throughput
+claim is made.
+
+[shapes.json](shapes.json) registers the two retained methods, their scalar
+reference kernels and measured counts at every VLEN. Every companion row must
+strictly beat its same-run scalar reference with no exceptions. The gate always
+compares the actual same-run integer counts.
+
+Check the companion policy with
+`./scripts/frost.py run python3 tests/vector_perf_shapes.py check-list --base-ref origin/main`,
+or a saved run with `check-log --vlen 128 <log>`.
+The companion widths run once on the BRAM matrix axis in the separate
+Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached DDR with the
+same fixed memory/start settings and coverage disabled. The simulator limit
+includes the numerical checks. Method descriptions, numerical checks,
+`known_slower.json` entries, and CI allowances are recorded in
+[SHAPES.md](SHAPES.md).

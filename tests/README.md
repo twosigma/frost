@@ -747,8 +747,8 @@ layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
 `fencei_jit_bench`, whose generated code already runs in DDR,
-`vec_perf_bench_v128`, `vec_perf_bench_v256` and `vec_perf_bench_v512`, which
-always place their program in cached DDR, and
+`vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
+the corresponding `vec_perf_bench_shapes_v*` entries, which always place their program in cached DDR, and
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
 programs run from BRAM in either tier. `device_shield_test` (with
 `SIM_FAST_MAINT=0`) needs its device store to wait for the L2's reset
@@ -858,7 +858,7 @@ of its memory and ALU loop.
 
 | Entries that run once | Reason |
 | --- | --- |
-| `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
+| `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
@@ -966,8 +966,8 @@ and `FROST_FULL_VISIBILITY=1` change the draw; reproduce a run with its exact
 model settings and `FROST_VERILATOR_THREADS`. The DDR timing seed and cocotb's
 stimulus seed are independent.
 
-The `vec_perf_bench_v128`, `vec_perf_bench_v256` and `vec_perf_bench_v512`
-entries pin default initialization and fixed memory settings for comparable
+The `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
+corresponding `vec_perf_bench_shapes_v*` entries pin default initialization and fixed memory settings for comparable
 cycle counts. Their registry settings override the job's randomization.
 
 ```bash
@@ -1579,18 +1579,35 @@ Negative controls cover the closed set of measured memory probes,
 ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
 incorrect results, missing manifests, reassigned classes and re-added exceptions.
 
-All three widths run in Vector programs, scalar comparisons. This shard
-selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
+The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries test
+the two retained FP software methods (`gemm_f32_8x8x8_tile4` and
+`softmax_poly6_f32_n64_group16`), which also serve as the `vec_perf_bench`
+vector implementations via `.vstr_early.fp`, using the same scalar source and
+measurement wrapper. GEMM tiles four rows (`m2` at VLEN128, `m1` at
+VLEN256/512); softmax hoists Horner constants over 16 logical elements
+(`m4`/`m2`/`m1`). Their own CI shards each run once without coverage on the
+BRAM matrix axis, forcing cached DDR. The companion checks arbitrary FP inputs,
+all five rounding modes and tails as well as the paired n64 results: GEMM is
+bit-exact against scalar, and softmax retains the existing
+`1e-5 * (1 + abs(reference))` tolerance. `vector_perf_shapes.py` applies the
+existing paired gate with no exceptions for companion rows. See the
+[FP shape notes](../sw/apps/vec_perf_bench/SHAPES.md) for method descriptions,
+numerical checks, image identity and CI allowances.
+
+All three original-program widths run in Vector programs, scalar comparisons.
+This shard selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
 the archived samples, disable startup sweeps, and carry 2.2x measured cycle
-limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,249
+limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,526
 seconds for all three local simulator builds, their simulations and job
 overhead, within the 8,000-second planning allowance for a four-hour job. It uses
 the normal simulator build with coverage collection disabled and is omitted from
 the optional toggle-coverage matrix.
 Refresh those costs from hosted measurements; local trace runs informed the
 initial estimates. CSV capture is optional and disabled by default.
+The companion entries use a twelve-million-cycle ceiling for their numerical
+checks and separate per-width jobs, as recorded in the FP shape notes.
 
 The `vec_hold_rows` and `vec_hold_rows_direct` unit benches use the load and
 store queue address interfaces, respectively. Their reference model rolls
