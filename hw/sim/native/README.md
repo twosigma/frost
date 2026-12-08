@@ -49,6 +49,18 @@ across rising edges `0..7` and `i_clk_div4` has taken its fifth post-release
 edge, two `i_clk` cycles before `i_rst_n` releases on rising edge `19`), unless
 `--no-assert` or `+verilator+noassert` is passed.
 
+Both Makefiles also run
+[`hw/sim/fix_verilator_mtask_ids.py`](../fix_verilator_mtask_ids.py) after
+verilation on multithreaded builds to shift every 0-based `*_mtaskK` graph's
+`Verilated::mtaskId(K)` calls up by one to 1-based IDs (`K + 1`), keeping
+`mtask0` out of the sentinel `0` ("outside any mtask") in
+`VerilatedThreadMsgQueue::post()`. `frost-native` itself is unaffected by the
+`$stop` deadlock because [`main.cpp`](main.cpp) sets
+`VerilatedContext::fatalOnError(false)`, so `vl_stop()` never calls
+`vl_fatal()`, `runExitCallbacks()`, or `threadPoolShutdown()`;
+`hw/sim/native/Makefile` still runs the pass so both multithreaded flows treat
+`mtask0` uniformly and remain safe if that setting changes.
+
 Remaining build and runtime differences from [`tests/Makefile`](../../../tests/Makefile)
 and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
 `frost` top level:
