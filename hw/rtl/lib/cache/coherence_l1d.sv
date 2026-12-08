@@ -5760,7 +5760,7 @@ module coherence_l1d #(
           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
            phase_q == Update || phase_q == UpdateWait))
         p_owned_install : assert (int'(grant_ep_q) < MISSES && f_ep_phase[grant_ep_q][4] &&
-            !installed_q[grant_ep_q]);
+            !installed_q[grant_ep_q] && grant_store_q == ep_store[grant_ep_q]);
 `ifdef LOCAL_ATOMIC_PROOF
       // A remote atomic's grant leaves endpoint 0 in its Done phase until the
       // write completes, and endpoint 0 waits there while its grant installs.
@@ -5771,7 +5771,8 @@ module coherence_l1d #(
       if (operation_q == GrantOp && grant_ep_q == '0 &&
           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
            phase_q == Update || phase_q == UpdateWait))
-        p_owned_install0 : assert (f_ep_phase[0][4] && !done_q && !atomic_granted_q);
+        p_owned_install0 : assert (f_ep_phase[0][4] && !done_q && !atomic_granted_q &&
+            grant_store_q == ep_store[0]);
       // An acquisition clears endpoint 0's done flag, so its request phases
       // find it clear.
       if (|f_ep_phase[0][3:1]) p_owned_done0 : assert (!done_q);
