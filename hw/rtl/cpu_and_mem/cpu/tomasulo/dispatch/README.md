@@ -126,13 +126,17 @@ ID pre-decodes each instruction's station (`rs_type`); the
 Dispatch emits one packet per station for each slot and sets
 `valid` only on the selected one.
 
-JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`, `VARITH_F`,
+JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`,
 `VARITH_C`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and
 allocate a ROB entry (plus a VMT entry for `VLOAD` and `VSTORE`). JAL is done at allocation, since its link
 address and target are known then. WFI and the xRETs are also done at
 allocation and wait at the ROB head in the serializing FSM (see "Serializing
 instructions" in the same overview, and in the
 [ROB](../reorder_buffer/README.md#serializing-instructions)).
+
+`VARITH_F` uses FP_RS to capture the f-register scalar, including dependencies
+on older FP writes. It has no scalar destination; its completion value carries
+the operand through the ROB into the committed vector queue.
 
 For a fetch-fault pseudo-op, dispatch clears the JAL, JALR, FENCE, FENCE.I,
 WFI, and xRET class bits in the ROB request. The faulting page's bytes can

@@ -18,8 +18,9 @@ Covers:
   - Full speculative flush (i_flush_spec) in every off-head state
     (OV_IDLE..OV_OUT) and while committed work is staged in cpush_q.
   - Partial flush (i_flush_en / i_flush_tag) in every off-head state for both
-    younger-squashed and older-preserved tags, including head advancement on
-    the flush cycle, ROB tag wraparound, and staged work in cpush_q.
+    younger-squashed and older-preserved tags, including a granted output
+    paused on the flush cycle, head advancement, ROB tag wraparound, and
+    staged work in cpush_q.
   - Nearly full VIQ (count_q == 7/8) with staged committed work in cpush_q and
     concurrent flushes, plus port-4 handoff between u_head_mmu/u_vmu and
     off-head OV_RD0 (including ov_s2_cap_q capture across VMU contention) and
@@ -680,7 +681,10 @@ async def test_partial_flush_every_offhead_wrap_and_cpush(dut: Any) -> None:
             # tag 5 sits in alloc_q on a separate test below. Flush at tag 4.
             pass
         # Flush everything younger than tag 4; tag 3 MUST survive and complete!
-        await b.tick(i_flush_en=1, i_flush_tag=4, i_grant=0)
+        flushed = await b.tick(i_flush_en=1, i_flush_tag=4, i_grant=1)
+        assert flushed["comp"]["valid"] == 0, (label, flushed)
+        if target == OV_OUT:
+            assert int(dut.ov_state_q.value) == OV_OUT, label
         assert ((int(dut.ov_pend_q.value) >> 5) & 1) == 0, (
             f"{label}: younger tag 5 survived"
         )
