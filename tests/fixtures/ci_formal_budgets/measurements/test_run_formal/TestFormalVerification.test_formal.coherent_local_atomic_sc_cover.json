@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_sc_cover]": {
-    "seconds": 617.41,
-    "source": "ci-46749865194"
+    "seconds": 847.92,
+    "source": "local-complete-reader"
   }
 }

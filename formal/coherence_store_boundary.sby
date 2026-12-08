@@ -81,7 +81,7 @@ bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 3300
 bmc_amo_same: timeout 12600
 bmc_amo_other: timeout 6900
-bmc_amo_other_home_state: timeout 960
+bmc_amo_other_home_state: timeout 1260
 bmc_amo_other_home_id: timeout 14700
 bmc_amo_other_c2b: timeout 6900
 bmc_amo_same_owner: timeout 3300

@@ -87,12 +87,20 @@ matching limits, the measured allowance multiplier and this budget sum.
 `rs_int_equiv` compares the complete integer reservation station with the
 [frozen reference](rs_int_reference/README.md), using the wrapper's 16 rows,
 eight-row second-port window, four issue-tag banks, two external lane exports,
-internal back-to-back wakeup and dual issue. All 76 input/output ports retain
-their real widths. Every output is compared in the same cycle, including idle
+internal back-to-back wakeup and dual issue. All 76 original input/output ports retain
+their real widths. The comparison also checks the admitted-lane export, with
+the three admission inputs explicitly bound to the original defaults.
+The frozen reference gains only those unused input ports and a validity alias;
+its implementation bytes remain unchanged. The independent `rs_b2b_admission`
+induction covers the registered guard, both guard states and reopening. Every output is compared in the same cycle, including idle
 payload, status, branch observations, pre-issue arrays, head queries and
 performance events. The entire mapped register and payload-memory state is
 also compared: 392 registers containing 21,793 bits in each copy. The runner
 checks these observations against the compiled model before accepting a pass.
+Each adapter is elaborated and opened before flattening or saving it. Typed
+interface declarations let the standalone frontend check imported model ports;
+the proof replaces those declarations with the compiled stations before
+elaboration, and the register/state audit rejects incomplete replacements.
 
 The initial edge resets control while both FU-ready inputs are low, leaving
 arbitrary paired payload state intact. Subsequent resets, flushes, FU readiness,
@@ -125,15 +133,15 @@ The existing ALU-connected `rs_b2b_wakeup` tasks retain their integration checks
 The dedicated **Integer issue equivalence** job allows 1,800 seconds for
 `prove` and 900 seconds for `cover`; these allowances plus 600 seconds of
 setup total 3,300 seconds, below 80% of its 4,500-second limit.
-Successful Docker runs on 2026-12-03 measured the following elapsed times,
-rounded up to whole seconds. The proof includes model preparation and the
-runner's compiled-model audit. Fast checks enforce at least 2.2 times each
+Complete Docker invocations after opening the comparison adapters measured
+the following elapsed times, rounded up to whole seconds. These calls include
+model preparation and the runner's undefined-opening and compiled-model audits. Fast checks enforce at least 2.2 times each
 measurement and the job's summed allowance plus setup budget.
 
 | Task | Measured seconds | Allowance seconds |
 | --- | ---: | ---: |
-| `prove` | 381 | 1800 |
-| `cover` | 161 | 900 |
+| `prove` | 559 | 1800 |
+| `cover` | 249 | 900 |
 
 The script adds output observations with `add -output` and connects them to
 existing nets without replacing any functional driver. The runner pins both
@@ -162,7 +170,8 @@ Run through the pinned Docker image:
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
-`rs_payload_twin:bmc_operands` has 60 minutes. `csr_file:bmc` has 115 minutes,
+`rs_payload_twin:bmc` has 60 minutes, `bmc_operands` has 120 minutes, and
+`bmc_commit_2` has 190 minutes. `csr_file:bmc` has 115 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 210 minutes,
 and `reorder_buffer:bmc` has 150 minutes. The latter retains every assertion
 at depth 12 and took 3,962 seconds in a container run of the registered
@@ -303,14 +312,14 @@ Measurements include frontend and invocation overhead:
 | --- | ---: | ---: |
 | `slot2_bmc` | 334.63 | 1,800 |
 | `slot2_prefix_cover` | 68.67 | 600 |
-| `slot2_program_bmc` | 631.84 | 1,800 |
+| `slot2_program_bmc` | 899.94 | 2,100 |
 | `slot2_program_cover` | 138.11 | 600 |
 | `slot2_reuse_bmc` | 361.08 | 1,200 |
 | `slot2_reuse_cover` | 85.94 | 600 |
 | `slot2_cover` | 127.08 | 600 |
 
-The dedicated 165-minute CI job uses convention (a): 7,200 seconds of task
-allowances plus 600 seconds for setup is 78.8% of its limit.
+The dedicated 175-minute CI job uses convention (a): 7,500 seconds of task
+allowances plus 600 seconds for setup is 77.2% of its limit.
 
 `coherent_hart_cache_production` passed all four 200-frame safety cases and
 the combined publication cover. The BMC measurements below each include
@@ -438,7 +447,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
 | `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_amo_other_home_state` | 960 / 16 |
+| `coherence_store_boundary` | `bmc_amo_other_home_state` | 1,260 / 21 |
 | `coherence_store_boundary` | `bmc_amo_other_home_id` | 14,700 / 245 |
 | `coherence_store_boundary` | `bmc_amo_same_owner` | 3,300 / 55 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,000 / 50 |
@@ -1390,7 +1399,7 @@ without splitting the existing 16-assertion flow proof. Its property guards,
 depth, engine and define inputs are unchanged. The different-sector
 assertions run as four tasks without cross-partition assumptions:
 `bmc_amo_other` (14 assertions) in a 135-minute job, `bmc_amo_other_c2b` (the two
-C2b write-busy assertions) and `bmc_amo_other_home_state` in a 180-minute job,
+C2b write-busy assertions) and `bmc_amo_other_home_state` in a 185-minute job,
 and `bmc_amo_other_home_id` (the home completion identity) in a
 265-minute job; the fatal assertion stays in `bmc_amo_other_fatal`. The fatal checks (50- and
 80-minute allowances) and their sticky proofs run in a 150-minute job; the
@@ -1476,7 +1485,7 @@ minutes of allowances across `bmc_external`/`cover_external` and
 `bmc_resp_errors`/`cover_resp_errors`), IMSIC 2047 (all seven 2047-ID `imsic`
 tasks, 125 minutes of allowances in a 175-minute job), Memory management (the
 remaining TLB, instruction/data MMU and interrupt-controller tasks, 120, sized
-by its measured plan), two Load queue jobs (Load queue at 290 minutes for
+by its measured plan), two Load queue jobs (Load queue at 345 minutes for
 12 tasks plus the four port-1 AMO mutation checks, and Load queue core and age
 at 250 minutes for 185 minutes of allowances across `bmc_core_config`,
 `cover_core_config`, `bmc_probe_launch` and `bmc_age_order`), Load queue
@@ -1488,15 +1497,16 @@ captures, physical request and fault identity, plus backing lookup checks, 150),
 Frontend and predictor (predictor fetch contract, the stored-sideband lemma and
 predictor mutations excluding the backing-hit cover, 165), Backing predictor
 cover (15 minutes of task allowance plus ten minutes for setup in a
-35-minute job), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
-and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
+35-minute job), Tomasulo wrapper (all eleven `tomasulo_wrapper` tasks
+and both `tomasulo_wrapper_commit_bus` tasks, 360 minutes; commit-bus BMC and
+cover process limits are 180 and 420 seconds), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
-210), Floating-point slot-two memory (165), Vector mask logic (35), Vector
+300), Floating-point slot-two memory (165), Vector mask logic (35), Vector
 floating-point contexts (90), Vector floating-point stream (45), Ordered FP add
-(105), Integer issue equivalence (75), Operand independence (360), Fetch error
-ownership (75), ROB retirement successor (75), and Other tasks (230). Job
-limits include image setup.
+(105), Integer issue equivalence (75), Memory one-hot issue (280), Operand
+independence (360), Fetch error ownership (75), ROB retirement successor (75),
+and Other tasks (230). Job limits include image setup.
 Other tasks takes cases that no named family selects. The head span job
 contains the span and stride tasks; the indexed and uncached families have
 separate jobs. Head invariants includes run-hold, lemmas, translation reuse
@@ -1642,7 +1652,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Vector CSR state | 1 | 12,600 + 600 = 13,200 | 13,440 | 280 |
 | Data address equivalence | 2 | 2,700 + 600 = 3,300 | 3,600 | 75 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
-| Load queue | 16 | 13,140 + 600 = 13,740 | 13,920 | 290 |
+| Load queue | 16 | 15,600 + 600 = 16,200 | 16,560 | 345 |
 | Load queue core and age | 4 | 11,100 + 600 = 11,700 | 12,000 | 250 |
 | Line client links (zero and two) | 5 | 13,080 + 600 = 13,680 | 13,920 | 290 |
 | Line client links (four) | 2 | 4,800 + 600 = 5,400 | 5,760 | 120 |
@@ -1657,7 +1667,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Coherence array equivalence four-way | 4 | 9,900 + 600 = 10,500 | 10,800 | 225 |
 | Coherence array equivalence four-way URAM and promote | 5 | 12,000 + 600 = 12,600 | 12,960 | 270 |
 | Coherence array reset promotion | 2 | 1,200 + 600 = 1,800 | 1,920 | 40 |
-| Floating-point slot-two memory | 7 | 7,200 + 600 = 7,800 | 7,920 | 165 |
+| Floating-point slot-two memory | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
 | Coherence store home free | 2 | 5,400 + 600 = 6,000 | 6,240 | 130 |
 | Coherence store home free pressure | 3 | 11,400 + 600 = 12,000 | 12,240 | 255 |
 | Coherence SC write-allocate proofs | 6 | 9,300 + 600 = 9,900 | 10,080 | 210 |
@@ -1683,7 +1693,7 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Coherence links | 14 | 1,419 | 9,600 | 200 |
 | Memory management | 59 | 3,115 | 5,760 | 120 |
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
-| Block proofs | 30 | 5,459 | 10,080 | 210 |
+| Block proofs | 30 | 7,900 | 14,400 | 300 |
 | Other tasks | 339 | 6,657 | 11,040 | 230 |
 
 The former combined floating-point and vector memory job recorded 8,253
@@ -1715,7 +1725,7 @@ assertion and bounded depth is retained.
 | `backing_btb` | `prove_four_way` | 62.31 | 180 |
 | `backing_btb` | `size_select` | 2.88 | 60 |
 | `backing_btb` | `size_select_four_way` | 4.50 | 60 |
-| `fetch_parcel_queue` | `bmc` | 1624.00 | 3,660 |
+| `fetch_parcel_queue` | `bmc` | 1,624.00 | 3,660 |
 | `fetch_parcel_queue` | `cover` | 20.00 | 60 |
 | `fetch_parcel_queue` | `bmc_raw` | 2030.00 | 4,620 |
 | `fetch_parcel_queue` | `cover_raw` | 22.00 | 60 |
@@ -1727,7 +1737,7 @@ assertion and bounded depth is retained.
 | `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
 | `fetch_shadow_capture` | `prove_pair` | 18.49 | 60 |
 | `fetch_shadow_capture` | `prove_pair_direct` | 15.67 | 60 |
-| `fetch_shadow_capture` | `cover_pair` | 27.92 | 90 |
+| `fetch_shadow_capture` | `cover_pair` | 28.13 | 90 |
 | `fetch_shadow_capture` | `cover_pair_direct` | 54.82 | 150 |
 | `fetch_shadow_capture` | `prove_pair_uncached` | 6.51 | 60 |
 | `fetch_shadow_capture` | `cover_pair_uncached` | 12.24 | 60 |
@@ -1754,6 +1764,39 @@ remain in their independent budget records. The current IF control revision
 measured 587 and 31 seconds, including runner overhead; their allowances rise
 to 1,320 and 90 seconds.
 
+The dispatch and operand-selection regression sweep on 2026-12-03 completed
+the following checks with the pinned container. Limits include at least 2.2
+times the complete invocation duration. Only wall-clock allowances changed;
+engines, depths, properties and assumptions remain unchanged.
+
+| Target | Task | Measured maximum (s) | Allowance (s) |
+| --- | --- | ---: | ---: |
+| `predictor_fetch_contract` | `cover` | 60.08 | 180 |
+| `lq_result_valid` | `result16_prove` | 75.80 | 210 |
+| `lq_capture` | `coh_lq_capture16_prove` | 81.44 | 210 |
+| `store_queue_twin` | `sq_twin` | 63.14 | 180 |
+| `store_queue_twin` | `sq_twin_cpu` | 64.23 | 180 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 91.86 | 240 |
+| `fetch_shadow_capture` | `prove_direct` | 116.71 | 300 |
+
+Further completed runs retain the following allowance increases:
+
+| Target | Task | Measured maximum (s) | Allowance (s) |
+| --- | --- | ---: | ---: |
+| `coherence_grant_history` | `arrival_cover` | 272.76 | 690 |
+| `dmmu_twin` | `dmmu_twin` | 314.63 | 810 |
+| `load_queue` | `cover_no_prepare_busy` | 521.31 | 1,320 |
+| `load_queue` | `cover` | 566.40 | 1,440 |
+| `vec_head_mmu` | `uncached_irq_bmc` | 304.75 | 780 |
+| `load_queue` | `cover_probe_launch` | 780.74 | 2,400 |
+| `coherence_store_boundary` | `bmc_amo_other_home_state` | 494.90 | 1,260 |
+
+The depth-20 load-queue probe-launch cover completed its original query with a
+2,400-second allowance after a 600-second timeout. The successful retry retains
+3.07 times its complete invocation duration. The Load queue job reserves 345
+minutes for these allowances; the different-sector C2b and home-state job
+reserves 160 minutes.
+
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,
 requires matching SBY and runner limits, and checks these allowance sums plus
@@ -1766,10 +1809,11 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 | Frontend and predictor | 15 | 5,700 + 600 = 6,300 | 7,920 | 165 |
 | Backing predictor cover | 1 | 900 + 600 = 1,500 | 1,680 | 35 |
 
-The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
-and 29 in Block proofs. The newest completed main measurements before the
-16-entry store queue and vector engine updates give these task-duration sums
-(seconds, excluding setup):
+The original split of the former 41-task Block proofs job put 12 tasks in
+Tomasulo wrapper and 29 in Block proofs. The current wrapper job adds the
+separate admission-reopening cover. The newest completed main measurements
+before the 16-entry store queue and vector engine updates give these historical
+task-duration sums (seconds, excluding setup):
 
 | Main run and job | Tomasulo wrapper (12 tasks) | Block proofs (29 tasks) |
 | --- | ---: | ---: |
@@ -1829,35 +1873,79 @@ six tasks, now in their own job, take their 2026-11-30 results.
 | `rs_payload_twin` (operand task) | 1 | 1,607.18 | 1,631.33 |
 | `rs_payload_twin` (other tasks) | 6 | 7,687.57 | 7,687.57 |
 
+Local runs on 2026-12-01 with FP activity admission and fence routing changes
+passed all seven payload tasks. The model task took 1,301.86 seconds, the
+second commit 3,283.48, and the operands 2,200.90. The other tasks took
+1,320.76 (`bmc_cdb`), 985.27 (`bmc_cdb_2`), 604.57 (`bmc_commit`) and
+416.54 (`cover_cmo_request`). These are complete process durations, including
+collection and setup, rounded up to a hundredth of a second.
+
+The second-commit task now runs alone in `Payload commit`. For the five
+remaining tasks in `Payload twin`, a 7,687.57-second task budget exceeds
+the 7,523.29-second conservative bound. The complete process measurements
+used are 1,301.86 seconds for the model, 1,945.40 for the first
+CDB packet and 2,120.71 for the second. The CDB measurements include
+the combined memory load-class and fetch changes. The previous
+1,077.66-second upper bound is retained for each first-commit and
+request-cover task. `Block proofs` has a rounded
+7,300-second task budget. It covers the previous 4,397.92-second budget with
+the operand budget replaced by 3,126.27 seconds, plus all 724.64 seconds
+of the new reservation-station runs and a separate 313.64-second reserve for
+broadcast proofs. The reserve is the sum of their limits divided by 2.2;
+adding these complete groups is conservative where measurements overlap.
+Earlier runs with the sixteen-cycle FP idle guard, before combining the
+prepared fetch and load-class changes, had complete process durations of
+3,126.27 seconds for operands, 4,938.63 seconds for the second commit and
+1,752.25 seconds for the second CDB packet.
+Their process and job allowances include these larger measurements.
+
+The wrapper job reserves 9,000 seconds for its thirteen tasks. Its ALU-issue
+cover keeps the default 2,400-second process limit, over eight times its
+longest recorded duration (284.84 seconds; 215.3 seconds in CI). The depth,
+free inputs, assumptions and three ALU-issue cover statements are unchanged.
+
+After combining the prepared fetch and direct load-class changes, all twelve
+wrapper tasks completed in 4,961.14 seconds. The existing 9,000-second task
+budget still covers that sum. Fresh process measurements require the following
+matched SBY and runner allowances; the depths, engines, assumptions and queries
+are unchanged. The integer control proof belongs to the Other tasks job.
+
+| Target | Task | Complete process seconds | Limit seconds |
+| --- | --- | ---: | ---: |
+| `tomasulo_wrapper` | `bmc_depth6` | 1,122.96 | 2,500 |
+| `tomasulo_wrapper` | `fp_repair_bmc_depth6` | 1,196.79 | 2,800 |
+| `tomasulo_wrapper_commit_bus` | `cover` | 177.50 | 420 |
+| `coherent_rs_control` | `coh_rs_control_int_prove` | 59.63 | 150 |
+
 The resulting job budgets include the conservative setup allowance:
 
-| Job | Per-task maxima plus 600-second setup | CI limit | Margin |
+| Job | Task budget plus 600-second setup | CI limit | Margin |
 | --- | ---: | ---: | ---: |
-| Tomasulo wrapper | 6,380.42 seconds (106.34 minutes) | 234 minutes | 2.20 times |
-| Block proofs | 5,458.57 seconds (90.98 minutes) | 210 minutes | 2.31 times |
-| Payload twin | 8,287.57 seconds (138.13 minutes) | 304 minutes | 2.20 times |
+| Tomasulo wrapper | 9,600.00 seconds (160.00 minutes) | 360 minutes | 2.25 times |
+| Block proofs | 7,900.00 seconds (131.67 minutes) | 300 minutes | 2.27 times |
+| Payload twin | 8,287.57 seconds (138.13 minutes) | 320 minutes | 2.32 times |
+| Payload commit | 5,538.63 seconds (92.31 minutes) | 220 minutes | 2.38 times |
 
-The completion-mask update adds a mutation case to Block proofs. Its
-revised tracker pair took 92.84 seconds; reserve another 100 seconds for the
-whole pair plus the mutation's 180-second allowance above the updated
-4,397.92-second aggregate. Setup gave an earlier 5,277.92-second bound
-that fit a 195-minute job with 2.2 times margin. The current 210-minute job
-retains the larger 5,458.57-second plan above. Fast tests require 12 wrapper cases,
-30 Block proofs cases (including the completion mutation), and six payload
-twin cases, with exclusive assignment and matching task allowances.
+The completion-mask update adds a mutation case to Block proofs. The current
+300-minute Block proofs job retains the larger 7,900-second plan above. Fast
+tests require 13 wrapper cases (including the separate admission-reopening
+cover), 30 Block proofs cases (including the completion mutation), 5 Payload
+twin cases, and 1 Payload commit case, with exclusive placement of every formal
+case, matching SBY and runner limits for `bmc_amo_same` and for the tasks below
+(each at least 2.2 times its recorded result), and at least 2.2 times each
+job's recorded measurements plus setup within the hosted 360-minute ceiling.
 The existing define-input declarations continue to cover these tasks; the
 runner unit tests check their membership and read scopes.
 
 The slowest payload twin tasks and the wrapper's `bmc_depth6` have matching
-SBY and runner allowances of at least 2.2 times their 2026-11-30 results:
-3,800 seconds for `bmc_cdb` (1,718.09 seconds) and `bmc_cdb_2` (1,653.83),
-5,400 for `bmc_commit_2` (2,426.30), 3,600 for `bmc_operands` (1,607.18) and
-2,500 for `bmc_depth6` (1,104.66). Their former limits, the generic
-2,400-second runner backstop and 2,700 seconds for `bmc_operands`, gave less
-than 2.2 times these results. The payload twin's other
-tasks took at most 1,077.66 seconds and keep the generic backstop. Proof
-scripts, depths, engines, property guards and define inputs keep the same
-values.
+SBY and runner allowances of at least 2.2 times their largest recorded results:
+3,600 seconds for `bmc` (1,301.86 seconds), 4,500 for `bmc_cdb` (1,945.40),
+4,900 for `bmc_cdb_2` (2,120.71), 11,400 for `bmc_commit_2` (4,938.63), 7,200 for
+`bmc_operands` (3,126.27), and 2,500 for `bmc_depth6` (1,104.66). The
+first-commit and request-cover tasks keep the generic 2,400-second backstop.
+The two payload jobs also fit the sum of their task allowances plus setup.
+Proof depths, engines, property guards, assumptions and define inputs keep
+the same values; the payload partition audit checks the compiled groups.
 
 In Block proofs, the `rs_mem_broadcast` portable proof (`prove`) took 53
 seconds and the Xilinx LUT proof (`prove_prims`) took 52. Both use depth-2
@@ -1943,6 +2031,15 @@ reject assumptions and initial values with `select -assert-none` (matching both
 its properties compiled out or reclassified as assumptions.
 
 ### Primitive twins
+
+The grouped operand-selection models leave 150 unconstrained cells in each
+indexed RS model and 264 in each issue-tag-bank model after opening undefined
+values. The combined counts are 312 and 543. The restructured models leave
+33,854 indexed comparison points, 46,852 portable bank points and 51,492
+primitive bank points. The guards retain these complete model counts. Register,
+initializer, port and free-state checks remain intact; no architectural output,
+state register or assumption is excluded.
+
 
 The FPGA build defines `FROST_XILINX_PRIMS`, which swaps portable logic for Xilinx
 LUT, MUXF, FDRE and CARRY8 instances. Simulation, most formal tasks and the ASIC
@@ -2050,14 +2147,24 @@ which takes the `*_twin` targets other than `rs_payload_twin` and the read
 select's `xilinx` tasks, and also the INT_RS issue-tag copy proofs
 `rs_issue_tag_banks` and `rs_issue_tag_copies` and the tagged predictor's
 table-copy proof `tage_copy_convergence`. The payload twin's operand group runs
-in `Block proofs` and its other six tasks in `Payload twin`; the wrapper and
-its registered commit bus run in `Tomasulo wrapper`.
+in `Block proofs`, its second-commit task in `Payload commit`, and its other
+five tasks in `Payload twin`; the wrapper and its registered commit bus run
+in `Tomasulo wrapper`.
 
 ## Targets
 
 Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Fetch and branch prediction
+
+The composed PD/ID payload transition check runs with
+`./scripts/frost.py run python3 formal/check_pd_payload_equivalence.py`.
+It permits changed PD payload and ID payload to differ only while their own
+packet is invalid; other state remains paired. Next payload compares under
+next validity, so reset, flush, redirect, advance and independent stalls are
+covered. Both decoder configurations are checked, with payload/validity
+mutations and an unqualified-output counterexample. The history twin also
+compares PD packets only while valid.
 
 The `if_prediction_walk_past` width tasks measure 9.63/26.39 seconds
 (proof/cover in the pinned image) with 300/180-second allowances, closing
@@ -2211,6 +2318,14 @@ and that the announced next shadow value (`i_shadow_next`) arrives on the next
 cycle; simulation asserts the last three. The split shadow select that
 `cpu_ooo` enables (`SPLIT_SHADOW_STALL`) is checked in simulation only.
 
+The integrated local AMO cover (`coherent_local_atomic:amo_cover`) completed
+in 635.33 seconds with the registered admission and load selection changes.
+The SC cover completed in 847.92 seconds. Both inner allowances are 2,100
+seconds; the runner retains 2,400 seconds. The depth, engines, assumptions,
+assertions and four goals in each cover are unchanged.
+The matching SC bounded check completed in 1,127.03 seconds. Its inner and
+runner allowances are 3,000 seconds, retaining the same 100-cycle bound.
+
 ### Reservation stations and the Tomasulo wrapper
 
 | Target | Checks |
@@ -2235,10 +2350,11 @@ cycle; simulation asserts the last three. The split shadow select that
 | `rs_primary_payload` | INT_RS's grouped port-0 payload read, address, and entry clear equal indexed selection at depths 4, 8, and 16; an unbounded proof compares grouped payload RAMs, opcode registers, and a single-bit register copy with a single RAM, including simultaneous writes to the same row |
 | `rs_issue_clear` | The second issue port's one-hot entry clear equals the indexed clear, for single and dual issue at several depths and with the INT station's window |
 | `rs_pretag_cofactor` | The pre-issue ROB tag, computed for each combination of the two CDB valid bits, equals the reference priority select in two station configurations; the export tasks also check the candidate ready vectors |
+| `rs_mem_onehot` | Seven tasks for the eight-entry MEM station with `ONEHOT_INDEX_ISSUE=1`: an unbounded check that the masked ready vector is one-hot and matches the lowest-index ready entry; three depth-1 raw-wakeup candidate/export checks without assumptions; unbounded held-payload equivalence; and depth-6 early-lane value checks and covers with free early-wakeup admission. The Memory one-hot issue job reserves 280 minutes for seven 1,800-second task limits plus 10 minutes of setup. |
 | `rs_raw_pretag` | With the real early-wakeup merger and free back-to-back lanes, the MEM station's look-ahead candidates and ready vectors agree with its issue winner |
 | `rs_lq_prematch` | MEM_RS, waking from free back-to-back lanes, and the LQ connected through the real merger and translation select: every candidate match and the registered selected match equal a direct tag CAM; bounded and unbounded |
 | `rs_issue_tag_banks` | INT_RS with four issue-tag copies (`ISSUE_CDB_TAG_BANKS=4`), each bank input driven by its lane's tag, equals INT_RS with the single tags: every output and every next state are the same for any register state and input. `int_equiv` compares the portable builds and `int_equiv_prims` the Xilinx-primitive builds. Both forms open undefined values with `free_undefined.ys`, preserve matching compiled RAM initializers, flatten as in the primitive twins, verify matching compiled ports and initial values in `twin_ports.json`, and cut every flop so its readers take a free input in its place (the state) and its output is compared (the next state). `equiv_make` pairs ports and nets by name, `equiv_struct -icells` adds a point for each pair of matching cells, and unrestricted `equiv_simple` and `equiv_status -assert` must prove every point. A sat check in each build confirms that one entry of each quarter compares against its lane's tag. Each copy equals its tag after one clock edge, which `rs_issue_tag_copies` proves, and a station whose state equals the single-tag station's, with bank inputs equal to the tags, has the same outputs and next state; INT_RS's behavior is therefore unchanged from reset, or from any corresponding initial state. Each task has a 600-second limit in Primitive forms |
-| `rs_b2b_wakeup` | Back-to-back wakeup. `bmc` and `cover`: INT_RS with four issue-tag banks and two exported lane copies, beside the two `int_alu_shim` copies that compute its forwarded results, connected as `tomasulo_wrapper` connects them. The station's standalone assumptions hold, and the environment keeps a live stage-2 tag off both CDB lanes and out of allocation; the wrapper checks both rules in simulation. `bmc` (four entries, the lower two in the second-issue window, depth 8) checks the `RS_B2B_WAKEUP_PROOF` assertions: each lane's register copies equal the stage-2 state they copy, a source a lane wakes matches no other lane or CDB lane, port 1 issues no entry on a lane, each port-0 issue edge captures the woken result in both operands, and a watched producer whose result a consumer took stays in its stage-2 register, with the packet its ALU read, until the unit takes it or a flush removes it. `cover` (eight entries, a four-entry window, depth 8) reaches a port-0 issue on each lane, a capture from a held producer and a chain of three. `mem_bmc` and `mem_cover` (eight MEM_RS entries) and `mul_bmc` and `mul_cover` (four MUL_RS entries), depth 6, read the lanes and their words from free inputs with distinct tags off the CDB lanes: a source a lane wakes matches no other lane or CDB lane, an entry issued on a lane presents that lane's word, and the covers reach an issue on each lane and one with a source on each. The `reservation_station` tagged tasks check the station's own assertions in the INT configuration |
+| `rs_b2b_wakeup` | Back-to-back wakeup. `bmc` and `cover`: INT_RS with four issue-tag banks and two exported lane copies, beside the two `int_alu_shim` copies that compute its forwarded results, connected as `tomasulo_wrapper` connects them. Early-wakeup admission is a free input in every task, so the same assertions cover transitions to and from CDB-only wakeup. The station's standalone assumptions hold, and the environment keeps a live stage-2 tag off both CDB lanes and out of allocation; the wrapper checks both rules in simulation. `bmc` (four entries, the lower two in the second-issue window, depth 8) checks the `RS_B2B_WAKEUP_PROOF` assertions: each lane's register copies equal the stage-2 state they copy, a source a lane wakes matches no other lane or CDB lane, port 1 issues no entry on a lane, each port-0 issue edge captures the woken result in both operands, and a watched producer whose result a consumer took stays in its stage-2 register, with the packet its ALU read, until the unit takes it or a flush removes it. `cover` (eight entries, a four-entry window, depth 8) reaches a port-0 issue on each lane, a capture from a held producer and a chain of three. `mem_bmc` and `mem_cover` (eight MEM_RS entries) and `mul_bmc` and `mul_cover` (four MUL_RS entries), depth 6, read the lanes and their words from free inputs with distinct tags off the CDB lanes: a source a lane wakes matches no other lane or CDB lane, an entry issued on a lane presents that lane's word, and the covers reach an issue on each lane and one with a source on each. The `reservation_station` tagged tasks check the station's own assertions in the INT configuration |
 | `rs_issue_tag_copies` | Each of `tomasulo_wrapper`'s INT_RS issue-tag copies equals its tag after one clock edge, from any initial state: the wrapper is read as `tomasulo_wrapper` reads it, the eight copy assertions (the wrapper's only checks gated by `$initstate`) are kept, every other assertion, every assumption and every cover is removed, the outputs are deleted and the two next-tag nets are cut to free values; induction of depth 2. The task has a 600-second limit in Primitive forms |
 | `tomasulo_wrapper` | The back end together (ROB, RAT, four stations, CDB arbiter, and memory queues): a full flush or reset empties every structure, each station's copy of the CDB matches the bus, and the stations' ROB-tag rule holds with the real ROB allocator. See below |
 | `tomasulo_wrapper_commit_bus` | The wrapper's ROB, commit pipeline, RAT and fence flush, with both retirement and rename lanes. See below |
@@ -2284,7 +2400,7 @@ reaching port-0 ALU2 redirect (`p_alu_held_result_presents_via_alu2`,
 `p_alu_redirect_port1_idle`, `p_alu_redirect_packet`), held-ALU-result commit
 stalls (`p_commit_waits_for_held_alu_result`,
 `p_commit_2_waits_for_held_alu_result`), and staged faulting loads in
-`mem_wakeup_merge`. `bmc_depth6` checks all 774 station and non-commit-bus
+`mem_wakeup_merge`. `bmc_depth6` checks all 778 station and non-commit-bus
 wrapper assertions with the same 56 assumptions and free `i_fu_complete_*`
 ports. A non-faulting load reaches its staged result at frame 6, so
 `p_int_early_load_matches_mem`, `p_fp_early_load_matches_mem`,
@@ -2325,9 +2441,30 @@ as the CPU does, and assume the repair channels carry the pending FP
 instruction's source readiness and tags.
 `cover_alu_issue` holds the three ALU-issue covers (port 0's result passing
 through the ALU2 adapter, granted or held, and a done head waiting for the
-link the ALU adapter holds), and `cover` the others. With 12 checkpoints the
-three took 50 to 60 minutes at step 5 of a single cover task; split out, each
-task finishes in a few minutes with the same free inputs.
+link the ALU adapter holds), `cover` holds 17 ordinary goals, and
+`cover_b2b_reopen` holds the admission-reopening goal. All three searches
+map memory state to registers before the solver runs, preserving undefined
+values with `-keepdc`. The ALU search retains its three goals, free inputs,
+assumptions and depth 6. The other searches extend to depth 24. Reopening
+needs admission to close, the full 16-cycle FP quiet interval to expire,
+and an integer producer to remain live. Its queries start at frame 20,
+with every transition from reset retained; no input or internal value is
+constrained to select a witness. Both depth-24 tasks have a 5,400-second
+process allowance. The registered reopening invocation completes in
+1711.42 seconds, leaving 3.16 times its measured duration.
+The two depth-24 queries remove output roots and flatten the hierarchy so
+cleanup can discard logic outside their goals and assumptions. Explicit
+inventory checks preserve the 18 goals before partitioning, the 17 plus one
+after partitioning, and all 56 assumptions before and after cleanup. No
+inputs or internal signals are cut for this reduction.
+Assertions are omitted from these cover searches only; the safety tasks
+retain every assertion. The ALU search keeps the default 2,400-second process
+allowance and reaches all three goals at step 5.
+The abstract functional unit completion search (`cover_fu_depth6`) also maps
+memory state while preserving undefined values. Its three covers, 57
+assumptions and depth 8 stay unchanged; the multiplier covers reach step 6
+and the FP-engine result reaches the CDB at step 7. Its 2,400-second process
+allowance exceeds eleven times the measured 207-second mapped search.
 
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
 It reads the wrapper's connections from the 32-entry ROB to the commit
@@ -2494,7 +2631,7 @@ words, killed-offer reuse and the free-input three-entry held offer.
 | `vec_vmt` | The production completion merger and memory table against a ghost reorder buffer: pre-edge-free allocation, delayed flush cleanup, retirement winning over cleanup, fixed ranges, exact quiet/full, and allocation generations. Independent head and memory producers capture an index, sequence and generation token at retirement and may return it once, after an arbitrary delay or on that edge. The proof checks that every retained token stays live and retired with its captured generation, that each completed bit owns that live entry, and that simultaneous producers name distinct owners; it does not assume the completed entry is live. All 12 ordered producer pairs, completion plus commit plus flush, and each entry's generation wrap are covered. The unchanged head/VMU proofs and unit checks cover producer service; this composition assumes their completion contract. 14 frames, exactly 39 assertions and 26 covers, 1,800 seconds per task. The dropped-memory-completion mutation must fail `p_completion_mask` and emit a witness within 180 seconds |
 | `sq_repair_mmio` | The own-answer repair's two MMIO flags, formed beside their adders, equal MMIO classification of the full base-plus-immediate sum, including overflow |
 | `store_queue` | Live-count consistency, write prerequisites (committed, address and data valid), in-flight bounds (up to two overlapping cached plain writes, never shared with uncached, SC, `cbo.zero`, Zicbom or MMIO writes), the `o_coherent_write_more` and `o_coherent_next_same` hints, forwarding (including an independent capture-time reference checking that `u_sq_data_fwd` delivers the pre-edge winning payload and byte shift on the consume cycle), and that committed stores survive a partial flush. A cached cbo.zero entry leaves as one write at its block base, marked for the L1D and for a block-wide L0 invalidation, and that write completes it. An uncached entry's beat count belongs to the drain cursor's unsent zero entry; each zero beat writes eight zero bytes with every strobe inside the entry's block, and only the eighth beat completes the entry. A Zicbom entry supplies its underlying physical DDR address to load forwarding and the vector range check. The native frontend check verifies an independent address predicate and enable for each store-queue slot. It issues no scalar data beat; it is released only as the committed drain cursor when not vector-held over its 64-byte block, with no write in flight or on the bus and no sent entry left, and frees on the next cycle; covers reach overlapping cached writes, a Zicbom entry freeing and a flush or inval block pulse. Formal builds of `store_queue` use a linear forwarding selector in place of the shipped fixed-priority newest pick; `sq_forwarding_unit:tree_equiv` proves the shipped pick equivalent to that linear selector through `read_slang`. Assumes, among other input rules, no allocation while the post-flush tail pullback is pending or while the registered full flags are set (which `dispatch_admission` proves of dispatch), and no combinational commit pulse during a flush. `bmc_trusted` and `cover_trusted` build the queue as the core does (`TRUST_DISPATCH_VALID`, `CACHE_NORMAL_MEMORY`, `PRECISE_UNCACHED`, `CMO_HOME`): allocation relies on dispatch for room, and the proof checks that the registered full flags never understate the live window and that the trusted enables equal the room-checked ones; a cover reaches a precise uncached store's completion. For precise uncached stores they assume the core's rule from a launch until the queue reports completion: the ROB head tag and the device shield stay, no full flush arrives, no partial flush kills the store, and an SC with a success permit or in flight is never discarded as failed. The queue's simulation checks `p_uncached_head_holds`, `p_uncached_shield_holds`, `p_uncached_no_flush`, `p_uncached_not_killed` and `p_sc_discard_not_permitted` check the same rule on its inputs in the core. `bmc`, `bmc_trusted`, `bmc_cover`, and `bmc_trusted_cover` run 14 cycles (steps 0–13), with `bmc` and `bmc_trusted` using `abc bmc3` and `-keepdc` memory mapping, while `cover` and `cover_trusted` retain their 20-cycle cover depth; the 31 covers reach a full queue, a partial flush meeting committed entries in slots 14 and 15, a fully dead window (`cover_dead_window_collapse_antecedent`), and a wrapped forwarding winner inside the 14-cycle BMC bound |
-| `store_queue_twin` | The write launch, write completion, in-flight special and sent-bit selects, and the same-sector claim's launch copy and final select, equal their portable forms at the module's default settings and at the CPU's (`TRUST_DISPATCH_VALID`, `PRECISE_UNCACHED`, `CACHE_NORMAL_MEMORY`). Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 120-second limit (see Primitive twins) |
+| `store_queue_twin` | The write launch, write completion, in-flight special and sent-bit selects, and the same-sector claim's launch copy and final select, equal their portable forms at the module's default settings and at the CPU's (`TRUST_DISPATCH_VALID`, `PRECISE_UNCACHED`, `CACHE_NORMAL_MEMORY`). Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 180-second limit (see Primitive twins) |
 | `sq_forwarding_unit` | Store-queue forwarding unit against an independent ring-order scan from `i_sq_head_idx`, unbounded (`prove`, at 8 entries: at the core's 16 the base case does not finish within the task budget; `cover` runs at 16): older-store address-known flag, dword and 64-byte `cbo.zero` conflict detection, Zicbom load conflicts through both views of a DDR block, same-cycle dual commit snoops, Zicbom, `cbo.zero`, MMIO, and SC forwarding vetoes, full byte-lane coverage, and registered winner-index and store-offset payload selection. `tree_equiv` (`read_slang` with `SYNTHESIS` defined and `FORMAL` undefined on the shipped copy, unbounded, assuming only an initial reset with no input assumptions) proves the shipped `ifndef FORMAL` fixed-priority newest pick (the highest-index conflict below the ring head, else the highest-index conflict at or above it) equivalent to the `ifdef FORMAL` linear ring scan, at the core's `SqDepth`. In `prove`, assumes an initial reset, equal replicated probe-address copies, `sq_is_zero` set whenever `sq_is_cmo` is set, write-once forwarding RAM stability across the consume cycle (which `load_queue` and `store_queue` establish), and byte masks formed by a copy of `mem_strobe_for` |
 | `line_align` | Extract and place in `line_align` equal a byte-by-byte reference for arbitrary lines, data, offsets and byte counts, and a placed access reads back unchanged, for 32-byte lines with 8 data bytes (`bmc`), 64-byte lines (`bmc_64x8`) and 32 data bytes (`bmc_32x32`) |
 | `ma_engine` | The misaligned-access engine from reset with an arbitrary walker, register file and line client: registered request controls equal their issue-state decodes, no sector request before both parts pass their checks, the lower sector issued first and an upper one only for a split access, each identity issued once with a stable payload, every check recorded before a request, completion only after every response, a load's response error reported as a load access fault after every response, at most one completion or fault and one register write per access, a store's masks covering exactly its bytes, nothing completed, faulted or requested on the edge that samples a hart stop or receives a failed write, and a failed write or hart stop terminal from the next cycle. The 16-frame BMC and cover tasks assume starts only while idle and one response per issued identity, at least a cycle after its request. The separate unbounded proof checks only equality of the request controls and issue-state decodes. It assumes an initial reset and leaves every subsequent input free |
@@ -2665,7 +2802,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherent_rs_capacity` | Unrestricted count and full-flag equality against modular issue/dispatch arithmetic at four, eight and sixteen entries. Counts, issue bits, dispatch bits and flush counts are arbitrary. Reservation-station event decoding is outside the helper proof |
 | `debug_dirty_next` | Unrestricted equality of all sixteen dirty-word next-state bits against indexed clearing and set-mask priority. Reseeding, clear index, readiness and set masks are arbitrary. Debug-module event decoding is outside this helper proof |
 | `debug_store_mirror_hold` | Unbounded validity and occupied-address equality against capture-on-push storage at 15, 16 and 32 address bits. Assumes initial reset; push, pop, address changes and later resets are arbitrary |
-| `coherent_cpu` | Local SC ownership and LQ control invariants, including selected memory identity, staging permission and next state, launch, forwarding, SQ probes, cut holds, captured completion payloads and reservation clearing. Address-slot classification includes PMA permission, PBMT-alias membership and cache-region identity. The LQ tasks use eight entries and default preissue settings, with forwarding, Normal-cache, and `PROBE_LAUNCH=1` variants (`coh_lq_*_probe_launch_prove`), each paired with a companion cover task (`coh_lq_*_cover`, 420 s), plus `coh_lq_reg_sector_prove` (1,800 s) and `coh_lq_reg_sector_cover` (420 s) checking `REGISTERED_SECTOR_MATCH=1` under pure hardware reset history (`reset_seen_q`) and exporting the slim `{high_zero, sector}` storage view from `coherent_lq_address_store` under `` `ifdef FORMAL `` + `` `ifdef COHERENT_LQ_REG_SECTOR_PROOF `` to prove exact address/sector/holder correspondence by k-induction. These eleven LQ proofs run at depth 4 with an 11-minute allowance (30 minutes for `coh_lq_reg_sector_prove`). Combined forwarding and Normal-cache tasks cover both settings of preparation while memory is busy. Standalone selector equality covers four, eight and sixteen entries at depth 1 (5-minute allowance for `coh_lq_selector16_prove`) after asserting the selector is register-free. SC classification also uses aligned, unaligned, non-power-of-two, empty and wrapping region configurations; six companion `coh_sc_*_cover` tasks (depth 10, 180-second allowance) witness coherent SC selection and completion on non-empty regions and non-coherent firing on empty and wrapping regions alongside `p_sc_empty_region_no_arm`. These are local invariants, not whole-CPU transaction proofs |
+| `coherent_cpu` | Local SC ownership and LQ control invariants, including selected memory identity, staging permission and next state, launch, forwarding, SQ probes, cut holds, captured completion payloads and reservation clearing. Address-slot classification includes PMA permission, PBMT-alias membership and cache-region identity. The LQ tasks use eight entries and default preissue settings, with forwarding, Normal-cache, and `PROBE_LAUNCH=1` variants (`coh_lq_*_probe_launch_prove`), each paired with a companion cover task (`coh_lq_*_cover`, 420 s), plus `coh_lq_reg_sector_prove` (1,800 s) and `coh_lq_reg_sector_cover` (420 s) checking `REGISTERED_SECTOR_MATCH=1` under pure hardware reset history (`reset_seen_q`) and exporting the slim `{high_zero, sector}` storage view from `coherent_lq_address_store` under `` `ifdef FORMAL `` + `` `ifdef COHERENT_LQ_REG_SECTOR_PROOF `` to prove exact address/sector/holder correspondence by k-induction. These eleven LQ proofs run at depth 4 with an 11-minute allowance (30 minutes for `coh_lq_reg_sector_prove`). Combined forwarding and Normal-cache tasks cover both settings of preparation while memory is busy. Standalone selector equality covers four, eight and sixteen entries at depth 1 (7-minute allowance for `coh_lq_selector16_prove`, retaining 2.61 times its 160.39-second complete runner measurement) after asserting the selector is register-free. SC classification also uses aligned, unaligned, non-power-of-two, empty and wrapping region configurations; six companion `coh_sc_*_cover` tasks (depth 10, 180-second allowance) witness coherent SC selection and completion on non-empty regions and non-coherent firing on empty and wrapping regions alongside `p_sc_empty_region_no_arm`. These are local invariants, not whole-CPU transaction proofs |
 | `coherent_l0` | Unrestricted next valid-state equality for `coherent_l0_flags` across fills, store updates, and word, line, and block invalidations at 128 (`coh_l0_flags_prove`) and 256 (`coh_l0_flags256_prove`) entries, proved at depth 1 with no assumptions |
 | `cache_way_choice` | In any register state of a 256-byte, 4-way `frost_cache` with 8-byte lines: an allocation that completes takes a way outside the tag stage's ownership mask (built from its registered set matches; simulation checks allocations against the miss slots themselves), the completion that one-cycle tags factor by the compare's outcome equals its reference form, a lone hit names its way, the way an access touches is never the next pseudo-LRU victim, and the victim walk restricted to the unowned ways picks one of them, the pseudo-LRU way whenever that one is unowned. Also runs direct-mapped and with delayed UltraRAM tags. The checks are combinational, so the depth is one cycle |
 | `cache_flash_valid` | A 256-byte flash-valid cache with 8-byte lines, two miss slots and two writeback slots, free inputs and arbitrary functional initial state. A free watched set/tag has an independent installation/invalidation history: after an accepted invalidate-all it cannot hit until installed again. Separate assignment checks restate valid-flop reset/clear, registered read and last-set sweep entry; fast-mode RAM-valid agreement checks the duplicate representation. BMC runs 16 cycles; 24-cycle covers witness installation/hit, invalidation/miss and reinstallation/hit in four-way fast, direct-mapped fast and four-way hardware modes |
@@ -2702,7 +2839,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_l1d_twin` | The L1D acquisition-endpoint select (LUT3 per bit) and operation-register input selection (LUT6 per bit) equal their portable forms with one and three miss slots, and with eight miss slots and stream prefetching, the only configuration that sets the credited read turn and so reaches the LUT6's other half of rows. Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 600-second limit (see Primitive twins). The read selector is compared by `coherence_control` |
 | `cached_tier_adapter_twin` | The read-slot valid, live, sent and open next-state LUTs equal their portable form, with and without split read requests. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 | `data_mem_request_router_twin` | The MMIO drain-accept gate (LUT4) equals its portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
-| `dmmu_twin` | The lookup-stage and result-stage VA selects (LUT3 per bit) equal their portable forms. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 600-second limit (see Primitive twins) |
+| `dmmu_twin` | The lookup-stage and result-stage VA selects (LUT3 per bit) equal their portable forms. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 810-second limit (see Primitive twins) |
 | `immu_twin` | The physical-address-valid select (LUT5) and the next-state LUTs of word 1's fault, its cause, its VA-placeholder select and the neighbor-miss flag equal their portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 180-second limit (see Primitive twins) |
 | `immu_twin` (`immu_twin_hold`) | The same at the fetch stage's four hold-polarity copies (`PA_VALID_COPIES=4`, `PA_COPY_HOLD=1`), where each copy LUT forms the fetch hold, within a 180-second limit (see Primitive twins) |
 
@@ -3115,6 +3252,26 @@ Yosys supports a subset of SystemVerilog Assertions:
 - Use `$past(signal)` for sequential properties.
 - No hierarchical references (`u_sub.signal`): assertions must sit inside the
   module they check.
+
+The registered early-lane admission target `rs_b2b_admission` proves both lane
+copies equal raw producer validity qualified by the guard sampled on the same
+edge, with no environment assumptions. Its covers reach closed admission,
+reopening on a resident producer, and a port-1 refill. The existing wakeup
+checks retain their scope. `rs_mem_onehot:select_prove` checks that the
+one-hot index winner matches a direct lowest-index scan.
+`rs_lq_prematch:onehot_bmc` and `onehot_prove` compose the
+`ONEHOT_INDEX_ISSUE=1` station with the LQ's direct one-hot reduction,
+including no-winner fallback and translation, without assumptions; the
+original index-priority tasks remain.
+
+The wrapper inventories include four admission assertions: two lane-vector
+identities inside INT_RS and two exported-copy identities in the wrapper.
+The full depth-6 counts are 778 assertions (814 with dispatch repair); the
+concrete counts are 792 and 828. The assumption counts remain 56 and 62 in
+the depth-6 models. Three admission covers increase the concrete inventory
+to 21, or 18 after the three separately checked ALU-result covers are removed.
+The safety depths, predicates, assumptions and partitions are unchanged.
+The ordinary concrete cover search extends to depth 24 for admission reopening.
 
 ### Fetch proof decomposition measurements
 

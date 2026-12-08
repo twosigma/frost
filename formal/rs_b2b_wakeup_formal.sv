@@ -20,15 +20,18 @@
 // copies, and the two ALU shims that compute its forwarded results. STATION 1
 // is the memory station and STATION 2 the multiply station; each reads the
 // integer station's lanes and their words from free inputs. Every other
-// station input is free; the station's standalone assumptions and
-// RS_B2B_WAKEUP_PROOF's environment constrain them, and that block in
-// reservation_station.sv holds the checks.
+// station input, including early-wakeup admission, is free. The standalone
+// assumptions and RS_B2B_WAKEUP_PROOF environment constrain these inputs.
+// That block in reservation_station.sv holds the checks.
 module rs_b2b_wakeup_formal #(
-    parameter int unsigned DEPTH   = 8,
-    parameter int unsigned STATION = 0
+    parameter int unsigned DEPTH = 8,
+    parameter int unsigned STATION = 0,
+    parameter bit ONEHOT_INDEX_ISSUE = 1'b0,
+    parameter bit REGISTER_ADMISSION = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
+    input logic i_b2b_allow,
     input riscv_pkg::rs_dispatch_t i_dispatch,
     input riscv_pkg::rs_dispatch_t i_dispatch_2,
     input logic i_intent_1,
@@ -82,12 +85,15 @@ module rs_b2b_wakeup_formal #(
         .TRUST_DISPATCH_VALID(1'b1),
         .DUAL_ISSUE(1'b1),
         .B2B_WAKEUP(1'b1),
+        .B2B_REGISTER_ADMISSION(REGISTER_ADMISSION),
         .B2B_LANE_EXPORTS(2),
         .TAG_INDEXED_BRANCH_PAYLOAD(1'b1),
         .FORMAL_STANDALONE_ENV(1'b1)
     ) u_rs (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
+        .i_b2b_allow(i_b2b_allow),
+        .i_b2b_allow_next(i_b2b_allow),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
         .i_intent_1(i_intent_1),
@@ -128,6 +134,7 @@ module rs_b2b_wakeup_formal #(
         .i_b2b_value(alu_out.value),
         .i_b2b_value_2(alu2_out.value),
         .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
         .o_b2b_lane_tag(),
         .o_issue_writes_cdb_hint(hint),
         .o_branch_predicate_tag(),
@@ -188,6 +195,7 @@ module rs_b2b_wakeup_formal #(
     // divide gate, as in tomasulo_wrapper.
     localparam bit Mem = STATION == 1;
     reservation_station #(
+        .ONEHOT_INDEX_ISSUE(ONEHOT_INDEX_ISSUE),
         .PREPARE_ISSUE_CONTROLS(!Mem),
         .DEPTH(DEPTH),
         .PREISSUE_VALID_COFACTOR(Mem),
@@ -207,6 +215,7 @@ module rs_b2b_wakeup_formal #(
     ) u_rs (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
+        .i_b2b_allow(i_b2b_allow),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
         .i_intent_1(i_intent_1),
@@ -249,6 +258,7 @@ module rs_b2b_wakeup_formal #(
         .i_b2b_lane_valid(i_lane_valid),
         .i_b2b_lane_tag(i_lane_tag),
         .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
         .o_b2b_lane_tag(),
         .o_issue_writes_cdb_hint(),
         .o_branch_predicate_tag(),

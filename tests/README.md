@@ -696,6 +696,13 @@ for `evalEnd()` on the main thread instead of deadlocking.
 `FROST_RETIRE_TRACE=1` compiles and writes `tests/retire_trace.log` in `frost`
 runs.
 
+PD packet tests treat `inject_nop` as the only invalidation state. Payload
+loads or holds without a reset or bubble clear. The PD bench checks held
+payload across stalled reset, and ID checks that poisoned fault and illegal
+status on a bubble produces no fault or real instruction. The composed
+transition proof in `formal/check_pd_payload_equivalence.py` checks both
+scalar and vector decode, including valid payload and qualification mutations.
+
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
 push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
@@ -705,6 +712,29 @@ cases, and checks raw control projections and masking of empty head entries.
 The registered formal target also checks the default scalar-drain interface
 with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
 integrated with fetch validation and instruction pairing.
+
+The fetch instance uses `PREPARED_DRAIN`: separate one-hot drains describe
+no arrival and an arriving window. Registered arrival shapes select completed
+parcel updates before the drain and arrival choices. The default scalar
+interface uses `i_pop_count`. Both retain zero-cycle empty and partial bypass.
+
+Run the queue representation and integrated IF checks with:
+
+```bash
+./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --actual --name actual
+./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --integrated --name integrated
+```
+
+These relate every stored bit, check reset and an arbitrary transition for
+each represented occupancy and ring head, and retain source snapshots and
+counterexamples under `sim_build/fetch_queue_refinement/`. Queue occupancies
+range from 0 through 16 and metadata occupancies from 0 through 8; unreachable
+overflow encodings are outside this relation. The integrated check also proves
+caller headroom and compares IF outputs and paired next state. Raw and native
+frontend modes, the selected arrival-shape proof, and negative controls are
+described in `formal/README.md`. A supplied queue snapshot with the same state
+encoding can additionally be compared over all states and inputs using
+`formal/check_fetch_queue_transition.py`.
 
 Applications run from low BRAM by default. To run them from cached DDR:
 
@@ -2753,10 +2783,11 @@ strictly below 80% of the job limit (see the formal guide).
 
 Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
-The Tomasulo wrapper job contains all ten wrapper tasks and both registered
-commit-bus tasks and allows 234 minutes. The remaining 29 Block proofs tasks
-keep a separate job, which allows 210 minutes. Fast checks require disjoint, exhaustive placement
-and enforce at least 2.2 times the measured runtime, as documented in the formal guide.
+The Tomasulo wrapper job contains all eleven wrapper tasks and both registered
+commit-bus tasks and allows 360 minutes. The remaining 29 Block proofs tasks
+keep a separate job, which allows 300 minutes. Fast checks require disjoint,
+exhaustive placement and enforce at least 2.2 times the measured runtime, as
+documented in the formal guide.
 The Payload twin job runs `rs_payload_twin:cover_cmo_request` to require a
 simultaneous CMO request from both copies at the second commit comparison’s depth.
 
