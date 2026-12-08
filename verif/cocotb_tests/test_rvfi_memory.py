@@ -29,7 +29,6 @@ async def real_memory_fetch(dut: Any) -> None:
     platform = dut.cpu_and_memory_subsystem
     assert not hasattr(platform, "u_rvfi_dii"), "instruction injection is enabled"
     assert int(platform.EnableCachedFetchProvider.value)
-    assert not int(platform.cpu_inst.i_disable_branch_prediction.value)
     provider = platform.gen_fetch_provider.u_fetch_provider
     geometry = {
         "direct": int(provider.DIRECT_LOOKUP.value),
@@ -53,6 +52,8 @@ async def real_memory_fetch(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             if int(platform.rst_core.value):
                 continue
+            # Sample non-parameter signals only after reset has settled.
+            assert not int(platform.cpu_inst.i_disable_branch_prediction.value)
             counts["cycles"] += 1
             if counts["cycles"] == 10000 or counts["cycles"] % 100000 == 0:
                 cocotb.log.info(
