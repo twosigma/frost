@@ -3292,10 +3292,9 @@ module coherence_l1d #(
       end
     end
   end
-  // Hit-path hits train the stream detector through two entries, on its
-  // second input, which it compares separately and takes in cycles without a
-  // controller report. A hit that finds both entries full is dropped, which
-  // can only delay a confirmed stream's advance.
+  // Hit-path hits train the stream detector on its second input via two
+  // entries, taken in cycles without a controller report; a hit finding both
+  // full is dropped, which can only delay a confirmed stream's advance.
   assign demand_report = active && phase_q == LookupWait && array_valid &&
       operation_q == ReadOp && selected_kind_q == ReadLoad &&
       !perf_read_seen_q[selected_read_q] && !shadow_skip;
@@ -3336,15 +3335,16 @@ module coherence_l1d #(
       c_path_block_refusal : cover (path_req_q && path_blocked);
       c_path_probe_refusal : cover (path_req_q && probe_valid_q);
       c_path_array_refusal : cover (path_offer && !path_ready);
-      c_path_low_conf_shadow : cover (active && pending_miss_q &&
-          !path_hit_conf_q[PathConfMsb] && shadow_now);
+      c_path_low_conf_shadow : cover (active && pending_miss_q && !path_hit_conf_q[PathConfMsb] &&
+          shadow_now);
+      c_path_conf_rearm : cover (active && pending_miss_q && s3_valid_q && path_hit &&
+          !path_hit_conf_q[PathConfMsb]);
     end
   end
 `endif
 `ifndef SYNTHESIS
 `ifndef FORMAL
-  // Simulation counters for the hit path, and for stream hints that hold the
-  // controller while a demand read is eligible, printed at the end of a run.
+  // Simulation counters for the hit path and stream-hint controller waits.
   int unsigned sim_path_offers, sim_path_takes, sim_path_hits, sim_path_refused;
   int unsigned sim_shadows, sim_shadow_skips, sim_path_queue_drops;
   int unsigned sim_hints, sim_hint_waits;

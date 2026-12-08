@@ -397,7 +397,10 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_hold_bmc` | 4,260 / 71 |
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 7,980 / 133 |
-| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 8,760 / 146 |
+| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 9,900 / 165 |
+| `coherence_l1d` | `coh_l1d_conf1_stores_bmc` | 4,800 / 80 |
+| `coherence_l1d` | `coh_l1d_conf1_paths_bmc` | 11,460 / 191 |
+| `coherence_l1d` | `coh_l1d_conf1_multi_store_bmc` | 12,600 / 210 |
 | `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,620 / 277 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep0_bmc` | 1,920 / 32 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 14,760 / 246 |
@@ -519,10 +522,16 @@ plans and job limits are listed below. The three-endpoint control assertions
 run across eight dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
-`coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), the grant family
+`coh_l1d_multi_store_bmc` (180 minutes, 15 assertions), the grant family
 (200 minutes for control and endpoints 0/2/3; 330 minutes for endpoint 1),
 `coh_l1d_multi_atomic_bmc` (200 minutes, 9 assertions) and
-`coh_l1d_multi_path_bmc` (275 minutes, 75 assertions).
+`coh_l1d_multi_path_bmc` (275 minutes, 75 assertions). Three additional
+narrow-counter tasks (`PATH_CONF_BITS=1`) exercise hit-path confidence release
+and re-arm inside depth 40: `coh_l1d_conf1_stores_bmc` (115 minutes, 52
+assertions), `coh_l1d_conf1_paths_bmc` (255 minutes, 79 assertions) and
+`coh_l1d_conf1_multi_store_bmc` (220 minutes, 15 assertions), paired with
+`coh_l1d_conf1_cover` (2 covers reaching release `c_path_low_conf_shadow` and
+re-arm `c_path_conf_rearm`).
 
 `coherence_l1d_grant:prove` retains `p_grant_keeps_modified` and closes it
 with unbounded two-step induction on the existing scalar stream model: eight request
@@ -1582,6 +1591,10 @@ Task limits round up to whole minutes at or above 2.2 times the measurement.
 | `coh_l1d_control_probes_bmc` | 2,183.548 | 4,860 | 115 | allowances |
 | `coh_l1d_control_stores_bmc` | 3,340.621 | 7,380 | 170 | allowances |
 | `coh_l1d_control_paths_bmc` | 5,187.760 | 11,460 | 255 | allowances |
+| `coh_l1d_conf1_stores_bmc` | 1,860.300 | 4,800 | 115 | allowances |
+| `coh_l1d_conf1_paths_bmc` | 4,773.180 | 11,460 | 255 | allowances |
+| `coh_l1d_conf1_multi_store_bmc` | 4,322.230 | 12,600 | 220 | measured |
+| `coh_l1d_multi_store_bmc` | 4,403.270 | 9,900 | 180 | measured |
 | `bmc_probe_kept_other_flow` | 1,571.843 | 3,480 | 140 | allowances |
 | `bmc_probe_kept_other_value` | 6,126.652 | 13,500 | 295 | allowances |
 
