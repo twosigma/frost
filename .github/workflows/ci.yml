@@ -443,6 +443,7 @@ jobs:
                 format('({0}) or ({1})', matrix.shard.pytest_filter, matrix.shard.pytest_filter_extra[matrix.mem_config]) ||
                 matrix.shard.pytest_filter }}
           COCOTB_WORKERS: ${{ matrix.shard.workers || 1 }}
+          COCOTB_MEMORY_BUDGET_BYTES: ${{ matrix.shard.memory_budget_bytes || 0 }}
           CALIBRATION_TEST: ${{ matrix.mem_config == 'bram' && matrix.shard.calibration_test || '' }}
         run: |
           if [ -n "$CALIBRATION_TEST" ]; then
@@ -455,7 +456,8 @@ jobs:
             export FROST_GIT_COMMIT="$GITHUB_SHA"
           fi
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/ci_parallel.py cocotb --workers "$COCOTB_WORKERS" -- \
+            python3 tests/ci_parallel.py cocotb --workers "$COCOTB_WORKERS" \
+            --memory-budget-bytes "$COCOTB_MEMORY_BUDGET_BYTES" -- \
             pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER" -v --durations=0
 
       # Validate the calibration trace and compare it with the performance

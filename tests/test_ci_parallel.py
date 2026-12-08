@@ -855,3 +855,122 @@ def test_formal_memory_scheduler_unblocks_when_exclusive_worker_crashes(
     assert any(node.endswith("[a_crash]") for node in data["missing"])
     passed = {ci_parallel._node_test_name(t["nodeid"]) for t in data["tasks"]}
     assert passed == {"b_ok", "c_ok"}
+
+
+def test_cocotb_memory_scheduler_prevents_heavy_overlap_and_isolates_unknowns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cocotb mode enforces --memory-budget-bytes, backfills small benches, and isolates unrecorded tops."""
+    trace_file = tmp_path / "cocotb_intervals.jsonl"
+    suite = tmp_path / "test_cocotb_mem.py"
+    suite.write_text(
+        "import fcntl, json, time, pytest\n"
+        f"TRACE = {str(trace_file)!r}\n\n"
+        "@pytest.mark.parametrize('case', "
+        "['plat_a', 'cpu_b', 'stale_a', 'small_a', 'unrecorded'])\n"
+        "def test_unit(case: str) -> None:\n"
+        "    t0 = time.monotonic()\n"
+        "    time.sleep(0.15)\n"
+        "    t1 = time.monotonic()\n"
+        "    with open(TRACE, 'a') as f:\n"
+        "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
+        "        f.write(json.dumps([t0, t1, case]) + '\\n')\n"
+        "        f.flush()\n"
+        "        fcntl.flock(f.fileno(), fcntl.LOCK_UN)\n"
+    )
+    _, collected, _ = ci_parallel._collect_pytest_nodes(
+        [str(suite)], dict(ci_parallel.os.environ)
+    )
+    by_case = {ci_parallel._node_test_name(n): n for n in collected}
+    peaks_by_case: dict[str, int | None] = {
+        "plat_a": 8_300_000_000,
+        "cpu_b": 8_100_000_000,
+        "stale_a": 2_800_000_000,
+        "small_a": 1_500_000_000,
+        "unrecorded": None,
+    }
+    monkeypatch.setattr(
+        ci_parallel,
+        "_cocotb_memory_peaks",
+        lambda nodes: {
+            n: peaks_by_case.get(ci_parallel._node_test_name(n)) for n in nodes
+        },
+    )
+    monkeypatch.setattr(
+        ci_parallel,
+        "_cocotb_duration_estimates",
+        lambda _mem: {
+            "plat_a": 550.0,
+            "cpu_b": 520.0,
+            "stale_a": 400.0,
+            "small_a": 100.0,
+            "unrecorded": 50.0,
+        },
+    )
+    monkeypatch.setenv("FROST_PARALLEL_POLL_SEC", "0.01")
+
+    report = tmp_path / "cocotb_mem_report.json"
+    rc = ci_parallel.main(
+        [
+            "cocotb",
+            "--workers",
+            "3",
+            "--memory-budget-bytes",
+            "11500000000",
+            "--report-json",
+            str(report),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert rc == 0
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    assert data["memory_budget_bytes"] == 11_500_000_000
+    assert data["max_scheduled_bytes"] <= 11_500_000_000
+    assert data["max_concurrent_workers"] >= 2
+    excl_by_case = {
+        ci_parallel._node_test_name(t["nodeid"]): t["exclusive"] for t in data["tasks"]
+    }
+    assert excl_by_case == {
+        "plat_a": False,
+        "cpu_b": False,
+        "stale_a": False,
+        "small_a": False,
+        "unrecorded": True,
+    }
+
+    intervals = [
+        (float(a), float(b), str(c))
+        for a, b, c in (
+            json.loads(line) for line in trace_file.read_text().splitlines()
+        )
+    ]
+    max_wall_mem, max_overlap = _peak_overlapping_memory(intervals, peaks_by_case)
+    assert max_wall_mem <= 11_500_000_000
+    assert max_overlap["unrecorded"] == 1
+    assert by_case["plat_a"] in {t["nodeid"] for t in data["tasks"]}
+
+
+def test_cocotb_memory_peaks_resolves_fixture_and_flags_unknown() -> None:
+    """Fixture lookup resolves real unit toplevels and leaves unknown names None."""
+    peaks = ci_parallel._cocotb_memory_peaks(
+        [
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[platform_dma_reset]",
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[cpu_top_boundary]",
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[nonexistent_unit]",
+        ]
+    )
+    assert (
+        peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[platform_dma_reset]"]
+        == 8_300_000_000
+    )
+    assert (
+        peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[cpu_top_boundary]"]
+        == 8_100_000_000
+    )
+    assert (
+        peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[nonexistent_unit]"]
+        is None
+    )

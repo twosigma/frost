@@ -28,14 +28,20 @@ from typing import Any
 import pytest
 from _pytest.mark.expression import Expression
 
-from ci_formal import parallel_plan_seconds
+from ci_formal import (
+    memory_parallel_plan_seconds,
+    parallel_plan_seconds,
+    worst_case_concurrent_memory_bytes,
+)
 from ci_matrix import WORKFLOW, workflow_jobs
 from ci_sim_models import DOWNLOAD_RETRY_DELAYS, DOWNLOAD_TIMEOUT_SECONDS
 from ci_sim_plan import plan
 from ci_verilator import (
     REAL_PROGRAM_PARALLEL_FACTOR,
     TOGGLE_BUDGET_FILE,
+    UNIT_MEMORY_BUDGET_BYTES,
     UNIT_PARALLEL_FACTOR,
+    UNIT_WORKERS,
     VERILATOR_MATRIX,
     job_matrix,
     toggle_job_minutes,
@@ -54,6 +60,13 @@ from test_run_cocotb import (
 )
 from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS, STRING_SIM_THREADS
 
+
+# Real-program shards capped below 4 workers to keep real-time deadlines safe.
+REAL_PROGRAM_WORKER_CAPS: dict[str, int] = {
+    # Leaves two runner cores free for OpenOCD/GDB and prevents local builds
+    # from overlapping debug_openocd_test's 1800 s GDB real-time session limit.
+    "Debug and UART": 2,
+}
 
 VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
     {
@@ -533,6 +546,13 @@ def test_cocotb_job_uses_the_checked_selectors_and_timeout() -> None:
         f"${{{{ {extra} && format('({{0}}) or ({{1}})', matrix.shard.pytest_filter, "
         f"{extra}) || matrix.shard.pytest_filter }}}}"
     )
+    assert env["COCOTB_MEMORY_BUDGET_BYTES"] == (
+        "${{ matrix.shard.memory_budget_bytes || 0 }}"
+    )
+    run_step = next(
+        step for step in job["steps"] if "PYTEST_MARK" in step.get("env", {})
+    )
+    assert '--memory-budget-bytes "$COCOTB_MEMORY_BUDGET_BYTES"' in run_step["run"]
     assert job["timeout-minutes"] == (
         "${{ matrix.shard.timeout_minutes || "
         f"(startsWith(matrix.shard.name, 'Unit Tests') && 360 || {DEFAULT_TIMEOUT_MINUTES}) }}}}"
@@ -624,7 +644,9 @@ def test_program_shards_fit_wall_time_budgets(
                 default=1,
             )
             expected_workers = min(
-                max(1, 4 // max_sim_threads), max(1, len(shard.cases))
+                max(1, 4 // max_sim_threads),
+                REAL_PROGRAM_WORKER_CAPS.get(shard.name, 4),
+                max(1, len(shard.cases)),
             )
             if shard.cases and shard.workers != expected_workers:
                 failures.append(
@@ -773,20 +795,50 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     )
     overhead = budgets["job_overhead_seconds"]
     assert type(overhead) is int and overhead >= 0
+    budget_bytes = budgets["memory_budget_bytes"]
+    assert budget_bytes == UNIT_MEMORY_BUDGET_BYTES
+    top_peaks = budgets["toplevel_memory_peak_bytes"]
+    unit_toplevels = {TEST_REGISTRY[name].hdl_toplevel_module for name in UNIT_TESTS}
+    assert top_peaks.keys() == unit_toplevels, (
+        "update toplevel_memory_peak_bytes for unit toplevels"
+    )
+    assert all(type(pk) is int and pk > 0 for pk in top_peaks.values())
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
+    toggle_unit_rows = {
+        row["shard"]["name"]: row["shard"]
+        for row in job_matrix(coverage_only=True)["include"]
+        if row["shard"]["name"].startswith("Unit Tests")
+    }
     unit_planned = budgets["shard_planned_seconds"]
     assert set(unit_planned) == {"Unit Tests A", "Unit Tests B", "Unit Tests C"}
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
         assert cases, job["name"]
         workers = int(job.get("workers", 1))
-        assert workers == 4, job["name"]
-        exec_s = int(
-            parallel_plan_seconds(
-                [Decimal(case_seconds[name]) * UNIT_PARALLEL_FACTOR for name in cases],
-                workers,
-            )
+        assert workers == UNIT_WORKERS, job["name"]
+        memory_budget = job.get("memory_budget_bytes")
+        assert memory_budget == UNIT_MEMORY_BUDGET_BYTES, job["name"]
+        assert toggle_unit_rows[job["name"]]["workers"] == UNIT_WORKERS
+        assert (
+            toggle_unit_rows[job["name"]]["memory_budget_bytes"]
+            == UNIT_MEMORY_BUDGET_BYTES
         )
+        peaks = [top_peaks[TEST_REGISTRY[name].hdl_toplevel_module] for name in cases]
+        worst_mem, unrecorded = worst_case_concurrent_memory_bytes(
+            peaks, workers, memory_budget
+        )
+        assert unrecorded == 0, job["name"]
+        assert worst_mem <= memory_budget, (job["name"], worst_mem, memory_budget)
+        mem_tasks = [
+            (
+                Decimal(case_seconds[name]),
+                Decimal(case_seconds[name]) * UNIT_PARALLEL_FACTOR,
+                top_peaks[TEST_REGISTRY[name].hdl_toplevel_module],
+                name,
+            )
+            for name in cases
+        ]
+        exec_s = int(memory_parallel_plan_seconds(mem_tasks, workers, memory_budget))
         planned = overhead + exec_s
         assert unit_planned[job["name"]] == planned, (
             job["name"],

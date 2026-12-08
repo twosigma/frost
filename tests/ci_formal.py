@@ -136,8 +136,20 @@ def memory_parallel_plan_seconds(
                 break
             serial, parallel, peak, _node = pending.pop(picked_idx)
             exclusive = peak is None or peak <= 0 or peak > memory_budget_bytes
-            duration = serial if exclusive else parallel
-            running.append((now + duration, peak, exclusive))
+            unpairable_solo = (
+                not running
+                and not exclusive
+                and peak is not None
+                and not any(
+                    other_peak is not None
+                    and 0 < other_peak <= memory_budget_bytes
+                    and peak + other_peak <= memory_budget_bytes
+                    for _, _, other_peak, _ in pending
+                )
+            )
+            solo = exclusive or unpairable_solo
+            duration = serial if solo else parallel
+            running.append((now + duration, peak, solo))
         if not running:
             break
         now = min(finish for finish, _, _ in running)

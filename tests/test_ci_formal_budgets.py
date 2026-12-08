@@ -753,6 +753,13 @@ def test_memory_parallel_plan_seconds_serializes_heavy_and_unrecorded_tasks() ->
     ]
     assert memory_parallel_plan_seconds(over, 2, budget) == Decimal(180)
 
+    # Heavy tasks that cannot pair with any remaining task run solo at serial_cost.
+    unpairable = [
+        (Decimal(100), Decimal(208), 8 * gb, "heavy_a"),
+        (Decimal(100), Decimal(208), 8 * gb, "heavy_b"),
+    ]
+    assert memory_parallel_plan_seconds(unpairable, 3, budget) == Decimal(200)
+
 
 def test_worst_case_concurrent_memory_bytes_bounds_and_unrecorded_counts() -> None:
     """Report uncapped top-W sums, capped subset maxima, and unrecorded task counts."""

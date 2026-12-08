@@ -3294,7 +3294,8 @@ time (with every local measurement retaining at least 2.2 times its measured
 4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
 is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts and
 both OpenSBI smoke variants use that ceiling (Debug and UART uses the
-240-minute default under 4-worker parallel execution). CoreMark-PRO loops has a
+240-minute default under 2-worker parallel execution so `debug_openocd_test`
+retains runner headroom for its real-time GDB session limit). CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
@@ -3426,16 +3427,24 @@ pending hosted measurements. This conservative plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 |
-| Current (three-way split, 4 workers per job) | 112.9 | 120.5 | 108.3 |
+| Current (three-way split, 3 workers / 11.5 GB cap) | 138.3 | 149.2 | 158.0 |
 
-Unit Tests A, B and C run four unit benches concurrently per runner via
-`tests/ci_parallel.py`. Because unit benches compile their own small Verilator
-models inside each worker, [ci_verilator.py](ci_verilator.py) scales serial
-unit-case budgets by `UNIT_PARALLEL_FACTOR = 2.08` (measured across four
-concurrent `coherence_full_line*` benches with full coverage in a 4-CPU/15 GiB
-container, peaking at 7.38 GiB RAM and cutting wall time by 2.0x) before
-scheduling across four workers. Each job's 360-minute timeout retains more than
-2.2 times its parallel planned wall time.
+Unit Tests A, B and C run up to three unit benches concurrently per runner via
+`tests/ci_parallel.py` under an 11.5 GB concurrent memory budget
+(`--memory-budget-bytes 11500000000`). Heavy full-core/platform Verilator
+builds (`frost`, `platform_top`, `cpu_top`, `cpu_tb`, peaking at 5.0-8.7 GB
+with toggle coverage) serialize on all four runner cores via `heavy-build.lock`
+and never overlap each other under the memory cap, while lighter unit benches
+backfill beside them within the 11.5 GB ceiling (leaving headroom below 13 GB
+for host OS, Docker and the hosted runner agent on 16 GB runners). Any
+unrecorded toplevel runs alone. [ci_verilator.py](ci_verilator.py) scales
+concurrent unit-case budgets by `UNIT_PARALLEL_FACTOR = 2.08` (measured across
+four concurrent `coherence_full_line*` benches with full coverage in a
+4-CPU/15 GiB container, peaking at 7.38 GiB RAM and cutting wall time by 2.0x)
+before memory-aware longest-first scheduling (`memory_parallel_plan_seconds`);
+heavy tasks that cannot pair with any remaining task run solo on all cores at
+their serial budget. Each job's 360-minute timeout retains more than 2.2 times
+its parallel planned wall time.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces both the

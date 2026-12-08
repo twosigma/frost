@@ -170,6 +170,46 @@ def _cocotb_duration_estimates(mem_config: str) -> dict[str, float]:
     return estimates
 
 
+def _cocotb_memory_peaks(nodes: list[str]) -> dict[str, int | None]:
+    """Load recorded per-node cocotb memory peaks (bytes) for memory scheduling.
+
+    Resolves each collected test's ``case_memory_peak_bytes`` override first,
+    then ``toplevel_memory_peak_bytes`` for its ``hdl_toplevel_module`` from
+    ``tests/fixtures/ci_unit_budgets.json``. Missing or unreadable entries map
+    to ``None`` so unrecorded cocotb tasks run alone.
+    """
+    if str(TESTS) not in sys.path:
+        sys.path.insert(0, str(TESTS))
+    unit_file = TESTS / "fixtures" / "ci_unit_budgets.json"
+    try:
+        data = json.loads(unit_file.read_text())
+        from test_run_cocotb import TEST_REGISTRY
+    except Exception as exc:
+        print(
+            f"WARNING: failed to load cocotb memory peaks ({exc!r}); "
+            "unrecorded tasks will run alone",
+            file=sys.stderr,
+            flush=True,
+        )
+        return {node: None for node in nodes}
+
+    case_peaks = data.get("case_memory_peak_bytes", {})
+    top_peaks = data.get("toplevel_memory_peak_bytes", {})
+    resolved: dict[str, int | None] = {}
+    for node in nodes:
+        name = _node_test_name(node)
+        raw = case_peaks.get(name)
+        if raw is None:
+            cfg = TEST_REGISTRY.get(name)
+            if cfg is not None:
+                raw = top_peaks.get(cfg.hdl_toplevel_module)
+        if type(raw) is int and raw > 0:
+            resolved[node] = raw
+        else:
+            resolved[node] = None
+    return resolved
+
+
 def _node_test_name(nodeid: str) -> str:
     """Extract parametrized test name from a node ID like ...[name]."""
     if "[" in nodeid and nodeid.endswith("]"):
@@ -408,6 +448,8 @@ def run_pytest_parallel(
         mem_config = env.get("FROST_COCOTB_MEM_CONFIG", "bram")
         estimates = _cocotb_duration_estimates(mem_config)
         ordered = _order_longest_first(nodes, estimates, by_test_name=True)
+        if memory_budget_bytes is not None:
+            memory_by_node = _cocotb_memory_peaks(ordered)
 
     active_workers = min(workers, len(ordered))
     env["FROST_PARALLEL_WORKERS"] = str(active_workers)
@@ -974,16 +1016,15 @@ def main(argv: list[str] | None = None) -> int:
         sub = subparsers.add_parser(mode_name)
         sub.add_argument("--workers", type=int, default=1)
         sub.add_argument("--report-json", default=None)
-        if mode_name == "formal":
-            sub.add_argument(
-                "--memory-budget-bytes",
-                type=int,
-                default=DEFAULT_FORMAL_MEMORY_BUDGET_BYTES,
-                help=(
-                    "Maximum sum of recorded memory_peak_bytes for concurrently "
-                    "running formal tasks (0 disables memory-based scheduling)."
-                ),
-            )
+        sub.add_argument(
+            "--memory-budget-bytes",
+            type=int,
+            default=DEFAULT_FORMAL_MEMORY_BUDGET_BYTES if mode_name == "formal" else 0,
+            help=(
+                "Maximum sum of recorded memory peaks (bytes) for concurrently "
+                f"running {mode_name} tasks (0 disables memory-based scheduling)."
+            ),
+        )
         sub.add_argument("command", nargs=argparse.REMAINDER)
 
     names_sub = subparsers.add_parser("cocotb-names")
@@ -1001,13 +1042,12 @@ def main(argv: list[str] | None = None) -> int:
         cmd = list(args.command)
         if cmd and cmd[0] == "--":
             cmd = cmd[1:]
-        budget = args.memory_budget_bytes if args.mode == "formal" else None
         return run_pytest_parallel(
             args.mode,
             args.workers,
             cmd,
             args.report_json,
-            memory_budget_bytes=budget,
+            memory_budget_bytes=args.memory_budget_bytes,
         )
     if args.mode == "cocotb-names":
         names = list(args.names)

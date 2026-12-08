@@ -28,12 +28,17 @@ REAL_PROGRAM_BUDGET_FILE = (
 )
 UNIT_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_unit_budgets.json"
 TOGGLE_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_toggle_budgets.json"
-# Empirical 4-vCPU parallel contention factors from 4-CPU / 15 GiB container runs:
+# Empirical 4-vCPU parallel contention factors from 4-CPU container runs:
 # - Pure cocotb simulation measured 0.86x (zero contention); keep 1.15x margin.
 # - Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
 #   average, 2.08x max across 4 workers on coherence_full_line* benches).
 REAL_PROGRAM_PARALLEL_FACTOR = Decimal("1.15")
 UNIT_PARALLEL_FACTOR = Decimal("2.08")
+# Cap unit shards at 3 workers and 11.5 GB concurrent recorded peaks on 16 GB
+# hosted runners: keeps peak RAM under ~13 GB with headroom for host OS, Docker
+# and the runner agent, and prevents concurrent heavy full-core builds.
+UNIT_WORKERS = 3
+UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
 
 
@@ -164,7 +169,10 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
         {
             "name": "Real Programs (Debug and UART)",
-            "workers": 4,
+            # Limit to 2 workers so debug_test and debug_openocd_test run first
+            # on the shared frost model with two cores left for OpenOCD/GDB and
+            # no concurrent local builds competing with the 1800 s GDB limit.
+            "workers": 2,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter_extra": {"bram": "[irq_take_hold_test]"},
@@ -648,7 +656,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests A",
-                "workers": 4,
+                "workers": UNIT_WORKERS,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_a",
                 "pytest_filter": "test_unit",
@@ -658,7 +667,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests B",
-                "workers": 4,
+                "workers": UNIT_WORKERS,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_b",
                 "pytest_filter": "test_unit",
@@ -668,7 +678,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests C",
-                "workers": 4,
+                "workers": UNIT_WORKERS,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_c",
                 "pytest_filter": "test_unit",
@@ -703,7 +714,6 @@ def _toggle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "mem_config": tier,
                         "shard": {
                             **shard,
-                            "workers": 4,
                             "timeout_minutes": toggle_job_minutes(wall),
                         },
                     },

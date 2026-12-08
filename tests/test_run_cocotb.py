@@ -77,6 +77,11 @@ try:
 finally:
     sys.path.pop(0)
 
+# Full-core/platform toplevels whose clean Verilator builds with toggle coverage
+# peak at 5.0-8.7 GB and slow ~2.8x at -j1; parallel workers serialize their
+# local compiles on all runner cores rather than overlapping -j1 builds.
+HEAVY_LOCAL_BUILD_TOPLEVELS = frozenset({"frost", "platform_top", "cpu_top", "cpu_tb"})
+
 # =============================================================================
 # Test Configuration Registry
 # =============================================================================
@@ -8642,23 +8647,24 @@ class CocotbRunner:
 
     @contextmanager
     def _local_frost_build_lock(self, env: dict[str, str]) -> Iterator[None]:
-        """Serialize local TOPLEVEL=frost Verilator builds so each uses all cores.
+        """Serialize heavy local Verilator builds so each uses all runner cores.
 
         Verilator packs generated C++ into ``-j`` unity wrappers; building one
-        local ``frost`` model at a time with full ``NUMBER_OF_CPU_CORES`` avoids
-        single-TU compile blowups and keeps memory well below a 15 GiB runner.
+        heavy full-core/platform model at a time with full
+        ``NUMBER_OF_CPU_CORES`` avoids single-TU compile blowups and keeps
+        memory well below a 16 GB runner.
         """
         lock_dir_raw = env.get("FROST_COCOTB_LOCK_DIR", "").strip()
         if (
             not lock_dir_raw
             or "FROST_SIM_IMPORT" in env
-            or self.hdl_toplevel_module != "frost"
+            or self.hdl_toplevel_module not in HEAVY_LOCAL_BUILD_TOPLEVELS
         ):
             yield
             return
         lock_dir = Path(lock_dir_raw).resolve()
         lock_dir.mkdir(parents=True, exist_ok=True)
-        lock_path = lock_dir / "frost-build.lock"
+        lock_path = lock_dir / "heavy-build.lock"
         with lock_path.open("a+") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
@@ -8667,9 +8673,9 @@ class CocotbRunner:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def _local_build_env(self, env: dict[str, str]) -> dict[str, str]:
-        """Use full runner cores while holding the serialized frost build lock."""
+        """Use full runner cores while holding the serialized heavy build lock."""
         build_cores = env.get("FROST_PARALLEL_BUILD_CORES", "").strip()
-        if build_cores and self.hdl_toplevel_module == "frost":
+        if build_cores and self.hdl_toplevel_module in HEAVY_LOCAL_BUILD_TOPLEVELS:
             return {**env, "NUMBER_OF_CPU_CORES": build_cores}
         return env
 
@@ -8871,13 +8877,13 @@ class CocotbRunner:
                 # A failed clean (e.g. root-owned files) is not fatal.
                 subprocess.run([*self._make_argv(), "clean"], check=False)
 
-            # Build unshared local frost models one at a time on all runner
+            # Build unshared local heavy models one at a time on all runner
             # cores, then release the lock so every worker simulates in parallel.
             if (
                 not prebuilt_local
                 and "FROST_SIM_IMPORT" not in env
                 and env.get("FROST_COCOTB_LOCK_DIR", "").strip()
-                and self.hdl_toplevel_module == "frost"
+                and self.hdl_toplevel_module in HEAVY_LOCAL_BUILD_TOPLEVELS
             ):
                 build_env = self._local_build_env(env)
                 with self._local_frost_build_lock(env):
