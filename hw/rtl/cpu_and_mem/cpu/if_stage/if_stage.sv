@@ -114,6 +114,7 @@ module if_stage #(
     output logic o_fetch_line_after_ok,
     output logic o_fetch_redirect,
     output logic o_fetch_cached_retarget,
+    output logic o_fetch_xret_retarget,
     output logic o_fetch_pa_hold,
     output logic [riscv_pkg::FetchPaHoldCopies-1:0] o_fetch_pa_hold_copy,
     input logic i_fetch_translation_active,
@@ -863,6 +864,7 @@ module if_stage #(
       .o_tage_hist_restore_arm(o_tage_hist_restore_arm),
       .o_fetch_redirect(o_fetch_redirect),
       .o_fetch_cached_retarget(o_fetch_cached_retarget),
+      .o_fetch_xret_retarget(o_fetch_xret_retarget),
       .o_npc_sel(npc_sel),
       .o_npc_val()
   );

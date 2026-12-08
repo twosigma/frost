@@ -144,6 +144,7 @@ module cpu_tb
   logic o_fetch_line_after_ok;
   logic o_fetch_redirect;  // low-presenter stale-request retarget
   logic o_fetch_cached_retarget;  // cached-provider architectural/epoch retarget
+  logic o_fetch_xret_retarget;  // cached-provider xRET arm-1 retarget
   logic i_instr_fault0;
   logic i_instr_fault0_page;
   logic i_instr_fault1;

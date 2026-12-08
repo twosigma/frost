@@ -92,6 +92,7 @@ module if_fetch_provider_tb #(
     output logic            o_fetch_need_word1,
     output logic            o_fetch_redirect,
     output logic            o_fetch_cached_retarget,
+    output logic            o_fetch_xret_retarget,
     output logic            o_instr_valid,
     output logic            o_instr_word1_ready,
     output logic            o_served_fault0,
@@ -171,7 +172,7 @@ module if_fetch_provider_tb #(
   logic fetch_pa_valid;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok;
-  logic fetch_redirect, fetch_cached_retarget;
+  logic fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
 
   logic [63:0] fp_instr;
   logic [riscv_pkg::ImemFetchSidebandWidth-1:0] fp_sideband;
@@ -267,6 +268,7 @@ module if_fetch_provider_tb #(
       .o_fetch_line_after_ok(fetch_line_after_ok),
       .o_fetch_redirect(fetch_redirect),
       .o_fetch_cached_retarget(fetch_cached_retarget),
+      .o_fetch_xret_retarget(fetch_xret_retarget),
       .o_fetch_pa_hold(),
       .o_fetch_pa_hold_copy(),
       .i_fetch_translation_active(i_fetch_translation_active),
@@ -337,6 +339,7 @@ module if_fetch_provider_tb #(
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(fetch_line_after_ok),
       .i_retarget(fetch_cached_retarget),
+      .i_xret_retarget(fetch_xret_retarget),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(1'b0),
       .o_instr(fp_instr),
@@ -377,6 +380,7 @@ module if_fetch_provider_tb #(
   assign o_fetch_need_word1      = fetch_need_word1;
   assign o_fetch_redirect        = fetch_redirect;
   assign o_fetch_cached_retarget = fetch_cached_retarget;
+  assign o_fetch_xret_retarget   = fetch_xret_retarget;
   assign o_instr_valid           = fp_valid;
   assign o_instr_word1_ready     = fp_word1_ready;
   assign o_served_fault0         = fp_fault0;
