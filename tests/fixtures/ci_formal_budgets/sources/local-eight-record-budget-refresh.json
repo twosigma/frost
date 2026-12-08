@@ -1,8 +1,8 @@
 {
-  "local-r10-formal-budget-refresh": {
-    "description": "Local two-worker SBY runs (at most two proofs concurrently) on perfstream_merge4_r3 merged with origin/main (884a2c973) on 2026-12-08 for the 10 Finding-1 tasks and 27 previously un-rerun R7 MARGIN_LOW tasks.",
+  "local-eight-record-budget-refresh": {
+    "description": "Successful pinned-container SBY runs on 2026-12-08 on the merged eight-record store-buffer tree (main base 884a2c973), with at most two proofs running concurrently and no proof reuse. Each measurement records the maximum of wrapper wall time, SBY elapsed clock time and SBY process time. Container memory.peak was not measured in these two-worker runs; prior peak_bytes records remain in observations under their original sources.",
     "sby_sha256": {
-      "coherence_l1d": "49c3546fef40d1fcd17e5c27a4b52178a815a5e9467de1fb0ab84f404e8c6c37",
+      "coherence_l1d": "28552cef914eaaeb55a5c287ff41d11a8bdb129bf413d9dead429d8638c3b0d3",
       "coherence_l1d_grant_line": "14f8998039da9bfe90c302fb0b2d7d764ca1725bce8459e225fba31789ee1d8e",
       "coherence_l1d_link": "f40c87adabff8d66eadda006602e14ba75e902b56ec9fe4aed593af2b2bed58c",
       "coherence_sc_wa": "6e1c7ce532ff9c34b09497087ce19070f978e7fe0368f7e63b585584a18ad7fe",

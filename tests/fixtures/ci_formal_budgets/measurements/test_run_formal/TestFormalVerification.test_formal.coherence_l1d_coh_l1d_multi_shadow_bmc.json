@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_shadow_bmc]": {
-    "seconds": 2302.62,
-    "source": "local-r10-formal-budget-refresh",
+    "seconds": 2312.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 2398.0,

@@ -269,7 +269,7 @@ coh_l1d_stream_free_grant_bmc: timeout 3600
 coh_l1d_stream_free_data_bmc: timeout 9600
 # Before the main merge, control/data measured 378/1028 s. On a4323572d,
 # stores measured 169.11 s (183 s process); 420 s gives at least 2.2 times both.
-coh_l1d_stream_store_prove: timeout 600
+coh_l1d_stream_store_prove: timeout 660
 coh_l1d_stream_data_prove: timeout 2340
 outlier: timeout 2400
 nostore: timeout 3600
@@ -406,8 +406,8 @@ coh_l1d_local_cover: timeout 1080
 controlparts: timeout 16500
 
 coh_l1d_cover: timeout 1260
-coh_l1d_perf_prove: timeout 180
-coh_l1d_zero_progress_cover: timeout 2640
+coh_l1d_perf_prove: timeout 240
+coh_l1d_zero_progress_cover: timeout 2760
 [engines]
 bufprove: abc pdr
 bufcover: smtbmc boolector

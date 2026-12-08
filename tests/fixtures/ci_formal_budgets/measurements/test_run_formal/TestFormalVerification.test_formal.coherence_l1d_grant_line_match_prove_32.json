@@ -1,8 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_match_prove_32]": {
-    "seconds": 86.98,
-    "source": "local-r10-formal-budget-refresh",
-    "peak_bytes": 361709568,
+    "seconds": 93.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 57.0,

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_direct]": {
-    "seconds": 74.77,
-    "source": "local-r10-formal-budget-refresh",
+    "seconds": 115.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 125.58,

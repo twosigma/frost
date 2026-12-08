@@ -1,8 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_request_cover]": {
-    "seconds": 844.82,
-    "source": "local-r10-formal-budget-refresh",
-    "peak_bytes": 11174596608,
+    "seconds": 894.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 1036.0,

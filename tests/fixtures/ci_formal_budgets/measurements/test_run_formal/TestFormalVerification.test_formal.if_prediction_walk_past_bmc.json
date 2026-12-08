@@ -1,8 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc]": {
-    "seconds": 389.13,
-    "source": "local-r10-formal-budget-refresh",
-    "memory_peak_bytes": 525537280,
+    "seconds": 396.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 587.0,

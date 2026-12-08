@@ -1955,7 +1955,8 @@ jobs:
             timeout_minutes: 240
           # The two hinted zero stream BMCs that finish within an hour (the
           # original stream properties and the same-block twin rule) and the two
-          # scheduled full-buffer zero covers: 170 minutes of allowances.
+          # scheduled full-buffer zero covers: 196 minutes of effective task
+          # allowances (20, 90, 46 and 40 minutes), sized by measured plan.
           - shard: Coherence L1D zero schedules
             budget_convention: measured
             pytest_filter: >-
@@ -1965,7 +1966,7 @@ jobs:
           # Upper-sector request exclusion with the store queue's hints free, by
           # holding endpoint: endpoints 0 and 2 share a job (195 minutes of
           # allowances); endpoint 1's case, split by the operation in
-          # operation_q, has its own (111 minutes). Its 155-minute job keeps the
+          # operation_q, has its own (116 minutes). Its 160-minute job keeps the
           # task allowances plus ten minutes of setup below 80% of the limit.
           - shard: Coherence L1D zero stream, hinted endpoints 0 and 2
             budget_convention: allowances
@@ -2064,8 +2065,8 @@ jobs:
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
           # Store-streaming component proofs, covers and planted-bug checks.
-          # Task limits total 166 minutes, including three ten-minute mutation
-          # checks. Ten minutes of setup uses 78.22% of the 225-minute job.
+          # Task limits total 167 minutes, including three ten-minute mutation
+          # checks. Ten minutes of setup uses 78.67% of the 225-minute job.
           - shard: Coherence L1D stream proofs
             budget_convention: allowances
             pytest_filter: >-

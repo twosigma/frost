@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_intervening_same_value_w0a]": {
-    "seconds": 1974.3,
-    "source": "local-r10-formal-budget-refresh",
+    "seconds": 1987.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 1841.0,

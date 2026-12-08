@@ -499,7 +499,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_wb_cover"): 900,
     ("coherence_home", "coh_home_victim_cover"): 180,
     ("coherence_home", "coh_home_error_cover"): 180,
-    ("coherence_l1d", "coh_l1d_perf_prove"): 180,
+    ("coherence_l1d", "coh_l1d_perf_prove"): 240,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 12600,
@@ -564,7 +564,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_free_store_acq_bmc"): 12600,
     ("coherence_l1d", "coh_l1d_stream_free_grant_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_data_bmc"): 9600,
-    ("coherence_l1d", "coh_l1d_stream_store_prove"): 600,
+    ("coherence_l1d", "coh_l1d_stream_store_prove"): 660,
     ("coherence_l1d", "coh_l1d_stream_snapshot_prove"): 720,
     ("coherence_l1d", "coh_l1d_stream_data_prove"): 2340,
     ("coherence_array", "coh_array4_uram_bmc"): 3300,
@@ -653,7 +653,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 1260,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_rest_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep2_bmc"): 2700,
-    ("coherence_l1d", "coh_l1d_zero_progress_cover"): 2640,
+    ("coherence_l1d", "coh_l1d_zero_progress_cover"): 2760,
     ("coherence_l1d", "coh_l1d_answer_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_answer_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_answer_cover"): 1200,
@@ -9653,7 +9653,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for measured_target, measured_task, measured_task_s in (
         ("coherence_store_boundary", "bmc_amo_other_home_state", 420.50),
         ("coherence_l1d", "coh_l1d_local_cover", 481.58),
-        ("coherence_l1d", "coh_l1d_perf_prove", 73.89),
+        ("coherence_l1d", "coh_l1d_perf_prove", 96.0),
         ("coherence_snapshot", "coh_snapshot_versions_cover", 437.30),
         ("predictor_fetch_contract", "cover_backing", 330.92),
         ("coherence_sc_wa", "sc_wa_s2_prove", 388.83),
@@ -20257,7 +20257,7 @@ def test_stream_prove_partitions_complete() -> None:
 
     expected_timeouts = {
         "coh_l1d_stream_prove": "3000",
-        "coh_l1d_stream_store_prove": "600",
+        "coh_l1d_stream_store_prove": "660",
         "coh_l1d_stream_data_prove": "2340",
     }
     models = [
@@ -22582,7 +22582,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_bmc", 7200),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_prove", 3000),
-        ("coherence_l1d", "coh_l1d_stream_store_prove", 600),
+        ("coherence_l1d", "coh_l1d_stream_store_prove", 660),
         ("coherence_l1d", "coh_l1d_stream_data_prove", 2340),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),

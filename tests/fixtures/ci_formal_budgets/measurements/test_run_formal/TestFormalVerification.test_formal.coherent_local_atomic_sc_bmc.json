@@ -1,8 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_sc_bmc]": {
-    "seconds": 1226.8,
-    "source": "local-r10-formal-budget-refresh",
-    "peak_bytes": 1667895296,
+    "seconds": 1258.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 1579.0,

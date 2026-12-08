@@ -1,8 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep2_bmc]": {
-    "seconds": 832.53,
-    "source": "local-r10-formal-budget-refresh",
-    "peak_bytes": 679354368,
+    "seconds": 841.0,
+    "source": "local-eight-record-budget-refresh",
     "observations": [
       {
         "seconds": 1014.0,
