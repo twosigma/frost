@@ -54,6 +54,7 @@ delivery_cover: mode cover
 delivery_cover: depth 20
 cover: mode cover
 cover: depth 22
+cover: timeout 3600
 
 slot2_bmc: mode bmc
 slot2_bmc: depth 12

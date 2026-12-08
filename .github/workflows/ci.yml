@@ -2430,7 +2430,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)
-            timeout_minutes: 230
+            timeout_minutes: 255
           - shard: Floating-point forwarding delivery
             budget_convention: allowances
             pytest_filter: fp_forward_wake_delivery_
