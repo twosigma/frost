@@ -51,11 +51,11 @@ module coherence_l1d #(
     // cycles instead of a lookup's six or seven, so it barely delays a demand
     // lookup or grant.
     parameter bit PREFETCH_PORT = 1'b1,
-    // A grant that Idle accepts with the array ready starts its lookup from
-    // Idle, as a probe does, and a load endpoint's answer leaves on the
-    // response register in the answering cycle when no other response is
-    // ready. Together they take one cycle from a dependent L2 hit's hop.
+    // A grant accepted from Idle with the array ready starts its lookup from
+    // Idle, and a load endpoint's answer leaves on the response register when
+    // no other response waits, saving a cycle on a dependent L2 hit.
     parameter bit GRANT_LAUNCH = 1'b1,
+    parameter int unsigned PATH_CONF_BITS = 6,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned Sets = CACHE_BYTES / (32 * WAYS),
     localparam int unsigned SetBits = $clog2(Sets)
@@ -3246,22 +3246,22 @@ module coherence_l1d #(
       p_path_store_occ_mirror :
       assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
 `endif
-  // Track recent hit-path hit rate so store-miss deferral pauses early shadow
-  // lookups only while loads are hitting on the hit port. Misses decay
-  // confidence quickly (-3) to restore shadow lookups; hits rebuild it (+1).
-  // Full store-buffer deferral remains unconditional.
-  logic [2:0] path_hit_conf_q;
+  // Track recent hit-path misses during pending store misses so deferral
+  // pauses early shadow lookups while hits continue and releases them after
+  // 2**(PATH_CONF_BITS-1) store-miss-coincident misses; a hit reloads all-1s.
+  localparam int unsigned PathConfMsb = PATH_CONF_BITS - 1;
+  logic [PATH_CONF_BITS-1:0] path_hit_conf_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) path_hit_conf_q <= 3'd7;
+    if (i_rst) path_hit_conf_q <= '1;
     else if (s3_valid_q) begin
-      if (path_hit)
-        path_hit_conf_q <= (path_hit_conf_q == 3'd7) ? 3'd7 : path_hit_conf_q + 3'd1;
-      else
-        path_hit_conf_q <= (path_hit_conf_q <= 3'd3) ? 3'd0 : path_hit_conf_q - 3'd3;
+      if (path_hit) path_hit_conf_q <= '1;
+      else if (pending_miss_q && path_hit_conf_q[PathConfMsb])
+        path_hit_conf_q <= path_hit_conf_q - PATH_CONF_BITS'(1);
     end
   end
   assign path_store_defer =
-      (path_store_nonzero_q && pending_miss_q && path_hit_conf_q[2]) || path_store_four_q;
+      (path_store_nonzero_q && pending_miss_q && path_hit_conf_q[PathConfMsb]) ||
+      path_store_four_q;
   assign path_select_owned = path_owned | (path_store_defer ?
       ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
        (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
@@ -3337,7 +3337,7 @@ module coherence_l1d #(
       c_path_probe_refusal : cover (path_req_q && probe_valid_q);
       c_path_array_refusal : cover (path_offer && !path_ready);
       c_path_low_conf_shadow : cover (active && pending_miss_q &&
-          !path_hit_conf_q[2] && shadow_now);
+          !path_hit_conf_q[PathConfMsb] && shadow_now);
     end
   end
 `endif

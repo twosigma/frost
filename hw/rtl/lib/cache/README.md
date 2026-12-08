@@ -727,11 +727,11 @@ after arrival when the output register can accept and no buffered ready read
 waits, retiring the slot directly; otherwise it advances to stage 4 (`o_hp_data`)
 and completes the slot four cycles after arrival, leaving like any other ready
 read. Both stage-3 hits and stage-4 slots are excluded from read selection. A
-buffered store miss (when recent hit-path lookups are hitting, tracked by a
-3-bit saturating confidence counter incremented by 1 on stage-3 hits and
-decremented by 3 on stage-3 misses, resetting to 7 and active at 4..7) or four
-occupied store records also exclude the offered load and stage 2 from
-selection, leaving the controller available for store lookups and grants.
+buffered store miss (while a 6-bit confidence counter stays in 32..63: reset
+and reloaded to 63 on stage-3 hits, decremented by 1 on stage-3 misses while a
+store miss is pending down to a floor at 31) or four occupied store records
+also exclude the offered load and stage 2 from selection, leaving the
+controller available for store lookups and grants.
 Read eligibility also feeds the registered read priority. A refused offer or
 a load miss remains queued for ordinary selection. With no known store miss
 (or during hit-path miss bursts) and space in the store buffer, selection can

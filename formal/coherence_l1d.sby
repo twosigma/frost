@@ -444,6 +444,9 @@ multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coh
 stream: chparam -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
 turnstream: chparam -set STREAM_PREFETCH 1 coherence_l1d
 hintcovers: chparam -set CACHE_BYTES 128 -set STREAM_PREFETCH 1 coherence_l1d
+# Scale the confidence counter width so four store-miss-coincident misses clear
+# the MSB within the depth-40 free-input cover; BMC and twin tasks keep 6 bits.
+pathcovers: chparam -set PATH_CONF_BITS 3 coherence_l1d
 ways: chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
 # Tasks that drive no cbo.zero writes build the L1D without the zero path
 # and without full-line stores; the zero and full tasks build both.
