@@ -511,7 +511,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherent_hart_cache", "coh_hart_maint_four_bmc"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_four_free_bmc"): 4200,
     ("coherent_hart_cache", "coh_hart_maint_four_free_cover"): 2700,
-    ("coherence_l1d", "coh_l1d_stream_bmc"): 7200,
+    ("coherence_l1d", "coh_l1d_stream_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
     ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
@@ -520,7 +520,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 1800,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
-    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 15000,
+    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 18000,
     ("coherence_array", "coh_array4_port_bmc"): 9000,
     ("coherence_array", "coh_array4_uram_bmc"): 3300,
     ("coherence_array", "coh_array_port_bmc"): 3300,
@@ -18612,7 +18612,7 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
             assert options == {
                 "mode": "bmc",
                 "depth": str(depth),
-                "timeout": "7200" if scripted and role == "bmc" else "3600",
+                "timeout": "9000" if scripted and role == "bmc" else "3600",
                 "aigsmt": "boolector",
                 "expect": "PASS",
             }
@@ -19086,11 +19086,11 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         assert config.keys() == {"[options]", "[engines]", "[script]", "[files]"}
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         options.setdefault("expect", "PASS")
-        timeout = {"coh_l1d_stream_bmc": "7200"}.get(task, "3600")
+        timeout = {"coh_l1d_stream_bmc": "9000"}.get(task, "3600")
         if outlier:
             timeout = "2400"
         elif bulk:
-            timeout = "15000"
+            timeout = "18000"
         assert options == {
             "mode": "prove" if outlier else "bmc",
             "depth": depth,
@@ -20992,7 +20992,7 @@ def test_fatal_frame_validation(
         ("coherent_hart_cache", "coh_hart_maint_free_owned_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_free_prove", 13500),
         ("coherent_hart_cache", "coh_hart_maint_four_bmc", 7200),
-        ("coherence_l1d", "coh_l1d_stream_bmc", 7200),
+        ("coherence_l1d", "coh_l1d_stream_bmc", 9000),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
@@ -21048,7 +21048,7 @@ def test_fatal_frame_validation(
         ("coherence_home_twin", "home_twin_small", 660),
         ("coherence_home_twin", "home_twin_four", 2400),
         ("coherence_home_twin", "home_twin_addr40", 660),
-        ("coherence_l1d", "coh_l1d_stream_free_bmc", 15000),
+        ("coherence_l1d", "coh_l1d_stream_free_bmc", 18000),
         ("coherence_l1d", "coh_l1d_zero_buffer_prove", 60),
         ("coherence_l1d", "coh_l1d_zero_buffer_cover", 60),
         ("coherence_l1d", "coh_l1d_multi_bmc", 7740),

@@ -205,15 +205,16 @@ windowq: timeout 600
 # at the original bounds. No partition assumes facts from another partition.
 # The free BMC with stores and the four-way hit-port array BMC have separate jobs.
 longbmc: timeout 3600
-# With full-line stores in the model the scripted stream BMC passed in
-# 2,546 seconds; its 7,200-second allowance gives 2.83 times that measurement.
-coh_l1d_stream_bmc: timeout 7200
+# With full-line stores and the merged L1D deferral logic, retain execution
+# margin above 2.2 times the measured scripted stream BMC time.
+coh_l1d_stream_bmc: timeout 9000
 streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
 pdr: mode prove
-# The free stream control BMC passed in 5,909 seconds; retain execution margin.
-bulk: timeout 15000
+# The free stream control BMC passed in 7,626 seconds on the merged tree;
+# its 18,000-second allowance gives 2.36 times that measurement.
+bulk: timeout 18000
 unbounded: timeout 2400
 outlier: timeout 2400
 nostore: timeout 3600

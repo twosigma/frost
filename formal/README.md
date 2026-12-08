@@ -218,7 +218,7 @@ has 60 minutes at depth 16, and `coh_l1d_stream_answer_cover` has 20 minutes at
 depth 64 (measured at 232.01 seconds, 1.75 GiB peak). `coh_l1d_window_q_prove`
 passed in 46.57 seconds (387.1 MiB runner peak; 318.4 MiB standalone SBY peak)
 and has a 10-minute allowance at depth 2.
-`coh_l1d_stream_free_bmc` has 250 minutes and `coh_l1d_stream_bmc` 120 minutes;
+`coh_l1d_stream_free_bmc` has 300 minutes and `coh_l1d_stream_bmc` 150 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -226,9 +226,9 @@ The allowances of the zero stream tasks are at least 2.2 times, and those of
 `bmc_sc` (100 minutes) about 2.2 times, the time
 each takes on a development host with full-line stores in the model: a CI
 runner repeats a local solver search step for step in about 1.2 times its
-time, and runner speed varies by up to 1.8 times between runs. The scripted
-stream task `coh_l1d_stream_bmc` has 2.83 times its 2,546-second measurement,
-as detailed below.
+time, and runner speed varies by up to 1.8 times between runs. The scripted stream task `coh_l1d_stream_bmc` has a 9,000-second allowance,
+and `coh_l1d_stream_free_bmc` has an 18,000-second allowance (2.36 times its
+7,626-second measurement), as detailed below.
 `coh_l1d_stream_cover` has 20 minutes at depth 80, including serialization
 of its four eight-endpoint witnesses.
 `line_client_link:line_link0_bmc` has 88 minutes, `line_link1_bmc` and
@@ -260,9 +260,15 @@ the limit for the task allowance and ten minutes of setup.
 allowance gives 2.88 times that measurement. The CI job for the zero schedules allows
 230 minutes: 170 minutes of task allowances plus ten minutes for setup use
 78.3% of that limit.
-`coh_l1d_stream_bmc` passed in 2,546.0 seconds; its 7,200-second allowance
-gives 2.83 times that measurement. Its dedicated 165-minute job uses 78.8%
-of the limit for the task allowance and ten minutes of setup.
+`coh_l1d_stream_bmc` solver passed in 3,294.6 seconds on the merged tree; its
+9,000-second allowance gives 2.73 times that measurement, and its dedicated
+205-minute job uses 78.0% of the limit for the task allowance and ten minutes
+of setup.
+`coh_l1d_stream_free_bmc` passed in 7,625.8 seconds (7,623 seconds SBY); its
+18,000-second allowance gives 2.36 times that measurement. Its dedicated
+330-minute job is sized by measured plan (7,626 seconds plus 600 seconds of
+setup use 41.5% of the limit, and the 18,000-second allowance plus setup fits
+within 330 minutes).
 `coh_l1d_withdraw_zero_payload_bmc` passed in 3,446.1 seconds; its
 9,000-second allowance gives 2.61 times that measurement. The two withdrawn
 payload tasks share a 320-minute job: 240 minutes of task allowances plus

@@ -1,0 +1,5 @@
+{
+  "local-l1d-stream-free-bmc-remerge": {
+    "description": "Pinned-container runner invocations on merged head a13be3c39: coh_l1d_stream_free_bmc passed in 7623s SBY / 7625.81s wall (7626s), and coh_l1d_stream_bmc solver returned DONE (PASS, rc=0) in 3294.61s wall (3295s)."
+  }
+}
