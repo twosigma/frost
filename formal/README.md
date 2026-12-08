@@ -2834,7 +2834,12 @@ cycles, which clears arbitrary memory history.
    macro names and replacement tokens in command order. Persistent definitions
    and read-local definitions are tied to their positions in the source reads
    and design scopes. Bare defines and defines with replacement tokens have
-   distinct entries. The HDL sources supply any defaults.
+   distinct entries. The HDL sources supply any defaults. Because
+   `tests/formal_define_inputs.json` records preprocessor macros rather than
+   `-G` or `chparam` parameter overrides, parameter-only variants such as
+   `coh_home_control_ultra_fast_d_bmc` (`-GULTRA=1`, `-GPREFETCH_RESERVE=0`,
+   versus plain `coh_home_control_fast_d_bmc`) pin their `-G` parameters via
+   fast tests in `tests/test_run_formal.py`.
 
    After an intentional change to a task's macro inputs, run the declaration
    update from the repository root.
