@@ -2263,7 +2263,7 @@ jobs:
           - shard: Store boundary intervening other value early 0b
             budget_convention: measured
             pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a1b
-            timeout_minutes: 125
+            timeout_minutes: 215
           - shard: Store boundary intervening other value early 1
             budget_convention: measured
             pytest_filter: coherence_store_boundary_bmc_intervening_other_value_w0a2
@@ -2308,13 +2308,17 @@ jobs:
             budget_convention: measured
             pytest_filter: coherence_store_boundary and amo and fatal
             timeout_minutes: 150
-          # The AMO owner check (55 minutes) and the four AMO covers (40 minutes
-          # each) total 215 minutes within a 240-minute job.
-          - shard: Store boundary AMO checks
+          # The AMO owner check (180 minutes) runs in its own 195-minute job
+          # with ten minutes of setup reserve, while the four AMO covers stay
+          # grouped in their own 200-minute job.
+          - shard: Store boundary AMO owner
             budget_convention: measured
-            pytest_filter: >-
-              coherence_store_boundary and amo and (owner or cover)
-            timeout_minutes: 240
+            pytest_filter: coherence_store_boundary and amo and owner
+            timeout_minutes: 195
+          - shard: Store boundary AMO covers
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary and amo and cover
+            timeout_minutes: 200
           # SC (a 100-minute allowance) and the load, old-order, four-record
           # cover and edge tasks. The job's limit leaves room for the whole
           # selection to run about 2.3 times as long as it did before

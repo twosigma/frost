@@ -108,7 +108,7 @@ bmc_intervening_same_value_w0b: timeout 4200
 bmc_intervening_same_value_w0c: timeout 2700
 bmc_intervening_same_value_w1: timeout 6600
 bmc_intervening_other_value_w0a1a: timeout 14400
-bmc_intervening_other_value_w0a1b: timeout 6600
+bmc_intervening_other_value_w0a1b: timeout 12000
 bmc_intervening_other_value_w0a2: timeout 12000
 bmc_intervening_other_value_w0b: timeout 11400
 bmc_intervening_other_value_w1: timeout 11400
@@ -120,7 +120,7 @@ bmc_amo_other: timeout 14400
 bmc_amo_other_home_state: timeout 1080
 bmc_amo_other_home_id: timeout 16200
 bmc_amo_other_c2b: timeout 12000
-bmc_amo_same_owner: timeout 5280
+bmc_amo_same_owner: timeout 10800
 bmc_amo_same_fatal: timeout 3900
 bmc_amo_other_fatal: timeout 8160
 bmc_load_same_probe_launch: timeout 8580

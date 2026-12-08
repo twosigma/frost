@@ -549,7 +549,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_intervening_other_flow_w1` | 7,800 / 130 |
 | `coherence_store_boundary` | `bmc_intervening_same_value_w0a`, `bmc_intervening_same_value_w0b`, `bmc_intervening_same_value_w1` | 4,800 / 4,200 / 6,600 |
 | `coherence_store_boundary` | `bmc_intervening_same_value_w0c` | 2,700 / 45 |
-| `coherence_store_boundary` | `bmc_intervening_other_value_w0a1a`, `bmc_intervening_other_value_w0a1b`, `bmc_intervening_other_value_w0a2` | 14,400 / 6,600 / 12,000 |
+| `coherence_store_boundary` | `bmc_intervening_other_value_w0a1a`, `bmc_intervening_other_value_w0a1b`, `bmc_intervening_other_value_w0a2` | 14,400 / 12,000 / 12,000 |
 | `coherence_store_boundary` | `bmc_intervening_other_value_w0b` | 11,400 / 190 |
 | `coherence_store_boundary` | `bmc_intervening_other_value_w1` | 11,400 / 190 |
 | `coherence_store_boundary` | `bmc_load_same` | 4,020 / 67 |
@@ -559,7 +559,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 12,000 / 200 |
 | `coherence_store_boundary` | `bmc_amo_other_home_state` | 1,080 / 18 |
 | `coherence_store_boundary` | `bmc_amo_other_home_id` | 16,200 / 270 |
-| `coherence_store_boundary` | `bmc_amo_same_owner` | 5,280 / 88 |
+| `coherence_store_boundary` | `bmc_amo_same_owner` | 10,800 / 180 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,900 / 65 |
 | `coherence_store_boundary` | `bmc_amo_other_fatal` | 8,160 / 136 |
 | `coherence_store_boundary` | `bmc_load_same_probe_launch` | 8,580 / 143 |
