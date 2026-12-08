@@ -23,8 +23,8 @@ module x3_frost #(
     parameter int unsigned CPU_CLK_DIV = 1,
 
     // Profiling counters (build.py --perf-counters exports FROST_PERF_COUNTERS
-    // and synthesis passes it as a generic): 1 includes them. build.py's
-    // default is 0 at full rate and 1 in divided-clock builds.
+    // and synthesis passes it as a generic): 1 includes them; build.py's
+    // default is 0 at every clock divider.
     parameter int unsigned PERF_COUNTERS = 0,
     // Number of 32-byte Normal-memory instruction-cache lines.
     parameter int unsigned NORMAL_FETCH_LINES = 256
