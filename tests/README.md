@@ -1535,7 +1535,7 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 74 (28/26/20). The earlier single-warmup schema-2 counts
+the list now retains 75 (28/26/21). The earlier single-warmup schema-2 counts
 are superseded while preserving full workload coverage. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 against that baseline. No new workload may

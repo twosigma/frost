@@ -61,10 +61,9 @@ snapshot (`96` losses on main: `36`, `31` and `29` by VLEN). The
 same change.
 With the vector floating-point datapath and the vector memory changes
 (overlapped admission, load-to-store forwarding, and pipelined sector
-production with streaming store gather), the current set retains 74 entries
-(`28/26/20` by VLEN), having additionally dropped `memset_256` at VLEN 128 and
-`saxpy_f32_n64` at VLEN 512 beyond the prior vector floating-point and integer
-recoveries.
+production with streaming store gather), the current set retains 75 entries
+(`28/26/21` by VLEN), having additionally dropped `memset_256` at VLEN 128
+beyond the prior vector floating-point and integer recoveries.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical

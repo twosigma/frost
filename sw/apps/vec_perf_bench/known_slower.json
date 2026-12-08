@@ -72,6 +72,7 @@
     "max_i32_n64",
     "memcpy_m1_word_256",
     "popcount_u64_n64",
+    "saxpy_f32_n64",
     "strchr_last_255",
     "strchr_miss_255",
     "strcpy_255",
