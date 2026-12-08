@@ -1,0 +1,58 @@
+# FP software shape methods
+
+Two FP software methods serve as the vector implementations (`gemm_v` and
+`softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in
+`vec_perf_bench`, and both beat scalar at VLEN 128, 256 and 512. The scalar
+functions (`gemm_s` and `softmax_s`) and the original symbol layout are
+unchanged; the replacement vector implementations live in `.vstr_early.fp`
+inside `.text.vdot_acc2`.
+
+- **Four-row tiled GEMM (`gemm_f32_tile4`)**: tiles four rows of `C` together,
+  reading each `B` slice once across four independent FMAs per `k` step while
+  retaining the exact `k = 0..7` FMA order for each output. It scales LMUL to
+  `e32, m2` at VLEN 128 (`vlenb < 32`) so all eight columns fit in one vector
+  strip, and uses `e32, m1` at VLEN 256 and 512.
+- **Grouped hoisted softmax (`softmax_f32_group16`, `softmax_f32_group16_n64`)**:
+  hoists the five reusable Horner polynomial constants outside the exponential
+  loop over a 16-element logical strip (`e32, m4` at VLEN 128, `e32, m2` at
+  VLEN 256, and `e32, m1` at VLEN 512), keeping the five coefficient groups,
+  `x`, and `y` within 28 vector registers at `m4` alongside separate `m1`
+  reduction seeds and initializing constants at the full 16-element strip so
+  tail strips cannot overwrite them.
+
+Measurements were taken with the warmed schema-3 method in cached DDR
+(latency 80, zero jitter/reordering, seed 1, zero initialization).
+
+## Companion `vec_perf_bench_shapes` (strict scalar gate, 0 exceptions)
+
+Both companion methods (`gemm_f32_8x8x8_tile4` and
+`softmax_poly6_f32_n64_group16`) strictly beat their same-run scalar
+references at VLEN 128, 256, and 512 with zero exceptions.
+
+All three widths pass 1,025 numerical checks (`<<PASS>>` printed):
+`gemm_f32_tile4` matches `gemm_s` bit-exactly across all five rounding modes and
+subnormal/exceptional inputs; `softmax_f32_group16` and
+`softmax_f32_group16_n64` stay within `1e-5 * (1 + abs(ref))` across all five
+rounding modes, NaN/infinity inputs, lengths `0/1/3/17/63/64/65`, and
+leading/tail destination guards.
+
+## Existing `vec_perf_bench` (updated `gemm_v` and `softmax_v`)
+
+Both `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` strictly beat scalar at VLEN
+128, 256, and 512. All three widths of `vec_perf_bench` pass all 81 `PAIR`
+and 79 `VARIANT` checks, with `known_slower.json` holding 71 entries (`27`,
+`24`, and `20` at VLEN 128, 256, and 512) and no entry for `gemm_f32_8x8x8` or
+`softmax_poly6_f32_n64`.
+
+Container elapsed durations and CI shard allowances (at least 2.2x measured,
+total shard plan below 80% of 240-minute timeout and within the 8,000-second
+ordinary planning limit):
+
+| CI case | Measured seconds | Allowance seconds |
+| --- | ---: | ---: |
+| `vec_perf_bench_v128` | 886 (fresh build) | 1980 |
+| `vec_perf_bench_v256` | 1066 (fresh build) | 2346 |
+| `vec_perf_bench_v512` | 1208 (fresh build) | 2700 |
+| `vec_perf_bench_shapes_v128` | 401 (fresh build) | 2700 |
+| `vec_perf_bench_shapes_v256` | 434 (fresh build) | 2760 |
+| `vec_perf_bench_shapes_v512` | 521 (fresh build) | 3240 |
