@@ -44,14 +44,14 @@ and 79 `VARIANT` checks, with `known_slower.json` holding 71 entries (`27`,
 `24`, and `20` at VLEN 128, 256, and 512) and no entry for `gemm_f32_8x8x8` or
 `softmax_poly6_f32_n64`.
 
-Container elapsed durations from fresh-build local runs and CI shard case
-allowances (at least 2.2x measured; each job adds 500 seconds of overhead,
-keeping every shard plan below 80% of its 240-minute timeout and within the
-8,000-second ordinary planning limit—7,526 seconds total across the three
-`vec_perf_bench_v*` widths). In CI, `build-sim-models` builds (or restores from
-cache) each width's 4-thread Verilator model once and both `Vector programs,
-scalar comparisons` and the corresponding `FP software shapes` shard download it
-rather than building locally:
+Container elapsed durations come from fresh-build local runs, and each case
+allowance reserves at least 2.2 times the measured duration. Each job adds
+500 seconds of overhead, keeping every shard plan below 80% of its 240-minute
+timeout and within the 8,000-second ordinary planning limit, with 7,526 seconds
+for the three `vec_perf_bench_v*` widths together. In CI, `build-sim-models`
+builds or restores each width's 4-thread Verilator model once, and both
+`Vector programs, scalar comparisons` and the corresponding `FP software shapes`
+shard download it rather than building locally:
 
 | CI case | Measured seconds | Allowance seconds |
 | --- | ---: | ---: |
