@@ -2604,7 +2604,7 @@ async def service_counter_windows(dut: Any) -> None:
     b.before_edge.append(before)
     b.observers.append(after)
     b.write_delay = 400
-    lines = [0x80000000 + i * 4 * b.line for i in range(8)]
+    lines = [0x80000000 + i * b.conflict_stride for i in range(8)]
     for address in lines[:4]:
         await b.finish(await b.start(8, address, 0x1234, 0xF))
     await b.read(lines[4])
@@ -2669,7 +2669,7 @@ async def service_counter_clean_recall(dut: Any) -> None:
         return
     b = Home(dut)
     await b.reset()
-    lines = [0x80000000 + i * 4 * b.line for i in range(5)]
+    lines = [0x80000000 + i * b.conflict_stride for i in range(5)]
     for address in lines[:4]:
         await b.read(address)
         b.private[address] = (2, b.expected(address))

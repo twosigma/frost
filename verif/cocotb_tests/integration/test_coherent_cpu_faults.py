@@ -27,6 +27,7 @@ from cocotb_tests.integration.test_cpu_top import (
     store,
     trap_program,
 )
+from cocotb_tests.cache.l2_index import l2_alias, l2_set
 from cocotb_tests.cache.test_coherence_home import unpack
 
 
@@ -89,6 +90,22 @@ def literal(register: int, value: int) -> list[int]:
                 (chunk << 20) | (register << 15) | (6 << 12) | (register << 7) | 0x13
             )
     return result
+
+
+def l2_conflict_offset(dut: Any, address: int) -> int:
+    """Return a positive 12-bit offset whose address shares the hashed L2 set."""
+    cache_bytes = int(dut.L2_CACHE_BYTES.value)
+    ways = int(dut.L2_WAYS.value)
+    line_bytes = int(dut.L2_LINE_BYTES.value)
+    stride = cache_bytes // ways
+    candidate = l2_alias(address, address + stride, cache_bytes, ways, line_bytes)
+    assert candidate != address
+    assert l2_set(candidate, cache_bytes, ways, line_bytes) == l2_set(
+        address, cache_bytes, ways, line_bytes
+    )
+    offset = candidate - address
+    assert 0 < offset < 2048
+    return offset
 
 
 @cocotb.test()
@@ -192,6 +209,7 @@ async def sc_refill_fault_preserves_virtual_address(dut: Any) -> None:
     for translated in (False, True):
         s = System(dut)
         physical = 0x80000000
+        conflict = l2_conflict_offset(dut, physical)
         virtual = 0x200000 if translated else physical
         body = []
         if translated:
@@ -209,7 +227,7 @@ async def sc_refill_fault_preserves_virtual_address(dut: Any) -> None:
         # follows the LR's even when the L1D has several misses in flight.
         body += [(5 << 20) | (5 << 15) | (4 << 12) | (10 << 7) | 0x33]
         body += [(4 << 20) | (10 << 15) | (10 << 7) | 0x33]
-        body += [load(8, 10, 128, 3)]
+        body += [load(8, 10, conflict, 3)]
         fault_index = len(body)
         body += [(3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F]
         assert len(body) < 56
@@ -249,9 +267,10 @@ async def debug_halt_waits_for_selected_sc(dut: Any) -> None:
     """Check delayed SC ownership and exact write completion before debug entry."""
     s = System(dut)
     address = 0x80000000
+    conflict = l2_conflict_offset(dut, address)
     body = literal(4, address) + [addi(7, 0, 99)]
     body += [(2 << 27) | (4 << 15) | (3 << 12) | (5 << 7) | 0x2F]
-    body += [load(8, 4, 128, 3)]
+    body += [load(8, 4, conflict, 3)]
     body += [(3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F]
     s.program(body + [0x0000006F])
     s.memory[address] = 123
@@ -474,11 +493,12 @@ async def reset_drains_victim_before_id_reuse(dut: Any) -> None:
     """Drain an outstanding victim response across reset before its ID is reused."""
     s = System(dut)
     address = 0x80000000
+    conflict = l2_conflict_offset(dut, address)
 
     def program(first: int, second: int, marker: int = 0x28) -> None:
         """Dirty two lines that conflict in the shared array."""
         body = literal(4, address) + [addi(7, 0, first), addi(8, 0, second)]
-        body += [store(7, 4, 0, 3), store(8, 4, 128, 3), 0x400005B7]
+        body += [store(7, 4, 0, 3), store(8, 4, conflict, 3), 0x400005B7]
         body += [store(8, 11, marker, 3), 0x0000006F]
         s.program(body)
 
@@ -550,7 +570,7 @@ async def reset_drains_victim_before_id_reuse(dut: Any) -> None:
     s.before_edge = None
     assert await s.until_write(0x40000028) == 0x88
     assert await s.dma(address) & ((1 << 64) - 1) == 0x77
-    assert await s.dma(address + 128) & ((1 << 64) - 1) == 0x88
+    assert await s.dma(address + conflict) & ((1 << 64) - 1) == 0x88
 
 
 @cocotb.test()

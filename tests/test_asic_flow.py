@@ -170,11 +170,15 @@ def _asic_steps(job: str) -> dict[str, dict[str, object]]:
 
 
 def test_asic_workflow_triggers_and_concurrency() -> None:
-    """Pushes to main, the run-asic label, and manual runs; no run cancels main's."""
+    """Completed main CI runs, run-asic PRs, and manual runs; no run cancels main's."""
     workflow = _asic_workflow()
     # PyYAML reads the "on" key as True.
     assert workflow[True] == {
-        "push": {"branches": ["main"]},
+        "workflow_run": {
+            "workflows": ["CI"],
+            "types": ["completed"],
+            "branches": ["main"],
+        },
         "pull_request": {"branches": ["main"], "types": ["labeled"]},
         "workflow_dispatch": None,
     }
@@ -183,16 +187,38 @@ def test_asic_workflow_triggers_and_concurrency() -> None:
             "${{ github.workflow }}-${{ github.event.pull_request.number || "
             "github.ref }}${{ github.event.action == 'labeled' && "
             "github.event.label.name != 'run-asic' && '-label' || '' }}"
+            "${{ github.event_name == 'workflow_run' && "
+            "(github.event.workflow_run.conclusion == 'cancelled' || "
+            "github.event.workflow_run.event == 'pull_request') && "
+            "format('-skip-{0}', github.run_id) || '' }}"
         ),
         "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
     }
     assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, dict)
+    gate_if = str(jobs["gate"]["if"])
+    assert "github.event_name != 'workflow_run'" in gate_if
+    assert "github.event.workflow_run.conclusion != 'cancelled'" in gate_if
+    assert "github.event.workflow_run.event != 'pull_request'" in gate_if
+    expected_ref = (
+        "${{ github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.head_sha || '' }}"
+    )
+    for job_name in ("build-docker", "asic-flow-synth"):
+        checkouts = [
+            step
+            for step in jobs[job_name]["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert len(checkouts) == 1
+        assert checkouts[0]["with"]["ref"] == expected_ref
 
 
 @pytest.mark.parametrize(
     ("event", "added", "labeled", "runs"),
     [
-        ("push", "", "false", "true"),
+        ("workflow_run", "", "false", "true"),
         ("workflow_dispatch", "", "false", "true"),
         ("pull_request", "run-asic", "true", "true"),
         ("pull_request", "documentation", "true", "false"),

@@ -959,8 +959,10 @@ module fetch_provider #(
   end
 `endif
 
-  // Request presentation: the window's own line (parity of L) first, then
-  // the following line. One request per cycle on the port.
+  // Request presentation: prefer the engine matching fill_line0's parity
+  // (normally the demand line; after a borrow, that engine holds the
+  // unrelated fill and is still presented first if unsent). One request per
+  // cycle on the port.
   logic [1:0] req_pending;
   logic req_sel;
   assign req_pending       = fill_busy_q & ~fill_sent_q;
@@ -1348,12 +1350,25 @@ module fetch_provider #(
   end
 
   // Grouped writes must match a whole-slot reference after the first write;
-  // every group's busy and discard copies must match the engine.
+  // every group's busy and discard copies must match the engine. Track fills
+  // outstanding at invalidation independently of fill_discard_q.
   logic [1:0][ShadowPayloadBits-1:0] f_slot_ref;
   logic [1:0] f_slot_ref_valid = 2'b00;
+  logic [1:0] f_shadow_discard_q;
   always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_shadow_discard_q <= 2'b00;
+    end else begin
+      for (int p = 0; p < 2; p++) begin
+        if (fill_busy_q[p] && resp_for_slot[p])
+          f_shadow_discard_q[p] <= 1'b0;
+        else if (i_invalidate && fill_busy_q[p])
+          f_shadow_discard_q[p] <= 1'b1;
+      end
+    end
     for (int p = 0; p < 2; p++) begin
-      if (!i_rst && fill_busy_q[p] && resp_for_slot[p] && !fill_discard_q[p] && !i_invalidate) begin
+      if (!i_rst && fill_busy_q[p] && resp_for_slot[p] &&
+          !f_shadow_discard_q[p] && !i_invalidate) begin
         f_slot_ref[p] <= {fill_line_q[p], i_line_resp_rdata, fill_sideband};
         f_slot_ref_valid[p] <= 1'b1;
       end
@@ -1368,6 +1383,8 @@ module fetch_provider #(
           assert ({slot_line_q[p], slot_data_q[p], slot_sb_q[p]} == f_slot_ref[p]);
       end
     end
+    if (f_shadow_past_valid)
+      assert (fill_discard_q == f_shadow_discard_q);
   end
 `endif
 
@@ -1378,6 +1395,7 @@ module fetch_provider #(
   logic f_direct_past_valid = 1'b0;
   logic f_direct_ref_valid;
   logic f_direct_ref_written = 1'b0;
+  logic [1:0] f_direct_discard_q;
   logic [LineAddrBits+LineBits+LineSbBits-1:0] f_direct_ref_payload;
   logic [LineBits-1:0] f_direct_entry_data;
   logic [LineSbBits-1:0] f_direct_entry_sb;
@@ -1399,16 +1417,27 @@ module fetch_provider #(
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
     end
+    if (i_rst) begin
+      f_direct_discard_q <= 2'b00;
+    end else begin
+      for (int p = 0; p < 2; p++) begin
+        if (fill_busy_q[p] && resp_for_slot[p])
+          f_direct_discard_q[p] <= 1'b0;
+        else if (i_invalidate && fill_busy_q[p])
+          f_direct_discard_q[p] <= 1'b1;
+      end
+    end
     if (i_rst || i_invalidate) begin
       f_direct_ref_valid <= 1'b0;
     end else if (i_line_resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
-        !fill_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error) &&
+        !f_direct_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error) &&
         fill_line_q[resp_slot][DirectIndexBits-1:0] == f_direct_index) begin
       f_direct_ref_valid   <= 1'b1;
       f_direct_ref_written <= 1'b1;
       f_direct_ref_payload <= {fill_line_q[resp_slot], i_line_resp_rdata, fill_sideband};
     end
     if (f_direct_past_valid) begin
+      assert (fill_discard_q == f_direct_discard_q);
       if (i_retarget || i_invalidate) begin
         assert (want_fill == '0);
         assert (copy_now == '0);
@@ -1688,6 +1717,14 @@ module fetch_provider #(
       end
     end
   end
+  logic [1:0] f_borrowed_q;
+  always_ff @(posedge i_clk) begin
+    for (int e = 0; e < 2; e++) begin
+      if (i_rst) f_borrowed_q[e] <= 1'b0;
+      else if (!fill_busy_q[e] && want_fill[e])
+        f_borrowed_q[e] <= borrow_demand && (fill_line0[0] != 1'(e));
+    end
+  end
   logic f_error_past_valid = 1'b0;
   always_ff @(posedge i_clk) begin
     f_error_past_valid <= 1'b1;
@@ -1701,6 +1738,17 @@ module fetch_provider #(
               f_direct_error_line[win_line0[0]] == win_line0));
       assert (error_present1 == (!retarget_now && f_direct_error_valid[win_line1[0]] &&
               f_direct_error_line[win_line1[0]] == win_line1));
+    end
+    if (f_error_past_valid) begin
+      if (DIRECT_LOOKUP) begin
+        cover (!i_rst && borrow_demand);
+        cover (!i_rst && !i_invalidate && !fill_discard_q[0] &&
+               resp_for_slot[0] && i_line_resp_error &&
+               f_fill_owned[0] && f_borrowed_q[0]);
+        cover (!i_rst && !i_invalidate && !fill_discard_q[1] &&
+               resp_for_slot[1] && i_line_resp_error &&
+               f_fill_owned[1] && f_borrowed_q[1]);
+      end
     end
     for (int p = 0; p < 2; p++) begin
       if (f_error_past_valid) begin

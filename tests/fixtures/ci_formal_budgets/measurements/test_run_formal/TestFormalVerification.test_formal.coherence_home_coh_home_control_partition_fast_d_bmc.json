@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_fast_d_bmc]": {
     "seconds": 949.46,
-    "source": "local-home-fast-d-followups"
+    "source": "local-home-fast-d-followups",
+    "memory_peak_bytes": 772386816,
+    "observations": [
+      {
+        "seconds": 476.73,
+        "source": "local-home-fast-d-covers",
+        "memory_peak_bytes": 772386816
+      }
+    ]
   }
 }

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_fast_d_cover]": {
+    "seconds": 15.3,
+    "source": "local-home-fast-d-covers",
+    "memory_peak_bytes": 623267840
+  }
+}

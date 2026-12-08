@@ -1,0 +1,12 @@
+{
+  "local-home-fast-d-covers": {
+    "description": "Successful complete runner invocations of the fast-D home control 64-byte and partitioned covers, the UltraRAM fast-D BMC, and memory-peak re-runs of the 64-byte and partitioned fast-D BMCs in the pinned frost image on 2026-12-07, with no reuse markers and at most two containers running concurrently; elapsed time includes invocation startup and artifact validation, and memory_peak_bytes records container cgroup memory.peak.",
+    "sby_sha256": {
+      "coh_home_control64_fast_d_bmc": "dcfae4242b31665c5b4eae10daf1536103f8da5bc205b50e4fe58fdcedc93356",
+      "coh_home_control64_fast_d_cover": "dcfae4242b31665c5b4eae10daf1536103f8da5bc205b50e4fe58fdcedc93356",
+      "coh_home_control_partition_fast_d_bmc": "dcfae4242b31665c5b4eae10daf1536103f8da5bc205b50e4fe58fdcedc93356",
+      "coh_home_control_partition_fast_d_cover": "dcfae4242b31665c5b4eae10daf1536103f8da5bc205b50e4fe58fdcedc93356",
+      "coh_home_control_ultra_fast_d_bmc": "dcfae4242b31665c5b4eae10daf1536103f8da5bc205b50e4fe58fdcedc93356"
+    }
+  }
+}

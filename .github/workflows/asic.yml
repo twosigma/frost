@@ -15,7 +15,12 @@
 name: ASIC Flow
 
 on:
-  push:
+  # Run on main after the CI workflow finishes (whether it passed or failed,
+  # but not when it was cancelled), so ASIC synthesis does not compete with
+  # main CI for runners.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   # A pull request starts no run by itself. Adding the run-asic label to it
   # starts one run of synthesis and floorplanning on the commit that merges
@@ -33,18 +38,22 @@ permissions:
   contents: read
 
 # Synthesis and floorplanning take several hours, longer than the gap
-# between pushes to main, so a newer push must not cancel them. On main, a
-# started run finishes; the most recently queued run waits behind it, and
+# between completed main CI runs, so a newer run must not cancel them. On
+# main, a started run finishes; the most recently queued run waits behind it, and
 # GitHub keeps only one pending run per group, so a run still pending when
-# another run is queued is canceled in its favor. A pull request keeps one
-# run, on purpose: adding run-asic again cancels the run in progress that an
-# earlier labeling started, and the new run takes its place. Adding some
-# other label starts a run in a group of its own, so it does not cancel the
-# pull request's run.
+# another run is queued is canceled in its favor. Cancelled CI runs use a
+# separate group so they skip without displacing a waiting main run. A pull
+# request keeps one run, on purpose: adding run-asic again cancels the run in
+# progress that an earlier labeling started, and the new run takes its place.
+# Adding some other label starts a run in a group of its own, so it does not
+# cancel the pull request's run.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
-    github.event.action == 'labeled' && github.event.label.name != 'run-asic' && '-label' || '' }}
+    github.event.action == 'labeled' && github.event.label.name != 'run-asic' && '-label' || '' }}${{
+    github.event_name == 'workflow_run' &&
+    (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.event == 'pull_request') &&
+    format('-skip-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -56,10 +65,15 @@ env:
 jobs:
   # A pull request's run does the flow only when the label that started it is
   # run-asic. The image build depends on this job's output and the flow's job
-  # depends on the image build, so they are skipped with it. Pushes to main
-  # and manual runs always run synthesis and floorplanning.
+  # depends on the image build, so they are skipped with it. Main runs after
+  # completed (non-cancelled) CI runs and manual runs always run synthesis and
+  # floorplanning.
   gate:
     name: Select jobs (ASIC Flow)
+    if: >-
+      ${{ github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request') }}
     runs-on: ubuntu-26.04
     outputs:
       run: ${{ steps.select.outputs.run }}
@@ -92,6 +106,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
@@ -155,6 +171,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         timeout-minutes: 5
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
       - name: Free disk space
         timeout-minutes: 10
