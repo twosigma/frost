@@ -3220,10 +3220,9 @@ module coherence_l1d #(
   // registers, so a bypassed stage-3 hit is never selected by the controller.
   assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
-  // While a buffered store is known to miss or all four records are occupied,
-  // let an offered load and its tag check finish before selecting a redundant
-  // controller lookup. A refused offer or a hit-port miss remains queued for
-  // ordinary selection. Otherwise, selection can overlap an early shadow lookup.
+  // Defer early shadow lookups for an offered load and its tag check when all
+  // four store records are occupied, or during a store miss while hit-path
+  // confidence is high; refused offers and hit-port misses stay queued.
   // Mirror store-count occupancy into dedicated 1-bit flops so read selection
   // stays off store_buffer's high-fanout counter net.
   logic [2:0] path_store_count_next;
@@ -3247,11 +3246,10 @@ module coherence_l1d #(
       p_path_store_occ_mirror :
       assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
 `endif
-  // Track recent hit-path hit rate so store-miss load deferral only pauses
-  // early controller lookups while loads are hitting on the hit port.
-  // Streaming miss bursts decay confidence quickly (-3 per miss) and restore
-  // early shadow lookups, while hit bursts (+1 per hit) keep hits off the
-  // controller. Full store-buffer deferral remains unconditional.
+  // Track recent hit-path hit rate so store-miss deferral pauses early shadow
+  // lookups only while loads are hitting on the hit port. Misses decay
+  // confidence quickly (-3) to restore shadow lookups; hits rebuild it (+1).
+  // Full store-buffer deferral remains unconditional.
   logic [2:0] path_hit_conf_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) path_hit_conf_q <= 3'd7;
@@ -3338,6 +3336,8 @@ module coherence_l1d #(
       c_path_block_refusal : cover (path_req_q && path_blocked);
       c_path_probe_refusal : cover (path_req_q && probe_valid_q);
       c_path_array_refusal : cover (path_offer && !path_ready);
+      c_path_low_conf_shadow : cover (active && pending_miss_q &&
+          !path_hit_conf_q[2] && shadow_now);
     end
   end
 `endif

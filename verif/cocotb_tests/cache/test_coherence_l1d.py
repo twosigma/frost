@@ -1691,8 +1691,8 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
     await b.tick(4)
     assert b.get("path_hit_conf_q") == 7
 
-    # Two cold hit-path misses decay confidence 7 -> 4 -> 1 (< 4).
-    for idx in range(2):
+    # Three cold hit-path misses decay confidence 7 -> 4 -> 1 -> 0 (floor).
+    for idx, expected_conf in ((0, 4), (1, 1), (2, 0)):
         cold = base + 32 * (idx + 1)
         await b.set(i_read_valid=1, i_read_id=idx, i_address=cold, i_read_ready=1)
         await b.tick()
@@ -1727,7 +1727,7 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
         await b.tick()
         await b.set(i_u_valid=0)
         await b.wait("phase_q", 0)
-    assert b.get("path_hit_conf_q") == 1
+        assert b.get("path_hit_conf_q") == expected_conf
 
     # Hold a store miss; low confidence leaves early shadow lookups active.
     missing_store = base + 128
@@ -1753,10 +1753,10 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
         assert b.get("o_d_valid") and b.get("o_d") == demand
         await b.tick()
     assert saw_shadow and got_read
-    assert b.get("path_hit_conf_q") == 2
+    assert b.get("path_hit_conf_q") == 1
 
-    # Two more hit-path hits rebuild confidence 2 -> 3 -> 4 (>= 4).
-    for slot in (3, 4):
+    # Three more hit-path hits rebuild confidence 1 -> 2 -> 3 -> 4 (>= 4).
+    for slot in (3, 4, 5):
         await b.set(i_read_valid=1, i_read_id=slot, i_address=base + 8, i_read_ready=1)
         await b.tick()
         await b.set(i_read_valid=0)

@@ -485,8 +485,8 @@ multigrant: select -assert-count 14 t:$check r:FLAVOR=assert %i
 # other grant checks. Its four cases guard only this assertion by grant_ep_q:
 # MISSES=3 gives EpBits=2, so 0..3 exhaust its values, including the padded
 # index. No case constrains an input or assumes another case's result.
-# All five BMCs retain depth 40 and all twelve original covers.
-multigrant: select -assert-count 12 t:$check r:FLAVOR=cover %i
+# All five BMCs retain depth 40 and all thirteen covers.
+multigrant: select -assert-count 13 t:$check r:FLAVOR=cover %i
 grantcontrol: chformal -assert -remove c:p_grant_keeps_modified
 grantcontrol: select -assert-count 13 t:$check r:FLAVOR=assert %i
 grantmodified: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_keeps_modified %d
@@ -575,10 +575,10 @@ putselect: select -assert-count 1 t:$check r:FLAVOR=assert %i
 # The scripted store covers issue one load, which the hit path cannot take;
 # the hit-path covers run with free inputs and only the interface assumptions.
 covers: chformal -cover -remove c:c_path_*
-pathcovers: select -assert-count 6 c:c_path_*
+pathcovers: select -assert-count 7 c:c_path_*
 pathcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_path_* %d
 pathcovers: chformal -assert -remove
-pathcovers: select -assert-count 6 t:$check r:FLAVOR=cover %i
+pathcovers: select -assert-count 7 t:$check r:FLAVOR=cover %i
 streamcovers: select -assert-count 4 c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit
 streamcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit %u %u %u %d
 streamcovers: select -assert-count 4 t:$check r:FLAVOR=cover %i

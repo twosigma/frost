@@ -16930,7 +16930,7 @@ def test_l1d_multi_partitions_complete() -> None:
     # Compare its common fourteen-assertion selection with the other groups.
     grant_script = configs["coh_l1d_multi_grant_bmc"]["[script]"]
     for command in (
-        "select -assert-count 12 t:$check r:FLAVOR=cover %i",
+        "select -assert-count 13 t:$check r:FLAVOR=cover %i",
         "chformal -assert -remove c:p_grant_keeps_modified",
         "select -assert-count 13 t:$check r:FLAVOR=assert %i",
     ):
@@ -18326,7 +18326,7 @@ def test_l1d_grant_cases_complete() -> None:
     common = [line for line in control["[script]"] if line not in control_only]
     assert control_only.issubset(control["[script]"])
     assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in common
-    assert "select -assert-count 12 t:$check r:FLAVOR=cover %i" in common
+    assert "select -assert-count 13 t:$check r:FLAVOR=cover %i" in common
     assert (
         "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d"
     ) in common

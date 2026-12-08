@@ -75,7 +75,7 @@
       },
       "assertions": 219,
       "assumptions": 33,
-      "covers": 12,
+      "covers": 13,
       "groups": {
         "coh_l1d_control_ownership_bmc": 37,
         "coh_l1d_control_grants_bmc": 41,
@@ -350,6 +350,7 @@
           "coherence_l1d/c_path_answer",
           "coherence_l1d/c_path_array_refusal",
           "coherence_l1d/c_path_block_refusal",
+          "coherence_l1d/c_path_low_conf_shadow",
           "coherence_l1d/c_path_probe_refusal",
           "coherence_l1d/c_path_shadow_miss",
           "coherence_l1d/c_path_shadow_skip"
