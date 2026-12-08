@@ -648,8 +648,10 @@ module reservation_station #(
 
   logic stage2_valid;
   logic [ReorderBufferTagWidth-1:0] stage2_rob_tag;
-  // Limit opcode fanout to the FU decode.
-  (* max_fanout = 48 *) riscv_pkg::instr_op_e stage2_op;
+  // Limit opcode fanout to the FU decode. The op and branch-op enums are
+  // two-state, so these registers start at zero (IEEE 1800 6.8). Native Yosys
+  // and Vivado ignore that implicit value; the initializers state it.
+  (* max_fanout = 48 *) riscv_pkg::instr_op_e stage2_op = riscv_pkg::instr_op_e'(0);
   logic stage2_is_divide;  // DIVIDE_ISSUE_GATE: the entry's divide bit, loaded with stage2
   logic stage2_is_sc;
   logic [FLEN-1:0] stage2_src1_value;
@@ -677,7 +679,7 @@ module reservation_station #(
   logic stage2_is_branch_class;
   logic stage2_is_jal;
   logic stage2_is_jalr;
-  riscv_pkg::branch_taken_op_e stage2_branch_op;
+  riscv_pkg::branch_taken_op_e stage2_branch_op = riscv_pkg::branch_taken_op_e'(0);
 
   // Masks select captured CDB values after stage2 when operands are not
   // captured fully resolved. Replicate mask bits for fanout.
@@ -3320,8 +3322,8 @@ module reservation_station #(
       // issue-time values (live CDB, resident, or repair); there is no
       // operand mux after these registers.
       logic [ReorderBufferTagWidth-1:0] stage2b_rob_tag;
-      // Limit port-1 opcode fanout.
-      (* max_fanout = 48 *) riscv_pkg::instr_op_e stage2b_op;
+      // Limit port-1 opcode fanout. Two-state initial values as for stage2_op.
+      (* max_fanout = 48 *) riscv_pkg::instr_op_e stage2b_op = riscv_pkg::instr_op_e'(0);
       logic [FLEN-1:0] stage2b_src1_value;
       logic [FLEN-1:0] stage2b_src2_value;
       logic [FLEN-1:0] stage2b_src3_value;
@@ -3348,7 +3350,7 @@ module reservation_station #(
       logic stage2b_is_branch_class;
       logic stage2b_is_jal;
       logic stage2b_is_jalr;
-      riscv_pkg::branch_taken_op_e stage2b_branch_op;
+      riscv_pkg::branch_taken_op_e stage2b_branch_op = riscv_pkg::branch_taken_op_e'(0);
 
       logic [ReorderBufferTagWidth-1:0] issue2_rob_tag_selected;
       logic [FLEN-1:0] issue2_src1_value_selected;
