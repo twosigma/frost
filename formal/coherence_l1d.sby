@@ -302,7 +302,7 @@ control_multi: timeout 18000
 # times: hold 1,935 s, atomic 4,367 s, store 3,146 s, acquire 3,314 s,
 # path 6,106 s, complement 3,000 s; allowances include execution margin.
 coh_l1d_multi_bmc: timeout 7740
-coh_l1d_multi_hold_bmc: timeout 4440
+coh_l1d_multi_hold_bmc: timeout 4680
 coh_l1d_multi_atomic_bmc: timeout 4200
 coh_l1d_multi_atomic_phase_bmc: timeout 13800
 coh_l1d_multi_store_bmc: timeout 11100
@@ -368,7 +368,7 @@ coh_l1d_zero_stream_upper_ep0_bmc: timeout 9000
 coh_l1d_zero_stream_upper_ep1_read_bmc: timeout 4200
 coh_l1d_zero_stream_upper_ep1_store_bmc: timeout 900
 coh_l1d_zero_stream_upper_ep1_lookahead_bmc: timeout 300
-coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 960
+coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 1260
 coh_l1d_zero_stream_upper_ep1_rest_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep2_bmc: timeout 2700
 zprogress: depth 230
@@ -407,7 +407,7 @@ controlparts: timeout 16500
 
 coh_l1d_cover: timeout 1260
 coh_l1d_perf_prove: timeout 180
-coh_l1d_zero_progress_cover: timeout 1560
+coh_l1d_zero_progress_cover: timeout 2640
 [engines]
 bufprove: abc pdr
 bufcover: smtbmc boolector

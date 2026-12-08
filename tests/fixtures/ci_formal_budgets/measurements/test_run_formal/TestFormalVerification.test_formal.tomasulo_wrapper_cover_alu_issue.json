@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover_alu_issue]": {
-    "seconds": 217.0,
+    "seconds": 223.26,
+    "source": "local-r10-formal-budget-refresh",
     "peak_bytes": 1658597376,
-    "source": "local-eight-record-peak-refresh"
+    "observations": [
+      {
+        "seconds": 217.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 1658597376
+      }
+    ]
   }
 }

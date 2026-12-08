@@ -41,10 +41,11 @@ twin_covers: depth 28
 zero32_covers: depth 40
 hit_covers: depth 32
 buffer_covers: depth 40
-owned_prove: timeout 600
+owned_prove: timeout 660
 owned_prove_32: timeout 900
+match_prove_32: timeout 240
 snapshot_prove: timeout 2400
-snapshot_prove_32: timeout 2700
+snapshot_prove_32: timeout 2820
 theorem: timeout 1200
 basic_covers: timeout 600
 twin_covers: timeout 600

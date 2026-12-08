@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_coh_hart_snapshot_bmc]": {
-    "seconds": 1073.0,
+    "seconds": 1122.09,
+    "source": "local-r10-formal-budget-refresh",
     "peak_bytes": 3081895936,
-    "source": "local-eight-record-peak-refresh"
+    "observations": [
+      {
+        "seconds": 1073.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 3081895936
+      }
+    ]
   }
 }

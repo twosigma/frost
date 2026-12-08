@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove_32]": {
-    "seconds": 1116.0,
+    "seconds": 1247.94,
+    "source": "local-r10-formal-budget-refresh",
     "peak_bytes": 798683136,
-    "source": "local-eight-record-grant-port"
+    "observations": [
+      {
+        "seconds": 1116.0,
+        "source": "local-eight-record-grant-port",
+        "peak_bytes": 798683136
+      }
+    ]
   }
 }

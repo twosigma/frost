@@ -1975,7 +1975,7 @@ jobs:
           - shard: Coherence L1D zero stream, hinted endpoint 1
             budget_convention: allowances
             pytest_filter: coh_l1d_zero_stream_upper_ep1_
-            timeout_minutes: 155
+            timeout_minutes: 160
           - shard: Coherence L1D full control
             budget_convention: allowances
             pytest_filter: coh_l1d_full_bmc
@@ -2209,7 +2209,7 @@ jobs:
               coherence_store_boundary_bmc_envelope_ or
               coherence_store_boundary_bmc_four_8rec or
               coherence_store_boundary_bmc_amo_same_8rec
-            timeout_minutes: 290
+            timeout_minutes: 300
           # The intervening-load boundary checks keep depth 140, split into
           # same/other flow (17 assertions, other split into <26, 26..47,
           # 48..69 and >=70 issue windows), same/other value (1 assertion,

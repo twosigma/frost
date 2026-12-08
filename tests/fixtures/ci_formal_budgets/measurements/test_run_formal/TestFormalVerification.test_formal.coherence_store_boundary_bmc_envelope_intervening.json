@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_envelope_intervening]": {
-    "seconds": 391.0,
-    "source": "local-ci-formal-splits"
+    "seconds": 488.04,
+    "source": "local-r10-formal-budget-refresh",
+    "observations": [
+      {
+        "seconds": 391.0,
+        "source": "local-ci-formal-splits"
+      }
+    ]
   }
 }

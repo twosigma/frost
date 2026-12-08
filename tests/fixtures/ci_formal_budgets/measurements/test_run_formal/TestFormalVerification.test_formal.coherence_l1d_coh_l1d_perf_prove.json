@@ -1,13 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_perf_prove]": {
-    "seconds": 73.89,
-    "source": "recorded-local-fetch-cache-overlap",
+    "seconds": 76.66,
+    "source": "local-r10-formal-budget-refresh",
+    "peak_bytes": 508293120,
     "observations": [
+      {
+        "seconds": 73.89,
+        "source": "recorded-local-fetch-cache-overlap",
+        "peak_bytes": 508293120
+      },
       {
         "seconds": 29.56,
         "source": "ci-46098319719"
       }
-    ],
-    "peak_bytes": 508293120
+    ]
   }
 }

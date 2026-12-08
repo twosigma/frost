@@ -1,0 +1,19 @@
+{
+  "local-r10-formal-budget-refresh": {
+    "description": "Local two-worker SBY runs (at most two proofs concurrently) on perfstream_merge4_r3 merged with origin/main (884a2c973) on 2026-12-08 for the 10 Finding-1 tasks and 27 previously un-rerun R7 MARGIN_LOW tasks.",
+    "sby_sha256": {
+      "coherence_l1d": "49c3546fef40d1fcd17e5c27a4b52178a815a5e9467de1fb0ab84f404e8c6c37",
+      "coherence_l1d_grant_line": "14f8998039da9bfe90c302fb0b2d7d764ca1725bce8459e225fba31789ee1d8e",
+      "coherence_l1d_link": "f40c87adabff8d66eadda006602e14ba75e902b56ec9fe4aed593af2b2bed58c",
+      "coherence_sc_wa": "6e1c7ce532ff9c34b09497087ce19070f978e7fe0368f7e63b585584a18ad7fe",
+      "coherence_store_boundary": "51daf9a70348131866c1e08ac66a405dac633a441d942286a68fad011352fd13",
+      "coherent_hart_cache": "6af179e96b8fa28b1768e949fcff7d6ea47035803ce813b4b1e5b6df9e9c1680",
+      "coherent_local_atomic": "4247e9d494bf1174d24ef087ee2cf4614a890f62f561078cea3979736431e657",
+      "fetch_shadow_capture": "fcd0dad8d95c81b46385ec69533f790fe58cb3e54ddc3ba9b1fe76b854264722",
+      "if_prediction_walk_past": "097d47a7807ef1dd11baa27e7f2426e5ae3f517284f57588ddb9894602e256c4",
+      "load_queue": "bfcad6ae0eb6d3b744f1d433f1e782d80942aa11dafeb01e11b728e87f140ed6",
+      "rs_payload_twin": "8525c87dd68ed5172617b2ea88358fee53d72f18cd7d013f837d1ee9112ea818",
+      "tomasulo_wrapper": "ba58593948518acdaf5b3da044645bf265cb20faee5f4dab697bcb33dd7028a1"
+    }
+  }
+}

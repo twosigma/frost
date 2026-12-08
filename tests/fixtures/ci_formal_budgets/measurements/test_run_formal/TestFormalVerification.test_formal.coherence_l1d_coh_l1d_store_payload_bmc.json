@@ -1,13 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_store_payload_bmc]": {
-    "seconds": 761.91,
-    "source": "recorded-local-fetch-cache-overlap",
+    "seconds": 561.39,
+    "source": "local-r10-formal-budget-refresh",
+    "peak_bytes": 968675328,
     "observations": [
+      {
+        "seconds": 761.91,
+        "source": "recorded-local-fetch-cache-overlap",
+        "peak_bytes": 968675328
+      },
       {
         "seconds": 554.59,
         "source": "ci-46749865194"
       }
-    ],
-    "peak_bytes": 968675328
+    ]
   }
 }

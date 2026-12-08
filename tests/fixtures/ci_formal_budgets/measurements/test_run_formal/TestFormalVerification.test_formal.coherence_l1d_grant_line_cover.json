@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_cover]": {
-    "seconds": 218.0,
+    "seconds": 198.38,
+    "source": "local-r10-formal-budget-refresh",
     "peak_bytes": 1313275904,
-    "source": "local-eight-record-grant-port"
+    "observations": [
+      {
+        "seconds": 218.0,
+        "source": "local-eight-record-grant-port",
+        "peak_bytes": 1313275904
+      }
+    ]
   }
 }

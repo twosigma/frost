@@ -223,9 +223,9 @@ buffer lemmas, which `coh_l1d_buffer_lemma_stream_prove` proves in under a
 minute, 10 minutes allowed; without them it did not finish its 31 frames in 60
 minutes on a shared host, and with them it took 28 minutes there), the upper-sector endpoint 0 and 2
 cases 150 and 45 minutes, and endpoint 1's read, store, look-ahead, prefetch and
-remaining-operation parts 70, 15, 5, 16 and 5 minutes, all at depth 31;
+remaining-operation parts 70, 15, 5, 21 and 5 minutes, all at depth 31;
 `coh_l1d_zero_stream_bmc` has 20 minutes at depth 250; and
-`coh_l1d_zero_progress_cover` and `coh_l1d_zero_request_cover` have 26 and 40
+`coh_l1d_zero_progress_cover` and `coh_l1d_zero_request_cover` have 44 and 40
 minutes at depths 230 and 250. The full-line hold cover
 (`coh_l1d_full_hold_cover`) has 20 minutes at depth 80, and the store buffer
 contract task (`coh_l1d_buffer_contract_bmc`) 18 minutes at depth 30.
@@ -269,10 +269,10 @@ each, and `coh_array4_port_bmc` has 150 minutes at depth 24. The L1D, store and
 hit-port allowances match in the SBY configurations and the runner.
 Individual SBY tasks can set shorter limits.
 
-On `a4323572d`, `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` passed in
-413.29 seconds; its 960-second allowance gives 2.32 times that measurement.
-The hinted endpoint 1 CI job allows 155 minutes: its 111 minutes of task
-allowances plus 10 minutes for setup use 78.06% of that limit. Its store
+On the merged head (`884a2c973`), `coh_l1d_zero_stream_upper_ep1_prefetch_bmc`
+passed in 545.81 seconds; its 1,260-second allowance gives 2.31 times that
+measurement. The hinted endpoint 1 CI job allows 160 minutes: its 116 minutes
+of task allowances plus 10 minutes for setup use 78.75% of that limit. Its store
 case passed in 229.43 seconds; the 900-second allowance gives 3.92 times
 that measurement. The read and endpoint 0/2 measurements below predate
 that merge and still need repeating on the merged tree.
@@ -318,7 +318,7 @@ retains its limit while losing these tasks; its selection does not grow.
 | `coh_l1d_stream_free_ep_bmc` | 470.93 | 485 | 1200 | 2.47 |
 | `coh_l1d_stream_snapshot_prove` | 259.02 | 292 | 720 | 2.47 |
 | `coh_l1d_stream_store_prove` | 220.76 | 233 | 600 | 2.58 |
-| `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` | 413.29 | 421 | 960 | 2.28 |
+| `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` | 545.81 | 546 | 1260 | 2.31 |
 
 These allowance-sized jobs include 600 seconds for setup. The store-home
 wide job contains `bmc_wide`, `bmc_wide_second` and `cover_wide`; the other
@@ -354,7 +354,7 @@ depths remain unchanged.
 | Coherence L1D free stream stores | 15000 | 15600 | 330 | 78.79% |
 | Coherence L1D free stream data | 11460 | 12060 | 255 | 78.82% |
 | Coherence L1D multi-endpoint store | 10800 | 11400 | 240 | 79.17% |
-| Coherence L1D zero stream, hinted endpoint 1 | 6660 | 7260 | 155 | 78.06% |
+| Coherence L1D zero stream, hinted endpoint 1 | 6960 | 7560 | 160 | 78.75% |
 | Coherence store home | 13800 | 14400 | 310 | 77.42% |
 | Coherence store home wide | 4800 | 5400 | 115 | 78.26% |
 | Hart maintenance | 14400 | 15000 | 345 | 72.46% |
@@ -501,7 +501,7 @@ the listed L1D store-data BMCs keep depth 40.
 
 | Target | Task | SBY and runner timeout (seconds / minutes) |
 | --- | --- | --- |
-| `coherence_l1d` | `coh_l1d_multi_hold_bmc` | 4,440 / 74 |
+| `coherence_l1d` | `coh_l1d_multi_hold_bmc` | 4,680 / 78 |
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 14,640 / 244 |
 | `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,620 / 277 |
@@ -556,7 +556,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_intervening_other_value_w1` | 11,400 / 190 |
 | `coherence_store_boundary` | `bmc_load_same` | 4,020 / 67 |
 | `coherence_store_boundary` | `bmc_amo_same` | 17,400 / 290 |
-| `coherence_store_boundary` | `bmc_amo_same_8rec` | 2,400 / 40 |
+| `coherence_store_boundary` | `bmc_amo_same_8rec` | 3,060 / 51 |
 | `coherence_store_boundary` | `bmc_amo_other` | 14,400 / 240 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 12,000 / 200 |
 | `coherence_store_boundary` | `bmc_amo_other_home_state` | 1,080 / 18 |
@@ -569,7 +569,8 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_probe_kept_other_flow` | 4,740 / 79 |
 | `coherence_store_boundary` | `bmc_probe_kept_other_value` | 13,500 / 225 |
 | `coherence_store_boundary` | `bmc_sc` | 9,780 / 163 |
-| `coherence_store_boundary` | `bmc_envelope_four`, `bmc_envelope_intervening`, `bmc_envelope_amo`, `bmc_envelope_sc` | 960 / 16 each |
+| `coherence_store_boundary` | `bmc_envelope_four`, `bmc_envelope_amo`, `bmc_envelope_sc` | 960 / 16 each |
+| `coherence_store_boundary` | `bmc_envelope_intervening` | 1,140 / 19 |
 
 Each bounded store-home case allows at least 2.2 times its measured time.
 
@@ -871,7 +872,7 @@ a 1.52 GiB peak. The task allows 1,800 seconds, more than 2.2 times either run.
 
 | Task | Measured seconds | Peak GiB | Allowance seconds |
 | --- | --- | --- | --- |
-| `owned_prove` | 272 | 0.86 | 600 |
+| `owned_prove` | 287 | 0.86 | 660 |
 | `match_prove` | 74 | 0.35 | 180 |
 | `array_prove` | 62 | 0.40 | 240 |
 | `records_prove` | 1,521 | 0.61 | 3,600 |
@@ -882,8 +883,8 @@ a 1.52 GiB peak. The task allows 1,800 seconds, more than 2.2 times either run.
 | `hit_cover` | 764 | 1.49 | 1,800 |
 | `buffer_cover` | 204 | 1.00 | 1,200 |
 | `owned_prove_32` | 230 | 0.69 | 900 |
-| `match_prove_32` | 57 | 0.34 | 180 |
-| `snapshot_prove_32` | 1,116 | 0.74 | 2,700 |
+| `match_prove_32` | 87 | 0.34 | 240 |
+| `snapshot_prove_32` | 1,248 | 0.74 | 2,820 |
 | `prove_32` | 312 | 0.61 | 1,200 |
 | `cover_32` | 210 | 1.72 | 600 |
 | `zero_cover_32` | 661 | 1.52 | 1,800 |

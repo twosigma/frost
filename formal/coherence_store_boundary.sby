@@ -115,7 +115,7 @@ bmc_intervening_other_value_w1: timeout 11400
 bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 4020
 bmc_amo_same: timeout 17400
-bmc_amo_same_8rec: timeout 2400
+bmc_amo_same_8rec: timeout 3060
 bmc_amo_other: timeout 14400
 bmc_amo_other_home_state: timeout 1080
 bmc_amo_other_home_id: timeout 16200
@@ -132,6 +132,7 @@ bmc_probe_kept_other_value: timeout 13500
 bmc_sc: timeout 9780
 bmc_envelope_four: depth 114
 envelope: timeout 960
+bmc_envelope_intervening: timeout 1140
 bmc: aigsmt boolector
 sticky: mode prove
 sticky: depth 2

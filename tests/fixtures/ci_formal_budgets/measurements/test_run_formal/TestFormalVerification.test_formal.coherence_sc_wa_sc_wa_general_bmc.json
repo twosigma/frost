@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_bmc]": {
-    "seconds": 1073.0,
+    "seconds": 918.05,
+    "source": "local-r10-formal-budget-refresh",
     "peak_bytes": 4699320320,
-    "source": "local-eight-record-grant-refresh"
+    "observations": [
+      {
+        "seconds": 1073.0,
+        "source": "local-eight-record-grant-refresh",
+        "peak_bytes": 4699320320
+      }
+    ]
   }
 }

@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_same_8rec]": {
-    "seconds": 1035.0,
-    "source": "local-ci-formal-splits"
+    "seconds": 1367.39,
+    "source": "local-r10-formal-budget-refresh",
+    "observations": [
+      {
+        "seconds": 1035.0,
+        "source": "local-ci-formal-splits"
+      }
+    ]
   }
 }
