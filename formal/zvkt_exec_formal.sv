@@ -388,6 +388,18 @@ module zvkt_exec_formal #(
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
         assert (gen_copy[0].gen_fp_slide.dut.state == gen_copy[1].gen_fp_slide.dut.state);
+        if (gen_copy[0].gen_fp_slide.dut.state != 0)
+          assert (gen_copy[0].gen_fp_slide.dut.idx_done_q ==
+                  (gen_copy[0].gen_fp_slide.dut.idx_q >= gen_copy[0].gen_fp_slide.dut.limit_q));
+        if (gen_copy[1].gen_fp_slide.dut.state != 0)
+          assert (gen_copy[1].gen_fp_slide.dut.idx_done_q ==
+                  (gen_copy[1].gen_fp_slide.dut.idx_q >= gen_copy[1].gen_fp_slide.dut.limit_q));
+        if (gen_copy[0].gen_fp_slide.dut.state != 0)
+          assert (!gen_copy[0].gen_fp_slide.dut.first_snapshot_q ||
+                  gen_copy[0].gen_fp_slide.dut.stream_q);
+        if (gen_copy[1].gen_fp_slide.dut.state != 0)
+          assert (!gen_copy[1].gen_fp_slide.dut.first_snapshot_q ||
+                  gen_copy[1].gen_fp_slide.dut.stream_q);
         if (!issued)
           assert (
               gen_copy[0].gen_fp_slide.dut.state

@@ -401,6 +401,9 @@
     "vec_fp_misc16": 18,
     "vec_fp_misc32": 19,
     "vec_fp_misc64": 19,
+    "vec_fp_overlap_reg_v128": 132,
+    "vec_fp_overlap_reg_v256": 145,
+    "vec_fp_overlap_reg_v512": 150,
     "vec_fp_overlap_v128": 179,
     "vec_fp_overlap_v256": 225,
     "vec_fp_overlap_v512": 161,
@@ -600,6 +603,9 @@
       "vec_fp_overlap_v128": 60.0,
       "vec_fp_overlap_v256": 62.0,
       "vec_fp_overlap_v512": 67.797,
+      "vec_fp_overlap_reg_v128": 41.423,
+      "vec_fp_overlap_reg_v256": 48.434,
+      "vec_fp_overlap_reg_v512": 50.4,
       "vec_fp_vmu_v128": 55.0,
       "vec_fp_vmu_v256": 73.0,
       "vec_fp_vmu_v512": 113.0
@@ -609,7 +615,7 @@
       "verif/cocotb_tests/vector/test_vec_fp_lane.py": "4178ac4a07ecd0bf691ad52f44f7ab02b94baffdb752a56de591dafb4e8a5cc4",
       "verif/cocotb_tests/vector/test_vec_fp_exec.py": "04211de00b093880cd25f3e6ba215ad2136b65376b5088180a9896f4b5cdbf65",
       "verif/cocotb_tests/vector/test_vec_fp_contexts.py": "9c2eb8c55aedc76ad5a45c57c260846f89af98e94e04bd3a74e893c72f183b4d",
-      "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "961c5d212ae8c7b51b41997bfa420a0e9881a4ad75392794b571a44b1947b58e",
+      "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "308079c023afb426b5ba346fc8662a45807edfa2b037da6ff94c622803323719",
       "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "2ed9d53c5b3a6439633b1e8ce44bde5e0c67bb14753db82935c432961eca1966"
     }
   }

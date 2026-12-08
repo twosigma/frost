@@ -2090,7 +2090,8 @@ FP32/64 FMA tests exercise separate reference cores.
 `vec_fp_contexts`
 checks register hazards, qualified forwarding, pending writes, owner reuse on
 the final write, and ordered per-instruction completion against a queue model.
-The `vec_fp_overlap_v*` benches exercise two live owners, RAW/WAW/WAR stalls,
+The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
+owners, RAW/WAW/WAR stalls,
 masked and widened register groups, mixed return latencies, competing broadcast
 and arithmetic writes, precise flags and reset. FP32/FP64 ordered and unordered
 sums, including widening forms, admit only after older FP work completes and
@@ -2103,7 +2104,10 @@ Incomplete producers, mismatched element widths, and longer, masked or restarted
 consumers check the dependency fallback. Directed multi-producer cases check
 shrinking writers to one register followed by an intermediate-length consumer,
 and a consumer reading two live destinations through a VRF refresh and rounded
-forwarding. The
+forwarding. The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
+the CPU's `REGISTERED_HAZARD=1` and `PREDECODED_OVERLAP=1` mode, drive the
+`i_next_a`/`i_next_b` queue-head interface, and assert both fast and forwarded
+admissions. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. A directed sequence overlaps an NV-raising FMA, a flag-free

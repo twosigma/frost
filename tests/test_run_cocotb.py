@@ -4111,6 +4111,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for vlen in (128, 256, 512)
     },
     **{
+        f"vec_fp_overlap_reg_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_overlap",
+            hdl_toplevel_module="vec_fp_exec",
+            description=(
+                f"Registered-hazard (REGISTERED_HAZARD=1, PREDECODED_OVERLAP=1) FP "
+                f"forwarding, fast admissions, multi-producer hazards and reset at VLEN {vlen}"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GVRF_REG_DATA=1",
+                "-GPREDECODED_OVERLAP=1",
+                "-GREGISTERED_HAZARD=1",
+            ),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
         f"vec_fp_vmu_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
             hdl_toplevel_module="vec_unit",
@@ -8017,6 +8035,9 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_fp_overlap_v128",
         "vec_fp_overlap_v256",
         "vec_fp_overlap_v512",
+        "vec_fp_overlap_reg_v128",
+        "vec_fp_overlap_reg_v256",
+        "vec_fp_overlap_reg_v512",
         "vec_fp_vmu_v128",
         "vec_fp_vmu_v256",
         "vec_fp_vmu_v512",
