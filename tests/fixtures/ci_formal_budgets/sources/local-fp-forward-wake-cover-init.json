@@ -1,0 +1,5 @@
+{
+  "local-fp-forward-wake-cover-init": {
+    "description": "Standalone pinned-container run of fp_forward_wake_cover via pytest tests/test_run_formal.py after clearing stage-2 opcode initializers."
+  }
+}

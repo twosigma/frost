@@ -959,6 +959,10 @@ def test_cocotb_memory_peaks_resolves_fixture_and_flags_unknown() -> None:
         [
             "tests/test_run_cocotb.py::TestUnitTests::test_unit[platform_dma_reset]",
             "tests/test_run_cocotb.py::TestUnitTests::test_unit[cpu_top_boundary]",
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[vec_fd_fma]",
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[vec_fp_contexts]",
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[vec_fp_lane]",
+            "tests/test_run_cocotb.py::TestUnitTests::test_unit[vec_ordered_add32]",
             "tests/test_run_cocotb.py::TestUnitTests::test_unit[nonexistent_unit]",
         ]
     )
@@ -970,7 +974,98 @@ def test_cocotb_memory_peaks_resolves_fixture_and_flags_unknown() -> None:
         peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[cpu_top_boundary]"]
         == 8_100_000_000
     )
+    for case in ("vec_fd_fma", "vec_fp_contexts", "vec_fp_lane", "vec_ordered_add32"):
+        assert (
+            peaks[f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{case}]"]
+            == 800_000_000
+        )
     assert (
         peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[nonexistent_unit]"]
         is None
     )
+
+
+def test_parallel_worker_records_and_prints_per_test_memory_peaks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Parallel pytest runs record per-test memory peaks in report JSON and stdout."""
+    suite = tmp_path / "test_mem_log.py"
+    suite.write_text(
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('case', ['alpha', 'beta'])\n"
+        "def test_unit(case: str) -> None:\n"
+        "    assert case in {'alpha', 'beta'}\n"
+    )
+    report = tmp_path / "mem_log_report.json"
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "2",
+            "--memory-budget-bytes",
+            "0",
+            "--report-json",
+            str(report),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    data = json.loads(report.read_text())
+    assert len(data["tasks"]) == 2
+    for task in data["tasks"]:
+        assert isinstance(task.get("rss_peak_bytes"), int)
+        assert task["rss_peak_bytes"] > 0
+        if ci_parallel_worker._read_cgroup_current_bytes() is not None:
+            assert isinstance(task.get("cgroup_peak_bytes"), int)
+            assert task["cgroup_peak_bytes"] > 0
+    assert "rss_peak" in out
+    if ci_parallel_worker._read_cgroup_current_bytes() is not None:
+        assert "cgroup_peak" in out
+
+
+def test_program_elf_path_follows_sw_mem_symlink_and_no_shared_elf_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cocotb ELF helpers read next to sw.mem so parallel workers never race."""
+    repo_root = Path(__file__).resolve().parents[1]
+    verif_dir = str(repo_root / "verif")
+    if verif_dir not in sys.path:
+        sys.path.insert(0, verif_dir)
+    from cocotb_tests.test_real_program import program_elf_path
+
+    # Parallel worker snapshot: sw.mem points into the worker's private copy.
+    worker_dir = tmp_path / "w0"
+    app_snap = worker_dir / "apps" / "fefuzz"
+    app_snap.mkdir(parents=True)
+    (app_snap / "sw.mem").write_text("@0 00000013\n")
+    (app_snap / "sw.elf").write_bytes(b"\x7fELF")
+    (worker_dir / "sw.mem").symlink_to("apps/fefuzz/sw.mem")
+    monkeypatch.chdir(worker_dir)
+    assert program_elf_path("fefuzz") == (app_snap / "sw.elf").resolve()
+
+    # Serial run without a symlink falls back to the repository app build dir.
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    monkeypatch.chdir(plain_dir)
+    assert program_elf_path("fefuzz") == (
+        repo_root / "sw" / "apps" / "fefuzz" / "sw.elf"
+    )
+
+    # Guard against re-introducing direct shared sw/apps/.../sw.elf reads outside
+    # the symlink-aware helpers.
+    allowed_fallbacks = {
+        "verif/cocotb_tests/debug/test_debug.py",
+        "verif/cocotb_tests/test_real_program.py",
+    }
+    offenders: list[str] = []
+    for py_file in sorted((repo_root / "verif" / "cocotb_tests").rglob("*.py")):
+        rel = py_file.relative_to(repo_root).as_posix()
+        if rel in allowed_fallbacks:
+            continue
+        text = py_file.read_text(encoding="utf-8")
+        if "sw/apps/" in text and "sw.elf" in text:
+            offenders.append(rel)
+    assert not offenders, f"Direct shared sw/apps/.../sw.elf reads found: {offenders}"

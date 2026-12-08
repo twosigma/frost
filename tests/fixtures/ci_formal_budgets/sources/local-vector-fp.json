@@ -1,0 +1,5 @@
+{
+  "local-vector-fp": {
+    "description": "Successful complete pinned-container runner durations for the vector FP integration at 844c193966d055786137a8c5f55c631a65b2d094, retaining the slowest successful repeat per task."
+  }
+}

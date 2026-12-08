@@ -203,6 +203,8 @@ def _cocotb_memory_peaks(nodes: list[str]) -> dict[str, int | None]:
             cfg = TEST_REGISTRY.get(name)
             if cfg is not None:
                 raw = top_peaks.get(cfg.hdl_toplevel_module)
+        if isinstance(raw, dict):
+            raw = raw.get("bytes")
         if type(raw) is int and raw > 0:
             resolved[node] = raw
         else:
@@ -382,8 +384,16 @@ def _print_summary(
     )
     print("Slowest durations:", flush=True)
     for rec in sorted(records, key=lambda r: -float(r.get("seconds", 0.0))):
+        mem_parts: list[str] = []
+        cg = rec.get("cgroup_peak_bytes")
+        rss = rec.get("rss_peak_bytes")
+        if type(cg) is int and cg > 0:
+            mem_parts.append(f"cgroup_peak={cg / 1e9:.2f}GB")
+        if type(rss) is int and rss > 0:
+            mem_parts.append(f"rss_peak={rss / 1e9:.2f}GB")
+        mem_note = ("  " + " ".join(mem_parts)) if mem_parts else ""
         print(
-            f"  {float(rec['seconds']):8.2f}s  [{rec['outcome']:7s}]  {rec['nodeid']}",
+            f"  {float(rec['seconds']):8.2f}s  [{rec['outcome']:7s}]{mem_note}  {rec['nodeid']}",
             flush=True,
         )
     parts = [

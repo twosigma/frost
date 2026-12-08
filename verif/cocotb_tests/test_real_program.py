@@ -180,6 +180,14 @@ def _load_symbol_ranges(
     return symbol_ranges
 
 
+def program_elf_path(app_name: str) -> Path:
+    """Return sw.elf next to the linked sw.mem image, falling back to sw/apps."""
+    sw_mem_path = Path("sw.mem")
+    if sw_mem_path.is_symlink():
+        return sw_mem_path.resolve().with_name("sw.elf")
+    return Path(__file__).resolve().parents[2] / "sw" / "apps" / app_name / "sw.elf"
+
+
 def _load_symbol_address(symbol_name: str, app_name: str | None = None) -> int | None:
     """Return the byte address of symbol_name from sw.elf, or None if absent."""
     elf_path: Path | None = None
@@ -1365,7 +1373,7 @@ class FefuzzActivity:
             _packed_struct(dut, base + name, IF_TO_PD_FIELDS, "fefuzz ITT hit")
             for name in ("i_from_if_to_pd", "i_from_if_to_pd_2")
         ]
-        elf = Path(__file__).resolve().parents[2] / "sw/apps/fefuzz/sw.elf"
+        elf = program_elf_path("fefuzz")
         nm = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "nm"
         symbols = subprocess.check_output([nm, "-S", str(elf)], text=True, timeout=15)
         span = re.search(r"^([\da-f]+)\s+([\da-f]+)\s+T fe_run$", symbols, re.M)
@@ -1524,10 +1532,7 @@ class FastBtbContractCoverage:
             _packed_struct(dut, commit_base + name, COMMIT_FIELDS, "fast_btb_contract")
             for name in ("rob_commit_comb", "rob_commit_comb_2")
         ]
-        elf = (
-            Path(__file__).resolve().parents[2]
-            / "sw/apps/fast_btb_contract_test/sw.elf"
-        )
+        elf = program_elf_path("fast_btb_contract_test")
         nm = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "nm"
         symbols = subprocess.check_output([nm, str(elf)], text=True, timeout=15)
         self.sym: dict[str, int] = {}
@@ -5858,6 +5863,10 @@ async def test_real_program(dut: Any) -> None:
         from cocotb_tests.vector.perf_trace import capture as capture_vector_perf
 
         cocotb.start_soon(capture_vector_perf(dut, cpu_clock(dut), trace_path))
+    if trace_path := os.environ.get("FROST_VEC_FP_PROFILE"):
+        from cocotb_tests.vector.fp_profile import capture as capture_fp_profile
+
+        cocotb.start_soon(capture_fp_profile(dut, cpu_clock(dut), trace_path))
     # i_clk_div4 exists only in frost.sv, not in the cpu_tb.sv testbench. It is
     # derived from i_clk rather than started as an independent Clock because the
     # dc_fifo clock domain crossing needs a fixed phase relationship.

@@ -16,13 +16,6 @@
           }
         },
         {
-          "name": "OpenOCD and GDB",
-          "overhead_seconds": 2150,
-          "case_seconds": {
-            "debug_openocd_test": 9500
-          }
-        },
-        {
           "name": "UART and reset",
           "overhead_seconds": 1123,
           "case_seconds": {
@@ -369,22 +362,24 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 8300,
+      "observed_seconds": 8664,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
         46152220109,
         46209746620
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 8953,
+      "observed_seconds": 9527,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
         46152220109,
         46209746620
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests C": {
       "observed_seconds": 9480,
@@ -393,7 +388,8 @@
         46098319719,
         46152220109,
         46209746620
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Real Programs (Vector crypto interrupts)": {
       "observed_seconds": 9779,
@@ -411,6 +407,16 @@
         }
       ]
     },
+    "Unit Tests D": {
+      "observed_seconds": 4710,
+      "old_timeout_minutes": 360,
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+    },
+    "Unit Tests E": {
+      "observed_seconds": 6029,
+      "old_timeout_minutes": 360,
+      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+    },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,
       "projection_note": "No complete toggle measurement yet; retain the existing 2400-second case estimate and reserve a separate simulator build. Ordinary measurements do not calibrate toggle execution.",
@@ -419,6 +425,18 @@
           "overhead_seconds": 1346,
           "case_seconds": {
             "vec_csr_order_test_v256": 2400
+          }
+        }
+      ]
+    },
+    "Real Programs (Debug and UART, OpenOCD and GDB)": {
+      "observed_seconds": 11650,
+      "old_timeout_minutes": 240,
+      "parts": [
+        {
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "debug_openocd_test": 9500
           }
         }
       ]

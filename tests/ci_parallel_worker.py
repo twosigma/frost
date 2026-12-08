@@ -27,6 +27,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,113 @@ from typing import Any
 import pytest
 
 DEFAULT_POLL_INTERVAL_S = 0.1
+DEFAULT_MEMORY_SAMPLE_INTERVAL_S = 0.2
+
+
+def _read_cgroup_current_bytes() -> int | None:
+    """Return live container cgroup memory usage in bytes when available."""
+    for candidate in (
+        Path("/sys/fs/cgroup/memory.current"),
+        Path("/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ):
+        try:
+            raw = candidate.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                return int(raw)
+        except OSError:
+            continue
+    return None
+
+
+def _process_tree_rss_bytes(root_pid: int) -> int | None:
+    """Return total VmRSS in bytes across ``root_pid`` and all descendants."""
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return None
+    children: dict[int, list[int]] = {}
+    rss: dict[int, int] = {}
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            status = (entry / "status").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        ppid = 0
+        vm_rss = 0
+        for line in status.splitlines():
+            if line.startswith("PPid:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    ppid = int(parts[1])
+            elif line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    vm_rss = int(parts[1]) * 1024
+        children.setdefault(ppid, []).append(pid)
+        rss[pid] = vm_rss
+    if root_pid not in rss:
+        return None
+    total = 0
+    stack = [root_pid]
+    visited: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        total += rss.get(cur, 0)
+        stack.extend(children.get(cur, ()))
+    return total
+
+
+class _TaskMemorySampler:
+    """Sample cgroup memory and worker subtree RSS while a single test runs."""
+
+    def __init__(
+        self,
+        root_pid: int | None = None,
+        interval_s: float = DEFAULT_MEMORY_SAMPLE_INTERVAL_S,
+    ) -> None:
+        self.root_pid = os.getpid() if root_pid is None else root_pid
+        self.interval_s = interval_s
+        self.cgroup_peak_bytes: int | None = None
+        self.rss_peak_bytes: int | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _sample_once(self) -> None:
+        cg = _read_cgroup_current_bytes()
+        if cg is not None and (
+            self.cgroup_peak_bytes is None or cg > self.cgroup_peak_bytes
+        ):
+            self.cgroup_peak_bytes = cg
+        rss = _process_tree_rss_bytes(self.root_pid)
+        if rss is not None and (
+            self.rss_peak_bytes is None or rss > self.rss_peak_bytes
+        ):
+            self.rss_peak_bytes = rss
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self._sample_once()
+
+    def __enter__(self) -> _TaskMemorySampler:
+        self._sample_once()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        self._sample_once()
 
 
 def _normalize_queue_state(raw: Any) -> dict[str, Any]:
@@ -281,34 +389,48 @@ class _ParallelWorkerPlugin:
                 self._current_error = ""
                 started = time.monotonic()
                 caught: BaseException | None = None
-                try:
-                    item.ihook.pytest_runtest_protocol(item=item, nextitem=None)
-                except BaseException as exc:
-                    caught = exc
-                    self._current_outcome = "error"
-                    detail = f"worker protocol exception: {exc!r}"
-                    self._current_error = (
-                        f"{self._current_error}\n{detail}".strip()
-                        if self._current_error
-                        else detail
-                    )
+                with _TaskMemorySampler() as mem_sampler:
+                    try:
+                        item.ihook.pytest_runtest_protocol(item=item, nextitem=None)
+                    except BaseException as exc:
+                        caught = exc
+                        self._current_outcome = "error"
+                        detail = f"worker protocol exception: {exc!r}"
+                        self._current_error = (
+                            f"{self._current_error}\n{detail}".strip()
+                            if self._current_error
+                            else detail
+                        )
                 elapsed = time.monotonic() - started
                 outcome = self._current_outcome
                 error = self._current_error
                 self._current_nodeid = None
-                self._record_result(
-                    {
-                        "worker": self.worker_id,
-                        "nodeid": nodeid,
-                        "outcome": outcome,
-                        "seconds": round(elapsed, 3),
-                        "memory_bytes": memory_bytes,
-                        "exclusive": exclusive,
-                        "error": error,
-                    }
-                )
+                record: dict[str, Any] = {
+                    "worker": self.worker_id,
+                    "nodeid": nodeid,
+                    "outcome": outcome,
+                    "seconds": round(elapsed, 3),
+                    "memory_bytes": memory_bytes,
+                    "exclusive": exclusive,
+                    "error": error,
+                }
+                if mem_sampler.cgroup_peak_bytes is not None:
+                    record["cgroup_peak_bytes"] = mem_sampler.cgroup_peak_bytes
+                if mem_sampler.rss_peak_bytes is not None:
+                    record["rss_peak_bytes"] = mem_sampler.rss_peak_bytes
+                self._record_result(record)
+                mem_parts: list[str] = []
+                if mem_sampler.cgroup_peak_bytes is not None:
+                    mem_parts.append(
+                        f"cgroup_peak {mem_sampler.cgroup_peak_bytes / 1e9:.2f} GB"
+                    )
+                if mem_sampler.rss_peak_bytes is not None:
+                    mem_parts.append(
+                        f"rss_peak {mem_sampler.rss_peak_bytes / 1e9:.2f} GB"
+                    )
+                mem_note = f"  [{', '.join(mem_parts)}]" if mem_parts else ""
                 print(
-                    f"{outcome.upper():7s} {elapsed:7.2f}s  {nodeid}",
+                    f"{outcome.upper():7s} {elapsed:7.2f}s{mem_note}  {nodeid}",
                     flush=True,
                 )
                 if error:

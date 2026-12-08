@@ -169,20 +169,26 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
         {
             "name": "Real Programs (Debug and UART)",
-            # Limit to 2 workers so debug_test and debug_openocd_test run first
-            # on the shared frost model with two cores left for OpenOCD/GDB and
-            # no concurrent local builds competing with the 1800 s GDB limit.
-            "workers": 2,
+            "workers": 4,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter_extra": {"bram": "[irq_take_hold_test]"},
             "pytest_filter": (
-                "[debug_test] or [debug_fence_test] or [debug_openocd_test] or "
+                "[debug_test] or [debug_fence_test] or "
                 "[debug_fatal_stop] or "
                 "[debug_fatal_stop_with_engine] or "
                 "[bram_reload] or [instret_test] or [hello_world] or [uart_burst] or "
                 "[uart_echo] or [print_clock_speed] or [sysreset_test]"
             ),
+        },
+        {
+            "name": "Real Programs (Debug and UART, OpenOCD and GDB)",
+            # Run alone so OpenOCD and GDB keep the runner's cores to
+            # themselves and preserve main's margin on the 1800 s GDB limit.
+            "workers": 1,
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[debug_openocd_test]",
         },
         {
             "name": "Real Programs (Zicboz)",
@@ -649,7 +655,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # Three unit jobs retain room to grow under the six-hour hosted limit.
+        # Five unit jobs fit their measured allowances under the six-hour limit.
         # tests/test_run_cocotb.py assigns the benches; the fast shard check
         # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
@@ -682,6 +688,28 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_c",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests D",
+                "workers": 2,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_d",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests E",
+                "workers": 2,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_e",
                 "pytest_filter": "test_unit",
             },
         },
