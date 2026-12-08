@@ -109,7 +109,7 @@ module fp_engine (
     CL_MINMAX,
     CL_CLASS,
     CL_SGNJ,
-    CL_MVXF,    // FMV.X.W, FMV.X.D, FMV.X.H
+    CL_MVXF,    // FMV.X.W/D/H and OPFVF scalar transport
     CL_MVFX,    // FMV.W.X, FMV.D.X, FMV.H.X, and Zfa FLI.S, FLI.D, FLI.H
     CL_RND      // Zfa FROUND, FROUNDNX
   } op_class_e;
@@ -361,7 +361,9 @@ module fp_engine (
         d.cls   = CL_F2F;
         d.dst_d = 1'b1;
       end
-      riscv_pkg::FMV_X_D: d.cls = CL_MVXF;
+      // OPFVF transports raw scalar bits to the ROB and committed vector queue.
+      // NaN boxing and arithmetic flags belong to each active vector element.
+      riscv_pkg::FMV_X_D, riscv_pkg::VARITH_F: d.cls = CL_MVXF;
       riscv_pkg::FMV_D_X: begin
         d.cls   = CL_MVFX;
         d.dst_d = 1'b1;

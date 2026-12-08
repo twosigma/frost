@@ -2021,7 +2021,80 @@ a deliberately wrong expected bit.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
-and none for one that raises none.
+and none for one that raises none. They also check simultaneous two-lane
+launches, consecutive beats, one packed write per active beat, register-wide
+broadcasts without lane transactions, legal widening
+and narrowing aliases, sequential reductions, and reset with live elements
+followed by a new instruction, with both VRF read configurations. FP32/FP64
+ordered and unordered sums additionally check four/five clocks between dependent
+launches within each captured register group, including masked reductions.
+Directed sum cases cover all rounding modes, signed special values, cancellation,
+alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
+Reset during each ordered and unordered sum form cancels a pending third addition
+after earlier results have accumulated flags; a fresh reduction checks that no
+partial result or flag survives. Widening sums retain exact
+conversion and sequential rounding; inactive elements preserve the accumulator
+and raise no flags.
+Each configuration retains 13,260 reference cases and adds 900 directed sum
+cases and 180 directed widening cases with either `vs1` or `vs2` occupying the
+highest registers of the destination group: 86,040 cases across all six
+configurations. The original 2,112 initiation-interval checks remain unchanged.
+All six executor configurations enable RTL assertions. The complete opcode,
+width, LMUL, rounding, mask, tail, alias and restart matrix runs in each
+configuration; its cases are not sampled down for CI.
+The core program also checks OPFVF traps for FS Off, VS Off, reserved `frm` and
+nonzero `vstart`.
+Its implementation-specific broadcast cases write the three standalone cursor
+overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
+that each nonzero stored restart traps before modifying the destination or
+flags. These cases run at VLEN 128, 256 and 512; Spike omits the CPU-specific
+CSR truncation and restart policy checks.
+`vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
+and the standalone reference FMA add operation against SoftFloat. Directed signed special
+values, all five rounding modes, every relevant alignment distance, rounding
+ties with even and odd retained LSBs, both alignment operand orders, both
+cancellation sign orders and the finite-to-infinite rounding boundary complement
+60,000 random pairs per format. The bench
+checks valid on every clock, including bubbles and reset with pending results.
+The `vec_fp_stream` formal target checks destination and flag ownership in the
+production vector FP executor with arbitrary ordered returns from both lanes and
+the ordered-sum adder. Its unbounded proof and twelve reachability covers run
+with both VRF read latencies and include two-slot writes, narrowing conversions,
+merge, both scalar slides and accumulator forwarding; two further cover tasks
+reach a full 32-entry destination ring. The proof also shows that one sum
+addition is in flight at a time, fed by the previous active element's rounded
+result. They complement the arithmetic reference cases; the lane and adder
+abstraction does not replace their rounding, exception or initiation interval
+checks. The formal CI matrix gives these six tasks a dedicated 45-minute
+job: 1,320 seconds of task allowances plus 600 seconds for setup use
+71.1% of its timeout.
+`vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
+formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
+directed cases cover negated zero products, signaling NaNs in ignored operands,
+all four FP32 upper-half boundary patterns on each input, and asymmetric
+seven-to-one FP32/64 format runs. `vec_fp_lane`
+mixes arithmetic and conversion returns, including widened arithmetic reentry,
+and checks exact results, flags and consecutive launches. All nine widening
+operations draw their inputs and accumulator at the actual operand widths,
+and each launches at both source widths and every rounding mode.
+The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
+FP32/64 FMA tests exercise separate reference cores.
+`vec_fp_contexts`
+checks register hazards, pending writes and ordered per-instruction completion
+against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
+RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
+competing broadcast and arithmetic writes, precise flags and reset. FP32/FP64
+ordered and unordered sums, including widening forms, admit only after older FP
+work completes and hold younger independent work until their own write. The
+`vec_fp_vmu_v*` benches check independent progress and conflicting load/store
+masks, plus a scalar read waiting for its FP destination while unrelated FP
+work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
+broadcast and an OF/NX-raising FMA, checking ordered completion, CSR-pending
+coverage and release after drain. Additional directed WAR cases hold loads
+targeting either live FP context's read-only source, including an LMUL-4
+widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
+expose a missing read reservation as corrupted architectural data. These
+composed checks run at VLEN 128, 256 and 512.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
