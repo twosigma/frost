@@ -885,6 +885,20 @@ ifneq ($(strip $(FROST_SIM_EXPORT)$(FROST_SIM_IMPORT)),)
 $(SIM_BUILD)/Vtop.mk: private CMD := python3 $(ROOT)/tests/ci_sim_models.py verilate $(CMD) '$(BUILD_ARGS)'
 endif
 
+# Verilator 5.054 emits Verilated::mtaskId(0) in *_mtask0, colliding with the
+# runtime sentinel 0 ("outside any mtask") in VerilatedThreadMsgQueue::post().
+# Shift 0-based mtask IDs to 1-based before compiling local multithreaded C++
+# so $stop/assertions in mtask0 queue cleanly for evalEnd() on the main thread.
+MTASK_ID_FIXER := $(ROOT)/hw/sim/fix_verilator_mtask_ids.py
+ifneq ($(strip $(if $(filter-out 1,$(EFFECTIVE_VERILATOR_THREADS)),yes,)$(findstring --threads,$(EXTRA_ARGS) $(COMPILE_ARGS))),)
+ifeq ($(strip $(FROST_SIM_IMPORT)),)
+$(SIM_BUILD)/.mtask_ids_fixed: $(SIM_BUILD)/Vtop.mk $(MTASK_ID_FIXER)
+	python3 $(MTASK_ID_FIXER) $(SIM_BUILD)
+	@touch $@
+$(SIM_BUILD)/Vtop: $(SIM_BUILD)/.mtask_ids_fixed
+endif
+endif
+
 # Makefile.verilator appends --public-flat-rw unconditionally; remove it when
 # frost_cocotb_visibility.vlt supplies the system bench visibility list, and
 # verify that Verilator supports -fico-change-detect (5.052 or newer).

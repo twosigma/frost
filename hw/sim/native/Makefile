@@ -201,9 +201,14 @@ $(CONFIG_STAMP): FORCE
 
 -include $(MODEL_DIR)/Vtop__ver.d
 
-$(MODEL_DIR)/Vtop.mk: $(ROOT)/hw/sim/native/frost_native.vlt $(ROOT)/hw/rtl/frost.f $(CONFIG_STAMP)
+MTASK_ID_FIXER := $(ROOT)/hw/sim/fix_verilator_mtask_ids.py
+
+$(MODEL_DIR)/Vtop.mk: $(ROOT)/hw/sim/native/frost_native.vlt $(ROOT)/hw/rtl/frost.f $(CONFIG_STAMP) $(MTASK_ID_FIXER)
 	@mkdir -p "$(MODEL_DIR)"
 	verilator -j "$(NUMBER_OF_CPU_CORES)" $(VERILATOR_FLAGS) "$(ROOT)/hw/sim/native/main.cpp" "$(ROOT)/hw/sim/sim_assertions.cpp"
+ifneq ($(THREADS),1)
+	python3 "$(MTASK_ID_FIXER)" "$(MODEL_DIR)"
+endif
 
 $(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/sim_assertions.cpp
 	$(MAKE) -C "$(MODEL_DIR)" -f Vtop.mk -j"$(NUMBER_OF_CPU_CORES)" \
