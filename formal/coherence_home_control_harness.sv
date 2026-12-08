@@ -663,4 +663,42 @@ module coherence_home_control_harness #(
     end
   end
 `endif
+`ifdef COHERENCE_HOME_FAST_D_COVER
+  // Reachability of fast-D admission, dispatch, deferral (same-block conflict
+  // cancellation or fast-port backpressure), and geometry-specific concurrency.
+  logic f_fast_d_past = 1'b0;
+  logic [2:0] f_fast_d_slot_q;
+  wire f_fast_d_admit = i_d_valid && fast_offer && home.o_fast_ready;
+  wire f_fast_d_d_admit = i_d_valid && !fast_offer && home.o_d_ready;
+  always_ff @(posedge i_clk) begin
+    f_fast_d_past <= 1'b1;
+    if (i_rst) f_fast_d_slot_q <= '0;
+    else begin
+      for (int s = 0; s < 3; s++) begin
+        if (f_fast_d_admit && home.completions.main_free_index == 2'(s)) f_fast_d_slot_q[s] <= 1'b1;
+        else if (home.completions.release_fire[s] ||
+                 (f_fast_d_d_admit && home.completions.free_slot_index == 2'(s)))
+          f_fast_d_slot_q[s] <= 1'b0;
+      end
+    end
+    if (f_fast_d_past && !i_rst) begin
+      c_fast_d_admit : cover (FAST_D && f_fast_d_admit);
+      c_fast_d_dispatch :
+      cover (FAST_D && home.completions.accept_work &&
+             f_fast_d_slot_q[home.completions.work_slot_q]);
+      c_fast_d_defer : cover (FAST_D && home.completions.fast_cancel);
+      c_fast_d_backpressure : cover (FAST_D && i_d_valid && fast_offer && !home.o_fast_ready);
+    end
+  end
+  if (LINE_BYTES == 64) begin : gen_fast_d64_cover
+    always_ff @(posedge i_clk)
+      if (f_fast_d_past && !i_rst)
+        c_fast_d_upper : cover (FAST_D && f_fast_d_admit && demand.addr[5]);
+  end
+  if (PREFETCH_SLOTS != 0) begin : gen_fast_d_part_cover
+    always_ff @(posedge i_clk)
+      if (f_fast_d_past && !i_rst)
+        c_fast_d_with_prefetch_live : cover (FAST_D && f_fast_d_admit && home.completions.live[2]);
+  end
+`endif
 endmodule

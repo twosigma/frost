@@ -669,14 +669,16 @@ configuration.
 ## CI
 
 CI checks that the design synthesizes to Nangate45's standard cells and the
-SRAM macros and floorplans with them. Every push to `main`, and a pull
-request when the `run-asic` label is added to it, runs one job of its own
-workflow, [`.github/workflows/asic.yml`](../.github/workflows/asic.yml):
+SRAM macros and floorplans with them. On `main`, the workflow runs after the
+`CI` workflow finishes (whether `CI` passed or failed, but not when it was
+cancelled) on the `CI` run's commit, so it does not compete with `CI` for
+runners. On a pull request, adding the `run-asic` label runs the job in its
+own workflow, [`.github/workflows/asic.yml`](../.github/workflows/asic.yml):
 `./asic/orfs.py run --target floorplan --memory-limit 75%`. A pull request's
 run checks the commit that merges its head into `main`. The job's step
 summary shows `summary.md`, and its `asic-flow-results` artifact holds the
 logs, reports, and summary. Recent passing run steps took up to 3 h 20 m,
-most of it in Yosys, which runs on one thread. A push to
+most of it in Yosys, which runs on one thread. A newer completed `CI` run on
 `main` does not cancel a run in progress: the run finishes and the most
 recently queued run waits behind it (GitHub keeps one pending run, so an
 older pending run is canceled). A pull request keeps one run, on purpose:

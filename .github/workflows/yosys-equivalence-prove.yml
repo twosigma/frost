@@ -26,6 +26,9 @@ on:
       page:
         type: number
         default: 0
+      ref:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -44,6 +47,8 @@ jobs:
       CASES: ${{ toJSON(matrix.cases) }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/download-artifact@v8.0.2
         with:
           name: frontend-frost-image

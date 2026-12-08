@@ -1,0 +1,11 @@
+{
+  "local-fetch-direct-capture-depth7": {
+    "description": "Successful pytest call duration for fetch_shadow_capture_prove_direct at depth 7 with independent invalidation-discard tracking in the pinned frost image on 2026-12-07, with two active containers and no reuse markers.",
+    "sby_sha256": {
+      "fetch_shadow_capture": "fcd0dad8d95c81b46385ec69533f790fe58cb3e54ddc3ba9b1fe76b854264722"
+    },
+    "rtl_sha256": {
+      "hw/rtl/cpu_and_mem/fetch_provider.sv": "d3e419b2d0deb291b019888f0c70beaab1c1d942f576ffd24f3e14b47a82bccc"
+    }
+  }
+}
