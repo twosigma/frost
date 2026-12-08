@@ -71,7 +71,9 @@ module vec_fd_fma (
   assign src3 = i_double ? i_c : {32'hffffffff, i_c[31:0]};
   always_ff @(posedge i_clk) double_q <= {double_q[Depth-2:0], i_double};
 
-  fp_fma_pipe u_pipe (
+  fp_fma_pipe #(
+      .BOXED_SOURCES(1'b1)
+  ) u_pipe (
       .i_clk(i_clk),
       .i_rst_n(!i_rst),
       .i_valid(i_valid),

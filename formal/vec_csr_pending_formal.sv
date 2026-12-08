@@ -43,6 +43,10 @@ module vec_csr_pending_formal (
     viq_wr_mask_q[8],
     input logic [31:0] e_rw_mask,
     e_wr_mask,
+    input logic head_from_push,
+    input logic [2:0] following_head,
+    input logic [31:0] push_rd_mask,
+    push_wr_mask,
     input logic eng_idle,
     eng_fp_ready,
     input logic non_grp_busy_q,
@@ -91,6 +95,7 @@ module vec_csr_pending_formal (
       endcase
     end
   endfunction
+  // anyconst-free-input-ok: only combinational checks and probes read decode_insn
   (* anyconst *) logic [31:0] decode_insn;
   localparam int OrderTagW = $clog2(riscv_pkg::ReorderBufferDepth);
   logic [OrderTagW:0] reference_entry_age, reference_flush_age;
@@ -113,13 +118,21 @@ module vec_csr_pending_formal (
     p_fp_encoding : assert (riscv_pkg::vector_fp_ok(decode_insn) == reference_fp_ok(decode_insn));
   always_comb
     p_overlap_decode : assert (vec_pkg::vector_fp_overlap(decode_insn) == reference_overlap);
-  vec_fp_contexts contexts (
+  vec_fp_contexts #(
+      .REGISTERED_HAZARD(1'b1)
+  ) contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_allocate(pop_fp_exec),
       .i_overlap(viq_fp_overlap_q[head_q]),
       .i_rw_mask(e_rw_mask),
       .i_wr_mask(e_wr_mask),
+      .i_next_a(head_from_push),
+      .i_next_a_rw_mask(push_rd_mask | push_wr_mask),
+      .i_next_a_wr_mask(push_wr_mask),
+      .i_next_b(pop),
+      .i_next_b_rw_mask(viq_rw_mask_q[following_head]),
+      .i_next_b_wr_mask(viq_wr_mask_q[following_head]),
       .o_ready(ready),
       .o_allocate_id(),
       .o_busy(busy),
@@ -199,6 +212,15 @@ module vec_csr_pending_formal (
         p_queued_class : assert (viq_csr_q[q] == 2'b10 && viq_class_q[q] == 3'b010);
         p_queued_overlap :
         assert (viq_fp_overlap_q[q] == vec_pkg::vector_fp_overlap(viq_q[q][141-:32]));
+      end
+    end
+  end
+  for (genvar k = 0; k < 2; k++) begin : g_conflict_equiv
+    always_ff @(posedge i_clk) begin
+      if (past_valid && !i_rst && contexts.valid_q[k]) begin
+        p_conflict_equiv :
+        assert (contexts.conflict_q[k] ==
+            |((e_rw_mask & contexts.wr_q[k]) | (e_wr_mask & contexts.rw_q[k])));
       end
     end
   end

@@ -528,9 +528,12 @@ unknown bytes. Store updates take the RAM port ahead of a simultaneous read
 fill, while AMO and DMA invalidation take priority over both.
 
 An L0 hit waits for a free memory port unless the wrapper explicitly asserts
-`i_l0_hit_allowed`. FROST permits hits during an older store's response wait,
-after its L0 update, but blocks the launch edge, AMO activity and recovery.
-SQ disambiguation still applies to every hit.
+`i_l0_hit_allowed`. FROST permits hits and SQ-probe load launches during an
+older store's response wait after its L0 update, and during a plain cached
+store drain (excluding SC and `cbo.zero`), because plain cached stores target
+the coherent tier rather than the L0 or uncached bus. Uncached store launches,
+AMO activity and recovery still block it. SQ disambiguation still applies to
+every hit.
 
 The L0 survives pipeline flushes: committed stores invalidate or update their
 dword, and filtered successful loads fill with what memory returned, so a

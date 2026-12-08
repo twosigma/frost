@@ -3,8 +3,9 @@
 Two FP software methods serve as the vector implementations (`gemm_v` and
 `softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in
 `vec_perf_bench`, and both beat scalar at VLEN 128, 256 and 512. The scalar
-functions (`gemm_s` and `softmax_s`) and the original image layout
-(`.vstr_early.fp`) are unchanged.
+functions (`gemm_s` and `softmax_s`) and the original symbol layout are
+unchanged; the replacement vector implementations live in `.vstr_early.fp`
+inside `.text.vdot_acc2`.
 
 - **Four-row tiled GEMM (`gemm_f32_tile4`)**: tiles four rows of `C` together,
   reading each `B` slice once across four independent FMAs per `k` step while
@@ -35,18 +36,13 @@ subnormal/exceptional inputs; `softmax_f32_group16` and
 rounding modes, NaN/infinity inputs, lengths `0/1/3/17/63/64/65`, and
 leading/tail destination guards.
 
-## Existing `vec_perf_bench` (77 rows, updated `gemm_v` and `softmax_v`)
+## Existing `vec_perf_bench` (updated `gemm_v` and `softmax_v`)
 
 Both `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` strictly beat scalar at VLEN
-128, 256, and 512. All three widths of `vec_perf_bench` pass 77/77 pairs with
-`known_slower.json` shrunk from `origin/main`'s 96 (`36/31/29`) to 81
-(`32/27/22`, 15 entries out, 0 in):
-- Ten entries recovered on merged hardware: `dot_f16_fwma_n64` and
-  `dot_f16_widen_n64` at VLEN 128, 256, and 512; `dot_f16_fma_n64`,
-  `dot_f32_fma_n64`, `gemv_f32_8x64`, and `softmax_poly6_f32_n64` at VLEN 512.
-- Five additional entries leave with the updated `gemm_v` and `softmax_v`
-  implementations: `gemm_f32_8x8x8` at VLEN 128, 256, and 512, and
-  `softmax_poly6_f32_n64` at VLEN 128 and 256.
+128, 256, and 512. All three widths of `vec_perf_bench` pass all 81 `PAIR`
+and 79 `VARIANT` checks, with `known_slower.json` holding 71 entries (`27`,
+`24`, and `20` at VLEN 128, 256, and 512) and no entry for `gemm_f32_8x8x8` or
+`softmax_poly6_f32_n64`.
 
 Container elapsed durations and CI shard allowances (at least 2.2x measured,
 total shard plan below 80% of 240-minute timeout and within the 8,000-second

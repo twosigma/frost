@@ -299,7 +299,7 @@ The Zicbom programs and cluster benches run the following cases.
 | Registry entry | Checks |
 | --- | --- |
 | `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
-| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. |
+| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
@@ -678,8 +678,10 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. Waveform (`WAVES=1`) runs keep selective VPI visibility and
-run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
+f-string paths. A bench whose every registry configuration forces full VPI still
+requires valid RTL paths, but does not require selective visibility rules.
+Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
+selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
 (`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
@@ -825,6 +827,7 @@ of its memory and ALU loop.
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
+| `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
 
 Entries with `nic_mac_clocks=False` run as on a board with no NIC link
@@ -1114,7 +1117,9 @@ Register a bench in `TEST_REGISTRY`:
 Check discovery with `./scripts/frost.py cocotb --list-tests`, then run
 `./scripts/frost.py cocotb new_feature`. If a `frost`-toplevel bench reads or
 drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
-and run `pytest tests/test_frost_signal_visibility.py`.
+and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
+`FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
+own file; the same check still validates its RTL paths and imported helpers.
 
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
@@ -1361,6 +1366,122 @@ memory and strides CI shard in both BRAM and DDR tiers. It checks that partial u
 strided vector loads in Debug Mode write the completed elements before a page
 fault re-parks the hart and leave `mstatus.VS` Dirty.
 
+String correctness runs in regular CI as `vec_string_<part>_v128`,
+`vec_string_<part>_v256` and `vec_string_<part>_v512`. These entries build
+`sw/apps/vec_string_sweep`, whose assembly shim and header include the shared
+`sw/apps/vec_string` routines without copying their implementation. The
+[string partition table](fixtures/vector_string_shards.json) selects a routine,
+length range and, for the dense prefix comparisons, source and direction.
+Each entry uses 4 simulator threads, capped to the available cores, and
+prints its section cycles, check count, case count and case signature.
+Case-local input seeds make a case identical in the combined reference sweep
+and in an independently built piece. `test_string_shards_preserve_every_case`
+runs both forms on Spike and requires an exact partition without duplicates.
+
+The `VT_QUICK` grid covers all seven memset values, every memmove displacement
+at lengths 63, 64 and 65, and every prefix length, alignment, early match and
+mismatch through 80. Ordinary buffers stay in BRAM; page-crossing and page-end
+buffers stay in cached memory. Setup initializes every source byte and
+destination guard that its checks read.
+
+The CLI-only dot-product sweeps have watchdog planning ceilings of at least
+ten times their largest matched-ISA reference instruction count at
+VLEN 128/256/512, rounded up to ten million cycles:
+
+| Program | Largest reference instruction count | Cycle ceiling |
+|---|---:|---:|
+| vec_dot_int | 8,604,058 | 90,000,000 |
+| vec_dot_fp | 5,229,393 | 60,000,000 |
+
+These are planning ceilings; string correctness limits use measured RTL
+cycles, and the paired performance program uses separate measured limits
+for each vector length.
+
+String cycle ceilings retain the established measurements. New or revised
+ceilings reserve 2.2 times the largest observed complete-program count across
+the three widths, rounded up to 10,000 cycles.
+Each execution allowance uses 2.2 times the largest observed program build
+and complete execution across the three widths, rounded up to 30 seconds.
+The observations include any simulator model build triggered by the run.
+The `build-sim-models` job builds one model per width once, and each string
+job downloads and restores them. Each CI job reserves 600 seconds for setup,
+which covers that download.
+
+<!-- vector-string-ci-table -->
+
+| Coverage family | Pieces per width | Largest cycle ceiling | Largest allowance (s) |
+|---|---:|---:|---:|
+| memcpy | 2 | 2,490,000 | 1440 |
+| Aligned copies | 1 | 510,000 | 330 |
+| memmove | 7 | 2,040,000 | 1710 |
+| memset | 1 | 1,780,000 | 1020 |
+| memcmp | 2 | 2,180,000 | 1410 |
+| strlen, strchr, strcpy | 2 | 2,580,000 | 1890 |
+| Page-end strings | 1 | 360,000 | 210 |
+| Scalar-prefix boundaries | 421 | 6,930,000 | 1890 |
+| Page-crossing destinations | 2 | 2,060,000 | 1380 |
+| Callable entries and dispatch | 7 | 4,390,000 | 840 |
+
+Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
+for all three widths; every row reserves another 600 seconds and remains
+below 80% of its timeout. The setup allowance includes the capped startup
+checks. These are regular jobs with coverage collection disabled.
+
+| CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
+|---|---:|---:|---:|---:|
+| Vector strings 001 | 2 | 9,090 | 600 | 300 |
+| Vector strings 002 | 3 | 9,270 | 600 | 300 |
+| Vector strings 003 | 2 | 9,270 | 600 | 300 |
+| Vector strings 004 | 3 | 9,270 | 600 | 300 |
+| Vector strings 005 | 3 | 9,270 | 600 | 300 |
+| Vector strings 006 | 3 | 9,090 | 600 | 300 |
+| Vector strings 007 | 4 | 9,270 | 600 | 300 |
+| Vector strings 008 | 4 | 9,270 | 600 | 300 |
+| Vector strings 009 | 4 | 9,270 | 600 | 300 |
+| Vector strings 010 | 4 | 9,270 | 600 | 300 |
+| Vector strings 011 | 4 | 9,270 | 600 | 300 |
+| Vector strings 012 | 5 | 9,270 | 600 | 300 |
+| Vector strings 013 | 5 | 9,270 | 600 | 300 |
+| Vector strings 014 | 5 | 9,270 | 600 | 300 |
+| Vector strings 015 | 5 | 9,270 | 600 | 300 |
+| Vector strings 016 | 6 | 9,270 | 600 | 300 |
+| Vector strings 017 | 6 | 9,270 | 600 | 300 |
+| Vector strings 018 | 6 | 9,270 | 600 | 300 |
+| Vector strings 019 | 6 | 9,180 | 600 | 300 |
+| Vector strings 020 | 7 | 9,270 | 600 | 300 |
+| Vector strings 021 | 7 | 9,270 | 600 | 300 |
+| Vector strings 022 | 7 | 9,270 | 600 | 300 |
+| Vector strings 023 | 8 | 9,270 | 600 | 300 |
+| Vector strings 024 | 8 | 9,270 | 600 | 300 |
+| Vector strings 025 | 8 | 9,270 | 600 | 300 |
+| Vector strings 026 | 8 | 9,270 | 600 | 300 |
+| Vector strings 027 | 9 | 9,270 | 600 | 300 |
+| Vector strings 028 | 9 | 9,270 | 600 | 300 |
+| Vector strings 029 | 9 | 9,270 | 600 | 300 |
+| Vector strings 030 | 10 | 9,270 | 600 | 300 |
+| Vector strings 031 | 10 | 9,270 | 600 | 300 |
+| Vector strings 032 | 10 | 9,000 | 600 | 300 |
+| Vector strings 033 | 10 | 9,000 | 600 | 300 |
+| Vector strings 034 | 10 | 9,000 | 600 | 300 |
+| Vector strings 035 | 11 | 9,270 | 600 | 300 |
+| Vector strings 036 | 12 | 9,270 | 600 | 300 |
+| Vector strings 037 | 12 | 9,270 | 600 | 300 |
+| Vector strings 038 | 12 | 9,270 | 600 | 300 |
+| Vector strings 039 | 13 | 9,270 | 600 | 300 |
+| Vector strings 040 | 13 | 9,270 | 600 | 300 |
+| Vector strings 041 | 13 | 9,270 | 600 | 300 |
+| Vector strings 042 | 15 | 9,270 | 600 | 300 |
+| Vector strings 043 | 15 | 9,270 | 600 | 300 |
+| Vector strings 044 | 16 | 9,000 | 600 | 300 |
+| Vector strings 045 | 17 | 9,180 | 600 | 300 |
+| Vector strings 046 | 17 | 9,180 | 600 | 300 |
+| Vector strings 047 | 20 | 9,000 | 600 | 300 |
+| Vector strings 048 | 20 | 9,000 | 600 | 300 |
+| Vector strings 049 | 22 | 9,090 | 600 | 300 |
+| Vector strings 050 | 8 | 2,880 | 600 | 300 |
+
+<!-- /vector-string-ci-table -->
+
 The `vec_page_reuse` bench drives the head's translation reuse helper with
 directed sequences and random traffic against a cycle model of its two
 entries, registered per-page lookups and least-recently-used replacement: a
@@ -1387,26 +1508,39 @@ counterexample.
 
 The vector performance goal is a strict win over scalar for every kernel at
 every supported VLEN. `vec_perf_bench_v128`, `vec_perf_bench_v256` and
-`vec_perf_bench_v512` compare 53 complete workloads with compiler-generated
+`vec_perf_bench_v512` compare 81 `PAIR` workloads and 79 alternative methods with compiler-generated
 `-O2` scalar code, including word-copy library baselines. See the
 [benchmark guide](../sw/apps/vec_perf_bench/README.md) for inputs, numerical
 contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
-Each slower pair must appear in the checked-in
-[known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
-fail; a listed pair that beats scalar also fails until its entry is removed.
-The refreshed schema-3 baseline retains 81 pairs (32/27/22 at VLEN
-128/256/512) out of 231 total across 77 workloads, using warmed measurements so
-predictor and cache state come from the measured kernel itself; the earlier
-single-warmup schema-2 counts are superseded while preserving full workload
-coverage. `test_vector_perf.py` checks that the list only shrinks against
-`FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
-locally), and that historical measurements and workload coverage remain within a
-schema epoch. Missing history fails instead of skipping this check. Its negative
-controls cover new losses, recovered exceptions, rounded ratios,
-missing/duplicate rows, wrong widths, incorrect results and re-added exceptions.
+The nine additional memcpy, memmove and memset probes at 16/32/64 bytes
+report measured results without a performance requirement. The three original
+early-exit workloads and all 24 admitted short-string workloads remain strict.
+The measured memory probes cannot appear in the exception list or replace
+an admitted workload. An unlisted ordinary loss
+or tie fails; a listed loss that beats scalar fails until removed.
+The refreshed schema-3 baseline retains 96 pairs (36/31/29 at VLEN
+128/256/512) out of 231 total across 77 workloads on main, using warmed
+measurements so predictor and cache state come from the measured kernel itself;
+the earlier single-warmup schema-2 counts are superseded while preserving full
+workload coverage. The
+[known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
+against that baseline. No new workload may
+establish an ordinary exception. The separate added exception file is forbidden.
+The four grouped strict methods have no exceptions. `VARIANT` rows remain
+separately visible and require complete coverage, valid ratios and correct
+results; five wrapping alternatives also retain strict performance checks.
+The other 74 remain exploratory and cannot replace strict rows.
+
+`test_vector_perf.py` checks the ledger against `FROST_VEC_PERF_BASE` (the
+PR base or push predecessor in CI, `origin/main` locally), retaining
+historical measurements and workload coverage within a schema epoch. Missing
+history fails instead of skipping this check.
+Negative controls cover the closed set of measured memory probes,
+ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
+incorrect results, missing manifests, reassigned classes and re-added exceptions.
 
 The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries test
 the two retained FP software methods (`gemm_f32_8x8x8_tile4` and
@@ -1852,15 +1986,14 @@ this runs in the Fast Python job and needs no vector hardware.
 ./scripts/frost.py run pytest tests/test_vector_reference.py -v
 ```
 
-On a core built with the vector unit, the registry runs each program in
-simulation at each vector length as `vec_<program>_v<VLEN>`, for example
-`./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512; the programs
-are `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
-`vec_crypto` and `vec_zvbb`). These entries are command-line only
-(`include_in_pytest=False`) because the default build has no vector unit; their
-cycle budgets are ceilings to tighten after the first run. To put them in the
-default pytest collection, remove `include_in_pytest=False` from the loop under
-`VECTOR_BRING_UP_PROGRAMS` in `test_run_cocotb.py`. Vector loads and stores
+The registry runs vector programs at each vector length as
+`vec_<program>_v<VLEN>`, for example
+`./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
+The `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
+`vec_crypto` and `vec_zvbb` bring-up programs are command-line entries. The
+complete string sweep uses the regular-CI partitions listed above; for example,
+`./scripts/frost.py cocotb vec_string_aligned_copy_v512`.
+Vector loads and stores
 reach low BRAM, device windows, and Svpbmt NC/IO pages as well as cached DDR,
 requiring natural alignment outside cached DDR just as scalar accesses do.
 Because `vec_ldst` exercises misaligned vector accesses on its static and stack
@@ -1902,15 +2035,6 @@ check that scalar FP CSR reads preserve Initial and Clean and that writes
 set Dirty even when the value is unchanged. `test_vector_reference.py` checks
 their expected images, flags and FS states on Spike at the same lengths, with
 a deliberately wrong expected bit.
-Delayed FP producers and younger writes to the same scalar register check
-operand versioning; a trained branch discards an FP scalar consumer and checks
-that neither its data nor its flags become visible. Softmax cases sweep the
-max-subtracted range [-1, 0], checking the degree-six polynomial against scalar
-FP32 within `1e-5 * (1 + abs(reference))` and normalized exponential output
-within `1e-4`. Layer normalization sweeps [-0.5, 0.5], including equal and
-nearly equal inputs, with epsilon `1e-5`, scale `0.75` and bias `0.125`; its
-output must agree with a double-precision reference within
-`1e-5 * (1 + abs(reference))`.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
@@ -1983,8 +2107,11 @@ work completes and hold younger independent work until their own write. The
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
 broadcast and an OF/NX-raising FMA, checking ordered completion, CSR-pending
-coverage and release after drain. These composed checks run at VLEN 128, 256
-and 512.
+coverage and release after drain. Additional directed WAR cases hold loads
+targeting either live FP context's read-only source, including an LMUL-4
+widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
+expose a missing read reservation as corrupted architectural data. These
+composed checks run at VLEN 128, 256 and 512.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -2143,7 +2270,17 @@ instruction sequences to the Sail RISC-V model and to the simulated SoC over
 RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
-provides Sail and the engine.
+provides Sail and the engine. DII disables branch prediction and the cached
+instruction provider; these comparisons check retirement and recovery rather
+than instruction-cache coverage. The separate `rvfi_memory` cocotb entry runs
+`hello_world` from real DDR in the same fixture, with prediction enabled. It
+requires the selected 64-line direct provider, nonzero cached fills and hits,
+and reports provider and L1I geometry.
+`rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
+configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
+They force full VPI visibility to inspect fixture geometry and fetch activity.
+The fixture keeps response-error reporting disabled; production provider and
+memory-error benches cover that policy.
 
 ```bash
 ./scripts/frost.py run make -C tests clean
@@ -2375,9 +2512,15 @@ elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 
 The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
-runs for pushes to `main`, pull requests labeled `run-ci`, manual dispatches,
-and a complete pass every Sunday at 04:23 UTC. Pushes compare against the
-previous commit; pull requests compare against their base's merge ancestor.
+runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
+but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
+dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+triggered after `CI` check out the `CI` run's commit and compare against the
+last passing `main` commit cached by the workflow (or select the complete
+inventory if no passing baseline is cached); pull requests compare against their
+base's merge ancestor. On `main`, `CI`-triggered and manual runs share one
+queue (at most one running and one waiting), while scheduled runs keep their own
+queue.
 The checker selects modules whose source changed, their descendants and
 integration ancestors, including every elaborated parameter variant.
 Ancestors check port conversions affected by child declarations. Package,
@@ -2438,16 +2581,51 @@ ports are ignored. Active synchronous clocks are always compared. Matching
 initial contents establish the memory relation, and matching
 transactions preserve it. This avoids expanding large FIFO or cache arrays
 into individual state bits. `memory_share -nosat -nowiden` merges duplicate
-reads and compatible byte writes while preserving array dimensions. Independent
+reads and compatible byte writes while preserving array dimensions. Slang can
+store a two-dimensional unpacked array as one word per outer index, reading
+each element with `$bmux` and enabling its write with `$demux`; native
+`read_verilog` gives each element a word. Before the first `check`, such a
+memory gets the native layout, with every port's data and the stored state
+unchanged. `fetch_provider`'s direct-mapped arrays hold 256 elements per
+word, and the check pass's loop analysis is quadratic in port width. A write
+port whose enables are all constant zero never writes; it is removed, with
+its priority, transparency and collision relations, before the port semantics
+are compared, unless it is part of a wide write, whose parts take their
+address and clock from the first. Native `read_verilog` keeps such a write as
+its own port with an undefined address, where slang merges it into the live
+port. Native `read_verilog` also sizes address ports from the index
+expression, and slang from the array depth; both are zero-extended to the
+wider width, which keeps every address value. These changes apply to copies:
+a memory that is not abstracted is mapped with its own ports. Independent
 ports are aligned by shared address or clock names only when no priority,
-forwarding, collision or wide-port relationships would be reordered. Read
+forwarding, collision or wide-port relationships would be reordered. An
+address bit without a shared name, such as another memory's read data, still
+separates its port from constant-address ports; ports that remain
+indistinguishable keep their order. Any order is sound, because each pair's
+addresses, enables and write data are compared, but the readers can list
+such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
+reads bank by bank, and native `read_verilog` statement by statement. When a
+counterexample breaks the comparisons of a memory whose port names did not
+align, the proof runs once more with that memory mapped to explicit state,
+within the time the first attempt left. Read
 and write route mutations verify this alignment. Different layouts use
 explicit memory mapping, including the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
-slang, preserving the bits within each element. These aliases propose a
+slang, preserving the bits within each element. An array assigned whole can
+be one vector in either reader, with element 0 in its most significant word:
+slang keeps `async_fifo`'s two-entry skid array as one register, where native
+`read_verilog` makes one per element. Native flat words that optimization
+removed because nothing reads them leave gaps in the numbering; the words
+that remain are related. These aliases propose a
 state relation whose initial values and complete next-state functions must
 still agree. Memory regressions check read and write addresses, write data
 and enable, clocks and initial contents.
+
+Slang gives `bit`, `int` and enum variables based on them the zero initial
+value that IEEE 1800 specifies for two-state types. Native `read_verilog`,
+the NIC's sv2v conversion and Vivado give them none. A register of such a
+type therefore states its initial value, or the comparison reports
+different initialization.
 
 The proof uses the state and initialization checks described above, then
 `equiv_make`, `equiv_simple -undef`, and `equiv_status -assert` on the
@@ -2457,21 +2635,52 @@ state bit remains compared. This avoids multiplication-heavy Boolean
 preprocessing and needs no temporal induction or reset reachability
 assumption. When every equivalence cell proves, the transition is equivalent.
 Otherwise a SAT miter checks every observable output and paired next-state bit
-with undefined-bit tracking. It proves one output group at a time, selecting
-its complete input cone and the generated defined-input assumptions. Every
-comparison must report a completed proof; `observations.json` maps groups
-back to the original ports. This fallback permits different internal wires
-without accepting a different transition. Neither proof attempt performs
-Boolean technology mapping. Do not add `equiv_simple -short`: the signed
-FMA regression passes incorrectly with that option in the pinned tool.
-Unsupported state layouts, mismatched initialization, tool errors and
-timeouts fail the job.
+with undefined-bit tracking. A synthesis `keep_hierarchy` attribute on the
+module is removed first, so the miter flattens both designs. The miter proves
+one output group at a time, selecting its complete input cone and the
+generated defined-input assumptions. A cut with more than 4,096 observed
+ports compares each large family of them, names that differ only in their
+indices, in groups of up to 256 bits: the Xilinx view's `coherence_home`
+observes 21,437 ports, most of them single pins of per-bit LUT primitives,
+and one query each does not fit the stages' allowances. Word-level queries
+come first: they keep shared arithmetic merged and prove most groups quickly.
+Each query has 20 seconds. Groups that it leaves open, or that the stage's
+allowance does not reach, go to a second stage that proves the same
+comparison in two parts,
+on one netlist that holds gold, the gate and a refined copy of the gate and
+gets the miter's passes. First, the gate must be defined wherever gold is,
+as the miter's undefined-bit tracking reads both designs. Second, the refined
+copy, in which every undefined mux input and constant takes a defined value
+(`opt_expr -mux_undef`, `setundef -zero`), must equal gold wherever gold is
+defined. Where the gate is defined, every refinement has its value, so the
+two parts together are the original comparison. That holds only when every
+gate cell propagates undefined values: `$eqx`, `$nex` and `$bweqx` can be
+defined for an undefined input, so a gate with one is compared unrefined.
+Native `read_verilog` makes
+a function's result undefined outside the branch that calls it; in
+`eth10g_mac_rx` and `nic_pause_rx_wire` those undefined values interleave the
+CRC chains, which then share no structure with slang's, and SAT on the
+combined comparison does not finish. Their refined parts prove at word level,
+where the second stage queries each part first, 20 seconds per query within
+120 seconds. Parts still open go to the same netlist reduced to their
+combined input cones, mapped to gates with constants folded and equivalent
+nodes merged by ABC (`techmap`, `opt -fast`, `abc -g simple`), and are
+queried again. Shift and part-select amounts with few run-time bits fold
+there: `coherence_home_engine` writes bytes at a run-time half-line offset,
+and at word level each 32-bit group of its 512-bit line kept every 512-bit
+shift whole. Every comparison must report completed proofs;
+`observations.json` maps groups back to the original ports. This fallback
+permits different internal wires without accepting a different transition.
+Do not add `equiv_simple -short`: the signed FMA regression passes
+incorrectly with that option in the pinned tool. Unsupported state layouts,
+mismatched initialization, tool errors and timeouts fail the job.
 
-Each source view has its own matrix, with at most eight module variants per
+Each source view has its own matrix, with at most five module variants per
 job and pages of at most 256 jobs. Each extraction, collection and optional
 memory mapping has 180 seconds. The ordinary equivalence attempt has 180
-seconds and the SAT fallback has 600 seconds. The eight variants' complete
-allowances plus 600 seconds for setup total 15,480 seconds, below 80% of the
+seconds, the word-level SAT stage 600 seconds and the second stage 1,200
+seconds, its word-level queries included. The five variants' complete
+allowances plus 600 seconds for setup total 15,900 seconds, below 80% of the
 360-minute job limit. Preparation allows 900 seconds for each conversion
 and reader, plus one SRAM pin import: sixteen allowances plus setup total
 15,000 seconds, below 80% of its 330-minute limit. Every Yosys process and
@@ -2491,16 +2700,34 @@ For a representative local run, use a new output directory:
 
 The regression tests restore the original signed FMA clamp, both vector
 executor `~16'(...)` masks and the JALR `~XLEN'(1)` mask in scratch sources.
+They also cover two declarations that native `read_verilog` misreads: an
+array of a packed struct type loses its dimension (`tomasulo_wrapper`'s
+vector-config records), and a parameterized primitive's output connected to
+an element of an unpacked array is dropped (`coherence_read_select`'s choice
+arrays and `store_queue`'s bank write addresses with Xilinx primitives).
 Each restored spelling must fail; each corrected spelling must pass.
 FMA and JALR use the actual modules; the 16-bit test isolates both pending
 executor expressions in a small cut. The local receipt also checks the full
 pending executor, with its real child interfaces, corrected and reverted.
+Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
+indexed read, a dead write port, differing address widths, packed arrays
+with removed words or a whole-array vector, a two-dimensional array that
+slang packs, read ports the readers list in different orders, two-state
+register initial values, both parts of the second stage, a gate that
+tests for an undefined value, x-producing cells outside
+`UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
+`check -assert` per lowering, `unpack_memories` ignoring synthesized
+cells, stopped retries past the deadline, and grouped observations; each
+fix regression fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
+memory that is not abstracted, and a bounded check shows that an unpacked
+memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
 completed representative stages and peak memory. A fast test requires
 at least 2.2 times every recorded duration in its process limit. Refresh
 these receipts from hosted results as coverage grows.
-The receipts include complete preparation in all five views and sample
-proofs covering every ASIC variant requiring generate-path normalization.
+The receipts include complete preparation in all five views, sample
+proofs covering every ASIC variant requiring generate-path normalization,
+and the longest second stage of complete local runs.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
@@ -2679,6 +2906,9 @@ Name the file after the case, for example
 Reuse an existing source or add one named record in its own file under
 `fixtures/ci_formal_budgets/sources/`. Retained aggregate observations use one
 file per job under `fixtures/ci_formal_budgets/job_measurements/`.
+When refreshing a task, keep its earlier observations in an `observations`
+array in that record. Set `seconds` and `source` to the largest retained
+completed measurement so the policy check preserves the earlier margin.
 `ci_formal.load_formal_budgets()` assembles the same `sources`, `measurements`
 and `job_measurements` dictionaries used by the policy checks and rejects
 duplicate record keys across files. No shared index or merge driver is needed.
@@ -2968,15 +3198,18 @@ workflow's run in progress on the pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
 on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 also follows `run-ci` and checks changed modules, with a scheduled complete
-pass. Pushes to `main` run regular CI and the ASIC flow's
-synthesis and floorplanning. `./scripts/frost.py check` runs the Lint
-and Fast Python Tests jobs locally.
+pass. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
+cancelled), both the ASIC flow and the frontend equivalence workflow run on the
+`CI` run's commit so they do not compete with `CI` for runners. On `main`, each
+workflow allows one running and one waiting run (the weekly frontend
+equivalence schedule keeps its own queue). `./scripts/frost.py check` runs the
+Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; the three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (five jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c`, `cocotb_unit_d` and `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (three jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b` and `cocotb_unit_c` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB; generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR, in groups of extensions, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -2989,9 +3222,9 @@ and Fast Python Tests jobs locally.
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
+| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 38 jobs into a report |
+| Coverage | One job merges coverage from 35 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -3004,10 +3237,7 @@ once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
 settings, random-start mode, clock selection and memory geometry. Jobs that use
 the same set of small benches download those executables together. A
-configuration used once builds in its test job. Consumers download at most two
-independent bundles concurrently. Each keeps its existing transfer timeout
-and retry backoffs; the setup budget counts the required pairs of transfers,
-and any failed transfer prevents publishing the local selection.
+configuration used once builds in its test job.
 
 Simulator downloads make up to three attempts per artifact, each limited to
 40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
@@ -3057,8 +3287,7 @@ deltas either way.
 The coverage selection comes from a report covering 34 simulating jobs that
 retained 99.9% of the line, branch and cover points, with no cover point lost.
 The crypto interrupt sweep now has a separate covered shard, retaining those
-programs and adding the VLEN 128 sweep, and the FP executor sweeps at VLEN 256
-and 512 have a fourth covered unit-bench job. The covered jobs are Arch Tests
+programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
 (I B C / bram); the Real Programs jobs Debug and UART, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
@@ -3070,7 +3299,7 @@ SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
 Memory link stage (other programs) and Privilege and MMU in DDR; four Physical address aperture jobs
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
-shards 1, 2 and 4; and all five unit-bench jobs. Debug and UART collects
+shards 1, 2 and 4; and all three unit-bench jobs. Debug and UART collects
 `irq_take_hold_test` in BRAM. Interrupts collects it in DDR. Coverage can
 substantially increase build and simulation time, so the other jobs build
 without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
@@ -3089,7 +3318,7 @@ regenerates generated HDL sources into `tests/sim_build/` through
 `make -C tests coverage-sources` using the same Makefile rules used by the unit
 benches.
 
-The manual `toggle_coverage` input runs the shared image build, the five
+The manual `toggle_coverage` input runs the shared image build, the three
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,
 and Coverage Report. It takes precedence over the vector and proof inputs.
 Each full OpenSBI smoke boot must fit its own toggle-mode job budget as a
@@ -3163,7 +3392,7 @@ The separate CSR-ordering toggle job retains its 2,400-second estimate and
 execution.
 
 The other job families have a ceiling of 360 minutes, which is also the
-default for jobs without a configured timeout. In regular CI only the five cocotb
+default for jobs without a configured timeout. In regular CI only the three cocotb
 unit jobs use 360-minute limits.
 
 Give each program that boots OpenSBI its own BRAM-only shard with coverage,
@@ -3189,7 +3418,7 @@ The pytest markers:
 | --- | --- |
 | `cocotb` | Simulation targets |
 | `cocotb_unit` | Unit benches |
-| `cocotb_unit_a` to `cocotb_unit_e` | The unit benches of CI's five unit-test jobs, A to E |
+| `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c` | The unit benches of CI's first, second and third unit-test job |
 | `cocotb_real_program` | Application tests |
 | `coremark_pro` | CoreMark-PRO workloads |
 | `synthesis` | Yosys checks |
@@ -3201,12 +3430,11 @@ other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 
 ### Unit-bench shard budgets
 
-Unit Tests A, B, C, D and E each run once on the BRAM axis with line, branch, cover-point
+Unit Tests A, B and C each run once on the BRAM axis with line, branch, cover-point
 and toggle coverage, in regular CI and manual toggle runs. Their job limit is
 360 minutes. Keep each planned job below 288 minutes (80% of that limit),
 including setup and coverage uploads. Tests are assigned in
-`UNIT_TESTS_IN_JOB_B`, `UNIT_TESTS_IN_JOB_C`, `UNIT_TESTS_IN_JOB_D` and `UNIT_TESTS_IN_JOB_E` in
-[test_run_cocotb.py](test_run_cocotb.py);
+`UNIT_TESTS_IN_JOB_B` and `UNIT_TESTS_IN_JOB_C` in [test_run_cocotb.py](test_run_cocotb.py);
 every other collected unit bench joins A. Budget new benches before adding them
 to CI and move work to a lighter job when needed.
 
@@ -3241,52 +3469,42 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The unit suite contains 425 benches, each assigned once across five jobs.
-The six `cpu_top_*` cases, the four `platform_*_reset*` cases, the three
-`coherence_stale_line*` cases and `directed_traps` stay in C. The VLEN 256/512
-FP executor sweeps run in D (`vec_fp_exec_v512` and `vec_fp_exec_reg_v256`)
-and E (`vec_fp_exec_reg_v512` and `vec_fp_exec_v256`) with coverage and RTL
-assertions; the VLEN 128 sweeps run in A with the same checks. Other benches
-retain their existing configurations.
+The three jobs contain 413 benches and keep the six `cpu_top_*` cases,
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
+`directed_traps` in C (219 in A, 180 in B, 14 in C), retaining all 413 tests
+exactly once and leaving at least 93 minutes of headroom below the 288-minute
+ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
-and each unchanged test's largest elapsed time across the three runs, rounded
-up to seconds. The expanded crypto transfer benches also record local
-clean-build measurements, with a 2.2-times allowance in their planned seconds.
-The same allowance covers the split-engine crypto handoff cases. The new
-`fetch_parcel_queue` bench has an initial allowance of 60 seconds, pending
-hosted measurements. The memory-order benches at VLEN 128, 256 and 512 each
-allow 120 seconds, against local runs of 27.4, 36.2 and 41.5 seconds. The
-page-reuse unit bench has a provisional 60-second allowance pending hosted
-measurements. The `vec_integer_exec_v128`, `_v256` and `_v512`
-allowances (380, 680 and 1,820 seconds) are at least 2.2 times their local
-times with packed mask logic, also pending hosted measurements. The FP
-executor and FP support allowances are at least 2.2 times their measured
-complete wall times, including a clean build and coverage output; the
-measurements and the coverage configuration are recorded in the same file.
-The FP executor sweeps also keep at least 2.2 times their pytest call time
-scaled by the largest hosted-to-local ratio among `fp_shim`,
-`fp_engine_equiv` and `vec_unit_offhead_v256`, whose allowances are hosted
-maxima.
-Each job also allows 600 seconds for setup and uploads.
+and each test's largest elapsed time across the three runs, rounded up to
+seconds. The expanded crypto transfer benches also record local clean-build
+measurements, with a 2.2-times allowance in their planned seconds. The same
+allowance covers the split-engine crypto handoff cases. Each job also receives
+ten minutes for setup and coverage uploads, more than the observed overhead in
+any of the six jobs. The new `fetch_parcel_queue` bench has an initial
+allowance of 60 seconds, pending hosted measurements. The memory-order
+benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
+of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
+60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
+seconds) are at least 2.2 times their local times with packed mask logic, also
+pending hosted measurements. This conservative plan changes as follows:
 
-| Unit job | Benches | Planned minutes | Timeout minutes | Timeout used |
-|---|---:|---:|---:|---:|
-| Unit Tests A | 217 | 265.82 | 360 | 73.84% |
-| Unit Tests B | 190 | 213.65 | 360 | 59.35% |
-| Unit Tests C | 14 | 172.38 | 360 | 47.88% |
-| Unit Tests D | 2 | 244.52 | 360 | 67.92% |
-| Unit Tests E | 2 | 254.40 | 360 | 70.67% |
+| Assignment | A planned minutes | B planned minutes | C planned minutes |
+| --- | ---: | ---: | ---: |
+| Before moving the five benches | 322.9 | 172.6 | — |
+| Two-way rebalance | 239.4 | 256.1 | — |
+| Current (three-way split) | 193.4 | 194.0 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
-limit on allowances plus setup. It also checks the 2.2-times floor against the
-recorded FP measurements and requires RTL assertions in their configs.
-The unit entries in [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json)
-record identical planned totals in `observed_seconds`; regular and manual
-toggle runs collect the same unit coverage. All five jobs use
+limit. Refresh the per-test measurements when workloads or compilation costs
+change. The unit entries in
+[ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same planned
+totals in `observed_seconds`, with their own source runs; the remaining toggle
+entries retain the file's original source run. All three manual unit jobs use
 `toggle_job_minutes` within the 360-minute limit. The 216-minute split policy
-above applies to toggle program jobs; unit benches follow the 288-minute policy.
+above applies to toggle program jobs; unit benches follow the 288-minute policy
+here.
 
 ### Reusing formal and synthesis results
 

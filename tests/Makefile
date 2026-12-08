@@ -59,7 +59,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/coherence_array.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_home_array)
-COMPILE_ARGS := \
+COMPILE_ARGS := -I$(ROOT)/hw/rtl/lib/cache \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         $(ROOT)/hw/rtl/lib/cache/coherence_home_array.sv
 VERILOG_SOURCES :=
@@ -575,6 +575,15 @@ else ifeq ($(TOPLEVEL),cpu_uncached_adapter)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_top/cpu_uncached_adapter.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),frost_cluster_memory)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        -f $(ROOT)/hw/rtl/lib/cache/cache.f \
+        $(ROOT)/hw/rtl/cpu_top/cpu_axi_master.sv \
+        $(ROOT)/hw/rtl/cpu_top/cpu_memory_fabric.sv \
+        $(ROOT)/hw/rtl/cpu_top/frost_cluster_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),line_port_axi_bridge)
 # Line-port AXI bridge unit bench (the bench plays an AXI slave it never resets)

@@ -30,11 +30,11 @@ profile3: skip 190
 profile7: depth 51
 profile7: skip 50
 env: timeout 300
-metadata: timeout 300
+metadata: timeout 330
 owned: timeout 2400
 request: timeout 450
-proof: timeout 5700
-covers: timeout 330
+proof: timeout 7140
+covers: timeout 360
 
 [engines]
 env: smtbmc --nopresat boolector -- --noincr
@@ -54,12 +54,15 @@ profile7: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis
 ~covers: hierarchy -top coherence_l1d_home_formal
 covers: hierarchy -top coherence_l1d_home_cover
 script free_undefined.ys
+# Keep equivalent arbiter checks distinct until their proof stages are selected.
+proof: setattr -set keep 1 c:*p_valid_select
 ~covers: prep -flatten -top coherence_l1d_home_formal
 covers: prep -flatten -top coherence_l1d_home_cover
 # Only the original CPU contracts remain; the L1D home contracts are absent.
 select -assert-count 23 t:$check r:FLAVOR=assume %i
 ~covers: chformal -cover -remove
-# First prove the home's four input contracts and their five supporting facts.
+# First prove the home's four input contracts, their five supporting facts,
+# and thirteen array/controller facts used by ownership induction.
 env: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_env_* %d
 # The identical home model was proved by range64_prove, boundary64_prove
 # and coherence_home_serial:prove. Its original input contracts are now proved
@@ -86,12 +89,13 @@ proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_faile
 proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
 proof: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
 proof: select -assert-count 313 t:$check r:FLAVOR=assert %i
+proof: select -assert-count 1 c:c_arbiter.p_valid_select t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 2 c:*p_sc_grant_wb t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_sc_checked_identity t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_route_probe_format t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 11 c:*p_route_l1d_* t:$check %i r:FLAVOR=assert %i
-env: select -assert-count 9 t:$check r:FLAVOR=assert %i
+env: select -assert-count 22 t:$check r:FLAVOR=assert %i
 owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
 covers: chformal -assert -remove
 profile0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_history_2 c:c_history_7 %u %u %d
@@ -120,6 +124,7 @@ opt_clean -purge
 check -assert
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv

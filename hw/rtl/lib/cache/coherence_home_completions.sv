@@ -15,6 +15,7 @@
  */
 
 `include "coherence_types.svh"
+`include "coherence_l2_index.svh"
 
 // Request identities and way pins survive result delivery through Release.
 module coherence_home_completions #(
@@ -34,6 +35,37 @@ module coherence_home_completions #(
     // its admission edge, and register the selected work's address, error,
     // prefetch, management and no-parallel-read flags beside the slot index.
     parameter bit FAST_TAG_LAUNCH = 1'b0,
+    // i_d's wdata and mask fields arrive on the cycle after acceptance (see
+    // coherence_home_endpoint). A DMA write, the one request whose service
+    // reads them, then never selects directly on its admission edge, so its
+    // dispatch reads the loaded data.
+    parameter bit D_DATA_LATE = 1'b0,
+    // The fast D port (i_fast_valid, o_fast_ready, i_fast_d) admits a demand
+    // on the cycle its requester presents it. o_fast_ready reads registers
+    // only: the home is running, a main slot is free, and no work is selected
+    // or waiting (with FAST_TAG_LAUNCH, also an engine buffer is free), so the
+    // admission needs no decision on the presented request. The requester's
+    // contract replaces the i_d checks: its requests are legal non-prefetch
+    // demands (no DMAWrite) whose identity no live slot holds, presented only
+    // while i_d_valid is clear. The request's order behind live requests of
+    // its sector, and the CMO order, are captured on the next cycle from the
+    // registered request. With FAST_TAG_LAUNCH the request is selected for
+    // dispatch on its admission edge; a registered partial block comparison
+    // made on that edge cancels the selection on the next cycle when an
+    // earlier request might order it, and the request then waits in the
+    // table.
+    parameter bit FAST_D = 1'b0,
+    // The engines' results arrive one by one beside the presented result:
+    // i_engine_offer, i_result_select and i_engine_result. Buffer e belongs
+    // to engine e, and the result engine e offers names the slot it serves,
+    // whose buffer is e (the home's invariant). Every offering engine's result
+    // is taken on its offer cycle, so each buffer loads its own engine's offer
+    // and each slot's result state reads the offers, with the engines'
+    // registered matches, rather than a decode of the presented result's tid
+    // or the choice among the offers. The presented result (i_result,
+    // i_result_select) is one of the taken results, the one an idle grant
+    // register loads directly.
+    parameter bit RESULT_BY_ENGINE = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned SlotBits = SLOTS > 1 ? $clog2(SLOTS) : 1,
     localparam int unsigned ResultBits = RESULT_SLOTS > 1 ? $clog2(RESULT_SLOTS) : 1,
@@ -46,6 +78,11 @@ module coherence_home_completions #(
     input logic i_d_valid,
     output logic o_d_ready,
     input logic [ADDR_WIDTH+311:0] i_d,
+    // The fast D port (FAST_D). Its write data and mask arrive on i_d's data
+    // fields on the cycle after admission, as for i_d (D_DATA_LATE).
+    input logic i_fast_valid,
+    output logic o_fast_ready,
+    input logic [ADDR_WIDTH+311:0] i_fast_d,
     output logic o_work_valid,
     input logic i_work_ready,
     output logic [ADDR_WIDTH+311:0] o_work,
@@ -105,7 +142,19 @@ module coherence_home_completions #(
     output logic o_put_busy,
     input logic i_result_valid,
     output logic o_result_ready,
+    // Per engine, registered: the slot the engine serves is issued, owns its
+    // buffer and holds no result, so a result the engine offers matches its
+    // slot (o_result_ready's value for that result). The home accepts a
+    // result as i_result_take, the offering engine's match, rather than
+    // from the offered result's slot comparison.
+    output logic [RESULT_SLOTS-1:0] o_result_match,
+    input logic i_result_take,
     input logic [ADDR_WIDTH+274:0] i_result,
+    // Per engine (RESULT_BY_ENGINE): its result offer, the one-hot choice of
+    // the presented result among the offers, and its result.
+    input logic [RESULT_SLOTS-1:0] i_engine_offer,
+    input logic [RESULT_SLOTS-1:0] i_result_select,
+    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] i_engine_result,
     output logic o_g_valid,
     input logic i_g_ready,
     output logic [ADDR_WIDTH+274:0] o_g,
@@ -125,6 +174,9 @@ module coherence_home_completions #(
     input logic [RESULT_SLOTS-1:0][5:0] i_engine_tid,
     input logic [RESULT_SLOTS-1:0][ADDR_WIDTH-1:0] i_engine_addr,
     input logic i_query_held,
+    // Each engine's result offer and payload, for the match invariant.
+    input logic [RESULT_SLOTS-1:0] i_f_engine_offer,
+    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] i_f_engine_result,
 `endif
     output logic [ADDR_WIDTH+14:0] o_u
 );
@@ -145,6 +197,7 @@ module coherence_home_completions #(
   localparam int unsigned OffsetBits = $clog2(LINE_BYTES);
   localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS);
   localparam int unsigned SetBits = $clog2(Sets);
+  `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, OffsetBits, SetBits, $clog2(WAYS))
   logic [SLOTS-1:0] live, request_ready, work_valid, grant_valid;
   (* keep = "true" *) logic [SLOTS-1:0] completion_ready;
   logic [SLOTS-1:0] release_valid, release_ready, release_fire;
@@ -240,9 +293,24 @@ module coherence_home_completions #(
   // release clears take it last the same way: kept next states without a
   // release on the edge.
   (* keep = "true" *) logic [SLOTS-1:0][SLOTS-1:0] predecessors_hold;
+  (* keep = "true" *) logic [SLOTS-1:0] pred_clear_if_release, pred_clear_if_hold;
   (* keep = "true" *) logic [SLOTS-1:0] handed_hold, ready_hold, issued_hold, error_hold;
   coh_g_t grant_q, result, grant_payload;
   coh_d_t incoming;
+  // The fast D port (FAST_D). fast_admit is the slot a fast request takes on
+  // its admission edge; fast_check_slots marks it on the next cycle, when its
+  // order is captured from the registered request (the late_* comparisons).
+  // A free slot's order state (predecessors, CMO order, no-fill mark) is
+  // cleared on every cycle, so a fast admission sets none of it: the slot
+  // holds none on the admission edge, and the fast request is selected
+  // directly or kept unsettled on the next cycle, when its order loads.
+  // presented is the header the endpoints and the admission registers load:
+  // i_d's while it presents, else the fast port's.
+  logic fast_ok, accept_fast, fast_blocked, fast_cancel;
+  logic [SLOTS-1:0] fast_admit, fast_check_slots, fast_unsettled;
+  logic [SLOTS-1:0] late_orders, late_blocks, late_cmo;
+  logic late_clear_if_hold, late_clear_if_release;
+  coh_d_t fast_in, presented;
   logic result_matches;
   logic [SLOTS-1:0] result_hit;
   logic [SlotBits-1:0] result_slot;
@@ -265,6 +333,14 @@ module coherence_home_completions #(
   function automatic logic [3:0] request_opcode(input coh_d_t packet);
     request_opcode = packet.opcode;
   endfunction
+  // A result as its buffer keeps it (no data), and whether its grant
+  // carries zero data.
+  function automatic logic [ADDR_WIDTH+274:0] buffered(input coh_g_t packet);
+    buffered = {packet.opcode, packet.q, packet.tid, packet.addr, 256'b0, packet.error};
+  endfunction
+  function automatic logic zero_grant(input coh_g_t packet);
+    zero_grant = packet.error || packet.opcode == coherence_pkg::GrantAck;
+  endfunction
   function automatic logic no_spec_opcode(input logic [3:0] opcode);
     no_spec_opcode = opcode == coherence_pkg::Prefetch || opcode == coherence_pkg::DMAWrite ||
         coherence_pkg::is_cmo(opcode);
@@ -274,7 +350,7 @@ module coherence_home_completions #(
   assign result = i_result;
   assign accept_request = i_d_valid && o_d_ready;
   assign accept_work = o_work_valid && i_work_ready;
-  assign accept_result = i_result_valid && o_result_ready;
+  assign accept_result = i_result_valid && i_result_take;
   assign accept_grant = o_g_valid && i_g_ready;
   // The forward buffer is free from its G until the next forward.
   assign o_forward_ready = !i_fatal_stop && !buffer_live_q[ForwardBuffer];
@@ -305,13 +381,17 @@ module coherence_home_completions #(
       request_accepted_q <= 1'b0;
       released_q <= '0;
     end else begin
-      request_accepted_q <= accept_request;
+      request_accepted_q <= accept_request || accept_fast;
       released_q <= release_fire;
     end
-    put_incoming_sector_q <= (incoming.addr >> 5) == (i_next_put_addr >> 5) && !incoming_prefetch;
-    accepted_opcode_q <= incoming.opcode;
-    accepted_q_q <= incoming.q;
-    accepted_addr_q <= incoming.addr;
+    // A fast request is never a prefetch; its comparison stays apart from
+    // i_d's until the last term.
+    put_incoming_sector_q <= FAST_D && !i_d_valid ?
+        (fast_in.addr >> 5) == (i_next_put_addr >> 5) :
+        (incoming.addr >> 5) == (i_next_put_addr >> 5) && !incoming_prefetch;
+    accepted_opcode_q <= presented.opcode;
+    accepted_q_q <= presented.q;
+    accepted_addr_q <= presented.addr;
     for (int slot = 0; slot < SLOTS; slot++)
     put_sector_live_q[slot] <= live[slot] && !slot_prefetch[slot] &&
         (work_address[slot] >> 5) == (i_next_put_addr >> 5);
@@ -328,8 +408,7 @@ module coherence_home_completions #(
   logic [SLOTS-1:0] query_set_q;
   always_ff @(posedge i_clk) begin
     for (int slot = 0; slot < SLOTS; slot++)
-    query_set_q[slot] <= work_address[slot][OffsetBits+:SetBits] ==
-        i_query_addr[OffsetBits+:SetBits];
+    query_set_q[slot] <= l2_set(work_address[slot]) == l2_set(i_query_addr);
   end
   // The lowest idle slot of the presented request's partition.
   logic main_free, prefetch_free;
@@ -364,9 +443,128 @@ module coherence_home_completions #(
     end
   end
   assign incoming_prefetch = incoming.q.src == 2'd3;
+  // A request whose data arrives late and is read by its service.
+  wire incoming_late_data = D_DATA_LATE && incoming.opcode == coherence_pkg::DMAWrite;
   assign free_slot = PREFETCH_SLOTS != 0 && incoming_prefetch ? prefetch_free : main_free;
   assign free_slot_index = PREFETCH_SLOTS != 0 && incoming_prefetch ? prefetch_free_index :
       main_free_index;
+  assign fast_in = i_fast_d;
+  always_comb begin
+    presented = incoming;
+    if (FAST_D && !i_d_valid) begin
+      presented = fast_in;
+      presented.mask = incoming.mask;
+      presented.wdata = incoming.wdata;
+    end
+  end
+  if (FAST_D) begin : gen_fast_d
+    // Eligibility reads registers only, so a presented fast request is
+    // admitted without any decision on it. With no work selected or waiting,
+    // nothing is dispatched on the next cycle but the fast request itself
+    // (FAST_TAG_LAUNCH) or nothing (without it), so a prefetch never
+    // dispatches before the fast request's nofill marks below.
+    assign fast_ok = !i_fatal_stop && main_free && !work_selected_q && !work_found &&
+        (!FAST_TAG_LAUNCH || free_buffer);
+    assign accept_fast = i_fast_valid && fast_ok;
+    for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_fast_admit
+      assign fast_admit[slot] = accept_fast && main_free_index == SlotBits'(slot);
+    end
+    logic [SLOTS-1:0] fast_check_slots_q;
+    always_ff @(posedge i_clk)
+      if (i_rst) fast_check_slots_q <= '0;
+      else fast_check_slots_q <= fast_admit;
+    assign fast_check_slots = fast_check_slots_q;
+    // The registered fast request (accepted_addr_q and accepted_opcode_q,
+    // loaded from it on its admission edge) against every slot, as
+    // incoming_orders and matching_cmo compare i_d: its live, unhanded
+    // predecessors of the same sector (or line, for a line-holding request)
+    // and the live CMOs of its block, leaving out its own slot.
+    wire late_line_zero = OffsetBits != 5 && coherence_pkg::holds_line(accepted_opcode_q);
+    for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_late
+      assign late_blocks[slot] = (work_address[slot] >> OffsetBits) ==
+          (accepted_addr_q >> OffsetBits);
+      assign late_orders[slot] = late_blocks[slot] && !slot_prefetch[slot] &&
+          !fast_check_slots_q[slot] &&
+          (OffsetBits == 5 || work_address[slot][5] == accepted_addr_q[5] || late_line_zero ||
+           coherence_pkg::holds_line(request_opcode(work[slot])));
+      assign late_cmo[slot] = live[slot] && late_blocks[slot] && !fast_check_slots_q[slot] &&
+          coherence_pkg::is_cmo(request_opcode(work[slot]));
+    end
+    // A comparison of FastCompareBits block address bits with each live,
+    // unhanded main slot, in groups of five registered on the admission
+    // edge, is true for every request that orders the fast request (and
+    // rarely for one that does not). While no group is set, the provisional
+    // order taken on that edge (no predecessor, no CMO) is exact. With
+    // FAST_TAG_LAUNCH the fast request is selected on its admission edge, and
+    // a set group cancels the dispatch and the selection on the next cycle
+    // (fast_cancel); without it the slot leaves the table's eligibility and
+    // the waiting set for that cycle (fast_unsettled). Either way the request
+    // then waits in the table with its exact order.
+    localparam int unsigned FastCompareBits = ADDR_WIDTH - OffsetBits < 15 ?
+        ADDR_WIDTH - OffsetBits : 15;
+    localparam int unsigned FastGroupSize = 5;
+    localparam int unsigned FastGroups = (MainSlots + FastGroupSize - 1) / FastGroupSize;
+    logic [MainSlots-1:0] fast_may_order;
+    logic [FastGroups-1:0] fast_order_q;
+    for (genvar slot = 0; slot < MainSlots; slot++) begin : gen_may_order
+      assign fast_may_order[slot] = live[slot] && !handed_q[slot] && !slot_prefetch[slot] &&
+          work_address[slot][OffsetBits+:FastCompareBits] ==
+          fast_in.addr[OffsetBits+:FastCompareBits];
+    end
+    for (genvar group_index = 0; group_index < FastGroups; group_index++) begin : gen_order
+      localparam int unsigned Base = FastGroupSize * group_index;
+      localparam int unsigned Width = MainSlots - Base < FastGroupSize ? MainSlots - Base :
+          FastGroupSize;
+      always_ff @(posedge i_clk)
+        fast_order_q[group_index] <= !i_rst && accept_fast && |fast_may_order[Base+:Width];
+    end
+    assign fast_blocked = |fast_order_q;
+    assign fast_cancel = FAST_TAG_LAUNCH && fast_blocked;
+    assign fast_unsettled = FAST_TAG_LAUNCH ? '0 : fast_check_slots_q & {SLOTS{fast_blocked}};
+`ifndef SYNTHESIS
+    // The partial comparison covers the exact order. On the cycle after a
+    // fast admission no work but the fast request dispatches, so its order
+    // and no-fill marks, set on that cycle, precede every other dispatch.
+    always_ff @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst && |fast_check_slots_q) begin
+        if (!fast_blocked) assert (late_clear_if_hold && !(|late_cmo));
+        if (accept_work) assert (fast_check_slots_q[work_slot_q]);
+      end
+    if (FAST_TAG_LAUNCH) begin : gen_cancel_check
+      always_ff @(posedge i_clk)
+        if (sim_reset_seen_q && !i_rst && fast_blocked)
+          assert (work_selected_q && work_selected_slots_q == fast_check_slots_q);
+    end
+`endif
+`ifndef SYNTHESIS
+    // The fast port's contract: a legal non-prefetch demand (no DMAWrite)
+    // that no live slot's identity matches, never beside an i_d request.
+    always_ff @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst && i_fast_valid) begin
+        assert (!i_d_valid);
+        if (accept_fast) begin
+          assert (coherence_pkg::legal_q(fast_in.q) &&
+              coherence_pkg::legal_opcode(fast_in.q, fast_in.opcode) && fast_in.q.epoch == 1'b0 &&
+              fast_in.q.src == 2'd0 && fast_in.addr[4:0] == 0 &&
+              fast_in.opcode != coherence_pkg::DMAWrite);
+          for (int slot = 0; slot < SLOTS; slot++)
+          if (live[slot]) assert (work_identity[slot] != fast_in.q);
+        end
+      end
+`endif
+  end else begin : gen_no_fast_d
+    assign fast_ok = 1'b0;
+    assign accept_fast = 1'b0;
+    assign fast_admit = '0;
+    assign fast_check_slots = '0;
+    assign late_blocks = '0;
+    assign late_orders = '0;
+    assign late_cmo = '0;
+    assign fast_blocked = 1'b0;
+    assign fast_cancel = 1'b0;
+    assign fast_unsettled = '0;
+  end
+  assign o_fast_ready = fast_ok;
 
   // A request whose identity matches a live slot waits. Each slot compares
   // the nine identity bits in three-bit chunks, and the slot terms reduce
@@ -405,7 +603,8 @@ module coherence_home_completions #(
     localparam int unsigned Width = ParkGroups - Base < 4 ? ParkGroups - Base : 4;
     assign work_group_unparked[group_index] = !(|work_parked_q[Base+:Width]);
   end
-  assign o_work_valid = !i_fatal_stop && work_selected_q && (&work_group_unparked);
+  assign o_work_valid = !i_fatal_stop && work_selected_q && (&work_group_unparked) &&
+      !fast_cancel;
   assign o_work = work[work_slot_q];
   assign o_work_tid = 6'(work_slot_q);
   assign o_work_buffer = work_buffer_q;
@@ -440,7 +639,7 @@ module coherence_home_completions #(
       end
     end
     always_comb begin
-      pick_work_addr = work_found ? '0 : incoming.addr;
+      pick_work_addr = work_found ? '0 : presented.addr;
       for (int pos = 0; pos < WorkPositions; pos++)
       pick_work_addr |= {ADDR_WIDTH{work_position_selected[pos]}} &
           ((PREFETCH_SLOTS != 0 && pos == int'(MainSlots)) ? prefetch_pos_addr :
@@ -448,9 +647,9 @@ module coherence_home_completions #(
       pick_work_error = |(work_position_selected & pos_error);
       pick_work_prefetch = |(work_position_selected & pos_prefetch);
       pick_work_cmo = |(work_position_selected & pos_cmo) ||
-          (!work_found && coherence_pkg::is_cmo(incoming.opcode));
+          (!work_found && coherence_pkg::is_cmo(presented.opcode));
       pick_work_no_spec = |(work_position_selected & pos_no_spec) ||
-          (!work_found && no_spec_opcode(incoming.opcode));
+          (!work_found && no_spec_opcode(presented.opcode));
     end
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
@@ -486,7 +685,7 @@ module coherence_home_completions #(
     // Admit the reader to a seat once its predecessors clear.
     assign o_waiting[slot] = work_valid[slot] && !issued_q[slot] &&
         (!follows_cmo_q[slot] || pred_clear_q[slot]) && !parked_q[slot] && !ready_q[slot] &&
-        !work_selected_slots_q[slot];
+        !work_selected_slots_q[slot] && !fast_unsettled[slot];
   end
   // A presented result matches at most one slot, the one its tid names.
   // Each slot compares the result with its own tid, state, identity and
@@ -512,6 +711,105 @@ module coherence_home_completions #(
   end
   assign result_matches = result_opcode_ok && |result_nodes;
   assign o_result_ready = result_matches;
+  // An engine's match, registered from the slot state and the dispatch: the
+  // engine is dispatched this cycle, or some slot names the engine's buffer,
+  // is issued, owns it and holds no result. An engine serves one slot from
+  // its dispatch until its result is taken (an engine dispatched with a
+  // known error offers on the next cycle, hence the dispatch term), and
+  // offers nothing on the cycle after its result is taken (result_taken_q),
+  // so the one-cycle lag of the clear never meets an offer; the result
+  // carries that slot's identity, tid and address. The checks below hold
+  // acceptance equal to the comparison.
+  logic [RESULT_SLOTS-1:0] result_match_q, result_match_next;
+  always_comb begin
+    result_match_next = '0;
+    for (int engine = 0; engine < int'(RESULT_SLOTS); engine++)
+    if (accept_work && work_buffer_q == ResultBits'(engine)) result_match_next[engine] = 1'b1;
+    for (int engine = 0; engine < int'(RESULT_SLOTS); engine++)
+    for (int slot = 0; slot < int'(SLOTS); slot++)
+    if (buffer_index_q[slot] == BufferBits'(engine) && issued_q[slot] && buffer_owned_q[slot] &&
+        !result_valid_q[slot])
+      result_match_next[engine] = 1'b1;
+  end
+  always_ff @(posedge i_clk) result_match_q <= i_rst ? '0 : result_match_next;
+  assign o_result_match = result_match_q;
+  // The slot an accepted result names (its tid, which acceptance makes a
+  // live slot's) and the result's error; the engine buffers a presented or
+  // offered result loads and an accepted one writes; and the accepted
+  // result's buffer.
+  logic [SLOTS-1:0] result_take_slot, result_take_error;
+  logic [RESULT_SLOTS-1:0] buffer_load, buffer_written;
+  logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] buffer_source;
+  logic [BufferBits-1:0] result_buffer;
+  // A result is accepted this cycle. With RESULT_BY_ENGINE, any engine's
+  // offer: every offering engine's match is set (checked below), so the
+  // presented result is taken whenever an engine offers.
+  logic result_accepted;
+  if (RESULT_BY_ENGINE) begin : gen_result_by_engine
+    // Every offering engine's result is taken on its offer cycle (its offer,
+    // its registered match and run), into its own buffer, so each slot's take
+    // reads the offers and registers only, never a choice among the offers.
+    // The choice (i_result_select) names only the presented result, which an
+    // idle grant register loads directly; the other taken results wait ready
+    // in their buffers.
+    logic [RESULT_SLOTS-1:0] engine_error, engine_taken, engine_take_ok;
+    assign engine_take_ok = result_match_q & {RESULT_SLOTS{!i_fatal_stop}};
+    assign engine_taken = i_engine_offer & engine_take_ok;
+    for (genvar engine = 0; engine < RESULT_SLOTS; engine++) begin : gen_engine_result
+      coh_g_t offered;
+      assign offered = i_engine_result[engine];
+      assign engine_error[engine] = offered.error;
+      assign buffer_source[engine] = i_engine_result[engine];
+      assign buffer_load[engine] = i_engine_offer[engine] && !buffer_ready_q[engine];
+      assign buffer_written[engine] = engine_taken[engine];
+    end
+    for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_result_take
+      logic [RESULT_SLOTS-1:0] names_slot;
+      for (genvar engine = 0; engine < RESULT_SLOTS; engine++) begin : gen_names
+        coh_g_t offered;
+        assign offered = i_engine_result[engine];
+        assign names_slot[engine] = offered.tid == 6'(slot) && engine_take_ok[engine];
+      end
+      assign result_take_slot[slot] = |(i_engine_offer & names_slot);
+      assign result_take_error[slot] = |(i_engine_offer & names_slot & engine_error);
+    end
+    // The presented result's buffer: its engine's (read only once a result
+    // is accepted).
+    always_comb begin
+      result_buffer = '0;
+      for (int engine = 0; engine < int'(RESULT_SLOTS); engine++)
+      if (i_result_select[engine]) result_buffer |= BufferBits'(engine);
+    end
+    assign result_accepted = |i_engine_offer;
+`ifndef SYNTHESIS
+    // The per-engine view agrees with the presented result: some offer is
+    // taken exactly when the presented result is, the presented result is a
+    // taken engine's whose buffer its slot names, and every offering engine
+    // is taken while running.
+    always_ff @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst) begin
+        assert (result_accepted == accept_result);
+        if (!i_fatal_stop) assert (engine_taken == i_engine_offer);
+        if (accept_result)
+          assert ((engine_taken & (RESULT_SLOTS'(1) << buffer_index_q[result_slot])) != '0 &&
+              i_engine_result[buffer_index_q[result_slot]] == i_result);
+      end
+`endif
+  end else begin : gen_result_presented
+    for (genvar engine = 0; engine < RESULT_SLOTS; engine++) begin : gen_engine_buffer
+      assign buffer_source[engine] = i_result;
+      assign buffer_load[engine] = i_result_valid && !buffer_ready_q[engine] &&
+          buffer_index_q[result_slot] == BufferBits'(engine);
+      assign buffer_written[engine] = accept_result &&
+          buffer_index_q[result_slot] == BufferBits'(engine);
+    end
+    for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_result_take
+      assign result_take_slot[slot] = accept_result && result_slot == SlotBits'(slot);
+      assign result_take_error[slot] = result.error;
+    end
+    assign result_buffer = buffer_index_q[result_slot];
+    assign result_accepted = accept_result;
+  end
   // The selected grant's endpoint is in Work with a matching result, so the
   // grant register alone presents G. Every G consumer applies the same reset.
   assign o_g_valid = grant_selected_q;
@@ -543,6 +841,9 @@ module coherence_home_completions #(
   assign release_fire = release_candidate & {SLOTS{i_u_ready}};
   assign accepted_clear_if_hold = !(|(live & ~handed_q & incoming_orders));
   assign accepted_clear_if_release = !(|(live & ~handed_q & ~release_candidate & incoming_orders));
+  // The same for the fast request admitted on the previous edge (FAST_D).
+  assign late_clear_if_hold = !(|(live & ~handed_q & late_orders));
+  assign late_clear_if_release = !(|(live & ~handed_q & ~release_candidate & late_orders));
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_clear_choice
     assign clear_if_hold[slot] = (predecessors_q[slot] & ~handed_q) == 0;
     assign clear_if_release[slot] = (predecessors_q[slot] & ~handed_q & ~release_candidate) == 0;
@@ -580,7 +881,7 @@ module coherence_home_completions #(
     assign incoming_orders[slot] = incoming_sectors[slot] && !slot_prefetch[slot] &&
         !incoming_prefetch;
     assign work_eligible[slot] = work_valid[slot] && !issued_q[slot] && !parked_q[slot] &&
-        pred_clear_q[slot];
+        pred_clear_q[slot] && !fast_unsettled[slot];
   end
   for (genvar position = 0; position < WorkPositions; position++) begin : gen_work_position
     if (PREFETCH_SLOTS != 0 && position == MainSlots) begin : gen_prefetch_position
@@ -721,15 +1022,21 @@ module coherence_home_completions #(
         .NUM_HARTS(1),
         .L2_NUM_MSHR(4),
         .TID(slot),
-        .CLASS(PREFETCH_SLOTS == 0 ? 0 : PrefetchSlot[slot] ? 2 : 1)
+        .CLASS(PREFETCH_SLOTS == 0 ? 0 : PrefetchSlot[slot] ? 2 : 1),
+        .D_DATA_LATE(D_DATA_LATE),
+        // With the fast port, the table decides each admission (from i_d's
+        // checks, or from the fast port's registered eligibility), so an
+        // endpoint's own decode of the presented header stays off it.
+        .EXTERNAL_ADMIT(FAST_D)
     ) endpoint (
         .i_clk,
         .i_rst,
         .i_epoch(1'b0),
-        .i_d_valid(i_d_valid && !i_fatal_stop && free_slot && !duplicate &&
+        .i_d_valid(FAST_D ? (accept_request && free_slot_index == SlotBits'(slot)) ||
+            fast_admit[slot] : i_d_valid && !i_fatal_stop && free_slot && !duplicate &&
             free_slot_index == SlotBits'(slot)),
         .o_d_ready(request_ready[slot]),
-        .i_d,
+        .i_d(presented),
         .o_work_valid(work_valid[slot]),
         .o_work(work[slot]),
         .i_result_valid(grant_selected_q && grant_slot_q == SlotBits'(slot)),
@@ -791,7 +1098,7 @@ module coherence_home_completions #(
       assign allocated = accept_work && work_buffer_q == ResultBits'(buffer_idx);
       assign retried = i_retry_valid && int'(i_retry_tid) < SLOTS &&
           buffer_index_q[SlotBits'(i_retry_tid)] == BufferBits'(buffer_idx);
-      assign written = accept_result && buffer_index_q[result_slot] == BufferBits'(buffer_idx);
+      assign written = buffer_written[buffer_idx];
     end
     // The selected grant's buffer is its slot's (buffer_index_q[grant_slot_q]).
     assign grant_buffer_held[buffer_idx] = grant_selected_q &&
@@ -813,17 +1120,28 @@ module coherence_home_completions #(
   end
   // A slot's predecessors: an admitted request takes the live, unhanded
   // requests it orders behind; a handed or released predecessor leaves.
+  // With FAST_D a free slot holds none.
   // READY lasts from a wake until the slot's dispatch or release. A DMA
   // request is handed at its result until its release. The issue, error,
   // wake error, count and pin flags also clear at the slot's release. A
   // forward issues and pins its slot as a dispatch and a hit decision do.
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_release_hold
+    // pred_clear_q's next value for either outcome of this cycle's U
+    // handshake, so i_u_ready, which arrives last, selects last.
+    assign pred_clear_if_release[slot] = accept_request && free_slot_index == SlotBits'(slot) ?
+        accepted_clear_if_release : FAST_D && !live[slot] ? 1'b1 :
+        fast_check_slots[slot] ? late_clear_if_release : clear_if_release[slot];
+    assign pred_clear_if_hold[slot] = accept_request && free_slot_index == SlotBits'(slot) ?
+        accepted_clear_if_hold : FAST_D && !live[slot] ? 1'b1 :
+        fast_check_slots[slot] ? late_clear_if_hold : clear_if_hold[slot];
     assign handed_hold[slot] = handed_q[slot] ||
-        (i_result_valid && result_hit[slot] && work_identity[slot][8:7] == 2'd2);
+        (result_take_slot[slot] && work_identity[slot][8:7] == 2'd2);
     for (genvar older = 0; older < SLOTS; older++) begin : gen_older
       assign predecessors_hold[slot][older] = accept_request &&
           free_slot_index == SlotBits'(slot) ?
           live[older] && !handed_q[older] && incoming_orders[older] :
+          FAST_D && !live[slot] ? 1'b0 :
+          fast_check_slots[slot] ? live[older] && !handed_q[older] && late_orders[older] :
           predecessors_q[slot][older] && !handed_q[older];
     end
     wire dispatched = accept_work && work_slot_q == SlotBits'(slot);
@@ -834,7 +1152,7 @@ module coherence_home_completions #(
     assign issued_hold[slot] = (issued_q[slot] || dispatched || forwarded[slot]) && !retried;
     // A forwarded result carries no error.
     assign error_hold[slot] = forwarded[slot] ? 1'b0 :
-        i_result_valid && result_hit[slot] ? result.error : error_q[slot];
+        result_take_slot[slot] ? result_take_error[slot] : error_q[slot];
     // Wake, count and pin events take priority over release clearing.
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
@@ -848,6 +1166,8 @@ module coherence_home_completions #(
       end else begin
         if (accept_request && free_slot_index == SlotBits'(slot))
           follows_cmo_q[slot] <= |matching_cmo;
+        else if (FAST_D && !live[slot]) follows_cmo_q[slot] <= 1'b0;
+        else if (fast_check_slots[slot]) follows_cmo_q[slot] <= |late_cmo;
         ready_q[slot] <= i_wake[slot] || (ready_hold[slot] && !release_fire[slot]);
         issued_q[slot] <= issued_hold[slot] && !release_fire[slot];
         error_q[slot] <= error_hold[slot] && !release_fire[slot];
@@ -864,7 +1184,7 @@ module coherence_home_completions #(
   // result and the buffer together.
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_result_state
     assign result_valid_hold[slot] = result_valid_q[slot] ||
-        (i_result_valid && result_hit[slot]) || forwarded[slot];
+        result_take_slot[slot] || forwarded[slot];
     assign buffer_owned_hold[slot] = (buffer_owned_q[slot] ||
         (accept_work && work_slot_q == SlotBits'(slot)) || forwarded[slot]) &&
         !(i_retry_valid && i_retry_tid == 6'(slot));
@@ -883,14 +1203,16 @@ module coherence_home_completions #(
     (* keep = "true" *)logic direct_d_slots_pre;
     logic direct_d_select;
     assign direct_d_slots_pre = !work_selected_q && !work_found && free_buffer && i_d_valid &&
-        !incoming_prefetch;
+        !incoming_prefetch && !incoming_late_data;
     assign direct_d_select = direct_d_slots_pre && o_d_ready && accepted_clear_if_hold;
     wire [SLOTS-1:0] direct_d_slots = direct_d_select ? (SLOTS'(1) << free_slot_index) : '0;
     always_ff @(posedge i_clk) begin
       if (i_rst) work_selected_slots_q <= '0;
       else if (work_selected_q) begin
-        if ((|work_parked_q) || (!i_fatal_stop && i_work_ready)) work_selected_slots_q <= '0;
-      end else work_selected_slots_q <= free_buffer ? (work_pick_slots | direct_d_slots) : '0;
+        if ((|work_parked_q) || (!i_fatal_stop && i_work_ready) || fast_cancel)
+          work_selected_slots_q <= '0;
+      end else
+        work_selected_slots_q <= free_buffer ? (work_pick_slots | direct_d_slots | fast_admit) : '0;
     end
   end else begin : gen_base_work_selected_slots
     always_ff @(posedge i_clk) begin
@@ -934,10 +1256,11 @@ module coherence_home_completions #(
     // accepted_clear_if_hold enter in one LUT.
     (* keep = "true" *) logic work_selected_stay, work_selected_from_table, direct_d_ready_pre;
     logic direct_d_select;
-    assign work_selected_stay = work_selected_q && !parked_q[work_slot_q] && !accept_work;
+    assign work_selected_stay = work_selected_q && !parked_q[work_slot_q] && !accept_work &&
+        !fast_cancel;
     assign work_selected_from_table = !work_selected_q && work_found && free_buffer;
     assign direct_d_ready_pre = !work_selected_q && !work_found && free_buffer && i_d_valid &&
-        !incoming_prefetch;
+        !incoming_prefetch && !incoming_late_data;
     assign direct_d_select = direct_d_ready_pre && o_d_ready && accepted_clear_if_hold;
 
     always_ff @(posedge i_clk) begin
@@ -967,9 +1290,12 @@ module coherence_home_completions #(
       end else begin
         parked_q <= parked_next;
         work_selected_q <= work_selected_stay || work_selected_from_table ||
-            (direct_d_ready_pre && o_d_ready && accepted_clear_if_hold);
-        if (work_selected_from_table || direct_d_select) begin
-          work_slot_q   <= work_found ? work_pick : free_slot_index;
+            (direct_d_ready_pre && o_d_ready && accepted_clear_if_hold) || accept_fast;
+        // A fast request is admitted only while i_d presents nothing, into the
+        // lowest free main slot.
+        if (work_selected_from_table || direct_d_select || accept_fast) begin
+          work_slot_q   <= work_found ? work_pick : FAST_D && !i_d_valid ? main_free_index :
+              free_slot_index;
           work_buffer_q <= free_buffer_index;
         end
         if (accept_work) begin
@@ -980,12 +1306,15 @@ module coherence_home_completions #(
           buffer_index_q[work_slot_q] <= BufferBits'(work_buffer_q);
         end
         // An engine's result goes to its slot's buffer, always an engine's.
+        // The buffer loads a presented result (with RESULT_BY_ENGINE, its
+        // engine's offer) whatever its slot match while it holds no ready
+        // result: every reader waits for buffer_ready_q (a slot's
+        // result_valid_q), so the last such load, the accepting edge's, is
+        // the one read, and the enable leaves out the match.
         for (int index = 0; index < RESULT_SLOTS; index++) begin
-          if (accept_result && buffer_index_q[result_slot] == BufferBits'(index)) begin
-            buffer_q[index] <= {
-              result.opcode, result.q, result.tid, result.addr, 256'b0, result.error
-            };
-            buffer_zero_q[index] <= result.error || result.opcode == coherence_pkg::GrantAck;
+          if (buffer_load[index]) begin
+            buffer_q[index] <= buffered(buffer_source[index]);
+            buffer_zero_q[index] <= zero_grant(buffer_source[index]);
           end
         end
         if (accept_forward) begin
@@ -993,20 +1322,19 @@ module coherence_home_completions #(
           // A Zicbom request's forwarded GrantAck carries no data.
           buffer_zero_q[ForwardBuffer] <= forward_result.opcode == coherence_pkg::GrantAck;
         end
-        if (!grant_selected_q && !grant_found && accept_result) begin
-          grant_selected_q <= 1'b1;
-          grant_slot_q <= result_slot;
-          grant_buffer_q <= buffer_index_q[result_slot];
-          grant_q <= result;
-          grant_q.data <= result.error || result.opcode == coherence_pkg::GrantAck ?
-              256'b0 : result.data;
-        end
-        if (!grant_selected_q && grant_found) begin
-          grant_selected_q <= 1'b1;
-          grant_slot_q <= grant_pick;
-          grant_buffer_q <= o_image_index;
-          grant_q <= grant_payload;
-          grant_q.data <= grant_zero ? 256'b0 : i_image_data;
+        // An idle grant register takes a ready buffer's grant, else an
+        // accepted result. With RESULT_BY_ENGINE it loads on every idle cycle
+        // (a ready buffer's grant, else the presented result) and the
+        // acceptance only selects it, so the acceptance drives one register
+        // rather than the grant's enables; the register is read only while
+        // selected.
+        if (!grant_selected_q && (RESULT_BY_ENGINE || grant_found || result_accepted)) begin
+          grant_selected_q <= grant_found || result_accepted;
+          grant_slot_q <= grant_found ? grant_pick : result_slot;
+          grant_buffer_q <= grant_found ? o_image_index : result_buffer;
+          grant_q <= grant_found ? grant_payload : result;
+          grant_q.data <= grant_found ? (grant_zero ? 256'b0 : i_image_data) :
+              (zero_grant(result) ? 256'b0 : result.data);
         end
         if (accept_grant) begin
           grant_selected_q <= 1'b0;
@@ -1023,9 +1351,13 @@ module coherence_home_completions #(
           else if (accept_request && !incoming_prefetch && incoming_blocks[slot] && live[slot] &&
                    slot_prefetch[slot])
             nofill_q[slot] <= 1'b1;
-          pred_clear_q[slot] <= accept_request && free_slot_index == SlotBits'(slot) ?
-              (i_u_ready ? accepted_clear_if_release : accepted_clear_if_hold) :
-              (i_u_ready ? clear_if_release[slot] : clear_if_hold[slot]);
+          else if (FAST_D && !live[slot]) nofill_q[slot] <= 1'b0;
+          // A live prefetch of the block of the fast request admitted on the
+          // previous edge allocates no fill. No work is dispatched on the
+          // cycle after a fast admission but the fast request itself.
+          else if (|fast_check_slots && late_blocks[slot] && live[slot] && slot_prefetch[slot])
+            nofill_q[slot] <= 1'b1;
+          pred_clear_q[slot] <= i_u_ready ? pred_clear_if_release[slot] : pred_clear_if_hold[slot];
           if (i_pin_valid && i_pin_tid == 6'(slot)) way_q[slot] <= i_pin_way;
           if (forwarded[slot]) begin
             buffer_index_q[slot] <= BufferBits'(ForwardBuffer);
@@ -1076,12 +1408,15 @@ module coherence_home_completions #(
           buffer_index_q[work_slot_q] <= BufferBits'(work_buffer_q);
         end
         // An engine's result goes to its slot's buffer, always an engine's.
+        // The buffer loads a presented result (with RESULT_BY_ENGINE, its
+        // engine's offer) whatever its slot match while it holds no ready
+        // result: every reader waits for buffer_ready_q (a slot's
+        // result_valid_q), so the last such load, the accepting edge's, is
+        // the one read, and the enable leaves out the match.
         for (int index = 0; index < RESULT_SLOTS; index++) begin
-          if (accept_result && buffer_index_q[result_slot] == BufferBits'(index)) begin
-            buffer_q[index] <= {
-              result.opcode, result.q, result.tid, result.addr, 256'b0, result.error
-            };
-            buffer_zero_q[index] <= result.error || result.opcode == coherence_pkg::GrantAck;
+          if (buffer_load[index]) begin
+            buffer_q[index] <= buffered(buffer_source[index]);
+            buffer_zero_q[index] <= zero_grant(buffer_source[index]);
           end
         end
         if (accept_forward) begin
@@ -1089,20 +1424,19 @@ module coherence_home_completions #(
           // A Zicbom request's forwarded GrantAck carries no data.
           buffer_zero_q[ForwardBuffer] <= forward_result.opcode == coherence_pkg::GrantAck;
         end
-        if (!grant_selected_q && !grant_found && accept_result) begin
-          grant_selected_q <= 1'b1;
-          grant_slot_q <= result_slot;
-          grant_buffer_q <= buffer_index_q[result_slot];
-          grant_q <= result;
-          grant_q.data <= result.error || result.opcode == coherence_pkg::GrantAck ?
-              256'b0 : result.data;
-        end
-        if (!grant_selected_q && grant_found) begin
-          grant_selected_q <= 1'b1;
-          grant_slot_q <= grant_pick;
-          grant_buffer_q <= o_image_index;
-          grant_q <= grant_payload;
-          grant_q.data <= grant_zero ? 256'b0 : i_image_data;
+        // An idle grant register takes a ready buffer's grant, else an
+        // accepted result. With RESULT_BY_ENGINE it loads on every idle cycle
+        // (a ready buffer's grant, else the presented result) and the
+        // acceptance only selects it, so the acceptance drives one register
+        // rather than the grant's enables; the register is read only while
+        // selected.
+        if (!grant_selected_q && (RESULT_BY_ENGINE || grant_found || result_accepted)) begin
+          grant_selected_q <= grant_found || result_accepted;
+          grant_slot_q <= grant_found ? grant_pick : result_slot;
+          grant_buffer_q <= grant_found ? o_image_index : result_buffer;
+          grant_q <= grant_found ? grant_payload : result;
+          grant_q.data <= grant_found ? (grant_zero ? 256'b0 : i_image_data) :
+              (zero_grant(result) ? 256'b0 : result.data);
         end
         if (accept_grant) begin
           grant_selected_q <= 1'b0;
@@ -1119,9 +1453,13 @@ module coherence_home_completions #(
           else if (accept_request && !incoming_prefetch && incoming_blocks[slot] && live[slot] &&
                    slot_prefetch[slot])
             nofill_q[slot] <= 1'b1;
-          pred_clear_q[slot] <= accept_request && free_slot_index == SlotBits'(slot) ?
-              (i_u_ready ? accepted_clear_if_release : accepted_clear_if_hold) :
-              (i_u_ready ? clear_if_release[slot] : clear_if_hold[slot]);
+          else if (FAST_D && !live[slot]) nofill_q[slot] <= 1'b0;
+          // A live prefetch of the block of the fast request admitted on the
+          // previous edge allocates no fill. No work is dispatched on the
+          // cycle after a fast admission but the fast request itself.
+          else if (|fast_check_slots && late_blocks[slot] && live[slot] && slot_prefetch[slot])
+            nofill_q[slot] <= 1'b1;
+          pred_clear_q[slot] <= i_u_ready ? pred_clear_if_release[slot] : pred_clear_if_hold[slot];
           if (i_pin_valid && i_pin_tid == 6'(slot)) way_q[slot] <= i_pin_way;
           if (forwarded[slot]) begin
             buffer_index_q[slot] <= BufferBits'(ForwardBuffer);
@@ -1135,7 +1473,8 @@ module coherence_home_completions #(
   if (SLOTS < 1 || SLOTS > coherence_pkg::completion_count(
           1
       ) || RESULT_SLOTS < 1 || RESULT_SLOTS > SLOTS || Sets < 2 || PREFETCH_SLOTS >
-          coherence_pkg::PrefetchIds || PREFETCH_SLOTS >= SLOTS) begin : gen_invalid
+          coherence_pkg::PrefetchIds || PREFETCH_SLOTS >= SLOTS ||
+          (FAST_D && !D_DATA_LATE)) begin : gen_invalid
     initial $fatal(1, "coherence_home_completions: invalid capacity");
   end
 `ifndef SYNTHESIS
@@ -1155,7 +1494,7 @@ module coherence_home_completions #(
     if (sim_reset_seen_q && !i_rst) assert (buffer_live_next == reference_buffer_live);
   end
   always_ff @(posedge i_clk) begin
-    if (sim_reset_seen_q && !i_rst)
+    if (sim_reset_seen_q && !i_rst && (!FAST_D || i_d_valid))
       assert (o_d_ready == (!i_fatal_stop && free_slot && !duplicate &&
           request_ready[free_slot_index]));
   end
@@ -1182,8 +1521,11 @@ module coherence_home_completions #(
         `define COMPLETIONS_PAIR_CHECK
 `endif
 `ifdef COMPLETIONS_PAIR_CHECK
+        // A fast request admitted on the previous edge sets its no-fill marks
+        // on this edge (FAST_D).
         for (int other = 0; other < SLOTS; other++)
         if (live[slot] && slot_prefetch[slot] && live[other] && !slot_prefetch[other] &&
+            !fast_check_slots[other] &&
             (work_address[slot] >> OffsetBits) == (work_address[other] >> OffsetBits))
           assert (nofill_q[slot]);
         `undef COMPLETIONS_PAIR_CHECK
@@ -1225,13 +1567,12 @@ module coherence_home_completions #(
   always_comb begin
     reference_exclude = '0;
     for (int slot = 0; slot < SLOTS; slot++)
-    if (pin_valid_q[slot] &&
-        work_address[slot][OffsetBits+:SetBits] == i_query_addr[OffsetBits+:SetBits])
+    if (pin_valid_q[slot] && l2_set(work_address[slot]) == l2_set(i_query_addr))
       reference_exclude[way_q[slot]] = 1'b1;
   end
   always_ff @(posedge i_clk) begin
-    reference_query_set_q <= i_query_addr[OffsetBits+:SetBits];
-    if (sim_reset_seen_q && !i_rst && reference_query_set_q == i_query_addr[OffsetBits+:SetBits])
+    reference_query_set_q <= l2_set(i_query_addr);
+    if (sim_reset_seen_q && !i_rst && reference_query_set_q == l2_set(i_query_addr))
       assert (o_exclude == reference_exclude);
 `ifdef COHERENCE_HOME_CONTROL
     if (!i_rst && i_query_held) assert (o_exclude == reference_exclude);
@@ -1263,6 +1604,9 @@ module coherence_home_completions #(
         if (slot_prefetch[other] && live[other]) assert (!predecessors_q[slot][other]);
       end
       if (accept_result) assert (result_hit == SLOTS'(1) << result_slot);
+      // The registered match of the offering engine equals the offered
+      // result's comparison with the slot table.
+      if (i_result_valid) p_result_take_match : assert (i_result_take == result_matches);
       for (int slot = 0; slot < SLOTS; slot++)
       assert (result_hit[slot] == (result.tid == 6'(slot) && issued_q[slot] &&
           buffer_owned_q[slot] && !result_valid_q[slot] &&
@@ -1400,6 +1744,30 @@ module coherence_home_completions #(
   end
 `endif
 `ifdef COHERENCE_HOME_CONTROL
+  // Whenever an engine offers a result, its registered match equals the
+  // offered result's comparison with the slot table (what the slot match
+  // would accept), so the handshake on the match takes exactly the results
+  // the comparison takes.
+  for (genvar engine = 0; engine < RESULT_SLOTS; engine++) begin : gen_f_engine_match
+    coh_g_t f_offer;
+    assign f_offer = i_f_engine_result[engine];
+    wire [SlotBits-1:0] f_offer_slot = SlotBits'(f_offer.tid);
+    wire f_offer_matches = f_offer.opcode <= coherence_pkg::GrantMZero &&
+        int'(f_offer.tid) < SLOTS && issued_q[f_offer_slot] && buffer_owned_q[f_offer_slot] &&
+        !result_valid_q[f_offer_slot] && f_offer.q == work_identity[f_offer_slot] &&
+        f_offer.addr == work_address[f_offer_slot];
+    always_ff @(posedge i_clk)
+      if (!i_rst && i_f_engine_offer[engine])
+        assert (result_match_q[engine] == f_offer_matches);
+    // A busy engine's result names its slot: the slot's identity, tid and
+    // address, loaded from the slot's demand at dispatch.
+    always_ff @(posedge i_clk)
+      if (!i_rst && i_engine_busy[engine]) begin
+        assert (f_offer.tid == i_engine_tid[engine]);
+        assert (f_offer.addr == i_engine_addr[engine]);
+        assert (f_offer.q == work_identity[SlotBits'(i_engine_tid[engine])]);
+      end
+  end
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       assert ((ready_q & ~live) == 0 && (wake_error_q & ~live) == 0);
@@ -1455,6 +1823,9 @@ module coherence_home_completions #(
           assert (i_engine_initial_error[engine] == wake_error_q[SlotBits'(i_engine_tid[engine])]);
           assert (buffer_index_q[SlotBits'(i_engine_tid[engine])] == BufferBits'(engine));
           assert (work_address[SlotBits'(i_engine_tid[engine])] == i_engine_addr[engine]);
+          // A busy engine was dispatched on the previous cycle or served the
+          // same slot then, so its registered match is set.
+          assert (result_match_q[engine]);
         end
       end
     end
@@ -1463,9 +1834,15 @@ module coherence_home_completions #(
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
   logic [SLOTS-1:0] f_granted_q;
+  coh_d_t f_work_out;
+  assign f_work_out = o_work;
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);
+    // The home's contract: it takes a presented result exactly when the
+    // offering engine's registered match is set, which equals the result's
+    // comparison with the slot table (proved in the home control tasks).
+    if (!i_rst && i_result_valid) assume (i_result_take == result_matches);
     if (i_rst) f_granted_q <= '0;
     else begin
       for (int slot = 0; slot < SLOTS; slot++) begin
@@ -1558,7 +1935,17 @@ module coherence_home_completions #(
         assert (o_u_valid && o_u == $past(o_u));
       end
       if ($past(o_work_valid && !i_work_ready) && !i_fatal_stop) begin
-        assert (o_work_valid && o_work == $past(o_work));
+        if (D_DATA_LATE) begin
+          assert (o_work_valid && f_work_out.opcode == $past(f_work_out.opcode) &&
+              f_work_out.q == $past(f_work_out.q) && f_work_out.addr == $past(f_work_out.addr) &&
+              f_work_out.offset == $past(f_work_out.offset) &&
+              f_work_out.size == $past(f_work_out.size) && f_work_out.aq == $past(f_work_out.aq) &&
+              f_work_out.non_alloc == $past(f_work_out.non_alloc) &&
+              f_work_out.maintenance == $past(f_work_out.maintenance));
+          if (f_work_out.opcode == coherence_pkg::DMAWrite)
+            assert (f_work_out.mask == $past(f_work_out.mask) &&
+                f_work_out.wdata == $past(f_work_out.wdata));
+        end else assert (o_work_valid && o_work == $past(o_work));
         assert (o_work_tid == $past(o_work_tid));
         assert (o_work_buffer == $past(o_work_buffer));
         assert (o_work_error == $past(o_work_error));
@@ -1576,6 +1963,16 @@ module coherence_home_completions #(
       cover (accept_grant && grant_buffer_q == BufferBits'(ForwardBuffer));
       cover (accept_forward && accept_result);
     end
+  end
+  if (D_DATA_LATE) begin : gen_late_data_check
+    // A DMAWrite's write data and mask load on the cycle after its admission
+    // edge (coherence_home_endpoint D_DATA_LATE), so it never selects on its
+    // admission edge and never offers work until those fields have loaded.
+    always_ff @(posedge i_clk)
+      if (f_past_valid && !i_rst && !$past(i_rst) && o_work_valid &&
+          f_work_out.opcode == coherence_pkg::DMAWrite)
+        p_dma_write_waits_for_late_data :
+        assert (!($past(accept_request) && $past(free_slot_index) == work_slot_q));
   end
   if (PREFETCH_SLOTS == 0 && SLOTS >= 2) begin : gen_cmo_reader_cover
     // Slot 1 is suppressed while the older CMO in slot 0 takes its grant.
@@ -1627,7 +2024,7 @@ module coherence_home_completions #(
   end
   if (FAST_TAG_LAUNCH) begin : gen_fast_tag_cover
     wire f_direct_d_select = accept_request && !work_selected_q && !work_found && free_buffer &&
-        !incoming_prefetch && accepted_clear_if_hold;
+        !incoming_prefetch && !incoming_late_data && accepted_clear_if_hold;
     // An unblocked demand selects directly on its admission edge, and a
     // blocked or prefetch admission leaves direct selection clear.
     always_ff @(posedge i_clk)
@@ -1691,7 +2088,10 @@ module coherence_home_completions #(
           f_capture_pending_q[slot]   <= f_capture_ordered & f_capture_remaining;
         end else f_capture_pending_q[slot] <= f_capture_pending_q[slot] & f_capture_remaining;
         if (release_fire[slot]) f_capture_dma_done_q[slot] <= 1'b0;
-        else if (accept_result && result.tid == 6'(slot) && result.q.src == 2'd2)
+        // A taken result names its slot (with RESULT_BY_ENGINE, every
+        // offering engine's), and the hand-off follows that slot's own
+        // identity.
+        else if (result_take_slot[slot] && work_identity[slot][8:7] == 2'd2)
           f_capture_dma_done_q[slot] <= 1'b1;
       end
     end

@@ -30,8 +30,7 @@ unchanged by this sequence. FP32/FP64 sums use the dedicated ordered adder,
 with four or five stages and a four-to-five-cycle recurrence (see the
 [ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md));
 FP16 sums and the min/max reductions use lane 0's arithmetic, including the
-replacement core. The profile's three-stage ordered-addition column is a
-historical estimate.
+replacement core.
 
 Check the new adapter directly against SoftFloat at both widths, including
 mixed formats, signs, rounding modes, bubbles and reset, in addition to the
@@ -41,8 +40,8 @@ checks, vector FP programs, frozen comparisons and scalar controls. Record
 arithmetic and complete-lane resource counts separately. Complete the arithmetic gates
 before modifying instruction overlap.
 
-The [arithmetic checkpoint measurements](vector_fp_results.md) record the
-completed numerical and cycle results, resource counts and remaining gates.
+The [shared-arithmetic and overlap summary](vector_fp_results.md) records the
+verification scope, qualitative conclusions, and repository gates.
 
 ## Independent instructions while an earlier instruction drains
 
@@ -145,6 +144,6 @@ scalar-control and repository gates before delivery.
 Shared arithmetic's completed checkpoint is `952eed61f0714ae900809935d66bf7a343cf456c`.
 This ownership protocol is recorded before its RTL changes.
 
-The [completed measurements](vector_fp_results.md) record both arithmetic and
-instruction-overlap results, numerical checks, scalar controls and the
-recovered exception.
+The [shared-arithmetic and overlap summary](vector_fp_results.md) records both
+arithmetic and instruction-overlap conclusions, numerical checks, scalar
+controls, and the recovered exception.

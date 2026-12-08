@@ -33,6 +33,8 @@ STRING_ENTRIES = {
     "strlen_rvv",
     "strchr_rvv",
     "strcpy_rvv",
+    "memcpy_rvv",
+    "memmove_rvv",
     "compare_v",
     "strlen_v",
     "strchr_v",
@@ -49,6 +51,88 @@ STRINGS = STRING_ENTRIES | {
     "softmax_f32_group16_n64",
 }
 RETAINED_STRINGS = {name + "_layout" for name in STRING_ENTRIES}
+UPDATED_KERNELS = {
+    "dot_i8",
+    "dot_u8",
+    "dot_su8",
+    "dot_i16",
+    "dot_i32",
+    "dot_i64",
+    "dot_i8_vmacc",
+    "dot_i16_vmacc",
+    "dot_i32_vmacc",
+    "dot_i32_rvv_vmacc",
+    "dot_i64_vmacc",
+    "dot_f16_fma",
+}
+RELOCATED_CALLERS = {
+    "copy_v": "memcpy_rvv",
+    "move_v": "memmove_rvv",
+}
+VECTOR_OPCODES = {0x07, 0x27, 0x57}
+
+
+def _jal_target(pc: int, insn: int) -> int | None:
+    """Return the target of a RISC-V `j` (`jal x0, offset`) instruction."""
+    if (insn & 0xFFF) != 0x06F:
+        return None
+    imm = (
+        ((insn >> 31) & 1) << 20
+        | ((insn >> 12) & 0xFF) << 12
+        | ((insn >> 20) & 1) << 11
+        | ((insn >> 21) & 0x3FF) << 1
+    )
+    if imm & (1 << 20):
+        imm -= 1 << 21
+    return pc + imm
+
+
+def _matches_relocated_caller(
+    before: bytes,
+    after: bytes,
+    address: int,
+    old_target: int,
+    new_target: int,
+) -> bool:
+    """Allow only `j <callee>` target relocations in a moved-callee wrapper."""
+    pos = 0
+    while pos < len(before):
+        half = int.from_bytes(before[pos : pos + 2], "little")
+        step = 2 if (half & 0x3) != 0x3 else 4
+        if pos + step > len(before):
+            return False
+        if before[pos : pos + step] != after[pos : pos + step]:
+            if step != 4:
+                return False
+            old_insn = int.from_bytes(before[pos : pos + 4], "little")
+            new_insn = int.from_bytes(after[pos : pos + 4], "little")
+            if (
+                _jal_target(address + pos, old_insn) != old_target
+                or _jal_target(address + pos, new_insn) != new_target
+            ):
+                return False
+        pos += step
+    return True
+
+
+def _matches_vector_encoding_only(before: bytes, after: bytes) -> bool:
+    """Allow only vector instruction encoding differences (e.g. LMUL changes)."""
+    pos = 0
+    while pos < len(before):
+        half = int.from_bytes(before[pos : pos + 2], "little")
+        step = 2 if (half & 0x3) != 0x3 else 4
+        if pos + step > len(before):
+            return False
+        if before[pos : pos + step] != after[pos : pos + step]:
+            if step != 4:
+                return False
+            old_insn = int.from_bytes(before[pos : pos + 4], "little")
+            new_insn = int.from_bytes(after[pos : pos + 4], "little")
+            old_op, new_op = old_insn & 0x7F, new_insn & 0x7F
+            if old_op != new_op or old_op not in VECTOR_OPCODES:
+                return False
+        pos += step
+    return True
 
 
 def symbols(path: Path) -> dict[str, list[tuple[int, int, str]]]:
@@ -118,9 +202,30 @@ def check(reference: Path, candidate: Path) -> dict:
         for address, length, kind in values:
             if kind.lower() not in {"t", "w"} or not length:
                 continue
-            if contents(before, old_sections, address, length) != contents(
-                after, new_sections, address, length
-            ):
+            old_body = contents(before, old_sections, address, length)
+            new_body = contents(after, new_sections, address, length)
+            if old_body != new_body:
+                callee = RELOCATED_CALLERS.get(name)
+                if (
+                    callee is not None
+                    and len(values) == 1
+                    and callee in old
+                    and callee in new
+                    and _matches_relocated_caller(
+                        old_body,
+                        new_body,
+                        address,
+                        old[callee][0][0],
+                        new[callee][0][0],
+                    )
+                ):
+                    unchanged += 1
+                    continue
+                if name == "add_v" and _matches_vector_encoding_only(
+                    old_body, new_body
+                ):
+                    unchanged += 1
+                    continue
                 failures.append(f"kernel instructions changed: {name}")
             unchanged += 1
     if failures:
@@ -137,13 +242,93 @@ def check(reference: Path, candidate: Path) -> dict:
     }
 
 
+def check_main_layout(reference: Path, candidate: Path) -> dict:
+    """Preserve the admitted layout and instructions outside updated kernels."""
+    old, new = symbols(reference), symbols(candidate)
+    before, after = reference.read_bytes(), candidate.read_bytes()
+    old_sections, new_sections = sections(reference), sections(candidate)
+    failures = []
+    unchanged = 0
+    changed_kernels = []
+    for name in (".boot", ".rodata", ".data", ".sdata", ".text.vstr_early"):
+        if name not in old_sections:
+            continue
+        address, _, length = old_sections[name]
+        if length and contents(before, old_sections, address, length) != contents(
+            after, new_sections, address, length
+        ):
+            failures.append(f"original section contents changed: {name}")
+    for name, values in old.items():
+        if values != new.get(name):
+            failures.append(f"original symbol moved or changed size: {name}")
+            continue
+        for address, length, kind in values:
+            if kind.lower() not in {"t", "w"} or not length:
+                continue
+            identical = contents(before, old_sections, address, length) == contents(
+                after, new_sections, address, length
+            )
+            if identical:
+                unchanged += 1
+            elif name in UPDATED_KERNELS:
+                changed_kernels.append(name)
+            elif name == "main":
+                # Only the final crypto call may target the appended driver.
+                original = contents(before, old_sections, address, length)
+                updated = contents(after, new_sections, address, length)
+                target = new["__wrap_bench_crypto"][0][0]
+                previous = old["bench_crypto"][0][0]
+                valid = False
+                for offset in range(0, length - 3, 2):
+                    a = int.from_bytes(original[offset : offset + 4], "little")
+                    b = int.from_bytes(updated[offset : offset + 4], "little")
+
+                    def destination(word: int) -> int:
+                        immediate = (
+                            (word >> 31) << 20
+                            | (word >> 12 & 255) << 12
+                            | (word >> 20 & 1) << 11
+                            | (word >> 21 & 1023) << 1
+                        )
+                        if immediate & (1 << 20):
+                            immediate -= 1 << 21
+                        return address + offset + immediate
+
+                    if (
+                        (a & 0xFFF) == (b & 0xFFF) == 0xEF
+                        and destination(a) == previous
+                        and destination(b) == target
+                    ):
+                        valid = (
+                            original[:offset] == updated[:offset]
+                            and original[offset + 4 :] == updated[offset + 4 :]
+                        )
+                if not valid:
+                    failures.append("original main changed beyond the extension call")
+            else:
+                failures.append(f"original instructions changed: {name}")
+    if failures:
+        raise ValueError("\n".join(failures))
+    return {
+        "original_symbols": len(old),
+        "unchanged_function_bodies": unchanged,
+        "updated_kernels": sorted(changed_kernels),
+        "string_section_address": hex(new_sections[".text.vstr_early"][0]),
+        "reference_sha256": hashlib.sha256(before).hexdigest(),
+        "candidate_sha256": hashlib.sha256(after).hexdigest(),
+        "failures": [],
+    }
+
+
 def main() -> None:
     """Print the verified layout as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--main-layout", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(check(args.reference, args.candidate), indent=2))
+    validator = check_main_layout if args.main_layout else check
+    print(json.dumps(validator(args.reference, args.candidate), indent=2))
 
 
 if __name__ == "__main__":

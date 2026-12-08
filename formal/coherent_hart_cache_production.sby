@@ -47,6 +47,7 @@ setundef -anyseq
 opt_clean
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 free_undefined.ys
 coherent_hart_cache_formal.sv
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

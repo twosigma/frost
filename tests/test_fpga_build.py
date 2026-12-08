@@ -3063,6 +3063,7 @@ source {REPO_ROOT / "fpga/build/build_step.tcl"}
         ("x3", "invalid", "invalid", None, (), False),
     ],
 )
+@pytest.mark.parametrize("normal_fetch_lines", (256, 512))
 def test_synthesis_vector_generics(
     tmp_path: Path,
     board: str,
@@ -3071,6 +3072,7 @@ def test_synthesis_vector_generics(
     vlen: str | None,
     generics: tuple[str, ...] | None,
     expect_vector_xdc: bool,
+    normal_fetch_lines: int,
 ) -> None:
     """Evaluate the Tcl that selects generics and constraints for top-level synthesis."""
     tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
@@ -3117,6 +3119,7 @@ puts "ARGS=$synth_args"
         env["FROST_VECTOR"] = vector
     if vlen is not None:
         env["FROST_VLEN"] = vlen
+    env["FROST_NORMAL_FETCH_LINES"] = str(normal_fetch_lines)
     result = subprocess.run(
         ["tclsh", str(harness)],
         env=env,
@@ -3148,6 +3151,8 @@ puts "ARGS=$synth_args"
     if expect_vector_xdc:
         expected_xdcs.append(f"boards/{board}/constr/{board}_vector.xdc")
     assert xdc_line.split() == expected_xdcs
+    if board == "x3" and normal_fetch_lines != 256:
+        generics = (f"NORMAL_FETCH_LINES={normal_fetch_lines}", *generics)
     assert args_line.split() == [
         "-top",
         f"{board}_frost",
@@ -3187,7 +3192,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/dts/frost_vcu118.dts").read_bytes()
         ).hexdigest()
-        == "ee272a1a19643ed8d905e5a149cd7d79573c3e4bedaa094f751716a39a7ebda2"
+        == "0288b8c7b178df0842c5d86c82fa5954664f1699ae1af7596e295fe49cf2a1df"
     )
     assert fpga_build.BOARD_CONFIG["vcu118"] == {
         "clock_freq": 200000000,
@@ -5065,16 +5070,19 @@ def test_missing_lineage_sidecar_names_the_file_and_the_recovery(
 
 @pytest.mark.parametrize("perf_counters", ("0", "1"))
 @pytest.mark.parametrize("divider", ("1", "2"))
+@pytest.mark.parametrize("normal_fetch_lines", (256, 512))
 def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     perf_counters: str,
     divider: str,
+    normal_fetch_lines: int,
 ) -> None:
     """Synthesis options are recorded once with their checkpoint."""
     monkeypatch.setenv("FROST_PERF_COUNTERS", perf_counters)
     monkeypatch.setenv("FROST_CPU_CLK_DIV", divider)
     monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", str(normal_fetch_lines))
     source, dest = tmp_path / "source", tmp_path / "dest"
     source.mkdir()
     dest.mkdir()
@@ -5084,6 +5092,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert json.loads(stamp.read_text()) == {
         "schema": "x3_netlist_config_v5",
         "perf_counters": int(perf_counters),
+        "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
         "cpu_clock_div": int(divider),
         "ddr_capacity_log2_bytes": 30,
@@ -5093,12 +5102,20 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     monkeypatch.setenv("FROST_PERF_COUNTERS", "1" if perf_counters == "0" else "0")
     monkeypatch.setenv("FROST_CPU_CLK_DIV", "123")
     monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "36")
+    monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", "128")
     (source / "post_opt.dcp").write_bytes(b"optimized netlist")
     fpga_build.copy_results_to_main_work(source, dest, "post_opt.dcp", "post_opt")
     assert json.loads(stamp.read_text())["perf_counters"] == int(perf_counters)
     assert json.loads(stamp.read_text())["cpu_base_clock_hz"] == 322265625
     assert json.loads(stamp.read_text())["cpu_clock_div"] == int(divider)
     assert json.loads(stamp.read_text())["ddr_capacity_log2_bytes"] == 30
+    assert json.loads(stamp.read_text())["normal_fetch_lines"] == normal_fetch_lines
+    assert fpga_build.require_x3_netlist_configuration(
+        dest, int(divider), 30, normal_fetch_lines
+    )
+    assert not fpga_build.require_x3_netlist_configuration(
+        dest, int(divider), 30, 768 - normal_fetch_lines
+    )
 
 
 def test_failed_synthesis_leaves_the_previous_netlist_stamp(tmp_path: Path) -> None:

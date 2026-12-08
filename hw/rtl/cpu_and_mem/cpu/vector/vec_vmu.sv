@@ -234,6 +234,17 @@ module vec_vmu #(
   logic signed [14:0] buf_vrf_base_q[NumSlots];
   logic [2:0] buf_reg_lo_q[NumSlots], buf_reg_hi_q[NumSlots];
   logic [PhysAddrBits-1:0] buf_pa_q[NumSlots];
+  // The slot flags at every index value. An index from NumSlots up, which no
+  // slot or response uses, reads as occupied and as not a store. Read from
+  // the flags themselves it is x, and native Yosys and slang resolve the
+  // branches that test it differently.
+  logic [2**SlotBits-1:0] buf_valid_any, buf_store_any;
+  always_comb begin
+    buf_valid_any = '1;
+    buf_store_any = '0;
+    buf_valid_any[NumSlots-1:0] = buf_valid_q;
+    buf_store_any[NumSlots-1:0] = buf_store_q;
+  end
 
   // Store-gather & request staging registers
   logic [2:0] st_reg_cur_q, st_reg_hi_q;
@@ -562,7 +573,7 @@ module vec_vmu #(
         // data array takes one write at the response's slot, so it maps to
         // distributed RAM instead of a register per bit with a decoded enable.
         if (i_lc_resp_valid) begin
-          if (buf_store_q[resp_slot]) begin
+          if (buf_store_any[resp_slot]) begin
             buf_valid_q[resp_slot] <= 1'b0;
             buf_ready_q[resp_slot] <= 1'b0;
           end else begin
@@ -668,7 +679,7 @@ module vec_vmu #(
                 cur_sec_q     <= cur_sec_q + 9'd1;
                 issue_state_q <= VMU_SEC_BASE;
               end
-            end else if (!buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q]) begin
+            end else if (!buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q]) begin
               if (!is_store_q) begin
                 buf_valid_q[alloc_ptr_q]    <= 1'b1;
                 buf_ready_q[alloc_ptr_q]    <= 1'b0;
@@ -772,7 +783,7 @@ module vec_vmu #(
 
   assign o_xr_req = (issue_state_q == VMU_ST_ADDR) || (issue_state_q == VMU_ST_CAP) ||
       ((issue_state_q == VMU_SEC_ALLOC) && is_store_q && (|prep_byte_any_grp_q) &&
-       !buf_valid_q[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
+       !buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
   assign o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant;
   assign o_xr_addr = vd_vs3_q + {2'b00, st_reg_cur_q};
 

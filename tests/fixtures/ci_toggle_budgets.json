@@ -289,7 +289,8 @@
             "walk_past_test": 243,
             "svpbmt_cmo_test_inval_flush": 3327,
             "ldlat_probe": 750,
-            "fetch_align_probe": 180
+            "fetch_align_probe": 180,
+            "alulat_probe": 300
           }
         },
         {
@@ -299,7 +300,17 @@
             "walk_past_test_fetch_fuzz": 1680,
             "odd_halfword_pred_test_fetch_fuzz": 540,
             "served_window_resteer_fetch_fuzz": 2232,
-            "wfi_seed_recovery": 2700
+            "wfi_seed_recovery": 2700,
+            "rvfi_memory": 900,
+            "rvfi_memory_l1i32": 900
+          }
+        },
+        {
+          "name": "HPM profiling events",
+          "overhead_seconds": 2800,
+          "case_seconds": {
+            "hpm_perf_event_test": 690,
+            "hpm_perf_event_off_test": 690
           }
         }
       ]
@@ -358,7 +369,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 15979,
+      "observed_seconds": 16036,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -368,7 +379,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 12819,
+      "observed_seconds": 12832,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,

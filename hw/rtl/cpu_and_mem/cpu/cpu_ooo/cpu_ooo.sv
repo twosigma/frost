@@ -380,6 +380,11 @@ module cpu_ooo #(
   logic [31:0] perf_counter_count;
   logic [7:0] wrapper_perf_counter_select;
   logic [63:0] wrapper_perf_counter_data;
+  // Profiling events on the HPM counters: the back-end counters' pulses,
+  // csr_file's per-counter profiling index, and the routed pulse per counter.
+  logic [63:0] wrapper_perf_event_pulse_q;
+  logic [riscv_pkg::HpmCounterLast-3:0][7:0] hpm_perf_event_select;
+  logic [riscv_pkg::HpmCounterLast-3:0] hpm_perf_event_q;
   // Width-funnel perf observers from the tomasulo_wrapper (registered at
   // their sources): MEM_RS single-issue-port limiter and CDB oversubscription.
   logic perf_mem_rs_two_ready_one_issued;
@@ -460,6 +465,14 @@ module cpu_ooo #(
   // Live checkpoints whose branch or JALR is unresolved (ooo_pipeline_control).
   logic [riscv_pkg::NumCheckpoints-1:0] checkpoint_unresolved;
 
+  // Frontend backpressure may follow fatal stop by one edge. Retirement
+  // and new data-side requests remain gated by i_fatal_stop directly.
+  (* dont_touch = "true" *) logic frontend_fatal_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) frontend_fatal_q <= 1'b0;
+    else frontend_fatal_q <= i_fatal_stop;
+  end
+
   ooo_pipeline_control #(
       .QUEUED_FRONTEND(DECODED_QUEUE_DEPTH != 0),
       .XLEN(XLEN)
@@ -477,7 +490,7 @@ module cpu_ooo #(
       .i_mret_taken(xret_taken),
       .i_trap_target(trap_target),
       .i_dispatch_stall(dispatch_stall),
-      .i_frontend_resource_stall(decoded_queue_full || i_fatal_stop),
+      .i_frontend_resource_stall(decoded_queue_full || frontend_fatal_q),
       .i_csr_wb_pending(csr_wb_pending),
       .i_branch_resolved_correct(branch_resolved_correct),
       .i_branch_resolved_checkpoint_id(branch_resolved_checkpoint_id),
@@ -820,7 +833,6 @@ module cpu_ooo #(
   logic early_mispredict_is_jal;
   logic early_recovery_en;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] early_recovery_tag;
-  logic early_backend_recovery_hold;
   logic backend_recovery_hold;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
   logic early_recovery_trap_taken_reg;
@@ -2060,20 +2072,74 @@ module cpu_ooo #(
   assign dbg_pd_valid_q = pd_valid_q;
   assign dbg_id_valid   = id_valid;
 
-  // Pause decoupled F0 fetch-ahead once an unconditional trap or xRET is live
-  // in ID: every sequential instruction after it is dead wrong-path and will
-  // be flushed by either an older redirect or this instruction itself.
+  // Pause decoupled F0 fetch-ahead once an unconditional trap, xRET, or
+  // fence-class instruction (FENCE.I, SFENCE.VMA, satp, or writing mstatus /
+  // sstatus) is accepted into PD or is live in ID: every sequential
+  // instruction after it is dead wrong-path and will be flushed by either an
+  // older redirect or this instruction itself.
+  logic [6:0] if_s1_opcode;
+  logic [2:0] if_s1_funct3;
+  logic [4:0] if_s1_rs1;
+  logic [11:0] if_s1_funct12;
+  logic [6:0] if_s1_funct7;
+  logic if_s1_csr_write_intent;
+  logic if_s1_uncond_flush;
+  logic if_s1_trap_hold_set;
+  assign if_s1_opcode = from_if_to_pd.effective_instr[6:0];
+  assign if_s1_funct3 = from_if_to_pd.effective_instr[14:12];
+  assign if_s1_rs1 = from_if_to_pd.effective_instr[19:15];
+  assign if_s1_funct12 = from_if_to_pd.effective_instr[31:20];
+  assign if_s1_funct7 = from_if_to_pd.effective_instr[31:25];
+  assign if_s1_csr_write_intent = (if_s1_funct3[1:0] == 2'b01) || (if_s1_rs1 != 5'b0);
+  assign if_s1_uncond_flush = from_if_to_pd.fetch_fault ||
+      (from_if_to_pd.sel_compressed ?
+          ((from_if_to_pd.raw_parcel == 16'h9002) || from_if_to_pd.rvc_extra_predecoded[22]) :
+          (((if_s1_opcode == riscv_pkg::OPC_MISC_MEM) && (if_s1_funct3 == 3'b001)) ||
+           ((if_s1_opcode == riscv_pkg::OPC_CSR) && (if_s1_funct3 == 3'b000) &&
+            ((if_s1_funct12 == 12'h000) || (if_s1_funct12 == 12'h001) ||
+             (if_s1_funct12 == 12'h302) || (if_s1_funct12 == 12'h102) ||
+             (if_s1_funct12 == 12'h7B2) || (if_s1_funct7 == 7'b0001001) ||
+             (if_s1_funct7 == 7'b0001011))) ||
+           ((if_s1_opcode == riscv_pkg::OPC_CSR) && (if_s1_funct3[1:0] != 2'b00) &&
+            ((if_s1_funct12 == riscv_pkg::CsrSatp) ||
+             (if_s1_csr_write_intent &&
+              ((if_s1_funct12 == riscv_pkg::CsrMstatus) ||
+               (if_s1_funct12 == riscv_pkg::CsrSstatus)))))));
+  assign if_s1_trap_hold_set = !pipeline_ctrl.stall && !from_if_to_pd.sel_nop && if_s1_uncond_flush;
+
+  logic id_slot1_csr_write_intent;
+  logic id_slot2_csr_write_intent;
+  logic id_slot1_trans_csr;
+  logic id_slot2_trans_csr;
   logic id_slot1_uncond_trap;
   logic id_slot2_uncond_trap;
   logic id_trap_hold_valid;
+  assign id_slot1_csr_write_intent =
+      (decoded_packet.instruction.funct3[1:0] == 2'b01) ||
+      (decoded_packet.instruction.source_reg_1 != 5'b0);
+  assign id_slot2_csr_write_intent =
+      (decoded_packet_2.instruction.funct3[1:0] == 2'b01) ||
+      (decoded_packet_2.instruction.source_reg_1 != 5'b0);
+  assign id_slot1_trans_csr = decoded_packet.is_csr_instruction &&
+      ((decoded_packet.csr_address == riscv_pkg::CsrSatp) ||
+       (id_slot1_csr_write_intent &&
+        ((decoded_packet.csr_address == riscv_pkg::CsrMstatus) ||
+         (decoded_packet.csr_address == riscv_pkg::CsrSstatus))));
+  assign id_slot2_trans_csr = decoded_packet_2.is_csr_instruction &&
+      ((decoded_packet_2.csr_address == riscv_pkg::CsrSatp) ||
+       (id_slot2_csr_write_intent &&
+        ((decoded_packet_2.csr_address == riscv_pkg::CsrMstatus) ||
+         (decoded_packet_2.csr_address == riscv_pkg::CsrSstatus))));
   assign id_slot1_uncond_trap = decoded_packet.is_real &&
       (decoded_packet.is_illegal_instruction || decoded_packet.is_fetch_fault ||
        decoded_packet.is_mret || decoded_packet.is_sret || decoded_packet.is_dret ||
+       decoded_packet.is_fence_i || id_slot1_trans_csr ||
        (decoded_packet.instruction_operation == riscv_pkg::ECALL) ||
        (decoded_packet.instruction_operation == riscv_pkg::EBREAK));
   assign id_slot2_uncond_trap = decoded_packet_2.is_real &&
       (decoded_packet_2.is_illegal_instruction || decoded_packet_2.is_fetch_fault ||
        decoded_packet_2.is_mret || decoded_packet_2.is_sret || decoded_packet_2.is_dret ||
+       decoded_packet_2.is_fence_i || id_slot2_trans_csr ||
        (decoded_packet_2.instruction_operation == riscv_pkg::ECALL) ||
        (decoded_packet_2.instruction_operation == riscv_pkg::EBREAK));
   assign id_trap_hold_valid = (DECODED_QUEUE_DEPTH != 0) ? pd_valid_q : direct_id_valid_preflush;
@@ -2081,10 +2147,11 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       fetch_trap_hold_q <= 1'b0;
-    end else if (flush_pipeline || trap_ctrl.trap_taken || trap_ctrl.mret_taken ||
-                 fence_i_flush || pd_redirect) begin
+    end else if (flush_pipeline || pipeline_ctrl.flush || trap_ctrl.trap_taken ||
+                 trap_ctrl.mret_taken || fence_i_flush || pd_redirect) begin
       fetch_trap_hold_q <= 1'b0;
-    end else if (id_trap_hold_valid && (id_slot1_uncond_trap || id_slot2_uncond_trap)) begin
+    end else if (if_s1_trap_hold_set ||
+                 (id_trap_hold_valid && (id_slot1_uncond_trap || id_slot2_uncond_trap))) begin
       fetch_trap_hold_q <= 1'b1;
     end
   end
@@ -3194,6 +3261,7 @@ module cpu_ooo #(
       .i_perf_snapshot_capture(perf_snapshot_capture),
       .i_perf_counter_select (wrapper_perf_counter_select),
       .o_perf_counter_data   (wrapper_perf_counter_data),
+      .o_perf_event_pulse_q  (wrapper_perf_event_pulse_q),
 
       // Width-funnel perf observers (registered inside the wrapper; counted
       // as top-level counters by perf_counter_aggregator).
@@ -3440,11 +3508,12 @@ module cpu_ooo #(
       .i_lq_full_for_2(lq_full_for_2),
       .i_sq_full_for_2(sq_full_for_2),
 
-      // Flush / early-recovery hold
+      // Flush / recovery, fatal, and misaligned-engine hold
       .i_flush(dispatch_flush),
-      // The misaligned-access engine also holds dispatch: the router's hold
-      // alone drops the RS write but still allocates the ROB entry.
-      .i_hold (early_backend_recovery_hold || ma_hold_q),
+      // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
+      // with the RS router: the router's hold alone drops RS writes while
+      // allowing ROB allocation.
+      .i_hold (backend_recovery_hold || ma_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3452,6 +3521,14 @@ module cpu_ooo #(
       // Stall output
       .o_stall(dispatch_stall)
   );
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !i_rst && backend_recovery_hold) begin
+      p_backend_hold_no_alloc :
+      assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
+    end
+  end
+`endif
 
   // ===========================================================================
   // Branch Resolution Unit
@@ -3669,7 +3746,7 @@ module cpu_ooo #(
   // progress, instead of at commit:
   //   Cycle N:   branch_update reports the misprediction; capture its data
   //   Cycle N+1: early_mispredict_active: redirect fetch, restore the RAT,
-  //              hold dispatch and issue (early_backend_recovery_hold)
+  //              hold dispatch and issue (backend_recovery_hold)
   //   Cycle N+2: early_backend_recovery_pending: back-end partial flush
   // A mispredicted JAL is known when it allocates (no BTB prediction, or a
   // stale BTB target): it is staged at allocation and launches the same
@@ -3773,7 +3850,7 @@ module cpu_ooo #(
       .o_early_mispredict_is_jal(early_mispredict_is_jal),
       .o_early_recovery_en(early_recovery_en),
       .o_early_recovery_tag(early_recovery_tag),
-      .o_early_backend_recovery_hold(early_backend_recovery_hold),
+      .o_early_backend_recovery_hold(),
       .o_backend_recovery_hold(backend_recovery_hold)
   );
 
@@ -4937,6 +5014,8 @@ module cpu_ooo #(
       .i_l1i_refill(hpm_l1i_refill_q),
       .i_l2_demand_miss(hpm_l2_demand_miss_q),
       .i_l2_prefetch_miss(hpm_l2_prefetch_miss_q),
+      .i_hpm_perf_event(hpm_perf_event_q),
+      .o_hpm_perf_event_select(hpm_perf_event_select),
       .i_l1d_miss(i_cache_perf_events.hierarchy.l1d.miss),
       .i_sq_full_stall(dispatch_status.sq_full ||
           (dispatch_status.slot2_block_lsq_full2 && from_id_to_ex_2.needs_sq &&
@@ -6541,7 +6620,10 @@ module cpu_ooo #(
           .o_wrapper_perf_counter_select(wrapper_perf_counter_select),
           .o_perf_counter_data_q(perf_counter_data_q),
           .o_perf_counter_csr_half_q(perf_counter_csr_half_q),
-          .o_perf_counter_count(perf_counter_count)
+          .o_perf_counter_count(perf_counter_count),
+          .i_wrapper_perf_event_pulse_q(wrapper_perf_event_pulse_q),
+          .i_hpm_perf_event_select(hpm_perf_event_select),
+          .o_hpm_perf_event_q(hpm_perf_event_q)
       );
     end else begin : gen_no_perf_counters
       // With counters disabled, mperf CSRs read zero and never trigger a snapshot.
@@ -6550,9 +6632,11 @@ module cpu_ooo #(
       assign perf_counter_data_q = '0;
       assign perf_counter_csr_half_q = '0;
       assign perf_counter_count = '0;
+      assign hpm_perf_event_q = '0;
       logic unused_perf_events;
       assign unused_perf_events = &{
-          1'b0, if_width_events, dispatch_status, perf_mem_rs_two_ready_one_issued,
+          1'b0, wrapper_perf_event_pulse_q, hpm_perf_event_select, if_width_events,
+          dispatch_status, perf_mem_rs_two_ready_one_issued,
           perf_cdb_oversubscribed,
           i_cache_perf_events, perf_counter_select, perf_snapshot_capture,
           perf_cache_previous_select, wrapper_perf_counter_data, post_flush_holdoff_q,
