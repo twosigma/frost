@@ -17,18 +17,23 @@
 /*
  * Cache geometry and line eviction for test programs.
  *
- * The L1D, L1I, and L2 are 4-way with tree pseudo-LRU replacement. The L1D
- * also uses bimodal insertion: a fill becomes its set's most recently used
- * only one time in 32, or when a read is attached to its miss or another miss
- * of its set has not installed, so reading new lines of a set one at a time
- * mostly replaces one way of it. An access that hits a line makes it most
- * recently used. A program that pushes a line out of the L1D with other lines
- * of its set touches each of them with cache_touch_line, which reads the line
- * and then hits it; CACHE_EVICTING_LINES lines not already cached, touched
- * that way, evict every line the set held
- * (hw/rtl/lib/cache/README.md, "Sets and ways"). In the L1I and the L2,
- * every fill becomes most recently used, so plain accesses do the same
- * there.
+ * The L1I and L2 are 4-way with tree pseudo-LRU replacement; every fill and
+ * hit marks the accessed way most recently used, so plain accesses evict
+ * older lines there. The L1D is 4-way with 1-bit per-way NRU replacement and
+ * bimodal insertion: each way has a used bit (1 = recently used, 0 = victim
+ * candidate). Victim selection picks the lowest eligible invalid way, else
+ * the lowest eligible way with NRU bit 0, falling back to way 0 when all ways
+ * are 1. A miss fill into a full set whose NRU bits are all 1 clears the
+ * other ways to 0. A fill sets the filled way's NRU bit to 1 only on an
+ * upgrade hit, when grant_touch_q promotes it (a read is attached to its
+ * miss or another miss of its set is still not installed), or one time in 128
+ * when the insertion LFSR's low 7 bits are zero; otherwise it installs with
+ * bit 0. A hit sets the accessed way's NRU bit to 1. A program that pushes a
+ * line out of the L1D with other lines of its set touches each of them with
+ * cache_touch_line, which reads the line and then hits it so every touch
+ * ends with the line's NRU bit set to 1; CACHE_EVICTING_LINES lines not
+ * already cached, touched that way, evict every line the set held
+ * (hw/rtl/lib/cache/README.md, "Sets and ways").
  *
  * The hit must reach the L1D. The load queue's L0 answers a repeated read of
  * the same doubleword, and a read issued before the line's fill completes
@@ -62,9 +67,10 @@
 /* One physical-tag increment. Construct collisions across capacity boundaries. */
 #define CACHE_L2_WAY_BYTES (CACHE_L2_BYTES / CACHE_L2_WAYS)
 /* Lines of a set, not already cached and each touched with
- * cache_touch_line, that evict any line the set held: the first ways - 1
- * may take invalid ways, and then the tree pseudo-LRU replaces every way
- * within `ways` lines. */
+ * cache_touch_line (ending with its NRU bit set to 1), that evict any
+ * previously installed line: up to ways - 1 fills take invalid or 0-NRU ways
+ * until all ways are 1, one fill evicts way 0 and clears the other ways to 0,
+ * and up to ways - 1 more fills sweep those cleared ways. */
 #define CACHE_EVICTING_LINES (2u * CACHE_L1D_WAYS - 1u)
 
 /* Keep candidate's physical tag and byte offset, replacing its set bits so
@@ -90,9 +96,9 @@ static inline uintptr_t cache_l2_alias(uintptr_t address, uintptr_t candidate)
     return frost_l2_collision_addr(address, candidate);
 }
 
-/* Read the 32-byte line holding p, then hit it in the L1D, which makes it
- * its set's most recently used. p is 8-byte aligned and not in the line's
- * last doubleword. Returns the sum of the two doublewords read. */
+/* Read the 32-byte line holding p, then hit it in the L1D, which sets its
+ * way's NRU bit to 1. p is 8-byte aligned and not in the line's last
+ * doubleword. Returns the sum of the two doublewords read. */
 static inline uint64_t cache_touch_line(uintptr_t p)
 {
     uint64_t first = *(volatile uint64_t *) p;
