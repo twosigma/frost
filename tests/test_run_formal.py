@@ -367,6 +367,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_prediction_walk_past", "cover"): 90,
     ("if_prediction_walk_past", "width_prove"): 300,
     ("if_prediction_walk_past", "width_cover"): 180,
+    ("if_prediction_walk_past", "protect_cover"): 120,
     ("predictor_fetch_contract", "bmc"): 180,
     ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 900,
@@ -3057,6 +3058,7 @@ FORMAL_TARGETS = [
             "cover",
             "width_prove",
             "width_cover",
+            "protect_cover",
         ),
     ),
     FormalTarget(
@@ -4738,6 +4740,10 @@ SBY_TASKS = [
     ),
     ("width_prove", "Complete fetch response width, fault veto and recovery ownership"),
     ("width_cover", "Complete prediction, partial reply, fault and stall reachability"),
+    (
+        "protect_cover",
+        "Reachability of broadened cached weak-return and bare cross-tier PD call entry protection with free PD RAS signals",
+    ),
     ("pc_tage_events_prove", "Unbounded history event equivalence"),
     ("pc_tage_events_cover", "History event and suppression reachability"),
     (
@@ -8562,6 +8568,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc",
             "width_prove",
             "width_cover",
+            "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -8991,7 +8998,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("Operand independence", 46),
         ("Integer issue equivalence", 2),
         ("Data address equivalence", 2),
-        ("Fetch queue and walk-past", 10),
+        ("Fetch queue and walk-past", 11),
         ("Fetch provider and backing BTB", 20),
         ("Frontend and predictor", 15),
     ):

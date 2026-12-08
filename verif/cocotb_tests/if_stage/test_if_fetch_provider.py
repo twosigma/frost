@@ -53,6 +53,10 @@ def _clear_inputs(dut: Any, *, boot_addr: int) -> None:
     dut.i_stall.value = 0
     dut.i_branch_taken.value = 0
     dut.i_branch_target.value = 0
+    dut.i_pd_redirect.value = 0
+    dut.i_pd_redirect_target.value = 0
+    dut.i_pd_redirect_ras_push.value = 0
+    dut.i_pd_redirect_ras_pop.value = 0
     dut.i_fence_i_flush.value = 0
     dut.i_fence_i_target.value = 0
     dut.i_btb_invalidate.value = 0
@@ -386,3 +390,64 @@ async def test_collapsed_boundary_self_loop_eviction_requires_word1(
             f"expected clean {TRUE_INSTR:#x} at {PC_NEXT_PAGE:#x}, "
             f"got instr={sinstr:#x} fault={sfault}"
         )
+
+
+@cocotb.test()
+async def test_bare_cross_tier_pd_call_above_phys_addr_faults_without_fetching(
+    dut: Any,
+) -> None:
+    """A bare-mode PD call redirect above PhysAddrBits faults and fetches nothing.
+
+    Even when the truncated physical address bits land in the cached DDR
+    boundary range (activating pd_redirect_protect and o_fetch_need_word1),
+    the full-width bare PMA check must raise an instruction access fault and
+    suppress every L1I line request and page-table walk.
+    """
+    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+    uncached_pc = 0x0000_0000
+    high_tgt = (
+        1 << 32
+    ) | 0x8000_001C  # above 32-bit PhysAddrBits; low 32b = DDR boundary
+    _clear_inputs(dut, boot_addr=uncached_pc)
+    dut.i_fetch_translation_active.value = 0
+
+    dut.i_rst.value = 1
+    for _ in range(3):
+        await _step(dut)
+    dut.i_rst.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.o_pc.value) == uncached_pc
+
+    # Drive a bare-mode cross-tier pure PD call redirect to high_tgt.
+    dut.i_pd_redirect.value = 1
+    dut.i_pd_redirect_target.value = high_tgt
+    dut.i_pd_redirect_ras_push.value = 1
+    dut.i_pd_redirect_ras_pop.value = 0
+    await _step(dut)
+    dut.i_pd_redirect.value = 0
+    dut.i_pd_redirect_target.value = 0
+    dut.i_pd_redirect_ras_push.value = 0
+    dut.i_pd_redirect_ras_pop.value = 0
+    await Timer(1, unit="ns")
+
+    assert int(dut.o_pc.value) == high_tgt
+    assert int(dut.u_if.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+    assert int(dut.u_if.o_fetch_fault0.value) == 1
+    assert int(dut.u_if.o_fetch_fault0_page.value) == 0
+    assert int(dut.u_if.o_fetch_fault1.value) == 1
+
+    emitted_fault = False
+    for _ in range(16):
+        assert int(dut.o_line_req_valid.value) == 0, (
+            f"unexpected L1I line fetch to {int(dut.o_line_req_addr.value):#x} "
+            f"for above-PhysAddrBits target {high_tgt:#x}"
+        )
+        assert int(dut.o_walk_req_valid.value) == 0, "unexpected PTW walk in bare mode"
+        if int(dut.o_s1_valid.value) and int(dut.o_s1_pc.value) == high_tgt:
+            assert int(dut.o_s1_fault.value) == 1
+            assert int(dut.o_s1_fault_page.value) == 0
+            emitted_fault = True
+        await _step(dut)
+
+    assert emitted_fault, f"expected instruction access fault packet at {high_tgt:#x}"

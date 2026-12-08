@@ -5,6 +5,7 @@ continuity
 cover
 width_prove width
 width_cover width
+protect_cover protect
 
 [options]
 width_prove: timeout 300
@@ -13,6 +14,9 @@ width_prove: depth 2
 width_cover: timeout 180
 width_cover: mode cover
 width_cover: depth 12
+protect_cover: timeout 120
+protect_cover: mode cover
+protect_cover: depth 12
 prove_queue_source: timeout 840
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
@@ -31,6 +35,7 @@ cover: depth 10
 [engines]
 width_prove: smtbmc boolector
 width_cover: smtbmc boolector
+protect_cover: smtbmc boolector
 cover: smtbmc boolector
 bmc: abc bmc3 -c
 continuity: abc bmc3 -c
@@ -39,6 +44,7 @@ prove_queue_source: abc pdr
 [script]
 cover: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 width: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_FETCH_WIDTH_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
+protect: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_ENTRY_PROTECT_COVER riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 queue_source: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DFETCH_QUEUE_SOURCE_CHECKS riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 continuity: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DIF_CONTINUITY_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 hierarchy -top if_prediction_walk_past_formal
@@ -56,6 +62,9 @@ continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
 width: select -assert-count 20 t:$check r:FLAVOR=assert %i
 width: select -assert-count 1 t:$check r:FLAVOR=assume %i
 width: select -assert-count 11 t:$check r:FLAVOR=cover %i
+protect: select -assert-count 0 t:$check r:FLAVOR=assert %i
+protect: select -assert-count 1 t:$check r:FLAVOR=assume %i
+protect: select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 # Establish the queue representation independently, then reuse it for all
 # nine walk-past assertions with their original depth and inputs.

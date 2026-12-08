@@ -4680,6 +4680,40 @@ async def test_cross_tier_pd_call_redirect_protection_policy(dut: Any) -> None:
     assert int(dut.pc_realign_allowed.value) == 0
     assert int(dut.o_fetch_need_word1.value) == 1
 
+    # Bare-mode PD call redirect above PhysAddrBits whose truncated low bits
+    # lie in cached DDR still raises a bare access fault and suppresses BTB
+    # prediction and non-faulting fetch delivery.
+    high_tgt = (1 << 32) | cached_tgt
+    await _pd_redirect(uncached_src, high_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+    assert int(dut.o_fetch_fault0.value) == 1
+    assert int(dut.o_fetch_fault0_page.value) == 0
+    assert int(dut.o_fetch_fault1.value) == 1
+    assert int(dut.f0_pred_en.value) == 0
+    await _step(dut)
+    _drive_window(
+        dut,
+        word0=NOP_INSTR,
+        word1=NOP_INSTR,
+        served_pc=high_tgt,
+        valid=1,
+        word1_ready=0,
+        fault0=1,
+        fault0_page=0,
+        fault1=1,
+        fault1_page=0,
+    )
+    await _settle()
+    s1 = _read_packet(dut, slot2=False)
+    s2 = _read_packet(dut, slot2=True)
+    assert s1["sel_nop"] is False
+    assert s1["program_counter"] == high_tgt
+    assert s1["fetch_fault"] is True
+    assert s1["fetch_fault_page"] is False
+    assert s1["btb_predicted_taken"] is False
+    assert s2["sel_nop"] is True
+
 
 @cocotb.test()
 async def test_cached_ex_call_redirect_halfword_alignment_policy(dut: Any) -> None:

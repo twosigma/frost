@@ -51,6 +51,17 @@ module if_prediction_walk_past_formal (
   (* anyseq *) logic raw_pd_redirect;
   (* anyseq *) logic raw_pd_redirect_taken;
   (* anyseq *) logic [XLEN-2:0] raw_pd_redirect_target_hw;
+`ifdef IF_FETCH_WIDTH_PROOF
+  `define IF_FREE_PD_RAS
+`endif
+`ifdef IF_ENTRY_PROTECT_COVER
+  `define IF_FREE_PD_RAS
+`endif
+`ifdef IF_FREE_PD_RAS
+  (* anyseq *) logic raw_pd_redirect_ras_push;
+  (* anyseq *) logic raw_pd_redirect_ras_pop;
+  (* anyseq *) logic [XLEN-2:0] raw_pd_redirect_ras_link_hw;
+`endif
   (* anyseq *) logic i_btb_invalidate;
   (* anyseq *) logic i_disable_branch_prediction;
   (* anyseq *) logic i_fetch_trap_hold;
@@ -80,6 +91,11 @@ module if_prediction_walk_past_formal (
   logic pd_redirect_r = 1'b0;
   logic pd_redirect_taken_r = 1'b0;
   logic [XLEN-1:0] pd_redirect_target_r = '0;
+`ifdef IF_FREE_PD_RAS
+  logic pd_redirect_ras_push_r = 1'b0;
+  logic pd_redirect_ras_pop_r = 1'b0;
+  logic [XLEN-1:0] pd_redirect_ras_link_r = '0;
+`endif
   logic i_instr_valid;
   riscv_pkg::pipeline_ctrl_t pipeline_ctrl;
   riscv_pkg::trap_ctrl_t trap_ctrl;
@@ -135,6 +151,11 @@ module if_prediction_walk_past_formal (
       pd_redirect_r <= 1'b0;
       pd_redirect_taken_r <= 1'b0;
       pd_redirect_target_r <= '0;
+`ifdef IF_FREE_PD_RAS
+      pd_redirect_ras_push_r <= 1'b0;
+      pd_redirect_ras_pop_r  <= 1'b0;
+      pd_redirect_ras_link_r <= '0;
+`endif
     end else begin
       stall_q <= pipeline_ctrl.stall;
       if (pipeline_ctrl.flush) begin
@@ -143,6 +164,11 @@ module if_prediction_walk_past_formal (
         pd_redirect_r <= raw_pd_redirect && !pd_redirect_r && !from_if_to_pd.sel_nop;
         pd_redirect_taken_r <= raw_pd_redirect_taken;
         pd_redirect_target_r <= {raw_pd_redirect_target_hw, 1'b0};
+`ifdef IF_FREE_PD_RAS
+        pd_redirect_ras_push_r <= raw_pd_redirect_ras_push;
+        pd_redirect_ras_pop_r  <= raw_pd_redirect_ras_pop;
+        pd_redirect_ras_link_r <= {raw_pd_redirect_ras_link_hw, 1'b0};
+`endif
       end
     end
   end
@@ -150,6 +176,14 @@ module if_prediction_walk_past_formal (
   assign pd_redirect = pd_redirect_r;
   assign pd_redirect_taken = pd_redirect_taken_r;
   assign pd_redirect_target = pd_redirect_target_r;
+`ifdef IF_FREE_PD_RAS
+  logic pd_redirect_ras_push;
+  logic pd_redirect_ras_pop;
+  logic [XLEN-1:0] pd_redirect_ras_link;
+  assign pd_redirect_ras_push = pd_redirect_ras_push_r;
+  assign pd_redirect_ras_pop  = pd_redirect_ras_pop_r;
+  assign pd_redirect_ras_link = pd_redirect_ras_link_r;
+`endif
 
   // Canonical sideband and parity replicas (matching frost_hart.sv).
   logic [1:0][riscv_pkg::ImemFetchSidebandWidth-1:0] fetch_sideband;
@@ -279,9 +313,15 @@ module if_prediction_walk_past_formal (
       .i_pd_redirect(pd_redirect),
       .i_pd_redirect_taken(pd_redirect_taken),
       .i_pd_redirect_target(pd_redirect_target),
+`ifdef IF_FREE_PD_RAS
+      .i_pd_redirect_ras_push(pd_redirect_ras_push),
+      .i_pd_redirect_ras_pop(pd_redirect_ras_pop),
+      .i_pd_redirect_ras_link(pd_redirect_ras_link),
+`else
       .i_pd_redirect_ras_push(1'b0),
       .i_pd_redirect_ras_pop(1'b0),
       .i_pd_redirect_ras_link('0),
+`endif
       .i_pd_backing_refresh(1'b0),
       .i_pd_backing_refresh_pc('0),
       .o_pc(if_pc),
@@ -597,6 +637,80 @@ module if_prediction_walk_past_formal (
   end
 `endif
 
+`ifdef IF_ENTRY_PROTECT_COVER
+  // Cover each new entry-width protection rule with PD RAS push/pop free,
+  // constraining sibling disjuncts false so each cover witnesses the exact
+  // rule and its registered effect on pc_realign_allowed on the next cycle.
+  logic f_prot_past_valid = 1'b0;
+  logic f_early_tgt_line_end;
+  assign f_early_tgt_line_end = u_if_stage.span_btb_valid_q ?
+      (&u_if_stage.span_btb_pending_q.target[4:2]) : (&u_if_stage.f1_req_q.btb_target[4:2]);
+
+  logic f_f0_cached_weak_ret_interior_fire;
+  logic f_early_cached_weak_ret_interior_fire;
+  logic f_pd_cross_tier_bare_call_fire;
+  logic f_pd_pure_call_unprotected_fire;
+  logic f_pd_cross_tier_translated_call_fire;
+
+  assign f_f0_cached_weak_ret_interior_fire =
+      u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_f0_btb &&
+      u_if_stage.pc_is_cached && u_if_stage.btb_is_jump && u_if_stage.btb_is_return_raw &&
+      !u_if_stage.call_recovery_q && !u_if_stage.btb_strong && !u_if_stage.fetch_miss_active_q &&
+      !(&u_if_stage.f0_btb_eff_target[4:2]) && u_if_stage.f0_entry_protect;
+
+  assign f_early_cached_weak_ret_interior_fire =
+      u_if_stage.pc_update_en && !u_if_stage.pc_controller_inst.use_pd_redir &&
+      !u_if_stage.pc_controller_inst.use_f0_btb && !u_if_stage.pc_controller_inst.early_recovery &&
+      (u_if_stage.pc_controller_inst.i_span_btb_fire ||
+       u_if_stage.pc_controller_inst.collapsed_taken) &&
+      u_if_stage.pc_is_cached && u_if_stage.early_pred_jump && u_if_stage.early_pred_ret &&
+      !u_if_stage.call_recovery_q && !u_if_stage.early_pred_strong &&
+      !u_if_stage.fetch_miss_active_q && !f_early_tgt_line_end && u_if_stage.early_entry_protect;
+
+  assign f_pd_cross_tier_bare_call_fire =
+      u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_pd_redir &&
+      pd_redirect_ras_push && !pd_redirect_ras_pop &&
+      !u_if_stage.pc_is_cached && !i_fetch_translation_active &&
+      u_if_stage.pd_redirect_target_cached && riscv_pkg::pma_cached_ok(
+      pd_redirect_target
+  ) && (&pd_redirect_target[4:2]) && u_if_stage.pd_redirect_protect;
+
+  assign f_pd_pure_call_unprotected_fire =
+      u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_pd_redir &&
+      pd_redirect_ras_push && !pd_redirect_ras_pop && !u_if_stage.pd_redirect_protect;
+
+  assign f_pd_cross_tier_translated_call_fire =
+      u_if_stage.pc_update_en && u_if_stage.pc_controller_inst.use_pd_redir &&
+      pd_redirect_ras_push && !pd_redirect_ras_pop &&
+      !u_if_stage.pc_is_cached && i_fetch_translation_active &&
+      u_if_stage.pd_redirect_target_cached && !u_if_stage.pd_redirect_protect;
+
+  always_ff @(posedge i_clk) begin
+    f_prot_past_valid <= 1'b1;
+    if (f_prot_past_valid && !i_reset) begin
+      c_protect_f0_cached_weak_ret_interior :
+      cover ($past(
+          !i_reset && f_f0_cached_weak_ret_interior_fire
+      ) && !u_if_stage.pc_realign_allowed);
+      c_protect_early_cached_weak_ret_interior :
+      cover ($past(
+          !i_reset && f_early_cached_weak_ret_interior_fire
+      ) && !u_if_stage.pc_realign_allowed);
+      c_protect_pd_cross_tier_bare_call :
+      cover ($past(
+          !i_reset && f_pd_cross_tier_bare_call_fire
+      ) && !u_if_stage.pc_realign_allowed && fetch_need_word1);
+      c_realign_pd_pure_call_unprotected :
+      cover ($past(!i_reset && f_pd_pure_call_unprotected_fire) && u_if_stage.pc_realign_allowed);
+      c_realign_pd_cross_tier_translated_call :
+      cover ($past(
+          !i_reset && f_pd_cross_tier_translated_call_fire
+      ) && u_if_stage.pc_realign_allowed);
+    end
+  end
+`endif
+
+  `undef IF_FREE_PD_RAS
   `undef FETCH_QUEUE_SOURCE_CHECKS
 endmodule : if_prediction_walk_past_formal
 
