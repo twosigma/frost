@@ -217,9 +217,9 @@
     "frost_cache_l2_lines_waiters2": 73,
     "frost_cache_l2_lines_ways1": 61,
     "frost_cache_reorder": 22,
-    "frost_cluster_memory": 55,
     "frost_cache_ways1": 18,
     "frost_cache_wide_addr": 59,
+    "frost_cluster_memory": 55,
     "frost_reset_release": 581,
     "fu_cdb_adapter": 15,
     "fu_cdb_adapter_payload_no_refill": 14,
@@ -380,24 +380,33 @@
     "vec_f2i_f32_i64": 19,
     "vec_f2i_f64_i32": 20,
     "vec_f2i_f64_i64": 20,
+    "vec_fd_fma": 150,
     "vec_fdivsqrt16": 19,
     "vec_fdivsqrt32": 21,
     "vec_fdivsqrt64": 26,
     "vec_fma16": 23,
     "vec_fma32": 23,
     "vec_fma64": 25,
+    "vec_fp_contexts": 52,
     "vec_fp_estimate16": 28,
     "vec_fp_estimate32": 35,
     "vec_fp_estimate64": 55,
-    "vec_fp_exec_reg_v128": 83,
-    "vec_fp_exec_reg_v256": 137,
-    "vec_fp_exec_reg_v512": 237,
-    "vec_fp_exec_v128": 81,
-    "vec_fp_exec_v256": 134,
-    "vec_fp_exec_v512": 232,
+    "vec_fp_exec_reg_v128": 2469,
+    "vec_fp_exec_reg_v256": 6209,
+    "vec_fp_exec_reg_v512": 10386,
+    "vec_fp_exec_v128": 2616,
+    "vec_fp_exec_v256": 4278,
+    "vec_fp_exec_v512": 7862,
+    "vec_fp_lane": 105,
     "vec_fp_misc16": 18,
     "vec_fp_misc32": 19,
     "vec_fp_misc64": 19,
+    "vec_fp_overlap_v128": 103,
+    "vec_fp_overlap_v256": 117,
+    "vec_fp_overlap_v512": 150,
+    "vec_fp_vmu_v128": 165,
+    "vec_fp_vmu_v256": 148,
+    "vec_fp_vmu_v512": 181,
     "vec_ghash_group": 19,
     "vec_head_controls_v128": 4,
     "vec_head_controls_v256": 4,
@@ -420,6 +429,8 @@
     "vec_mask_unit": 18,
     "vec_mul_lane": 18,
     "vec_operand_widths": 17,
+    "vec_ordered_add32": 60,
+    "vec_ordered_add64": 90,
     "vec_page_reuse": 60,
     "vec_red_unit": 18,
     "vec_sha2_group": 18,
@@ -508,20 +519,98 @@
       "allowance_multiplier": 2.2
     },
     {
-      "source": "local-insertion-sampling",
-      "test_source_sha256": {
-        "verif/cocotb_tests/cache/test_coherence_full_line.py": "e6b114da6fbbd48351008ecbc77cdb654d51ddd72dd2f121a06c22af2917c220",
-        "verif/cocotb_tests/cache/test_coherence_nru_port.py": "f4b998be233c1c00ebfb6d7773dbd6542b9e3d3f323b70eeee76fd2ce80daa1a"
-      },
-      "description": "Clean-build cocotb invocations in the pinned frost image on 2026-12-04, including the independent partial-block and idle-gap insertion checks. Existing larger planning values are retained.",
+      "commit": "25a02d6ceb38a61e24084b4ac5e420c78c347604",
+      "description": "Clean container runs with FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1, FROST_VERILATOR_THREADS=1 and the registered RTL assertions; measured seconds are complete container wall times; planned seconds include a 2.2x allowance, and the FP executor sweeps also cover 2.2 times the calibrated pytest call time.",
       "measured_seconds": {
-        "coherence_full_line_misses": 63,
-        "coherence_full_line_pressure": 59,
-        "coherence_full_line_equal_lines": 60,
-        "coherence_full_line_misses_link1": 63,
-        "coherence_full_line_pressure_link1": 83,
-        "coherence_array_nru_hit_port": 18
-      }
+        "vec_fp_exec_v128": 606.555,
+        "vec_fp_exec_v256": 990.249,
+        "vec_fp_exec_v512": 1817.377,
+        "vec_fp_exec_reg_v128": 572.687,
+        "vec_fp_exec_reg_v256": 1436.295,
+        "vec_fp_exec_reg_v512": 2400.298,
+        "vec_fd_fma": 41.788,
+        "vec_fp_lane": 42.951,
+        "vec_fp_contexts": 15.843,
+        "vec_fp_overlap_v128": 38.88,
+        "vec_fp_overlap_v256": 53.124,
+        "vec_fp_overlap_v512": 67.797,
+        "vec_fp_vmu_v128": 37.517,
+        "vec_fp_vmu_v256": 60.053,
+        "vec_fp_vmu_v512": 56.555,
+        "vec_ordered_add32": 18.985,
+        "vec_ordered_add64": 16.111
+      },
+      "allowance_multiplier": 2.2
     }
-  ]
+  ],
+  "vec_fp_exec_refresh": {
+    "base_revision": "25a02d6ceb38a61e24084b4ac5e420c78c347604",
+    "date_utc": "2026-12-03",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "build_jobs": 16,
+    "coverage": [
+      "line",
+      "branch",
+      "cover-point",
+      "toggle"
+    ],
+    "measurement": "pytest call duration, including compilation, in the CI coverage configuration recorded under coverage_measurements",
+    "calibration_scale": 1.97,
+    "minimum_multiplier": 2.2,
+    "local_case_seconds": {
+      "vec_fp_exec_v128": 603.41,
+      "vec_fp_exec_v256": 986.89,
+      "vec_fp_exec_v512": 1813.94,
+      "vec_fp_exec_reg_v128": 569.56,
+      "vec_fp_exec_reg_v256": 1432.59,
+      "vec_fp_exec_reg_v512": 2396.38
+    },
+    "local_calibration_seconds": {
+      "fp_shim": 10.16,
+      "fp_engine_equiv": 74.12,
+      "vec_unit_offhead_v256": 34.11
+    },
+    "hosted_calibration_seconds": {
+      "fp_shim": 20,
+      "fp_engine_equiv": 97,
+      "vec_unit_offhead_v256": 55
+    },
+    "reference_cases_per_configuration": 13260,
+    "additional_sum_cases_per_configuration": 900,
+    "additional_overlap_cases_per_configuration": 180
+  },
+  "coverage_measurements": {
+    "configuration": {
+      "FROST_COVERAGE": "1",
+      "FROST_COVERAGE_TOGGLE": "1",
+      "FROST_VERILATOR_THREADS": "1",
+      "assertions": true
+    },
+    "provenance": "Clean local container runs, including build, simulation and coverage output",
+    "case_seconds": {
+      "vec_fp_exec_v128": 606.555,
+      "vec_fp_exec_v256": 990.249,
+      "vec_fp_exec_v512": 1817.377,
+      "vec_fp_exec_reg_v128": 572.687,
+      "vec_fp_exec_reg_v256": 1436.295,
+      "vec_fp_exec_reg_v512": 2400.298,
+      "vec_fd_fma": 41.788,
+      "vec_fp_lane": 42.951,
+      "vec_fp_contexts": 15.843,
+      "vec_fp_overlap_v128": 38.88,
+      "vec_fp_overlap_v256": 53.124,
+      "vec_fp_overlap_v512": 67.797,
+      "vec_fp_vmu_v128": 37.517,
+      "vec_fp_vmu_v256": 60.053,
+      "vec_fp_vmu_v512": 56.555
+    },
+    "source_sha256": {
+      "verif/cocotb_tests/vector/test_vec_fd_fma.py": "4ea335017248ff921fec9b37dceae3e60aa899fafc6ddea885b7ce8ae2369263",
+      "verif/cocotb_tests/vector/test_vec_fp_lane.py": "4178ac4a07ecd0bf691ad52f44f7ab02b94baffdb752a56de591dafb4e8a5cc4",
+      "verif/cocotb_tests/vector/test_vec_fp_exec.py": "9f72689267f0776d5cde7dab0b2ea4f964aaea81429826b9c2b657da4b994c86",
+      "verif/cocotb_tests/vector/test_vec_fp_contexts.py": "1855f3c78b0e494d64a965f62e1ae1853cd8d317b5231f19c2db6b119135346e",
+      "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "b678ac614986a3ad9c9d09729058233a763c26b851385f4d50041a615e08f939",
+      "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "363ff7e305cdcdd4eab51493018f1963eb2a1a5ac704fbf3fda15b15599b5ab7"
+    }
+  }
 }
