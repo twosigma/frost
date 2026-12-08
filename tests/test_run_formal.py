@@ -11392,6 +11392,48 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         runner.run_formal(target, task)
 
 
+def test_home_control_ultra_fast_d_bmc_parameters() -> None:
+    """Require -GULTRA=1, fast-D parameters, and the 745-assert pin on coh_home_control_ultra_fast_d_bmc."""
+    root = Path(__file__).resolve().parents[1]
+    sby = root / FORMAL_DIR / "coherence_home.sby"
+    text = sby.read_text()
+
+    def check(config: str) -> None:
+        source = sby_config.read_source(sby, config)
+        ultra_script = [
+            " ".join(cmd)
+            for cmd in source.task("coh_home_control_ultra_fast_d_bmc").commands(
+                sby.parent
+            )
+        ]
+        ultra_read = next(
+            line for line in ultra_script if line.startswith("read_slang ")
+        )
+        ultra_tokens = ultra_read.split()
+        assert "-GULTRA=1" in ultra_tokens, (
+            "coherence_home:coh_home_control_ultra_fast_d_bmc must pass -GULTRA=1 "
+            f"to read_slang; got {ultra_read!r}"
+        )
+        for param in ("-GPREFETCH_RESERVE=0", "-GFAST_TAG_LAUNCH=1", "-GFAST_D=1"):
+            assert param in ultra_tokens, (
+                f"coherence_home:coh_home_control_ultra_fast_d_bmc must pass {param} "
+                f"to read_slang; got {ultra_read!r}"
+            )
+        assert "select -assert-count 745 t:$check r:FLAVOR=assert %i" in ultra_script
+
+    check(text)
+    dropped = re.sub(
+        r"^(fast_d_ultra_slang:.*?) -GULTRA=1\b",
+        r"\1",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    assert dropped != text
+    with pytest.raises(AssertionError, match=r"-GULTRA=1"):
+        check(dropped)
+
+
 @pytest.mark.parametrize(("target", "task"), TWIN_COMPARISONS)
 def test_opened_primitive_twin_comparison(target: str, task: str) -> None:
     """Check each declared task's budget and measured free-cell pairing."""
