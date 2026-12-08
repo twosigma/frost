@@ -687,8 +687,14 @@ every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
 `NUMBER_OF_CPU_CORES` and the container's CPU affinity; thread counts above 1
-are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
-`tests/retire_trace.log` in `frost` runs.
+are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
+in `*_mtask0` while its threaded message queue reserves `0` for calls outside
+any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
+verilation on multithreaded local builds to shift 0-based mtask IDs to 1-based
+before C++ compilation, so assertion `$stop` calls in `mtask0` queue cleanly
+for `evalEnd()` on the main thread instead of deadlocking.
+`FROST_RETIRE_TRACE=1` compiles and writes `tests/retire_trace.log` in `frost`
+runs.
 
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
@@ -1077,7 +1083,8 @@ measures a model with checks enabled from its first evaluation.
 
 After the seeded starts, the cached-tier check deliberately violates the
 NIC AXI single-beat response check and the NIC reset identity assertion in
-separate processes. Each control requires a matching
+separate processes, keeping `+verilator+noassert` so assertions arm only after
+cold reset just like the seeded starts. Each control requires a matching
 `+frost_startup_assertion_control=bridge` or
 `+frost_startup_assertion_control=nic_reset` plusarg, the matching
 `FROST_STARTUP_ASSERTION_CONTROL` environment value, and a bench write to
@@ -1745,9 +1752,10 @@ covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
 directory. All RTL file lists, modules and included headers for this model
 are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `frost_native.vlt` and the DPI glue in
-`hw/sim/sim_assertions.cpp`. These supply the build recipe, C++ harness,
-signal visibility and assertion control. Build and consume artifacts in the
+Makefile, `main.cpp`, `frost_native.vlt`, the DPI glue in
+`hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
+supply the build recipe, C++ harness, signal visibility, assertion control,
+and multithreaded mtask ID normalization. Build and consume artifacts in the
 pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
 and reordering settings in both backends. Give every shard the build job's
@@ -2021,7 +2029,80 @@ a deliberately wrong expected bit.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
-and none for one that raises none.
+and none for one that raises none. They also check simultaneous two-lane
+launches, consecutive beats, one packed write per active beat, register-wide
+broadcasts without lane transactions, legal widening
+and narrowing aliases, sequential reductions, and reset with live elements
+followed by a new instruction, with both VRF read configurations. FP32/FP64
+ordered and unordered sums additionally check four/five clocks between dependent
+launches within each captured register group, including masked reductions.
+Directed sum cases cover all rounding modes, signed special values, cancellation,
+alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
+Reset during each ordered and unordered sum form cancels a pending third addition
+after earlier results have accumulated flags; a fresh reduction checks that no
+partial result or flag survives. Widening sums retain exact
+conversion and sequential rounding; inactive elements preserve the accumulator
+and raise no flags.
+Each configuration retains 13,260 reference cases and adds 900 directed sum
+cases and 180 directed widening cases with either `vs1` or `vs2` occupying the
+highest registers of the destination group: 86,040 cases across all six
+configurations. The original 2,112 initiation-interval checks remain unchanged.
+All six executor configurations enable RTL assertions. The complete opcode,
+width, LMUL, rounding, mask, tail, alias and restart matrix runs in each
+configuration; its cases are not sampled down for CI.
+The core program also checks OPFVF traps for FS Off, VS Off, reserved `frm` and
+nonzero `vstart`.
+Its implementation-specific broadcast cases write the three standalone cursor
+overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
+that each nonzero stored restart traps before modifying the destination or
+flags. These cases run at VLEN 128, 256 and 512; Spike omits the CPU-specific
+CSR truncation and restart policy checks.
+`vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
+and the standalone reference FMA add operation against SoftFloat. Directed signed special
+values, all five rounding modes, every relevant alignment distance, rounding
+ties with even and odd retained LSBs, both alignment operand orders, both
+cancellation sign orders and the finite-to-infinite rounding boundary complement
+60,000 random pairs per format. The bench
+checks valid on every clock, including bubbles and reset with pending results.
+The `vec_fp_stream` formal target checks destination and flag ownership in the
+production vector FP executor with arbitrary ordered returns from both lanes and
+the ordered-sum adder. Its unbounded proof and twelve reachability covers run
+with both VRF read latencies and include two-slot writes, narrowing conversions,
+merge, both scalar slides and accumulator forwarding; two further cover tasks
+reach a full 32-entry destination ring. The proof also shows that one sum
+addition is in flight at a time, fed by the previous active element's rounded
+result. They complement the arithmetic reference cases; the lane and adder
+abstraction does not replace their rounding, exception or initiation interval
+checks. The formal CI matrix gives these six tasks a dedicated 45-minute
+job: 1,320 seconds of task allowances plus 600 seconds for setup use
+71.1% of its timeout.
+`vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
+formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
+directed cases cover negated zero products, signaling NaNs in ignored operands,
+all four FP32 upper-half boundary patterns on each input, and asymmetric
+seven-to-one FP32/64 format runs. `vec_fp_lane`
+mixes arithmetic and conversion returns, including widened arithmetic reentry,
+and checks exact results, flags and consecutive launches. All nine widening
+operations draw their inputs and accumulator at the actual operand widths,
+and each launches at both source widths and every rounding mode.
+The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
+FP32/64 FMA tests exercise separate reference cores.
+`vec_fp_contexts`
+checks register hazards, pending writes and ordered per-instruction completion
+against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
+RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
+competing broadcast and arithmetic writes, precise flags and reset. FP32/FP64
+ordered and unordered sums, including widening forms, admit only after older FP
+work completes and hold younger independent work until their own write. The
+`vec_fp_vmu_v*` benches check independent progress and conflicting load/store
+masks, plus a scalar read waiting for its FP destination while unrelated FP
+work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
+broadcast and an OF/NX-raising FMA, checking ordered completion, CSR-pending
+coverage and release after drain. Additional directed WAR cases hold loads
+targeting either live FP context's read-only source, including an LMUL-4
+widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
+expose a missing read reservation as corrupted architectural data. These
+composed checks run at VLEN 128, 256 and 512.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -2422,9 +2503,15 @@ elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 
 The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
-runs for pushes to `main`, pull requests labeled `run-ci`, manual dispatches,
-and a complete pass every Sunday at 04:23 UTC. Pushes compare against the
-previous commit; pull requests compare against their base's merge ancestor.
+runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
+but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
+dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+triggered after `CI` check out the `CI` run's commit and compare against the
+last passing `main` commit cached by the workflow (or select the complete
+inventory if no passing baseline is cached); pull requests compare against their
+base's merge ancestor. On `main`, `CI`-triggered and manual runs share one
+queue (at most one running and one waiting), while scheduled runs keep their own
+queue.
 The checker selects modules whose source changed, their descendants and
 integration ancestors, including every elaborated parameter variant.
 Ancestors check port conversions affected by child declarations. Package,
@@ -2618,8 +2705,11 @@ indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, two-state
 register initial values, both parts of the second stage, a gate that
-tests for an undefined value and grouped observations; each fails with its
-fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
+tests for an undefined value, x-producing cells outside
+`UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
+`check -assert` per lowering, `unpack_memories` ignoring synthesized
+cells, stopped retries past the deadline, and grouped observations; each
+fix regression fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
@@ -3099,9 +3189,12 @@ workflow's run in progress on the pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
 on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 also follows `run-ci` and checks changed modules, with a scheduled complete
-pass. Pushes to `main` run regular CI and the ASIC flow's
-synthesis and floorplanning. `./scripts/frost.py check` runs the Lint
-and Fast Python Tests jobs locally.
+pass. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
+cancelled), both the ASIC flow and the frontend equivalence workflow run on the
+`CI` run's commit so they do not compete with `CI` for runners. On `main`, each
+workflow allows one running and one waiting run (the weekly frontend
+equivalence schedule keeps its own queue). `./scripts/frost.py check` runs the
+Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
@@ -3120,7 +3213,7 @@ and Fast Python Tests jobs locally.
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
+| ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 35 jobs into a report |
 

@@ -38,6 +38,9 @@ FIXTURE_PROOFS = {
     "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership": (
         ROOT / "formal/vec_unit_csr_memory.sby"
     ),
+    "tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask": (
+        ROOT / "formal/vec_fp_mem_overlap.sby"
+    ),
     **{
         f"tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[{case}]": (
             ROOT / "formal/vec_head_mmu.sby"

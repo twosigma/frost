@@ -114,8 +114,13 @@ def run_yosys(
     log = directory / f"{name}.log"
     script.write_text("\n".join(commands) + "\n")
     started = time.monotonic()
+    effective_timeout: float = timeout
     if DEADLINE is not None:
-        timeout = max(1, min(timeout, round(DEADLINE - started)))
+        remaining = DEADLINE - started
+        if remaining <= 0:
+            log.write_text(f"\nProof deadline exceeded before {name}\n")
+            pytest.fail(f"{name}: proof deadline exceeded ({directory})")
+        effective_timeout = min(float(timeout), remaining)
 
     def limit_memory() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
@@ -130,11 +135,13 @@ def run_yosys(
             preexec_fn=limit_memory,
         )
         try:
-            status = process.wait(timeout=timeout)
+            status = process.wait(timeout=effective_timeout)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-            handle.write(f"\nProcess timed out after {timeout}s\n".encode())
+            handle.write(
+                f"\nProcess timed out after {effective_timeout:.2f}s\n".encode()
+            )
             status = 124
         handle.write(
             f"\nExit {status}, elapsed {time.monotonic() - started:.2f}s\n".encode()
@@ -512,7 +519,7 @@ def load_cut(
             LOWERING_SECONDS,
         )
     else:
-        # Unpack memories before the first check: its loop analysis is
+        # Unpack memories before checking: check's loop analysis is
         # quadratic in port width, and a packed word can hold 8192 bits.
         started = time.monotonic()
         collected = work / f"{frontend}_collected.json"
@@ -532,7 +539,7 @@ def load_cut(
             status, tail = run_yosys(
                 work,
                 f"map_{frontend}",
-                [f"read_json {collected}", "opt_clean", "check -assert", *lowering],
+                [f"read_json {collected}", "opt_clean", *lowering],
                 work,
                 max(remaining, 1),
             )
@@ -799,7 +806,10 @@ def unpack_memories(module: Module) -> int:
     cells = module["cells"]
     drivers: dict[int, tuple[str, str, int]] = {}
     uses: dict[int, int] = {}
+    bmuxes: dict[str, dict[str, Any]] = {}
     for name, cell in cells.items():
+        if cell["type"] == "$bmux":
+            bmuxes[name] = cell
         for port, bits in cell["connections"].items():
             output = cell["port_directions"].get(port) == "output"
             for index, bit in enumerate(bits):
@@ -870,8 +880,8 @@ def unpack_memories(module: Module) -> int:
             # Every data bit's one use is the A input of a single $bmux.
             names = {
                 name
-                for name, other in cells.items()
-                if other["type"] == "$bmux" and other["connections"]["A"] == data
+                for name, other in bmuxes.items()
+                if other["connections"]["A"] == data
             }
             if len(names) != 1:
                 return None
@@ -952,6 +962,7 @@ def unpack_memories(module: Module) -> int:
         read_address, read_data, stale = [], [], set()
         for port, name in enumerate(selectors):
             selector = cells.pop(name)["connections"]
+            bmuxes.pop(name, None)
             stale.update(selector["A"])
             read_data += selector["Y"]
             address = connections["RD_ADDR"][port * abits : (port + 1) * abits]
@@ -1677,7 +1688,7 @@ def prove_partitioned(
     except pytest.fail.Exception:
         unaligned = [memid for memid, aligned in abstracted.items() if not aligned]
         mapped = frozenset(failing_memories(work, unaligned))
-        if not mapped:
+        if not mapped or time.monotonic() >= started + PROVE_SECONDS:
             raise
     first = work.with_name(work.name + ".abstracted")
     shutil.rmtree(first, ignore_errors=True)

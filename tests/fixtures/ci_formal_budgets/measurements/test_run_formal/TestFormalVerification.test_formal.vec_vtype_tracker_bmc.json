@@ -4,6 +4,10 @@
     "source": "local-vector-merged",
     "previous_measurements": [
       {
+        "seconds": 19.859,
+        "source": "local-vector-retirement"
+      },
+      {
         "seconds": 12.87,
         "source": "ci-46807564232"
       }

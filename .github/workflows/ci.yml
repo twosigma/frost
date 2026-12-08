@@ -1681,13 +1681,14 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast and not fast_d
             timeout_minutes: 285
-          # Fast-D-port home control BMCs (32-byte, 64-byte and partitioned):
-          # 160 minutes of allowances plus ten minutes for setup stay below
-          # 80% of the 220-minute job.
+          # Fast-D-port home control BMCs (32-byte, UltraRAM, 64-byte and
+          # partitioned) plus the 64-byte and partitioned covers: 191 minutes of
+          # allowances plus ten minutes for setup stay below 80% of the
+          # 260-minute job.
           - shard: Coherence home fast D
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast_d
-            timeout_minutes: 220
+            timeout_minutes: 260
           # Admission-edge ordering oracle and per-engine result scoreboard for
           # FAST_D=1, D_DATA_LATE=1, LINE_BYTES=64 and PREFETCH_SLOTS=1: 100
           # minutes of allowances plus ten minutes for setup stay below 80% of
@@ -2293,6 +2294,13 @@ jobs:
             budget_convention: allowances
             pytest_filter: csr_file_vector_bmc
             timeout_minutes: 280
+          # Two-context FP ownership and FP/VMU overlap proofs, covers, and
+          # negative mutation (3,420 s of allowances plus 600 s of setup stay
+          # below 80% of 90 minutes).
+          - shard: Vector floating-point contexts
+            budget_convention: allowances
+            pytest_filter: vec_fp_contexts or vec_fp_mem_overlap
+            timeout_minutes: 90
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
           # of each job limit: 218 minutes in 290, 80 minutes in 120, and 115
@@ -2429,7 +2437,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)
-            timeout_minutes: 230
+            timeout_minutes: 255
           - shard: Floating-point forwarding delivery
             budget_convention: allowances
             pytest_filter: fp_forward_wake_delivery_
@@ -2506,6 +2514,20 @@ jobs:
             budget_convention: allowances
             pytest_filter: vec_int_exec_mask
             timeout_minutes: 35
+          # 1,320 s of task allowances plus ten minutes for setup use
+          # 71.1% of this job; both VRF read latencies run prove, cover
+          # and the full-ring cover.
+          - shard: Vector floating-point stream
+            budget_convention: allowances
+            pytest_filter: vec_fp_stream
+            timeout_minutes: 45
+          # Ordered FP32/64 comparisons measured 247/1611 s; covers took 16/31 s.
+          # The 600/3600/60/90 s allowances each exceed 2.2 times those runs.
+          # 4350 s of task allowances plus 600 s setup fits below 80% of 105 min.
+          - shard: Ordered FP add
+            budget_convention: allowances
+            pytest_filter: vec_ordered_add
+            timeout_minutes: 105
           # The measured plan includes 10 minutes for setup. The bounded check
           # has a 60-minute runner allowance; the cover has a 5-minute SBY limit
           # inside the default 40-minute runner allowance.
@@ -2565,7 +2587,7 @@ jobs:
             pytest_filter: >-
               not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_mem_overlap or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or
@@ -2574,7 +2596,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
+              fp_shim or fp_engine_op_class or vec_fp_stream or vec_head_mmu or vec_hold_rows or vec_ordered_add or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 230
@@ -2644,6 +2666,7 @@ jobs:
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
+            tests/test_vec_fp_mem_overlap_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2660,6 +2683,7 @@ jobs:
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
+            tests/test_vec_fp_mem_overlap_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

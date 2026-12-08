@@ -1,0 +1,5 @@
+{
+  "local-vector-fp-mem-overlap-mutations": {
+    "description": "Successful pinned-container pytest mutation call duration for vec_fp_mem_overlap omitting FP read reservations and targeting p_no_vmu_load_write_fp_rw."
+  }
+}

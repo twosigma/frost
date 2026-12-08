@@ -102,6 +102,7 @@ fp_repair_bmc: chparam -set ENABLE_DISPATCH_DONE_REPAIR 1 tomasulo_wrapper
 fp_repair_bmc_depth6: chparam -set ENABLE_DISPATCH_DONE_REPAIR 1 tomasulo_wrapper
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
+setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
 # Depth-6 tasks abstract leaf arithmetic datapaths whose control outputs are
 # unused in formal mode (ALU and integer/word/carry-less multipliers) and the
 # multi-cycle FP engine/divider via FP_SHIM_ABSTRACT_PROOF.
