@@ -317,7 +317,10 @@ def scope() -> list[str]:
 def source_digest(record: Path, command: dict) -> str:
     """Check the checkout files read by Verilator and the linked C++ sources."""
     root = ROOT.resolve()
-    files = {(TESTS / "Makefile").resolve()}
+    files = {
+        (TESTS / "Makefile").resolve(),
+        (ROOT / "hw/sim/fix_verilator_mtask_ids.py").resolve(),
+    }
     for line in record.read_text().splitlines():
         if line.startswith("S "):
             raw = Path(line.rsplit('"', 2)[1])

@@ -26,6 +26,7 @@ ARG BUILD_JOBS=""
 WORKDIR /src
 COPY hw/rtl /src/hw/rtl
 COPY hw/sim/sim_assertions.cpp /src/hw/sim/sim_assertions.cpp
+COPY hw/sim/fix_verilator_mtask_ids.py /src/hw/sim/fix_verilator_mtask_ids.py
 COPY hw/sim/native /src/hw/sim/native
 COPY sw/common /src/sw/common
 COPY sw/lib /src/sw/lib
