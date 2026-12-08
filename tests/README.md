@@ -1575,13 +1575,17 @@ This shard selects the BRAM matrix axis once, forces cached DDR and skips the du
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
 the archived samples, disable startup sweeps, and carry 2.2x measured cycle
-limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,526
-seconds for all three local simulator builds, their simulations and job
-overhead, within the 8,000-second planning allowance for a four-hour job. It uses
-the normal simulator build with coverage collection disabled and is omitted from
-the optional toggle-coverage matrix.
-Refresh those costs from hosted measurements; local trace runs informed the
-initial estimates. CSV capture is optional and disabled by default.
+limits (`_VECTOR_PERF_CYCLE_LIMITS`). Because each width shares its 4-thread,
+default-initialization, coverage-off Verilator configuration with the
+corresponding `vec_perf_bench_shapes_v*` shard, `build-sim-models` builds (or
+restores from cache) all three models once and both `Vector programs, scalar
+comparisons` and the shapes shards download them instead of building locally.
+The ordinary shard plan reserves 7,526 seconds (1,980, 2,346 and 2,700 seconds
+plus 500 seconds of job overhead), within the 8,000-second planning allowance
+for a four-hour job, and is omitted from the optional toggle-coverage matrix.
+Those per-width allowances keep at least 2.2 times fresh-build local container
+runs (which included simulator builds); refresh them from hosted measurements
+once available. CSV capture is optional and disabled by default.
 The companion entries use a twelve-million-cycle ceiling for their numerical
 checks and separate per-width jobs, as recorded in the FP shape notes.
 
@@ -3379,10 +3383,13 @@ exception sweeps, split into four slices across `VLEN=128/256` and disjoint
 case masks (`0x038` for SHA-512 and `0x1c7` for AES and SHA-256) so four
 workers run all four slices in parallel on one runner.
 Vector programs, scalar comparisons selects all three performance widths
-(`workers: 1`, 4-thread Verilator runs). Vector programs, FP software shapes
-VLEN128, VLEN256 and VLEN512 each run their companion
-`vec_perf_bench_shapes_v*` width in its own single-worker (`workers: 1`),
-240-minute BRAM-axis shard without coverage, forcing cached DDR.
+(`workers: 1`, 4-thread Verilator runs, planned at 7,526 seconds using
+per-width allowances from fresh-build local container runs plus 500 seconds of
+overhead). Vector programs, FP software shapes VLEN128, VLEN256 and VLEN512 each
+run their companion `vec_perf_bench_shapes_v*` width in its own single-worker
+(`workers: 1`), 240-minute BRAM-axis shard without coverage, forcing cached
+DDR. Because each pair shares its 4-thread Verilator configuration, CI builds
+the three models once in `build-sim-models` and downloads them into both jobs.
 Vector programs selects every remaining registry name that starts
 with `vec_`, so a vector program added later joins it without a workflow
 change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
