@@ -88,8 +88,8 @@ ISA_EXTENSIONS = (
     "zfa", "zfhmin", "zic64b", "zicbom", "zicbop", "zicboz", "ziccamoa", "ziccif",
     "zicclsm", "ziccrse", "zicntr", "zicond", "zicsr", "zifencei",
     "zihintntl", "zihintpause", "zihpm", "zimop", "za64rs", "zawrs", "zba", "zbb",
-    "zbc", "zbkb", "zbkc", "zbs", "zcb", "zcmop", "zkt", "smaia",
-    "ssaia", "ssccptr", "sscofpmf", "sscounterenw", "ssnpm", "sstc", "sstvala",
+    "zbc", "zbkb", "zbkc", "zbs", "zcb", "zcmop", "zkt", "smaia", "smstateen",
+    "ssaia", "ssccptr", "sscofpmf", "sscounterenw", "ssnpm", "ssstateen", "sstc", "sstvala",
     "sstvecd", "ssu64xl", "svade", "svinval", "svnapot", "svpbmt", "svvptc",
 )  # fmt: skip
 # Zicbom block size: cbo.clean, cbo.flush and cbo.inval act on the same
@@ -101,7 +101,7 @@ CBOZ_BLOCK_BYTES = 64
 # Zicbop block size: the prefetch hints name the same 64-byte block (they
 # execute as no-ops).
 CBOP_BLOCK_BYTES = 64
-ISA_STRING = "rv64imafdc_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbs_zcb_zcmop_zkt_smaia_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc"
+ISA_STRING = "rv64imafdc_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbs_zcb_zcmop_zkt_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc"
 
 # X3 (VLEN 256) and opt-in VCU118 --vector builds (default VLEN 256, or 128/512
 # with --vlen) implement V with ELEN 64 and the same vector sub-extensions
@@ -440,7 +440,15 @@ def gen_dts(
 \t\t * from memory (counter 6), 21 = L2 prefetch misses (counter 5); the
 \t\t * generic L1-icache-load-misses, LLC-load-misses and
 \t\t * LLC-prefetch-misses map to them. They sit above the counter
-\t\t * numbers, so no raw selector names two events. */
+\t\t * numbers, so no raw selector names two events.
+\t\t * Profiling events (PERF_COUNTERS builds; zero otherwise): raw
+\t\t * selector 0x100 + i selects profiling counter i's per-cycle event
+\t\t * on any counter 3..10 (cpu_ooo/perf/README.md). The generic
+\t\t * stalled-cycles-frontend maps to the front-end bubble (0x102) and
+\t\t * stalled-cycles-backend to the dispatch stall (0x101);
+\t\t * L1-icache-loads to L1I accesses (0x16a), LLC-loads to L2
+\t\t * accesses (0x172), and L1-dcache-load-misses to the L1D
+\t\t * permission misses of counter 7, which include stores. */
 \t\triscv,event-to-mhpmcounters = <0x00000001 0x00000001 0x00000200>,
 \t\t\t\t      <0x00000002 0x00000002 0x00000400>,
 \t\t\t\t      <0x00000004 0x00000004 0x00000080>,
@@ -449,7 +457,12 @@ def gen_dts(
 \t\t\t\t      <0x00010021 0x00010021 0x00000020>,
 \t\t\t\t      <0x00010009 0x00010009 0x00000008>,
 \t\t\t\t      <0x00010011 0x00010011 0x00000040>,
-\t\t\t\t      <0x00010015 0x00010015 0x00000020>;
+\t\t\t\t      <0x00010015 0x00010015 0x00000020>,
+\t\t\t\t      <0x00000008 0x00000008 0x000007f8>,
+\t\t\t\t      <0x00000009 0x00000009 0x000007f8>,
+\t\t\t\t      <0x00010001 0x00010001 0x00000080>,
+\t\t\t\t      <0x00010008 0x00010008 0x000007f8>,
+\t\t\t\t      <0x00010010 0x00010010 0x000007f8>;
 \t\triscv,event-to-mhpmevent = <0x00000001 0x00000000 0x00000009>,
 \t\t\t\t    <0x00000002 0x00000000 0x0000000a>,
 \t\t\t\t    <0x00000004 0x00000000 0x00000007>,
@@ -458,7 +471,12 @@ def gen_dts(
 \t\t\t\t    <0x00010021 0x00000000 0x00000005>,
 \t\t\t\t    <0x00010009 0x00000000 0x00000013>,
 \t\t\t\t    <0x00010011 0x00000000 0x00000014>,
-\t\t\t\t    <0x00010015 0x00000000 0x00000015>;
+\t\t\t\t    <0x00010015 0x00000000 0x00000015>,
+\t\t\t\t    <0x00000008 0x00000000 0x00000102>,
+\t\t\t\t    <0x00000009 0x00000000 0x00000101>,
+\t\t\t\t    <0x00010001 0x00000000 0x00000007>,
+\t\t\t\t    <0x00010008 0x00000000 0x0000016a>,
+\t\t\t\t    <0x00010010 0x00000000 0x00000172>;
 \t\triscv,raw-event-to-mhpmcounters = <0x0 0x3 0xffffffff 0xffffffff 0x08>,
 \t\t\t\t        <0x0 0x4 0xffffffff 0xffffffff 0x10>,
 \t\t\t\t        <0x0 0x5 0xffffffff 0xffffffff 0x20>,
@@ -472,7 +490,8 @@ def gen_dts(
 \t\t\t\t        <0x0 0x12 0xffffffff 0xffffffff 0x10>,
 \t\t\t\t        <0x0 0x13 0xffffffff 0xffffffff 0x08>,
 \t\t\t\t        <0x0 0x14 0xffffffff 0xffffffff 0x40>,
-\t\t\t\t        <0x0 0x15 0xffffffff 0xffffffff 0x20>;
+\t\t\t\t        <0x0 0x15 0xffffffff 0xffffffff 0x20>,
+\t\t\t\t        <0x0 0x100 0xffffffff 0xffffff00 0x7f8>;
 \t}};
 
 \tsoc@0 {{

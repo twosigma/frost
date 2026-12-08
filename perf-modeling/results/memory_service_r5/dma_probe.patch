@@ -1,0 +1,70 @@
+diff --git a/hw/rtl/lib/cache/coherence_home.sv b/hw/rtl/lib/cache/coherence_home.sv
+index a29798358..b001aac9d 100644
+--- a/hw/rtl/lib/cache/coherence_home.sv
++++ b/hw/rtl/lib/cache/coherence_home.sv
+@@ -3338,0 +3339,10 @@ module coherence_home #(
++
++  integer unsigned r5_zero = 0, r5_reads = 0, r5_writes = 0;
++  always @(posedge i_clk) if (!i_rst) begin
++    if (|fill_zero_alloc) r5_zero <= r5_zero + 1;
++    if (o_mem_req_valid && i_mem_req_ready) begin
++      if (o_mem_req_write) r5_writes <= r5_writes + 1;
++      else r5_reads <= r5_reads + 1;
++    end
++  end
++  final $display("R5_HOME zero_alloc=%0d reads=%0d writes=%0d",r5_zero,r5_reads,r5_writes);
+diff --git a/hw/rtl/lib/cache/coherence_home_engine.sv b/hw/rtl/lib/cache/coherence_home_engine.sv
+index 51a4dbfab..d818e37b7 100644
+--- a/hw/rtl/lib/cache/coherence_home_engine.sv
++++ b/hw/rtl/lib/cache/coherence_home_engine.sv
+@@ -657,0 +658,27 @@ module coherence_home_engine #(
++
++  integer unsigned r5_clock = 0;
++  integer unsigned r5_dma_read = 0, r5_dma_write = 0, r5_dma_p = 0;
++  always @(posedge i_clk) begin
++    r5_clock <= r5_clock + 1;
++    if (!i_rst && run) begin
++      if (i_work_valid && (work_in.opcode == coherence_pkg::DMARead || work_in.opcode == coherence_pkg::DMAWrite))
++        $display("R5_DMA V %0d %m %0d %h %0d",r5_clock,i_tid,work_in.addr,work_in.opcode);
++      if (request_q.opcode == coherence_pkg::DMARead || request_q.opcode == coherence_pkg::DMAWrite) begin
++        if (deciding && i_decision_valid && i_decision_resident) begin
++          assert(needs_probe);
++          if (request_q.opcode == coherence_pkg::DMARead) r5_dma_read <= r5_dma_read + 1;
++          else r5_dma_write <= r5_dma_write + 1;
++          $display("R5_DMA D %0d %m %0d %h %0d",r5_clock,tid_q,request_q.addr,request_q.opcode);
++        end
++        if (o_p_valid && i_p_ready) begin
++          r5_dma_p <= r5_dma_p + 1;
++          $display("R5_DMA P %0d %m %0d %h %0d",r5_clock,tid_q,request_q.addr,request_q.opcode);
++        end
++        if (reply_fire) $display("R5_DMA R %0d %m %0d %h %0d",r5_clock,tid_q,request_q.addr,request_q.opcode);
++        if (o_update_valid && i_update_ready) $display("R5_DMA W %0d %m %0d %h %0d",r5_clock,tid_q,request_q.addr,request_q.opcode);
++        if (phase_q == UpdateWait && i_updated) $display("R5_DMA I %0d %m %0d %h %0d",r5_clock,tid_q,request_q.addr,request_q.opcode);
++        if (o_result_valid && i_result_ready) $display("R5_DMA G %0d %m %0d %h %0d",r5_clock,tid_q,request_q.addr,request_q.opcode);
++      end
++    end
++  end
++  final $display("R5_DMA_COUNTS read=%0d write=%0d probes=%0d",r5_dma_read,r5_dma_write,r5_dma_p);
+diff --git a/hw/rtl/lib/cache/coherence_l1d.sv b/hw/rtl/lib/cache/coherence_l1d.sv
+index ad3586876..b33c40c17 100644
+--- a/hw/rtl/lib/cache/coherence_l1d.sv
++++ b/hw/rtl/lib/cache/coherence_l1d.sv
+@@ -6821,0 +6822,18 @@ module coherence_l1d #(
++
++  integer unsigned r5_pair = 0, r5_read = 0, r5_twin = 0;
++  integer unsigned r5_gather = 0, r5_pair_wait = 0, r5_conflict = 0;
++  always @(posedge i_clk) if (!i_rst) begin
++    if (gather_hold_head) r5_gather <= r5_gather + 1;
++    if (pair_open && |gather_pair_wait) r5_pair_wait <= r5_pair_wait + 1;
++    if (|zero_sibling_conflict_q) r5_conflict <= r5_conflict + 1;
++    if (active && phase_q == LookupWait && array_valid &&
++        (operation_q == StoreOp || operation_q == LookaheadOp)) begin
++      if (pair_acquire) r5_pair <= r5_pair + 1;
++      else if (!zero_acquire) r5_read <= r5_read + 1;
++      if (r5_pair < 12 && pair_acquire)
++        $display("R5_PAIR masks=%h,%h sibling_conflict=%b gap=%0d", store_full[store_selected_q], store_full[2'(store_selected_q+2'd1)], zero_sibling_conflict_q[store_selected_q], gather_gap_q);
++    end
++    if (active && phase_q == LookupWait && array_valid && operation_q == TwinOp)
++      r5_twin <= r5_twin + 1;
++  end
++  final $display("R5_L1D pair=%0d normal=%0d twin=%0d gather_cycles=%0d pair_wait_cycles=%0d sibling_conflict_cycles=%0d", r5_pair,r5_read,r5_twin,r5_gather,r5_pair_wait,r5_conflict);

@@ -324,8 +324,7 @@ module rat_checkpoint_restore_formal #(
     end
   end
 
-  assign dut_checkpoint_free_2 = !i_flush_all && !early_restore_active &&
-      !early_backend_flush_q && !commit_recovery_q && !correct_free_1_q &&
+  assign dut_checkpoint_free_2 = !i_flush_all &&
       correct_free_2_q && env_ckpt_in_use[correct_free_2_id_q];
   assign dut_checkpoint_free_id_2 = correct_free_2_id_q;
 
@@ -1153,6 +1152,11 @@ module rat_checkpoint_restore_formal #(
         // Reach commit-time jump recovery clearing active rename state after branch retirement.
         c_commit_recovery_clears_rat :
         cover ($past(i_rst_n && commit_recovery_q && arch_int_has_prod) && !o_int_src1.renamed);
+
+        // Reach simultaneous dual-port checkpoint free (slot 1 + slot 2 or recovery + slot 2).
+        c_dual_checkpoint_free :
+        cover (dut_checkpoint_free && dut_checkpoint_free_2 &&
+               (dut_checkpoint_free_id != dut_checkpoint_free_id_2));
       end
 
       if (CHECK_FP) begin

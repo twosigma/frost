@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s2_prove]": {
+    "seconds": 388.83,
+    "source": "recorded-local-fetch-cache-overlap",
+    "observations": [
+      {
+        "seconds": 170.41,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

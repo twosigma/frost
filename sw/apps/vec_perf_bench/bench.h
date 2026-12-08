@@ -26,6 +26,12 @@ void bench_pair(const char *name,
                 void *output,
                 size_t bytes,
                 float tolerance);
+void bench_variant(const char *name,
+                   bench_fn scalar,
+                   bench_fn vector,
+                   void *output,
+                   size_t bytes,
+                   float tolerance);
 unsigned bench_workloads(void);
 unsigned bench_crypto(void);
 unsigned bench_failures(void);

@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -126,7 +127,7 @@ def test_shared_models_match_the_consumers() -> None:
     assert "test-testrig-vector" not in manual_consumers
     assert all(not row["shared"] for row in manual_consumers["test-rvv"].values())
 
-    # Manual toggle coverage shares toggle-instrumented models across its 32 shards.
+    # Manual toggle coverage shares models across its covered shards.
     toggle_producers, toggle_consumers = plan(
         False, [], toggle=True, event="workflow_dispatch"
     )
@@ -515,10 +516,66 @@ def test_workflow_consumers_do_not_skip_when_shared_build_fails() -> None:
     assert job_condition(jobs["test-verilator"]["if"], toggle_context)
 
 
+@pytest.mark.parametrize("failure", ("exit", "timeout"))
+def test_receive_retries_with_clean_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Recover from transfer failures without partial files or repeated bundles."""
+    store = tmp_path / ".ci-sim-models"
+    monkeypatch.setattr(models, "STORE", store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "999")
+    identity = ["999:sha256:img", "deadbeef"]
+    monkeypatch.setattr(models, "scope", lambda: identity)
+    delays: list[int] = []
+    monkeypatch.setattr(models.time, "sleep", delays.append)
+    attempts: Counter[str] = Counter()
+    directories: list[Path] = []
+
+    def fake_download(
+        cmd: list[str], *, check: bool, timeout: int
+    ) -> subprocess.CompletedProcess:
+        assert check and timeout == models.DOWNLOAD_TIMEOUT_SECONDS
+        assert cmd[:4] == ["gh", "run", "download", "999"]
+        artifact = cmd[cmd.index("--name") + 1]
+        attempts[artifact] += 1
+        directory = Path(cmd[cmd.index("--dir") + 1])
+        assert directory not in directories
+        assert not list(directory.iterdir())
+        directories.append(directory)
+        key = artifact.removeprefix("sim-")
+        dest = directory / key
+        dest.mkdir()
+        if key == "second":
+            if attempts[artifact] < 3:
+                (dest / "partial").write_text("incomplete transfer")
+                if failure == "timeout":
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                raise subprocess.CalledProcessError(1, cmd, stderr="HTTP 503")
+        (dest / "manifest.json").write_text(json.dumps({"scope": identity}))
+        (dest / "Vtop").write_bytes(b"vtop-bin")
+        (dest / "Vtop__verFiles.dat").write_text("")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_download)
+    request = {
+        "artifacts": ["sim-first", "sim-second"],
+        "shared": ["first", "second"],
+        "local": [],
+    }
+    models.receive(request)
+    assert (store / "first" / "Vtop").read_bytes() == b"vtop-bin"
+    assert attempts == {"sim-first": 1, "sim-second": 3}
+    assert delays == list(models.DOWNLOAD_RETRY_DELAYS)
+    assert all(not path.exists() for path in directories)
+    assert not (store / "second" / "partial").exists()
+    assert json.loads((store / "selection.json").read_text()) == request
+
+
 @pytest.mark.parametrize(
     "failure_mode",
     (
         "download_failed",
+        "download_timeout",
         "null_selection",
         "missing_manifest",
         "wrong_scope",
@@ -546,13 +603,28 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
         assert not (store / "selection.json").exists()
         return
 
-    if failure_mode == "download_failed":
+    if failure_mode.startswith("download_"):
+        attempts = 0
+        delays: list[int] = []
+        monkeypatch.setattr(models.time, "sleep", delays.append)
 
         def fail_download(cmd: list[str], **kwargs: object) -> None:
+            nonlocal attempts
+            attempts += 1
+            directory = Path(cmd[cmd.index("--dir") + 1])
+            assert not list(directory.iterdir())
+            (directory / "partial").write_text("incomplete transfer")
+            if failure_mode == "download_timeout":
+                raise subprocess.TimeoutExpired(cmd, models.DOWNLOAD_TIMEOUT_SECONDS)
             raise subprocess.CalledProcessError(1, cmd, stderr="artifact not found")
 
         monkeypatch.setattr(models.subprocess, "run", fail_download)
-        with pytest.raises(subprocess.CalledProcessError):
+        error = (
+            subprocess.TimeoutExpired
+            if failure_mode == "download_timeout"
+            else subprocess.CalledProcessError
+        )
+        with pytest.raises(error):
             models.receive(
                 {
                     "artifacts": ["sim-deadbeef"],
@@ -560,13 +632,18 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
                     "local": [],
                 }
             )
-        assert not (store / "selection.json").exists()
+        assert attempts == len(models.DOWNLOAD_RETRY_DELAYS) + 1
+        assert delays == list(models.DOWNLOAD_RETRY_DELAYS)
+        assert not list(store.iterdir())
         return
 
     is_rvv = failure_mode.startswith("rvv_")
     key = "rvv-128" if is_rvv else "abcd1234abcd1234abcd1234"
+    attempts = 0
 
     def fake_download(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal attempts
+        attempts += 1
         dest = Path(cmd[cmd.index("--dir") + 1]) / key
         dest.mkdir(parents=True, exist_ok=True)
         if failure_mode == "missing_manifest":
@@ -614,6 +691,7 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
     monkeypatch.setattr(models.subprocess, "run", fake_download)
     with pytest.raises((FileNotFoundError, ValueError)):
         models.receive({"artifacts": [f"sim-{key}"], "shared": [key], "local": []})
+    assert attempts == 1
     assert not (store / "selection.json").exists()
 
 
@@ -1139,3 +1217,21 @@ def test_missing_build_variable_fails_makefile_consistency_check(
     if omitted.startswith("FROST_"):
         with pytest.raises(AssertionError, match=omitted):
             _assert_makefile_frost_vars_covered()
+
+
+def test_receive_downloads_independent_bundles_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both transfers can finish before a peer's retry budget is exhausted."""
+    monkeypatch.setattr(models, "STORE", tmp_path)
+    barrier = threading.Barrier(2)
+    finished: list[str] = []
+
+    def download(artifact: str) -> None:
+        barrier.wait(timeout=5)
+        finished.append(artifact)
+
+    monkeypatch.setattr(models, "download", download)
+    models.receive({"artifacts": ["sim-a", "sim-b"], "shared": [], "local": []})
+    assert sorted(finished) == ["sim-a", "sim-b"]
+    assert (tmp_path / "selection.json").is_file()

@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": {
+    "seconds": 197.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 1152958464,
+    "as_run_allowance_seconds": 600,
+    "run": "merge-formal-011",
+    "observations": [
+      {
+        "seconds": 95,
+        "source": "local-home-serial"
+      },
+      {
+        "seconds": 176,
+        "source": "local-l1d-home-merged",
+        "peak_bytes": 1179590656
+      }
+    ]
+  }
+}

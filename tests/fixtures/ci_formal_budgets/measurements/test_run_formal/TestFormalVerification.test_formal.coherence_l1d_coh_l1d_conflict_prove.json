@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_prove]": {
+    "seconds": 26.0,
+    "source": "recorded-merge-closure-coherence_l1d-7bec8132d",
+    "memory_peak_bytes": 256315392,
+    "as_run_allowance_seconds": 600,
+    "run": "closure-formal-156",
+    "observations": [
+      {
+        "seconds": 10.71,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 21.44,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 258969600
+      }
+    ]
+  }
+}

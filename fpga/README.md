@@ -113,13 +113,15 @@ They don't update the utilization table in the root README.
 
 Loading and hardware regression assume the full-rate clock. For a divided
 build, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
-the Linux device tree and turns off the full-rate benchmark score gates.
+the Linux device tree and turns off the full-rate benchmark score gates. Set
+`actual_hz` in Hz from the selected build configuration before running the
+examples below (or replace the parameter expansion with that integer value).
 
 ```bash
 ./fpga/build/build.py x3 --cpu-clock-div 2
 ./fpga/program_bitstream/program_bitstream.py x3
-FROST_CPU_CLK_HZ=161132812 ./fpga/load_software/load_software.py x3 hello_world
-FROST_CPU_CLK_HZ=161132812 ./fpga/hw_regression.py --board x3 hello_world itlb_test
+FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/load_software/load_software.py x3 hello_world
+FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/hw_regression.py --board x3 hello_world itlb_test
 ```
 
 ## Misaligned accesses
@@ -144,6 +146,8 @@ software and run regressions against that FPGA image with `--vector` (and
 builds (`128`, `512`) are supported over JTAG loading only; SPI flash boot
 supports only scalar and default `VLEN=256` images.
 See the [VCU118 guide](../boards/vcu118/README.md).
+
+For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
 
 ## Profiling counters
 
@@ -565,9 +569,12 @@ signals, and writes a probes file beside the bitstream. Combine it with
 ./fpga/debug/capture_fetch_ila.py x3 hook --offset 5e4   # trigger: fetch fault at this page offset
 FROST_ILA_ARM_HOOK=fpga/build/x3/work/ila_arm_hook.tcl \
   FROST_ILA_COLLECT_HOOK=fpga/build/x3/work/ila_collect_hook.tcl \
-  FROST_CPU_CLK_HZ=161132812 ./fpga/hw_regression.py --board x3 linux_boot
+  FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/hw_regression.py --board x3 linux_boot
 ./fpga/debug/fetch_ila_report.py fpga/build/x3/work/fetch_ila.csv --before 200 --only if_ fp_
 ```
+
+Set `actual_hz` to the selected configuration's CPU clock in Hz before running
+`hw_regression.py` (or substitute the integer rate directly).
 
 `hook` arms the capture inside the loader's own Hardware Manager session;
 opening a separate session would reset the core and lose the armed trigger.

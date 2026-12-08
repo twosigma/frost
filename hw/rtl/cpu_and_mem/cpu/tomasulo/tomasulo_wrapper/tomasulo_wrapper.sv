@@ -44,6 +44,14 @@ module tomasulo_wrapper #(
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
+    // INT_RS issues a dependent operation in the cycle after its ALU producer
+    // (reservation station B2B_WAKEUP).
+    parameter bit INT_B2B_WAKEUP = 1'b1,
+    // With INT_B2B_WAKEUP, MEM_RS and MUL_RS also wake from INT_RS's stage-2
+    // registers and issue a dependent operation in the cycle after its ALU
+    // producer.
+    parameter bit MEM_B2B_WAKEUP = 1'b1,
+    parameter bit MUL_B2B_WAKEUP = 1'b1,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
     // Cached loads read memory during the store-queue probe (load_queue
     // PROBE_LAUNCH).
@@ -254,6 +262,7 @@ module tomasulo_wrapper #(
     input logic [riscv_pkg::CounterMaskBits-1:0] i_counter_blocked,
     input logic i_stimecmp_blocked,
     input logic i_mireg_illegal = 1'b0,
+    input logic [7:0] i_stateen_blocked = '0,
     input logic i_sireg_illegal = 1'b0,
     input logic i_stopei_illegal = 1'b0,
     input logic i_sret_illegal,
@@ -654,6 +663,8 @@ module tomasulo_wrapper #(
     input  logic        i_perf_snapshot_capture,
     input  logic [ 7:0] i_perf_counter_select,
     output logic [63:0] o_perf_counter_data,
+    // Per-cycle event pulses of the back-end counters, for the HPM counters.
+    output logic [63:0] o_perf_event_pulse_q,
 
     // Width-funnel perf observers (registered at their sources, profiling
     // only).  Counted as top-level counters in perf_counter_aggregator, not
@@ -849,7 +860,7 @@ module tomasulo_wrapper #(
   logic sc_check_armed;
   /* verilator lint_on MULTIDRIVEN */
 `ifndef FORMAL
-  always_comb begin
+  always @(posedge i_clk) begin
     if (sc_check_armed && !$isunknown(
             {lq_partial_flush_en, speculative_flush_en, speculative_flush_all}
         )) begin
@@ -1325,7 +1336,11 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
   // Check local copies against shared CDB registers and restore selection.
   // Skip pre-reset payload checks because payload/select registers are unreset.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_rst_n && sc_check_armed) begin
       p_cdb_lane0_post_q_restore_mux :
       assert (
@@ -1768,13 +1783,9 @@ module tomasulo_wrapper #(
   function automatic logic is_younger(input logic [riscv_pkg::ReorderBufferTagWidth-1:0] entry_tag,
                                       input logic [riscv_pkg::ReorderBufferTagWidth-1:0] flush_tag,
                                       input logic [riscv_pkg::ReorderBufferTagWidth-1:0] head);
-    logic [riscv_pkg::ReorderBufferTagWidth:0] entry_age;
-    logic [riscv_pkg::ReorderBufferTagWidth:0] flush_age;
-    begin
-      entry_age  = {1'b0, entry_tag} - {1'b0, head};
-      flush_age  = {1'b0, flush_tag} - {1'b0, head};
-      is_younger = entry_age > flush_age;
-    end
+    // Tags below head follow tags at or above it. Within either range,
+    // numeric order holds; crossing head reverses that order.
+    is_younger = (entry_tag > flush_tag) ^ ((entry_tag < head) ^ (flush_tag < head));
   endfunction
 
   // SC result computation (combinational)
@@ -1949,7 +1960,7 @@ module tomasulo_wrapper #(
        (o_mem_rs_issue.op != riscv_pkg::SC) &&
        store_addr_pma_ok_full_ref &&
        (!i_trap_misaligned_accesses || !store_addr_misaligned_full_ref));
-  always_comb begin
+  always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed && (i_translation_active === 1'b0) && !$isunknown(
             {o_mem_rs_issue.valid,
              o_mem_rs_issue.mem_needs_sq,
@@ -2590,6 +2601,7 @@ module tomasulo_wrapper #(
   assign store_complete_valid = i_translation_active ? store_complete_translated :
       store_complete_untranslated;
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     assert (store_complete_valid == (store_issue_fire &&
         (!MEM_RESPONSE_ERRORS ||
@@ -2600,6 +2612,18 @@ module tomasulo_wrapper #(
                  riscv_pkg::XLEN'(CACHED_BASE)) &&
                 ((i_translation_active ? dmmu_out_addr : sq_effective_addr) <
                  riscv_pkg::XLEN'(CACHED_BASE) + riscv_pkg::XLEN'(CACHED_SIZE_BYTES))))));
+`else
+  always @(posedge i_clk)
+    assert (store_complete_valid == (store_issue_fire &&
+        (!MEM_RESPONSE_ERRORS ||
+         (i_translation_active ? dmmu_out_is_cmo : mem_rs_issue_is_cmo) ||
+         (CACHE_NORMAL_MEMORY && riscv_pkg::pma_writethrough_ok(
+             i_translation_active ? dmmu_out_addr : sq_effective_addr
+         )) || (((i_translation_active ? dmmu_out_addr : sq_effective_addr) >=
+                 riscv_pkg::XLEN'(CACHED_BASE)) &&
+                ((i_translation_active ? dmmu_out_addr : sq_effective_addr) <
+                 riscv_pkg::XLEN'(CACHED_BASE) + riscv_pkg::XLEN'(CACHED_SIZE_BYTES))))));
+`endif
 `endif
 
   reorder_buffer #(
@@ -2702,6 +2726,7 @@ module tomasulo_wrapper #(
       .i_counter_blocked              (i_counter_blocked),
       .i_stimecmp_blocked             (i_stimecmp_blocked),
       .i_mireg_illegal,
+      .i_stateen_blocked,
       .i_sireg_illegal,
       .i_stopei_illegal,
       .i_sret_illegal                 (i_sret_illegal),
@@ -2968,6 +2993,16 @@ module tomasulo_wrapper #(
   // max_fanout may replicate each further. The single tags keep their other
   // readers (the registered issue packets and checks).
   localparam int unsigned IntRsTagBanks = (INT_RS_DEPTH >= 4) ? 4 : INT_RS_DEPTH;
+  // INT_RS's register copies of its back-to-back lanes: copy MemB2bCopy for
+  // MEM_RS and MulB2bCopy for MUL_RS.
+  localparam bit MemB2b = INT_B2B_WAKEUP && MEM_B2B_WAKEUP;
+  localparam bit MulB2b = INT_B2B_WAKEUP && MUL_B2B_WAKEUP;
+  localparam int unsigned IntB2bExports = (MemB2b ? 1 : 0) + (MulB2b ? 1 : 0);
+  localparam int unsigned IntB2bExportsWidth = (IntB2bExports > 0) ? IntB2bExports : 1;
+  localparam int unsigned MemB2bCopy = 0;
+  localparam int unsigned MulB2bCopy = (MemB2b && MulB2b) ? 1 : 0;
+  logic [IntB2bExportsWidth-1:0][1:0] int_b2b_lane_valid;
+  logic [IntB2bExportsWidth-1:0][1:0][riscv_pkg::ReorderBufferTagWidth-1:0] int_b2b_lane_tag;
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic [IntRsTagBanks-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] int_rs_issue_cdb_tag_bank;
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
@@ -2994,8 +3029,13 @@ module tomasulo_wrapper #(
     end
 `endif
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (i_rst_n && sc_check_armed) begin
+`else
+  always @(posedge i_clk)
+    if (i_rst_n && sc_check_armed) begin
+`endif
       p_issue_cdb_tag_next_exact :
       assert (issue_cdb_tag_next ==
               (lane0_takes_load ? lq_fu_complete_tag_next : cdb_bus_comb.tag));
@@ -3006,7 +3046,11 @@ module tomasulo_wrapper #(
 `endif
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_rst_n && sc_check_armed) begin
       p_int_rs_issue_cdb_lane0_anchor_phase_identity :
       assert (
@@ -3061,6 +3105,11 @@ module tomasulo_wrapper #(
       // INT_RS. Trust those checks when accepting per-RS valid bits.
       .TRUST_DISPATCH_VALID(1'b1),
       .DUAL_ISSUE(1'b1),
+      // Wake consumers from both ALU stage-2 packets and capture the ALU
+      // results, so a dependent operation issues in the next cycle. Export
+      // the lanes to MEM_RS and MUL_RS.
+      .B2B_WAKEUP(INT_B2B_WAKEUP),
+      .B2B_LANE_EXPORTS(IntB2bExports),
       // Keep the branch PC, link address, and predicted target in a ROB-tag-indexed
       // side RAM, read with port 0's stage2 tag, to reduce resident payload width.
       .TAG_INDEXED_BRANCH_PAYLOAD(1'b1),
@@ -3112,6 +3161,11 @@ module tomasulo_wrapper #(
       .o_issue(int_rs_issue_raw),
       .i_fu_ready(int_rs_fu_ready),
       .i_divider_busy(1'b0),
+      // Each ALU's result for the packet its port presents.
+      .i_b2b_value(alu_shim_out.value),
+      .i_b2b_value_2(alu2_shim_out.value),
+      .o_b2b_lane_valid(int_b2b_lane_valid),
+      .o_b2b_lane_tag(int_b2b_lane_tag),
       .o_issue_writes_cdb_hint(int_rs_issue_writes_cdb_hint),
       .o_branch_predicate_tag(int_rs_branch_predicate_tag),
       .o_issue_is_jalr(int_rs_issue_is_jalr),
@@ -3185,7 +3239,10 @@ module tomasulo_wrapper #(
       .SPECULATIVE_DATA_WRITES(1'b1),
       // The divider takes one divide at a time: divides wait in the station
       // while it is busy, and multiplies issue past them.
-      .DIVIDE_ISSUE_GATE(1'b1)
+      .DIVIDE_ISSUE_GATE(1'b1),
+      // Wake from INT_RS's stage-2 registers and capture the ALU results.
+      .B2B_WAKEUP(MulB2b),
+      .B2B_EXTERNAL_LANES(1'b1)
   ) u_mul_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -3221,6 +3278,12 @@ module tomasulo_wrapper #(
       .o_issue(mul_rs_issue_raw),
       .i_fu_ready(mul_rs_fu_ready),
       .i_divider_busy(div_busy),
+      .i_b2b_value(alu_shim_out.value),
+      .i_b2b_value_2(alu2_shim_out.value),
+      .i_b2b_lane_valid(MulB2b ? int_b2b_lane_valid[MulB2bCopy] : 2'b00),
+      .i_b2b_lane_tag(int_b2b_lane_tag[MulB2bCopy]),
+      .o_b2b_lane_valid(),
+      .o_b2b_lane_tag(),
       .o_issue_writes_cdb_hint(),
       .o_branch_predicate_tag(),
       .o_issue_is_jalr(),
@@ -3305,6 +3368,11 @@ module tomasulo_wrapper #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_mem_wakeup_merge (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
       // No reset gate is needed: MEM_RS entries, stage2, pending flags, and LQ
@@ -3323,6 +3391,11 @@ module tomasulo_wrapper #(
   mem_wakeup_merge #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_int_wakeup_merge (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
@@ -3347,6 +3420,11 @@ module tomasulo_wrapper #(
   mem_wakeup_merge #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_int_issue_wakeup_merge (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
@@ -3396,7 +3474,11 @@ module tomasulo_wrapper #(
 `endif
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sc_check_armed && i_rst_n) begin
       p_int_early_load_matches_mem :
       assert (int_rs_early_load_injected == mem_rs_early_load_injected);
@@ -3452,7 +3534,10 @@ module tomasulo_wrapper #(
       // Dispatch checks MEM_RS full and full_for_2 before asserting valid.
       // Use the integrated formal environment, as in u_int_rs.
       .FORMAL_STANDALONE_ENV(1'b0),
-      .TRUST_DISPATCH_VALID(1'b1)
+      .TRUST_DISPATCH_VALID(1'b1),
+      // Wake from INT_RS's stage-2 registers and capture the ALU results.
+      .B2B_WAKEUP(MemB2b),
+      .B2B_EXTERNAL_LANES(1'b1)
   ) u_mem_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -3488,6 +3573,12 @@ module tomasulo_wrapper #(
       .o_issue(mem_rs_issue_raw),
       .i_fu_ready(mem_rs_fu_ready),
       .i_divider_busy(1'b0),
+      .i_b2b_value(alu_shim_out.value),
+      .i_b2b_value_2(alu2_shim_out.value),
+      .i_b2b_lane_valid(MemB2b ? int_b2b_lane_valid[MemB2bCopy] : 2'b00),
+      .i_b2b_lane_tag(int_b2b_lane_tag[MemB2bCopy]),
+      .o_b2b_lane_valid(),
+      .o_b2b_lane_tag(),
       .o_issue_writes_cdb_hint(),
       .o_branch_predicate_tag(),
       .o_issue_is_jalr(),
@@ -3699,6 +3790,11 @@ module tomasulo_wrapper #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_fp_wakeup_merge (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
       .i_enable(mem_rs_early_wakeup_enable),
@@ -3713,7 +3809,11 @@ module tomasulo_wrapper #(
   assign fp_rs_cdb_1 = EARLY_LOAD_WAKEUP ? fp_rs_wakeup_1 : cdb_bus_2_fp_qualified;
 `ifndef SYNTHESIS
   // FP_RS's lanes carry the same valids as MEM_RS's, so the merges agree.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sc_check_armed && i_rst_n
 `ifndef FORMAL
         && !$isunknown(fp_rs_early_load_injected)
@@ -3781,6 +3881,8 @@ module tomasulo_wrapper #(
       .i_fwd_wake_valid           (fp_fwd_wake_valid),
       .i_fwd_wake_tag             (fp_fwd_wake_tag),
       .i_fwd_value                (fp_fwd_value),
+      .o_b2b_lane_valid           (),
+      .o_b2b_lane_tag             (),
       .o_issue_writes_cdb_hint    (),
       .o_branch_predicate_tag     (),
       .o_issue_is_jalr            (),
@@ -3927,7 +4029,11 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
   // A pending adapter takes no input, which protects the ALU adapters'
   // simplified payload write enables.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_rst_n && sc_check_armed) begin
       p_alu_pending_blocks_payload_refill :
       assert (!(alu_adapter_result_pending && alu_adapter_in.valid));
@@ -3985,6 +4091,96 @@ module tomasulo_wrapper #(
   end
 `endif
 
+  // Back-to-back wakeup: an entry of INT_RS, MEM_RS or MUL_RS issued on one
+  // of INT_RS's stage-2 lanes takes the ALU result of the packet in that
+  // stage-2 register. Every consumer of a producer must take the same word,
+  // the producer's ROB entry must stay live, and the producer's CDB broadcast
+  // must carry that word. Each producer tag keeps the word from its first
+  // capture until its broadcast or a flush that removes it. The rules
+  // rs_b2b_wakeup assumes of the stations' environment are checked here too:
+  // no CDB lane the three stations see carries the tag of either stage-2
+  // packet, and no INT_RS dispatch reuses the tag in port 1's stage 2.
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  if (INT_B2B_WAKEUP) begin : gen_b2b_contract
+    localparam int TagWidth = riscv_pkg::ReorderBufferTagWidth;
+    // Issues that take each lane's result, on any station.
+    wire lane_take_0 = (u_int_rs.issue_fire &&
+                        (u_int_rs.issue_src1_b2b_0 || u_int_rs.issue_src2_b2b_0)) ||
+                       (u_int_rs.issue_fire_2 &&
+                        (u_int_rs.issue2_b2b_sel[0] || u_int_rs.issue2_b2b_sel[2])) ||
+                       (u_mem_rs.issue_fire &&
+                        (u_mem_rs.issue_src1_b2b_0 || u_mem_rs.issue_src2_b2b_0)) ||
+                       (u_mul_rs.issue_fire &&
+                        (u_mul_rs.issue_src1_b2b_0 || u_mul_rs.issue_src2_b2b_0));
+    wire lane_take_1 = (u_int_rs.issue_fire &&
+                        (u_int_rs.issue_src1_b2b_1 || u_int_rs.issue_src2_b2b_1)) ||
+                       (u_int_rs.issue_fire_2 &&
+                        (u_int_rs.issue2_b2b_sel[1] || u_int_rs.issue2_b2b_sel[3])) ||
+                       (u_mem_rs.issue_fire &&
+                        (u_mem_rs.issue_src1_b2b_1 || u_mem_rs.issue_src2_b2b_1)) ||
+                       (u_mul_rs.issue_fire &&
+                        (u_mul_rs.issue_src1_b2b_1 || u_mul_rs.issue_src2_b2b_1));
+    function automatic logic staged_tag(input riscv_pkg::cdb_broadcast_t lane);
+      staged_tag = lane.valid &&
+          ((int_rs_issue_staged && lane.tag == int_rs_issue_raw.rob_tag) ||
+           (int_rs_issue_2_staged && lane.tag == int_rs_issue_2_raw.rob_tag));
+    endfunction
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && sc_check_armed) begin
+        if (staged_tag(int_rs_cdb_0) || staged_tag(int_rs_cdb_1) ||
+            (MemB2b && (staged_tag(mem_rs_cdb_0) || staged_tag(mem_rs_cdb_1))) ||
+            (MulB2b && (staged_tag(cdb_bus_mul_qualified) ||
+                        staged_tag(cdb_bus_2_mul_qualified))))
+          $error("%m: a CDB lane carries the tag of an INT_RS stage-2 packet");
+        if (!speculative_flush_all && !speculative_flush_en && int_rs_issue_2_staged &&
+            ((int_rs_dispatch_valid && int_rs_dispatch.rob_tag == int_rs_issue_2_raw.rob_tag) ||
+             (int_rs_dispatch_valid_2 && int_rs_dispatch_2.rob_tag == int_rs_issue_2_raw.rob_tag)))
+          $error("%m: INT_RS dispatch reuses the tag in port 1's stage 2");
+      end
+    end
+    for (genvar k = 0; k < riscv_pkg::ReorderBufferDepth; k++) begin : gen_tag
+      wire [TagWidth-1:0] tag = TagWidth'(k);
+      wire killed = speculative_flush_all ||
+          (speculative_flush_en && is_younger(tag, i_flush_tag, head_tag));
+      wire take_0 = lane_take_0 && int_rs_issue_raw.rob_tag == tag;
+      wire take_1 = lane_take_1 && int_rs_issue_2_raw.rob_tag == tag;
+      wire [riscv_pkg::FLEN-1:0] word = take_0 ? alu_shim_out.value : alu2_shim_out.value;
+      wire bus0 = cdb_bus_valid && cdb_bus.tag == tag;
+      wire bus1 = cdb_bus_2_valid && cdb_bus_2.tag == tag;
+      logic offer_q;
+      logic [riscv_pkg::FLEN-1:0] word_q;
+      always_ff @(posedge i_clk) begin
+        if (!i_rst_n) begin
+          offer_q <= 1'b0;
+        end else begin
+          if (sc_check_armed) begin
+            if (take_0 && take_1) $error("%m: tag %0d takes both back-to-back lanes", tag);
+            if (offer_q && (take_0 || take_1) && word != word_q)
+              $error("%m: tag %0d forwarded %h after %h", tag, word, word_q);
+            if (offer_q && !killed) begin
+              if (!rob_entry_valid[tag])
+                $error("%m: forwarded tag %0d left the ROB before its broadcast", tag);
+              if (bus0 && cdb_bus.value != word_q)
+                $error("%m: tag %0d broadcast %h after forwarding %h", tag, cdb_bus.value, word_q);
+              if (bus1 && cdb_bus_2.value != word_q)
+                $error("%m: tag %0d broadcast %h after forwarding %h", tag, cdb_bus_2.value,
+                       word_q);
+            end
+          end
+          if (killed || bus0 || bus1) begin
+            offer_q <= 1'b0;
+          end else if (take_0 || take_1) begin
+            offer_q <= 1'b1;
+            if (!offer_q) word_q <= word;
+          end
+        end
+      end
+    end
+  end
+`endif
+`endif
+
   // ===========================================================================
   // MUL/DIV Shim: translate rs_issue_t -> multiplier/divider -> fu_complete_t
   // ===========================================================================
@@ -4037,7 +4233,9 @@ module tomasulo_wrapper #(
         .i_flush_tag        (i_flush_tag),
         .i_rob_head_tag     (head_tag)
     );
-    riscv_pkg::vcfg_record_t vcfg_record_q[riscv_pkg::ReorderBufferDepth];
+    // Plain vectors: native Yosys drops the array dimension of a variable
+    // declared with a packed struct type.
+    logic [$bits(vcfg_shim_record)-1:0] vcfg_record_q[riscv_pkg::ReorderBufferDepth];
     logic [riscv_pkg::ReorderBufferDepth-1:0] tag_is_vcfg_q;
     always_ff @(posedge i_clk) begin
       if (vcfg_result_accepted) vcfg_record_q[vcfg_shim_record.tag] <= vcfg_shim_record;
@@ -4285,9 +4483,14 @@ module tomasulo_wrapper #(
       // write port. The router's one-entry hold is reserved for device reads.
       .i_mem_bus_busy  (o_sq_mem_write_en || o_amo_mem_write_en || i_backend_recovery_hold ||
                         i_slow_write_inflight || i_uncached_read_busy || i_lq_mem_request_pending),
+      // Allow L0 hits and SQ-probe load launches during a plain cached store
+      // drain (non-SC, non-cbo.zero): cached stores target the coherent tier
+      // rather than the L0/uncached bus and remain in SQ disambiguation until
+      // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered) || o_amo_mem_write_en ||
-            i_backend_recovery_hold || i_lq_mem_request_pending)),
+          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+             !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
+            o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
 
       // CDB result (to MEM adapter; back-pressured when SC or store uses the slot)
@@ -4490,29 +4693,18 @@ module tomasulo_wrapper #(
       .i_flush_all                    (i_flush_all),
       .i_flush_en                     (i_flush_en),
       // The SQ-local registered CDB lanes for the persistent-repair snoop, and
-      // the MEM_RS issue tap that cancels a candidate whose store is issuing.
+      // the MEM_RS issue tap that cancels a candidate or hold whose store is
+      // issuing.
       .i_cdb                          (sq_cdb_bus),
       .i_cdb_2                        (sq_cdb_bus_2),
       .i_mem_rs_issue_valid           (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq),
       .i_mem_rs_issue_rob_tag         (o_mem_rs_issue.rob_tag),
       .i_done_repair_valid_1          (done_repair_valid_1),
-      .i_done_repair_valid_2          (done_repair_valid_2),
-      .i_done_repair_valid_3          (done_repair_valid_3),
       .i_done_repair_valid_4          (done_repair_valid_4),
-      .i_done_repair_valid_5          (done_repair_valid_5),
-      .i_done_repair_valid_6          (done_repair_valid_6),
       .i_bypass_tag_1                 (i_bypass_tag_1),
-      .i_bypass_tag_2                 (i_bypass_tag_2),
-      .i_bypass_tag_3                 (i_bypass_tag_3),
       .i_bypass_tag_4                 (i_bypass_tag_4),
-      .i_bypass_tag_5                 (i_bypass_tag_5),
-      .i_bypass_tag_6                 (i_bypass_tag_6),
       .i_bypass_value_1               (bypass_value_1),
-      .i_bypass_value_2               (bypass_value_2),
-      .i_bypass_value_3               (bypass_value_3),
       .i_bypass_value_4               (bypass_value_4),
-      .i_bypass_value_5               (bypass_value_5),
-      .i_bypass_value_6               (bypass_value_6),
       .i_mem_rs_dispatch              (mem_rs_dispatch),
       .i_mem_rs_dispatch_2            (mem_rs_dispatch_2),
       .i_sq_alloc_req                 (sq_early_alloc_req),
@@ -4858,10 +5050,17 @@ module tomasulo_wrapper #(
   assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (!i_translation_active)
       assert ((store_update_without_pma && store_addr_pma_ok) ==
           (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !store_misalign_issue));
+`else
+  always @(posedge i_clk)
+    if (!i_translation_active)
+      assert ((store_update_without_pma && store_addr_pma_ok) ==
+          (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !store_misalign_issue));
+`endif
 `endif
   always_comb begin
     if (i_translation_active) begin
@@ -4908,7 +5107,7 @@ module tomasulo_wrapper #(
   // The raw translated-store pulse omits recovery kills, so it may write
   // payload only.  These checks keep any consumer from turning it into
   // architectural visibility or a completion side effect.
-  always_comb begin
+  always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed && (i_translation_active === 1'b1) && !$isunknown(
             {dmmu_out_valid, dmmu_out_sq_capture_valid, dmmu_out_needs_sq,
              sq_addr_update.valid, sq_data_update.valid, dmmu_store_ok,
@@ -5465,12 +5664,14 @@ module tomasulo_wrapper #(
           .i_int_rs_head_in_stage2(int_rs_head_in_stage2),
           .i_perf_snapshot_capture(i_perf_snapshot_capture),
           .i_perf_counter_select(i_perf_counter_select),
-          .o_perf_counter_data(o_perf_counter_data)
+          .o_perf_counter_data(o_perf_counter_data),
+          .o_perf_event_pulse_q(o_perf_event_pulse_q)
       );
     end else begin : gen_no_perf_counters
       // No counters: the read port is zero; the event sources keep their
       // registers in their own modules and nothing reads them.
       assign o_perf_counter_data = '0;
+      assign o_perf_event_pulse_q = '0;
       logic unused_perf_events;
       assign unused_perf_events = &{
           1'b0, i_perf_snapshot_capture, i_perf_counter_select, rob_perf_events,

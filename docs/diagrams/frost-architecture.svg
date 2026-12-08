@@ -42,8 +42,8 @@
     one shared page-table walker with a pointer walk cache. The load queue
     contains a direct-mapped 512-entry, eight-byte-granule L0 cache and
     receives store forwarding. Matching I, D and V badges connect the CPU to
-    the system view below. Cached instruction fetch uses a two-active,
-    six-victim fetch buffer and 16 KiB L1I with two miss slots; cached data
+    the system view below. Cached instruction fetch uses a 64-line
+    direct-mapped fetch store and 16 KiB L1I with two miss slots; cached data
     uses a 128 KiB MSI L1D with eight read slots, eight request endpoints
     (seven available for ordinary load misses, two supporting stream prefetch),
     four ordered store records and a Zicbom CMO requester. A read-hit pipeline

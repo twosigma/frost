@@ -301,9 +301,9 @@ static NOINLINE void add_s(void)
 static NOINLINE void add_v(void)
 {
     for (size_t i = 0, vl; i < N; i += vl) {
-        vl = __riscv_vsetvl_e32m1(N - i);
-        vint32m1_t a = __riscv_vle32_v_i32m1(a32 + i, vl), b = __riscv_vle32_v_i32m1(b32 + i, vl);
-        __riscv_vse32_v_i32m1((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m1(a, b, vl), vl);
+        vl = __riscv_vsetvl_e32m8(N - i);
+        vint32m8_t a = __riscv_vle32_v_i32m8(a32 + i, vl), b = __riscv_vle32_v_i32m8(b32 + i, vl);
+        __riscv_vse32_v_i32m8((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m8(a, b, vl), vl);
     }
 }
 static NOINLINE void stride_s(void)
@@ -509,6 +509,7 @@ static NOINLINE void layernorm_v(void)
 int64_t dot_i32_rvv_vwmacc(const int32_t *, const int32_t *, size_t);
 int64_t dot_i32_rvv_vwmul(const int32_t *, const int32_t *, size_t);
 int32_t dot_i32_rvv_vmacc(const int32_t *, const int32_t *, size_t);
+void *memcpy_m8_rvv(void *, const void *, size_t);
 void memcpy_m1_rvv(void *, const void *, size_t);
 static NOINLINE void dot_wmac_v(void)
 {
@@ -527,6 +528,11 @@ static NOINLINE void copy_word_s(void)
     const uint64_t *src = (const uint64_t *) text;
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
+}
+/* LMUL-8 64-bit-element vector copy with an aligned 64-bit scalar tail. */
+static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
+{
+    memcpy_m8_rvv(output.bytes, text, B);
 }
 static NOINLINE void copy_m1_v(void)
 {
@@ -576,6 +582,111 @@ static NOINLINE void popcount_v(void)
 {
     popcount_u64_rvv(output.u64, (const uint64_t *) a64, N);
 }
+
+/* Expose aliases without changing the compiler's original callback layout.
+ * Strong string callbacks live in the appended section. The linker retains
+ * these original slots through their layout aliases. */
+__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v\n"
+        ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout\n"
+        ".set compare_v_layout, compare_v\n"
+        ".set strlen_v_layout, strlen_v\n"
+        ".set strchr_v_layout, strchr_v\n"
+        ".set strcpy_v_layout, strcpy_v\n"
+        ".globl vstr_text, vstr_equal_text, vstr_output, vstr_length\n"
+        ".set vstr_text, text\n"
+        ".set vstr_equal_text, equal_text\n"
+        ".set vstr_output, output\n"
+        ".set vstr_length, length\n");
+
+/* Keep the new cases and their names outside the original code/data slots. */
+static const char short_names[3][8][16] __attribute__((section(".vstr_early.names"))) = {
+    {"strlen_16",
+     "strchr_miss_16",
+     "strcpy_16",
+     "memcmp_equal_16",
+     "memcmp_first_16",
+     "memcmp_last_16",
+     "strchr_last_16",
+     "strchr_first_16"},
+    {"strlen_32",
+     "strchr_miss_32",
+     "strcpy_32",
+     "memcmp_equal_32",
+     "memcmp_first_32",
+     "memcmp_last_32",
+     "strchr_last_32",
+     "strchr_first_32"},
+    {"strlen_64",
+     "strchr_miss_64",
+     "strcpy_64",
+     "memcmp_equal_64",
+     "memcmp_first_64",
+     "memcmp_last_64",
+     "strchr_last_64",
+     "strchr_first_64"},
+};
+
+static __attribute__((noinline, section(".vstr_early.workloads"))) unsigned
+bench_short_workloads(void)
+{
+    length = 16;
+    memset(text, 'a', sizeof text);
+    text[16] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair(short_names[0][0], strlen_s, strlen_v, &output, 8, 0);
+    bench_pair(short_names[0][1], strchr_s, strchr_v, &output, 8, 0);
+    bench_pair(short_names[0][2], strcpy_s, strcpy_v, &output, 17, 0);
+    bench_pair(short_names[0][3], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'b';
+    bench_pair(short_names[0][4], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[15] = 'b';
+    bench_pair(short_names[0][5], compare_s, compare_v, &output, 8, 0);
+    text[15] = 'z';
+    bench_pair(short_names[0][6], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 'z';
+    bench_pair(short_names[0][7], strchr_s, strchr_v, &output, 8, 0);
+
+    length = 32;
+    memset(text, 'a', sizeof text);
+    text[32] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair(short_names[1][0], strlen_s, strlen_v, &output, 8, 0);
+    bench_pair(short_names[1][1], strchr_s, strchr_v, &output, 8, 0);
+    bench_pair(short_names[1][2], strcpy_s, strcpy_v, &output, 33, 0);
+    bench_pair(short_names[1][3], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'b';
+    bench_pair(short_names[1][4], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[31] = 'b';
+    bench_pair(short_names[1][5], compare_s, compare_v, &output, 8, 0);
+    text[31] = 'z';
+    bench_pair(short_names[1][6], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 'z';
+    bench_pair(short_names[1][7], strchr_s, strchr_v, &output, 8, 0);
+
+    length = 64;
+    memset(text, 'a', sizeof text);
+    text[64] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair(short_names[2][0], strlen_s, strlen_v, &output, 8, 0);
+    bench_pair(short_names[2][1], strchr_s, strchr_v, &output, 8, 0);
+    bench_pair(short_names[2][2], strcpy_s, strcpy_v, &output, 65, 0);
+    bench_pair(short_names[2][3], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'b';
+    bench_pair(short_names[2][4], compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[63] = 'b';
+    bench_pair(short_names[2][5], compare_s, compare_v, &output, 8, 0);
+    text[63] = 'z';
+    bench_pair(short_names[2][6], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 'z';
+    bench_pair(short_names[2][7], strchr_s, strchr_v, &output, 8, 0);
+    text[0] = 0;
+    strchr_v();
+    return bench_failures() + (output.u64[0] != 0);
+}
+
 unsigned bench_workloads(void)
 {
     for (size_t i = 0; i < N; i++) {
@@ -650,11 +761,68 @@ unsigned bench_workloads(void)
     bench_pair("dot_i32_vwmul_n64", dot_i32_s, dot_wmul_v, &output, 8, 0);
     bench_pair("dot_i32_vmacc_n64", mac_i32_s, dot_mac_v, &output, 8, 0);
     length = B;
-    bench_pair("memcpy_m8_word_256", copy_word_s, copy_v, &output, B, 0);
+    bench_pair("memcpy_m8_word_256", copy_word_s, copy_m8_v, &output, B, 0);
     bench_pair("memcpy_m1_word_256", copy_word_s, copy_m1_v, &output, B, 0);
     bench_pair("dot_f16_fma_n64", dot_half_s, dot_half_v, &output, 2, 0);
     bench_pair("dot_f16_fwma_n64", dot_halfwide_s, dot_halfwide_v, &output, 4, 0);
     bench_pair("dot_f16_widen_n64", dot_halfwide_s, dot_halfconvert_v, &output, 4, 0);
     bench_pair("popcount_u64_n64", popcount_s, popcount_v, &output, N * 8, 0);
-    return bench_failures();
+    return bench_short_workloads();
 }
+
+__asm__(".globl vperf_a8\n.set vperf_a8, a8\n"
+        ".globl vperf_b8\n.set vperf_b8, b8\n"
+        ".globl vperf_a16\n.set vperf_a16, a16\n"
+        ".globl vperf_b16\n.set vperf_b16, b16\n"
+        ".globl vperf_a32\n.set vperf_a32, a32\n"
+        ".globl vperf_b32\n.set vperf_b32, b32\n"
+        ".globl vperf_a64\n.set vperf_a64, a64\n"
+        ".globl vperf_b64\n.set vperf_b64, b64\n"
+        ".globl vperf_af\n.set vperf_af, af\n"
+        ".globl vperf_bf\n.set vperf_bf, bf\n"
+        ".globl vperf_ad\n.set vperf_ad, ad\n"
+        ".globl vperf_bd\n.set vperf_bd, bd\n"
+        ".globl vperf_text\n.set vperf_text, text\n"
+        ".globl vperf_equal_text\n.set vperf_equal_text, equal_text\n"
+        ".globl vperf_output\n.set vperf_output, output\n"
+        ".globl vperf_length\n.set vperf_length, length\n"
+        ".globl vperf_ah\n.set vperf_ah, ah\n"
+        ".globl vperf_bh\n.set vperf_bh, bh\n"
+        ".globl vperf_add_s\n.set vperf_add_s, add_s\n"
+        ".globl vperf_compare_s\n.set vperf_compare_s, compare_s\n"
+        ".globl vperf_copy_s\n.set vperf_copy_s, copy_s\n"
+        ".globl vperf_copy_v\n.set vperf_copy_v, copy_v\n"
+        ".globl vperf_copy_word_s\n.set vperf_copy_word_s, copy_word_s\n"
+        ".globl vperf_daxpy_s\n.set vperf_daxpy_s, daxpy_s\n"
+        ".globl vperf_dot_f32_fma_s\n.set vperf_dot_f32_fma_s, dot_f32_fma_s\n"
+        ".globl vperf_dot_f32_ord_s\n.set vperf_dot_f32_ord_s, dot_f32_ord_s\n"
+        ".globl vperf_dot_f64_fma_s\n.set vperf_dot_f64_fma_s, dot_f64_fma_s\n"
+        ".globl vperf_dot_f64_ord_s\n.set vperf_dot_f64_ord_s, dot_f64_ord_s\n"
+        ".globl vperf_dot_half_s\n.set vperf_dot_half_s, dot_half_s\n"
+        ".globl vperf_dot_halfwide_s\n.set vperf_dot_halfwide_s, dot_halfwide_s\n"
+        ".globl vperf_dot_i16_s\n.set vperf_dot_i16_s, dot_i16_s\n"
+        ".globl vperf_dot_i32_s\n.set vperf_dot_i32_s, dot_i32_s\n"
+        ".globl vperf_dot_i64_s\n.set vperf_dot_i64_s, dot_i64_s\n"
+        ".globl vperf_dot_i8_s\n.set vperf_dot_i8_s, dot_i8_s\n"
+        ".globl vperf_dot_su8_s\n.set vperf_dot_su8_s, dot_su8_s\n"
+        ".globl vperf_dot_u8_s\n.set vperf_dot_u8_s, dot_u8_s\n"
+        ".globl vperf_gemm_s\n.set vperf_gemm_s, gemm_s\n"
+        ".globl vperf_gemv_s\n.set vperf_gemv_s, gemv_s\n"
+        ".globl vperf_layernorm_s\n.set vperf_layernorm_s, layernorm_s\n"
+        ".globl vperf_mac_i16_s\n.set vperf_mac_i16_s, mac_i16_s\n"
+        ".globl vperf_mac_i32_s\n.set vperf_mac_i32_s, mac_i32_s\n"
+        ".globl vperf_mac_i64_s\n.set vperf_mac_i64_s, mac_i64_s\n"
+        ".globl vperf_mac_i8_s\n.set vperf_mac_i8_s, mac_i8_s\n"
+        ".globl vperf_max_s\n.set vperf_max_s, max_s\n"
+        ".globl vperf_move_s\n.set vperf_move_s, move_s\n"
+        ".globl vperf_move_v\n.set vperf_move_v, move_v\n"
+        ".globl vperf_popcount_s\n.set vperf_popcount_s, popcount_s\n"
+        ".globl vperf_saxpy_s\n.set vperf_saxpy_s, saxpy_s\n"
+        ".globl vperf_set_s\n.set vperf_set_s, set_s\n"
+        ".globl vperf_set_v\n.set vperf_set_v, set_v\n"
+        ".globl vperf_softmax_s\n.set vperf_softmax_s, softmax_s\n"
+        ".globl vperf_strchr_s\n.set vperf_strchr_s, strchr_s\n"
+        ".globl vperf_strcpy_s\n.set vperf_strcpy_s, strcpy_s\n"
+        ".globl vperf_stride_s\n.set vperf_stride_s, stride_s\n"
+        ".globl vperf_strlen_s\n.set vperf_strlen_s, strlen_s\n"
+        ".globl vperf_sum_s\n.set vperf_sum_s, sum_s\n");

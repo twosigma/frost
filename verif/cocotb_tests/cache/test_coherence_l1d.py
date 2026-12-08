@@ -67,8 +67,13 @@ class Private:
             elif self.perf_owed[0]:
                 emit[0] = 1
         unseen = ~self.get("perf_read_seen_q") & 255
-        for index, slots in enumerate(("merge_hit_slots", "merge_attach_slots")):
-            self.perf_owed[index] += (self.get(slots) & unseen).bit_count()
+        for index, value in enumerate(
+            (
+                self.get("merge_hit_slots"),
+                self.get("merge_attach_slots") | self.get("path_attach_slots"),
+            )
+        ):
+            self.perf_owed[index] += (value & unseen).bit_count()
             assert self.perf_owed[index] <= 15, "Original pre-debit credit bound"
             self.perf_owed[index] -= emit[index]
         result = raw & ~((1 << 11) | (1 << 10) | (1 << 9) | (1 << 2))
@@ -1551,3 +1556,122 @@ async def absorbed_ack_during_idle_selection_keeps_puts_moving(dut: Any) -> None
     await b.wait("o_maint_done")
     await b.set(i_maint_valid=0)
     assert not b.get("wb_live") and not b.get("o_fatal")
+
+
+@cocotb.test()
+async def fast_hits_leave_controller_available(dut: Any) -> None:
+    """Answer hits beside a held store miss without redundant lookups."""
+    b = Private(dut)
+    await b.reset()
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    await store(b, base, pattern & ((1 << 64) - 1))
+    await getm(b, base, pattern)
+    await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    missing = base + 128
+    await store(b, missing, 0xAABBCCDDEEFF)
+    await b.wait("o_d_valid")
+    await b.wait("phase_q", 0)
+    demand = b.get("o_d")
+    assert b.get("pending_miss_q")
+    expected = {
+        slot: (pattern >> (64 * (slot % 4))) & ((1 << 64) - 1) for slot in range(8)
+    }
+    received = {}
+    controller_lookups = 0
+    for cycle in range(40):
+        ready = cycle >= 10 and cycle % 3 != 1
+        await b.set(
+            i_read_valid=int(cycle < 8),
+            i_read_id=cycle % 8,
+            i_address=base + 8 * (cycle % 4),
+            i_read_ready=int(ready),
+        )
+        controller_lookups += int(b.get("phase_q") == 1 and b.get("operation_q") == 0)
+        if b.get("o_read_valid") and ready:
+            slot = b.get("o_read_id")
+            assert slot not in received, f"duplicate read reply for slot {slot}"
+            assert not b.get("o_read_error")
+            received[slot] = b.get("o_read_data")
+        assert b.get("o_d_valid") and b.get("o_d") == demand
+        assert b.get("o_pending_store") and not b.get("o_fatal")
+        await b.tick()
+    assert received == expected
+    assert controller_lookups == 0, (
+        f"fast hits caused {controller_lookups} redundant controller lookup cycles"
+    )
+    await getm(b, missing, 0)
+    await b.wait("o_pending_store", 0)
+    assert await collect_modified(b, missing) == 0xAABBCCDDEEFF
+
+
+@cocotb.test()
+async def fast_hits_beside_full_resident_stores(dut: Any) -> None:
+    """Keep hit replies and resident writes moving under full-buffer pressure."""
+    b = Private(dut)
+    await b.reset()
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    addresses = [base + 32 * (index + 1) for index in range(4)]
+    for address in [base, *addresses]:
+        await store(b, address, pattern & ((1 << 64) - 1))
+        await getm(b, address, pattern)
+        await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+
+    written = {address: pattern for address in addresses}
+    received = {}
+    writes = 0
+    reads = 0
+    credit = bool(b.get("o_store_ready"))
+    saw_full = False
+    redundant = 0
+    full_offers = 0
+    for cycle in range(240):
+        full = b.get("store_count") == 4 and not b.get("pending_miss_q")
+        saw_full |= full
+        if b.get("first_lookup") and b.get("shadow_now"):
+            redundant += 1
+        full_offers += int(full and (b.get("path_req_q") or b.get("s2_valid_q")))
+        write = writes < 24 and credit and (not saw_full or cycle % 2 == 0)
+        read = saw_full and not write and reads < 8
+        address = addresses[writes % 4] if write else base + 8 * (reads % 4)
+        value = 0xABCDEF0000000000 + writes
+        ready = cycle >= 18 and cycle % 3 != 1
+        await b.set(
+            i_address=address,
+            i_write_mask=255 if write else 0,
+            i_write_data=value,
+            i_read_valid=int(read),
+            i_read_id=reads % 8,
+            i_read_ready=int(ready),
+        )
+        if write:
+            written[address] = (written[address] & ~((1 << 64) - 1)) | value
+            writes += 1
+        if read:
+            reads += 1
+        if ready and b.get("o_read_valid"):
+            slot = b.get("o_read_id")
+            assert slot not in received, f"duplicate read reply for slot {slot}"
+            assert not b.get("o_read_error")
+            received[slot] = b.get("o_read_data")
+        assert not b.get("o_d_valid"), "resident accesses unexpectedly requested home"
+        assert not b.get("o_fatal")
+        credit = bool(b.get("o_store_ready"))
+        await b.tick()
+        if writes == 24 and len(received) == 8 and not b.get("o_pending_store"):
+            break
+    assert saw_full and writes == 24 and reads == 8
+    assert full_offers, "full-buffer load opportunity was not exercised"
+    assert received == {
+        slot: (pattern >> (64 * (slot % 4))) & ((1 << 64) - 1) for slot in range(8)
+    }
+    await b.set(i_write_mask=0, i_read_valid=0, i_read_ready=1)
+    await b.wait("o_pending_store", 0)
+    for address in addresses:
+        assert await collect_modified(b, address) == written[address]
+    assert redundant == 0, f"full resident buffer caused {redundant} shadow lookups"

@@ -170,11 +170,15 @@ def _asic_steps(job: str) -> dict[str, dict[str, object]]:
 
 
 def test_asic_workflow_triggers_and_concurrency() -> None:
-    """Pushes to main, the run-asic label, and manual runs; no run cancels main's."""
+    """Completed main CI runs, run-asic PRs, and manual runs; no run cancels main's."""
     workflow = _asic_workflow()
     # PyYAML reads the "on" key as True.
     assert workflow[True] == {
-        "push": {"branches": ["main"]},
+        "workflow_run": {
+            "workflows": ["CI"],
+            "types": ["completed"],
+            "branches": ["main"],
+        },
         "pull_request": {"branches": ["main"], "types": ["labeled"]},
         "workflow_dispatch": None,
     }
@@ -183,16 +187,38 @@ def test_asic_workflow_triggers_and_concurrency() -> None:
             "${{ github.workflow }}-${{ github.event.pull_request.number || "
             "github.ref }}${{ github.event.action == 'labeled' && "
             "github.event.label.name != 'run-asic' && '-label' || '' }}"
+            "${{ github.event_name == 'workflow_run' && "
+            "(github.event.workflow_run.conclusion == 'cancelled' || "
+            "github.event.workflow_run.event == 'pull_request') && "
+            "format('-skip-{0}', github.run_id) || '' }}"
         ),
         "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
     }
     assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, dict)
+    gate_if = str(jobs["gate"]["if"])
+    assert "github.event_name != 'workflow_run'" in gate_if
+    assert "github.event.workflow_run.conclusion != 'cancelled'" in gate_if
+    assert "github.event.workflow_run.event != 'pull_request'" in gate_if
+    expected_ref = (
+        "${{ github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.head_sha || '' }}"
+    )
+    for job_name in ("build-docker", "asic-flow-synth"):
+        checkouts = [
+            step
+            for step in jobs[job_name]["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert len(checkouts) == 1
+        assert checkouts[0]["with"]["ref"] == expected_ref
 
 
 @pytest.mark.parametrize(
     ("event", "added", "labeled", "runs"),
     [
-        ("push", "", "false", "true"),
+        ("workflow_run", "", "false", "true"),
         ("workflow_dispatch", "", "false", "true"),
         ("pull_request", "run-asic", "true", "true"),
         ("pull_request", "documentation", "true", "false"),
@@ -240,6 +266,7 @@ def test_asic_workflow_runs_one_flow_job_within_its_limits() -> None:
     assert list(steps) == [
         "Checkout repository",
         "Free disk space",
+        "Enable swap",
         "Download Docker image",
         "Load Docker image",
         "Run synthesis and floorplanning",
@@ -253,25 +280,72 @@ def test_asic_workflow_runs_one_flow_job_within_its_limits() -> None:
         "exec ./asic/orfs.py run --frost-image frost-dev:latest --target floorplan "
         "--memory-limit 75%"
     )
-    # The run step took 133 to 181 minutes in four runs, the others seconds.
+    # The longest recent passing run step took 200m25s, leaving 64m35s.
     limits: dict[str, int] = {}
     for name, step in steps.items():
         limit = step["timeout-minutes"]
         assert isinstance(limit, int), name
         limits[name] = limit
     assert limits.pop("Run synthesis and floorplanning") == 265
+    assert limits["Enable swap"] == 5
+    assert "if" not in steps["Enable swap"]
+    assert steps["Enable swap"].get("continue-on-error", False) is False
     assert all(1 <= limit <= 10 for limit in limits.values())
     for name, seconds in MEASURED_SETUP_SECONDS.items():
         assert limits[name] * 60 >= 3 * seconds, name
     # Four minutes for the runner's own setup and completion.
     assert job["timeout-minutes"] == 265 + sum(limits.values()) + 4
-    for name in list(steps)[5:]:
+    for name in list(steps)[list(steps).index("Run synthesis and floorplanning") + 1 :]:
         assert steps[name]["if"] == "always()", name
     sweep = str(steps["Remove the flow's containers"]["run"])
     assert sweep.startswith("set -euo pipefail\n")
     assert f"--filter label={orfs.CONTAINER_LABEL})" in sweep
     upload = steps["Upload logs and reports"]["with"]
     assert isinstance(upload, dict) and upload["name"] == "asic-flow-results"
+
+
+@pytest.mark.parametrize("failure", ["", "install", "dd", "mkswap", "swapon"])
+def test_asic_workflow_provisions_swap_or_fails_before_the_flow(
+    tmp_path: Path, failure: str
+) -> None:
+    """Allocate private swap before enabling it, and stop on any setup failure."""
+    calls = tmp_path / "calls"
+    sudo = tmp_path / "sudo"
+    sudo.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['SWAP_CALLS'], 'a') as output:\n"
+        "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(1 if sys.argv[1] == os.environ['SWAP_FAILURE'] else 0)\n"
+    )
+    sudo.chmod(0o755)
+    for name in ("swapon", "free", "df"):
+        command = tmp_path / name
+        command.write_text("#!/bin/sh\nexit 0\n")
+        command.chmod(0o755)
+    environment = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SWAP_CALLS": str(calls),
+        "SWAP_FAILURE": failure,
+    }
+    step = str(_asic_steps("asic-flow-synth")["Enable swap"]["run"])
+    result = subprocess.run(["bash", "-e", "-c", step], env=environment, check=False)
+    recorded = [json.loads(line) for line in calls.read_text().splitlines()]
+    if failure:
+        assert result.returncode != 0
+        assert recorded[-1][0] == failure
+        assert all(call[0] != "swapon" for call in recorded[:-1])
+    else:
+        assert result.returncode == 0
+        swapfile = "/mnt/frost-asic.swap"
+        assert recorded[0] == ["install", "-m", "600", "/dev/null", swapfile]
+        allocation = recorded[1]
+        assert allocation[0] == "dd"
+        assert {"if=/dev/zero", f"of={swapfile}", "bs=1M", "count=8192"} <= set(
+            allocation[1:]
+        )
+        assert recorded[2:] == [["mkswap", swapfile], ["swapon", swapfile]]
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
@@ -351,7 +425,7 @@ def test_orfs_runs_as_host_user_with_checkout_mounted() -> None:
 def test_memory_limit_keeps_the_container_in_its_ram_with_the_hosts_swap(
     tmp_path: Path,
 ) -> None:
-    """The limit caps RAM only; the kept, named container can be asked about memory."""
+    """The limit caps RAM and permits existing host swap; it creates no swap."""
     cidfile = tmp_path / "container"
     command = orfs.orfs_command(
         ["do-grt"],
@@ -537,7 +611,11 @@ def test_run_logged_leaves_no_command_behind_when_interrupted(tmp_path: Path) ->
     # The grandchild, killed with its group, waits for init to reap it.
     for _ in range(100):
         state = Path(f"/proc/{grandchild}/stat")
-        if not state.exists() or state.read_text().split(") ")[1].startswith("Z"):
+        try:
+            process_state = state.read_text()
+        except FileNotFoundError:
+            break  # Reaping can remove the record at any point in the check.
+        if process_state.split(") ")[1].startswith("Z"):
             break
         time.sleep(0.05)
     else:

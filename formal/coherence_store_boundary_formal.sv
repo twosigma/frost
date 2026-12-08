@@ -124,6 +124,8 @@ module coherence_store_boundary_formal #(
   wire csr_commit_fire = 0, mispredict_recovery_pending = 0, i_fatal_stop = 0;
   wire vec_commit_hold = 0;  // no vector unit in this proof
   logic trap_mret_commit_hold_q;
+  logic [4:0] trap_mret_commit_hold_causes_q;
+  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q;
   wire commit_hold = csr_commit_fire || trap_mret_commit_hold_q ||
       mispredict_recovery_pending || i_fatal_stop || coherent_retire_hold ||
       vec_commit_hold;
@@ -234,16 +236,21 @@ module coherence_store_boundary_formal #(
   wire  i_rst = rst, flush_all = 0, trap_pending = 0, mret_start = 0;
   wire  trap_drain_wait = control_pending, step_done_set = 0, step_done_q = 0;
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) trap_mret_commit_hold_q <= 1'b0;
+    if (i_rst || flush_all) trap_mret_commit_hold_causes_q <= '0;
     // A drain holds younger retirement. The protected cached SC retires
     // before its pending write can complete.
     else
-      trap_mret_commit_hold_q <= trap_pending || mret_start ||
-      (trap_drain_wait && !coherent_head_protected) ||
-      // Single step: after the stepped instruction retires, hold the next
-      // head until the debug halt lands (registered: the first retirement
-      // decides this cycle, the hold blocks the next one).
-      step_done_set || step_done_q;
+      // Combine the causes after capture; retirement observes the same edge.
+      trap_mret_commit_hold_causes_q <= {
+        trap_pending,
+        mret_start,
+        (trap_drain_wait && !coherent_head_protected),
+        // Single step: after the stepped instruction retires, hold the next
+        // head until the debug halt lands (registered: the first retirement
+        // decides this cycle, the hold blocks the next one).
+        step_done_set,
+        step_done_q
+      };
   end
   wire pre_issue = (step_q >= 2 && offer_load &&
       (LocalLR ? !lr_addressed_q : (!addressed_q && Mode != 2))) || fresh_issue;
@@ -1046,7 +1053,8 @@ module coherence_store_boundary_formal #(
       .i_cache_invalidate_block(sq_cache_invalidate_block),
       .i_cache_store_data('0),
       .i_cache_store_strb('0),
-      .i_l0_hit_allowed(!((sq_mem_write_en && !sq_mem_write_buffered) ||
+      .i_l0_hit_allowed(!((sq_mem_write_en && !sq_mem_write_buffered &&
+          !(sq_mem_write_is_cached && !sq_coherent_write_sc && !sq_coherent_write_zero)) ||
           lq_amo_mem_write_en || rt_lq_mem_request_valid)),
       .i_coh_inval_valid(LOCAL_PROGRESS && l1_cut_inval_valid),
       .i_coh_inval_addr({32'b0, l1_cut_address}),

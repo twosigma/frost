@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_reset_promote_cover]": {
+    "seconds": 17.59,
+    "source": "local-insertion-sampling"
+  }
+}

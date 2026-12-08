@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmt_vmt_bmc]": {
+    "seconds": 162.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 87.95,
+        "source": "ci-46098319719"
+      }
+    ]
+  }
+}

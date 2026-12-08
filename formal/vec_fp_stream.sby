@@ -1,0 +1,54 @@
+[tasks]
+prove prove_mode unregistered
+cover cover_mode unregistered
+prove_reg prove_mode registered
+cover_reg cover_mode registered
+ring_cover ring_mode ring_unregistered
+ring_cover_reg ring_mode ring_registered
+
+[options]
+prove_mode: mode prove
+prove_mode: depth 4
+cover_mode: mode cover
+cover_mode: depth 40
+ring_mode: mode cover
+ring_mode: depth 100
+ring_cover: skip 76
+ring_cover_reg: skip 85
+prove_mode: timeout 240
+cover_mode: timeout 120
+ring_mode: timeout 300
+
+[engines]
+prove_mode: smtbmc boolector
+cover_mode: smtbmc boolector
+ring_mode: smtbmc boolector
+
+[script]
+unregistered: read_slang --single-unit -DSYNTHESIS vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+registered: read_slang --single-unit -DSYNTHESIS -GVRF_REG_DATA=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+ring_unregistered: read_slang --single-unit -DSYNTHESIS -GFULL_RING_COVER=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+ring_registered: read_slang --single-unit -DSYNTHESIS -GVRF_REG_DATA=1 -GFULL_RING_COVER=1 vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+hierarchy -top vec_fp_stream_formal
+script free_undefined.ys
+prep -top vec_fp_stream_formal -flatten
+select -assert-count 1 t:$check r:FLAVOR=assert %i
+prove_mode: select -assert-count 12 t:$check r:FLAVOR=cover %i
+cover_mode: select -assert-count 12 t:$check r:FLAVOR=cover %i
+ring_mode: select -assert-count 1 t:$check r:FLAVOR=cover %i
+# Covers do not check assertions; drop them and map the FIFO memories to
+# registers to keep each unrolled step small.
+cover_mode: chformal -assert -remove
+ring_mode: chformal -assert -remove
+cover_mode: opt_clean
+ring_mode: opt_clean
+cover_mode: memory_map -keepdc
+ring_mode: memory_map -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_stream_formal.sv
+free_undefined.ys

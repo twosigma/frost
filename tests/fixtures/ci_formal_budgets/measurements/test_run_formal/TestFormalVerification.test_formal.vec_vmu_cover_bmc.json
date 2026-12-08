@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_cover_bmc]": {
+    "seconds": 154.723,
+    "source": "local-vector-retirement"
+  }
+}

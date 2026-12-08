@@ -1,0 +1,47 @@
+{
+  "recorded-integrated-fetch-pc-refinement": {
+    "description": "Complete integrated IF, compact queue, PC controller and two-word BTB refinement, including every reset and transition query.",
+    "rtl_revision": "2049491776a755ac348ce688b927b50619853514",
+    "merged_main": "02e6f58414246a07ef257ac40b40ffa92971d9f0",
+    "seconds": 13105,
+    "as_run_allowance_seconds": 28800,
+    "allowance_seconds": 30000,
+    "memory_limit_bytes": 13958643712,
+    "memory_peak_bytes": 1993240576,
+    "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "command": "python3 formal/check_fetch_queue_refinement.py --integrated --name b58-r2-integrated-v1",
+    "measured_checker_revision": "2049491776a755ac348ce688b927b50619853514",
+    "measured_checker_sha256": "f226fede5e67230eda26077c772afa2aeb1c936f4afc101ed5cfb43316bf88c7",
+    "configured_checker_sha256": "cd08ad2a035d181bfa829f4274bed7d1fc06da058a259d6c8f8416f02e409104",
+    "pc_source_sha256": "3ee5535d54f74b5c4906f16c0b62faab674b0954d0916cfd6f1aa02993d9d7ea",
+    "result": {
+      "name": "b58-r2-integrated-v1",
+      "reference": "2c162d85ef7d04c591f8a1238ab6e58685209bc7",
+      "reference_objects": {
+        "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "2c162d85ef7d04c591f8a1238ab6e58685209bc7",
+        "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "0ada53f595328d074d83c487d42dd1b1cb53c904"
+      },
+      "reference_if_suppression": "6304d913bd2a41b7ed9268432f7e81ec2f125de2",
+      "paired_state_bits": 8916,
+      "related_gold_bits": 9,
+      "related_gate_bits": 64,
+      "unmatched_gold": 0,
+      "unmatched_gate": 0,
+      "proved": true,
+      "mutation_caught": false,
+      "domain": "all represented IF states and arbitrary IF inputs; caller headroom is inductive",
+      "proof_queries": 273,
+      "completed_queries": 273,
+      "exit_code": 0,
+      "counterexample": null,
+      "source_sha256": {
+        "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "00877fcf593fdc863ebd64cc3f0037e9587b2831145d1b160746ca7dd2e76d35",
+        "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "f8a06c2f008a2be63a6ff59f13dcc68ab290f56dd1476f41db363168902bf87c"
+      },
+      "reference_source_sha256": {
+        "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "a880534299007820266f4416cebd7ae4e6ec1d850b8be029b06fe9f1e9605dee",
+        "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv": "ab678168c8484121e8b8768783fb901f5686d37223439cbd9e86872b25dbfa14"
+      }
+    }
+  }
+}

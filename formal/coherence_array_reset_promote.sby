@@ -1,0 +1,44 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+cover: vcd_sim on
+depth 4950
+cover: skip 4934
+timeout 600
+bmc: aigsmt boolector
+
+[engines]
+bmc: abc bmc3
+cover: btor btormc
+
+[script]
+read -formal -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+read -formal -D COHERENCE_ARRAY_RESET_PROMOTE -sv coherence_array.sv coherence_array_reference.sv coherence_array_equiv.sv coherence_array_reset_promote.sv
+hierarchy -top coherence_array_reset_promote
+script free_undefined.ys
+prep -flatten -top coherence_array_reset_promote
+select -assert-count 5 t:$check r:FLAVOR=assume %i
+select -assert-count 25 t:$check r:FLAVOR=assert %i
+# Keep only the production promotion observer in this directed witness.
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_reset_promote_read %d
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+bmc: techmap
+bmc: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+
+[files]
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_array.sv
+coherence_array_reference.sv
+coherence_array_equiv.sv
+coherence_array_reset_promote.sv
+free_undefined.ys

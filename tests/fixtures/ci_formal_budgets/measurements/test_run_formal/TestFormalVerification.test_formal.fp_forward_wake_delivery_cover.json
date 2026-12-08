@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_delivery_cover]": {
+    "seconds": 36.83,
+    "source": "ci-46749865194"
+  }
+}

@@ -1,0 +1,178 @@
+diff --git a/hw/rtl/lib/cache/coherence_home.sv b/hw/rtl/lib/cache/coherence_home.sv
+index 80cdfc549..fb57b9e7d 100644
+--- a/hw/rtl/lib/cache/coherence_home.sv
++++ b/hw/rtl/lib/cache/coherence_home.sv
+@@ -2262,0 +2263,42 @@ module coherence_home #(
++`ifndef SYNTHESIS
++  // Throwaway mechanism-check probe (never lands): tag decisions, writeback
++  // slot changes, memory requests and responses, and fill detaches.
++  integer probe_fd;
++  longint unsigned probe_cycle_q;
++  logic [NUM_WB-1:0] probe_wb_valid_q, probe_wb_frozen_q, probe_wb_sent_q;
++  initial begin
++    probe_fd = $fopen("home_probe.log", "w");
++    probe_cycle_q = 0;
++    probe_wb_valid_q = '0;
++    probe_wb_frozen_q = '0;
++    probe_wb_sent_q = '0;
++  end
++  always @(posedge i_clk) begin
++    probe_cycle_q <= probe_cycle_q + 64'd1;
++    probe_wb_valid_q <= wb_valid_q;
++    probe_wb_frozen_q <= wb_frozen_q;
++    probe_wb_sent_q <= wb_sent_q;
++    if (!i_rst && probe_fd != 0) begin
++      if (run && array_response && decision_engine)
++        $fwrite(probe_fd, "T %0d %0d %h %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d\n",
++            probe_cycle_q, lookup_prefetch_q, decision_addr, decision_opcode, array_hit,
++            decision_hit, decision_fill, decision_retry, array_state, wb_two_free_q,
++            prefetch_fill_q, array_two_available, wb_free_any, wb_free_index, fill_free_any);
++      if (run && array_response && decision_put)
++        $fwrite(probe_fd, "P %0d %h %0d\n", probe_cycle_q, decision_addr, array_hit);
++      if (wb_valid_q != probe_wb_valid_q || wb_frozen_q != probe_wb_frozen_q ||
++          wb_sent_q != probe_wb_sent_q)
++        $fwrite(probe_fd, "W %0d %b %b %b\n", probe_cycle_q, wb_valid_q, wb_frozen_q, wb_sent_q);
++      if (o_mem_req_valid && i_mem_req_ready)
++        $fwrite(probe_fd, "M %0d %0d %h %0d\n", probe_cycle_q, o_mem_req_write, o_mem_req_addr,
++            o_mem_req_id);
++      if (i_mem_resp_valid) $fwrite(probe_fd, "R %0d %0d\n", probe_cycle_q, i_mem_resp_id);
++      for (int f = 0; f < FILLS; f++)
++        if (fill_phase_q[f] == FillDetach)
++          $fwrite(probe_fd, "X %0d %0d %0d %h\n", probe_cycle_q, f, fill_dirty_q[f],
++              fill_old_addr_q[f]);
++    end
++  end
++  final if (probe_fd != 0) $fclose(probe_fd);
++`endif
++
+diff --git a/hw/rtl/lib/cache/coherence_l1d.sv b/hw/rtl/lib/cache/coherence_l1d.sv
+index ba353f8f4..f872d6e00 100644
+--- a/hw/rtl/lib/cache/coherence_l1d.sv
++++ b/hw/rtl/lib/cache/coherence_l1d.sv
+@@ -3327,0 +3328,34 @@ module coherence_l1d #(
++
++`ifndef SYNTHESIS
++  integer la_fd;
++  longint unsigned la_cycle = 0;
++  initial la_fd = $fopen("l1d_probe.log", "w");
++  always @(posedge i_clk) begin
++    la_cycle <= la_cycle + 64'd1;
++    if (!i_rst && la_fd != 0) begin
++      if (probe_capture)
++        $fwrite(la_fd, "B %0d %h\n", la_cycle, probe_in.addr);
++      if (o_r_valid && i_r_ready)
++        $fwrite(la_fd, "E %0d %h\n", la_cycle, reply_q.addr);
++      if (read_stream.i_demand_valid)
++        $fwrite(la_fd, "S %0d %h %0d %h %0d %h %0d\n", la_cycle, lookup_addr_q,
++          !array_hit, stream_frontier, stream_confirmed, stream_addr, stream_replace);
++      if (stream_consume)
++        $fwrite(la_fd, "H %0d %h %h\n", la_cycle, stream_addr, stream_frontier);
++      if (hint_valid_q && !hint_checked_q && !prefetch_busy)
++        $fwrite(la_fd, "C %0d %h %0d\n", la_cycle, hint_addr_q, hint_conflict);
++      if (active && phase_q == Idle && hint_valid_q && hint_checked_q && hint_eligible_q &&
++          prefetch_ep_free && !prefetch_cancel && !stream_replace && hint_in_window)
++        $fwrite(la_fd, "I %0d %h %0d %0d %0d %0d %0d %0d\n", la_cycle, hint_addr_q,
++          rd_candidate, read_selected, store_head_ready, look_ready, grant_valid && grant_ready,
++          probe_priority || probe_valid_q || probe_capture || grant_read_hold);
++      if (active && phase_q == Lookup && operation_q == PrefetchOp)
++        $fwrite(la_fd, "L %0d %h %h\n", la_cycle, lookup_addr_q, stream_frontier);
++      if (active && phase_q == Acquire && ep_request_valid[acq_ep_q] && acquire_ready)
++        $fwrite(la_fd, "A %0d %h %0d %0d %h %0d %0d\n", la_cycle, lookup_addr_q,
++          operation_q, acq_ep_q, stream_frontier, prefetch_acquire_ok, lookup_in_window);
++    end
++  end
++  final if (la_fd != 0) $fclose(la_fd);
++`endif
++
+diff --git a/hw/rtl/lib/cache/coherence_prefetch_agent.sv b/hw/rtl/lib/cache/coherence_prefetch_agent.sv
+index fdf9446af..a94b606aa 100644
+--- a/hw/rtl/lib/cache/coherence_prefetch_agent.sv
++++ b/hw/rtl/lib/cache/coherence_prefetch_agent.sv
+@@ -465,0 +466,22 @@ module coherence_prefetch_agent #(
++
++`ifndef SYNTHESIS
++  // Throwaway mechanism-check probe (never lands): training and requests.
++  integer probe_fd;
++  longint unsigned probe_cycle_q;
++  coh_d_t probe_d;
++  assign probe_d = o_d;
++  initial begin
++    probe_fd = $fopen("agent_probe.log", "w");
++    probe_cycle_q = 0;
++  end
++  always @(posedge i_clk) begin
++    probe_cycle_q <= probe_cycle_q + 64'd1;
++    if (!i_rst && probe_fd != 0) begin
++      if (i_train_valid)
++        $fwrite(probe_fd, "N %0d %0d %h\n", probe_cycle_q, i_train_opcode, i_train_addr);
++      if (o_d_valid && i_d_ready) $fwrite(probe_fd, "D %0d %h\n", probe_cycle_q, probe_d.addr);
++      if (i_pause) $fwrite(probe_fd, "Z %0d\n", probe_cycle_q);
++    end
++  end
++  final if (probe_fd != 0) $fclose(probe_fd);
++`endif
+diff --git a/tests/test_run_cocotb.py b/tests/test_run_cocotb.py
+index dd365712d..7d376cad0 100755
+--- a/tests/test_run_cocotb.py
++++ b/tests/test_run_cocotb.py
+@@ -581,0 +582,60 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
++    "memprobe_a": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: reads, a write and chases",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x287"),
++            ("COCOTB_MAX_CYCLES", "40000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),
++    "memprobe_b": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: copies and writes",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x178"),
++            ("COCOTB_MAX_CYCLES", "60000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),
++    "memprobe_c": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: steady read and chases",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x204"),
++            ("COCOTB_MAX_CYCLES", "60000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),
++    "memprobe_d": CocotbRunConfig(
++        python_test_module="cocotb_tests.test_real_program",
++        hdl_toplevel_module="frost",
++        app_name="memprobe",
++        nic_mac_clocks=False,
++        rerun_after_reset=False,
++        description="Throwaway mechanism check: scaled steady streams and chases",
++        verilator_extra_args=("-GL1_CACHE_BYTES=16384", "-GL2_CACHE_BYTES=262144"),
++        extra_env=(
++            ("EXTRA_CFLAGS", "-DMP_KERNELS=0x304"),
++            ("COCOTB_MAX_CYCLES", "80000000"),
++            ("DDR_MODEL_BYTES", "134217728"),
++        ),
++        include_in_pytest=False,
++    ),

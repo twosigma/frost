@@ -220,11 +220,11 @@ print_cache_report_and_diagnostic_header(const tomasulo_profile_snapshot_t *star
     uint64_t l2_write_read_wait_cycles;
 
     /*
-     * The deltas require the full bank. Print n/a if counters are absent
-     * or the bank is incomplete.
+     * The original traffic deltas require indices 106 through 133. Print
+     * n/a if that prefix is incomplete; service observations are optional.
      */
     if (start->counter_count == 0U || end->counter_count == 0U ||
-        cache_bank_counter_count() < TOMASULO_PROFILE_CACHE_COUNTER_COUNT) {
+        cache_bank_counter_count() < 28U) {
         uart_printf(cache_absent);
         uart_printf(report_diagnostic_header);
         return;
@@ -315,6 +315,18 @@ print_cache_report_and_diagnostic_header(const tomasulo_profile_snapshot_t *star
     print_slot_cycles_per_miss(l2_write_fill_label, l2_write_fill_cycles, l2_write_fill);
     print_metric(l2_write_wait_label, l2_write_read_wait, l2_access);
     print_metric(l2_write_wait_cycles_label, l2_write_read_wait_cycles, cycles);
+    if (cache_bank_counter_count() >= 35U) {
+        static const char service_labels[7][32] CACHE_PROFILE_RODATA = {"L2 WB sent cycles",
+                                                                        "L2 WB valid cycles",
+                                                                        "L2 WB frozen cycles",
+                                                                        "L2 WB allocations",
+                                                                        "L2 prefetch WB declines",
+                                                                        "L2 prefetch pause cycles",
+                                                                        "L2 DMA accepted"};
+        for (uint32_t i = 0; i < 7U; ++i) {
+            print_metric(service_labels[i], end_cache[28U + i] - start_cache[28U + i], cycles);
+        }
+    }
     uart_printf(report_diagnostic_header);
 }
 

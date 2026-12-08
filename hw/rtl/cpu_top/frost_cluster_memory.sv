@@ -21,6 +21,7 @@
 
 module frost_cluster_memory #(
     parameter int unsigned ENABLE_CACHED_TIER = 1,
+    parameter bit PERF_COUNTERS = 1'b0,
     parameter bit ENABLE_COHERENCE = 1'b0,
     parameter int unsigned L2_CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned L2_WAYS = 4,
@@ -334,21 +335,37 @@ module frost_cluster_memory #(
       assign pf_c = '0;
       assign pf_u_ready = 1'b0;
     end
-    // The hart's line client takes the arbiter's last port, so while it is
-    // idle the rotation among the other three is unchanged.
-    coherence_d_arbiter #(
-        .WIDTH((riscv_pkg::PhysAddrBits + 312)),
-        .PORTS(4)
+    // The hart's demands reach the home's fast port (coherence_home FAST_D)
+    // on the cycle they are presented while the registered arbiter of the D
+    // sources holds no selection and the home reports room from its
+    // registers, so an idle cluster's L2 demand spends no arbitration cycle
+    // (coherence_d_fast_path). Otherwise they take the arbiter with the other
+    // sources (DMA ingress, prefetch agent, the hart's line client), as
+    // before the fast port. The hart's line client takes the arbiter's last
+    // port, so while it is idle the rotation among the other three is
+    // unchanged. The home's write data and byte masks follow each header by
+    // one cycle (D_DATA_LATE).
+    logic home_fast_valid, home_fast_ready;
+    coh_d_t home_fast_d;
+    coherence_d_fast_path #(
+        .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
+        .OTHERS(3)
     ) demands (
         .i_clk(i_clk),
         .i_rst(i_rst),
-        .i_valid({i_line_d_valid, pf_d_valid, dma_d_valid, i_coherent_d_valid}),
-        .o_ready({o_line_d_ready, pf_d_ready, dma_d_ready, o_coherent_d_ready}),
-        .i_payload({i_line_d, pf_d, dma_d, i_coherent_d}),
-        .o_valid(home_d_valid),
-        .o_selected(),
-        .i_ready(home_d_ready),
-        .o_payload(home_d)
+        .i_hart_valid(i_coherent_d_valid),
+        .o_hart_ready(o_coherent_d_ready),
+        .i_hart(i_coherent_d),
+        .i_hart_fast(1'b1),
+        .i_valid({i_line_d_valid, pf_d_valid, dma_d_valid}),
+        .o_ready({o_line_d_ready, pf_d_ready, dma_d_ready}),
+        .i_payload({i_line_d, pf_d, dma_d}),
+        .o_d_valid(home_d_valid),
+        .i_d_ready(home_d_ready),
+        .o_d(home_d),
+        .o_fast_valid(home_fast_valid),
+        .i_fast_ready(home_fast_ready),
+        .o_fast_d(home_fast_d)
     );
     // Source 0 class 3 with an ID below HartLineIds names the hart's line
     // client, whose G and U are always taken; class 3 ID CmoId is the hart's
@@ -398,7 +415,20 @@ module frost_cluster_memory #(
                 0);
     end
 `endif
+    cache_perf_pkg::cache_write_perf_events_t home_write_perf_events;
+    logic pf_pause_q;
+    always_comb begin
+      o_l2_write_perf_events = home_write_perf_events;
+      o_l2_write_perf_events.prefetch_pause = 1'b0;
+      if (PERF_COUNTERS) o_l2_write_perf_events.prefetch_pause = pf_pause_q;
+    end
+    if (PERF_COUNTERS) begin : gen_pause_perf
+      always_ff @(posedge i_clk) pf_pause_q <= !i_rst && pf_pause;
+    end else begin : gen_no_pause_perf
+      assign pf_pause_q = 1'b0;
+    end
     coherence_home #(
+        .PERF_COUNTERS(PERF_COUNTERS),
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L2_LINE_BYTES),
         .CACHE_BYTES(L2_CACHE_BYTES),
@@ -406,6 +436,8 @@ module frost_cluster_memory #(
         .NUM_WB(L2_NUM_WB),
         .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
         .SIM_FAST_MAINT(SIM_FAST_MAINT),
+        .D_DATA_LATE(1'b1),
+        .FAST_D(1'b1),
         .FILLS(L2_NUM_MSHR),
         .PREFETCH_RESERVE(L2_NUM_MSHR / 4)
     ) home (
@@ -415,6 +447,9 @@ module frost_cluster_memory #(
         .i_d_valid(home_d_valid),
         .o_d_ready(home_d_ready),
         .i_d(home_d),
+        .i_fast_valid(home_fast_valid),
+        .o_fast_ready(home_fast_ready),
+        .i_fast_d(home_fast_d),
         .o_p_valid(o_coherent_p_valid),
         .i_p_ready(i_coherent_p_ready),
         .o_p(o_coherent_p),
@@ -453,7 +488,7 @@ module frost_cluster_memory #(
         .i_mem_resp_data(down_resp_rdata),
         .i_mem_resp_error(down_resp_error),
         .o_perf_events(o_l2_perf_events),
-        .o_write_perf_events(o_l2_write_perf_events),
+        .o_write_perf_events(home_write_perf_events),
         .o_fatal(o_cache_fatal),
         .o_fatal_addr(o_cache_fatal_addr)
     );

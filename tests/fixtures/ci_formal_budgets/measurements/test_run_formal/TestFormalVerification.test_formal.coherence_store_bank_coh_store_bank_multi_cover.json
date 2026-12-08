@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_bank_coh_store_bank_multi_cover]": {
+    "seconds": 237.37,
+    "source": "local-l1d-formal-follow",
+    "memory_peak_bytes": 1085472768,
+    "as_run_allowance_seconds": 600,
+    "observations": [
+      {
+        "seconds": 224.0,
+        "source": "recorded-local-fetch-cache-overlap"
+      }
+    ]
+  }
+}

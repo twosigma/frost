@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_bundle_queue_twin_dbq_twin]": {
+    "seconds": 1.38,
+    "source": "ci-46749865194"
+  }
+}

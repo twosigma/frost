@@ -308,9 +308,9 @@ hits set the accessed way's bit to 1; victim selection picks the lowest
 eligible invalid way, else the lowest eligible way with NRU bit 0 (falling
 back to the lowest eligible way when all eligible ways are 1); an insertion
 sets the filled way's bit to 1 on an upgrade hit, `i_update_touch`, or 1 time
-in 128 from the free-running LFSR (and 0 otherwise); and a miss fill into a
-full set whose NRU bits are all 1 clears the other ways to 0. Without
-`BIMODAL_INSERT` (or with one way), the array keeps tree pseudo-LRU state with
+in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise); a
+miss fill into a full set whose NRU bits are all 1 clears the other ways to 0.
+Without `BIMODAL_INSERT` (or with one way), the array keeps tree pseudo-LRU state with
 one RAM per tree bit, and a touch writes only the bits on its way's path. A
 controller hit writes from the registered way during data service or the
 reply, before another request or update can enter. A hit-port hit writes its
@@ -326,7 +326,11 @@ L1D marks look-ahead lookups this way. `i_update_touch` makes one insertion
 promote its filled line; the L1D sets it for a fill with a read attached to its
 endpoint or another miss of its set not yet installed, which moves the fill off
 its set's next-victim position before the next installation in the set. Any
-other fill keeps bimodal insertion.
+other fill keeps bimodal insertion. The insertion sampler retains the
+production reset seed and advances once per accepted insertion, including
+upgrade and explicit-touch insertions. Idle clocks and ordinary hit updates
+leave it unchanged, so equal insertion sequences use equal samples across
+different request spacing.
 An insertion update uses the most recent lookup's set and selected way;
 the controller completes that update before issuing another lookup.
 The L1D asserts this pairing for each grant installation.
@@ -336,14 +340,16 @@ Response data is meaningful only with `o_resp_data_valid`. A tag-only or
 skipped read keeps the prior response data without reading the data array.
 A lookup marked `i_req_tags_only` reads no data and replies after the tag
 read, so it leaves the banks to the hit port.
-An ordinary buffered store sets `i_req_no_bank` when checking ownership.
-The array registers bank ownership at acceptance. The store leaves the data
+An ordinary buffered store or a lookahead store sets `i_req_no_bank` when
+checking ownership.
+The array registers bank ownership at acceptance. The lookup leaves the data
 address available to the hit port and returns no valid row. A miss still
 spends the ordinary data-read cycles before its reply. The scratch register
 can then hold another set's row. The installed store supplies its own bytes
-and mask. A visit or a request for hit, Modified or victim data retains the
-banks. DMA, cache-block operations and the L2 stream prefetcher reach the
-L1D through home probes, which retain their existing ownership.
+and mask, and a lookahead lookup uses only the tag state. A visit or a request
+for hit, Modified or victim data retains the banks. DMA, cache-block operations
+and the L2 stream prefetcher reach the L1D through home probes, which retain
+their existing ownership.
 A lookup marked `i_req_data_if_hit` needs data only on a hit, and one
 marked `i_req_data_if_victim_modified` only when it misses and its selected
 victim is Modified and owes bytes to the home. A maintenance visit always
@@ -382,11 +388,18 @@ Only the head installs. A Modified hit uses a tag-only lookup and the array's
 byte enables. A buffered successor can start its lookup after the head's
 masked update completes. Registered read demand gives a waiting data read a
 turn between store selections, including permission misses. Eligible demand
-load grants share that turn; a speculative grant does not take it. Lookahead
-lookups and store grant
-installations also yield to waiting reads. Probes and atomic operations have
-priority. A selected array operation completes before probe capture; queued
-bytes and held grants are excluded from probe replies.
+load grants share that turn. A speculative grant that answers an attached
+demand load clears the turn only when the head store already holds a waiting
+grant and either another load grant is eligible or no read candidate waits;
+store lookups, look-ahead lookups and store grant pops set the turn, while an
+unattached speculative grant leaves it intact. When a waiting store grant
+competes with an eligible demand load grant (including a speculative endpoint
+that already has an attached demand load), a registered hold flag
+(`demand_load_grant_hold_q`) gives demand load grants priority for one turn and
+then yields to the waiting store grant through `grant_store_turn_q`. Lookahead
+lookups and store grant installations also yield to waiting reads. Probes and
+atomic operations have priority. A selected array operation completes before
+probe capture; queued bytes and held grants are excluded from probe replies.
 
 Four sector holds block local loads until their records install. Atomic
 ownership uses the first hold while the ordinary store records are empty.
@@ -415,9 +428,12 @@ two fills; `cpu_top` and the cluster test harness reject a one-fill home.
 Each endpoint owns its grant and completion metadata through U; a popped queue
 record can be reused independently.
 
-Lookahead prefers another home row over the head's sibling sector. Only the
-oldest queued record of a sector may acquire, and no live endpoint or frozen
-PutM may hold that sector. A younger different row cannot acquire in the same
+Lookahead prefers another home row over the head's sibling sector. Before
+lending the endpoint to a sibling, it lets an unacquired, unchecked independent
+row with no owner conflict finish gathering within the existing gather or pair
+window. The sibling fallback remains available when no such row is gathering.
+Only the oldest queued record of a sector may acquire, and no live endpoint
+or frozen PutM may hold that sector. A younger different row cannot acquire in the same
 home set as an older queued or live store. `HOME_CACHE_BYTES`, `HOME_WAYS` and
 `HOME_LINE_BYTES` match the connected home. A lookahead Modified hit waits
 for a fresh lookup at the head. A miss classification proceeds directly to
@@ -466,8 +482,8 @@ register is free, and its slot ends there; attached loads answer through their
 ready flags. The launch and the bypassed answer each take one cycle from a
 dependent L2 hit's hop, which needs both: the next load reaches read selection
 when the installation completes, and the shorter installation and the earlier
-answer meet one cycle sooner (23.5 to 22.5 cycles per hop for
-`l2_capacity_chase`'s 1 MiB L2 hits).
+answer meet one cycle sooner (one cycle per hop for `l2_capacity_chase`'s
+1 MiB L2 hits).
 
 With stream look-ahead enabled, a successful demand installation
 with a reader waiting on that endpoint gives an eligible ordinary read one
@@ -495,7 +511,9 @@ store borrowing when no eligible load miss waits. Miss demand qualifies ordinary
 loads separately from AMO selection, so it is independent of the atomic guard.
 It applies the same ownership, waiting, retry and address-blocking conditions.
 A read miss can finish a lookup
-before yielding endpoint allocation to lookahead. A lookahead Modified hit
+before yielding endpoint allocation to lookahead; when it yields, the circular
+read pointer is restored to that read's slot so it keeps the next ordinary
+selection. A lookahead Modified hit
 consumes no endpoint and yields its allocation turn. A yielded read miss reserves
 lookahead service ahead of head-store hits. The reservation ends after lookahead
 service, endpoint allocation, record promotion or removal, or an atomic or
@@ -516,7 +534,21 @@ arrives beside them.
 An ordinary load's lookup also serves the other ordinary loads of its sector
 that are unanswered, unowned and not waiting, and that held their reads on
 the cycle before the response: a hit answers each from its own dword of the
-row, and an attachment attaches each to the same endpoint. The sector and
+row, and an attachment attaches each to the same endpoint. When a demand load
+miss enters `Acquire` on a nonzero endpoint (`!grant_retry_q`), those merged
+same-sector loads attach to the newly acquired endpoint on the acceptance edge
+as well (`acquire_merge_attach`), so they do not spend another controller
+lookup after the endpoint goes live. In addition, while the controller is busy
+(`phase_q != Idle`), hit-path stage 1 checks a newly arriving unblocked
+ordinary load (`path_req_q`) against the pending nonzero non-store endpoints
+that have not yet received or accepted a grant (for speculative endpoints, once
+at least one demand lookup has attached) and against a demand load acquiring
+the same sector on that cycle; on a match (`path_attach`), stage 1 suppresses
+the array hit-port offer and attaches the slot directly to that endpoint so its
+grant answers it without a controller lookup. Like a merge, the early
+attachment leaves out the slot of the read under service: once the hit path has
+answered a shadow lookup's read, that slot can take a new read before the
+lookup ends, and the read under lookup never waits. The sector and
 hold comparisons register on that cycle, while the lookup's address holds. A
 store record, the atomic or a frozen write-back that holds the sector index,
 as in read selection, excludes every merge. A store that arrives on the
@@ -525,9 +557,9 @@ see it. A merge takes no slot that the hit path holds in stages 2 to 4: the
 sampled comparison leaves out the slots it will hold on the response cycle,
 so the hit path answers those slots itself. A shadow lookup's row answers
 nothing; its attachment, when both lookups miss, attaches the merged loads as
-any lookup's does. A grant answers only attached loads, which attached on a
-lookup at least three cycles after allocation, so the hit path has finished
-with them.
+any lookup's does. A grant answers only attached loads, none of which are held
+by the hit path (lookup and acquire merges exclude hit-path slots, and stage-1
+early attachments suppress the hit-port offer).
 
 A fatal stop reaches the L1D controller through one flop and takes effect on
 the cycle after it rises, so no selection or capture enable starts at the
@@ -694,6 +726,12 @@ after arrival when the output register can accept and no buffered ready read
 waits, retiring the slot directly; otherwise it advances to stage 4 (`o_hp_data`)
 and completes the slot four cycles after arrival, leaving like any other ready
 read. Both stage-3 hits and stage-4 slots are excluded from read selection. A
+buffered store miss or four occupied store records also exclude the offered
+load and stage 2 from selection, leaving the controller available for store
+lookups and grants. Read eligibility also feeds the registered read priority.
+A refused offer or a load miss remains queued for ordinary selection. With
+no known store miss and space in the store buffer, selection can overlap the
+tag check with an early lookup. A
 read that the controller selects while the hit path holds it gets a shadow
 lookup, which reads tags only, leaves replacement state alone and answers
 nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
@@ -790,7 +828,7 @@ Different sectors can complete out of order. The AXI bridge buffers read lines
 by ID and presents AXI read beats and write responses in burst order.
 Channel arbiters capture the payload with the selected input and hold both
 through a stalled presentation.
-The home's probe, tag, update, result and PutAck arbiters use their captured
+The home's probe, tag, update and PutAck arbiters use their captured
 selection for validity. Each selected source holds its offer through acceptance.
 An idle engine that receives `i_work_valid` without an error offers its tag
 lookup on that dispatch cycle and holds the offer in `Lookup` until the tag
@@ -800,11 +838,27 @@ requests a parallel read of its set's ways (`i_req_spec`), while a prefetch,
 tags alone on both the tag-arbiter path and the `FAST_TAG_LAUNCH` direct-launch
 path; a resident decision that needs data takes the parallel read
 (`o_take_spec` / `i_resp_keep`) and skips the row-read port. A hit service with
-no probe (`GetS`, `LoadReserved`, `GetM`, `GetMZero`) offers a quick result to
-the result arbiter in the cycle its row data arrives and enters `Result`
-holding the same payload. The result arbiter captures its selection before
-acceptance, so the quick offer advances selection by one cycle; acceptance
-follows from Result.
+no probe (`GetS`, `LoadReserved`, `GetM`, `GetMZero`) offers a quick result in
+the cycle its row data arrives and enters `Result` holding the same payload. Its data valid is one flop, the array's registered
+data valid for its token (`o_read_valid_onehot`), and its phase alone selects
+the arriving sector for the result, so the arrival reaches only its offer.
+Every offering engine's result is taken on its offer cycle: an engine's ready
+is its offer, its registered slot match (`o_result_match`, set for every
+offering engine, which the completions check against the slot table) and the
+home's run flop. The completions take each engine's offer and result directly
+(`RESULT_BY_ENGINE`): result buffer e belongs to engine e and loads its
+engine's offer while it holds no ready result, and each slot's result state
+reads the offers and the engines' registered matches, never a decode of a
+result's tid or a choice among the offers. The home presents the lowest
+offering engine's result, which an idle grant register loads on its offer's
+edge (a ready buffer's grant goes first), so a quick hit's grant loads on its
+arrival edge; the other offers wait ready in their buffers, which the grant
+register serves in rotation. Each engine registers its result handshake
+(`result_taken_q`) and leaves `Result` on the next cycle, offering nothing
+meanwhile, so the handshake loads one flop per engine rather than the
+engine's phase and write-data enables. An idle grant register loads on every
+cycle (a ready buffer's grant, else the presented result) and is selected
+when a buffer is ready or an engine offers.
 A stop reaches the home through one flop. A home failure stops the home on
 the edge that sets its fatal indication, and the fatal stop input takes effect
 on the cycle after it rises. The stop suppresses probe and PutAck validity and
@@ -834,8 +888,46 @@ probe service and array update, so its G, C and U order nothing after it. A
 prefetch changes nothing a client sees, so it neither waits for nor orders
 other requests.
 
+With `FAST_D` the home has a second D port, which takes the hart cache's
+demands on the cycle they are presented (`coherence_d_fast_path`). Its
+readiness, `o_fast_ready`, reads registers only: the home is running, a main
+slot is free, no work is selected or eligible and, with `FAST_TAG_LAUNCH`, an
+engine buffer is free. A demand presented while it is set takes the lowest free
+main slot on that edge without the D port's checks, which the requester's
+contract replaces: a legal hart demand, never `DMAWrite`, whose identity no live
+slot holds (simulation checks each one). A free slot's order state
+(predecessors, CMO dependence, no-fill mark) is cleared on every cycle, so the
+demand takes none on its admission edge, and on the next cycle the completions
+capture its order and its CMO dependence from the registered request. With `FAST_TAG_LAUNCH` the demand is also
+selected on its admission edge. A comparison of fifteen block-address bits
+with each live, unhanded main slot, registered on that edge in groups of five,
+holds for every earlier request that orders it; any group cancels the dispatch
+and the selection on the next cycle, and the demand then waits in the table
+with its exact order (without `FAST_TAG_LAUNCH` the group keeps the slot out of
+the table's eligibility for that cycle). No work is dispatched on the cycle
+after a fast admission but the demand itself, so the no-fill marks it sets on
+live prefetches of its block, also on that cycle, precede every prefetch
+dispatch. Write data and byte masks follow every header by one cycle
+(`D_DATA_LATE`).
+
+The coherent L2 hashes its set index with `coherence_l2_index.svh`. For
+`S = log2(sets)`, `W = log2(ways)` and `O = log2(line bytes)`, index bit `i`
+is address bit `O+i` XOR address bit `O+2*S+W-1-i`; a bit beyond the physical
+address width contributes zero. Bits above the whole cache capacity change
+the upper set bits, spreading streams separated by a cache-sized stride.
+Addresses within one aligned capacity-sized region retain their set relationships.
+The tag remains the full physical address above `O+S`. XORing the same mask into a stored
+set recovers the physical index for queries, victims, probes and writebacks.
+Capacity, associativity and line sizes are unchanged.
+
+The home, array ports and hazards, completion pins, and L1D store-ordering
+checks use this same mapping. L1D's own tag and data arrays retain their
+original index. The prefetch agent, directory and probe engines carry
+physical line or sector addresses; they need no address translation.
+
 `coherence_home_array` has separate tag-decision, data-read and masked-update
-ports. Each request carries a response token. With `ULTRA` and without
+ports. Each request carries a response token, and the read data's valid is
+also registered per token (`o_read_valid_onehot`). With `ULTRA` and without
 `FROST_SRAM_MACROS`, and with `TAG_READ_LATENCY + 2 <= DATA_READ_LATENCY`,
 the data array has a bank per way, indexed by set, and a
 lookup with `i_req_spec` reads every way of its set on its acceptance cycle
@@ -951,14 +1043,15 @@ address conflict; physical way pins and fill claims govern its reuse.
 
 Two ordinary PutM controls have frozen payload storage and independent array
 service. Round-robin arbitration rotates tag decisions, row reads, masked
-updates, probes, acknowledgements and results. Once the RAM samples a row,
+updates, probes and acknowledgements; results are taken as they are offered. Once the RAM samples a row,
 a masked update can proceed while its read result travels to the engine.
 An unresolved parallel read holds every way of its set.
 Resident data reads overlap
 probes. Dirty probe bytes override the resident snapshot regardless of arrival
 order; DMA byte enables apply after that merge. The final service edge
 combines every completed input before the masked update or result becomes
-eligible. Error replies preserve dirty ownership. Probe replies have
+eligible; a write-ack handshake that completes the service selects last
+among the inputs of the DMA merge's enable. Error replies preserve dirty ownership. Probe replies have
 separate ownership from CPU reads, pending stores and PutM presentation.
 A pending probe reply prevents local grant selection until R acceptance.
 Grant application requires the private request endpoint to accept the grant.
@@ -1205,7 +1298,8 @@ and `coherent_cut` cover controller ownership, inclusion, cuts, atomics,
 probe service and the DMA sector handoff, parallel way reads beside set writes
 and back-to-back lookups, UltraRAM row reads after the decision
 (`PARALLEL_READ=0`), direct D selection and direct tag launch into an idle array
-(`FAST_TAG_LAUNCH=1`, default `1` through `HOME_FAST_TAG_LAUNCH` in the platform hierarchy and `0` in standalone home and cluster harnesses), and a primary granted from its
+(`FAST_TAG_LAUNCH=1`, default `1` through `HOME_FAST_TAG_LAUNCH` in the platform hierarchy and `0` in standalone home and cluster harnesses), the fast D port in both
+modes (the cluster and prefetch harnesses use `coherence_d_fast_path`), and a primary granted from its
 fill's line before the install completes. Their prefetch cases cover the slot
 partition, the no-fill flag, prefetch fills that install, take a demand seat
 or fail, the fill reserve, the last available way and the last write-back
@@ -1243,8 +1337,20 @@ Every C source, including each DMA ingress slot, holds its offer until
 acceptance, so these arbiters present their captured selection as C validity.
 The hart's D arbiter (`coherent_hart_cache`) uses `HOLD_VALID=1` and
 `BYPASS_IDLE=1` so an idle arbiter passes a picked hart demand straight through
-on arrival and latches it only on backpressure, while the cluster D arbiter
-(`frost_cluster_memory`) keeps its registered stage ahead of the home.
+on arrival and latches it only on backpressure. In the cluster
+(`coherence_d_fast_path` in `frost_cluster_memory`), that demand reaches the
+home's fast D port on the same cycle while the cluster's registered D arbiter
+holds no selection and the home reports fast room; otherwise it takes that
+arbiter, with the DMA ingress, prefetch agent and line client, whose register
+feeds the home's D port. The arbiter presents its held selection as D validity
+(every D source holds its offer until acceptance). Its payload register loads
+the hart's packet while the hart offers with the rotation's priority, else the
+other sources' pick, which reads none of the hart's signals; while the fast
+port takes such a priority offer, the arbiter latches nothing on that edge (the
+other sources offer again on the next cycle), so the fast port's ready reaches
+only the held selection. Neither port's readiness depends on the hart's live
+packet: the fast port's ready reads home registers only, and the main port's
+ready reads the cluster's registered payload with them.
 
 The `coherence_array_equiv` target checks that `coherence_array` matches,
 output for output on every cycle, a reference array with one data RAM of
@@ -1582,13 +1688,13 @@ free-running LFSR. The coherent L1D (`coherence_array` with
 `BIMODAL_INSERT && WAYS > 1`) instead uses 1-bit per-way NRU with 1/128 bimodal
 insertion: hits set the accessed way's NRU bit to 1, an insertion sets the
 filled way's NRU bit to 1 only on an upgrade hit, `i_update_touch`, or 1 time
-in 128 from the free-running LFSR (and 0 otherwise), and a miss fill into a
-full set whose NRU bits are all 1 clears the other ways to 0. A line that is
-filled and not hit again thus keeps NRU bit 0 and stays eligible as its set's
-next victim. A cyclic working set somewhat larger than the L1D then keeps part
-of itself resident, where promoting every fill would evict each line just
-before its next use. A miss slot owns its way from its allocation until it
-frees: the way's tag stays invalid while the slot fetches, and the fill
+in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise),
+and a miss fill into a full set whose NRU bits are all 1 clears the other ways
+to 0. An unpromoted line that is filled and not hit again keeps NRU bit 0 and
+stays eligible as its set's next victim. A cyclic working set somewhat larger
+than the L1D then keeps part of itself resident, where promoting every fill
+would evict each line just before its next use. A miss slot owns its way from
+its allocation until it frees: the way's tag stays invalid while the slot fetches, and the fill
 installs there. In `frost_cache` and the other tree pseudo-LRU arrays, a miss
 replaces the lowest invalid way that no pending miss owns, else the pseudo-LRU
 way among the ways no pending miss owns: the walk down the tree turns away from
@@ -1980,8 +2086,9 @@ line, so line-cache configurations with the prefetcher set `L2_NUM_WAITERS=2`
 decision stage, and all L2 traffic behind it, until the fill completes.
 
 [`ddr_bench`](../../../../sw/apps/ddr_bench/) times memory-bound kernels on
-cold DDR regions, among them four streams whose lines share one set of
-each cache, with the L2's slot-full and conflict stall counts and its write
+cold DDR regions, among them four streams separated by 2 MiB. These share
+one L1D set and would share an L2 set with direct indexing; the L2 hash
+spreads them across different sets, with the L2's slot-full and conflict stall counts and its write
 costs per kernel. Separate cycle reads bracket the kernel body; both profiling
 snapshots stay outside this interval. The instruction and profiling-counter
 windows span the snapshots, including the starting snapshot's read loop.
@@ -2102,8 +2209,9 @@ to answer.
 | `coherence_stale_line_prefetch_l2` | `cbo.zero` twin beside an L1D stream or flushed load retry on the cluster with eight L1D request endpoints, stream prefetching and a 64 KiB home: no stream prefetch acquires a sector held by a pending store record or waiting twin (including a `cbo.zero` pushed during the prefetch lookup); while a fourth-slot `cbo.zero`'s twin still waits behind an older head twin, look-ahead requests neither sector of its block, so a dropped wrong-path load retry cannot overwrite the zeroed twin sector, and the block acquires with `GetMZero` once its own twin allocates; no request for the upper sector is accepted while an endpoint holds `GetMZero` through Done |
 | `coherence_line_client*` | The hart's line client on the hart-and-home cluster at zero and one link stage: a sector read returns the L1D's dirty bytes, a masked sector write replaces only its bytes and later L1D reads see them, both identities in flight at once, a line read beside a DMA write, and random line reads and writes mixed with L1D loads and stores against a byte-level reference |
 | `coherence_cbo_mgmt*` | Zicbom write-back on the hart-and-home cluster with one and three L1D endpoints, direct tag launch in the home, 32- and 64-byte home lines and link stages: clean and flush of L1D-Modified, half-dirty and L2-only dirty blocks write the latest bytes to memory before done, inval leaves memory and the next load at memory's bytes, clean, resident and absent blocks write nothing, no eviction rewrites a cleaned block after a non-coherent write, DMA writes at every delay around a flush, a block whose dirty sector is leaving as a PutM, and stores, loads and CMOs in program order |
-| `coherence_full_line*` | Full-line stores on the hart-and-home cluster with one and three L1D endpoints, 64- and 32-byte home lines and a two-set L1D: stores at the SQ cadence and back to back fill blocks without memory reads; the same stores without the SQ hint, partial, reversed and byte-written blocks fill; loads between the stores, DMA reads and writes of the block at every delay, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at four records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
+| `coherence_full_line*` | Full-line stores on the hart-and-home cluster with one and three L1D endpoints, 64- and 32-byte home lines and a two-set L1D: stores at the SQ cadence and back to back fill blocks without memory reads; the same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA reads and writes of the block at every delay, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at four records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
 | `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster (default, two-set L1D, eight endpoints, link stages, L1D stream prefetch): seeded programs of memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores, under the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets; every load checks its program-order value and every byte is checked at the end |
+| `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, including upgrades and explicit-touch insertions |
 | `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the store-queue hints, claims at three and four records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window and DMA requests that waited for a pair's window |
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |
 | `coherence_home*` | Home service and ownership, with each accepted memory line read producing exactly one demand or prefetch refill pulse, including a held read accepted after fatal stop |

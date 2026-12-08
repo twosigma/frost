@@ -1048,7 +1048,11 @@ module store_queue #(
   logic [   DEPTH-1:0] drain_mask_rotated;
   logic [IdxWidth-1:0] drain_first_offset;
   logic [IdxWidth-1:0] drain_idx_legacy;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int unsigned i = 0; i < DEPTH; i++) begin
       drain_mask_legacy[i] = drain_mask_base[i] &&
           !(drain_complete_fire_next && (drain_idx_q == IdxWidth'(i)));
@@ -1134,8 +1138,9 @@ module store_queue #(
   (* keep = "true" *)logic [DEPTH-1:0] sq_cached_plain_class;
   (* keep = "true" *) logic [DEPTH-1:0] sq_precise_class, sq_plain_fast_class;
   logic [DEPTH-1:0] drain_entry_ready, drain_sc_order_ok;
-  // Range-ordering holds against the vector memory table, registered. An SC
-  // waits for every older live vector memory instruction. The store queue
+  // Range-ordering holds against the vector memory table, registered. SC
+  // and NC/IO stores wait for every older live vector memory instruction;
+  // NC/IO aliases need not share the cached backing PPN. The store queue
   // drains only at drain_idx_q, so CURSOR_ONLY=1 tracks every entry's
   // older-VMT row while running sector and overlap checks only for the cursor.
   logic [DEPTH-1:0] vec_hold_d, vec_hold_q;
@@ -1149,7 +1154,7 @@ module store_queue #(
       .i_rst       (!i_rst_n),
       .i_valid     (sq_valid),
       .i_tag_flat  (sq_rob_tag_flat),
-      .i_atomic    (sq_is_sc),
+      .i_atomic    (sq_is_sc | sq_is_mmio),
       .i_head_tag  (i_rob_head_tag),
       .i_upd_valid (1'b0),
       .i_upd_idx   ('0),
@@ -2032,7 +2037,9 @@ endmodule
   logic [3:0] bank_early_mmio, bank_early_cached, bank_early_nbuf;
   logic [3:0] bank_wr_mmio, bank_wr_cached, bank_wr_nbuf;
   (* keep = "true" *) logic [XLEN-1:0] bank_early_addr[4];
-  (* keep = "true" *) logic [XLEN-1:0] bank_wr_addr[4];
+  // Packed: native Yosys drops a parameterized primitive's output connected
+  // to an element of an unpacked array and reads the array as undefined.
+  (* keep = "true" *) logic [3:0][XLEN-1:0] bank_wr_addr;
   always_comb begin
     bank_upd_match  = '0;
     bank_early1_cap = '0;

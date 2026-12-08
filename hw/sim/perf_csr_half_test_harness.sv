@@ -136,6 +136,12 @@ module perf_csr_half_test_harness #(
       .o_commit_q_2_tag(),
       .o_commit_q_2_is_store_like()
   );
+  // Profiling events on the HPM counters: instance 0's per-counter index
+  // drives the aggregator's HPM routing, and both instances count its pulses.
+  logic [riscv_pkg::HpmCounterLast-3:0][7:0] hpm_perf_select[2];
+  logic [riscv_pkg::HpmCounterLast-3:0] hpm_perf_event;
+  logic unused_hpm_perf_select;
+  assign unused_hpm_perf_select = ^hpm_perf_select[1];
   perf_counter_aggregator #(
       .PreselectCsrHalf(1'b1)
   ) u_perf (
@@ -168,7 +174,10 @@ module perf_csr_half_test_harness #(
       .o_wrapper_perf_counter_select(),
       .o_perf_counter_data_q(o_perf_data),
       .o_perf_counter_csr_half_q(o_perf_half),
-      .o_perf_counter_count(counter_count)
+      .o_perf_counter_count(counter_count),
+      .i_wrapper_perf_event_pulse_q('0),
+      .i_hpm_perf_event_select(hpm_perf_select[0]),
+      .o_hpm_perf_event_q(hpm_perf_event)
   );
   for (genvar k = 0; k < 2; k++) begin : gen_csr
     csr_file #(
@@ -196,6 +205,8 @@ module perf_csr_half_test_harness #(
         .i_l1i_refill(i_hpm_refill_events[0]),
         .i_l2_demand_miss(i_hpm_refill_events[1]),
         .i_l2_prefetch_miss(i_hpm_refill_events[2]),
+        .i_hpm_perf_event(hpm_perf_event),
+        .o_hpm_perf_event_select(hpm_perf_select[k]),
         .i_interrupts('0),
         .i_mtime(i_mtime),
         .i_seip_line('0),
@@ -216,6 +227,7 @@ module perf_csr_half_test_harness #(
         .o_mireg_illegal(),
         .o_sireg_illegal(),
         .o_stopei_illegal(),
+        .o_stateen_blocked(),
         .o_mstatus_vs_off(),
         .i_trap_taken(i_trap),
         .i_trap_to_s('0),

@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vtype_tracker_prove]": {
+    "seconds": 4.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 3.566,
+        "source": "local-vector-retirement"
+      },
+      {
+        "seconds": 2.09,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

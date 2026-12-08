@@ -1,0 +1,76 @@
+[tasks]
+cover
+bmc
+
+[options]
+cover: mode cover
+bmc: mode bmc
+depth 200
+cover: timeout 300
+bmc: timeout 600
+vcd_sim on
+bmc: aigsmt boolector
+
+[engines]
+cover: btor btormc
+bmc: abc bmc3
+
+[script]
+cover: read_slang --top coherence_grant_routes_formal --single-unit -DSYNTHESIS -GCOVER_MODE=1 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_routes_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+bmc: read_slang --top coherence_grant_routes_formal --single-unit -DSYNTHESIS -GCOVER_MODE=0 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_routes_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+hierarchy -top coherence_grant_routes_formal
+script free_undefined.ys
+prep -flatten -top coherence_grant_routes_formal
+select -assert-none t:$check r:FLAVOR=assume %i
+bmc: chformal -cover -remove
+bmc: select -assert-count 11 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 1 c:p_routes_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
+cover: chformal -assert -remove
+cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+select -clear
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+bmc: techmap
+bmc: opt -fast -keepdc
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+coherence_grant_routes_formal.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_cluster_test_harness.sv
+../hw/rtl/lib/cache/coherence_cmo_agent.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_d_fast_path.sv
+../hw/rtl/lib/cache/coherence_dma_ingress.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_link.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+free_undefined.ys

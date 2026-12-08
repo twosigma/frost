@@ -54,6 +54,9 @@ adapter wiring.
 | `ROB_SHARED_LINK_BANK` | 0 | Shares the ROB value memories' allocation link bank when dispatch never allocates slot 2 behind a slot-1 branch; enabled by `cpu_ooo` |
 | `INT_RS_DEPTH` | 16 (`riscv_pkg::IntRsDepth`) | INT_RS entries: a power of two from 2 to 32, the ROB depth. It changes only INT_RS and the width of its occupancy count; port 1's window stays at eight entries, or the whole station if smaller |
 | `EARLY_LOAD_WAKEUP` | 1 (`riscv_pkg::EarlyLoadWakeup`) | [Early load wakeup](#early-load-wakeup) |
+| `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): a dependent ALU operation issues on port 0 in the cycle after its producer |
+| `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP`, MEM_RS wakes from INT_RS's stage-2 registers: a load or store issues in the cycle after the ALU operation that computes its address base or store data |
+| `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP`, MUL_RS wakes from INT_RS's stage-2 registers: a multiply issues in the cycle after the ALU operations it reads |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | Optional Normal read-cache/write-through policy; FROST enables it, excluding the debug data page |
@@ -118,9 +121,10 @@ signals and ROB head tag.
 
 `i_backend_recovery_hold` is not a flush. While it is high, the wrapper blocks
 dispatch into every station, blocks issue, and holds the FP dispatch buffer.
-A fatal memory error stops architectural retirement, front-end admission,
-and new memory requests from its latched flag, on the cycle after the
-failure. Its execution-only hold reaches the wrapper one clock later, keeping
+A fatal memory error stops architectural retirement and new data-side requests
+from its latched flag, on the cycle after the failure. Front-end admission
+stops through local fatal registers one clock later. The execution-only
+hold also reaches the wrapper one clock later, keeping
 the fatal flag out of the branch completion path; results produced in that
 interval cannot retire or launch new side effects.
 The early-recovery controller registers the combined execution hold on the
@@ -322,16 +326,23 @@ registered PMM on the CSR write edge, before a younger store can allocate.
 CSR serialization and full flushes prevent an early-address candidate from
 surviving a mode change.
 
-A store whose base is not ready becomes the slot's repair candidate. It waits
-for its base tag on the done-repair channels (1 through 6) or either CDB lane
-(lane 0 then lane 1), selects the matching base, adds the immediate with one
-adder per slot, and latches the repaired address into the slot's hold register.
-The held address emits on the next cycle that a fresh ready-base store does not
-take the slot's SQ port. A candidate is
-replaced by a newer unready store on the same slot (the old store then gets
-its address at MEM_RS issue), cancelled when MEM_RS issues the store (the
-issue delivers the address anyway), and cleared by any flush. Cancelling at
-issue also keeps a stale candidate from writing into a later store that
+A store whose base is not ready becomes the slot's repair candidate. Dispatch
+asks the ROB about its base, and the answer arrives on the slot's own
+done-repair channel (1 for slot 1, 4 for slot 2) in the next cycle. When the
+answer reports the base done, the match is registered with the store's ROB tag
+and immediate beside the channel's base, and the following cycle adds them the
+way a ready store's base and immediate are added: the address reaches the SQ
+two cycles after dispatch, even if a newer store has replaced the candidate in
+between. Otherwise the candidate watches both CDB lanes (lane 0 first), adds
+the matching value to its immediate, and latches the address with its ROB tag
+into the slot's hold register. A fresh ready-base store takes the slot's SQ
+port first, then the hold, then an own-answer address; an own-answer address
+that finds the port taken moves to the hold when the hold is free. A candidate
+is replaced by a newer unready store on the same slot (the old store then gets
+its address from its own answer or at MEM_RS issue), cancelled when MEM_RS
+issues the store (the issue delivers the address anyway), and cleared by any
+flush; MEM_RS issue also cancels a waiting hold with that ROB tag. Cancelling at
+issue keeps a stale candidate or hold from writing into a later store that
 reuses the ROB tag: a store cannot complete, and so its tag cannot be reused,
 before MEM_RS issues it.
 
@@ -506,6 +517,27 @@ This is safe because:
   arrives a cycle later, the source is already ready or about to receive the
   same value, so the duplicate has no effect.
 
+## Back-to-back integer issue
+
+With `INT_B2B_WAKEUP=1` (the default), INT_RS wakes its entries from both of
+its stage-2 registers as well as from the CDB, and with `MEM_B2B_WAKEUP` and
+`MUL_B2B_WAKEUP` (also the defaults) MEM_RS and MUL_RS wake from the same two
+registers (see the
+[reservation station](../reservation_station/README.md#back-to-back-wakeup)).
+INT_RS exports one register copy of its lanes for each of the other two
+stations. The wrapper feeds each ALU shim's result to the three stations
+(`i_b2b_value` from `u_alu_shim`, `i_b2b_value_2` from `u_alu2_shim`). The
+shims compute from the stage-2 payload, so the forwarded word is the result
+that port's adapter takes when the unit accepts the packet, including a
+port-0 result that passes through the ALU2 adapter. A load, store or
+multiply can therefore issue and complete while port 0 still holds its
+producer behind a pending ALU adapter.
+
+In simulation the wrapper checks, for every ROB tag, that each consumer of a
+producer, in any of the three stations, takes the same word, that the
+producer's ROB entry stays live, and that the producer's CDB broadcast
+carries that word, until the broadcast or a flush that removes the producer.
+
 ## Performance counters
 
 With `PERF_COUNTERS` nonzero, `perf/tomasulo_perf_counters.sv` keeps the
@@ -526,7 +558,13 @@ top-level and cache counter blocks. See the
   `tomasulo_wrapper_split_rs` tests per-station dispatch as the CPU uses it.
   `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
   ports, operand capture, lane contention, stalls, recovery, and tag reuse
-  through retirement wraparound.
+  through retirement wraparound. `tomasulo_b2b_wakeup` covers back-to-back
+  integer issue: a five-operation chain on consecutive cycles, port 0 woken
+  by producers on either port, port 1 issuing the entry beside port 0's lane
+  wake, loads, stores and multiplies that issue the cycle after their
+  producers (a multiply on both lanes at once), a load that issues on the
+  result of a producer port 0 holds, and partial flushes in the cycle a
+  consumer would issue.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,

@@ -28,8 +28,15 @@ import pytest
 from _pytest.mark.expression import Expression
 
 from ci_matrix import WORKFLOW, workflow_jobs
+from ci_sim_models import (
+    DOWNLOAD_RETRY_DELAYS,
+    DOWNLOAD_TIMEOUT_SECONDS,
+    DOWNLOAD_WORKERS,
+)
+from ci_sim_plan import plan
 from ci_verilator import TOGGLE_BUDGET_FILE, VERILATOR_MATRIX, job_matrix
 from real_program_limits import real_program_cycle_limit
+from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
     DDR_TIER_EXCLUDE,
@@ -40,14 +47,18 @@ from test_run_cocotb import (
     UNIT_TESTS_IN_JOB_B,
     UNIT_TESTS_IN_JOB_C,
     UNIT_TESTS_IN_JOB_D,
+    UNIT_TESTS_IN_JOB_E,
 )
+from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS, STRING_SIM_THREADS
 
 
-VECTOR_SHARDS = frozenset(
+VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
     {
         "Vector programs",
         "Vector programs, memory and strides",
+        "Vector crypto interrupts",
         "Vector programs, scalar comparisons",
+        "Vector programs, CSR ordering",
     }
 )
 SPLIT_DEFAULT_SHARDS = frozenset(
@@ -58,6 +69,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Vector programs, memory and strides",
         "Vector programs",
         "Vector programs, scalar comparisons",
+        "Vector programs, CSR ordering",
         "NIC stress",
         "Memory stress",
     }
@@ -208,6 +220,39 @@ def test_vector_comparisons_use_one_normal_build_shard(
     assert shard.cases == comparisons
 
 
+def test_string_correctness_runs_every_piece_at_every_width(
+    real_program_shards: list[ProgramShard], budgets: dict[str, Any]
+) -> None:
+    """Regular CI includes all string cases with room for setup and variation."""
+    assert len(job_matrix(coverage_only=False)["include"]) <= 256
+    expected = {
+        part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)
+    }
+    actual: Counter[str] = Counter()
+    for shard in real_program_shards:
+        if shard.name not in STRING_CI_NAMES:
+            assert not (shard.cases & expected)
+            continue
+        assert shard.tier == "bram" and not shard.coverage
+        assert shard.cases and shard.cases <= expected
+        actual.update(shard.cases)
+        overhead = budgets["job_overhead_seconds"]["bram"][shard.name]
+        assert overhead == 600
+        allowance = sum(budgets["case_seconds"]["bram"][name] for name in shard.cases)
+        assert allowance + overhead < shard.timeout_minutes * 60 * 80 // 100
+    assert actual == Counter(dict.fromkeys(expected, 1))
+    for part in STRING_SHARDS:
+        for width in (128, 256, 512):
+            name = part.test_name(width)
+            config = TEST_REGISTRY[name]
+            assert config.app_name == "vec_string_sweep" and config.include_in_pytest
+            env = dict(config.extra_env)
+            assert env["EXTRA_CFLAGS"] == part.cflags
+            assert env["FROST_VERILATOR_THREADS"] == str(STRING_SIM_THREADS)
+            assert real_program_cycle_limit("vec_string_sweep", env) == part.max_cycles
+            assert budgets["case_seconds"]["bram"][name] == part.allowance_seconds
+
+
 def test_toggle_shards_partition_covered_real_programs(
     program_nodes: dict[str, str], real_program_shards: list[ProgramShard]
 ) -> None:
@@ -288,6 +333,7 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
             timeout = emitted[tier, child_name]["timeout_minutes"]
             assert timeout == min(360, ceil(1.8 * wall / 60))
             assert timeout > 40, (tier, name, part)
+            assert sum(part["case_seconds"].values()) + 600 < timeout * 60 * 80 // 100
             planned += wall
         assert planned >= observed, (tier, name)
 
@@ -347,6 +393,29 @@ def test_registered_programs_have_one_ci_shard(
                 "debug_fatal_stop_with_engine",
             ) and matches != ["Debug and UART"]:
                 errors.append((name, tier, matches, ["Debug and UART"]))
+            if name in (
+                "vec_crypto_irq_test_v128",
+                "vec_crypto_irq_test_v256",
+            ) and matches != ["Vector crypto interrupts"]:
+                errors.append((name, tier, matches, ["Vector crypto interrupts"]))
+            if (
+                name not in ("vec_crypto_irq_test_v128", "vec_crypto_irq_test_v256")
+                and "Vector crypto interrupts" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the crypto interrupt shard")
+                )
+            if name.startswith("vec_perf_bench_v") and matches != (
+                ["Vector programs, scalar comparisons"] if expected else []
+            ):
+                errors.append((name, tier, matches, "scalar comparison shard"))
+            if (
+                not name.startswith("vec_perf_bench_v")
+                and "Vector programs, scalar comparisons" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the scalar comparison shard")
+                )
             if (
                 name.startswith("vec_")
                 and expected
@@ -439,6 +508,41 @@ def test_cocotb_job_uses_the_checked_selectors_and_timeout() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("full", "toggle", "event", "campaign"),
+    [
+        (True, False, "push", "rotation"),
+        (True, False, "pull_request", "rotation"),
+        (True, False, "workflow_dispatch", "rotation"),
+        (False, True, "workflow_dispatch", "rotation"),
+        (False, False, "workflow_dispatch", "complete"),
+    ],
+)
+def test_simulator_download_retries_fit_setup_budgets(
+    full: bool, toggle: bool, event: str, campaign: str
+) -> None:
+    """Keep all transfer attempts and backoffs inside existing setup allowances."""
+    _, consumers = plan(full, matrix(campaign, 1, "", 20), toggle=toggle, event=event)
+    jobs = workflow_jobs()
+    per_artifact = DOWNLOAD_TIMEOUT_SECONDS * (len(DOWNLOAD_RETRY_DELAYS) + 1)
+    per_artifact += sum(DOWNLOAD_RETRY_DELAYS)
+    assert DOWNLOAD_TIMEOUT_SECONDS > 0
+    assert DOWNLOAD_RETRY_DELAYS and all(delay > 0 for delay in DOWNLOAD_RETRY_DELAYS)
+    for job, shards in consumers.items():
+        fetch = next(
+            step
+            for step in jobs[job]["steps"]
+            if step.get("uses") == "./.github/actions/sim-models"
+        )
+        allowance = min(600, fetch.get("timeout-minutes", 10) * 60)
+        for label, selection in shards.items():
+            worst_case = (
+                ceil(len(selection.get("artifacts", [])) / DOWNLOAD_WORKERS)
+                * per_artifact
+            )
+            assert worst_case < allowance, (job, label, worst_case, allowance)
+
+
 def test_program_shards_fit_wall_time_budgets(
     real_program_shards: list[ProgramShard], budgets: dict[str, Any]
 ) -> None:
@@ -496,12 +600,51 @@ def test_program_shards_fit_wall_time_budgets(
             planned = overhead[shard.name] + sum(
                 case_seconds[name] for name in shard.cases
             )
+            assert (
+                sum(case_seconds[name] for name in shard.cases) + 600
+                < timeout * 80 // 100
+            )
             if planned > plan_limit:
                 failures.append(
                     f"{tier} / {shard.name}: {planned}s planned, {plan_limit}s allowed "
                     f"with a {shard.timeout_minutes}min job timeout"
                 )
     assert not failures, "CI real-program budget exceeded:\n" + "\n".join(failures)
+
+
+def test_recorded_program_measurements_retain_allowance(
+    budgets: dict[str, Any],
+) -> None:
+    """Keep recorded local and hosted measurements below their planned allowances."""
+    for record in budgets["local_measurements"] + budgets["hosted_measurements"]:
+        multiplier = record["allowance_multiplier"]
+        assert multiplier >= 2.2
+        for tier, measured_s in record["measured_seconds"].items():
+            assert measured_s > 0
+            assert budgets["case_seconds"][tier][record["program"]] >= ceil(
+                multiplier * measured_s
+            ), (record["program"], tier, measured_s)
+
+
+def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> None:
+    """Retain at least 2.2 times every recorded complete program run."""
+    measured_tiers: dict[str, set[str]] = {}
+    for run in budgets["local_measurements"]:
+        program = run["program"]
+        multiplier = run["allowance_multiplier"]
+        assert multiplier >= 2.2, program
+        for tier, measured_s in run["measured_seconds"].items():
+            assert measured_s > 0, (program, tier)
+            allowance_s = budgets["case_seconds"][tier][program]
+            assert allowance_s >= ceil(multiplier * measured_s), (
+                program,
+                tier,
+                measured_s,
+                allowance_s,
+            )
+            measured_tiers.setdefault(program, set()).add(tier)
+    for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
+        assert measured_tiers.get(program) == {"bram", "ddr"}, program
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
@@ -516,12 +659,18 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests B",
         "Unit Tests C",
         "Unit Tests D",
+        "Unit Tests E",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
     assert not UNIT_TESTS_IN_JOB_D - set(UNIT_TESTS), "stale job D entries"
+    assert not UNIT_TESTS_IN_JOB_E - set(UNIT_TESTS), "stale job E entries"
     assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
     assert not (UNIT_TESTS_IN_JOB_D & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C))
+    assert not (
+        UNIT_TESTS_IN_JOB_E
+        & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C | UNIT_TESTS_IN_JOB_D)
+    )
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     for param in UNIT_TEST_PARAMS:
@@ -551,6 +700,24 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     assert all(
         type(seconds) is int and seconds > 0 for seconds in case_seconds.values()
     )
+    refresh = budgets["vec_fp_exec_refresh"]
+    measured = refresh["local_case_seconds"]
+    assert measured.keys() == {
+        name for name in UNIT_TESTS if name.startswith("vec_fp_exec_")
+    }
+    calibration = refresh["local_calibration_seconds"]
+    assert calibration and not (measured.keys() & calibration.keys())
+    assert all(seconds > 0 for seconds in [*measured.values(), *calibration.values()])
+    # Calibrate to the hosted maxima with the slowest reference ratio, then
+    # keep at least 2.2 times that estimate for each expanded FP bench.
+    measured_scale = max(
+        1.0, *(case_seconds[name] / seconds for name, seconds in calibration.items())
+    )
+    scale = refresh["calibration_scale"]
+    margin = refresh["minimum_multiplier"]
+    assert scale >= measured_scale and margin >= 2.2
+    for name, seconds in measured.items():
+        assert case_seconds[name] >= ceil(margin * scale * seconds), name
     overhead = budgets["job_overhead_seconds"]
     assert type(overhead) is int and overhead >= 0
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]

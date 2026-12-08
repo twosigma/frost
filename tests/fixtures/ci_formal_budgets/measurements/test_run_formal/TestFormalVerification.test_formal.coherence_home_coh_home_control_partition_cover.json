@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_cover]": {
+    "seconds": 16.51,
+    "source": "local-current-main"
+  }
+}

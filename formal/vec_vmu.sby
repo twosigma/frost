@@ -6,18 +6,20 @@ cover_bmc
 [options]
 bmc: aigsmt boolector
 bmc: mode bmc
-bmc: depth 40
+bmc: depth 34
 cover: mode cover
 cover: depth 90
 cover_bmc: mode cover
-cover_bmc: depth 40
+cover_bmc: depth 34
 timeout 180
 cover: timeout 360
 cover_bmc: timeout 360
 # Registers that load the constant descriptor, and the unused store datapath,
-# keep arbitrary initial values, which the BMC carries in every frame. It
-# takes twelve to twenty minutes on the build host and has 50 minutes.
-bmc: timeout 3000
+# keep arbitrary initial values, which the BMC carries in every frame. The
+# request queue removed a cycle from every sector, so 34 frames keep the
+# margin past the shortest completion that 40 frames gave before. The BMC has
+# 70 minutes, retaining the larger measured allowance.
+bmc: timeout 4200
 
 [engines]
 bmc: abc bmc3

@@ -1,7 +1,8 @@
 # Rounded vector FP operand forwarding
 
 This change builds on the two-lane instruction-overlap executor at
-`53281d2df17dc1f9a4ecac77dc2ed58cf3d842f2`. It retains the arithmetic units,
+`25d866d17` (parallel FP lanes, tagged contexts, ordered reduction adders, and
+registered context conflict tracking). It retains the arithmetic units,
 rounding sequence, two instruction owners, VRF ports and tagged return calendar.
 
 Ordinary streaming instructions starting at element zero capture their first
@@ -52,17 +53,21 @@ The vector issue queue qualifies operand preparation with its VMU hazard mask,
 head validity and issue guard. Once the current single-register producer has
 captured its operands, the executor uses the free read addresses for that
 qualified candidate. Eligibility and producer length checks are registered during
-that read. Context hazards use a registered candidate descriptor, and admission
-with live owners requires that descriptor to match the current queue head.
-An empty executor accepts directly. This keeps queue selection and external
-hazard qualification out of the context hazard calculation. Operand preparation
-requires the candidate instruction, register masks, width, length and start
-position to remain stable for the complete VRF read latency. External hazards
-withdraw preparation, and a conflicting FP write restarts the read unless the current
-producer supplies that source through forwarding. This also protects a third
-instruction from stale data written by a retiring owner. A prepared admission
-starts at extraction; other admissions retain the normal read sequence. Scalar
-scheduling is unchanged.
+that read. In `vec_unit`, context conflicts are registered on the edge that
+changes the queue head or allocates an owner (`REGISTERED_HAZARD`), and the
+queued head descriptor stays constant while preparation remains asserted without
+acceptance, so fast admission and write-hazard checking read registered
+preparation state rather than re-comparing the queue storage. Standalone
+executors without registered context conflicts query hazards from the registered
+candidate descriptor and require that descriptor to match the current candidate
+before admission with live owners; an empty executor accepts directly. Operand
+preparation requires the candidate instruction, register masks, width, length
+and start position to remain stable for the complete VRF read latency. External
+hazards withdraw preparation, and a conflicting FP write restarts the read
+unless the current producer supplies that source through forwarding. This also
+protects a third instruction from stale data written by a retiring owner. A
+prepared admission starts at extraction; other admissions retain the normal read
+sequence. Scalar scheduling is unchanged.
 
 A new instruction still needs its independent operands and an available context.
 Prepared single-register chains achieve a ten-cycle first-beat recurrence
@@ -88,71 +93,46 @@ matrix continues to exercise all supported geometries at each VLEN and VRF read 
 
 ## Matched executable measurements
 
-The [results data](vector_fp_forward_results.json) records all 159 integer-count
-comparisons against the reviewed base above, image hashes and trace summaries.
-Both revisions execute identical loaded images at every VLEN, with cached DDR,
-latency 80, zero jitter/reordering, seed 1 and zero initialization. The main DDR
-image has SHA-256
-`071c35802b671e3560415f4c4544738f78d4d5ad5de8fac1cdf3943f18eb33f0`.
+Compared against `25d866d17` on `vec_perf_bench` at VLEN 128, 256 and 512, both
+revisions execute identical loaded images at every width (`sw.bin` SHA-256
+`35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e`, `sw_ddr.bin`
+SHA-256 `07e6ada757b3e9c8ac2f4f690497d0b26776efeda0b14b87e8bf13904bc313af`),
+with cached DDR, latency 80 and zero jitter/reordering.
 
-All 39 FP pairs improve, all 120 other pairs retain their counts, and every
-scalar count is unchanged. The following entries are complete vector-call
-cycles, base to forwarding:
+Across all 243 `PAIR` rows (81 per width), all 39 FP pairs improve, all 204
+other pairs retain their exact vector counts, and 0 pairs regress. Across all
+237 `VARIANT` rows (79 per width), 105 improve, 132 retain their exact vector
+counts, and 0 regress. The following entries are complete vector-call cycles,
+`25d866d17` to forwarding:
 
 | Workload | VLEN 128 | VLEN 256 | VLEN 512 |
 | --- | ---: | ---: | ---: |
-| dot_f32_ord_n64 | 2794 → 2682 | 1866 → 1810 | 1442 → 1414 |
-| dot_f32_fma_n64 | 1854 → 1758 | 1066 → 1018 | 790 → 766 |
-| dot_f64_ord_n64 | 4645 → 4421 | 2789 → 2677 | 1941 → 1885 |
-| dot_f64_fma_n64 | 3510 → 3318 | 1856 → 1760 | 1148 → 1100 |
-| saxpy_f32_n64 | 2547 → 2451 | 1307 → 1259 | 751 → 727 |
-| axpy_f64_n64 | 5028 → 4836 | 2548 → 2452 | 1437 → 1389 |
-| gemv_f32_8x64 | 14541 → 13773 | 8237 → 7853 | 6029 → 5837 |
-| gemm_f32_8x8x8 | 9417 → 8649 | 4856 → 4472 | 4856 → 4472 |
-| softmax_poly6_f32_n64 | 8015 → 6591 | 4861 → 4069 | 3347 → 2871 |
-| layernorm_f32_n64 | 6977 → 6097 | 4543 → 4055 | 3471 → 3179 |
-| dot_f16_fma_n64 | 1217 → 1169 | 930 → 906 | 1060 → 1048 |
-| dot_f16_fwma_n64 | 1998 → 1902 | 1138 → 1090 | 786 → 762 |
-| dot_f16_widen_n64 | 2264 → 2056 | 1284 → 1180 | 872 → 820 |
+| dot_f32_ord_n64 | 1212 → 1111 | 674 → 617 | 528 → 496 |
+| dot_f32_fma_n64 | 1030 → 933 | 598 → 549 | 429 → 404 |
+| dot_f64_ord_n64 | 2308 → 2103 | 1216 → 1119 | 736 → 672 |
+| dot_f64_fma_n64 | 1920 → 1731 | 1034 → 937 | 653 → 604 |
+| saxpy_f32_n64 | 1396 → 1300 | 740 → 692 | 464 → 440 |
+| axpy_f64_n64 | 2709 → 2525 | 1397 → 1301 | 848 → 800 |
+| gemv_f32_8x64 | 8114 → 7323 | 4647 → 4267 | 3292 → 3098 |
+| gemm_f32_8x8x8 | 6687 → 5919 | 3503 → 3119 | 3503 → 3119 |
+| softmax_poly6_f32_n64 | 5922 → 4467 | 3438 → 2630 | 2355 → 1871 |
+| layernorm_f32_n64 | 4481 → 3569 | 2729 → 2225 | 1988 → 1688 |
+| dot_f16_fma_n64 | 819 → 770 | 731 → 706 | 958 → 945 |
+| dot_f16_fwma_n64 | 1174 → 1077 | 670 → 621 | 442 → 417 |
+| dot_f16_widen_n64 | 1281 → 1182 | 731 → 668 | 499 → 448 |
 
-Softmax at VLEN 512 now beats its unchanged scalar count of 3,326. Only that
-exception is removed, leaving 111 entries (43/36/32 by width). The inherited
-`memset_256/VLEN512` ratchet failure remains 150 vector versus 132 scalar on
-both revisions. Its exception is not restored; the updated VLEN 512 policy
-check still reports that existing loss.
-
-The matched traces measure isolated ordinary FP32 admission-to-completion
-lifetimes of 18/20/24 clocks for 4/8/16 elements, versus 24/26/30 in the base.
-The registered completion indication is sampled using the same convention on
-both revisions. Directed chains check a ten-clock first-beat recurrence at
-both FP widths and both VRF read latencies, with one registered cycle from the
-first rounded producer return to the consumer launch. The actual softmax
-program also records ten-clock gaps on all 80/40/20 internal Horner links,
-compared with 24/26/30 clocks in the base.
-
-Softmax witnesses 80/40/20 dependent forwarded admissions and 1,040/520/260
-cycles with both contexts live. Layernorm witnesses 48/24/12 dependent
-admissions and 480/240/120 such cycles. These overlap counts are inclusive and
-must not be added to complete-call counts. GEMV and GEMM have no dependent
-forwarded admissions in the existing programs: their gains come from shorter
-ordinary instruction service. Loads still separate their FP operations.
-Exposed memory admission in GEMV remains 3,328/1,664/832 clocks, and in GEMM
-remains 1,872/936/936 clocks. This change does not claim the separate proposed
-three-clock reduction in memory-command head admission.
-
-The fast-suite history check uses this change's base. At qualification time,
-`origin/main` is `39f1f14831f17d66add2d7f3e5d130248d307d4a`; it has separately
-removed SHA-256 exceptions at all three widths. Those unchanged losses remain
-on the pinned base and this candidate. The default history check against that
-later main therefore needs integration with its SHA-256 work; this change
-removes no exception without a measured win.
+`softmax_poly6_f32_n64` at VLEN 256 now beats its scalar count (2,630 vector
+versus 3,122 scalar; VLEN 512 already beat scalar on `25d866d17` and improves
+further from 2,355 to 1,871). Only `softmax_poly6_f32_n64` at VLEN 256 is
+removed from `sw/apps/vec_perf_bench/known_slower.json`, leaving 75 entries
+(29/25/21 by width).
 
 ## Exact scalar controls
 
-All ten CoreMark/CSR configurations match the base in loaded-image hashes,
-complete-run counts, counters and 1,883,909 recorded cycle events. The trace
-comparison ignores only the revision label in its metadata. CoreMark retains
-200,627 ticks and 303,588 complete-run cycles in BRAM; DDR and all three
-vector-enabled DDR configurations retain 243,861 ticks and 353,909 cycles.
-CSR retains 49,898/49,652 cycles across its two BRAM reset runs and 50,523 in
-DDR, including all three vector-enabled configurations.
+All ten CoreMark and `csr_test` configurations (BRAM, DDR, and vector-enabled
+DDR at VLEN 128, 256 and 512) match `25d866d17` in loaded-image hashes,
+complete-run counts, hardware counters and all 1,875,072 recorded cycle events.
+CoreMark retains 189,872 ticks and 290,743 complete-run cycles in BRAM; DDR and
+all three vector-enabled DDR configurations retain 192,253 ticks and 296,240
+cycles. `csr_test` retains 49,550/49,303 cycles across its two BRAM reset runs
+and 49,855 cycles in DDR, including all three vector-enabled configurations.

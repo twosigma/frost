@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_idle_select_prove]": {
+    "seconds": 17.23,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 255750144,
+    "observations": [
+      {
+        "seconds": 7.96,
+        "source": "ci-46098319719"
+      }
+    ]
+  }
+}

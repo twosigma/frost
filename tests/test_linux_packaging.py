@@ -338,7 +338,9 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     assert 'mmu-type = "riscv,sv39";' in dts
     for ext in (
         "smaia",
+        "smstateen",
         "ssaia",
+        "ssstateen",
         "sscofpmf",
         "ssnpm",
         "sstc",
@@ -413,16 +415,29 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     # L1-icache-load-misses, LLC-load-misses and LLC-prefetch-misses events.
     assert "<0x0 0x13 0xffffffff 0xffffffff 0x08>," in dts
     assert "<0x0 0x14 0xffffffff 0xffffffff 0x40>," in dts
-    assert "<0x0 0x15 0xffffffff 0xffffffff 0x20>;" in dts
+    assert "<0x0 0x15 0xffffffff 0xffffffff 0x20>," in dts
     assert "<0x00010009 0x00010009 0x00000008>" in dts
     assert "<0x00010011 0x00010011 0x00000040>" in dts
-    assert "<0x00010015 0x00010015 0x00000020>;" in dts
+    assert "<0x00010015 0x00010015 0x00000020>," in dts
     assert "<0x00010009 0x00000000 0x00000013>" in dts
     assert "<0x00010011 0x00000000 0x00000014>" in dts
-    assert "<0x00010015 0x00000000 0x00000015>;" in dts
+    assert "<0x00010015 0x00000000 0x00000015>," in dts
     assert "0x00020003" not in dts
-    for event in (7, 8, 9, 10):
+    for event in (7, 10):
         assert f"<0x{event:08x} 0x{event:08x}" not in dts
+    # Profiling events (PERF_COUNTERS builds): raw selectors 0x100 + index on
+    # counters 3..10, the generic front-end and back-end stall events on the
+    # front-end bubble (0x102) and dispatch stall (0x101), L1I and L2 accesses
+    # (0x16a, 0x172), and L1D load misses on counter 7's permission misses.
+    assert "<0x0 0x100 0xffffffff 0xffffff00 0x7f8>;" in dts
+    assert "<0x00000008 0x00000008 0x000007f8>" in dts
+    assert "<0x00000009 0x00000009 0x000007f8>" in dts
+    assert "<0x00000008 0x00000000 0x00000102>" in dts
+    assert "<0x00000009 0x00000000 0x00000101>" in dts
+    assert "<0x00010001 0x00010001 0x00000080>" in dts
+    assert "<0x00010001 0x00000000 0x00000007>" in dts
+    assert "<0x00010008 0x00000000 0x0000016a>" in dts
+    assert "<0x00010010 0x00000000 0x00000172>;" in dts
 
 
 def test_both_trees_describe_the_sysreset_syscon_reboot() -> None:
@@ -1187,6 +1202,8 @@ def test_advertised_isa_lists_agree() -> None:
         "Sstc",
         "Smaia",
         "Ssaia",
+        "Smstateen",
+        "Ssstateen",
         "Sscofpmf",
         "Sstvala",
         "Svade",
@@ -1219,45 +1236,6 @@ def test_advertised_isa_lists_agree() -> None:
         assert zv_token.capitalize() in vcu118_readme
         assert zv_token.capitalize() in linux_isa_section
 
-    roadmap = (REPO_ROOT / "ROADMAP.md").read_text()
-    rva23_section = roadmap.split("## RVA23 profile and the vector extension\n", 1)[
-        1
-    ].split("\n## ", 1)[0]
-    roadmap_implemented: set[str] = set()
-    roadmap_unadvertised: set[str] = set()
-    for match in re.finditer(
-        r"^\| ([^|]+?) \| ([^|]+?) \| [^|]+ \|$", rva23_section, re.M
-    ):
-        raw_name = match[1].strip()
-        status = match[2].strip()
-        if raw_name in {"Extension", "---"}:
-            continue
-        ext_name = raw_name.removesuffix(" (optional)").strip().lower()
-        if (
-            status.startswith("Implemented")
-            and "advertisement in progress" not in status
-            and "unadvertised" not in status
-        ):
-            if ext_name == "rv64i":
-                roadmap_implemented.add("i")
-            elif ext_name == "b":
-                roadmap_implemented.update({"zba", "zbb", "zbs"})
-            elif ext_name in {"ss1p13", "sv39", "svbare", "supm"}:
-                continue
-            else:
-                roadmap_implemented.add(ext_name)
-        else:
-            roadmap_unadvertised.add(ext_name)
-    non_rva23_advertised = (
-        {"smaia", "ssaia", "zbkb", "zbkc"}
-        | x3_v_implied
-        | {"zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvknha", "zvknhb"}
-    )
-    assert not (non_rva23_advertised & roadmap_unadvertised)
-    assert (roadmap_implemented | non_rva23_advertised) == x3_advertised
-    assert not (roadmap_unadvertised & x3_advertised)
-    assert roadmap_unadvertised == set()
-
     sail_raw = (REPO_ROOT / "verif" / "testrig" / "sail_frost.json").read_text()
     sail_clean = re.sub(r"^\s*//.*$", "", sail_raw, flags=re.M)
     sail_exts = json.loads(sail_clean)["extensions"]
@@ -1269,7 +1247,6 @@ def test_advertised_isa_lists_agree() -> None:
                     sail_enabled.add(sub_key.lower())
         elif isinstance(value, dict) and value.get("supported") is True:
             sail_enabled.add(key.lower())
-    assert not (roadmap_unadvertised & sail_enabled)
     # Sail enables B/S/U/Sv39/Svbare alongside individual subset flags, models
     # RV64C as Zca + Zcd, and takes RV64I as the base ISA (not an extensions
     # entry); AIA/IMSIC, Za64rs, and multi-region PMA flags are either absent

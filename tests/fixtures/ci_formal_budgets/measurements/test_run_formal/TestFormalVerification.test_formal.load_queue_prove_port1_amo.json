@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_port1_amo]": {
+    "seconds": 74.35,
+    "source": "ci-46098319719"
+  }
+}

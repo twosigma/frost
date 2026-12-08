@@ -467,17 +467,22 @@ raise the shield again before the take found it down with the committed stores
 drained. An access already under the shield completes before the take.
 
 While the shield defers an interrupt, the trap unit holds commit only while
-that interrupt arms. A parked Device read waits for older committed stores
-to complete before arming, and a precise uncached store waits for them
-under the same shield before it launches. Progress requires those stores and
-the access's own response to complete. An interrupt take waits for committed
-stores and retired vector memory operations to drain whether or not the
-shield is up. The simulation watchdog in `cpu_ooo` counts each shielded cycle
-once: toward 65,536 cycles while that drain is incomplete
-(`sq_committed_empty_for_trap` low), which covers cache initialization such
-as the L2's reset sweep, and otherwise toward 4,096 cycles, the time the
-shield alone defers interrupts. Each counter accumulates its phase's cycles
-until reset or shield release.
+that interrupt arms. The vector unit's queue-pressure hold applies only to
+arithmetic that enters its issue queue. The scalar access under the shield
+and scalar instructions after it launch and retire without that hold.
+The handler can therefore make progress while long vector arithmetic runs.
+A parked Device read waits for older committed stores to complete before
+arming, and a precise uncached store waits for them under the same shield
+before it launches. Progress requires those stores and the access's own
+response to complete. An interrupt take waits for committed stores and
+retired vector memory operations to drain whether or not the shield is up.
+The simulation watchdog in `cpu_ooo` counts each shielded cycle once: toward
+65,536 cycles while that drain is incomplete (`sq_committed_empty_for_trap`
+low), which covers cache initialization such as the L2's reset sweep, and
+otherwise toward 4,096 cycles, the time the shield alone defers interrupts.
+Both counts are per access: each accumulates its phase's cycles until reset,
+shield release or the access's commit, so device accesses back to back,
+which keep the shield up from one to the next, each start a new count.
 
 ## L0 cache
 
@@ -523,9 +528,12 @@ unknown bytes. Store updates take the RAM port ahead of a simultaneous read
 fill, while AMO and DMA invalidation take priority over both.
 
 An L0 hit waits for a free memory port unless the wrapper explicitly asserts
-`i_l0_hit_allowed`. FROST permits hits during an older store's response wait,
-after its L0 update, but blocks the launch edge, AMO activity and recovery.
-SQ disambiguation still applies to every hit.
+`i_l0_hit_allowed`. FROST permits hits and SQ-probe load launches during an
+older store's response wait after its L0 update, and during a plain cached
+store drain (excluding SC and `cbo.zero`), because plain cached stores target
+the coherent tier rather than the L0 or uncached bus. Uncached store launches,
+AMO activity and recovery still block it. SQ disambiguation still applies to
+every hit.
 
 The L0 survives pipeline flushes: committed stores invalidate or update their
 dword, and filtered successful loads fill with what memory returned, so a
@@ -631,8 +639,11 @@ entry a second row: the table entries older than it, built in the entry's first
 valid cycle like the AMO row (retired table entries count as older without a
 tag compare), and cleared bit by bit as table entries finish. An entry is held
 while a row entry is live and its range is unknown, the entry's own address is
-unknown, or the two ranges share a sector; LRs and AMOs are held by every older
-live entry. The hold joins the older-AMO bit in one registered per-entry block,
+unknown, or the two ranges share a sector; LRs, AMOs and NC/IO loads are held
+by every older live entry. NC/IO aliases may carry a different PPN from the
+cached backing address. The address update captures `is_mmio` before the
+registered overlap becomes usable, so the unknown-address hold covers that
+transition; younger vector entries never cause the hold. The hold joins the older-AMO bit in one registered per-entry block,
 `issue_block_q`, which the issue selector reads in place of the AMO block
 (including for the ROB-head entry, since a retired vector store can still be
 writing) and which releases a staged entry like the AMO fence does. With the
@@ -835,8 +846,11 @@ eligible load.
 `coherent_cpu` repeats all five unbounded `coh_lq_*` prove tasks with
 `PROBE_LAUNCH=1`. `coherence_store_boundary` checks composed SQ, router, L1D,
 and LQ ordering with `PROBE_LAUNCH=1` and decoupled `store_ack`
-(`bmc_load_same_probe_launch`, `bmc_probe_kept_other`, `bmc_probe_kept_same`,
-and `cover_probe_kept_{other,same}`), and `tests/test_probe_launch_mutations.py`
+(`bmc_load_same_probe_launch`, `bmc_probe_kept_other_flow`,
+`bmc_probe_kept_other_value`, `bmc_probe_kept_same`, and
+`cover_probe_kept_{other,same}`). The other-sector flow and load-value tasks
+partition the original 23 assertions at depth 80 without assuming one
+another's results. `tests/test_probe_launch_mutations.py`
 registers four negative controls covering the twin hold, flush persistence,
 one-cycle-late SQ probe, and `push_prev_q` sector hold.
 `load_queue_amo_compute` the AMO datapath with no reset or admission

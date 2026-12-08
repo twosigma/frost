@@ -372,7 +372,11 @@ module coherence_array_reference #(
       nru_q <= '0;
       nru_clear_q <= 1'b0;
       plru_hit_q <= 1'b0;
+`ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
+      insert_lfsr_q <= 16'h8780;
+`else
       insert_lfsr_q <= 16'hACE1;
+`endif
       o_resp_hit <= 1'b0;
       o_resp_available <= 1'b0;
       o_resp_way <= '0;
@@ -382,10 +386,11 @@ module coherence_array_reference #(
       data_valid_q <= 1'b0;
     end else begin
       plru_hit_q <= select_valid && hit && !visit_q && !no_touch_q;
-      insert_lfsr_q <= {
-        insert_lfsr_q[14:0],
-        insert_lfsr_q[15] ^ insert_lfsr_q[13] ^ insert_lfsr_q[12] ^ insert_lfsr_q[10]
-      };
+      if (update_fire && i_update_insert)
+        insert_lfsr_q <= {
+          insert_lfsr_q[14:0],
+          insert_lfsr_q[15] ^ insert_lfsr_q[13] ^ insert_lfsr_q[12] ^ insert_lfsr_q[10]
+        };
       if (phase_q == Tags && count_q == CountBits'(TAG_READ_LATENCY)) begin
         plru_q <= plru_read;
         nru_q  <= nru_read;

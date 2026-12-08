@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_amo_cover]": {
+    "seconds": 47,
+    "source": "local-grant-history-mem",
+    "memory_peak_bytes": 806629376,
+    "observations": [
+      {
+        "seconds": 83,
+        "source": "recorded-local-grant-histories"
+      }
+    ]
+  }
+}

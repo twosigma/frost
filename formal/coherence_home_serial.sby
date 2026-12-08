@@ -1,0 +1,61 @@
+[tasks]
+prove proof
+cover covers
+
+[options]
+proof: mode prove
+proof: depth 4
+covers: mode cover
+covers: depth 64
+covers: vcd_sim on
+proof: timeout 600
+covers: timeout 300
+
+[engines]
+proof: smtbmc --nopresat boolector -- --noincr
+covers: btor btormc
+
+[script]
+proof: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFORMAL -DHOME_SERIAL_PROOF -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=64 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
+covers: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFORMAL -DHOME_SERIAL_PROOF -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=64 -GCOVER_MODE=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
+hierarchy -top coherence_home_grant_formal
+script free_undefined.ys
+prep -flatten -top coherence_home_grant_formal
+proof: chformal -cover -remove
+proof: select -assert-count 4 t:$check r:FLAVOR=assume %i
+# Earlier range64_prove and boundary64_prove prove these unchanged assertions.
+proof: chformal -assert2assume t:$check r:FLAVOR=assert %i c:*p_serial_* %d
+proof: select -assert-count 46 t:$check r:FLAVOR=assert %i
+covers: chformal -assert -remove
+covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_serial_* %d
+covers: select -assert-count 24 t:$check r:FLAVOR=cover %i
+select -clear
+delete -output w:*
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+free_undefined.ys
+coherence_home_grant_formal.sv
+coherence_home_serial_properties.svh

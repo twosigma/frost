@@ -1237,6 +1237,17 @@ package riscv_pkg;
   localparam int unsigned MhpmeventSinhBit = 61;
   localparam int unsigned MhpmeventUinhBit = 60;
   localparam int unsigned MhpmeventSelectBits = 56;
+  // With PERF_COUNTERS, an event field of MhpmeventPerfBase + i selects
+  // profiling counter i's per-cycle event on any of mhpmcounter3..10
+  // (cpu_ooo/perf/README.md, "Profiling events on the HPM counters"). Only
+  // events that add 0 or 1 per cycle are selectable: bit i of
+  // PerfHpmEventSelectable. Reserved and always-zero indices, the occupancy
+  // and miss-cycle sums (67-73, 119, 120, 131) and the L1D access, hit and
+  // hit-under-miss counts (110, 111, 122), which can add 2 or 3 per cycle,
+  // are not, nor are the L2 write-back and DMA counters (134-140); their
+  // codes select zero like any other unsupported value.
+  localparam int unsigned MhpmeventPerfBase = 32'h100;
+  localparam logic [255:0] PerfHpmEventSelectable = 256'h7f27f3efff5fff0079ff3ffffffffcfff;
   // Implemented HPM counters 3..HpmCounterLast; counter-enable and inhibit
   // masks are HpmCounterLast+1 bits wide.
   localparam int unsigned HpmCounterLast = 10;
@@ -1318,6 +1329,19 @@ package riscv_pkg;
   localparam bit [11:0] CsrSie = 12'h104;  // Supervisor interrupt enable (mie view)
   localparam bit [11:0] CsrStvec = 12'h105;  // Supervisor trap vector base
   localparam bit [11:0] CsrScounteren = 12'h106;  // U-mode counter enable below S
+  // Smstateen/Ssstateen v1.0, RV64 without H.
+  localparam bit [11:0] CsrMstateen0 = 12'h30C;
+  localparam bit [11:0] CsrMstateen1 = 12'h30D;
+  localparam bit [11:0] CsrMstateen2 = 12'h30E;
+  localparam bit [11:0] CsrMstateen3 = 12'h30F;
+  localparam bit [11:0] CsrSstateen0 = 12'h10C;
+  localparam bit [11:0] CsrSstateen1 = 12'h10D;
+  localparam bit [11:0] CsrSstateen2 = 12'h10E;
+  localparam bit [11:0] CsrSstateen3 = 12'h10F;
+  // SE0, ENVCFG, CSRIND, AIA and IMSIC; other bits are read-only zero.
+  localparam bit [63:0] Mstateen0Mask = 64'hDC00_0000_0000_0000;
+  localparam bit [63:0] MstateenMask = 64'h8000_0000_0000_0000;
+
   localparam bit [11:0] CsrSenvcfg = 12'h10A;  // Supervisor environment configuration
   localparam bit [11:0] CsrSscratch = 12'h140;  // Supervisor scratch register
   localparam bit [11:0] CsrSepc = 12'h141;  // Supervisor exception PC
@@ -2282,9 +2306,9 @@ package riscv_pkg;
   typedef struct packed {
     logic [XLEN-1:0] program_counter;
     instr_t instruction;
-    // Bubble marker: id_stage treats instruction as NOP. Also consumed by
-    // frontend_validity_tracker for slot 1. Separate from instruction data
-    // for timing.
+    // Packet validity: when set, every other field is unspecified. ID selects
+    // NOP and ignores status; PD redirect/history and frontend_validity_tracker
+    // qualify payload with this bit. Only this packet control needs reset.
     logic inject_nop;
     // Original instruction size before RVC decompression.
     logic is_compressed;
@@ -2466,6 +2490,40 @@ package riscv_pkg;
     // vector memory table is full
     logic is_vmem;
   } id_dispatch_ctrl_t;
+
+  // Instruction-only vector exception classes used by the equivalence checks.
+  // Dispatch samples vill, LMUL legality and vstart from the current state.
+  // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
+  function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
+                                                         input logic vector_enabled);
+    logic arithmetic, extract_int, extract_fp, restart_forbidden;
+    arithmetic = (d.instruction_operation == riscv_pkg::VARITH) ||
+        (d.instruction_operation == riscv_pkg::VARITH_X) ||
+        (vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_F) ||
+                            (d.instruction_operation == riscv_pkg::VARITH_C)));
+    extract_int = d.instruction_operation == riscv_pkg::VTOX;
+    extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
+    restart_forbidden =
+        (arithmetic && !(vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_C) ||
+          ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
+         !((d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27) ||
+           ((d.insn_bits[14:12] == 3'b110 ||
+             (vector_enabled && d.insn_bits[14:12] == 3'b101)) &&
+            d.insn_bits[31:26] == 6'h10))) ||
+        (extract_int && d.insn_bits[19:15] != 0);
+    vector_exception_checks = {
+      restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
+    } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
+  endfunction
+
+  // Only restart eligibility needs instruction-bit classification before the
+  // queue. The vill and arithmetic classes use the registered operation.
+  function automatic logic vector_restart_forbidden(input from_id_to_ex_t d,
+                                                    input logic vector_enabled);
+    logic [2:0] checks;
+    checks = vector_exception_checks(d, vector_enabled);
+    vector_restart_forbidden = checks[2];
+  endfunction
 
   // Control-flow feedback consumed by the front-end.
   typedef struct packed {
@@ -3359,7 +3417,7 @@ package riscv_pkg;
     logic slot2_pred_taken;  // Slot-2 BTB predicted-taken accepted (the 1-bubble redirect)
   } if_width_events_t;
 
-  // Integer arithmetic served by the element sequencer in vec_int_exec.
+  // Instruction forms served by the auxiliary integer executor, vec_int_exec.
   // Width, register-group, overlap and vstart rules are checked separately.
   function automatic logic vector_int_extra_ok(input logic [31:0] insn);
     logic [5:0] f6;
@@ -3521,6 +3579,10 @@ package riscv_pkg;
   // widths, register groups and overlaps are checked against vtype by
   // vector_fp_illegal.
   function automatic logic vector_fp_ok(input logic [31:0] insn);
+    localparam logic [63:0] CommonOps = 64'hf155ff111b000755;
+    localparam logic [63:0] ReductionOps = 64'h000a0000000000aa;
+    localparam logic [63:0] ScalarOps = 64'h00000082a000c000;
+    localparam logic [31:0] ConversionOps = 32'h00ffdfcf;
     logic [5:0] f6;
     logic vf, vv, vm;
     logic [4:0] sub;
@@ -3529,26 +3591,12 @@ package riscv_pkg;
     vv = insn[14:12] == 1;
     vm = insn[25];
     sub = insn[19:15];
-    vector_fp_ok = 1'b0;
-    if (vf || vv) begin
-      case (f6)
-        6'h00, 6'h02, 6'h04, 6'h06, 6'h08, 6'h09, 6'h0a, 6'h18, 6'h19, 6'h1b, 6'h1c, 6'h20, 6'h24,
-        6'h28, 6'h29, 6'h2a, 6'h2b, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h30, 6'h32, 6'h34, 6'h36,
-        6'h38, 6'h3c, 6'h3d, 6'h3e, 6'h3f:
-        vector_fp_ok = 1'b1;
-        6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33: vector_fp_ok = vv;
-        6'h0e, 6'h0f, 6'h1d, 6'h1f, 6'h21, 6'h27: vector_fp_ok = vf;
-        6'h10: vector_fp_ok = vm && (vf ? insn[24:20] == 0 : sub == 0);
-        6'h17: vector_fp_ok = vf && (!vm || insn[24:20] == 0);
-        6'h12:
-        vector_fp_ok = vv && (sub == 0 || sub == 1 || sub == 2 || sub == 3 || sub == 6 ||
-            sub == 7 || sub == 8 || sub == 9 || sub == 10 || sub == 11 || sub == 12 ||
-            sub == 14 || sub == 15 || sub == 16 || sub == 17 || sub == 18 || sub == 19 ||
-            sub == 20 || sub == 21 || sub == 22 || sub == 23);
-        6'h13: vector_fp_ok = vv && (sub == 0 || sub == 4 || sub == 5 || sub == 16);
-        default: ;
-      endcase
-    end
+    vector_fp_ok = ((vf || vv) && CommonOps[f6]) || (vv && ReductionOps[f6]) ||
+        (vf && ScalarOps[f6]) ||
+        ((vf || vv) && f6 == 6'h10 && vm && (vf ? insn[24:20] == 0 : sub == 0)) ||
+        (vf && f6 == 6'h17 && (!vm || insn[24:20] == 0)) ||
+        (vv && f6 == 6'h12 && ConversionOps[sub]) ||
+        (vv && f6 == 6'h13 && (sub == 0 || sub == 4 || sub == 5 || sub == 16));
   endfunction
 
   // Geometry of an accepted FP instruction: FP element widths of 16 to 64
@@ -3807,7 +3855,9 @@ package riscv_pkg;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VTOX/VTOF complete off-head; OP-VE bounds and memory use head service.
+      // VARITH_C, VLOAD and VSTORE complete from the vector unit at the ROB
+      // head; VTOX and VTOF complete in its off-head path. VARITH_F captures
+      // its scalar operand through FP_RS (above).
       JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
 
       default: get_rs_type = RS_INT;  // Default fallback

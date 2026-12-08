@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[home_forward_next_equiv_bmc_xilinx]": {
+    "seconds": 1.4,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
+    "seconds": 86.02,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 601681920,
+    "observations": [
+      {
+        "seconds": 25.01,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 51.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 532140032,
+        "as_run_allowance_seconds": 2400,
+        "run": "v1-formal-018"
+      },
+      {
+        "seconds": 74.607,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
+  }
+}

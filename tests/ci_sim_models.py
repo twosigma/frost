@@ -25,14 +25,20 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 STORE = ROOT / ".ci-sim-models"
+DOWNLOAD_TIMEOUT_SECONDS = 40
+DOWNLOAD_RETRY_DELAYS = (5, 10)
+DOWNLOAD_WORKERS = 2
 DDR_PARAMETERS = ("DDR_MODEL_LATENCY", "DDR_MODEL_LATENCY_JITTER", "DDR_MODEL_REORDER")
 SOURCE_SUFFIXES = (
     ".sv",
@@ -397,6 +403,41 @@ def build_bundle(models: list[dict], output: Path) -> None:
             build(model["config"], directory)
 
 
+def download(artifact: str) -> None:
+    """Retry failed or stalled transfers without reusing partially extracted files."""
+    attempts = len(DOWNLOAD_RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        print(
+            f"{artifact}: download attempt {attempt + 1}/{attempts} "
+            f"(timeout {DOWNLOAD_TIMEOUT_SECONDS}s)",
+            flush=True,
+        )
+        try:
+            with TemporaryDirectory(dir=STORE) as directory:
+                subprocess.run(
+                    [
+                        "gh",
+                        "run",
+                        "download",
+                        os.environ["GITHUB_RUN_ID"],
+                        "--name",
+                        artifact,
+                        "--dir",
+                        directory,
+                    ],
+                    check=True,
+                    timeout=DOWNLOAD_TIMEOUT_SECONDS,
+                )
+                shutil.copytree(directory, STORE, dirs_exist_ok=True)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if attempt == attempts - 1:
+                raise
+            delay = DOWNLOAD_RETRY_DELAYS[attempt]
+            print(f"{artifact}: {error}; retrying in {delay}s", flush=True)
+            time.sleep(delay)
+
+
 def receive(request: dict) -> None:
     """Download this job's exact bundles from the run and check their scope."""
     if (
@@ -406,21 +447,10 @@ def receive(request: dict) -> None:
     ):
         raise ValueError(f"missing simulator selection: {request!r}")
     STORE.mkdir(exist_ok=True)
-    for artifact in request.get("artifacts", []):
-        subprocess.run(
-            [
-                "gh",
-                "run",
-                "download",
-                os.environ["GITHUB_RUN_ID"],
-                "--name",
-                artifact,
-                "--dir",
-                str(STORE),
-            ],
-            check=True,
-            timeout=600,
-        )
+    # Bundles contain disjoint model directories, so two transfers can finish
+    # independently while keeping the per-artifact retry allowance unchanged.
+    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as workers:
+        list(workers.map(download, request.get("artifacts", [])))
     for key in request["shared"]:
         directory = STORE / key
         record = json.loads((directory / "manifest.json").read_text())

@@ -122,10 +122,13 @@ async def ordered_ownership(dut: Any) -> None:
             assert int(dut.o_allocate_id.value) == tail
             assert int(dut.o_busy.value) == bool(live)
             mask = 0
+            rw_mask = 0
             for owner in owners:
                 if owner is not None:
                     mask |= owner["wr"]
+                    rw_mask |= owner["rw"]
             assert int(dut.o_wr_mask.value) == mask
+            assert int(dut.o_rw_mask.value) == rw_mask
             forward_mask = 0
             for k, candidate in enumerate(owners):
                 if (

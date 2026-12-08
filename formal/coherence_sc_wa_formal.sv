@@ -46,6 +46,7 @@ module coherence_sc_wa_formal #(
     input logic [ADDR_BITS-1:0] i_res_addr,
     input logic [2:0] i_res_size,
     input logic i_cut_admit_ready,
+    input logic i_cut_admit_clean,
     input logic i_cut_inval_done,
     input logic i_dma_req,
     input logic i_dma_write,
@@ -106,7 +107,7 @@ module coherence_sc_wa_formal #(
   logic [7:0] c_store_mask, c_atomic_write_mask;
   logic c_atomic_protected_extra;
   logic [2:0] c_sc_size, c_res_size;
-  logic c_sc_result_ready, c_cut_admit_ready, c_cut_inval_done;
+  logic c_sc_result_ready, c_cut_admit_ready, c_cut_admit_clean, c_cut_inval_done;
   logic c_dma_req, c_dma_write, c_dma_g_ready, c_dma_c_valid, c_dma_u_ready;
   logic [ADDR_BITS-1:5] c_dma_sector;
   logic c_mem_req_ready, c_mem_resp_valid, c_mem_resp_write;
@@ -128,6 +129,7 @@ module coherence_sc_wa_formal #(
     assign c_res_valid = i_res_valid;
     assign c_res_size = i_res_size;
     assign c_cut_admit_ready = i_cut_admit_ready;
+    assign c_cut_admit_clean = i_cut_admit_clean;
     assign c_cut_inval_done = i_cut_inval_done;
     assign c_dma_req = i_dma_req;
     assign c_dma_write = i_dma_write;
@@ -149,7 +151,7 @@ module coherence_sc_wa_formal #(
     wire [5:0] dma_overlap = 6'd10 + 6'(LINK_STAGES);
     wire [5:0] case1_rel = 6'(LINK_STAGES);
     wire [5:0] case2_rel = 6'd5 + 6'(LINK_STAGES);
-    wire [5:0] case3_rel = 6'd18 + 6'(5 * LINK_STAGES);
+    wire [5:0] case3_rel = 6'd17 + 6'(5 * LINK_STAGES);
 
     always_ff @(posedge i_clk) begin
       if (rst) begin
@@ -188,6 +190,15 @@ module coherence_sc_wa_formal #(
               default: ;
             endcase
           end
+          3'd5: begin
+            cover_wait_q <= cover_wait_q + 6'd1;
+            case (cover_step_q)
+              4'd0: if (ordinary_store_ok) cover_step_q <= 4'd1;
+              4'd1: if (dma_phase_q == DmaHoldC && cover_idle) cover_step_q <= 4'd2;
+              4'd2: if (sc_fire) cover_step_q <= 4'd3;
+              default: ;
+            endcase
+          end
           default: begin
             case (cover_step_q)
               4'd0: if (ordinary_store_ok) cover_step_q <= 4'd1;
@@ -216,6 +227,7 @@ module coherence_sc_wa_formal #(
       c_res_valid = 1'b0;
       c_res_size = 3'd3;
       c_cut_admit_ready = 1'b1;
+      c_cut_admit_clean = 1'b0;
       c_cut_inval_done = 1'b1;
       c_dma_req = 1'b0;
       c_dma_write = 1'b0;
@@ -286,6 +298,36 @@ module coherence_sc_wa_formal #(
             end
           endcase
         end
+        3'd5: begin
+          c_mem_req_ready = !cover_wait_q[0];
+          c_dma_g_ready = !cover_wait_q[0];
+          c_dma_u_ready = !cover_wait_q[0];
+          c_sc_result_ready = !cover_wait_q[0];
+          case (cover_step_q)
+            4'd0: begin
+              c_store_req = cover_idle;
+              c_cpu_addr  = 8'h40;
+            end
+            4'd1: begin
+              c_dma_req = cover_idle && dma_phase_q == DmaIdle;
+              c_dma_write = 1'b1;
+              c_dma_sector = 3'd2;
+              c_dma_c_valid = 1'b0;
+            end
+            4'd2: begin
+              c_dma_c_valid = 1'b0;
+              c_sc_req = o_sc_ready;
+              c_sc_addr = 8'h00;
+              c_res_valid = 1'b1;
+              c_res_addr = 8'h00;
+            end
+            default: begin
+              c_dma_c_valid = 1'b0;
+              c_res_valid = 1'b1;
+              c_res_addr = 8'h00;
+            end
+          endcase
+        end
         default: begin
           case (cover_step_q)
             4'd0: begin
@@ -295,17 +337,18 @@ module coherence_sc_wa_formal #(
             4'd1: begin
               c_dma_req = cover_idle && dma_phase_q == DmaIdle;
               c_dma_write = 1'b0;
-              c_dma_sector = 3'd4;
+              // Sector six collides with zero in the hashed two-set home.
+              c_dma_sector = 3'd6;
             end
             4'd2: begin
               c_sc_req = dma_phase_q == DmaIdle && cover_idle;
-              c_sc_addr = 8'h80;
+              c_sc_addr = 8'hc0;
               c_res_valid = 1'b1;
-              c_res_addr = 8'h80;
+              c_res_addr = 8'hc0;
             end
             default: begin
               c_res_valid = 1'b1;
-              c_res_addr  = 8'h80;
+              c_res_addr  = 8'hc0;
             end
           endcase
         end
@@ -493,7 +536,7 @@ module coherence_sc_wa_formal #(
       .o_cut_hold(),
       .o_cut_admit_valid(),
       .i_cut_admit_ready(c_cut_admit_ready),
-      .i_cut_admit_clean(1'b0),
+      .i_cut_admit_clean(c_cut_admit_clean),
       .o_cut_address(),
       .o_cut_inval_valid(),
       .i_cut_inval_done(c_cut_inval_done),
@@ -730,6 +773,9 @@ module coherence_sc_wa_formal #(
       .i_d_valid(home_d_valid),
       .o_d_ready(home_d_ready),
       .i_d(home_d),
+      .i_fast_valid(1'b0),
+      .o_fast_ready(),
+      .i_fast_d('0),
       .o_p_valid(home_p_valid),
       .i_p_ready(home_p_ready),
       .o_p(home_p),
@@ -860,6 +906,9 @@ module coherence_sc_wa_formal #(
       home_r_valid && home.fill_r_ready[0] && !home_r_obs.error && home_r_obs.data_valid;
 
   logic sc_wa_ordinary_seen_q, sc_wa_absorbed_seen_q, snapshot_probe_seen_q;
+  logic dma_write_probe_seen_q, backpressure_seen_q;
+  coh_p_t l1d_p_pkt;
+  assign l1d_p_pkt = l1d_p;
   logic sc_same_put_token_seen_q, sc_put_blocked_seen_q, fill_recall_seen_q;
 
   wire ep0_send_d = hart.gen_request[0].request.send_d_phase;
@@ -876,8 +925,10 @@ module coherence_sc_wa_formal #(
   wire [3:0] eng_opcode = home.engine_opcode[0];
   wire [3:0] eng_phase = home.gen_engine[0].service.phase_q;
   wire [2:0] eng_probe_phase = home.gen_engine[0].service.probe_phase_q;
+  wire eng_done = home.gen_engine[0].service.result_taken_q;
+  wire eng_serving = !eng_idle && !eng_done;
 
-  wire engine_sc_live = !eng_idle &&
+  wire engine_sc_live = eng_serving &&
       eng_opcode == coherence_pkg::StoreConditional &&
       !home.gen_engine[0].service.failed_q && !home.gen_engine[0].service.error_q;
   wire engine_sc_service = engine_sc_live &&
@@ -1118,6 +1169,11 @@ module coherence_sc_wa_formal #(
   assign ep0_grant_pkt = hart.gen_request[0].request.grant_q;
   assign ep0_comp_pkt = hart.gen_request[0].request.completion_q;
 
+  // The two-set home hashes the low tag bit into its one index bit.
+  function automatic logic home_row(input logic [AddrWidth-1:0] addr);
+    home_row = addr[6] ^ addr[7];
+  endfunction
+
   function automatic logic home_block_resident(
       input logic [2:0] arr_phase,
       input logic [26:0] ent0,
@@ -1125,7 +1181,7 @@ module coherence_sc_wa_formal #(
       input logic [AddrWidth-1:0] addr
   );
     logic [26:0] ent;
-    ent = addr[6] ? ent1 : ent0;
+    ent = home_row(addr) ? ent1 : ent0;
     home_block_resident = arr_phase != ArrInit && ent[26:25] != 2'b00 &&
         ent[24:0] == addr[AddrWidth-1:7];
   endfunction
@@ -1558,6 +1614,15 @@ module coherence_sc_wa_formal #(
     if (home.array.token_onehot_q != (4'b0001 << home.array.token_q)) inv_home_arr_ok = 1'b0;
     if (home.array.read_open_q != 3'b000 || home.array.i_req_spec) inv_home_arr_ok = 1'b0;
     if (home.array.o_read_valid != home.array.read_valid_q[2]) inv_home_arr_ok = 1'b0;
+    // The per-token registered read valid (the engine's data valid) follows
+    // the token pipeline: the stage before the output carries its token's
+    // one-hot, and the output stage's valid is o_read_valid for o_read_token.
+    if (home.array.read_valid_q[1] &&
+        home.array.read_token_onehot_q != (4'b0001 << home.array.read_token_q[1]))
+      inv_home_arr_ok = 1'b0;
+    if (home.array.read_valid_onehot_q !=
+        (home.array.o_read_valid ? (4'b0001 << home.array.o_read_token) : 4'b0000))
+      inv_home_arr_ok = 1'b0;
     if (home.array.phase_q == ArrInit || home.array.phase_q == ArrInitDrain ||
         home.array.phase_q == ArrIdle) begin
       if (tag_cnt != 0) inv_home_arr_ok = 1'b0;
@@ -1584,7 +1649,7 @@ module coherence_sc_wa_formal #(
       if (home.array_way != 1'b0 ||
           home.array_hit != (h_ent[26:25] != 2'b00 && h_ent[24:0] == home.array.tag_q) ||
           home.array_state != h_ent[26:25] ||
-          home.array_addr != {h_ent[24:0], home.array.set_q, 6'b0} ||
+          home.array_addr != {h_ent[24:0], home.array.set_q ^ h_ent[0], 6'b0} ||
           (home.array_hit && !home.array_available) ||
           (!home.array_hit && home.array_available && home.array_exclude[0]))
         inv_home_arr_ok = 1'b0;
@@ -1625,30 +1690,30 @@ module coherence_sc_wa_formal #(
     if (home.array.phase_q == ArrSelect || home.array.phase_q == ArrReply) begin
       if (home.wb_block_q[0] !=
               (home.wb_addr_q[0][AddrWidth-1:6] == home.array_query[AddrWidth-1:6]) ||
-          home.wb_set_q[0] != (home.wb_addr_q[0][6] == home.array_query[6]) ||
+          home.wb_set_q[0] != (home_row(home.wb_addr_q[0]) == home_row(home.array_query)) ||
           home.fill_block_q[0] !=
               (home.fill_addr_q[0][AddrWidth-1:6] == home.array_query[AddrWidth-1:6]) ||
           home.fill_old_block_q[0] !=
               (home.fill_old_addr_q[0][AddrWidth-1:6] == home.array_query[AddrWidth-1:6]) ||
-          home.fill_set_q[0] != (home.fill_addr_q[0][6] == home.array_query[6]))
+          home.fill_set_q[0] != (home_row(home.fill_addr_q[0]) == home_row(home.array_query)))
         inv_home_cmp_ok = 1'b0;
       for (int p = 0; p < 2; p++) begin
         if (!home.put_accepted_q[p] &&
             (home.put_sector_q[p] !=
                 (home_put_pkt[p].addr[AddrWidth-1:5] == home.decision_addr[AddrWidth-1:5]) ||
-             home.put_set_q[p] != (home_put_pkt[p].addr[6] == home.array_query[6])))
+             home.put_set_q[p] != (home_row(home_put_pkt[p].addr) == home_row(home.array_query))))
           inv_home_cmp_ok = 1'b0;
         if (home.put_accepted_q[p] &&
             (!home.put_busy_q[p] || home.put_phase_q[p] != PutLookup ||
              home.held_put_sector_q !=
                 (home_put_pkt[p].addr[AddrWidth-1:5] == home.decision_addr[AddrWidth-1:5]) ||
-             home.held_put_set_q != (home_put_pkt[p].addr[6] == home.array_query[6])))
+             home.held_put_set_q != (home_row(home_put_pkt[p].addr) == home_row(home.array_query))))
           inv_home_cmp_ok = 1'b0;
       end
       for (int slot = 0; slot < 2; slot++) begin
         if (home.completions.pin_valid_q[slot] &&
             home.completions.query_set_q[slot] !=
-                (home.completions.work_address[slot][6] == home.array_query[6]))
+                (home_row(home.completions.work_address[slot]) == home_row(home.array_query)))
           inv_home_cmp_ok = 1'b0;
       end
     end
@@ -1664,16 +1729,17 @@ module coherence_sc_wa_formal #(
           inv_home_cmp_ok = 1'b0;
       end
       if (!home.engine_accepted_q[0] &&
-          (home.engine_set_q[0] != (eng_addr[6] == home.array_query[6]) ||
+          (home.engine_set_q[0] != (home_row(eng_addr) == home_row(home.array_query)) ||
            home.engine_tag_q[0][0] != (eng_addr[AddrWidth-1:7] == home.array_tags[0])))
         inv_home_cmp_ok = 1'b0;
       if (home.engine_accepted_q[0] &&
           (eng_idle ||
-           home.work_set_q != (eng_addr[6] == home.array_query[6]) ||
+           home.work_set_q != (home_row(eng_addr) == home_row(home.array_query)) ||
            home.work_tag_q[0] != (eng_addr[AddrWidth-1:7] == home.array_tags[0])))
         inv_home_cmp_ok = 1'b0;
       if (home.put_selected_q &&
-          (home.held_put_set_q != (home.selected_put_q.addr[6] == home.array_query[6]) ||
+          (home.held_put_set_q !=
+              (home_row(home.selected_put_q.addr) == home_row(home.array_query)) ||
            home.held_put_tag_q[0] !=
                (home.selected_put_q.addr[AddrWidth-1:7] == home.array_tags[0])))
         inv_home_cmp_ok = 1'b0;
@@ -1745,7 +1811,7 @@ module coherence_sc_wa_formal #(
           !(home.fill_phase_q[0] == FillInstallWait || home.fill_phase_q[0] == FillReady))
         inv_home_fill_ok = 1'b0;
       if (home.fill_victim_q[0] &&
-          (home.fill_old_addr_q[0][6] != home.fill_addr_q[0][6] ||
+          (home_row(home.fill_old_addr_q[0]) != home_row(home.fill_addr_q[0]) ||
            home.fill_old_addr_q[0][AddrWidth-1:6] == home.fill_addr_q[0][AddrWidth-1:6]))
         inv_home_fill_ok = 1'b0;
       if (home.fill_phase_q[0] == FillRecall || home.fill_phase_q[0] == FillDetach) begin
@@ -1765,7 +1831,7 @@ module coherence_sc_wa_formal #(
         inv_home_fill_ok = 1'b0;
       if (home.fill_phase_q[0] == FillInvalidateWait ||
           home.fill_phase_q[0] == FillMemory || home.fill_phase_q[0] == FillInstall) begin
-        if ((home.fill_addr_q[0][6] ? home_tag_ent1[26:25] : home_tag_ent0[26:25]) != 2'b00)
+        if ((home_row(home.fill_addr_q[0]) ? home_tag_ent1[26:25] : home_tag_ent0[26:25]) != 2'b00)
           inv_home_fill_ok = 1'b0;
       end
       if (home.fill_phase_q[0] == FillInstallWait || home.fill_phase_q[0] == FillReady) begin
@@ -1961,7 +2027,7 @@ module coherence_sc_wa_formal #(
               hart.wb_addr[slot] == home_fill_ack.addr &&
               hart.gen_put[slot].put.absorb_tid_q == FillTid &&
               !wa_link_abs[slot]);
-        if (!eng_idle && eng_phase != EngLookup)
+        if (eng_serving && eng_phase != EngLookup)
           p_inv_eng_no_put_busy :
           assert (!(home.put_busy_q[slot] &&
               home_put_pkt[slot].addr[AddrWidth-1:5] == eng_addr[AddrWidth-1:5]));
@@ -2141,9 +2207,17 @@ module coherence_sc_wa_formal #(
     if (rst) begin
       snapshot_probe_seen_q <= 1'b0;
       fill_recall_seen_q <= 1'b0;
+      dma_write_probe_seen_q <= 1'b0;
+      backpressure_seen_q <= 1'b0;
     end else begin
       if (snapshot_probe_dirty) snapshot_probe_seen_q <= 1'b1;
       if (fill_recall_dirty_fire) fill_recall_seen_q <= 1'b1;
+      if (l1d_p_valid && l1d_p_ready &&
+          l1d_p_pkt.opcode == coherence_pkg::ProbeInvalidate)
+        dma_write_probe_seen_q <= 1'b1;
+      if ((mem_req_valid && !c_mem_req_ready) ||
+          (dma_g_hit && dma_phase_q == DmaWaitG && !c_dma_g_ready))
+        backpressure_seen_q <= 1'b1;
     end
     if (rst || !ep0_sc_live) begin
       sc_wa_ordinary_seen_q <= 1'b0;
@@ -2267,11 +2341,11 @@ module coherence_sc_wa_formal #(
           (!home.probe_arbiter.selected_q ||
            (home.probe_valid[home.probe_arbiter.selected_port_q] &&
             home.probe_out == home.probe_payload[home.probe_arbiter.selected_port_q])));
+      // The home presents the lowest offering engine's result, holding no
+      // selection.
       p_inv_arb_result :
-      assert (home.result_arbiter.selected_ports_q ==
-              (home.result_arbiter.selected_q ? 1'b1 : 1'b0) &&
-          (!home.result_arbiter.selected_q ||
-           (home.engine_result[0] && home.result == home.engine_result_payload[0])));
+      assert (home.result_valid == home.engine_result[0] &&
+          (!home.result_valid || home.result == home.engine_result_payload[0]));
       p_inv_arb_tag :
       assert (home.tag_arbiter.selected_ports_q ==
               (home.tag_arbiter.selected_q ?
@@ -2375,7 +2449,10 @@ module coherence_sc_wa_formal #(
           eng_probe_phase <= EngProbeAck && !home.gen_engine[0].service.error_q &&
           home.gen_engine[0].service.way_q == 1'b0 &&
           (!home.gen_engine[0].service.read_done_q || home.gen_engine[0].service.read_sent_q) &&
-          (!eng_idle || eng_probe_phase == EngProbeDone));
+          (!eng_idle || eng_probe_phase == EngProbeDone) &&
+          (!eng_done ||
+           (eng_phase == EngResult && eng_probe_phase == EngProbeDone &&
+            !home.engine_result[0] && home.completions.buffer_live_q[0])));
       if (home.gen_engine[0].service.quick_q && eng_phase == EngService)
         p_inv_eng_quick :
         assert (!home.gen_engine[0].service.needs_probe &&
@@ -2457,9 +2534,10 @@ module coherence_sc_wa_formal #(
             (!home_r_obs.absorbed ||
              (home_r_obs.data_valid && home_r_obs.opcode == coherence_pkg::ProbeData)));
       end
-      if (!eng_idle) begin
+      if (eng_serving) begin
         p_inv_engine_comp :
         assert (eng_tid < 6'd2 &&
+            home.completions.result_match_q[0] &&
             home.completions.live[eng_tid[0]] &&
             home.completions.issued_q[eng_tid[0]] &&
             home.completions.buffer_owned_q[eng_tid[0]] &&
@@ -2535,7 +2613,7 @@ module coherence_sc_wa_formal #(
                    hart.atomic_addr_q[AddrWidth-1:5]));
             p_inv_remote_sc_no_probe :
             assert (
-              (eng_idle || eng_addr[AddrWidth-1:5] != hart.atomic_addr_q[AddrWidth-1:5]) &&
+              (!eng_serving || eng_addr[AddrWidth-1:5] != hart.atomic_addr_q[AddrWidth-1:5]) &&
               (!hart.probe_valid_q ||
                hart.probe_q.addr[AddrWidth-1:5] != hart.atomic_addr_q[AddrWidth-1:5]));
           end
@@ -2628,6 +2706,11 @@ module coherence_sc_wa_formal #(
       c_sc_grantm_other_put_token :
       cover ((home_g_is_sc_grantm || sc_ep0_grantm) && any_put_holds_token);
       c_fill_recall_before_sc : cover (sc_ep0_grantm && fill_recall_seen_q);
+      c_sc_grantm_after_dma_write_probe :
+      cover (sc_ep0_grantm && dma_phase_q != DmaIdle &&
+             dma_d_q.opcode == coherence_pkg::DMAWrite);
+      c_sc_grantm_with_backpressure :
+      cover (sc_ep0_grantm && backpressure_seen_q && dma_write_probe_seen_q);
     end
   end
 

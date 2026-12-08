@@ -35,6 +35,7 @@ module vec_fp_contexts_formal (
     o_allocate_id,
     o_busy,
     input logic [31:0] o_wr_mask,
+    input logic [31:0] o_rw_mask,
     input logic i_reserve,
     i_reserve_id,
     i_write,
@@ -70,15 +71,17 @@ module vec_fp_contexts_formal (
   logic expected_done, expected_id, expected_flags_valid;
   logic [4:0] expected_flags;
   logic conflict, serial_owner, ready, retire, retiring;
-  logic [31:0] write_union, forwarded;
+  logic [31:0] write_union, rw_union, forwarded;
   always_comb begin
     conflict = 1'b0;
     serial_owner = 1'b0;
     write_union = '0;
     forwarded = '0;
+    rw_union = '0;
     for (int k = 0; k < 2; k++) begin
       if (live[k]) begin
         write_union |= writes[k];
+        rw_union |= reads_writes[k];
       end
       if (live[k] && !(retiring && first_id == 1'(k))) begin
         if (i_forward[k] && finished[k] && overlapping[k]) forwarded |= writes[k];
@@ -102,7 +105,7 @@ module vec_fp_contexts_formal (
     if (past_valid) begin
       p_admission : assert (o_ready == ready && o_allocate_id == next_id);
       p_ownership : assert (valid_q == live && head_q == first_id && tail_q == next_id);
-      p_mask : assert (o_busy == (count != 0) && o_wr_mask == write_union);
+      p_mask : assert (o_busy == (count != 0) && o_wr_mask == write_union && o_rw_mask == rw_union);
       p_forward_mask : assert (o_forward_mask == forwarded);
       p_count : assert (count == 2'({1'b0, live[0]} + {1'b0, live[1]}));
       p_head_live : assert (count == 0 || live[first_id]);
@@ -121,7 +124,7 @@ module vec_fp_contexts_formal (
       end
       if ($past(i_rst)) begin
         p_reset :
-        assert (!o_busy && !o_done && !o_flags_valid && o_wr_mask == 0 &&
+        assert (!o_busy && !o_done && !o_flags_valid && o_wr_mask == 0 && o_rw_mask == 0 &&
             o_allocate_id == 0 && !valid_q && !head_q && !tail_q);
       end
     end

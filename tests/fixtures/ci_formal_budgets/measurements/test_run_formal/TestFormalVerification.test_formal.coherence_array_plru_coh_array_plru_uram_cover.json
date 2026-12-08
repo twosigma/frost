@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_plru_coh_array_plru_uram_cover]": {
+    "seconds": 13.15,
+    "source": "ci-46098319719"
+  }
+}

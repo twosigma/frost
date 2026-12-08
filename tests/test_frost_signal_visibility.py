@@ -333,6 +333,36 @@ def discover_frost_shared_helpers() -> tuple[tuple[Path, tuple[str, ...]], ...]:
     return _discover_frost_benches_and_helpers()[1]
 
 
+def forced_full_visibility_files() -> set[Path]:
+    """Find direct benches whose every registry configuration forces full VPI.
+
+    Imported helpers still need selective rules, even when a full-visibility
+    bench also uses them. Their callers may select another model configuration.
+    """
+    from test_run_cocotb import TEST_REGISTRY
+
+    configurations: dict[str, list[bool]] = {}
+    for config in TEST_REGISTRY.values():
+        if config.hdl_toplevel_module == "frost":
+            configurations.setdefault(config.python_test_module, []).append(
+                dict(config.extra_env).get("FROST_FULL_VISIBILITY") == "1"
+            )
+    candidates = {name for name, values in configurations.items() if all(values)}
+    sources = set(discover_frost_bench_files()) | {
+        path for path, _ in discover_frost_shared_helpers()
+    }
+    for path in sources:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                candidates.difference_update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                candidates.discard(node.module)
+                candidates.difference_update(
+                    f"{node.module}.{alias.name}" for alias in node.names
+                )
+    return {ROOT / "verif" / (name.replace(".", "/") + ".py") for name in candidates}
+
+
 def resolve_rtl_path(
     modules: dict[str, dict[str, object]], path: str, top: str = "frost"
 ) -> list[tuple[str, str]]:
@@ -1562,6 +1592,7 @@ def check_bench_paths_against_rules(
         (bf, None) for bf in bench_files
     ]
     targets.extend(shared_helpers)
+    full_visibility = forced_full_visibility_files()
 
     for bf, only_functions in targets:
         rel = bf.relative_to(ROOT) if bf.is_relative_to(ROOT) else bf
@@ -1590,7 +1621,7 @@ def check_bench_paths_against_rules(
             for mod, var in sorted(set(frost_leaves)):
                 if var == "<SCOPE>":
                     continue
-                if not covered(mod, var, written):
+                if bf not in full_visibility and not covered(mod, var, written):
                     uncovered.append(
                         f"{rel}:{lineno}: {path} "
                         f"(leaf {mod}.{var} requires "
@@ -1715,7 +1746,7 @@ def test_visibility_file_well_formed() -> None:
 
 
 def test_frost_benches_and_visibility_rules_resolve() -> None:
-    """Every frost bench DUT path must have a .vlt rule, and every rule must match RTL."""
+    """Resolve every path and require rules unless its bench forces full VPI."""
     modules = build_rtl_hierarchy()
     rules = parse_vlt_rules(VISIBILITY_FILE.read_text(encoding="utf-8"))
     dead = check_dead_rules(modules, rules)
@@ -1735,6 +1766,52 @@ def test_frost_benches_and_visibility_rules_resolve() -> None:
     assert not uncovered, (
         "unlisted DUT signals touched by frost benches:\n  " + "\n  ".join(uncovered)
     )
+
+
+def test_full_visibility_requires_every_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Removing either smoke's full-VPI override restores selective-rule checks."""
+    from dataclasses import replace
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    bench = ROOT / "verif/cocotb_tests/test_rvfi_memory.py"
+    assert bench in forced_full_visibility_files()
+    assert ROOT / "verif/cocotb_tests/test_real_program.py" not in (
+        forced_full_visibility_files()
+    )
+    for name in ("rvfi_memory", "rvfi_memory_l1i32"):
+        config = TEST_REGISTRY[name]
+        with monkeypatch.context() as patch:
+            patch.setitem(
+                TEST_REGISTRY,
+                name,
+                replace(
+                    config,
+                    extra_env=tuple(
+                        pair
+                        for pair in config.extra_env
+                        if pair[0] != "FROST_FULL_VISIBILITY"
+                    ),
+                ),
+            )
+            assert bench not in forced_full_visibility_files()
+            unresolved, uncovered = check_bench_paths_against_rules(
+                build_rtl_hierarchy(),
+                parse_vlt_rules(VISIBILITY_FILE.read_text()),
+                (bench,),
+            )
+            assert not unresolved
+            assert any("fetch_provider.i_line_resp_valid" in item for item in uncovered)
+    modules = dict(build_rtl_hierarchy())
+    provider = dict(modules["fetch_provider"])
+    idents = provider["idents"]
+    assert isinstance(idents, set)
+    provider["idents"] = idents - {"fill_busy_q"}
+    modules["fetch_provider"] = provider
+    unresolved, _ = check_bench_paths_against_rules(modules, [], (bench,))
+    assert any("fill_busy_q" in item for item in unresolved)
 
 
 def test_visibility_resolver_detects_missing_and_dead_rules() -> None:
@@ -2459,3 +2536,15 @@ def test_device_shield_stall_trips_the_shield_check(tmp_path: Path) -> None:
     ), output
     assert "interrupt shield waited" not in output, output
     assert "the external window store completed" not in output, output
+
+
+@pytest.mark.cocotb
+@pytest.mark.slow
+@pytest.mark.parametrize("phase", ("debug", "step"))
+def test_completion_owner_catches_dropped_dispatch(tmp_path: Path, phase: str) -> None:
+    """Debug execution and an unfinished step still require physical owners."""
+    returncode, output = _run_negative_probe(tmp_path, f"completion_owner_drop_{phase}")
+    assert returncode != 0, output
+    assert f"COMPLETION DROP {phase}:" in output, output
+    assert "p_live_incomplete_has_owner" in output, output
+    assert "cpu_ooo: completion owner missing tag=" in output, output

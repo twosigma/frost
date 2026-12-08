@@ -1,0 +1,81 @@
+{
+  "kernels": {
+    "copy_steady_h1": {
+      "address_window_cycles": [
+        241167,
+        1370450
+      ],
+      "counts": {
+        "A": 16384,
+        "C": 15671,
+        "H": 15671,
+        "I": 158120,
+        "L": 5801,
+        "S": 65541,
+        "confirmed_reports": 60320,
+        "demand_acquisitions": 11539,
+        "demand_miss_reports": 46551,
+        "hint_acquisitions": 4845,
+        "replacements": 942,
+        "same_page_replacements": 810
+      },
+      "hint_distance_sectors": {
+        "1": 2217,
+        "2": 1848,
+        "3": 555,
+        "4": 166,
+        "5": 47,
+        "6": 9,
+        "7": 3
+      },
+      "hint_lookup_to_acquire_cycles": {
+        "5": 4845
+      },
+      "next_source_before_destination_fraction": 0.9077035770968136,
+      "next_source_minus_destination_median": -92,
+      "probe_capture_to_response_cycles_sum": null,
+      "probe_capture_to_response_median": null,
+      "recall_probes": null
+    },
+    "copy_steady_h2": {
+      "address_window_cycles": [
+        1374930,
+        2513589
+      ],
+      "counts": {
+        "A": 16384,
+        "C": 15817,
+        "H": 15817,
+        "I": 155316,
+        "L": 6636,
+        "S": 65536,
+        "confirmed_reports": 61675,
+        "demand_acquisitions": 10699,
+        "demand_miss_reports": 46546,
+        "hint_acquisitions": 5685,
+        "replacements": 687,
+        "same_page_replacements": 557
+      },
+      "hint_distance_sectors": {
+        "1": 2596,
+        "2": 2253,
+        "3": 650,
+        "4": 153,
+        "5": 31,
+        "6": 1,
+        "7": 1
+      },
+      "hint_lookup_to_acquire_cycles": {
+        "5": 5685
+      },
+      "next_source_before_destination_fraction": 0.9572701745818581,
+      "next_source_minus_destination_median": -101,
+      "probe_capture_to_response_cycles_sum": null,
+      "probe_capture_to_response_median": null,
+      "recall_probes": null
+    }
+  },
+  "log_sha256": "fd98b1d905ef0124b7c08c9bd8d27f39b0fed7cade92f5cdfedd9605b5b9b00d",
+  "rule_violation_count": 0,
+  "rule_violations": []
+}

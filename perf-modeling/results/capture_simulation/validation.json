@@ -1,0 +1,174 @@
+{
+  "home-v2": {
+    "result": 0,
+    "log_sha256": "8457463914971fb5ed918504392fe3d1e5c409190c106c374907b1c23527b417"
+  },
+  "aggregator-v1": {
+    "result": 0,
+    "log_sha256": "5c120c151335493f626dbe227fa08e5c3f25d29d40ba94ce8706150b54142411"
+  },
+  "proof-audit": {
+    "result": 0,
+    "log_sha256": "7a4f45d15baa90fe6c7b53b92e2d9c47f06534bd2f82843500afe770829521d7"
+  },
+  "targeted-v2": {
+    "result": 0,
+    "log_sha256": "de0483331b60d8c30b71a087b5888f125d4c68b9e5373dc1aabe6c955b75ea21"
+  },
+  "lint-final": {
+    "result": 0,
+    "log_sha256": "08f16619fa9e7c0a22327f6f66c4eaa4c24fbb95c5d07a555697310e00598015"
+  },
+  "builds-v1": {
+    "result": 0,
+    "log_sha256": "b25b930cdc57735d7859186e5d216fe81788397f2d3d3b346f81175b550d5c21"
+  },
+  "ratchet-final": {
+    "result": 0,
+    "log_sha256": "44091516c6f7d278c9900d796163d45f95d1ad1819370ffeeaf887bc704f2e38"
+  },
+  "model-fast-final": {
+    "result": 0,
+    "log_sha256": "149e983c325e1215d8fe411fd58fb9c0fa38bc5dfa119c4a6a92d44ee61e3e10"
+  },
+  "instructions": {
+    "result": 0,
+    "log_sha256": "bfc23fd000d2cdd895bad620f26f92edea97f3c4758711d288bdc8c958337dde",
+    "trace_git_metadata": "unknown",
+    "source_parent": "cf4736435afcb4bbb718c3b8666f2e81b4126686",
+    "verified_source_files": 663,
+    "program_source_equivalence": "Saved ELF loaded bytes and segments match the current source build",
+    "source_inventory_sha256": "868222d430ad2fdff96b79577a1c8de0329f35027fea3e2b190aba51512dc636",
+    "instructions": 43019,
+    "ddr_load_store_instructions": 16384,
+    "payload_bytes": 65536,
+    "source_sha256": "dc49857c88fae2f2bed0e738735943f002f866a497e28a9d2b928ce1d1776e0c",
+    "artifacts": {
+      "copy_pair_instructions.jsonl.gz": "edb8c56fc7a98153cbc3f363365dfb1903f869ec8211ad99ff1f8e9ea80227c6",
+      "copy_pair.jsonl": "e6d7438e291d8f99a75026dba722836263436577f97bfb8fea17c89b0cd61e7b",
+      "copy_pair.elf": "3827d2fd539c081dac71037fdb170a945be9c9c471c80003256025f4f48fe3d2",
+      "copy_pair.S": "e732ae55b9270b46328a4ddeddebc71f2291e4a47e49acf52e387fc13eec9046",
+      "copy_pair.sha256": "db7162f1e1d92d24dda9236e0c3f442f2d0b75b95a3b551695388007b08b828a"
+    }
+  },
+  "fast-suite": {
+    "full_run_exit_code": 1,
+    "full_run_passed": 5092,
+    "skipped": 3,
+    "resolved_test": "tests/test_vector_perf.py::test_checked_in_exceptions_only_shrink",
+    "base_commit": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051",
+    "unchanged_policy_verified": true,
+    "rerun_exit_code": 0,
+    "unresolved_failures": 0,
+    "result": 0,
+    "full_run_log_sha256": "c972b68a7b5ea75dac1e71fd9790cce39accdd2271c8a54301c1c4a7d8bb82dc",
+    "rerun_log_sha256": "44091516c6f7d278c9900d796163d45f95d1ad1819370ffeeaf887bc704f2e38"
+  },
+  "revision3": {
+    "targeted": {
+      "result": 0,
+      "log_sha256": "6f34b359ac50015393ded0295c536cbb074d00fd397d3d01659d8a1f75238eac",
+      "passed": 92
+    },
+    "programs": {
+      "result": 0,
+      "log_sha256": "de33516d42d0cc11a753ecb472c75effae4bba2a6bf0b8dfd8f103a667a646bf"
+    },
+    "model-fast": {
+      "result": 0,
+      "log_sha256": "e8b12eb9c14e20ba6d6f42d6a6564099a0106363b2d2c716df325fb3a6e8b6f6",
+      "passed": 2
+    },
+    "lint": {
+      "result": 0,
+      "log_sha256": "a777297748d96cf3ad93c92773584030e5c363652ffea46c473ebec716acc18d"
+    },
+    "fast": {
+      "result": 0,
+      "log_sha256": "56e0a1dba0e521616437df801ae5e0a9a32775261513066bf357a8936c83cf04",
+      "passed": 5101,
+      "history_base": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051"
+    },
+    "procedure": {
+      "result": 0,
+      "log_sha256": "b5049fc0881afc94afa665d40c8e9528941414b2c3e66c44f1306951a367f1e1",
+      "evidence": {
+        "result": 0,
+        "bash_blocks": 5,
+        "mapping_cases": 10,
+        "session_cases": 6,
+        "procedure_sha256": "56950c4dfc9bb3f1ff71e2f227a9598284b57bc7cd77d5130b0eb38e54ff0842"
+      }
+    },
+    "instructions": {
+      "result": 0,
+      "log_sha256": "bfc23fd000d2cdd895bad620f26f92edea97f3c4758711d288bdc8c958337dde"
+    },
+    "periodic-gates": {
+      "result": 0,
+      "log_sha256": "12f4049a5031a23df451ad49052fc38bf4dfb5d50fa93f771203c8315c70dc0a"
+    },
+    "unchanged_default_equivalence": {
+      "result": 0,
+      "contracts": 15,
+      "report_sha256": "5574ddfaf6e8b3e9f098941e512c6bdb113cc949157ab138a2e4584121edaf01",
+      "rtl_unchanged_since": "cf4736435afcb4bbb718c3b8666f2e81b4126686"
+    }
+  },
+  "revision3_initial_formatting": {
+    "result": 1,
+    "log_sha256": "a0cfa390c10065bb693c3d08673f07e17db38de685d39d5782bd122c8c67b374",
+    "resolved_by": "revision3.lint"
+  },
+  "revision4": {
+    "format": {
+      "result": 0,
+      "log_sha256": "23ef92cc1f52a03c7f9ee78fddb36bbe3b45f8a54734f56f281267c627607de8"
+    },
+    "lint": {
+      "result": 0,
+      "log_sha256": "e862afe825e0fe5beb7932ea352989f96a2f29f32918a9de8604e2b69ac0ac1f"
+    },
+    "targeted": {
+      "result": 0,
+      "log_sha256": "fef2916eecd9863a447f01462398edefde141e3c23bf850d4f0bbbdc98ff27cc",
+      "passed": 98
+    },
+    "procedure": {
+      "result": 0,
+      "log_sha256": "b5049fc0881afc94afa665d40c8e9528941414b2c3e66c44f1306951a367f1e1",
+      "evidence": {
+        "result": 0,
+        "bash_blocks": 5,
+        "mapping_cases": 10,
+        "session_cases": 6,
+        "procedure_sha256": "9b51218deea0ea4625d9f794d9ae76346cca43246163c9492ff5ef048c2c5a39"
+      }
+    },
+    "model-fast": {
+      "result": 0,
+      "log_sha256": "fa9cd0e25dcc1e230610463c80c04cc48c6c326debe3521403b94a8e7f25f4ae",
+      "passed": 2
+    },
+    "fast": {
+      "result": 0,
+      "log_sha256": "85c692e510a4c9f2b3f77003080dde1ea5d02477f8206578ae2ce20fb2ba5348",
+      "passed": 5107,
+      "history_base": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051"
+    },
+    "programs": {
+      "result": 0,
+      "log_sha256": "39e3783a4f0557cac92dbf086bb6d1b508ddce6986d7e98f44f3103e985893a8"
+    },
+    "critical-gates": {
+      "result": 0,
+      "log_sha256": "dfc460bff99f8c12927024a7f2678fa232586bc0c4e8b1c18336f049e2a5b9ea"
+    },
+    "unchanged_default_equivalence": {
+      "result": 0,
+      "contracts": 15,
+      "report_sha256": "5574ddfaf6e8b3e9f098941e512c6bdb113cc949157ab138a2e4584121edaf01",
+      "rtl_unchanged_since": "cf4736435afcb4bbb718c3b8666f2e81b4126686"
+    }
+  }
+}

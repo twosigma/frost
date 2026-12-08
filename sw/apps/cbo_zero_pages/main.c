@@ -24,27 +24,37 @@
  * linear-map alias or 4 KiB page tables, so data translation walks page
  * tables in cached DDR while cbo.zero blocks are in flight.
  *
- * Pages are chosen at 1 MiB strides, the way span of a 4 MiB 4-way L2, so
+ * Pages use distinct physical tags with matching hashed L2 sets, so
  * successive clears of the same sets evict Modified zero lines and their
  * write-backs race new zero fills. Before a clear, some pages are dirtied
  * with stores (a page in prior use); right after it, freelist-style stores
  * land in the zeroed blocks and a metadata array is updated, as the slab
  * allocator does after kernel_init_pages. Every block is then checked by a
  * load. A second pass clears the same pages warm, in a different order.
+ * Every round marks the first page's initial block in sscratch; the DDR
+ * watcher requires that block to be written back before the round ends.
  *
- * Build knobs: CBO_PAGES_ALIAS (pages per set group, default 8),
+ * Build knobs: CBO_PAGES_ALIAS (pages per set group, minimum/default 8),
  * CBO_PAGES_ROUNDS (default 16), CBO_PAGES_PASSES (default 2) and
  * CBO_PAGES_MMODE (1 runs the same work in M-mode without translation).
+ * FROST_L2_CACHE_BYTES must match the simulated cache capacity.
  */
 
 #include <stdint.h>
 
+#include "cache_evict.h"
 #include "trap.h"
 #include "uart.h"
 
 #ifndef CBO_PAGES_ALIAS
 #define CBO_PAGES_ALIAS 8
 #endif
+/* The marked page needs seven other tags to force replacement in a
+ * four-way tree-PLRU set, including a partially occupied initial set, once
+ * each group drains its initial block from the L1D so deferred PutMs cannot
+ * re-touch an earlier group's L2 way mid-round. */
+_Static_assert(CBO_PAGES_ALIAS >= 2u * CACHE_L2_WAYS,
+               "Eviction coverage needs at least eight colliding pages");
 #ifndef CBO_PAGES_ROUNDS
 #define CBO_PAGES_ROUNDS 16
 #endif
@@ -69,6 +79,7 @@
 #define WAY_SPAN (1ul << 20)
 #define DATA_BASE 0x82000000ul
 #define META_BASE 0x83000000ul
+#define L1D_EVICT_BASE 0x83600000ul
 #define DIRTY_PATTERN 0x5EEDF00DCAFE0000ul
 
 #define CAUSE_ECALL_S 9ul
@@ -174,7 +185,24 @@ static unsigned long page_pa(unsigned pass, unsigned round, unsigned group)
         group = CBO_PAGES_ALIAS - 1u - group;
         round = (round + 5u) % CBO_PAGES_ROUNDS;
     }
-    return DATA_BASE + (unsigned long) group * WAY_SPAN + (unsigned long) round * PAGE;
+    unsigned long pa = DATA_BASE + (unsigned long) round * PAGE;
+    return frost_l2_collision_addr(pa, pa + (unsigned long) group * WAY_SPAN);
+}
+
+/* Expectation 3 requires an eviction write-back of this physical line.
+ * Keep the window open through all colliding pages, then drain stores. */
+static void open_eviction_window(unsigned sequence, unsigned long pa)
+{
+    unsigned long mark = (0xCB0Cul << 48) | ((unsigned long) (sequence & 0xff) << 40) |
+                         (3ul << 38) | (pa & ((1ul << 36) - 1) & ~63ul);
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    csr_write(sscratch, mark);
+}
+
+static void close_eviction_window(void)
+{
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    csr_write(sscratch, 0);
 }
 
 static unsigned long to_va(unsigned long pa, unsigned which)
@@ -210,6 +238,37 @@ static void note_error(unsigned long va)
     g_errors = g_errors + 1;
 }
 
+/* Push a 64-byte block's two 32-byte L1D sectors into the L2 before the next
+ * colliding page runs, without touching the block's hashed L2 set.
+ *
+ * A deferred PutM from the L1D hits the line in the L2 and updates tree-PLRU
+ * to most recently used; leaving a finished group's initial block Modified in
+ * the L1D lets a late PutM re-touch it mid-round and survive the round's
+ * colliding pages. The top hashed L2 index bit is address bit 18 XOR bit 21
+ * (2 MiB) or bit 19 XOR bit 22 (4 MiB). These reads set bits 21 and 22 and
+ * stay below bit 18, and every set this program's pages use is that of
+ * DATA_BASE + round * PAGE, where all four bits are clear, so none of these
+ * reads collide with the data pages in the L2. */
+static void evict_l1d_block(unsigned long pa)
+{
+    uint64_t sink = 0;
+    unsigned long set_off = pa & (CACHE_L1D_WAY_BYTES - 1ul);
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    for (unsigned long k = 0; k < CACHE_EVICTING_LINES; k++) {
+        unsigned long line = L1D_EVICT_BASE + k * CACHE_L1D_WAY_BYTES + set_off;
+        if (frost_l2_collision_addr(pa, line) == line)
+            note_error(line);
+        sink += cache_touch_line(to_va(line, 0));
+    }
+    for (unsigned long k = 0; k < CACHE_EVICTING_LINES; k++) {
+        unsigned long line = L1D_EVICT_BASE + k * CACHE_L1D_WAY_BYTES + set_off + 32ul;
+        if (frost_l2_collision_addr(pa, line) == line)
+            note_error(line);
+        sink += cache_touch_line(to_va(line, 0));
+    }
+    __asm__ volatile("" : : "r"(sink) : "memory");
+}
+
 /* The workload: runs in S (translated) or, with CBO_PAGES_MMODE, in M. */
 static void workload(void)
 {
@@ -217,6 +276,7 @@ static void workload(void)
     unsigned long count = 0;
     for (unsigned pass = 0; pass < CBO_PAGES_PASSES; pass++) {
         for (unsigned round = 0; round < CBO_PAGES_ROUNDS; round++) {
+            open_eviction_window(pass * CBO_PAGES_ROUNDS + round, page_pa(pass, round, 0));
             for (unsigned group = 0; group < CBO_PAGES_ALIAS; group++) {
                 unsigned long pa = page_pa(pass, round, group);
                 unsigned long va = to_va(pa, (round + group + pass) % 3u);
@@ -258,9 +318,11 @@ static void workload(void)
                 for (unsigned long obj = 0; obj < PAGE; obj += CBO_PAGES_OBJ)
                     if (p[obj / 8] != va + obj + CBO_PAGES_OBJ)
                         note_error(va + obj);
+                evict_l1d_block(pa);
                 count++;
                 g_pages = count;
             }
+            close_eviction_window();
             uart_putchar(pass ? 'w' : 'c'); /* progress: one mark per round */
         }
         __asm__ volatile("sfence.vma" ::: "memory");
@@ -374,6 +436,7 @@ int main(void)
     g_cause = CAUSE_ECALL_S;
 #else
     build_tables();
+    csr_set(0x30c, 1ul << 62); /* mstateen0.ENVCFG grants S access to senvcfg. */
     __asm__ volatile("csrw 0x30A, %0" : : "r"(1ul << 7)); /* menvcfg.CBZE */
     __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
     /* S never returns: the trap comes back to the continuation, which

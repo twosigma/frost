@@ -23,6 +23,14 @@ blocks.
 Head and tail pointers carry an extra wrap bit to tell full from empty.
 `dest_rf` selects the register file an entry writes.
 
+The external `o_empty` status is registered from the exact next occupancy,
+including accepted allocations, both retirement slots and recovery. It equals
+the current pointer comparison on every cycle after reset. The logic compares
+occupancy for each possible retirement width before selecting the result, so
+vector commit backpressure reads the register directly. The `rob_empty_status`
+proof checks this equality without an occupancy bound, and the full ROB proof
+and simulation assertion check it alongside the entry state.
+
 Multi-bit fields live in distributed RAM: PC, fall-through PC, destination
 register, checkpoint ID, head metadata, value, exception cause, FP flags,
 branch target, the CSR address, op, and write data, and the instruction
@@ -92,11 +100,17 @@ slot 2 only with slot 1 and never while `full_for_2` is set.
 
 ### Legality checks at allocation
 
+Scalar legality and the dispatch vector fault are reduced separately and joined
+at the allocation edge. The exception bit and cause still update together, with
+the existing CDB and replay priorities. `rob_alloc_legality` compares both slots
+against the original combined predicate with arbitrary allocation and CSR inputs.
+
 The ROB decides at allocation whether an instruction is illegal and records
 it as an exception with cause `ExcIllegalInstr`. The check covers privilege
 level, counter enables, `mstatus` TVM, TW, and TSR, S-mode `stimecmp` access
 without `menvcfg.STCE` or `mcounteren.TM`, AIA `mireg`/`sireg`/`stopei`
-legality, Debug-only instructions and CSRs, unimplemented CSRs,
+legality, Smstateen gates for supervisor state-enable/environment/AIA CSRs,
+Debug-only instructions and CSRs, unimplemented CSRs,
 writes to read-only CSRs, FP use while `mstatus.FS` is Off, vector CSR
 accesses while `mstatus.VS` is Off (with `VECTOR=1`; without it the vector
 CSRs do not exist), dispatch-time vector legality (`vec_illegal`, covering

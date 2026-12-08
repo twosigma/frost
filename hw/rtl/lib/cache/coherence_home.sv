@@ -15,11 +15,13 @@
  */
 
 `include "coherence_types.svh"
+`include "coherence_l2_index.svh"
 
 // Independent completions pin their L2 ways through Release. A fill overlaps
 // victim recalls. Detached dirty blocks own their addresses until B.
 module coherence_home #(
     parameter int unsigned ADDR_WIDTH = 32,
+    parameter bit PERF_COUNTERS = 1'b0,
     parameter int unsigned LINE_BYTES = 64,
     parameter int unsigned CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned WAYS = 4,
@@ -42,6 +44,13 @@ module coherence_home #(
     // admission and launch its tag lookup directly into an idle array.
     parameter bit FAST_TAG_LAUNCH = 1'b0,
     parameter int unsigned SIM_FAST_MAINT = 0,
+    // i_d's wdata and mask fields arrive on the cycle after acceptance, one
+    // cycle behind its header (coherence_home_completions D_DATA_LATE).
+    parameter bit D_DATA_LATE = 1'b0,
+    // A second D port admits a demand on the cycle its requester presents it,
+    // on registered eligibility (coherence_home_completions FAST_D). It needs
+    // D_DATA_LATE.
+    parameter bit FAST_D = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned WbBits = NUM_WB > 1 ? $clog2(NUM_WB) : 1
 ) (
@@ -51,6 +60,12 @@ module coherence_home #(
     input logic i_d_valid,
     output logic o_d_ready,
     input logic [ADDR_WIDTH+311:0] i_d,
+    // The fast D port (FAST_D): o_fast_ready reads registers only, and a
+    // request presented while it is set is admitted. Tie i_fast_valid low
+    // without FAST_D.
+    input logic i_fast_valid,
+    output logic o_fast_ready,
+    input logic [ADDR_WIDTH+311:0] i_fast_d,
     output logic o_p_valid,
     input logic i_p_ready,
     output logic [ADDR_WIDTH+29:0] o_p,
@@ -115,6 +130,7 @@ module coherence_home #(
   localparam int unsigned OffsetBits = $clog2(LINE_BYTES);
   localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS);
   localparam int unsigned SetBits = $clog2(Sets);
+  `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, OffsetBits, SetBits, $clog2(WAYS))
   localparam int unsigned CompletionBits = COMPLETIONS > 1 ? $clog2(COMPLETIONS) : 1;
   localparam int unsigned ResultBits = RESULTS > 1 ? $clog2(RESULTS) : 1;
   // The completion table's result buffers: the engines' and the forward
@@ -258,6 +274,9 @@ module coherence_home #(
   logic tag_request_valid, tag_request_ready, row_request_valid, row_request_ready;
   logic update_request_valid, update_request_ready;
   logic probe_out_valid, ack_out_valid, result_valid, result_ready;
+  logic [RESULTS-1:0] result_selected, result_match;
+  logic [ADDR_WIDTH+274:0] result_bits;
+  logic result_take;
   logic [ADDR_WIDTH+29:0] probe_out;
   logic [ADDR_WIDTH+10:0] ack_out;
   coh_g_t result;
@@ -292,6 +311,9 @@ module coherence_home #(
   logic put_query_q, put_victim_q, put_owner_q, fill_allocated_q, victim_allocated_q;
   logic [1:0] array_state;
   logic array_data_valid, array_updated;
+  // The array's data valid for each token, registered (o_read_valid_onehot):
+  // an engine's data valid is one flop.
+  logic [(1<<TokenBits)-1:0] array_data_valid_onehot;
   logic [8*LINE_BYTES-1:0] array_data;
   logic decision_engine, decision_put;
   (* keep = "true" *) logic decision_blocked, victim_blocked;
@@ -430,7 +452,7 @@ module coherence_home #(
   logic [(1<<TokenBits)-1:0] f_tag_owner, f_read_owner, f_update_owner;
   logic [(1<<TokenBits)-1:0][ADDR_WIDTH-1:0] f_tag_address;
   logic [RESULTS-1:0] f_engine_unpinned;
-  logic [RESULTS-1:0] f_engine_pinned, f_engine_initial_error;
+  logic [RESULTS-1:0] f_engine_pinned, f_engine_initial_error, f_engine_done;
   logic f_local_fatal, f_query_held;
   logic [COMPLETIONS-1:0] f_fill_waiting, f_fill_seated, f_fill_primary;
   always_comb begin
@@ -494,7 +516,7 @@ module coherence_home #(
     same_sector = a[ADDR_WIDTH-1:5] == b[ADDR_WIDTH-1:5];
   endfunction
   function automatic logic same_set(input logic [ADDR_WIDTH-1:0] a, input logic [ADDR_WIDTH-1:0] b);
-    same_set = a[OffsetBits+:SetBits] == b[OffsetBits+:SetBits];
+    same_set = l2_set(a) == l2_set(b);
   endfunction
   function automatic logic [TagBits-1:0] block_tag(input logic [ADDR_WIDTH-1:0] addr);
     block_tag = addr[ADDR_WIDTH-1:OffsetBits+SetBits];
@@ -540,7 +562,10 @@ module coherence_home #(
       .SLOTS(COMPLETIONS),
       .RESULT_SLOTS(RESULTS),
       .PREFETCH_SLOTS(PREFETCH_SLOTS),
-      .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH)
+      .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH),
+      .D_DATA_LATE(D_DATA_LATE),
+      .FAST_D(FAST_D),
+      .RESULT_BY_ENGINE(1'b1)
   ) completions (
       .i_clk,
       .i_rst,
@@ -548,6 +573,9 @@ module coherence_home #(
       .i_d_valid,
       .o_d_ready,
       .i_d,
+      .i_fast_valid,
+      .o_fast_ready,
+      .i_fast_d,
       .o_work_valid(work_valid),
       .i_work_ready(run),
       .o_work(work),
@@ -591,7 +619,12 @@ module coherence_home #(
       .o_put_busy(put_busy),
       .i_result_valid(result_valid && run),
       .o_result_ready(result_ready),
+      .o_result_match(result_match),
+      .i_result_take(result_take),
       .i_result(result),
+      .i_engine_offer(engine_result),
+      .i_result_select(result_selected),
+      .i_engine_result(engine_result_payload),
       .o_g_valid,
       .i_g_ready,
       .o_g,
@@ -604,13 +637,18 @@ module coherence_home #(
       .i_fill_waiting(f_fill_waiting),
       .i_fill_seated(f_fill_seated),
       .i_fill_primary(f_fill_primary),
-      .i_engine_busy(~engine_idle),
+      // An engine whose result was accepted spends one more cycle in Result
+      // (o_result_done), and a stop can hold it there while its slot takes
+      // its G. It has finished and owns nothing, so it is not busy here.
+      .i_engine_busy(~engine_idle & ~f_engine_done),
       .i_engine_unpinned(f_engine_unpinned),
       .i_engine_pinned(f_engine_pinned),
       .i_engine_initial_error(f_engine_initial_error),
       .i_engine_tid(engine_tid),
       .i_engine_addr(engine_addr),
       .i_query_held(f_query_held),
+      .i_f_engine_offer(engine_result),
+      .i_f_engine_result(engine_result_payload),
 `endif
       .o_u
   );
@@ -649,7 +687,7 @@ module coherence_home #(
         .o_read_offer(read_valid[engine]),
         .i_read_ready(read_ready[engine]),
         .o_way(engine_way[engine]),
-        .i_data_valid(array_data_valid && array_data_token == TokenBits'(engine)),
+        .i_data_valid(array_data_valid_onehot[engine]),
         .i_data(array_data),
         .o_p_valid(probe_valid[engine]),
         .i_p_ready(probe_ready[engine]),
@@ -676,6 +714,7 @@ module coherence_home #(
         .o_initial_error(f_engine_initial_error[engine]),
         .o_read_owner(f_read_owner[engine]),
         .o_update_owner(f_update_owner[engine]),
+        .o_result_done(f_engine_done[engine]),
 `endif
         .o_fatal(engine_fatal[engine])
     );
@@ -739,24 +778,34 @@ module coherence_home #(
       engine_update_data[engine]
     };
   end
-  coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 275),
-      .PORTS(RESULTS),
-      .HOLD_VALID(1)
-  ) result_arbiter (
-      .i_clk,
-      .i_rst,
-      .i_valid(engine_result),
-      .o_ready(engine_result_ready),
-      .i_payload(engine_result_payload),
-      .o_valid(result_valid),
-      .o_selected(),
-      .i_ready(result_ready && run),
-`ifdef COHERENCE_HOME_CONTROL
-      .i_service_stop(!run),
-`endif
-      .o_payload(result)
-  );
+  // Every offering engine's result is taken on its offer cycle: the
+  // engine's ready is its offer, its registered slot match (completions
+  // o_result_match, set for every offering engine, which the completions
+  // check against the slot table) and run, and the completions load each
+  // engine's result into that engine's buffer and the result's slot state
+  // from the offers directly (RESULT_BY_ENGINE). No choice among the offers
+  // reaches an engine's ready or a slot's state. The presented result, which
+  // an idle grant register loads on its offer's edge (a ready buffer goes
+  // first), is the lowest offering engine's; the others wait in their
+  // buffers, which the grant register serves in rotation. Each engine's
+  // offer comes from its phase and the array's registered data valid, never
+  // from its ready, and the ready loads one flop per engine
+  // (result_taken_q): each engine leaves Result on the next cycle, so the
+  // ready never reaches an engine's phase or write-data enables.
+  assign engine_result_ready = engine_result & result_match & {RESULTS{run}};
+  always_comb begin
+    result_selected = '0;
+    for (int engine = int'(RESULTS) - 1; engine >= 0; engine--)
+    if (engine_result[engine]) result_selected = RESULTS'(1) << engine;
+  end
+  assign result_valid = |engine_result;
+  assign result_take = |(result_selected & result_match);
+  always_comb begin
+    result_bits = '0;
+    for (int engine = 0; engine < int'(RESULTS); engine++)
+    result_bits |= {(ADDR_WIDTH + 275) {result_selected[engine]}} & engine_result_payload[engine];
+  end
+  assign result = coh_g_t'(result_bits);
   coherence_d_arbiter #(
       .WIDTH(TagPacketBits),
       .PORTS(Clients),
@@ -966,6 +1015,7 @@ module coherence_home #(
       .i_read_token(row_request.token),
       .o_read_valid(array_data_valid),
       .o_read_token(array_data_token),
+      .o_read_valid_onehot(array_data_valid_onehot),
       .o_read_data(array_data),
       .i_update_valid(update_request_valid && run),
       .o_update_ready(update_request_ready),
@@ -1256,8 +1306,16 @@ module coherence_home #(
   always_ff @(posedge i_clk) if (i_rst) decision_reset_seen <= 1'b1;
 `endif
 `ifdef HOME_DECISION_CHECKS
+`ifdef FORMAL
   always_comb
     if (decision_reset_seen) begin
+`elsif SYNTHESIS
+  always_comb
+    if (decision_reset_seen) begin
+`else
+  always @(posedge i_clk)
+    if (decision_reset_seen) begin
+`endif
       assert (fill_pre == (decision_engine && (!array_hit || lookup_cmo_q) && array_available &&
           fill_free && ((array_state == coherence_pkg::Invalid && !lookup_cmo_q) || wb_free) &&
           (!lookup_prefetch_q ||
@@ -1374,6 +1432,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(eligible),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(join_ready[fill]),
@@ -1383,6 +1446,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) idle_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(eligible),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(1'b0),
@@ -1511,10 +1579,17 @@ module coherence_home #(
   assign w_ready_final = w_ready_early && put_key_match && !(put_victim_match && decision_fill);
   assign o_w_ready = w_ready_final;
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q && !i_rst)
       assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst)
+      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+          !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
+`endif
 `endif
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1778,6 +1853,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) f_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(fill_eligible[fill]),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(f_joining),
@@ -2412,6 +2492,22 @@ module coherence_home #(
     o_perf_events <= '0;
     o_write_perf_events <= '0;
     if (!i_rst) begin
+      if (PERF_COUNTERS) begin
+        o_write_perf_events.wb_sent <= cache_perf_pkg::MissOutstandingBits'($countones(wb_sent_q));
+        o_write_perf_events.wb_valid <=
+            cache_perf_pkg::MissOutstandingBits'($countones(wb_valid_q));
+        o_write_perf_events.wb_frozen <=
+            cache_perf_pkg::MissOutstandingBits'($countones(wb_frozen_q));
+        o_write_perf_events.wb_alloc <= run && array_response && decision_fill &&
+            (array_state != coherence_pkg::Invalid || lookup_cmo_q);
+        o_write_perf_events.prefetch_declined_wb <= run && array_response &&
+            lookup_prefetch_q && !array_hit && !decision_blocked &&
+            array_state != coherence_pkg::Invalid && !wb_two_free_q;
+        o_write_perf_events.dma_accepted <= i_d_valid && o_d_ready &&
+            (request_q(i_d) >> 7) == 2 &&
+            (request_opcode(i_d) == coherence_pkg::DMARead ||
+             request_opcode(i_d) == coherence_pkg::DMAWrite);
+      end
       o_perf_events.access <= perf_lookup;
       o_perf_events.hit <= perf_lookup && array_hit;
       o_perf_events.miss <= perf_lookup && !array_hit;
@@ -2635,6 +2731,15 @@ module coherence_home #(
           put_phase_q[put] == PutAck)
         assert (put_set_q[put] == same_set(put_addr[put], array_query));
     end
+`else
+  // Track each engine's done cycle (coherence_home_engine result_taken_q)
+  // outside COHERENCE_HOME_CONTROL so a fatal stop landing on that cycle
+  // carries the same exemption as the formal check below.
+  logic [RESULTS-1:0] sim_engine_done_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) sim_engine_done_q <= '0;
+    else if (run) sim_engine_done_q <= engine_result & engine_result_ready;
+  end
 `endif
   always_ff @(posedge i_clk) begin
     // Checked on each response for the response and selection cycles.
@@ -2766,11 +2871,17 @@ module coherence_home #(
         assert (int'(reference_free_fills) > PREFETCH_RESERVE);
         if (array_state != coherence_pkg::Invalid) assert (reference_free_wbs >= 2);
       end
-      // A busy engine serves its slot's request.
+      // A busy engine serves its slot's request (until its result is
+      // accepted: in its last Result cycle the slot may already be gone).
       for (int engine = 0; engine < RESULTS; engine++)
       if (!engine_idle[engine]) begin
-        assert (int'(engine_tid[engine]) < COMPLETIONS &&
-            engine_opcode[engine] == waiting_opcode[CompletionBits'(engine_tid[engine])]);
+`ifdef COHERENCE_HOME_CONTROL
+        if (!f_engine_done[engine])
+`else
+        if (!sim_engine_done_q[engine])
+`endif
+          assert (int'(engine_tid[engine]) < COMPLETIONS &&
+              engine_opcode[engine] == waiting_opcode[CompletionBits'(engine_tid[engine])]);
         assert (engine_prefetch_q[engine] == (engine_opcode[engine] == coherence_pkg::Prefetch));
         assert (engine_no_spec_q[engine] == no_spec_opcode(engine_opcode[engine]));
         assert (engine_cmo_q[engine] == coherence_pkg::is_cmo(engine_opcode[engine]));
@@ -2974,6 +3085,25 @@ module coherence_home #(
           assert (forward_data[8*int'(f_byte[4:0])+:8] == f_fill_byte_q[fill]);
       end
     end
+`ifdef COHERENCE_HOME_WB_COVER
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      c_wb_forward_nonzero_upper :
+      cover (fill_done_q[0] && !zero_clear_q[0] && forward_pick[0] &&
+             fill_primary_upper_q[0] && f_byte[OffsetBits-1] && f_fill_byte_q[0] != 8'h00);
+      c_wb_zero_fill_done :
+      cover (fill_done_q[0] && zero_clear_q[0] && f_fill_byte_q[0] == 8'h00);
+    end
+    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+      c_wb_frozen_nonzero_hold :
+      cover (wb_valid_q[0] && wb_frozen_q[0] && $past(wb_frozen_q[0]) &&
+             (wb_data_q[0][8*f_byte+:8] != 8'h00));
+      c_wb_mem_req_stall_nonzero :
+      cover ($past(o_mem_req_valid && !i_mem_req_ready) && o_mem_req_valid &&
+             (o_mem_req_data[7:0] != 8'h00));
+    end
+  end
+`endif
 `endif
 `ifdef COHERENCE_HOME_COVER
   logic [2:0] f_seen_q;
@@ -2986,8 +3116,15 @@ module coherence_home #(
 `endif
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
+`ifdef L1D_HOME_PROOF
+    // The connected L1D model discharges the standalone home contracts first.
+    if (!f_past_valid) p_env_home_reset : assert (i_rst);
+    if (f_past_valid && !$past(i_rst) && $past(i_fatal_stop))
+      p_env_home_stop : assert (i_fatal_stop || i_rst);
+`else
     if (!f_past_valid) assume (i_rst);
     if (f_past_valid && !$past(i_rst) && $past(i_fatal_stop)) assume (i_fatal_stop || i_rst);
+`endif
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       p_refill_read_count :
       assert ((o_perf_events.fill || o_perf_events.fill_prefetch) == $past(
@@ -3000,7 +3137,12 @@ module coherence_home #(
       p_fatal_stops : assert (!(run && o_fatal));
     end
     if (!i_rst && i_w_valid)
+`ifdef L1D_HOME_PROOF
+      p_env_home_put :
+      assert (incoming_put.hart == 0 && incoming_put.epoch == 0 && incoming_put.addr[4:0] == 0);
+`else
       assume (incoming_put.hart == 0 && incoming_put.epoch == 0 && incoming_put.addr[4:0] == 0);
+`endif
     if (i_rst) f_memory_pending_q <= '0;
     else begin
       if (o_mem_req_valid && i_mem_req_ready) begin
@@ -3008,7 +3150,11 @@ module coherence_home #(
         f_memory_pending_q[o_mem_req_id] <= 1'b1;
       end
       if (i_mem_resp_valid) begin
+`ifdef L1D_HOME_PROOF
+        p_env_home_memory : assert (f_memory_pending_q[i_mem_resp_id]);
+`else
         assume (f_memory_pending_q[i_mem_resp_id]);
+`endif
         f_memory_pending_q[i_mem_resp_id] <= 1'b0;
       end
       for (int id = 0; id < 32; id++) begin
@@ -3192,6 +3338,52 @@ module coherence_home #(
              (tag_request_valid || f_other_tag_valid || !f_direct_array_ready));
     end
 `endif
+`ifdef COHERENCE_HOME_CTL_COVER
+    if (!i_rst) begin
+      c_ctl_put_update :
+      cover (run && (put_phase_q[0] == PutUpdateWait || put_phase_q[1] == PutUpdateWait));
+      c_ctl_put_ack :
+      cover (run && (put_phase_q[0] == PutAck || put_phase_q[1] == PutAck));
+      c_ctl_fill_wake_error :
+      cover (run && ((fill_wake[0] && fill_error_q[0] && !fill_prefetch_q[0]) ||
+                     (fill_wake[1] && fill_error_q[1] && !fill_prefetch_q[1])));
+      c_ctl_grantmzero : cover (run && fill_zero_alloc[0]);
+    end
+`endif
+`ifdef COHERENCE_HOME_PARTITION_COVER
+    if (!i_rst) begin
+      c_part_prefetch_admit : cover (run && i_d_valid && o_d_ready &&
+                                     (request_opcode(i_d) == coherence_pkg::Prefetch));
+      c_part_main_and_prefetch_live :
+      cover (run && completions.work_valid[COMPLETIONS-1] &&
+             (|completions.work_valid[COMPLETIONS-2:0]));
+      c_part_fill_wake_error :
+      cover (run && ((fill_wake[0] && fill_error_q[0] && !fill_prefetch_q[0]) ||
+                     (fill_wake[1] && fill_error_q[1] && !fill_prefetch_q[1])));
+      c_part_grantmzero : cover (run && fill_zero_alloc[0]);
+    end
+`endif
+`ifdef COHERENCE_HOME_WAYS4_COVER
+    if (!i_rst) begin
+      c_prefetch_alloc_reachable :
+      cover (run && array_response && decision_fill && lookup_prefetch_q && array_two_available);
+      c_streaming_exclude_nonzero :
+      cover (run && array_response && (streaming_exclude != '0) && decision_fill);
+      c_ways4_prefetch_ready :
+      cover (run && ((fill_prefetch_q[0] && fill_phase_q[0] == FillReady) ||
+                     (fill_prefetch_q[1] && fill_phase_q[1] == FillReady)));
+    end
+`endif
+`ifdef COHERENCE_HOME_BMC4_COVER
+    if (!i_rst) begin
+      c_control4_resident_hit_spec :
+      cover (run && array_response && decision_hit && (ULTRA ? |engine_take_spec : pin_valid));
+      c_control4_put_update :
+      cover (run && (put_phase_q[0] == PutUpdateWait || put_phase_q[1] == PutUpdateWait));
+      c_control4_fill_ready :
+      cover (run && (fill_phase_q[0] == FillReady || fill_phase_q[1] == FillReady));
+    end
+`endif
 `ifdef COHERENCE_HOME_COVER
     if (!i_rst) begin
 `ifdef COHERENCE_HOME_COVER_ERROR
@@ -3204,6 +3396,24 @@ module coherence_home #(
     end
 `endif
   end
+`ifdef COHERENCE_HOME_CTL_COVER
+  if (LINE_BYTES == 64) begin : gen_ctl64_cover
+    always_ff @(posedge i_clk)
+      if (!i_rst)
+        c_ctl_forward_upper_64 :
+        cover (run && forward_accept && forward_pick[0] && fill_primary_upper_q[0]);
+  end
+`endif
+`ifdef COHERENCE_HOME_BMC4_COVER
+  if (ULTRA) begin : gen_bmc4_ultra_cover
+    always_ff @(posedge i_clk)
+      if (!i_rst) begin
+        c_control4_ultra_spec_wait : cover (run && (|f_spec_wait_valid_q));
+        c_control4_ultra_excl :
+        cover (run && array_response && (streaming_exclude != '0) && decision_fill);
+      end
+  end
+`endif
 `endif
 
 endmodule

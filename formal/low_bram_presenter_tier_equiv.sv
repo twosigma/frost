@@ -39,6 +39,7 @@ module low_bram_presenter_tier_equiv (
   logic [63:0] slow_pair[2];
   logic [1:0] overlay_q;
   logic [31:0] addr0[2], addr1[2];
+  logic saw_diverge_q;
 
   always_ff @(posedge clk) begin
     past_valid  <= 1'b1;
@@ -49,6 +50,8 @@ module low_bram_presenter_tier_equiv (
     if (!initialized) assume (rst);
     if (rst) high_q <= 1'b0;
     else high_q <= high;
+    if (rst) saw_diverge_q <= 1'b0;
+    else if (initialized && (addr0[0][15:0] != addr0[1][15:0])) saw_diverge_q <= 1'b1;
   end
 
   for (genvar variant = 0; variant < 2; variant++) begin : gen_variant
@@ -132,6 +135,9 @@ module low_bram_presenter_tier_equiv (
         assert (overlay_q[0] == overlay_q[1]);
         if (!overlay_q[0]) assert (slow_pair[0] == slow_pair[1]);
       end
+      cover_low_slow_response_equiv : cover (response_valid[0] && !overlay_q[0]);
+      cover_low_overlay_response_equiv : cover (response_valid[0] && overlay_q[0]);
+      cover_tier_diverge_then_reconverge : cover (response_valid[0] && saw_diverge_q);
     end
   end
 endmodule

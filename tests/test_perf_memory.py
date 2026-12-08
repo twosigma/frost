@@ -544,6 +544,23 @@ def test_controller_serves_one_lookup_at_a_time() -> None:
     assert l1d.busy_until == l1d.lookup_cycles + l1d.data_cycles == 6
 
 
+def test_recall_controller_buffers_reads_while_serializing_hits() -> None:
+    """Opt-in recall controller continues read capture while serializing hits."""
+    l1d, loop, _lower = coherent_l1d(l1d_hit_path=False, l1d_recall_controller=True)
+    line = l1d._ways(0)[0]
+    line.valid, line.tag = True, 0x8000_0000 // 32 // l1d.sets_count
+    done: list[int] = []
+    assert l1d.submit(load(0x8000_0000, done))
+    # Only one arrival is accepted on an edge, even with a free controller.
+    assert not l1d.submit(load(0x8000_0008, done, 1))
+    tick_l1d(l1d, loop, 1)
+    assert l1d.busy_until == 1 + l1d.lookup_cycles + l1d.data_cycles == 7
+    assert l1d.submit(load(0x8000_0008, done, 1))
+    tick_l1d(l1d, loop, 15)
+    assert done == [0x8000_0000, 0x8000_0008]
+    assert l1d.stats["controller_busy_cycles"] == 12
+
+
 def tick_l1d(l1d: Any, loop: Any, stop: int) -> None:
     """Drive both L1D paths and the stream detector through stop, inclusive."""
     while loop.cycle <= stop:
@@ -882,3 +899,104 @@ def test_mem_rs_frees_at_issue_and_stores_retire_before_their_write() -> None:
         assert pipeline.committed_stores or pipeline.memory.l1d.records
     # The loads' misses overlap although two entries hold their issue.
     assert cycles[0] - cycles[1] <= 8
+
+
+def test_controller_read_slots_use_circular_order_without_a_hit_port() -> None:
+    """Slot order can revisit an older sector and replace a confirmed stream."""
+    l1d, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
+    base = 0x80000000
+    l1d.busy_until = 8
+    for sector in range(3):
+        assert l1d.submit(load(base + 32 * sector, ident=sector))
+        tick_l1d(l1d, loop, sector)
+    assert [read.slot for read in l1d.reads.values()] == [0, 1, 2]
+    l1d._read_cursor = 1
+    reports: list[int] = []
+    report = l1d._report_demand
+
+    def observe(address: int, miss: bool) -> None:
+        reports.append(address)
+        report(address, miss)
+
+    l1d._report_demand = observe
+    tick_l1d(l1d, loop, 24)
+    assert reports == [base + 32, base + 64, base]
+    assert not l1d.stream.confirmed
+    assert l1d.stats["lookahead_issued"] == 0
+
+
+def test_hint_conflicts_are_sampled_while_the_controller_is_busy() -> None:
+    """A conflicting cursor is consumed and discarded before Idle selection."""
+    l1d, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
+    base = 0x80000000
+    for sector in range(3):
+        l1d.stream.demand(base + 32 * sector, True)
+    l1d.records.append(model.StoreRecord((base + 96) // 32))
+    l1d.busy_until = 20
+    tick_l1d(l1d, loop, 0)
+    assert l1d.hint == base + 96 and not l1d._hint_checked
+    tick_l1d(l1d, loop, 1)
+    assert l1d._hint_checked and not l1d._hint_eligible
+    tick_l1d(l1d, loop, 2)
+    assert l1d.hint is None and l1d.stats["lookahead_conflicts"] == 1
+    l1d.records.clear()
+    tick_l1d(l1d, loop, 28)
+    assert lower.requests[0].address == base + 128
+    assert all(request.address != base + 96 for request in lower.requests)
+
+
+def test_hint_check_waits_for_the_prior_hint_and_a_selection_edge() -> None:
+    """A buffered next hint cannot check during Acquire or select on its check."""
+    l1d, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
+    base = 0x80000000
+    for sector in range(3):
+        l1d.stream.demand(base + 32 * sector, True)
+    tick_l1d(l1d, loop, 8)
+    assert l1d.hint == base + 128 and not l1d._hint_checked
+    assert l1d.stats["lookahead_lookups"] == 1
+    tick_l1d(l1d, loop, 9)
+    assert l1d._hint_checked and l1d.stats["lookahead_lookups"] == 1
+    tick_l1d(l1d, loop, 10)
+    assert l1d.stats["lookahead_lookups"] == 2
+
+
+def test_hint_endpoint_choice_survives_a_later_release() -> None:
+    """Acquire uses the endpoint chosen in LookupWait even if a higher one frees."""
+    l1d, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
+    base = 0x80000000
+    l1d._used_mshr_slots.add(7)
+    for sector in range(3):
+        l1d.stream.demand(base + 32 * sector, True)
+    tick_l1d(l1d, loop, 7)
+    l1d._used_mshr_slots.remove(7)
+    tick_l1d(l1d, loop, 8)
+    assert l1d.mshrs[(base + 96) // 32].slot == 6
+
+
+@pytest.mark.parametrize("arrival,decision", [(3, 7), (7, 8)])
+def test_hint_lookup_rechecks_new_store_ownership(arrival: int, decision: int) -> None:
+    """A store sampled before LookupWait or Acquire suppresses the hint."""
+    l1d, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
+    base = 0x80000000
+    for sector in range(3):
+        l1d.stream.demand(base + 32 * sector, True)
+    tick_l1d(l1d, loop, 1)
+    assert l1d.stats["lookahead_lookups"] == 0
+    tick_l1d(l1d, loop, 2)
+    assert l1d.stats["lookahead_lookups"] == 1
+    tick_l1d(l1d, loop, arrival - 1)
+    l1d.push_store(base + 96)
+    # Stop at the hint decision, before the head store can acquire.
+    tick_l1d(l1d, loop, decision)
+    assert l1d.stats["lookahead_cancelled"] == 1
+    assert not lower.requests and not l1d.mshrs

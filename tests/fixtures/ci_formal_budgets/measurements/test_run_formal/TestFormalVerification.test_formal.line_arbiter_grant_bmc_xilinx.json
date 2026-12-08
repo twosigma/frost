@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[line_arbiter_grant_bmc_xilinx]": {
+    "seconds": 1.0,
+    "source": "ci-46098319719"
+  }
+}

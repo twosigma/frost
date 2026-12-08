@@ -142,3 +142,8 @@
 - Measured the vector unit with RVV microbenchmarks and handshake tracing, which guided the engine-side vector performance work (group skipping beyond `vl`, pipelined 64-bit-lane multiply/MAC and pipelined reductions, group-ALU pipelining with VMU overlap, and off-head vector-to-scalar execution).
 - Added `ldlat_probe`, a load-to-use latency regression over dependent-load rings with translation off and under Sv39
 - Added `GRANT_LAUNCH` and `PREFETCH_PORT` to the coherent L1D: a grant from Idle starts its install lookup in the same cycle, and stream-prefetch residency checks use the hit port
+- Realigned sequential fetch at the fetch-line boundary (`f1_short_win` and F1 word-1 prediction veto) and added the `fetch_align_probe` regression and formal updates
+- Proposed vector memory preparation overlap, successful per-page translation reuse, explicit register reservations, two live memory contexts and posted stores in the vector performance study, which guided their implementation and validation.
+- Added a header-only hart demand fast path to the coherent L2 home and an idle result bypass into the L1D grant register, trimming two cycles from L2-hit loads
+- Added `alulat_probe`, a dependent-ALU latency regression covering single-cycle ALU and shift chains and dual independent chains
+- Routed single-pulse profiling events onto `mhpmcounter3`–`mhpmcounter10`, mapped them to Linux `perf` stall and cache events in the device tree, and added `hpm_perf_event_test` and `perf_csr_half` coverage

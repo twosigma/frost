@@ -54,7 +54,8 @@ The two-lane checkpoint first expands independent element arithmetic and
 conversions. Keep the existing serial path for ordered reductions, comparisons
 that update packed mask bytes, scalar moves, merges and slides. Ordered sums
 retain the exact accumulator dependency, rounding sequence and seed behavior;
-their adder is outside this change.
+FP32/FP64 sums use the dedicated ordered adder described in the
+[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
 
 A future full-width checkpoint would extend unordered reductions to the lane bank.
 Use a fixed tree of adjacent element positions within each beat, followed by
@@ -97,13 +98,13 @@ unchanged VRF port count, bounded beat width, specialized lane formats and
 registered boundaries bound those risks; they are not substitutes for measured
 results.
 
-## Measured two-lane result and follow-up plan
+## Two-lane result and follow-up plan
 
-The [cycle profile and ranked follow-up plan](vector_fp_profile.md) records
-all 39 FP comparisons, the exact counter partitions, scalar controls and
-conditional ratio projections. Memory admission/service and sequential
-reduction chains account for much more time than element launch width. Full
-beat expansion remains deferred; the committed RTL retains two lanes.
+The [two-lane profile summary](vector_fp_profile.md) records the profiling
+method, scalar control checks, and ranked follow-up priorities. Memory
+admission/service and sequential reduction chains account for more time than
+element launch width. Full beat expansion remains deferred; the committed RTL
+retains two lanes.
 
 ## Next implementation sequence
 

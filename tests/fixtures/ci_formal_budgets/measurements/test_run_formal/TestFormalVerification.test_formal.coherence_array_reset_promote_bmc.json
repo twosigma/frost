@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_reset_promote_bmc]": {
+    "seconds": 81.77,
+    "source": "local-insertion-sampling"
+  }
+}

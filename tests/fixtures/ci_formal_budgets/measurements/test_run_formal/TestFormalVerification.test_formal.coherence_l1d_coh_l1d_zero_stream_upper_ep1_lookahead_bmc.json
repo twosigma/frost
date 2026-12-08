@@ -1,0 +1,15 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep1_lookahead_bmc]": {
+    "seconds": 69.0,
+    "source": "recorded-merge-closure-coherence_l1d-7bec8132d",
+    "memory_peak_bytes": 508329984,
+    "as_run_allowance_seconds": 300,
+    "run": "closure-formal-244",
+    "observations": [
+      {
+        "seconds": 27.42,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

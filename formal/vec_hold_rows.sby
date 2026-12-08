@@ -1,13 +1,15 @@
 [tasks]
-vhold_lq_bmc lq_tasks
-vhold_sq_bmc sq_tasks
-vhold_sq_cursor_bmc sq_tasks
-vhold_lq_cover cover_tasks lq_tasks
-vhold_lq_bmc_cover cover_tasks lq_tasks
-cover cover_tasks sq_tasks
-vhold_sq_bmc_cover cover_tasks sq_tasks
-vhold_sq_cursor_cover cover_tasks sq_tasks
-vhold_sq_cursor_bmc_cover cover_tasks sq_tasks
+vhold_lq_bmc lq_tasks formal_top
+vhold_sq_bmc sq_tasks formal_top
+vhold_sq_cursor_bmc sq_tasks formal_top
+vhold_lq_cover cover_tasks lq_tasks formal_top
+vhold_lq_bmc_cover cover_tasks lq_tasks formal_top
+cover cover_tasks sq_tasks formal_top
+vhold_sq_bmc_cover cover_tasks sq_tasks formal_top
+vhold_sq_cursor_cover cover_tasks sq_tasks formal_top
+vhold_sq_cursor_bmc_cover cover_tasks sq_tasks formal_top
+vhold_sq_new_idx16_prove idx16_tasks
+vhold_sq_new_idx16_cover idx16_tasks
 
 [options]
 vhold_lq_bmc: aigsmt boolector
@@ -24,7 +26,12 @@ cover_tasks: mode cover
 vhold_lq_cover: depth 16
 cover: depth 16
 vhold_sq_cursor_cover: depth 16
+vhold_sq_new_idx16_prove: mode prove
+vhold_sq_new_idx16_prove: depth 1
+vhold_sq_new_idx16_cover: mode cover
+vhold_sq_new_idx16_cover: depth 2
 timeout 1800
+idx16_tasks: timeout 180
 
 [engines]
 ~vhold_lq_bmc: smtbmc boolector
@@ -32,20 +39,26 @@ vhold_lq_bmc: abc bmc3
 
 [script]
 read -formal -sv riscv_pkg.sv
-read -formal -sv vec_hold_rows.sv
-read -formal -sv vec_hold_rows_formal.sv
+~vhold_sq_new_idx16_cover: read -formal -sv vec_hold_rows.sv
+vhold_sq_new_idx16_cover: read -formal -sv -D VEC_HOLD_ROWS_NEW_IDX16_COVER vec_hold_rows.sv
+formal_top: read -formal -sv vec_hold_rows_formal.sv
 cover: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
 vhold_sq_bmc: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
 vhold_sq_bmc_cover: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
 vhold_sq_cursor_bmc: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
 vhold_sq_cursor_cover: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
 vhold_sq_cursor_bmc_cover: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
-hierarchy -top vec_hold_rows_formal
+idx16_tasks: chparam -set DEPTH 16 -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows
+formal_top: hierarchy -top vec_hold_rows_formal
+idx16_tasks: hierarchy -top vec_hold_rows
 script free_undefined.ys
-prep -top vec_hold_rows_formal
-select -assert-count 3 t:$check r:FLAVOR=assert %i
-lq_tasks: select -assert-count 9 t:$check r:FLAVOR=cover %i
-sq_tasks: select -assert-count 10 t:$check r:FLAVOR=cover %i
+formal_top: prep -top vec_hold_rows_formal
+idx16_tasks: prep -top vec_hold_rows
+formal_top: select -assert-count 3 t:$check r:FLAVOR=assert %i
+lq_tasks: select -assert-count 15 t:$check r:FLAVOR=cover %i
+sq_tasks: select -assert-count 16 t:$check r:FLAVOR=cover %i
+idx16_tasks: select -assert-count 1 t:$check r:FLAVOR=assert %i
+vhold_sq_new_idx16_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

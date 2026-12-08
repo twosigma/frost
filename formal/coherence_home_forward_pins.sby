@@ -27,6 +27,7 @@ prep -flatten -top coherence_home_forward_pins
 select -assert-count 1 t:$check r:FLAVOR=assert %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_pkg.sv
 ../hw/rtl/lib/cache/coherence_types.svh

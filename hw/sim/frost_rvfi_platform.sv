@@ -21,10 +21,13 @@
   port A on i_clk_div4; runtime fetch and data access use port B on i_clk.
   The cached tier connects to DDR through the cache hierarchy and AXI bridge.
 */
-// Simulation-only TestRIG platform. The instruction stream is injected by
-// retirement position, so this fixture uses the pipeline's
-// fixed-latency test interface. Device accesses use shadow RAM and the
-// NIC and DMA engine AXI4-Lite ports are idle. Production builds use platform_top;
+// Simulation-only RVFI platform. FROST_RVFI_DII injects instructions by
+// retirement position through the fixed-latency test interface and disables
+// prediction and cached instruction fetch. FROST_RVFI_MEMORY instead runs real
+// instruction memory with prediction and the cached provider enabled.
+// DII device accesses use shadow RAM. Real-memory runs use the local MMIO
+// response captured when the CPU accepts a device read. NIC and DMA engine
+// AXI4-Lite ports are idle. Production builds use platform_top;
 // cpu_top's public AXI protocol is checked by the standalone integration bench.
 module frost_rvfi_platform #(
     parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
@@ -1002,6 +1005,9 @@ module frost_rvfi_platform #(
   logic [31:0] dbg_bram_store_addr;
   logic [7:0] dbg_bram_store_strb;
 
+  logic instruction_word1_ready;
+  logic fetch_need_word1;
+
   cpu_ooo #(
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .MEM_BYTE_ADDR_WIDTH(MemByteAddrWidth),
@@ -1115,6 +1121,7 @@ module frost_rvfi_platform #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
+      .i_instr_word1_ready(instruction_word1_ready),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
       .i_instr_fault1(instruction_fault1),
@@ -1122,6 +1129,7 @@ module frost_rvfi_platform #(
       .i_served_high(instruction_served_high),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(fetch_live_claim),
+      .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
@@ -1249,6 +1257,7 @@ module frost_rvfi_platform #(
   localparam bit EnableCachedFetchProvider = ENABLE_CACHED_TIER != 0;
 `endif
   if (FETCH_VALID_FUZZ != 0) begin : gen_fetch_fuzz
+    assign instruction_word1_ready = 1'b1;
     logic [15:0] lfsr_q;
     logic [ 2:0] gap_cnt_q;  // forced multi-cycle gaps
     logic        pipeline_stall_q;  // registered stall (mirror real-provider lag)
@@ -1360,10 +1369,12 @@ module frost_rvfi_platform #(
     logic cached_fetch_fault0, cached_fetch_fault0_page;
     logic cached_fetch_fault1, cached_fetch_fault1_page;
     logic cached_fetch_valid;
+    logic cached_fetch_word1_ready;
     logic cached_fetch_valid_next;
-    // Local copy of fetch_provider's publish-valid register, for timing.
-    // It captures the same value on the same edge.
+    // Local copy of fetch_provider's registered readiness. Publication also
+    // observes the current invalidation, before the register clears.
     (* keep = "true", max_fanout = 16 *)logic cached_fetch_valid_local_q;
+    logic cached_fetch_valid_local;
     logic low_bram_response_valid;
     logic low_bram_pipeline_stall_q;
 
@@ -1376,6 +1387,7 @@ module frost_rvfi_platform #(
       if (rst_core || fence_i_flush) cached_fetch_valid_local_q <= 1'b0;
       else cached_fetch_valid_local_q <= cached_fetch_valid_next;
     end
+    assign cached_fetch_valid_local = cached_fetch_valid_local_q && !fence_i_flush;
 
     // The low address pins (PA bits [15:0], retargeted only by
     // i_address_retarget) may finish a held low request on a low-to-high
@@ -1444,8 +1456,9 @@ module frost_rvfi_platform #(
     // payload selects switch together; served tags remain provider-local.
     assign fetch_high_transition = fetch_high_valid_q ^ fetch_pa0_is_cached;
     assign instruction_valid = fetch_high_transition ? 1'b0 :
-                               (fetch_high_valid_q ? cached_fetch_valid_local_q :
+                               (fetch_high_valid_q ? cached_fetch_valid_local :
                                 low_bram_response_valid);
+    assign instruction_word1_ready = !fetch_high_valid_q || cached_fetch_word1_ready;
     assign instruction_fault0 = fetch_high_valid_q ? cached_fetch_fault0 : bram_fetch_fault0_q;
     assign instruction_fault0_page = fetch_high_valid_q ? cached_fetch_fault0_page :
                                                           bram_fetch_fault0_page_q;
@@ -1478,18 +1491,22 @@ module frost_rvfi_platform #(
     always_ff @(posedge i_clk) begin
       if (reset_seen_q && !rst_core) begin
         p_cached_fetch_valid_timing_twin_exact :
-        assert (cached_fetch_valid_local_q == cached_fetch_valid);
+        assert (cached_fetch_valid_local == cached_fetch_valid);
         p_fetch_high_pc_metadata_select_aligned :
         assert (fetch_high_pc_metadata_q == fetch_high_valid_q);
       end
     end
 `endif
 
-    // Cached-code fetch buffer: two window slots and a victim store before
+    // Cached-code fetch buffer: two fill engines and a direct store before
     // L1I. The low-BRAM path is independent.
     fetch_provider #(
-        .LINE_BYTES  (L1LineBytes),
-        .LINE_ID_BITS(LineIdBits)
+        .LINE_BYTES(L1LineBytes),
+        .LINE_ID_BITS(LineIdBits),
+        .VICTIM_LINES(64),
+        .DIRECT_LOOKUP(1'b1),
+        // Integrated response-error checks use the production hart.
+        .ENABLE_RESPONSE_ERRORS(1'b0)
     ) u_fetch_provider (
         .i_clk(i_clk),
         .i_rst(rst_core),
@@ -1520,6 +1537,8 @@ module frost_rvfi_platform #(
         .o_served_fault1(cached_fetch_fault1),
         .o_served_fault1_page(cached_fetch_fault1_page),
         .o_instr_valid(cached_fetch_valid),
+        .o_instr_word1_ready(cached_fetch_word1_ready),
+        .i_need_word1(fetch_need_word1),
         .o_instr_valid_next(cached_fetch_valid_next),
         .i_l1i_miss_outstanding(|cache_hierarchy_perf_events.l1i.miss_outstanding),
         .o_perf_miss_stall(l1i_fetch_miss_stall),
@@ -1534,12 +1553,12 @@ module frost_rvfi_platform #(
         .i_line_resp_error(iup_resp_error),
         .i_line_resp_id(iup_resp_id),
         .i_line_resp_rdata(iup_resp_rdata),
-        // FENCE-class retirement: drop both buffer lines, the victim store,
-        // and any landing fill the same cycle the pipeline flushes, before
-        // refetch arrives.
+        // FENCE-class retirement invalidates cached lines and abandons any
+        // landing fill with the pipeline flush, before refetch arrives.
         .i_invalidate(fence_i_flush)
     );
   end else begin : gen_fetch_direct
+    assign instruction_word1_ready = 1'b1;
     logic low_bram_response_valid;
     logic low_bram_pipeline_stall_q;
     assign instruction_valid = low_bram_response_valid;
@@ -2261,7 +2280,11 @@ module frost_rvfi_platform #(
               unc_state_q <= UncAlias;
             end else if (unc_is_dev) begin
               unc_state_q <= UncDevResp;
+`ifdef FROST_RVFI_DII
               if (!unc_req_write) unc_dev_rdata_q <= rvfi_dii_device_read_data;
+`else
+              if (!unc_req_write) unc_dev_rdata_q <= mmio_read_data_reg;
+`endif
             end else begin
               unc_state_q <= UncBramResp;
             end
@@ -2595,19 +2618,32 @@ module frost_rvfi_platform #(
         .o_u_ready(line_u_ready),
         .i_u(release_message)
     );
-    coherence_d_arbiter #(
-        .WIDTH((riscv_pkg::PhysAddrBits + 312)),
-        .PORTS(3)
+    // Match frost_cluster_memory's D path: the hart's demands reach the
+    // home's fast port on the cycle they are presented while the registered
+    // arbiter holds no selection and the home reports room, and take the
+    // arbiter with DMA and the line client otherwise. Write data and byte
+    // masks follow each header by one cycle (D_DATA_LATE).
+    logic home_fast_valid, home_fast_ready;
+    coh_d_t home_fast_d;
+    coherence_d_fast_path #(
+        .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
+        .OTHERS(2)
     ) demands (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
-        .i_valid({line_d_valid, dma_d_valid, hart_d_valid}),
-        .o_ready({line_d_ready, dma_d_ready, hart_d_ready}),
-        .i_payload({line_d, dma_d, hart_d}),
-        .o_valid(home_d_valid),
-        .o_selected(),
-        .i_ready(home_d_ready),
-        .o_payload(home_d)
+        .i_hart_valid(hart_d_valid),
+        .o_hart_ready(hart_d_ready),
+        .i_hart(hart_d),
+        .i_hart_fast(1'b1),
+        .i_valid({line_d_valid, dma_d_valid}),
+        .o_ready({line_d_ready, dma_d_ready}),
+        .i_payload({line_d, dma_d}),
+        .o_d_valid(home_d_valid),
+        .i_d_ready(home_d_ready),
+        .o_d(home_d),
+        .o_fast_valid(home_fast_valid),
+        .i_fast_ready(home_fast_ready),
+        .o_fast_d(home_fast_d)
     );
     assign hart_g_valid = g_valid && grant_hart && !grant_line;
     assign line_g_valid = g_valid && grant_line;
@@ -2648,7 +2684,9 @@ module frost_rvfi_platform #(
         .WAYS(L2_WAYS),
         .NUM_WB(L2_NUM_WB),
         .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
-        .SIM_FAST_MAINT(SIM_FAST_MAINT)
+        .SIM_FAST_MAINT(SIM_FAST_MAINT),
+        .D_DATA_LATE(1'b1),
+        .FAST_D(1'b1)
     ) home (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
@@ -2656,6 +2694,9 @@ module frost_rvfi_platform #(
         .i_d_valid(home_d_valid),
         .o_d_ready(home_d_ready),
         .i_d(home_d),
+        .i_fast_valid(home_fast_valid),
+        .o_fast_ready(home_fast_ready),
+        .i_fast_d(home_fast_d),
         .o_p_valid(hart_p_valid),
         .i_p_ready(hart_p_ready),
         .o_p(hart_p),

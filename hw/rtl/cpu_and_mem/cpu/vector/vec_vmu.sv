@@ -26,18 +26,57 @@
     - Sectors whose active byte mask is all-zero (all elements masked off) are
       skipped without issuing a line-client request.
     - Store sectors gather their active VRF bytes across 1..3 VRF read beats
-      before issuing a masked 32-byte sector write.
+      before issuing a masked 32-byte sector write. The shared read-port
+      grant precedes each beat and is retained through synchronous capture;
+      a denied grant leaves the read address and gather state unchanged.
     - Load sectors issue up to 6 concurrent 32-byte sector reads, buffer out-of-
       order responses per identity, and write active bytes into the VRF through
       registered write-port flops (preserving undisturbed prestart, masked-off,
       and tail bytes).
     - Any line-client response error (load or store, retired or Case-C partial
       Page-0) raises a sticky hart fatal error with no VRF write.
+
+  Each accepted command owns one of two instruction contexts until it
+  completes. One issue datapath forms, gathers and queues the sectors of one
+  command at a time, in instruction order, into a two-entry request queue:
+  a store sector's 32-byte payload is copied into its entry when its last
+  VRF beat is captured, and the entry is free again once the line client
+  takes the request. Every identity records its context with the request
+  kind, physical sector, byte mask and VRF routing of its request, and a
+  response is routed by that record alone. A context completes (o_done, with its VMT
+  index when the command frees one) on the edge after its last response
+  and, for a load, after its last VRF write; at most one context completes
+  per cycle.
+
+  With no context live, any command is accepted. A retired span
+  (i_free_vmt_on_done) may also start in the free context while the other
+  command drains, once the issue datapath is idle and a registered check,
+  made from the command a cycle after it was first presented, finds no
+  conflict with the live command: its registers must not meet a live load's
+  destination group (a later load would reorder their writes; a later store
+  would read before the load's data arrives), and its VMT sectors, which
+  cover every sector it may touch, must not meet those of a live store, or
+  for a store those of a live load. A store is therefore posted: once its
+  payload is captured the next span can start while the store waits for its
+  acknowledgements, and its VMT entry stays live until the last of them.
+  The coherence home keeps admitted requests to one sector in order, and
+  this unit admits them in instruction order, but the check keeps the local
+  rule independent of that. Element runs and partial launches start only
+  when the unit is empty. A store's source registers are free for later
+  writers once every byte is captured: the datapath starts a later command
+  only after the store's last sector is queued. o_load_mask and
+  o_store_mask name the registers of live loads until completion and of
+  live stores until capture; o_store_busy covers a store until its last
+  acknowledgement. CONCURRENT = 0 keeps one command in the unit at a time,
+  for comparison.
 */
 module vec_vmu #(
     parameter int unsigned VLEN = 256,
+    parameter bit CONCURRENT = 1'b1,
+    parameter bit PREDECODED_MASK = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
+    localparam int unsigned NumCtx = 2,
     localparam int unsigned LineIdBase = 2,
     localparam int unsigned LineIdBits = 4,
     localparam int unsigned SectorBytes = 32,
@@ -53,7 +92,7 @@ module vec_vmu #(
     input logic i_rst,
     input logic i_fatal_stop,
 
-    // Command launch (accepted in a single cycle while o_idle is 1)
+    // Command launch, accepted on an edge where o_ready is 1
     input logic                  i_cmd_valid,
     input logic [VmtPpnBits-1:0] i_ppn0,
     input logic [VmtPpnBits-1:0] i_ppn1,
@@ -66,18 +105,39 @@ module vec_vmu #(
     input logic [      VLEN-1:0] i_active_mask,
     input logic                  i_is_store,
     input logic [           4:0] i_vd_vs3,
+    // The descriptor's registered group mask when PREDECODED_MASK is set.
+    input logic [          31:0] i_reg_mask = 32'd0,
     input logic [   VmtIdxW-1:0] i_vmt_idx,
     input logic                  i_free_vmt_on_done,
-    input logic [      SegW-1:0] i_dbg_seg0,
-    input logic [      SegW-1:0] i_dbg_seg1,
+    // The command's VMT segments: every sector it may touch
+    input logic [      SegW-1:0] i_seg0,
+    input logic [      SegW-1:0] i_seg1,
 
     // Status & VMT completion
-    output logic               o_idle,
-    output logic               o_done,
-    output logic               o_vmt_done_valid,
-    output logic [VmtIdxW-1:0] o_vmt_done_idx,
+    output logic                 o_ready,
+    output logic                 o_idle,
+    // Idle after this edge unless a command is accepted on it
+    output logic                 o_idle_next,
+    output logic                 o_done,
+    output logic                 o_vmt_done_valid,
+    output logic [  VmtIdxW-1:0] o_vmt_done_idx,
+    // Register ownership of live commands
+    output logic [         31:0] o_load_mask,
+    output logic [         31:0] o_store_mask,
+    output logic                 o_store_busy,
+    // The same masks after this edge for the commands already live; an
+    // accepted command adds its register group from that edge.
+    output logic [         31:0] o_load_mask_kept,
+    output logic [         31:0] o_store_mask_kept,
+    // Context groups and their ownership after this edge, kept separate so
+    // the consumer can sample overlap and retirement independently.
+    output logic [32*NumCtx-1:0] o_ctx_mask,
+    output logic [   NumCtx-1:0] o_ctx_load_kept,
+    output logic [   NumCtx-1:0] o_ctx_store_kept,
 
-    // VRF read port (1-cycle registered read)
+    // VRF read port (1-cycle registered read), granted through capture.
+    output logic            o_xr_req,
+    input  logic            i_xr_grant,
     output logic            o_xr_en,
     output logic [     4:0] o_xr_addr,
     input  logic [VLEN-1:0] i_xr_data,
@@ -118,9 +178,6 @@ module vec_vmu #(
     VMU_SEC_ALLOC,
     VMU_ST_ADDR,
     VMU_ST_CAP,
-    VMU_ISSUE,
-    VMU_DRAIN,
-    VMU_DONE,
     VMU_FATAL
   } issue_state_e;
 
@@ -132,7 +189,7 @@ module vec_vmu #(
   issue_state_e issue_state_q;
   wb_state_e wb_state_q;
 
-  // Latched command parameters
+  // Latched parameters of the command being issued
   logic [VmtPpnBits-1:0] ppn0_q, ppn1_q;
   logic [11:0] page_offset_q;
   logic [12:0] first_vrf_byte_q, last_vrf_byte_q;
@@ -140,9 +197,21 @@ module vec_vmu #(
   (* max_fanout = 64 *) logic [VLEN-1:0] active_mask_q;
   logic is_store_q;
   logic [4:0] vd_vs3_q;
-  logic [VmtIdxW-1:0] vmt_idx_q;
-  logic free_vmt_on_done_q;
-  riscv_pkg::vmt_seg_t dbg_seg0_q, dbg_seg1_q;
+  logic iss_ctx_q;
+
+  // Instruction contexts: live from acceptance until completion, then one
+  // cycle in the done state. Free contexts are neither.
+  logic [NumCtx-1:0] ctx_live_q, ctx_done_q, ctx_issuing_q;
+  logic [NumCtx-1:0] ctx_store_q, ctx_captured_q, ctx_free_vmt_q;
+  logic [NumCtx-1:0][VmtIdxW-1:0] ctx_vmt_idx_q;
+  logic [NumCtx-1:0][4:0] ctx_vd_q;
+  logic [NumCtx-1:0][31:0] ctx_mask_q;
+  // The group payload is stable while its context is occupied. Separate
+  // report flags expose a load's group until completion and a store's until
+  // every byte is captured; free contexts may sample a new payload.
+  logic [NumCtx-1:0] ctx_load_report_q, ctx_store_report_q;
+  logic [NumCtx-1:0][31:0] ctx_load_mask_q, ctx_store_mask_q;
+  logic [NumCtx-1:0][SegW-1:0] ctx_seg0_q, ctx_seg1_q;
 
   // Sector stepping & slot allocation
   logic [8:0] cur_sec_q, end_sec_q;
@@ -156,13 +225,26 @@ module vec_vmu #(
   logic [SectorBytes-1:0] prep_byte_mask_q;
   logic [3:0] prep_byte_any_grp_q;
 
-  // Per-identity sector buffers (slots 0..5 -> hart IDs 2..7)
-  logic [NumSlots-1:0] buf_valid_q, buf_ready_q;
+  // Per-identity sector buffers (slots 0..5 -> hart IDs 2..7), each with the
+  // context that owns its request
+  logic [NumSlots-1:0] buf_valid_q, buf_ready_q, buf_ctx_q, buf_store_q;
+  logic [4:0] buf_vd_q[NumSlots];
   logic [SectorBits-1:0] buf_data_q[NumSlots];
   logic [SectorBytes-1:0] buf_mask_q[NumSlots];
   logic signed [14:0] buf_vrf_base_q[NumSlots];
   logic [2:0] buf_reg_lo_q[NumSlots], buf_reg_hi_q[NumSlots];
   logic [PhysAddrBits-1:0] buf_pa_q[NumSlots];
+  // The slot flags at every index value. An index from NumSlots up, which no
+  // slot or response uses, reads as occupied and as not a store. Read from
+  // the flags themselves it is x, and native Yosys and slang resolve the
+  // branches that test it differently.
+  logic [2**SlotBits-1:0] buf_valid_any, buf_store_any;
+  always_comb begin
+    buf_valid_any = '1;
+    buf_store_any = '0;
+    buf_valid_any[NumSlots-1:0] = buf_valid_q;
+    buf_store_any[NumSlots-1:0] = buf_store_q;
+  end
 
   // Store-gather & request staging registers
   logic [2:0] st_reg_cur_q, st_reg_hi_q;
@@ -171,13 +253,18 @@ module vec_vmu #(
   logic [PhysAddrBits-1:0] st_sec_pa_q;
   logic [SectorBits-1:0] st_sec_data_q;
 
-  logic [SlotBits-1:0] req_slot_q;
-  logic [PhysAddrBits-1:0] req_addr_q;
-  logic [SectorBytes-1:0] req_mask_q;
-  logic [SectorBits-1:0] req_data_q;
+  // Two-entry request queue, drained in fill order
+  logic [1:0] pay_valid_q, pay_write_q, pay_ctx_q;
+  logic pay_wr_q, pay_rd_q;
+  logic [1:0][SlotBits-1:0] pay_slot_q;
+  logic [1:0][PhysAddrBits-1:0] pay_addr_q;
+  logic [1:0][SectorBytes-1:0] pay_mask_q;
+  logic [SectorBits-1:0] pay_data_q[2];
 
   // Load VRF writeback staging & output registers
   logic [SlotBits-1:0] wb_slot_q;
+  logic wb_ctx_q, xw_ctx_q;
+  logic [4:0] wb_vd_q;
   logic [2:0] wb_reg_cur_q, wb_reg_hi_q;
   (* max_fanout = 32 *) logic signed [14:0] wb_vrf_base_q;
   logic [SectorBytes-1:0] wb_mask_q;
@@ -196,12 +283,27 @@ module vec_vmu #(
   // --------------------------------------------------------------------------
   logic [12:0] cmd_first_vrf_byte, cmd_last_vrf_byte;
   logic [13:0] cmd_p0_start, cmd_p0_end;
+  logic [4:0] cmd_first_reg, cmd_last_reg;
+  logic [31:0] cmd_reg_mask, cmd_decoded_mask;
 
   assign cmd_first_vrf_byte = {3'b000, i_first_elem[9:0]} << i_eew_log2;
   assign cmd_last_vrf_byte  = ({3'b000, i_last_elem[9:0]} << i_eew_log2) +
                               (13'd1 << i_eew_log2) - 13'd1;
   assign cmd_p0_start = {2'b00, i_page_offset};
   assign cmd_p0_end = cmd_p0_start + 14'(cmd_last_vrf_byte - cmd_first_vrf_byte);
+  // The registers between the command's first and last VRF bytes
+  assign cmd_first_reg = i_vd_vs3 + 5'(cmd_first_vrf_byte >> Log2VlenBytes);
+  assign cmd_last_reg = i_vd_vs3 + 5'(cmd_last_vrf_byte >> Log2VlenBytes);
+  always_comb begin
+    cmd_decoded_mask = 32'd0;
+    for (int r = 0; r < 32; r++) begin
+      cmd_decoded_mask[r] = (5'(r) - cmd_first_reg) <= {2'b00, 3'(cmd_last_reg - cmd_first_reg)};
+    end
+  end
+
+  // The integrated unit captures this mask with the other descriptor fields.
+  // Standalone users can retain the local byte-span decoder.
+  assign cmd_reg_mask = PREDECODED_MASK ? i_reg_mask : cmd_decoded_mask;
 
   logic signed [14:0] prep_vrf_base_d, prep_vrf_end_d;
   logic [12:0] prep_vrf_lo_d, prep_vrf_hi_d;
@@ -302,19 +404,157 @@ module vec_vmu #(
   assign alloc_ptr_next = (alloc_ptr_q == SlotBits'(NumSlots - 1)) ? '0 : (alloc_ptr_q + 3'd1);
 
   // --------------------------------------------------------------------------
+  // Context completion and acceptance
+  // --------------------------------------------------------------------------
+  // A context has drained once the issue datapath has left it and no
+  // identity, writeback beat or registered VRF write belongs to it.
+  logic [NumCtx-1:0] ctx_slot_busy, ctx_wb_busy, ctx_drained, ctx_enter_done, ctx_free;
+  always_comb begin
+    for (int c = 0; c < NumCtx; c++) begin
+      ctx_slot_busy[c] = 1'b0;
+      for (int s = 0; s < NumSlots; s++) begin
+        if (buf_valid_q[s] && (buf_ctx_q[s] == 1'(c))) ctx_slot_busy[c] = 1'b1;
+      end
+      ctx_wb_busy[c] = ((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c))) ||
+                       (xw_en_q && (xw_ctx_q == 1'(c)));
+      ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] && !ctx_wb_busy[c];
+      ctx_free[c] = !ctx_live_q[c] && !ctx_done_q[c];
+    end
+  end
+  // One completion per cycle; context 0 goes first when both drain together.
+  assign ctx_enter_done[0] = ctx_drained[0];
+  assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
+
+  // The reported masks after this edge for the contexts already live: a
+  // completing context drops both, and a store whose last sector is queued
+  // on this edge drops its store mask. A fatal stop changes neither.
+  logic fatal_now, capture_last;
+  assign fatal_now = i_fatal_stop || resp_error_now || fatal_q;
+  assign capture_last = !fatal_now && (cur_sec_q == end_sec_q) &&
+      (((issue_state_q == VMU_SEC_ALLOC) && (prep_byte_any_grp_q == 4'b0000)) ||
+       ((issue_state_q == VMU_ST_CAP) && (st_reg_cur_q == st_reg_hi_q)));
+  always_comb begin
+    o_load_mask_kept  = 32'd0;
+    o_store_mask_kept = 32'd0;
+    for (int c = 0; c < NumCtx; c++) begin
+      if (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) begin
+        o_load_mask_kept = o_load_mask_kept | ctx_load_mask_q[c];
+        if (!(capture_last && (iss_ctx_q == 1'(c))))
+          o_store_mask_kept = o_store_mask_kept | ctx_store_mask_q[c];
+      end
+    end
+  end
+
+  for (genvar c = 0; c < NumCtx; c++) begin : gen_ctx_ownership
+    assign o_ctx_mask[32*c+:32] = ctx_mask_q[c];
+    assign o_ctx_load_kept[c] = ctx_load_report_q[c] &&
+        (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]);
+    assign o_ctx_store_kept[c] = ctx_store_report_q[c] &&
+        (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) &&
+        !(capture_last && (iss_ctx_q == 1'(c)));
+  end
+
+  // Segments as riscv_pkg::vmt_seg_t bits: {valid, ppn, s_lo, s_hi}
+  function automatic logic seg_overlap(input logic [SegW-1:0] a, input logic [SegW-1:0] b);
+    seg_overlap = a[SegW-1] && b[SegW-1] && (a[SegW-2:14] == b[SegW-2:14]) &&
+                  (a[13:7] <= b[6:0]) && (b[13:7] <= a[6:0]);
+  endfunction
+
+  // Ordering check of the presented command against the live contexts,
+  // registered and used a cycle after the command first appears: the
+  // command changes only at an acceptance, and otherwise the live set only
+  // shrinks, which cannot make a clear verdict wrong.
+  logic cmd_conflict, cmd_seen_q, cmd_clear_q;
+  always_comb begin
+    cmd_conflict = |(cmd_reg_mask & o_load_mask);
+    for (int c = 0; c < NumCtx; c++) begin
+      logic meet0, meet1;
+      meet0 = seg_overlap(i_seg0, ctx_seg0_q[c]) || seg_overlap(i_seg0, ctx_seg1_q[c]);
+      meet1 = seg_overlap(i_seg1, ctx_seg0_q[c]) || seg_overlap(i_seg1, ctx_seg1_q[c]);
+      if (ctx_live_q[c] && (ctx_store_q[c] || i_is_store) && (meet0 || meet1)) cmd_conflict = 1'b1;
+    end
+  end
+
+  logic alloc_ctx, cmd_accept, unit_empty, overlap_ok;
+  assign alloc_ctx = !ctx_free[0];
+  assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q);
+  assign overlap_ok = CONCURRENT && i_free_vmt_on_done && (|ctx_free) && cmd_seen_q && cmd_clear_q;
+  assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
+  assign cmd_accept = i_cmd_valid && o_ready;
+
+  // Payloads have no effect until the corresponding state becomes live.
+  // Sample the command while idle and the context fields while free, so
+  // acceptance controls only ownership. The accepting edge captures the
+  // same descriptor as the ownership flags, including an immediate launch.
+  always_ff @(posedge i_clk) begin
+    if (issue_state_q == VMU_IDLE) begin
+      ppn0_q           <= i_ppn0;
+      ppn1_q           <= i_ppn1;
+      page_offset_q    <= i_page_offset;
+      first_vrf_byte_q <= cmd_first_vrf_byte;
+      last_vrf_byte_q  <= cmd_last_vrf_byte;
+      eew_log2_q       <= i_eew_log2;
+      active_mask_q    <= i_active_mask;
+      is_store_q       <= i_is_store;
+      vd_vs3_q         <= i_vd_vs3;
+    end
+    for (int c = 0; c < NumCtx; c++) begin
+      if (ctx_free[c]) begin
+        ctx_store_q[c]    <= i_is_store;
+        ctx_free_vmt_q[c] <= i_free_vmt_on_done;
+        ctx_vmt_idx_q[c]  <= i_vmt_idx;
+        ctx_vd_q[c]       <= i_vd_vs3;
+        ctx_mask_q[c]     <= cmd_reg_mask;
+        ctx_seg0_q[c]     <= i_seg0;
+        ctx_seg1_q[c]     <= i_seg1;
+      end
+    end
+  end
+  for (genvar c = 0; c < NumCtx; c++) begin : gen_context_report
+    assign ctx_load_mask_q[c]  = ctx_mask_q[c] & {32{ctx_load_report_q[c]}};
+    assign ctx_store_mask_q[c] = ctx_mask_q[c] & {32{ctx_store_report_q[c]}};
+  end
+
+  // Clear the gather payload throughout allocation, including a stalled
+  // allocation. Only the issue FSM exposes a completed sector. Likewise,
+  // an empty queue entry can sample its payload before it becomes valid;
+  // a valid entry stays untouched until the client takes the request.
+  always_ff @(posedge i_clk) begin
+    if (issue_state_q == VMU_SEC_ALLOC) st_sec_data_q <= '0;
+    else if (issue_state_q == VMU_ST_CAP) st_sec_data_q <= st_sec_data_next;
+    if (!pay_valid_q[pay_wr_q]) begin
+      pay_addr_q[pay_wr_q] <= is_store_q ? st_sec_pa_q : prep_pa_q;
+      pay_mask_q[pay_wr_q] <= is_store_q ? st_sec_mask_q : '0;
+      pay_data_q[pay_wr_q] <= is_store_q ? st_sec_data_next : '0;
+    end
+  end
+
+  // --------------------------------------------------------------------------
   // Unified sequential state machine
   // --------------------------------------------------------------------------
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      issue_state_q <= VMU_IDLE;
-      wb_state_q    <= WB_IDLE;
-      alloc_ptr_q   <= '0;
-      buf_valid_q   <= '0;
-      buf_ready_q   <= '0;
-      xw_en_q       <= 1'b0;
-      fatal_q       <= 1'b0;
-      fatal_addr_q  <= '0;
+      issue_state_q      <= VMU_IDLE;
+      wb_state_q         <= WB_IDLE;
+      alloc_ptr_q        <= '0;
+      buf_valid_q        <= '0;
+      buf_ready_q        <= '0;
+      xw_en_q            <= 1'b0;
+      fatal_q            <= 1'b0;
+      fatal_addr_q       <= '0;
+      ctx_live_q         <= '0;
+      ctx_load_report_q  <= '0;
+      ctx_store_report_q <= '0;
+      ctx_done_q         <= '0;
+      ctx_issuing_q      <= '0;
+      pay_valid_q        <= '0;
+      pay_wr_q           <= 1'b0;
+      pay_rd_q           <= 1'b0;
+      cmd_seen_q         <= 1'b0;
+      cmd_clear_q        <= 1'b0;
     end else begin
+      cmd_seen_q <= i_cmd_valid && !cmd_accept;
+      cmd_clear_q <= !cmd_conflict;
       xw_en_q <= 1'b0;
 
       if (i_fatal_stop || resp_error_now || fatal_q) begin
@@ -329,9 +569,11 @@ module vec_vmu #(
           buf_ready_q[resp_slot] <= 1'b0;
         end
       end else begin
-        // 1. Line-client responses
+        // 1. Line-client responses, by the identity's own request kind. The
+        // data array takes one write at the response's slot, so it maps to
+        // distributed RAM instead of a register per bit with a decoded enable.
         if (i_lc_resp_valid) begin
-          if (is_store_q) begin
+          if (buf_store_any[resp_slot]) begin
             buf_valid_q[resp_slot] <= 1'b0;
             buf_ready_q[resp_slot] <= 1'b0;
           end else begin
@@ -340,11 +582,13 @@ module vec_vmu #(
           end
         end
 
-        // 2. Load VRF writeback FSM
+        // 2. Load VRF writeback FSM, routed by the slot's context
         unique case (wb_state_q)
           WB_IDLE: begin
             if (wb_pick_valid) begin
               wb_slot_q     <= wb_pick_slot;
+              wb_ctx_q      <= buf_ctx_q[wb_pick_slot];
+              wb_vd_q       <= buf_vd_q[wb_pick_slot];
               wb_reg_cur_q  <= buf_reg_lo_q[wb_pick_slot];
               wb_reg_hi_q   <= buf_reg_hi_q[wb_pick_slot];
               wb_vrf_base_q <= buf_vrf_base_q[wb_pick_slot];
@@ -355,7 +599,8 @@ module vec_vmu #(
           end
           WB_BEAT: begin
             xw_en_q   <= |wb_beat_be;
-            xw_addr_q <= vd_vs3_q + {2'b00, wb_reg_cur_q};
+            xw_ctx_q  <= wb_ctx_q;
+            xw_addr_q <= wb_vd_q + {2'b00, wb_reg_cur_q};
             xw_data_q <= wb_beat_data;
             xw_be_q   <= wb_beat_be;
             if (wb_reg_cur_q == wb_reg_hi_q) begin
@@ -369,26 +614,37 @@ module vec_vmu #(
           default: wb_state_q <= WB_IDLE;
         endcase
 
-        // 3. Sector issue FSM
+        // 3. The line client takes the oldest queued request
+        if (pay_valid_q[pay_rd_q] && i_lc_req_ready) begin
+          pay_valid_q[pay_rd_q] <= 1'b0;
+          pay_rd_q              <= !pay_rd_q;
+        end
+
+        // 4. Context completion: one cycle in the done state, then free
+        for (int c = 0; c < NumCtx; c++) begin
+          if (ctx_done_q[c]) begin
+            ctx_done_q[c] <= 1'b0;
+          end else if (ctx_enter_done[c]) begin
+            ctx_live_q[c] <= 1'b0;
+            ctx_load_report_q[c] <= 1'b0;
+            ctx_store_report_q[c] <= 1'b0;
+            ctx_done_q[c] <= 1'b1;
+          end
+        end
+
+        // 5. Sector issue FSM
         unique case (issue_state_q)
           VMU_IDLE: begin
-            if (i_cmd_valid) begin
-              ppn0_q             <= i_ppn0;
-              ppn1_q             <= i_ppn1;
-              page_offset_q      <= i_page_offset;
-              first_vrf_byte_q   <= cmd_first_vrf_byte;
-              last_vrf_byte_q    <= cmd_last_vrf_byte;
-              eew_log2_q         <= i_eew_log2;
-              active_mask_q      <= i_active_mask;
-              is_store_q         <= i_is_store;
-              vd_vs3_q           <= i_vd_vs3;
-              vmt_idx_q          <= i_vmt_idx;
-              free_vmt_on_done_q <= i_free_vmt_on_done;
-              dbg_seg0_q         <= i_dbg_seg0;
-              dbg_seg1_q         <= i_dbg_seg1;
-              cur_sec_q          <= cmd_p0_start[13:5];
-              end_sec_q          <= cmd_p0_end[13:5];
-              issue_state_q      <= VMU_SEC_BASE;
+            if (cmd_accept) begin
+              iss_ctx_q                     <= alloc_ctx;
+              ctx_live_q[alloc_ctx]         <= 1'b1;
+              ctx_issuing_q[alloc_ctx]      <= 1'b1;
+              ctx_captured_q[alloc_ctx]     <= 1'b0;
+              ctx_load_report_q[alloc_ctx]  <= !i_is_store;
+              ctx_store_report_q[alloc_ctx] <= i_is_store;
+              cur_sec_q                     <= cmd_p0_start[13:5];
+              end_sec_q                     <= cmd_p0_end[13:5];
+              issue_state_q                 <= VMU_SEC_BASE;
             end
           end
 
@@ -415,33 +671,45 @@ module vec_vmu #(
             if (prep_byte_any_grp_q == 4'b0000) begin
               // Skip sectors whose elements are all masked off.
               if (cur_sec_q == end_sec_q) begin
-                issue_state_q <= VMU_DRAIN;
+                ctx_issuing_q[iss_ctx_q]      <= 1'b0;
+                ctx_captured_q[iss_ctx_q]     <= 1'b1;
+                ctx_store_report_q[iss_ctx_q] <= 1'b0;
+                issue_state_q                 <= VMU_IDLE;
               end else begin
                 cur_sec_q     <= cur_sec_q + 9'd1;
                 issue_state_q <= VMU_SEC_BASE;
               end
-            end else if (!buf_valid_q[alloc_ptr_q]) begin
+            end else if (!buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q]) begin
               if (!is_store_q) begin
                 buf_valid_q[alloc_ptr_q]    <= 1'b1;
                 buf_ready_q[alloc_ptr_q]    <= 1'b0;
+                buf_ctx_q[alloc_ptr_q]      <= iss_ctx_q;
+                buf_store_q[alloc_ptr_q]    <= 1'b0;
+                buf_vd_q[alloc_ptr_q]       <= vd_vs3_q;
                 buf_mask_q[alloc_ptr_q]     <= prep_byte_mask_q;
                 buf_vrf_base_q[alloc_ptr_q] <= prep_vrf_base_q;
                 buf_reg_lo_q[alloc_ptr_q]   <= prep_reg_lo_q;
                 buf_reg_hi_q[alloc_ptr_q]   <= prep_reg_hi_q;
                 buf_pa_q[alloc_ptr_q]       <= prep_pa_q;
-                req_slot_q                  <= alloc_ptr_q;
-                req_addr_q                  <= prep_pa_q;
-                req_mask_q                  <= '0;
-                req_data_q                  <= '0;
+                pay_valid_q[pay_wr_q]       <= 1'b1;
+                pay_write_q[pay_wr_q]       <= 1'b0;
+                pay_ctx_q[pay_wr_q]         <= iss_ctx_q;
+                pay_slot_q[pay_wr_q]        <= alloc_ptr_q;
+                pay_wr_q                    <= !pay_wr_q;
                 alloc_ptr_q                 <= alloc_ptr_next;
-                issue_state_q               <= VMU_ISSUE;
+                if (cur_sec_q == end_sec_q) begin
+                  ctx_issuing_q[iss_ctx_q] <= 1'b0;
+                  issue_state_q            <= VMU_IDLE;
+                end else begin
+                  cur_sec_q     <= cur_sec_q + 9'd1;
+                  issue_state_q <= VMU_SEC_BASE;
+                end
               end else begin
                 st_reg_cur_q  <= prep_reg_lo_q;
                 st_reg_hi_q   <= prep_reg_hi_q;
                 st_vrf_base_q <= prep_vrf_base_q;
                 st_sec_mask_q <= prep_byte_mask_q;
                 st_sec_pa_q   <= prep_pa_q;
-                st_sec_data_q <= '0;
                 issue_state_q <= VMU_ST_ADDR;
               end
             end
@@ -449,47 +717,39 @@ module vec_vmu #(
 
           VMU_ST_ADDR: begin
             // o_xr_addr presents vd_vs3_q + st_reg_cur_q on this edge.
-            issue_state_q <= VMU_ST_CAP;
+            if (i_xr_grant) issue_state_q <= VMU_ST_CAP;
           end
 
           VMU_ST_CAP: begin
-            st_sec_data_q <= st_sec_data_next;
             if (st_reg_cur_q == st_reg_hi_q) begin
-              // Slot alloc_ptr_q remained free because only VMU_SEC_ALLOC/VMU_ST_CAP allocate.
+              // Slot alloc_ptr_q and queue entry pay_wr_q remained free
+              // because only VMU_SEC_ALLOC/VMU_ST_CAP fill them.
               buf_valid_q[alloc_ptr_q] <= 1'b1;
               buf_ready_q[alloc_ptr_q] <= 1'b0;
+              buf_ctx_q[alloc_ptr_q]   <= iss_ctx_q;
+              buf_store_q[alloc_ptr_q] <= 1'b1;
               buf_pa_q[alloc_ptr_q]    <= st_sec_pa_q;
-              req_slot_q               <= alloc_ptr_q;
-              req_addr_q               <= st_sec_pa_q;
-              req_mask_q               <= st_sec_mask_q;
-              req_data_q               <= st_sec_data_next;
+              pay_valid_q[pay_wr_q]    <= 1'b1;
+              pay_write_q[pay_wr_q]    <= 1'b1;
+              pay_ctx_q[pay_wr_q]      <= iss_ctx_q;
+              pay_slot_q[pay_wr_q]     <= alloc_ptr_q;
+              pay_wr_q                 <= !pay_wr_q;
               alloc_ptr_q              <= alloc_ptr_next;
-              issue_state_q            <= VMU_ISSUE;
-            end else begin
-              st_reg_cur_q  <= st_reg_cur_q + 3'd1;
-              issue_state_q <= VMU_ST_ADDR;
-            end
-          end
-
-          VMU_ISSUE: begin
-            if (i_lc_req_ready) begin
               if (cur_sec_q == end_sec_q) begin
-                issue_state_q <= VMU_DRAIN;
+                // The queue entry holds the last sector's bytes until the
+                // line client takes a copy: every source byte is captured.
+                ctx_issuing_q[iss_ctx_q]      <= 1'b0;
+                ctx_captured_q[iss_ctx_q]     <= 1'b1;
+                ctx_store_report_q[iss_ctx_q] <= 1'b0;
+                issue_state_q                 <= VMU_IDLE;
               end else begin
                 cur_sec_q     <= cur_sec_q + 9'd1;
                 issue_state_q <= VMU_SEC_BASE;
               end
+            end else begin
+              st_reg_cur_q  <= st_reg_cur_q + 3'd1;
+              issue_state_q <= VMU_ST_ADDR;
             end
-          end
-
-          VMU_DRAIN: begin
-            if ((buf_valid_q == '0) && (wb_state_q == WB_IDLE) && !xw_en_q) begin
-              issue_state_q <= VMU_DONE;
-            end
-          end
-
-          VMU_DONE: begin
-            issue_state_q <= VMU_IDLE;
           end
 
           default: ;  // VMU_FATAL holds until reset
@@ -501,12 +761,30 @@ module vec_vmu #(
   // --------------------------------------------------------------------------
   // Outputs
   // --------------------------------------------------------------------------
-  assign o_idle = (issue_state_q == VMU_IDLE);
-  assign o_done = !i_fatal_stop && !resp_error_now && (issue_state_q == VMU_DONE);
-  assign o_vmt_done_valid = o_done && free_vmt_on_done_q;
-  assign o_vmt_done_idx = vmt_idx_q;
+  logic done_ctx;
+  assign done_ctx = ctx_done_q[1];
+  assign o_idle = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !(|ctx_done_q);
+  assign o_idle_next = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) &&
+                       !i_fatal_stop && !resp_error_now;
+  assign o_done = !i_fatal_stop && !resp_error_now && (issue_state_q != VMU_FATAL) && (|ctx_done_q);
+  assign o_vmt_done_valid = o_done && ctx_free_vmt_q[done_ctx];
+  assign o_vmt_done_idx = ctx_vmt_idx_q[done_ctx];
 
-  assign o_xr_en = (issue_state_q == VMU_ST_ADDR);
+  always_comb begin
+    o_load_mask  = 32'd0;
+    o_store_mask = 32'd0;
+    o_store_busy = 1'b0;
+    for (int c = 0; c < NumCtx; c++) begin
+      o_load_mask  = o_load_mask | ctx_load_mask_q[c];
+      o_store_mask = o_store_mask | ctx_store_mask_q[c];
+      if (ctx_live_q[c] && ctx_store_q[c]) o_store_busy = 1'b1;
+    end
+  end
+
+  assign o_xr_req = (issue_state_q == VMU_ST_ADDR) || (issue_state_q == VMU_ST_CAP) ||
+      ((issue_state_q == VMU_SEC_ALLOC) && is_store_q && (|prep_byte_any_grp_q) &&
+       !buf_valid_any[alloc_ptr_q] && !pay_valid_q[pay_wr_q]);
+  assign o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant;
   assign o_xr_addr = vd_vs3_q + {2'b00, st_reg_cur_q};
 
   assign o_xw_en = xw_en_q && !i_fatal_stop && !resp_error_now && !fatal_q;
@@ -514,13 +792,12 @@ module vec_vmu #(
   assign o_xw_data = xw_data_q;
   assign o_xw_be = xw_be_q;
 
-  assign o_lc_req_valid = !i_fatal_stop && !resp_error_now && !fatal_q &&
-                          (issue_state_q == VMU_ISSUE);
-  assign o_lc_req_write = is_store_q;
-  assign o_lc_req_addr = req_addr_q;
-  assign o_lc_req_data = req_data_q;
-  assign o_lc_req_mask = req_mask_q;
-  assign o_lc_req_id = LineIdBits'(LineIdBase) + LineIdBits'(req_slot_q);
+  assign o_lc_req_valid = !i_fatal_stop && !resp_error_now && !fatal_q && pay_valid_q[pay_rd_q];
+  assign o_lc_req_write = pay_write_q[pay_rd_q];
+  assign o_lc_req_addr = pay_addr_q[pay_rd_q];
+  assign o_lc_req_data = pay_data_q[pay_rd_q];
+  assign o_lc_req_mask = pay_mask_q[pay_rd_q];
+  assign o_lc_req_id = LineIdBits'(LineIdBase) + LineIdBits'(pay_slot_q[pay_rd_q]);
 
   assign o_fatal = fatal_q;
   assign o_fatal_addr = fatal_addr_q;
@@ -528,23 +805,69 @@ module vec_vmu #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   logic vmu_reset_seen_q = 1'b0;
+  // The presented command's fields, compared with the cycle before.
+  localparam int unsigned HoldW = 2 * SegW + 2 * VmtPpnBits + VmtIdxW + 85;
+  logic [HoldW-1:0] cmd_hold, cmd_hold_q;
+  assign cmd_hold = {
+    (PREDECODED_MASK ? i_reg_mask : 32'd0),
+    i_is_store,
+    i_vd_vs3,
+    i_seg0,
+    i_seg1,
+    i_free_vmt_on_done,
+    i_vmt_idx,
+    i_ppn0,
+    i_ppn1,
+    i_page_offset,
+    i_first_elem,
+    i_last_elem,
+    i_eew_log2
+  };
+  always @(posedge i_clk) cmd_hold_q <= cmd_hold;
+  // The reported masks as the context flags define them, and as the kept
+  // masks and the accepted command predicted them a cycle earlier.
+  logic [31:0] ref_load_mask, ref_store_mask, next_load_mask_q, next_store_mask_q;
+  always @(posedge i_clk) begin
+    next_load_mask_q  <= o_load_mask_kept | ((cmd_accept && !i_is_store) ? cmd_reg_mask : 32'd0);
+    next_store_mask_q <= o_store_mask_kept | ((cmd_accept && i_is_store) ? cmd_reg_mask : 32'd0);
+  end
+  always_comb begin
+    ref_load_mask  = 32'd0;
+    ref_store_mask = 32'd0;
+    for (int c = 0; c < NumCtx; c++) begin
+      if (ctx_live_q[c] && !ctx_store_q[c]) ref_load_mask = ref_load_mask | ctx_mask_q[c];
+      if (ctx_live_q[c] && ctx_store_q[c] && !ctx_captured_q[c])
+        ref_store_mask = ref_store_mask | ctx_mask_q[c];
+    end
+  end
+  riscv_pkg::vmt_seg_t req_seg0, req_seg1;
   logic pa_in_seg0, pa_in_seg1;
-  assign pa_in_seg0 = dbg_seg0_q.valid &&
-                      (o_lc_req_addr[12+:VmtPpnBits] == dbg_seg0_q.ppn) &&
-                      (o_lc_req_addr[11:5] >= dbg_seg0_q.s_lo) &&
-                      (o_lc_req_addr[11:5] <= dbg_seg0_q.s_hi);
-  assign pa_in_seg1 = dbg_seg1_q.valid &&
-                      (o_lc_req_addr[12+:VmtPpnBits] == dbg_seg1_q.ppn) &&
-                      (o_lc_req_addr[11:5] >= dbg_seg1_q.s_lo) &&
-                      (o_lc_req_addr[11:5] <= dbg_seg1_q.s_hi);
+  assign req_seg0 = ctx_seg0_q[pay_ctx_q[pay_rd_q]];
+  assign req_seg1 = ctx_seg1_q[pay_ctx_q[pay_rd_q]];
+  assign pa_in_seg0 = req_seg0.valid &&
+                      (o_lc_req_addr[12+:VmtPpnBits] == req_seg0.ppn) &&
+                      (o_lc_req_addr[11:5] >= req_seg0.s_lo) &&
+                      (o_lc_req_addr[11:5] <= req_seg0.s_hi);
+  assign pa_in_seg1 = req_seg1.valid &&
+                      (o_lc_req_addr[12+:VmtPpnBits] == req_seg1.ppn) &&
+                      (o_lc_req_addr[11:5] >= req_seg1.s_lo) &&
+                      (o_lc_req_addr[11:5] <= req_seg1.s_hi);
 
   always @(posedge i_clk) begin
     if (i_rst) vmu_reset_seen_q <= 1'b1;
     if (vmu_reset_seen_q && !i_rst) begin
       // The descriptor supports one contiguous row; its row stride is zero.
       assert (!i_cmd_valid || ((i_row_count == 16'd1) && (i_row_stride == 64'd0)));
-      // Command only fires when idle.
-      assert (!i_cmd_valid || o_idle);
+      // A presented command holds still until the unit takes it: the
+      // registered ordering check is made from the command a cycle earlier.
+      assert (!(cmd_seen_q && i_cmd_valid) || (cmd_hold == cmd_hold_q));
+      assert (!PREDECODED_MASK || !i_cmd_valid || (i_reg_mask == cmd_decoded_mask));
+      // The reported masks follow the context flags exactly, and
+      // the kept masks predict them.
+      assert ((o_load_mask == ref_load_mask) && (o_store_mask == ref_store_mask));
+      if (!$past(i_rst)) begin
+        assert ((o_load_mask == next_load_mask_q) && (o_store_mask == next_store_mask_q));
+      end
       // Every response delivered to vec_vmu must target an outstanding slot in IDs 2..7.
       assert (!i_lc_resp_valid ||
               ((i_lc_resp_id >= LineIdBits'(LineIdBase)) &&
@@ -552,19 +875,44 @@ module vec_vmu #(
                buf_valid_q[resp_slot] && !buf_ready_q[resp_slot]));
       // Store requests always have a non-zero byte mask; read requests have zero mask.
       assert (!o_lc_req_valid || (o_lc_req_write ? (o_lc_req_mask != '0) : (o_lc_req_mask == '0)));
-      // Every sector request falls within the VMT range registered for this op.
+      // Every sector request falls within the VMT range registered for its command.
       assert (!o_lc_req_valid || pa_in_seg0 || pa_in_seg1);
+      // Identities belong to live contexts of their own request kind, and
+      // completions are one at a time.
+      for (int s = 0; s < NumSlots; s++) begin
+        assert (!buf_valid_q[s] ||
+                (ctx_live_q[buf_ctx_q[s]] && (buf_store_q[s] == ctx_store_q[buf_ctx_q[s]])));
+      end
+      assert ($onehot0(ctx_done_q));
+      assert ((ctx_live_q & ctx_done_q) == '0);
+      assert ((issue_state_q == VMU_IDLE) || (issue_state_q == VMU_FATAL) ||
+              (ctx_live_q[iss_ctx_q] && ctx_issuing_q[iss_ctx_q]));
+      assert ((ctx_issuing_q & ~ctx_live_q) == '0);
     end
   end
 `endif
 `endif
 
 
+`ifdef VEC_VMU_CTX_COVER
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      // Reachable once a posted store drains beside a load.
+      c_done_collision : cover (ctx_drained == 2'b11);
+      c_queue_full : cover (pay_valid_q == 2'b11);
+    end
+  end
+`endif
+
 `ifdef VEC_VMU_PROOF
   logic f_past_valid = 1'b0;
   logic [5:0] f_pending = '0;
   logic [4:0] f_issued = '0;
   logic f_started = 1'b0;
+  // The selected slot or request-queue entry is full: preparation waits.
+  logic f_alloc_stall;
+  assign f_alloc_stall = (issue_state_q == VMU_SEC_ALLOC) &&
+                         (buf_valid_q[alloc_ptr_q] || pay_valid_q[pay_wr_q]);
 `ifdef VEC_VMU_COVER_PROOF
   // A concrete fair schedule makes the reachability checks inexpensive:
   // return responses promptly or after filling all six slots. Safety
@@ -625,7 +973,7 @@ module vec_vmu #(
         if ($past(o_done)) begin
           p_done_enters_idle : assert (o_idle);
         end
-        if ($past(issue_state_q == VMU_SEC_ALLOC && buf_valid_q[alloc_ptr_q])) begin
+        if ($past(f_alloc_stall)) begin
           p_prepare_stable :
           assert ($stable(
               {
