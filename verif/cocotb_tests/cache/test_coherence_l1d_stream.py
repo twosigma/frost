@@ -118,6 +118,15 @@ class StreamPrivate(Private):
             await self.tick()
         raise AssertionError(f"Only {len(self.requests)} requests, expected {count}")
 
+    async def request_for(self, address: int, *, start: int = 0) -> int:
+        """Wait for an accepted D message matching a sector address."""
+        for _ in range(400):
+            for idx in range(start, len(self.requests)):
+                if self.requests[idx][1][2] == address:
+                    return idx
+            await self.tick()
+        raise AssertionError(f"No request for {address:#x} from index {start}")
+
     @staticmethod
     def word(address: int) -> int:
         """Give each dword a distinct deterministic value."""
@@ -3169,13 +3178,13 @@ async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
 
     # Allocate the other load before the store so the store lookup leaves
     # store_read_turn_q set without forcing internal state.
-    other_idx = len(b.requests)
+    other_start = len(b.requests)
     await b.issue(4, 0x80054000)
-    await b.requests_at_least(other_idx + 1)
+    other_idx = await b.request_for(0x80054000, start=other_start)
     other_ep = b.requests[other_idx][0]
-    store_idx = len(b.requests)
+    store_start = len(b.requests)
     await b.store(0x80050000, 0x135724689ABCDEF0)
-    await b.requests_at_least(store_idx + 1)
+    store_idx = await b.request_for(0x80050000, start=store_start)
     store_ep = b.requests[store_idx][0]
     assert len({pf_ep, other_ep, store_ep}) == 3
     if b.endpoints == 4:
@@ -3499,9 +3508,9 @@ async def promoted_grant_preserves_queued_read_without_competing_load_grant(
     await b.attached(1 << 2, pf_ep, merged=False)
     assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
 
-    store_idx = len(b.requests)
+    store_start = len(b.requests)
     await b.store(0x80050000, 0x135724689ABCDEF0)
-    await b.requests_at_least(store_idx + 1)
+    store_idx = await b.request_for(0x80050000, start=store_start)
     store_ep = b.requests[store_idx][0]
     assert b.get("store_read_turn_q")
 
@@ -3598,13 +3607,13 @@ async def promoted_grant_releases_store_grant_ahead_of_competing_load_with_queue
     await b.attached(1 << 2, pf_ep, merged=False)
     assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
 
-    other_idx = len(b.requests)
+    other_start = len(b.requests)
     await b.issue(4, 0x80054000)
-    await b.requests_at_least(other_idx + 1)
+    other_idx = await b.request_for(0x80054000, start=other_start)
     other_ep = b.requests[other_idx][0]
-    store_idx = len(b.requests)
+    store_start = len(b.requests)
     await b.store(0x80050000, 0x135724689ABCDEF0)
-    await b.requests_at_least(store_idx + 1)
+    store_idx = await b.request_for(0x80050000, start=store_start)
     store_ep = b.requests[store_idx][0]
     assert b.get("store_read_turn_q")
 
