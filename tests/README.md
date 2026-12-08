@@ -687,8 +687,14 @@ every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
 `NUMBER_OF_CPU_CORES` and the container's CPU affinity; thread counts above 1
-are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
-`tests/retire_trace.log` in `frost` runs.
+are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
+in `*_mtask0` while its threaded message queue reserves `0` for calls outside
+any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
+verilation on multithreaded local builds to shift 0-based mtask IDs to 1-based
+before C++ compilation, so assertion `$stop` calls in `mtask0` queue cleanly
+for `evalEnd()` on the main thread instead of deadlocking.
+`FROST_RETIRE_TRACE=1` compiles and writes `tests/retire_trace.log` in `frost`
+runs.
 
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
@@ -711,8 +717,8 @@ layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
 `fencei_jit_bench`, whose generated code already runs in DDR,
-`vec_perf_bench_v128`, `vec_perf_bench_v256` and `vec_perf_bench_v512`, which
-always place their program in cached DDR, and
+`vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
+the corresponding `vec_perf_bench_shapes_v*` entries, which always place their program in cached DDR, and
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
 programs run from BRAM in either tier. `device_shield_test` (with
 `SIM_FAST_MAINT=0`) needs its device store to wait for the L2's reset
@@ -822,7 +828,7 @@ of its memory and ALU loop.
 
 | Entries that run once | Reason |
 | --- | --- |
-| `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
+| `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
@@ -930,8 +936,8 @@ and `FROST_FULL_VISIBILITY=1` change the draw; reproduce a run with its exact
 model settings and `FROST_VERILATOR_THREADS`. The DDR timing seed and cocotb's
 stimulus seed are independent.
 
-The `vec_perf_bench_v128`, `vec_perf_bench_v256` and `vec_perf_bench_v512`
-entries pin default initialization and fixed memory settings for comparable
+The `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
+corresponding `vec_perf_bench_shapes_v*` entries pin default initialization and fixed memory settings for comparable
 cycle counts. Their registry settings override the job's randomization.
 
 ```bash
@@ -1077,7 +1083,8 @@ measures a model with checks enabled from its first evaluation.
 
 After the seeded starts, the cached-tier check deliberately violates the
 NIC AXI single-beat response check and the NIC reset identity assertion in
-separate processes. Each control requires a matching
+separate processes, keeping `+verilator+noassert` so assertions arm only after
+cold reset just like the seeded starts. Each control requires a matching
 `+frost_startup_assertion_control=bridge` or
 `+frost_startup_assertion_control=nic_reset` plusarg, the matching
 `FROST_STARTUP_ASSERTION_CONTROL` environment value, and a bench write to
@@ -1553,18 +1560,35 @@ Negative controls cover the closed set of measured memory probes,
 ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
 incorrect results, missing manifests, reassigned classes and re-added exceptions.
 
-All three widths run in Vector programs, scalar comparisons. This shard
-selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
+The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries test
+the two retained FP software methods (`gemm_f32_8x8x8_tile4` and
+`softmax_poly6_f32_n64_group16`), which also serve as the `vec_perf_bench`
+vector implementations via `.vstr_early.fp`, using the same scalar source and
+measurement wrapper. GEMM tiles four rows (`m2` at VLEN128, `m1` at
+VLEN256/512); softmax hoists Horner constants over 16 logical elements
+(`m4`/`m2`/`m1`). Their own CI shards each run once without coverage on the
+BRAM matrix axis, forcing cached DDR. The companion checks arbitrary FP inputs,
+all five rounding modes and tails as well as the paired n64 results: GEMM is
+bit-exact against scalar, and softmax retains the existing
+`1e-5 * (1 + abs(reference))` tolerance. `vector_perf_shapes.py` applies the
+existing paired gate with no exceptions for companion rows. See the
+[FP shape notes](../sw/apps/vec_perf_bench/SHAPES.md) for method descriptions,
+numerical checks, image identity and CI allowances.
+
+All three original-program widths run in Vector programs, scalar comparisons.
+This shard selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
 the archived samples, disable startup sweeps, and carry 2.2x measured cycle
-limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,249
+limits (`_VECTOR_PERF_CYCLE_LIMITS`). The ordinary shard plan reserves 7,526
 seconds for all three local simulator builds, their simulations and job
 overhead, within the 8,000-second planning allowance for a four-hour job. It uses
 the normal simulator build with coverage collection disabled and is omitted from
 the optional toggle-coverage matrix.
 Refresh those costs from hosted measurements; local trace runs informed the
 initial estimates. CSV capture is optional and disabled by default.
+The companion entries use a twelve-million-cycle ceiling for their numerical
+checks and separate per-width jobs, as recorded in the FP shape notes.
 
 The `vec_hold_rows` and `vec_hold_rows_direct` unit benches use the load and
 store queue address interfaces, respectively. Their reference model rolls
@@ -1756,9 +1780,10 @@ covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
 directory. All RTL file lists, modules and included headers for this model
 are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `frost_native.vlt` and the DPI glue in
-`hw/sim/sim_assertions.cpp`. These supply the build recipe, C++ harness,
-signal visibility and assertion control. Build and consume artifacts in the
+Makefile, `main.cpp`, `frost_native.vlt`, the DPI glue in
+`hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
+supply the build recipe, C++ harness, signal visibility, assertion control,
+and multithreaded mtask ID normalization. Build and consume artifacts in the
 pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
 and reordering settings in both backends. Give every shard the build job's
