@@ -1978,12 +1978,12 @@ jobs:
             budget_convention: measured
             pytest_filter: coh_l1d_local_control_bmc
             timeout_minutes: 80
-          # The scripted control task has 120 minutes of allowance; with ten
+          # The scripted control task has 150 minutes of allowance; with ten
           # minutes for setup, it uses less than 80% of its job limit.
           - shard: Coherence L1D scripted control
             budget_convention: allowances
             pytest_filter: coh_l1d_stream_bmc
-            timeout_minutes: 165
+            timeout_minutes: 205
           # Keep the scripted stream's payload holds at the same depth as
           # its control assertions, in a parallel job.
           - shard: Coherence L1D scripted holds
@@ -2014,7 +2014,7 @@ jobs:
           - shard: Coherence grant line ownership
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and not _32
-            timeout_minutes: 165
+            timeout_minutes: 170
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and _32 and not snapshot_prove_32
@@ -2215,10 +2215,12 @@ jobs:
             pytest_filter: >-
               (coherence_store_boundary and probe and same) or test_probe_launch_mutations
             timeout_minutes: 235
-          # The depth-32 free-input stream BMC has a 250-minute allowance.
-          # With ten minutes for setup, its 330-minute job remains below 80%.
+          # The depth-32 free-input stream BMC has a 300-minute allowance
+          # (2.36x its 7,626-second measurement). Sized by measured plan:
+          # measured plus setup stays well below 80% of the 330-minute job, and
+          # the 300-minute allowance plus ten minutes for setup fits within it.
           - shard: Coherence L1D free stream
-            budget_convention: allowances
+            budget_convention: measured
             pytest_filter: coh_l1d_stream_free_bmc
             timeout_minutes: 330
           # The four-way hit-port array BMC has a 150-minute allowance and

@@ -5198,11 +5198,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative ownership, attached data and response fairness, store/probe races and grant deferral with 8 endpoints",
+        description="Speculative ownership, attached data, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
     ),
     "coherence_stream_dirty": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
+            "../verif/cocotb_tests/cache/coherence_l1d_eviction_stall.sv",
             "-GCACHE_BYTES=512",
             "-GWAYS=1",
             "-GMISSES=8",
@@ -5210,7 +5211,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_stream_dirty",
         hdl_toplevel_module="coherence_l1d",
-        description="Frozen dirty data excludes speculative acquisitions through writeback and probe absorption",
+        description="Dirty ownership, full-store victim overlap, snapshot refresh and injected array backpressure",
     ),
     "coherence_cluster_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=8", "-GL1D_STREAM_PREFETCH=1"),

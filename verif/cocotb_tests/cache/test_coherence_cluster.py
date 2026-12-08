@@ -1154,6 +1154,7 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     direct_d_seen = False
     direct_tag_seen = False
     launched = False
+    grant_bypassed = False
 
     await b.set(
         i_address=target,
@@ -1178,6 +1179,8 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
             direct_tag_seen = True
         if int(dut.hart.grant_launch.value):
             launched = True
+        if int(dut.hart.grant_bypass.value):
+            grant_bypassed = True
         if d_accept_cycle is None and (
             (int(dut.home.i_d_valid.value) and int(dut.home.o_d_ready.value))
             or (int(dut.home.i_fast_valid.value) and int(dut.home.o_fast_ready.value))
@@ -1215,7 +1218,8 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     dut._log.info(
         f"cluster L1D-miss/L2-hit fast={int(fast)} links={links} misses={misses} "
         f"round_trip={round_trip} home_d_to_tag={home_d_to_tag} "
-        f"home_d_to_grant={home_d_to_grant} launched={int(launched)}"
+        f"home_d_to_grant={home_d_to_grant} launched={int(launched)} "
+        f"grant_bypassed={int(grant_bypassed)}"
     )
     assert direct_d_seen == fast
     assert direct_tag_seen == fast
@@ -1231,9 +1235,12 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
         # precedes admission.
         assert round_trip == (23 if fast else 25) - int(launched)
     elif links == 0 and misses >= 2:
-        # Nonzero load endpoints answer on the grant's first lookup cycle:
-        # 20 cycles off, 18 on (-2), with or without the launch.
-        assert round_trip == (18 if fast else 20)
+        # An idle nonzero load endpoint answers on grant acceptance when the
+        # response register is free and no other demand grant or unowned read
+        # waits: 19 cycles off, 17 on (-2), one cycle shorter than answering
+        # on the grant's first lookup cycle (20 off, 18 on).
+        assert grant_bypassed
+        assert round_trip == (17 if fast else 19)
 
 
 class LaunchWatch(Cluster):

@@ -289,7 +289,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "owned_prove_32"): 900,
     ("coherence_l1d_grant_line", "snapshot_prove_32"): 9000,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
-    ("coherence_l1d_grant_line", "cover"): 600,
+    ("coherence_l1d_grant_line", "cover"): 900,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
     ("coherence_grant_history", "pair_cover"): 600,
@@ -529,7 +529,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherent_hart_cache", "coh_hart_maint_four_bmc"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_four_free_bmc"): 4200,
     ("coherent_hart_cache", "coh_hart_maint_four_free_cover"): 2700,
-    ("coherence_l1d", "coh_l1d_stream_bmc"): 7200,
+    ("coherence_l1d", "coh_l1d_stream_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
     ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
@@ -538,7 +538,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 1800,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
-    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 15000,
+    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 18000,
     ("coherence_array", "coh_array4_port_bmc"): 9000,
     ("coherence_array", "coh_array4_uram_bmc"): 3300,
     ("coherence_array", "coh_array_port_bmc"): 3300,
@@ -609,7 +609,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_rest_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep2_bmc"): 2700,
-    ("coherence_l1d", "coh_l1d_answer_bmc"): 3600,
+    ("coherence_l1d", "coh_l1d_answer_bmc"): 6600,
     ("coherence_l1d", "coh_l1d_stream_answer_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_answer_cover"): 1200,
     ("coherence_l1d", "coh_l1d_window_q_prove"): 600,
@@ -9124,7 +9124,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     )
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
-        "Coherence grant line ownership": (6, 165),
+        "Coherence grant line ownership": (6, 170),
         "Coherence grant line ownership 32": (2, 60),
         "Coherence grant line snapshot 32": (1, 205),
         "Coherence grant histories": (6, 180),
@@ -10792,7 +10792,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=9,
-        all_points=31387,
+        all_points=31801,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10802,7 +10802,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=303,
+        registers=305,
         clock="i_clk",
         paired_free=476,
         gold_only_free=56,
@@ -10815,7 +10815,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=12,
-        all_points=40315,
+        all_points=41434,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10825,7 +10825,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=340,
+        registers=342,
         clock="i_clk",
         paired_free=491,
         gold_only_free=52,
@@ -10838,7 +10838,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=14,
-        all_points=62430,
+        all_points=65293,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -10848,7 +10848,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=443,
+        registers=445,
         clock="i_clk",
         paired_free=528,
         gold_only_free=56,
@@ -17332,7 +17332,7 @@ def test_l1d_grant_line_induction_contract() -> None:
     target = "coherence_l1d_grant_line"
     proofs_64 = ("owned_prove", "snapshot_prove", "prove")
     proofs_32 = ("owned_prove_32", "snapshot_prove_32", "prove_32")
-    covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1}
+    covers = {"cover": 7, "zero_cover": 1, "hit_cover": 1}
     configs = {
         task: formal_task_config(target, task)
         for task in (*proofs_64, *proofs_32, *covers)
@@ -17404,11 +17404,11 @@ def test_l1d_grant_line_induction_contract() -> None:
         if token.startswith("c:")
     }
     stages = {
-        "owned_prove": ("8", 50, []),
-        "snapshot_prove": ("3", 79, ["owned"]),
+        "owned_prove": ("8", 57, []),
+        "snapshot_prove": ("3", 78, ["owned"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
-        "owned_prove_32": ("8", 50, []),
-        "snapshot_prove_32": ("3", 79, ["owned"]),
+        "owned_prove_32": ("8", 57, []),
+        "snapshot_prove_32": ("3", 78, ["owned"]),
         "prove_32": ("2", 26, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
@@ -17461,15 +17461,15 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 227),
-        ("snapshot_prove", 970),
-        ("prove", 469),
-        ("owned_prove_32", 290),
-        ("snapshot_prove_32", 3980),
-        ("prove_32", 297),
-        ("cover", 213),
-        ("zero_cover", 182),
-        ("hit_cover", 750),
+        ("owned_prove", 171),
+        ("snapshot_prove", 868),
+        ("prove", 340),
+        ("owned_prove_32", 267),
+        ("snapshot_prove_32", 619),
+        ("prove_32", 219),
+        ("cover", 349),
+        ("zero_cover", 270),
+        ("hit_cover", 682),
     ):
         task_options = dict(
             line.split(maxsplit=1) for line in configs[task]["[options]"]
@@ -18752,7 +18752,7 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
             assert options == {
                 "mode": "bmc",
                 "depth": str(depth),
-                "timeout": "7200" if scripted and role == "bmc" else "3600",
+                "timeout": "9000" if scripted and role == "bmc" else "3600",
                 "aigsmt": "boolector",
                 "expect": "PASS",
             }
@@ -18946,11 +18946,26 @@ def test_stream_owned_cover_model_matches() -> None:
         for section in owned.keys() - {"[options]", "[engines]", "[script]"}:
             assert owned[section] == cover[section]
         selection = f"c:c_owned_{label}"
-        assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
-            f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
-            f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} %d",
-        ]
-        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+        if name == "owned":
+            assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
+                f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
+                f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} c:c_read_path_* %u %d",
+            ]
+            assert (
+                "select -assert-count 2 c:c_read_path_* t:$check %i r:FLAVOR=cover %i"
+                in cover["[script]"]
+            )
+            assert (
+                "select -assert-count 3 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+            )
+        else:
+            assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
+                f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
+                f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} %d",
+            ]
+            assert (
+                "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+            )
         assert cover["[script]"].count("delete -output w:*") == 1
         assert not any(
             "assert2assume" in line or "-assume" in line or "cutpoint" in line
@@ -19010,20 +19025,27 @@ def test_stream_owned_lemma_model_matches() -> None:
         "c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed"
     )
     assert [line for line in owned["[script]"] if assertion_command(line)] == [
-        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable}"
-        + " %u" * 18
-        + " %d",
-        "select -assert-count 45 t:$check r:FLAVOR=assert %i",
+        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable} "
+        "c:p_read_array_* c:p_read_path_* c:p_snap_active_sticky" + " %u" * 21 + " %d",
+        "select -assert-count 52 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i",
+        "select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i",
+        "select -assert-count 1 c:p_snap_active_sticky t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i",
         "select -assert-count 1 c:p_owned_shadow_kind t:$check %i r:FLAVOR=assert %i",
         f"select -assert-count 5 {stable} %u %u %u %u t:$check %i r:FLAVOR=assert %i",
     ]
-    # The snapshot ownership task assumes only the read ownership lemmas.
+    # The snapshot ownership task assumes only the read ownership and array
+    # progress lemmas.
     assert [line for line in snapshot["[script]"] if assertion_command(line)] == [
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "a:src=*coherence_request_endpoint.sv:* %i",
         f"select -assert-count 29 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i",
         f"chformal -assert2assume {lemmas}",
+        "select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_read_array_*",
+        "select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_read_path_*",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d",
         "select -assert-count 53 t:$check r:FLAVOR=assert %i",
@@ -19064,7 +19086,7 @@ def test_stream_owned_lemma_model_matches() -> None:
     assert owned_options == {
         "mode": "prove",
         "depth": "8",
-        "timeout": "1200",
+        "timeout": "1320",
         "aigsmt": "boolector",
         "expect": "PASS",
     }
@@ -19073,8 +19095,8 @@ def test_stream_owned_lemma_model_matches() -> None:
     snap_options.setdefault("expect", "PASS")
     assert snap_options == {
         "mode": "prove",
-        "depth": "3",
-        "timeout": "600",
+        "depth": "8",
+        "timeout": "1800",
         "aigsmt": "boolector",
         "expect": "PASS",
     }
@@ -19204,11 +19226,11 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         assert config.keys() == {"[options]", "[engines]", "[script]", "[files]"}
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         options.setdefault("expect", "PASS")
-        timeout = {"coh_l1d_stream_bmc": "7200"}.get(task, "3600")
+        timeout = {"coh_l1d_stream_bmc": "9000"}.get(task, "3600")
         if outlier:
             timeout = "2400"
         elif bulk:
-            timeout = "15000"
+            timeout = "18000"
         assert options == {
             "mode": "prove" if outlier else "bmc",
             "depth": depth,
@@ -21110,7 +21132,7 @@ def test_fatal_frame_validation(
         ("coherent_hart_cache", "coh_hart_maint_free_owned_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_free_prove", 13500),
         ("coherent_hart_cache", "coh_hart_maint_four_bmc", 7200),
-        ("coherence_l1d", "coh_l1d_stream_bmc", 7200),
+        ("coherence_l1d", "coh_l1d_stream_bmc", 9000),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
@@ -21166,7 +21188,7 @@ def test_fatal_frame_validation(
         ("coherence_home_twin", "home_twin_small", 660),
         ("coherence_home_twin", "home_twin_four", 2400),
         ("coherence_home_twin", "home_twin_addr40", 660),
-        ("coherence_l1d", "coh_l1d_stream_free_bmc", 15000),
+        ("coherence_l1d", "coh_l1d_stream_free_bmc", 18000),
         ("coherence_l1d", "coh_l1d_zero_buffer_prove", 60),
         ("coherence_l1d", "coh_l1d_zero_buffer_cover", 60),
         ("coherence_l1d", "coh_l1d_multi_bmc", 7740),

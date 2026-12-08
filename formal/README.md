@@ -215,12 +215,12 @@ remaining-operation parts 70, 15, 5, 15 and 5 minutes, all at depth 31;
 minutes at depths 160 and 170. The full-line hold cover
 (`coh_l1d_full_hold_cover`) has 20 minutes at depth 80, and the store buffer
 contract task (`coh_l1d_buffer_contract_bmc`) 18 minutes at depth 30.
-`coh_l1d_answer_bmc` and `coh_l1d_stream_answer_bmc` have 60 minutes each at
-depths 20 and 16, and `coh_l1d_stream_answer_cover` has 20 minutes at depth 64
-(measured at 232.01 seconds, 1.75 GiB peak). `coh_l1d_window_q_prove` passed in
-46.57 seconds (387.1 MiB runner peak; 318.4 MiB standalone SBY peak) and has a
-10-minute allowance at depth 2.
-`coh_l1d_stream_free_bmc` has 250 minutes and `coh_l1d_stream_bmc` 120 minutes;
+`coh_l1d_answer_bmc` has 110 minutes at depth 20, `coh_l1d_stream_answer_bmc`
+has 60 minutes at depth 16, and `coh_l1d_stream_answer_cover` has 20 minutes at
+depth 64 (measured at 232.01 seconds, 1.75 GiB peak). `coh_l1d_window_q_prove`
+passed in 46.57 seconds (387.1 MiB runner peak; 318.4 MiB standalone SBY peak)
+and has a 10-minute allowance at depth 2.
+`coh_l1d_stream_free_bmc` has 300 minutes and `coh_l1d_stream_bmc` 150 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -228,9 +228,9 @@ The allowances of the zero stream tasks are at least 2.2 times, and those of
 `bmc_sc` (100 minutes) about 2.2 times, the time
 each takes on a development host with full-line stores in the model: a CI
 runner repeats a local solver search step for step in about 1.2 times its
-time, and runner speed varies by up to 1.8 times between runs. The scripted
-stream task `coh_l1d_stream_bmc` has 2.83 times its 2,546-second measurement,
-as detailed below.
+time, and runner speed varies by up to 1.8 times between runs. The scripted stream task `coh_l1d_stream_bmc` has a 9,000-second allowance,
+and `coh_l1d_stream_free_bmc` has an 18,000-second allowance (2.36 times its
+7,626-second measurement), as detailed below.
 `coh_l1d_stream_cover` has 20 minutes at depth 80, including serialization
 of its four eight-endpoint witnesses.
 `line_client_link:line_link0_bmc` has 88 minutes, `line_link1_bmc` and
@@ -262,9 +262,15 @@ the limit for the task allowance and ten minutes of setup.
 allowance gives 2.88 times that measurement. The CI job for the zero schedules allows
 230 minutes: 170 minutes of task allowances plus ten minutes for setup use
 78.3% of that limit.
-`coh_l1d_stream_bmc` passed in 2,546.0 seconds; its 7,200-second allowance
-gives 2.83 times that measurement. Its dedicated 165-minute job uses 78.8%
-of the limit for the task allowance and ten minutes of setup.
+`coh_l1d_stream_bmc` solver passed in 3,294.6 seconds on the merged tree; its
+9,000-second allowance gives 2.73 times that measurement, and its dedicated
+205-minute job uses 78.0% of the limit for the task allowance and ten minutes
+of setup.
+`coh_l1d_stream_free_bmc` passed in 7,625.8 seconds (7,623 seconds SBY); its
+18,000-second allowance gives 2.36 times that measurement. Its dedicated
+330-minute job is sized by measured plan (7,626 seconds plus 600 seconds of
+setup use 41.5% of the limit, and the 18,000-second allowance plus setup fits
+within 330 minutes).
 `coh_l1d_withdraw_zero_payload_bmc` passed in 3,446.1 seconds; its
 9,000-second allowance gives 2.61 times that measurement. The two withdrawn
 payload tasks share a 320-minute job: 240 minutes of task allowances plus
@@ -610,14 +616,15 @@ For each home-line width (`owned_prove`/`snapshot_prove`/`prove` for 64 bytes
 and `owned_prove_32`/`snapshot_prove_32`/`prove_32` for 32 bytes), three
 proofs read one model, and each assumes only facts that an earlier one proves:
 
-- `owned_prove` (8-step induction) proves the 45 read and local ownership
-  facts of `coh_l1d_stream_owned_prove` and five twin facts: only an owed twin
-  runs `TwinOp`, and in its lookup and update phases; while a twin is owed only
-  `TwinOp` or a probe leaves Idle; the owed twin's endpoint is live, installed
-  and waiting in Done, and endpoint 0 then holds no atomic grant; local checks
-  serve an AMO read or an SC; and only probes absorb or reply.
-- `snapshot_prove` (3-step induction) assumes those 50 facts and proves 79:
-  the 53 snapshot and absorbed-PutM assertions, the head-address and holder-zero
+- `owned_prove` (8-step induction) proves the 52 read, local ownership,
+  array-progress and hit-path load-kind facts of `coh_l1d_stream_owned_prove`
+  and five twin facts: only an owed twin runs `TwinOp`, and in its lookup and
+  update phases; while a twin is owed only `TwinOp` or a probe leaves Idle; the
+  owed twin's endpoint is live, installed and waiting in Done, and endpoint 0
+  then holds no atomic grant; local checks serve an AMO read or an SC; and only
+  probes absorb or reply.
+- `snapshot_prove` (3-step induction) assumes those 57 facts and proves 78:
+  the 52 remaining snapshot and absorbed-PutM assertions, the head-address and holder-zero
   identities and 24 store-record and twin lemmas. The record lemmas restate
   the store buffer's own invariants on the outputs the controller reads (zero,
   twin, upper and full shapes, the last scalar's sector and a waiting twin).
@@ -654,8 +661,10 @@ Three cover tasks start the same model from reset. Each removes the
 assertions and ties some public inputs to constants: no probes, maintenance
 or fatal stop, and every consumer ready. The ties narrow only the witness
 search; the proofs keep every input free. `cover` (22 frames) reaches the
-scalar load, LR, AMO and SC installation witnesses at steps 16, 16, 17 and 20
-and a pending GetMZero pair beside another live endpoint at step 17.
+scalar load, LR, AMO and SC installation witnesses at steps 16, 16, 17 and 20,
+a pending GetMZero pair beside another live endpoint at step 17, and the
+stage-1 and stage-2 hit-path load witnesses (`c_read_path_req_load` and
+`c_read_path_s2_load`) at steps 3 and 8.
 `zero_cover` (28 frames) also issues no reads, atomic writes or SCs, and
 reaches a twin installation at step 25. `hit_cover` (32 frames) uses one
 address, writes only atomically and issues no SCs or write-back
@@ -666,19 +675,19 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 
 | Task | Measured seconds | Allowance seconds |
 | --- | --- | --- |
-| `owned_prove` | 227 | 600 |
-| `snapshot_prove` | 970 | 2,400 |
-| `prove` | 469 | 1,200 |
-| `owned_prove_32` | 290 | 900 |
-| `snapshot_prove_32` | 3,980 | 9,000 |
-| `prove_32` | 297 | 1,200 |
-| `cover` | 213 | 600 |
-| `zero_cover` | 182 | 600 |
-| `hit_cover` | 750 | 1,800 |
+| `owned_prove` | 171 | 600 |
+| `snapshot_prove` | 868 | 2,400 |
+| `prove` | 340 | 1,200 |
+| `owned_prove_32` | 267 | 900 |
+| `snapshot_prove_32` | 619 | 9,000 |
+| `prove_32` | 219 | 1,200 |
+| `cover` | 349 | 900 |
+| `zero_cover` | 270 | 600 |
+| `hit_cover` | 682 | 1,800 |
 
-Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute
-64-byte CI job (`Coherence grant line ownership`) reserves 7,200 seconds for
-its six tasks and 600 for setup: 7,800 seconds, below its 7,920-second budget
+Each allowance exceeds 2.2 times its measurement. The dedicated 170-minute
+64-byte CI job (`Coherence grant line ownership`) reserves 7,500 seconds for
+its six tasks and 600 for setup: 8,100 seconds, below its 8,160-second budget
 at 80%. The 60-minute 32-byte ownership CI job
 (`Coherence grant line ownership 32`) reserves 2,100 seconds for
 `owned_prove_32` and `prove_32` and 600 for setup: 2,700 seconds, below its
@@ -1295,17 +1304,24 @@ lemma on the identical stream model using only the read ownership lemmas from
 `coh_l1d_stream_owned_prove`, and `coh_l1d_snapshot_cover` exercises the
 StoreConditional grant ordering constraint and snapshot probe paths.
 The unbounded stream control proof retains 163 assertions. On the identical
-stream model, the ownership proof retains 45 assertions: 29 read ownership
-lemmas and 16 local facts, including the five
-`p_local_{addr,tag,size,way,read}_stable` checks. Its grant-lookup lemma proves
-that the captured prefetch class matches the endpoint's current acquisition.
-An active shadow lookup awaiting a hit-path answer retains its load kind.
-The control proof consumes all 45 facts; the snapshot proof consumes the 29
-read ownership lemmas and retains 53 assertions. Exact property counts guard
-these selections, the five stability checks and both additional ownership lemmas.
-`coh_l1d_stream_owned_cover` reaches an active, unanswered shadow lookup in
-`LookupWait` on the eight-endpoint ownership model with free inputs. It retains
-one cover at depth 80 with a 600-second allowance. The matching
+stream model, the ownership proof retains 52 assertions: 29 read ownership
+lemmas, 16 local facts (including the five
+`p_local_{addr,tag,size,way,read}_stable` checks), four array-progress facts
+(`p_read_array_*`), two hit-path load-kind facts (`p_read_path_req_load` and
+`p_read_path_s2_load`), and `p_snap_active_sticky`. Its grant-lookup lemma
+proves that the captured prefetch class matches the endpoint's current
+acquisition. An active shadow lookup awaiting a hit-path answer retains its
+load kind; a stage-1 hit-path request's slot, and a valid, unanswered stage-2
+slot, hold ordinary loads.
+The control proof consumes the read/local facts and removes `p_read_array_*`
+and `p_read_path_*`; the snapshot proof consumes the 29 read ownership lemmas,
+`p_read_array_*` and `p_read_path_*` and retains 53 assertions. Exact property
+counts guard these selections, the five stability checks and the additional
+ownership lemmas. `coh_l1d_stream_owned_cover` reaches an active, unanswered
+shadow lookup in `LookupWait`, and active, unanswered stage-1 and stage-2
+hit-path loads, at steps 9, 3 and 8 on the eight-endpoint ownership model with
+free inputs. It retains three covers at depth 80 with a 600-second
+allowance. The matching
 `coh_l1d_stream_prefetch_cover` uses the existing hint driver to train a stream
 and answer its requests, reaching a grant lookup with `grant_prefetch_q` set on
 that same eight-endpoint geometry. Its one cover queries from frame 64 with
@@ -2594,7 +2610,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherent_local_atomic` | Reduced production SQ, router, LQ, L1D, atomic guard and MEM completion path check local installation, reservation lifetime and bounded service through 100 cycles. LR creates the SC reservation; SC installation clears it. An unrelated same-set grant and invalidating probe compete with the local owner while a control-entry request is pending. The reduced program supplies translated, nonfaulting operands, ready prefix-store home channels and up to eight finite competing MEM completions, with no reset or fatal stop. Retirement eligibility is modeled with production hold equations; this is not a whole-CPU liveness proof. Covers local release, SC retirement before installation and control requests in each phase. Retirement and completion excerpts have source-equality checks |
 | `coherent_local_owners` | Abstract two-owner contract proves exclusive Modified permission, installation before peer observation, and invalidation cuts for reservations and observations surviving private eviction. Assumes the shared home routes cuts to all CPU holders before conflicting permission; it does not instantiate a second hart or its routing |
 | `coherence_l1d_grant` | Phase-qualified per-sector ownership closes the unchanged `p_grant_keeps_modified` assertion by unbounded two-step induction, with eight endpoints, one way, stream prefetching enabled and zero/full-line stores disabled. The model uses `HOME_LINE_BYTES=64`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1`, `WITHDRAW_ABSORBED_W=0` and `TAG_BITS=2`. It holds `i_write_zero` at 0 because `ZERO_LINE=0` removes the store buffer's `cbo.zero` path and requires a configuration that issues no zero writes, although the controller still inspects the input. It consumes the matching independently proved read/local ownership and snapshot facts, with the actual array and endpoints connected. A paired finite schedule checks returned and installed bytes for load, LR, AMO and SC; a separate cover reaches prefetch installation. Directed four-way/home-line/link/withdrawal and dirty/probe/writeback histories are checked separately by `coherence_grant_history`, home grant routes by `coherence_grant_routes`, and private-data home grant classes by `coherence_home_grant`. `coherence_l1d_grant_line` proves the same assertion with stream, zero and full-line stores together. Home-side atomic/probe serialization is proved by `coherence_home_serial`; `coherence_l1d_home` proves the eight-endpoint home premises with direct links. `coherence_l1d_link` proves the home premises through one, two and three register stages and rechecks the grant assertion with writeback withdrawal. |
-| `coherence_l1d_grant_line` | The unchanged `p_grant_keeps_modified` assertion holds by unbounded induction with stream prefetching, `cbo.zero` writes and full-line stores enabled together, on the scalar grant proof's geometry (eight endpoints, one way, two 32-byte sets, `TAG_BITS=2`) with both `HOME_LINE_BYTES=64` and `HOME_LINE_BYTES=32`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1` and `WITHDRAW_ABSORBED_W=0`. Every input, including the zero write and the store queue's hints, is free under the standalone interface assumptions; the array, store buffer and endpoints are the production modules, with no cutpoints. For each home-line width, three inductions on one model each assume only earlier results: `owned_prove` / `owned_prove_32` (8 steps) prove the 45 read and local ownership facts and five owed-twin facts, `snapshot_prove` / `snapshot_prove_32` (3 steps) prove 79 snapshot, store-record, twin and GetMZero pair-ownership facts, and `prove` / `prove_32` (2 steps) prove the scalar proof's 26 grant-ownership assertions, including the target. Three 64-byte cover tasks reach, from reset, the scalar load, LR, AMO and SC installations, a pending GetMZero pair beside another live endpoint, a twin installation and a non-store grant hitting its sector. The standalone proof retains interface premises (grant classes, atomic/probe serialization, the SC/writeback premise and CPU contracts). `coherence_l1d_home` discharges its home premises at direct L1D inputs with 64-byte home lines; `coherence_l1d_link` extends the 64-byte home-premise discharge and grant assertion to one through three register stages with writeback withdrawal. CPU contracts, four-way replacement and 32-byte home-line composition remain open. |
+| `coherence_l1d_grant_line` | The unchanged `p_grant_keeps_modified` assertion holds by unbounded induction with stream prefetching, `cbo.zero` writes and full-line stores enabled together, on the scalar grant proof's geometry (eight endpoints, one way, two 32-byte sets, `TAG_BITS=2`) with both `HOME_LINE_BYTES=64` and `HOME_LINE_BYTES=32`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1` and `WITHDRAW_ABSORBED_W=0`. Every input, including the zero write and the store queue's hints, is free under the standalone interface assumptions; the array, store buffer and endpoints are the production modules, with no cutpoints. For each home-line width, three inductions on one model each assume only earlier results: `owned_prove` / `owned_prove_32` (8 steps) prove the 52 read, local ownership, array-progress and hit-path load-kind facts and five owed-twin facts (57 total), `snapshot_prove` / `snapshot_prove_32` (3 steps) prove 78 snapshot, store-record, twin and GetMZero pair-ownership facts, and `prove` / `prove_32` (2 steps) prove the scalar proof's 26 grant-ownership assertions, including the target. Three 64-byte cover tasks reach, from reset, the scalar load, LR, AMO and SC installations, a pending GetMZero pair beside another live endpoint, the stage-1 and stage-2 hit-path load witnesses, a twin installation and a non-store grant hitting its sector. The standalone proof retains interface premises (grant classes, atomic/probe serialization, the SC/writeback premise and CPU contracts). `coherence_l1d_home` discharges its home premises at direct L1D inputs with 64-byte home lines; `coherence_l1d_link` extends the 64-byte home-premise discharge and grant assertion to one through three register stages with writeback withdrawal. CPU contracts, four-way replacement and 32-byte home-line composition remain open. |
 | `coherence_grant_history` | Eighteen directed cover/BMC pairs compose the actual L1D, home, store buffer, arrays, endpoints and links with eight L1D endpoints and stream, zero and full-line stores enabled together. They check returned bytes, complete installation images and the original non-store-grant/Modified predicate without assumptions. Histories cover borrowed-pair completion under dirty-victim pressure, zero-store arrival and pending-record conflicts, older upper-sector demand, attached prefetch demand, snapshot/clean/flush/regrant, writeback ordering, LR/AMO and absorbed-write SC, including withdrawal. The borrowed-pair matrix spans one/four L1D ways, 32/64-byte home lines and zero/two link stages; the home has one way and 512 bytes. Basic histories check 400 frames with completion required by 380; replacement variants check 800 with completion by 780. Byte values come from two arbitrary bases and an arbitrary watched dword, not independent arbitrary values in every lane. These bounded histories do not generalize the scalar unbounded theorem |
 | `coherence_grant_routes` | A directed 200-frame cover/BMC pair checks primary-fill forwarding, non-primary waiter wakeup, redispatch and a resident home-engine grant for two private reads to one cold 64-byte home line. The real L1D has eight endpoints, one way and stream, zero and full-line stores enabled; the home has one way and 512 bytes, with no link stages. Checks both returned reads, both complete installation images and the non-store-grant/Modified predicate against an arbitrary 512-bit memory image and watched dword, with zero assumptions. Requires all paths to complete by frame 180; this is bounded coverage of the scheduled history |
 | `coherence_home_grant` | Unbounded grant-class proofs for the six private-data L1D request opcodes (`port_class == 0`): `GetS`, `LoadReserved`, `GetM`, `Atomic`, `GetMZero` and `StoreConditional`, on non-error results and grants. Other opcodes are outside `p_contract_*` because `allowed()` accepts them by default; the original home assertions remain active. Uses 32/64-byte home lines, three completions, two engines, two fills, one way and two resident lines, with full addresses and arbitrary data; `ULTRA = 0`, `PREFETCH_SLOTS = 0` and `FAST_TAG_LAUNCH = 0`. Separate three-step proofs establish twelve buffer/way-index bounds under the original reset, fatal-stop, Put-alignment and pending-memory-response assumptions. Four-step consumers assume only those proved bounds and retain all original home assertions while checking grant classes and four completion-selector bounds. Five covers per line size reach load, LR, AMO, successful SC and zero-store grants; they have no dedicated `GetM` or `GrantFail` witness. Home-side atomic/probe serialization is proved by `coherence_home_serial`; `coherence_l1d_home` proves the eight-endpoint home premises with direct links; `coherence_l1d_link` proves their transfer through one, two and three register stages |
