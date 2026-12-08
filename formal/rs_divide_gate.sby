@@ -31,6 +31,7 @@ hierarchy -top reservation_station
 # The gate proof holds whatever the payload RAMs return, initial contents included.
 mul: delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread
 script free_undefined.ys
+setattr -unset init reservation_station/w:stage2_op reservation_station/w:stage2_branch_op reservation_station/w:gen_issue2.stage2b_op reservation_station/w:gen_issue2.stage2b_branch_op
 setundef -undriven -anyseq
 # Drop output ports so opt can prune logic unused by the properties.
 delete -port reservation_station/o:*
