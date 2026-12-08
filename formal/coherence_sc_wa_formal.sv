@@ -2296,6 +2296,7 @@ module coherence_sc_wa_formal #(
            hart.phase_q == L1dUpdateWait))
         p_inv_grant_op_meta :
         assert (hart.grant_ep_q == 1'b0 &&
+            hart.grant_store_q == hart.acquisition_store_q &&
             hart.grant_q == ep0_grant_pkt &&
             hart.wb_reserved_q && ep0_done_ph && !hart.done_q &&
             !hart.grant_q.error && hart.grant_q.opcode == coherence_pkg::GrantM &&
@@ -2304,6 +2305,13 @@ module coherence_sc_wa_formal #(
       p_inv_store_buf :
       assert (hart.store_count <= 4'd8 &&
           hart.store_buffer.next_q == hart.store_head_index + hart.store_count[2:0] &&
+          (hart.store_count == 4'd0 ||
+           (hart.store_buffer.youngest_addr_q ==
+            hart.store_buffer.sector_q[hart.store_buffer.youngest] &&
+            hart.store_buffer.youngest_mask_q ==
+            hart.store_buffer.mask_ram[hart.store_buffer.youngest] &&
+            hart.store_buffer.youngest_contributors_q ==
+            hart.store_buffer.o_contributors[hart.store_buffer.youngest])) &&
           hart.store_valid == (
               (hart.store_count >= 4'd1 ? (8'd1 << hart.store_head_index) : 8'b0) |
               (hart.store_count >= 4'd2 ? (8'd1 << (hart.store_head_index + 3'd1)) : 8'b0) |

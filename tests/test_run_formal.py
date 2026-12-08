@@ -19140,7 +19140,7 @@ def test_l1d_link_composition_contract() -> None:
         assert conversions["queue"][3] == (
             "chformal -assert2assume " + classes_selection.removesuffix(" %d")
         )
-        assert "select -assert-count 69 t:$check r:FLAVOR=assert %i" in scripts["queue"]
+        assert "select -assert-count 70 t:$check r:FLAVOR=assert %i" in scripts["queue"]
         queue_selection = next(
             line
             for line in scripts["queue"]
@@ -19150,11 +19150,11 @@ def test_l1d_link_composition_contract() -> None:
             "chformal -assert2assume " + queue_selection.removesuffix(" %d")
         )
         assert any(
-            line.startswith("select -assert-count 21 c:hart.p_snapshot")
+            line.startswith("select -assert-count 20 c:hart.p_snapshot")
             for line in scripts[""]
         )
         assert (
-            "select -assert-count 50 c:hart.p_snap_* c:hart.p_store_head_address "
+            "select -assert-count 51 c:hart.p_snap_* c:hart.p_store_head_address "
             "c:hart.p_block_zero_exact %u %u t:$check %i r:FLAVOR=assert %i"
             in scripts["queue"]
         )
@@ -19301,8 +19301,8 @@ def test_l1d_link_composition_contract() -> None:
         assert (
             "select -assert-min 300 t:$check r:FLAVOR=assert %i" in scripts["routing"]
         )
-        assert "select -assert-min 92 t:$check r:FLAVOR=assert %i" in scripts[""]
-        joint_count = {1: 92, 2: 100, 3: 108}[depth]
+        assert "select -assert-min 91 t:$check r:FLAVOR=assert %i" in scripts[""]
+        joint_count = {1: 91, 2: 99, 3: 107}[depth]
         assert (
             f"select -assert-count {joint_count} t:$check r:FLAVOR=assert %i"
             in scripts[""]
@@ -19346,11 +19346,11 @@ def test_l1d_link_composition_contract() -> None:
                 in scripts[stage]
             )
         transport_counts = {
-            (1, "routing"): 351,
+            (1, "routing"): 349,
             (2, "routing"): 354,
             (3, "routing"): 406,
-            (2, "channel"): 79,
-            (3, "channel"): 87,
+            (2, "channel"): 78,
+            (3, "channel"): 86,
             (1, "mirror"): 4,
             (1, "writeback"): 57,
             (2, "writeback"): 82,
