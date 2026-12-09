@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_onehot_select_prove]": {
+    "seconds": 12.07,
+    "source": "local-issue-repair"
+  }
+}

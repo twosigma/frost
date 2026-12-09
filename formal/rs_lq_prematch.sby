@@ -3,14 +3,18 @@
 # tag CAM, and the registered selected match with the registered look-ahead
 # tag CAM result.
 [tasks]
-bmc
-prove
+bmc baseline bounded
+prove baseline inductive
+onehot_bmc onehot bounded
+onehot_prove onehot inductive
 
 [options]
-bmc: mode bmc
-bmc: depth 3
-prove: mode prove
-prove: depth 2
+bounded: mode bmc
+bounded: depth 3
+inductive: mode prove
+inductive: depth 2
+
+timeout 300
 
 [engines]
 smtbmc boolector
@@ -30,6 +34,7 @@ read -sv coherent_lq_candidate_select.sv
 read -sv coherent_lq_address_store.sv
 read -formal -D F_LQ_PREMATCH_ONLY -D SYNTHESIS -D F_LQ_PREMATCH_PAIR -sv load_queue.sv
 read -formal -sv rs_lq_prematch_equiv.sv
+onehot: chparam -set ONEHOT_INDEX_ISSUE 1 rs_lq_prematch_equiv
 hierarchy -top rs_lq_prematch_equiv
 script free_undefined.ys
 flatten
@@ -38,7 +43,8 @@ opt
 prep -top rs_lq_prematch_equiv
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 76 t:$check r:FLAVOR=assert %i
+baseline: select -assert-count 76 t:$check r:FLAVOR=assert %i
+onehot: select -assert-count 84 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

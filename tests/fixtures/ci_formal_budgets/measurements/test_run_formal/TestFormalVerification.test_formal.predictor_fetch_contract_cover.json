@@ -1,19 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover]": {
-    "seconds": 54.15,
-    "source": "recorded-local",
-    "observations": [
-      {
-        "seconds": 43.0,
-        "source": "recorded-fetch-pc-validation",
-        "memory_peak_bytes": 518459392,
-        "as_run_allowance_seconds": 180,
-        "run": "v1-formal-015"
-      },
-      {
-        "seconds": 32.893,
-        "source": "local-complete-fetch-windows-composed"
-      }
-    ]
+    "seconds": 60.08,
+    "source": "local-dispatch-repair"
   }
 }

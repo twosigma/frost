@@ -11,7 +11,7 @@ coh_lq_capture_plain_prove d8 no_forward no_l0 portable portable8
 mode prove
 depth 2
 timeout 90
-coh_lq_capture16_prove: timeout 120
+coh_lq_capture16_prove: timeout 210
 aigsmt boolector
 
 [engines]

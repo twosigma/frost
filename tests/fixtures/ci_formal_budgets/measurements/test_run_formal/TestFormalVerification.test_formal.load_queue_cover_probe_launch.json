@@ -1,7 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_probe_launch]": {
-    "seconds": 635,
-    "source": "local-lq-cover-probe-launch",
-    "memory_peak_bytes": 1107755008
+    "seconds": 780.74,
+    "source": "local-dispatch-repair"
   }
 }

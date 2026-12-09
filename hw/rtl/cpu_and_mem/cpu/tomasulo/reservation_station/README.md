@@ -6,10 +6,11 @@ is one parameterized module, and the
 [Tomasulo wrapper](../tomasulo_wrapper/README.md) instantiates it four times.
 Each instance accepts up to two instructions per cycle from dispatch, wakes
 waiting operands from both lanes of the common data bus (CDB), and issues the
-lowest-index ready entry through a stage-2 register. The integer station has a
+selected ready entry through a stage-2 register. The integer station has a
 second issue port for a second ALU. The integer, memory and multiply stations
 also wake operands from both of the integer station's stage-2 registers, so an
-operation issues in the cycle after the ALU operation it depends on.
+operation can issue in the cycle after the ALU operation it depends on.
+The wrapper defers this early wakeup while FP work is active.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -111,11 +112,25 @@ live CDB, repair, and dispatch writes.
 
 ## Issue
 
-A station's issue port (port 0 on INT_RS) takes the lowest-index ready entry.
+A station's issue port (port 0 on INT_RS) takes the lowest-index ready
+entry. When `ONEHOT_INDEX_ISSUE` is enabled (MEM_RS in the core), each row's
+mask excludes rows that have a lower-index ready row, producing a one-hot
+lowest-index winner for both issue selection and every pre-issue candidate so
+the payload encoder and LQ (`PREISSUE_READY_ONEHOT=1`) avoid another priority
+scan. This option requires the generic single-issue selector (`DUAL_ISSUE`,
+`PREPARE_ISSUE_CONTROLS` and `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` are off).
+Readiness diagnostics and the contention counter still count every eligible
+row, independently of selection priority.
+
 Index is not age: allocation reuses the lowest free entry, so a younger
 instruction can sit below an older one. INT_RS finds that entry in two
 levels, the lowest ready entry in each group of four and then the lowest
 group that has one, which gives the same index as a serial priority encoder.
+The same group winner selects the resident value and its forwarding flags.
+The selected operand prefers lane 0, then lane 1, then CDB or resident/repair
+data. Coincident CDB matches retain the existing bitwise OR of their values.
+This preserves the integer station's grouped operand-selection structure
+alongside the registered admission guard.
 
 An entry issues when it is ready, `i_fu_ready` is high, and the stage-2
 register is empty or being emptied this cycle. At the clock edge the entry
@@ -270,12 +285,27 @@ amount; port 0's ALU derives its own.
 
 ## Back-to-back wakeup
 
-INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. A CDB broadcast reaches the
-stations in the cycle after its unit produces the result, so a consumer woken
-by the CDB issues two cycles after its producer. Each of INT_RS's stage-2
-registers is therefore also a wakeup lane: while it holds a packet that writes
-the CDB, a waiting source with that packet's ROB tag counts as ready, and an
-entry issued on it captures that lane's ALU result (`i_b2b_value` for port 0's
+INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. The wrapper temporarily
+clears `i_b2b_allow` while FP work waits, executes, or holds a result. Those
+stations then use normal CDB wakeup, avoiding early integer-derived addresses
+that reorder memory issues around FP stores. The admission input defaults to
+one and changes neither resident source capture nor the exported producer
+lanes. After FP activity, early wakeup resumes once the FP station, pipeline,
+engine, and result adapters have all been idle for 16 consecutive cycles.
+Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
+registers a separate admitted-valid copy using `i_b2b_allow_next` and the
+producer validity for that edge. Held packets are qualified again every
+cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
+admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
+The wrapper supplies the same next guard to these copies and its reference
+admission register, preserving the original issue cycles.
+
+A CDB broadcast reaches the stations in the cycle after its unit produces
+the result, so a consumer woken by the CDB issues two cycles after its
+producer. Each of INT_RS's stage-2
+registers is therefore also a wakeup lane: with admission enabled, while it
+holds a packet that writes the CDB, a waiting source with that packet's ROB
+tag counts as ready, and an entry issued on it captures that lane's ALU result (`i_b2b_value` for port 0's
 packet, `i_b2b_value_2` for port 1's) as its operand on the same edge. An ALU
 operation, a load or store (address base or store data) or a multiply that
 depends on a single-cycle integer operation issues in the cycle after its
@@ -418,6 +448,8 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREPARE_ISSUE_CONTROLS` | 0 | 1 on INT, MUL | Compute issue controls, count and full flags from prepared outcomes; use prefix eligibility, arithmetic selection and per-entry shift values for port 1 |
 | `HAS_SRC3` | 1 | 1 on FP, 0 elsewhere | Third source operand, for FMA |
 | `DUAL_ISSUE` | 0 | 1 on INT | Second issue port |
+| `B2B_REGISTER_ADMISSION` | 0 | 1 on INT/MEM/MUL | Qualify producer validity at its register edge; external consumers use admitted lane copies |
+| `ONEHOT_INDEX_ISSUE` | 0 | 1 on MEM | Produce a one-hot lowest-index ready winner for issue and pre-issue candidates; requires the generic single-issue selector |
 | `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
@@ -453,6 +485,13 @@ station does:
 
 ## Verification
 
+- `rs_mem_onehot` checks the eight-entry MEM configuration with
+  `ONEHOT_INDEX_ISSUE=1`: an unbounded check proves the masked ready vector is
+  one-hot and matches the lowest-index ready entry, and separate tasks check
+  every raw-wakeup candidate, exported winner, selected ready vector, held
+  stage-2 payload and captured early-lane word. The existing station targets
+  remain enabled.
+
 - The `reservation_station` cocotb bench builds an eight-entry station with
   dual issue, indexed repair, speculative and broadcast writes, the tag
   shadow, and the branch side RAM, and covers dispatch, deferred delivery,
@@ -483,7 +522,8 @@ station does:
   removes it, so the unit takes the same result. Covers reach a port-0 issue
   on each lane, a capture from a held producer, and three dependent operations
   issued in consecutive cycles. Its `mem_*` and `mul_*` tasks build MEM_RS and
-  MUL_RS with the lanes and words on free inputs, and check the same
+  MUL_RS with the lanes, words, and early-wakeup admission on free inputs,
+  and check the same
   one-wakeup rule and that an entry issued on a lane presents that lane's
   word.
   The `tomasulo_b2b_wakeup` bench checks the issue cycles in the wrapper (see

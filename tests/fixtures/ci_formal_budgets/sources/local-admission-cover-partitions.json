@@ -1,0 +1,5 @@
+{
+  "local-admission-cover-partitions": {
+    "description": "Successful complete registered pytest invocations in the pinned frost image after separating the concrete admission-reopening cover. Includes startup and artifact qualification; all original assumptions and free inputs remain."
+  }
+}
