@@ -338,6 +338,7 @@ module if_prediction_walk_past_formal (
       .o_fetch_line_after_ok(),
       .o_fetch_redirect(fetch_redirect),
       .o_fetch_cached_retarget(fetch_cached_retarget),
+      .o_fetch_xret_retarget(),
       .o_fetch_pa_hold(),
       .o_fetch_pa_hold_copy(),
       .i_fetch_translation_active,

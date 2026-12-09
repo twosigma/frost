@@ -35,15 +35,23 @@ def cache_alias_stride(dut: Any) -> int:
     return LINE_BYTES * len(dut.vs_valid_q.value)
 
 
-async def redirect(dut: Any, pc: int, *, line_after_ok: bool | None = None) -> None:
+async def redirect(
+    dut: Any,
+    pc: int,
+    *,
+    line_after_ok: bool | None = None,
+    xret: bool = False,
+) -> None:
     """Retarget the served-window identity exactly as the core does."""
     await FallingEdge(dut.i_clk)
     _drive_pc(dut, pc)
     if line_after_ok is not None:
         dut.i_line_after_ok.value = int(line_after_ok)
     dut.i_retarget.value = 1
+    dut.i_xret_retarget.value = int(xret)
     await FallingEdge(dut.i_clk)
     dut.i_retarget.value = 0
+    dut.i_xret_retarget.value = 0
 
 
 @cocotb.test()
@@ -490,7 +498,7 @@ async def return_demand_behind_unrelated_fill(
         assert requests[:2] == [source, blocker]
         assert any(addr == blocker for _, addr in inflight)
         assert not any(addr == blocker for _, addr in responses)
-        await redirect(dut, target)
+        await redirect(dut, target, xret=True)
         cocotb.log.info(
             "return-target hint=%s seen=%s published=%s priority=%s borrow=%s ask=%x",
             return_hint,
@@ -531,6 +539,83 @@ async def return_demand_behind_unrelated_fill(
         for _ in range(100):
             await FallingEdge(dut.i_clk)
         assert requests.count(target) == (2 if fault else 1)
+    finally:
+        slave.cancel()
+        provider_base._line_at = original_line
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    parity=[0, 1],
+    opcode=[0x30200073, 0x10200073, 0x7B200073],
+)
+async def intervening_retarget_preserves_xret_hint(
+    dut: Any, parity: int, opcode: int
+) -> None:
+    """Leave the xRET hint intact across non-xRET retargets and spend it on xRET."""
+    await _setup(dut)
+    source = DDR_BASE + 0x200 + (parity ^ 1) * LINE_BYTES
+    blocker = source + LINE_BYTES
+    intervening = DDR_BASE + 0x300 + parity * LINE_BYTES
+    target = DDR_BASE + 0x400 + parity * LINE_BYTES
+    requests: list[int] = []
+    responses: list[tuple[int, int]] = []
+    inflight: list[tuple[int, int]] = []
+    original_line = provider_base._line_at
+
+    def source_line(line_addr: int, line_bytes: int = LINE_BYTES) -> int:
+        value = original_line(line_addr, line_bytes)
+        if line_addr == source:
+            value = (value & ~0xFFFFFFFF) | opcode
+        return value
+
+    provider_base._line_at = source_line
+    slave = cocotb.start_soon(
+        _line_slave(
+            dut,
+            4,
+            requests,
+            latencies=(4, 80),
+            inflight=inflight,
+            responses=responses,
+        )
+    )
+    try:
+        await redirect(dut, source)
+        for _ in range(100):
+            await FallingEdge(dut.i_clk)
+            if (
+                int(dut.o_instr_valid.value)
+                and int(dut.o_served_word.value) == source >> 2
+            ):
+                break
+        else:
+            raise AssertionError("source window never presented")
+        assert int(dut.o_instr.value) & 0xFFFFFFFF == opcode
+        assert requests[:2] == [source, blocker]
+        assert any(addr == blocker for _, addr in inflight)
+        assert not any(addr == blocker for _, addr in responses)
+
+        # Intervening non-xRET retarget must not arm priority or consume the hint.
+        await redirect(dut, intervening, xret=False)
+        assert int(dut.xret_seen_q.value) == 1
+        assert int(dut.xret_refill_priority_q.value) == 0
+        for _ in range(4):
+            await FallingEdge(dut.i_clk)
+            assert int(dut.xret_seen_q.value) == 1
+            assert int(dut.xret_refill_priority_q.value) == 0
+            assert not int(dut.borrow_demand.value)
+        assert intervening not in requests
+
+        # The xRET retarget spends the preserved hint and borrows the idle engine.
+        await redirect(dut, target, xret=True)
+        assert int(dut.xret_seen_q.value) == 0
+        assert int(dut.xret_refill_priority_q.value) == 1
+        await _wait_window(dut, target)
+        assert not any(addr == blocker for _, addr in responses)
+        target_ids = [rid for rid, addr in responses if addr == target]
+        assert target_ids == [parity ^ 1]
+        assert requests.count(target) == 1
     finally:
         slave.cancel()
         provider_base._line_at = original_line

@@ -56,14 +56,16 @@
  * DIRECT_LOOKUP instead uses that storage as a direct-mapped instruction
  * cache, read directly when forming a window. Successful fills remain there
  * until conflict replacement or invalidation; there is no copy/eviction step.
- * Ordinary fills remain parity-mapped. After a published xRET and its
- * retarget, registered priority lets a missing cached demand use the idle
- * opposite engine while an unrelated fill drains. Direct fault records are
- * indexed by physical parity and retain only owned errors; a late unrelated
- * success or abandoned failure cannot overwrite a live demand fault.
- * Errors expire when their candidate window is abandoned, including accepted
- * branch steering. An error response for an abandoned line drains without
- * retaining a fault; an owned error remains visible until recovery or progress.
+ * Ordinary fills remain parity-mapped. After a published xRET, a registered
+ * xRET retarget (i_retarget && i_xret_retarget) spends the hint to arm refill
+ * priority, letting a missing cached demand use the idle opposite engine while
+ * an unrelated fill drains; intervening non-xRET retargets leave the hint
+ * intact. Direct fault records are indexed by physical parity and retain only
+ * owned errors; a late unrelated success or abandoned failure cannot overwrite
+ * a live demand fault. Errors expire when their candidate window is abandoned,
+ * including accepted branch steering. An error response for an abandoned line
+ * drains without retaining a fault; an owned error remains visible until
+ * recovery or progress.
  */
 module fetch_provider #(
     parameter int unsigned LINE_BYTES = 32,
@@ -104,6 +106,13 @@ module fetch_provider #(
     // F0 BTB steering advances PC through normal progress; explicit redirects,
     // F1 resteers, and collapsed-lead boundary entry reloads pulse i_retarget.
     input logic i_retarget,
+    // Registered xRET-redirect qualifier paired with i_retarget. Only an xRET
+    // retarget spends the locally observed xRET refill-priority hint; other
+    // retargets leave it armed until the next xRET retarget, fence.i
+    // (i_invalidate), or reset. The same holds if a published xRET never
+    // redirects (it traps, an interrupt wins arm 1 in the same cycle, or a
+    // debug entry takes it).
+    input logic i_xret_retarget = 1'b0,
     // Optional replay-consume qualifier (tied low by the decoupled front end).
     input logic i_fetch_replay_consume,
     // Request both words even at the fetch-line boundary. Capture this with
@@ -892,8 +901,10 @@ module fetch_provider #(
   assign published_xret = o_instr_valid &&
       (is_xret(ddr_instr_q[31:0]) ||
        (o_instr_word1_ready && (is_xret(ddr_instr_q[47:16]) || is_xret(ddr_instr_q[63:32]))));
-  // A locally published return may redirect behind an unrelated fill.
-  // Remember that hint in registers; it does not gate window publication.
+  // A locally published xRET may redirect behind an unrelated fill. Remember
+  // that hint in registers and spend it only on an xRET retarget; intervening
+  // non-xRET retargets clear any active priority without consuming the hint.
+  // This state feeds fill allocation only, never window publication.
   always_ff @(posedge i_clk) begin
     if (i_rst || i_invalidate || !CACHED_PROVIDER || !DIRECT_LOOKUP) begin
       xret_seen_q <= 1'b0;
@@ -901,8 +912,12 @@ module fetch_provider #(
     end else begin
       if (published_xret) xret_seen_q <= 1'b1;
       if (i_retarget) begin
-        xret_refill_priority_q <= xret_seen_q || published_xret;
-        xret_seen_q <= 1'b0;
+        if (i_xret_retarget) begin
+          xret_refill_priority_q <= xret_seen_q || published_xret;
+          xret_seen_q <= 1'b0;
+        end else begin
+          xret_refill_priority_q <= 1'b0;
+        end
       end else if (o_instr_valid && served_addr_q == ask_q) begin
         xret_refill_priority_q <= 1'b0;
       end
@@ -1725,11 +1740,29 @@ module fetch_provider #(
     end
   end
   logic [1:0] f_borrowed_q;
+  logic f_xret_after_intervening_q;
+  logic f_xret_spent_after_intervening_q;
   always_ff @(posedge i_clk) begin
     for (int e = 0; e < 2; e++) begin
       if (i_rst) f_borrowed_q[e] <= 1'b0;
       else if (!fill_busy_q[e] && want_fill[e])
         f_borrowed_q[e] <= borrow_demand && (fill_line0[0] != 1'(e));
+    end
+    if (i_rst || i_invalidate || !CACHED_PROVIDER || !DIRECT_LOOKUP) begin
+      f_xret_after_intervening_q <= 1'b0;
+      f_xret_spent_after_intervening_q <= 1'b0;
+    end else begin
+      if (xret_seen_q && i_retarget && !i_xret_retarget)
+        f_xret_after_intervening_q <= 1'b1;
+      else if (i_retarget && i_xret_retarget)
+        f_xret_after_intervening_q <= 1'b0;
+
+      if (i_retarget) begin
+        f_xret_spent_after_intervening_q <=
+            f_xret_after_intervening_q && xret_seen_q && i_xret_retarget;
+      end else if (o_instr_valid && served_addr_q == ask_q) begin
+        f_xret_spent_after_intervening_q <= 1'b0;
+      end
     end
   end
   logic f_error_past_valid = 1'b0;
@@ -1745,10 +1778,20 @@ module fetch_provider #(
               f_direct_error_line[win_line0[0]] == win_line0));
       assert (error_present1 == (!retarget_now && f_direct_error_valid[win_line1[0]] &&
               f_direct_error_line[win_line1[0]] == win_line1));
+      if ($past(!i_rst && !i_invalidate && CACHED_PROVIDER && i_retarget && !i_xret_retarget)) begin
+        assert (!xret_refill_priority_q);
+        if ($past(xret_seen_q || published_xret)) assert (xret_seen_q);
+      end
+      if ($past(!i_rst && !i_invalidate && CACHED_PROVIDER && i_retarget && i_xret_retarget)) begin
+        assert (!xret_seen_q && (xret_refill_priority_q == $past(xret_seen_q || published_xret)));
+      end
     end
     if (f_error_past_valid) begin
       if (DIRECT_LOOKUP) begin
         cover (!i_rst && borrow_demand);
+        cover (!i_rst && f_xret_spent_after_intervening_q &&
+               xret_refill_priority_q && !xret_seen_q);
+        cover (!i_rst && f_xret_spent_after_intervening_q && borrow_demand);
         cover (!i_rst && !i_invalidate && !fill_discard_q[0] &&
                resp_for_slot[0] && i_line_resp_error &&
                f_fill_owned[0] && f_borrowed_q[0]);

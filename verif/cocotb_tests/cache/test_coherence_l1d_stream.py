@@ -3328,6 +3328,82 @@ async def demand_grant_bypasses_beside_non_demand_grant(
 
 
 @cocotb.test()
+async def multiple_borrowed_stores_and_head_borrow(dut: Any) -> None:
+    """Overlap up to three borrowed stores and borrow a head store while ep 0 awaits U."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 5:
+        return
+    await b.reset()
+
+    a0 = 0x80034000
+    a1 = 0x800340A0
+    a2 = 0x80034140
+    a3 = 0x800341E0
+    load_addr = 0x8005C000
+
+    # Acquire head store on endpoint 0 and lookahead store on endpoint 1.
+    await b.store(a0, 0x0102030405060708)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 0
+    await b.store(a1, 0x1112131415161718)
+    await b.requests_at_least(2)
+    ep1 = b.requests[1][0]
+    assert ep1 > 0 and ((b.get("ld_store_q") >> ep1) & 1)
+
+    # Install endpoint 0 and hold it awaiting U while endpoint 1 promotes to head.
+    await b.send_grant(0)
+    for _ in range(200):
+        if b.get("o_c_valid") & 1:
+            break
+        await b.tick()
+    assert b.get("o_c_valid") & 1
+    await b.accept_completion(0)
+    assert b.get("live") & 1
+
+    # Lookahead acquires a second borrowed store while ep 0 awaits U and ep 1 is head.
+    await b.store(a2, 0x2122232425262728)
+    await b.requests_at_least(3)
+    ep2 = b.requests[2][0]
+    assert ep2 > 0 and ep2 != ep1 and ((b.get("ld_store_q") >> ep2) & 1)
+
+    # Install both borrowed stores and hold them awaiting U alongside endpoint 0.
+    for idx, ep in ((1, ep1), (2, ep2)):
+        await b.send_grant(idx)
+        for _ in range(200):
+            if (b.get("o_c_valid") >> ep) & 1:
+                break
+            await b.tick()
+        assert (b.get("o_c_valid") >> ep) & 1
+        await b.accept_completion(idx)
+    assert (
+        (b.get("live") & 1)
+        and ((b.get("live") >> ep1) & 1)
+        and ((b.get("live") >> ep2) & 1)
+    )
+
+    # With endpoint 0 still awaiting U, the next head store borrows a third nonzero endpoint.
+    await b.store(a3, 0x3132333435363738)
+    await b.requests_at_least(4)
+    ep3 = b.requests[3][0]
+    assert ep3 > 0 and ep3 not in (ep1, ep2) and ((b.get("ld_store_q") >> ep3) & 1)
+
+    # A demand load can still acquire a free nonzero endpoint alongside three borrowed stores.
+    await b.issue(0, load_addr)
+    await b.requests_at_least(5)
+    load_ep = b.requests[4][0]
+    assert load_ep > 0 and load_ep not in (ep1, ep2, ep3)
+
+    await b.send_grant(3)
+    await b.send_grant(4)
+    for idx in (0, 1, 2):
+        await b.release(idx)
+    for idx in (3, 4):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
 async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
     """Verify a promoted speculative grant consumes a pending read turn ahead of a store grant."""
     b = AttachedMemory(dut)

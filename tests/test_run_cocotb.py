@@ -5242,7 +5242,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, fast load bursts beside held store acquisitions and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description="Buffered stores, masked hits, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -7272,6 +7272,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "plus bare-mode above-PhysAddrBits access-fault no-fetch suppression"
         ),
         verilator_extra_args=("--assert",),
+    ),
+    "if_fetch_provider_direct": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_fetch_provider_direct",
+        hdl_toplevel_module="if_fetch_provider_tb",
+        description=(
+            "Coupled if_stage and direct cached fetch_provider xRET refill-priority "
+            "hint preservation across PD redirects, F1 resteers and collapsed-boundary retargets"
+        ),
+        verilator_extra_args=("--assert", "-GDIRECT_LOOKUP=1", "-GVICTIM_LINES=64"),
     ),
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",

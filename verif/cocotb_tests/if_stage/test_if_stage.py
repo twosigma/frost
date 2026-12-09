@@ -2201,6 +2201,7 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     await _reset_dut(dut, boot_addr=BASE_PC)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 1. Trap redirect
     _drive_trap_ctrl(dut, {"trap_taken": 1, "trap_target": TRAP_TARGET})
@@ -2211,11 +2212,13 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == TRAP_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
-    # 2. MRET redirect
+    # 2. MRET / SRET / DRET (xRET) redirect
     _drive_trap_ctrl(dut, {"mret_taken": 1, "trap_target": BASE_PC + 0x100})
     _drive_pipeline_ctrl(dut, {"flush": 1})
     await _step(dut)
@@ -2224,9 +2227,28 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == BASE_PC + 0x100
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 1
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
+
+    # 2b. Simultaneous trap + mret keeps trap priority (not an xRET retarget)
+    _drive_trap_ctrl(
+        dut, {"trap_taken": 1, "mret_taken": 1, "trap_target": TRAP_TARGET}
+    )
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    await _step(dut)
+    _drive_trap_ctrl(dut, {})
+    _drive_pipeline_ctrl(dut, {})
+    assert int(dut.o_pc.value) == TRAP_TARGET
+    assert int(dut.o_fetch_redirect.value) == 1
+    assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
+    await _step(dut)
+    assert int(dut.o_fetch_redirect.value) == 0
+    assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 3. FENCE.I redirect
     dut.i_fence_i_flush.value = 1
@@ -2238,9 +2260,11 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == FENCE_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 4. EX branch redirect
     _drive_from_ex(dut, {"branch_taken": 1, "branch_target_address": BRANCH_TARGET})
@@ -2251,9 +2275,11 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == BRANCH_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 5. Stalled PD redirect must NOT pulse; unstalled PD redirect MUST pulse.
     dut.i_pd_redirect.value = 1
@@ -2262,6 +2288,7 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     _drive_pipeline_ctrl(dut, {"stall": 0})
     await _step(dut)
@@ -2269,9 +2296,11 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == PD_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
 
 @cocotb.test()
@@ -3431,6 +3460,7 @@ async def test_collapsed_boundary_self_loop_pulses_cached_retarget(dut: Any) -> 
     assert int(dut.o_fetch_need_word1.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
     assert int(dut.o_fetch_redirect.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
 
 @cocotb.test()

@@ -387,19 +387,32 @@ with full-line stores, a write that combines into the youngest record does not.
 Only the head installs. A Modified hit uses a tag-only lookup and the array's
 byte enables. A buffered successor can start its lookup after the head's
 masked update completes. Registered read demand gives a waiting data read a
-turn between store selections, including permission misses. Eligible demand
-load grants share that turn. A speculative grant that answers an attached
-demand load clears the turn only when the head store already holds a waiting
-grant and either another load grant is eligible or no read candidate waits;
-store lookups, look-ahead lookups and store grant pops set the turn, while an
-unattached speculative grant leaves it intact. When a waiting store grant
-competes with an eligible demand load grant (including a speculative endpoint
-that already has an attached demand load), a registered hold flag
-(`demand_load_grant_hold_q`) gives demand load grants priority for one turn and
-then yields to the waiting store grant through `grant_store_turn_q`. Lookahead
-lookups and store grant installations also yield to waiting reads. Probes and
-atomic operations have priority. A selected array operation completes before
-probe capture; queued bytes and held grants are excluded from probe replies.
+turn between store selections, including permission misses. While the read
+selector's current pick (`rd_pick`) is a load in hit-path stage 1 or stage 2,
+that pick does not assert read demand for the store turn even if another read
+waits; once the selector picks a read outside stages 1 and 2 (such as a load
+that missed past stage 2 or an atomic read), demand asserts normally. Because
+`coherence_read_select` picks by round-robin distance without prioritizing
+known misses, a waiting miss can stay invisible to the store turn while fresh
+loads keep taking the pick; `p_store_read_service_bound` resets its
+store-selection counter whenever `read_service_waiting` drops and
+`p_store_yields_read` narrows the same way, so the standalone L1D service bound
+is weaker than without hit-path hiding. At the system level the hiding is
+bounded: the store buffer holds four records, and a miss at the ROB head stops
+retirement, so no new stores arrive, and new loads stop once the load queue
+fills. Eligible demand load grants share that
+turn. A speculative grant that answers an attached demand load clears the turn
+only when the head store already holds a waiting grant and either another load
+grant is eligible or no read candidate waits; store lookups, look-ahead lookups
+and store grant pops set the turn, while an unattached speculative grant leaves
+it intact. When a waiting store grant competes with an eligible demand load
+grant (including a speculative endpoint that already has an attached demand
+load), a registered hold flag (`demand_load_grant_hold_q`) gives demand load
+grants priority for one turn and then yields to the waiting store grant through
+`grant_store_turn_q`. Lookahead lookups and store grant installations also
+yield to waiting reads. Probes and atomic operations have priority. A selected
+array operation completes before probe capture; queued bytes and held grants
+are excluded from probe replies.
 
 Four sector holds block local loads until their records install. Atomic
 ownership uses the first hold while the ordinary store records are empty.
@@ -418,10 +431,17 @@ There are eight unmerged CPU read slots, two frozen PutM slots and `MISSES`
 request endpoints, set by `L1D_NUM_MSHR` and eight on X3. Endpoint 0 carries
 the head store's GetM, LR, AMO and SC acquisitions, and ordinary loads when it
 is the only endpoint; the others carry ordinary load misses and optional
-speculative GetS requests. With at least three endpoints, a nonzero endpoint can
-carry a lookahead store GetM. At most one nonzero endpoint is lent to a store.
-There are at most two live store acquisitions, including installed requests
-awaiting U. A reader ordered behind a lookahead store can keep that store's
+speculative GetS requests. With at least three endpoints, nonzero endpoints can
+carry store acquisitions (`GetM` or `GetMZero`): lookahead stores borrow a
+nonzero endpoint, and with at least four endpoints a head store whose endpoint
+0 is still releasing an installed request (`C` to `U`) can also borrow one when
+no waiting load miss holds the allocation turn. Up to three nonzero
+endpoints are lent to stores when `MISSES >= 5` (two when `MISSES == 4`, one
+when `MISSES == 3`), leaving at least one load endpoint available and keeping
+at most one younger (non-head, uninstalled) borrowed store live alongside the
+head store. There are at most two uninstalled store acquisitions in flight
+together, while installed store endpoints awaiting `U` can overlap with the
+next pair. A reader ordered behind a lookahead store can keep that store's
 home fill occupied until the store completes, so the head store's acquisition
 needs another fill. With three or more L1D endpoints the home needs at least
 two fills; `cpu_top` and the cluster test harness reject a one-fill home.
@@ -739,14 +759,18 @@ buffered ready read waits, retiring the slot directly; otherwise it advances to
 stage 4 (`o_hp_data`) and completes the slot four cycles after arrival, leaving
 like any other ready read. Retained offers start that pipeline when the hit
 port accepts them. Both stage-3 hits and stage-4 slots are excluded from read
-selection. A buffered store miss, four occupied store records, or a live store
-miss with at least two buffered store records (as of the previous cycle) also
-leaves out the load at stage 1, including a retained offer, and the stage-2
-slot, leaving the controller available for store lookups and grants instead of
-taking shadow lookups ahead of the store work. Read eligibility also feeds the
-registered read priority. A dropped offer or a stage-3 miss returns the load to
-ordinary read selection. Otherwise, selection can overlap the tag check with an
-early shadow lookup. A
+selection. A buffered store miss (while a 6-bit confidence counter stays in
+32..63: reset and reloaded to 63 on stage-3 hits, decremented by 1 on stage-3
+misses while a store miss is pending down to a floor at 31), four occupied
+store records, or a live store miss with at least two buffered store records
+(as of the previous cycle) also leaves out the load at stage 1, including a
+retained offer, and the stage-2 slot, leaving the controller available for
+store lookups and grants instead of taking shadow lookups ahead of the store
+work. Read eligibility also feeds the registered read priority. A dropped offer
+or a stage-3 miss returns the load to ordinary read selection. Otherwise (with
+no known store miss, or during hit-path miss bursts without a store-miss stream
+and with space in the store buffer), selection can overlap the tag check with
+an early shadow lookup. A
 read that the controller selects while the hit path holds it gets a shadow
 lookup, which reads tags only, leaves replacement state alone and answers
 nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
