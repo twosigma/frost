@@ -152,14 +152,19 @@ module decoded_bundle_queue #(
     end
 `ifndef SYNTHESIS
 `ifdef FORMAL
+    wire check_reset_seen_q = 1'b1;
     always_comb begin
 `else
+    // Registered resets can start deasserted with arbitrary state in simulation.
+    logic check_reset_seen_q = 1'b0;
+    always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
     always @(posedge i_clk) begin
 `endif
+      if (check_reset_seen_q
 `ifndef FORMAL
-      if (!$isunknown({o_shadow_next, nonempty_next, head_shadow_next, i_shadow_next}))
+          && !i_rst && !$isunknown({o_shadow_next, nonempty_next, head_shadow_next, i_shadow_next})
 `endif
-      begin
+          ) begin
         p_split_shadow_next_exact :
         assert (o_shadow_next == (nonempty_next ? head_shadow_next : i_shadow_next));
       end

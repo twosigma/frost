@@ -1096,8 +1096,15 @@ module frost_hart #(
       .i_resp_ok(i_data_resp_ok)
   );
 `ifndef SYNTHESIS
+`ifdef FORMAL
+  wire check_reset_seen_q = 1'b1;
+`else
+  // Random-start initial clock edges can evaluate before reset is driven.
+  logic check_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
+`endif
   always @(posedge i_clk) begin
-    if (i_rst)
+    if (check_reset_seen_q && i_rst)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
   end
