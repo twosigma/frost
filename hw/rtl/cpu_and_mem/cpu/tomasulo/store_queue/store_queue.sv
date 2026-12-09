@@ -638,6 +638,12 @@ module store_queue #(
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
+`ifdef FORMAL
+  wire check_reset_seen_q = 1'b1;
+`else
+  // Registered resets can start deasserted with arbitrary state in simulation.
+  wire check_reset_seen_q = reset_seen_q;
+`endif
 
   // Check trusted allocation against the room-qualified form to prevent live
   // slot overwrites. Sample at the edge, where all allocation consumers act.
@@ -1200,7 +1206,7 @@ module store_queue #(
     // per-entry 64-bit range checkers on sq_address.
 `ifndef SYNTHESIS
     always_comb begin
-      if (i_rst_n && sq_valid[slot] && sq_addr_valid[slot]
+      if (check_reset_seen_q && i_rst_n && sq_valid[slot] && sq_addr_valid[slot]
 `ifndef FORMAL
           && !$isunknown({sq_address[slot], sq_is_cached_q[slot], sq_normal_buf_q[slot]})
 `endif

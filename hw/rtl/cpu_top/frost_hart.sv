@@ -320,8 +320,15 @@ module frost_hart #(
   end
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
+  wire check_reset_seen_q = 1'b1;
+`else
+  // Random-start initial clock edges can evaluate before reset is driven.
+  logic check_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
+`endif
   always_ff @(posedge i_clk) begin
-    if (!i_rst && o_dbg_go_taken) begin
+    if (check_reset_seen_q && !i_rst && o_dbg_go_taken) begin
       p_debug_go_uses_normal_memory :
       assert (riscv_pkg::pma_fetch_ok(
           riscv_pkg::XLEN'(debug_go_addr)
@@ -1100,7 +1107,7 @@ module frost_hart #(
   );
 `ifndef SYNTHESIS
   always @(posedge i_clk) begin
-    if (i_rst)
+    if (check_reset_seen_q && i_rst)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
   end

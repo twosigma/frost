@@ -636,8 +636,15 @@ module fetch_provider #(
   // Line-aligned readiness relies on a non-short window's two words sharing
   // one line (page offsets are preserved, and the line lies inside one page).
   if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned_check
+`ifdef FORMAL
+    wire check_reset_seen_q = 1'b1;
+`else
+    // Registered resets can start deasserted with arbitrary state in simulation.
+    wire check_reset_seen_q = ask_line_next_armed_q;
+`endif
     always_ff @(posedge i_clk) begin
-      if (!i_rst && fetch_pa_valid && !$isunknown({fetch_pa0, fetch_pa1})) begin
+      if (check_reset_seen_q && !i_rst && fetch_pa_valid &&
+          !$isunknown({fetch_pa0, fetch_pa1})) begin
         p_window_short_is_straddle :
         assert (window_short == (win_line1 != win_line0));
         p_window_word1_follows_word0 :
