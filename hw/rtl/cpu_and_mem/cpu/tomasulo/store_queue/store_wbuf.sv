@@ -45,7 +45,7 @@ module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
     // The youngest entry stays open for merging until it has been idle for
     // GATHER cycles (or another entry is behind it).
-    parameter int unsigned GATHER = 1,
+    parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,
     // The LQ L0's lowest tag bit (3 + log2 of its depth), whose three bits
