@@ -1,0 +1,5 @@
+{
+  "local-l1d-twin-line32": {
+    "description": "Successful complete single-task pytest invocation in the pinned container image on the L1D phase-select twin tree, without reuse; rounded-up whole-invocation seconds include startup, solving, and artifact validation."
+  }
+}

@@ -461,6 +461,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_twin", "l1d_twin_single"): 600,
     ("coherence_l1d_twin", "l1d_twin_multi"): 600,
     ("coherence_l1d_twin", "l1d_twin_stream"): 600,
+    ("coherence_l1d_twin", "l1d_twin_line32"): 600,
     ("reservation_station_twin", "rs_twin_indexed"): 600,
     ("coherence_home_twin", "home_twin_small"): 660,
     ("coherence_home_twin", "home_twin_four"): 2400,
@@ -579,6 +580,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
+    ("coherence_l1d", "coh_l1d_stream_borrow_cover"): 1920,
+    ("coherence_l1d", "coh_l1d_stream_store_limit_prove"): 600,
     ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
     ("coherence_l1d", "coh_l1d_turn_cover"): 1200,
     ("coherence_l1d", "coh_l1d_stream_owned_cover"): 600,
@@ -1457,9 +1460,11 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_owned_cover",
             "coh_l1d_stream_prefetch_cover",
             "coh_l1d_stream_snapshot_prove",
+            "coh_l1d_stream_store_limit_prove",
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
             "coh_l1d_stream_cover",
+            "coh_l1d_stream_borrow_cover",
             "coh_l1d_hint_cover",
             "coh_l1d_snapshot_cover",
             "coh_l1d_turn_cover",
@@ -3356,6 +3361,7 @@ FORMAL_TARGETS = [
             "l1d_twin_single",
             "l1d_twin_multi",
             "l1d_twin_stream",
+            "l1d_twin_line32",
         ),
     ),
     FormalTarget(
@@ -4313,6 +4319,10 @@ SBY_TASKS = [
         "Unbounded: absorbed-PutM ownership disjointness with eight endpoints, by induction.",
     ),
     (
+        "coh_l1d_stream_store_limit_prove",
+        "Unbounded: borrowed-store and uninstalled-store count limits with eight endpoints, by induction.",
+    ),
+    (
         "coh_l1d_stream_prove",
         "Unbounded: most control assertions with eight endpoints, arbitrary inputs and stores.",
     ),
@@ -4329,6 +4339,10 @@ SBY_TASKS = [
         "Payload identities and holds with arbitrary inputs and no stores through all 24 cycles.",
     ),
     ("coh_l1d_stream_cover", "Two speculative endpoints and demand attachment."),
+    (
+        "coh_l1d_stream_borrow_cover",
+        "Head store borrowing and two simultaneous borrowed store endpoints within the free stream BMC bound.",
+    ),
     (
         "coh_l1d_stream_owned_cover",
         "An unanswered shadow lookup on the stream ownership model.",
@@ -6552,6 +6566,10 @@ SBY_TASKS = [
         "L1D primitive form equals its portable form, eight miss slots with stream prefetching.",
     ),
     (
+        "l1d_twin_line32",
+        "L1D primitive form equals its portable form, eight miss slots with 32-byte home lines, stream prefetching, zero-line and full-line writes.",
+    ),
+    (
         "boundary_twin",
         "SQ write capture and the L0 store strobe equal the address-decoded boundary.",
     ),
@@ -7135,6 +7153,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "immu_twin_hold": "bmc",
     "int_equiv": "bmc",
     "int_equiv_prims": "bmc",
+    "l1d_twin_line32": "bmc",
     "l1d_twin_multi": "bmc",
     "l1d_twin_single": "bmc",
     "l1d_twin_stream": "bmc",
@@ -7204,6 +7223,7 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d_link", "s3_hit_cover"): 160,
     ("coherence_l1d_grant", "prefetch_cover"): 64,
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
+    ("coherence_l1d", "coh_l1d_stream_borrow_cover"): 18,
     ("axi_coherent_bridge", "cover_soc"): 60,
     ("coherence_l1d", "coh_l1d_zero_cover"): 48,
     ("coherence_l1d", "coh_l1d_zero_progress_cover"): 128,
@@ -8963,8 +8983,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_l1d_stream_owned_cover",
             "coh_l1d_stream_prefetch_cover",
             "coh_l1d_stream_snapshot_prove",
+            "coh_l1d_stream_store_limit_prove",
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
+            "coh_l1d_stream_borrow_cover",
             "coh_l1d_snapshot_cover",
             "coh_l1d_hint_cover",
             "coh_l1d_window_q_prove",
@@ -9765,7 +9787,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
+            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_stream_snapshot_prove coh_l1d_stream_store_limit_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_stream_borrow_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -9793,7 +9815,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d_twin": (
         "the two autoname passes pair free cells before equiv_simple, which reads undefined bits as zero",
         {
-            "l1d_twin_single l1d_twin_multi l1d_twin_stream": [
+            "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
                 "autoname t:$anyseq",
                 "autoname t:$anyseq",
                 "equiv_simple",
@@ -11023,8 +11045,8 @@ TWIN_COMPARISONS = {
         initialized_nets=32,
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
-        primitive_points=9,
-        all_points=31801,
+        primitive_points=13,
+        all_points=31820,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11036,9 +11058,9 @@ TWIN_COMPARISONS = {
         ),
         registers=305,
         clock="i_clk",
-        paired_free=476,
-        gold_only_free=56,
-        gate_only_free=56,
+        paired_free=475,
+        gold_only_free=57,
+        gate_only_free=161,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11046,8 +11068,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
-        primitive_points=12,
-        all_points=41434,
+        primitive_points=16,
+        all_points=41466,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11057,11 +11079,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=342,
+        registers=344,
         clock="i_clk",
         paired_free=491,
         gold_only_free=52,
-        gate_only_free=52,
+        gate_only_free=180,
         equiv_free=28,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11069,8 +11091,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
-        primitive_points=14,
-        all_points=65293,
+        primitive_points=18,
+        all_points=65340,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11080,11 +11102,34 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=445,
+        registers=449,
         clock="i_clk",
         paired_free=528,
         gold_only_free=56,
-        gate_only_free=56,
+        gate_only_free=184,
+        equiv_free=3,
+        name_free=True,
+        hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
+        clean_hidden=True,
+        initialized_nets=4,
+    ),
+    ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
+        primitive_points=18,
+        all_points=65317,
+        top="coherence_l1d",
+        gold_inputs=(
+            *L1D_TWIN_GOLD_READS,
+            "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
+        ),
+        gate_inputs=(
+            *L1D_TWIN_GATE_READS,
+            "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
+        ),
+        registers=443,
+        clock="i_clk",
+        paired_free=528,
+        gold_only_free=56,
+        gate_only_free=184,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -17436,7 +17481,10 @@ def test_l1d_multi_partitions_complete() -> None:
         "c:$assert$coherence_l1d.sv:8* "
         "c:$assert$coherence_l1d.sv:2*"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
-    assert "c:$assert$coherence_l1d.sv:4*" in parts["coh_l1d_multi_path_bmc"][2]
+    assert (
+        "c:$assert$coherence_l1d.sv:4* c:$assert$coherence_l1d.sv:5*"
+        in parts["coh_l1d_multi_path_bmc"][2]
+    )
 
     other = parts[other_name]
     assert len(other) == 4
@@ -17446,7 +17494,8 @@ def test_l1d_multi_partitions_complete() -> None:
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
         "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
-        "c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:4* %u %u %u %i"
+        "c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:4* "
+        "c:$assert$coherence_l1d.sv:5* %u %u %u %u %i"
     )
     assert other[3] == "select -assert-count 42 t:$check r:FLAVOR=assert %i"
     assert kept_total + 42 == 243
@@ -19301,7 +19350,7 @@ def test_stream_owned_lemma_model_matches() -> None:
         + " t:$check %i r:FLAVOR=assert %i"
     ) in proof_commands
     assert f"chformal -assert2assume {local_lemmas}" in proof_commands
-    assert "select -assert-count 163 t:$check r:FLAVOR=assert %i" in proof_commands
+    assert "select -assert-count 161 t:$check r:FLAVOR=assert %i" in proof_commands
     assert (
         "select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i"
         in proof_commands
