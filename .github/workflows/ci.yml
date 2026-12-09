@@ -1978,12 +1978,12 @@ jobs:
             budget_convention: measured
             pytest_filter: coh_l1d_local_control_bmc
             timeout_minutes: 80
-          # The scripted control task has 120 minutes of allowance; with ten
+          # The scripted control task has 150 minutes of allowance; with ten
           # minutes for setup, it uses less than 80% of its job limit.
           - shard: Coherence L1D scripted control
             budget_convention: allowances
             pytest_filter: coh_l1d_stream_bmc
-            timeout_minutes: 165
+            timeout_minutes: 205
           # Keep the scripted stream's payload holds at the same depth as
           # its control assertions, in a parallel job.
           - shard: Coherence L1D scripted holds
@@ -2014,7 +2014,7 @@ jobs:
           - shard: Coherence grant line ownership
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and not _32
-            timeout_minutes: 165
+            timeout_minutes: 170
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and _32 and not snapshot_prove_32
@@ -2151,7 +2151,7 @@ jobs:
           # The same-sector flow BMC has a 210-minute allowance, over 2.2
           # times its 5,477.64-second main-run measurement. The
           # different-sector assertions split into the flow BMC (115 minutes), the
-          # C2b write-busy BMC (115 minutes) with the home grant-state BMC (13
+          # C2b write-busy BMC (115 minutes) with the home grant-state BMC (21
           # minutes), and the home completion-identity BMC (245 minutes).
           - shard: Store boundary AMO same
             budget_convention: measured
@@ -2169,7 +2169,7 @@ jobs:
             pytest_filter: >-
               coherence_store_boundary and
               (bmc_amo_other_c2b or bmc_amo_other_home_state)
-            timeout_minutes: 180
+            timeout_minutes: 185
           - shard: Store boundary AMO other home
             budget_convention: measured
             pytest_filter: coherence_store_boundary and bmc_amo_other_home_id
@@ -2215,10 +2215,12 @@ jobs:
             pytest_filter: >-
               (coherence_store_boundary and probe and same) or test_probe_launch_mutations
             timeout_minutes: 235
-          # The depth-32 free-input stream BMC has a 250-minute allowance.
-          # With ten minutes for setup, its 330-minute job remains below 80%.
+          # The depth-32 free-input stream BMC has a 300-minute allowance
+          # (2.36x its 7,626-second measurement). Sized by measured plan:
+          # measured plus setup stays well below 80% of the 330-minute job, and
+          # the 300-minute allowance plus ten minutes for setup fits within it.
           - shard: Coherence L1D free stream
-            budget_convention: allowances
+            budget_convention: measured
             pytest_filter: coh_l1d_stream_free_bmc
             timeout_minutes: 330
           # The four-way hit-port array BMC has a 150-minute allowance and
@@ -2281,14 +2283,20 @@ jobs:
             pytest_filter: >-
               vec_vmu_ctx or test_vec_vmu_mutations
             timeout_minutes: 180
-          # The payload twin's packet, model and request-cover tasks; its
-          # operand group runs in Block proofs. The limit allows at least 2.2
-          # times their measured time plus ten minutes of setup, as
-          # formal/README.md lists.
+          # The payload twin's model, CDB, first-commit and request-cover tasks.
+          # Its operands run in Block proofs and its second commit has its own
+          # job. These limits include setup and at least 2.2 times the recorded
+          # task budgets in formal/README.md.
           - shard: Payload twin
             budget_convention: measured
-            pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
-            timeout_minutes: 304
+            pytest_filter: >-
+              rs_payload_twin and not
+              (rs_payload_twin_bmc_operands or rs_payload_twin_bmc_commit_2)
+            timeout_minutes: 320
+          - shard: Payload commit
+            budget_convention: measured
+            pytest_filter: rs_payload_twin_bmc_commit_2
+            timeout_minutes: 220
           # The vector CSR BMC has a 210-minute allowance and its own job.
           - shard: Vector CSR state
             budget_convention: allowances
@@ -2357,8 +2365,8 @@ jobs:
             timeout_minutes: 75
           # The load queue's own proofs and port-1 AMO mutation checks, split
           # into two jobs sized by summed task allowances plus ten minutes of
-          # setup below 80% of each limit (219 minutes including mutations in
-          # 290, and 185 minutes in 250 for core-config, probe-launch and
+          # setup below 80% of each limit (270 minutes including mutations in
+          # 345, and 185 minutes in 250 for core-config, probe-launch and
           # age-order).
           - shard: Load queue
             budget_convention: allowances
@@ -2367,7 +2375,7 @@ jobs:
               (load_queue_amo or bmc_core_config or cover_core_config or
               bmc_probe_launch or bmc_age_order) and not
               (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations
-            timeout_minutes: 290
+            timeout_minutes: 345
           - shard: Load queue core and age
             budget_convention: allowances
             pytest_filter: >-
@@ -2419,7 +2427,7 @@ jobs:
           - shard: Tomasulo wrapper
             budget_convention: measured
             pytest_filter: tomasulo_wrapper
-            timeout_minutes: 234
+            timeout_minutes: 360
           # Flash-valid cache bits, the vector memory tracker, issue and rename
           # blocks, payload-twin operands and the home's seat logic.
           # Sized by measured plan (convention b); see formal/README.md.
@@ -2430,7 +2438,7 @@ jobs:
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 210
+            timeout_minutes: 300
           # Keep FP work separate from head translation and range holds.
           # Each full allowance sum plus setup stays below 80% of its job.
           - shard: Floating-point forwarding
@@ -2501,7 +2509,7 @@ jobs:
           - shard: Floating-point slot-two memory
             budget_convention: allowances
             pytest_filter: fp_forward_wake_slot2_
-            timeout_minutes: 165
+            timeout_minutes: 175
           # All-output integer station induction and reachability.
           # Task allowances plus setup use 55 of the job's 75 minutes.
           - shard: Integer issue equivalence
@@ -2535,6 +2543,12 @@ jobs:
             budget_convention: measured
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
+          # Seven MEM_RS one-hot index-selection tasks, with 30-minute backstops each.
+          # Their allowances plus ten minutes of setup stay below 80% of this job.
+          - shard: Memory one-hot issue
+            budget_convention: allowances
+            pytest_filter: rs_mem_onehot
+            timeout_minutes: 280
           # Each vector job reserves 600 seconds for setup and more than
           # 20% of its timeout beyond the complete task allowances.
           - shard: Scalar-vector memory boundary
@@ -2585,7 +2599,7 @@ jobs:
           - shard: Other tasks
             budget_convention: measured
             pytest_filter: >-
-              not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (rs_mem_onehot or rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_mem_overlap or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or

@@ -111,10 +111,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   multi-cycle fetch waits are active (back-end stalls clear the wait detector
   and hold a short cooldown), and predicted returns use the calling path's
   recovery state while also keeping complete windows for well-predicted
-  line-end returns when no fetch waits are active. EX and PD redirects other
-  than pure calls retain a complete first line, as do cached EX call redirects
-  to halfword-aligned targets. Reset, traps, instruction fences, and
-  non-retargeting flushes allow immediate realignment.
+  returns when no fetch waits are active. EX and PD redirects other than pure
+  calls retain a complete first line, as do cached EX call redirects to
+  halfword-aligned targets and bare-mode cross-tier uncached-to-cached PD call
+  redirects. Reset, traps, instruction fences, and non-retargeting flushes allow
+  immediate realignment.
   This speculative hint neither selects the physical provider nor certifies
   response bytes or virtual/physical pairing.
   A collapsed transfer that changes a boundary request from short to complete

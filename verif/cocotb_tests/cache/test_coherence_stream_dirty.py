@@ -243,3 +243,98 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
             (3, b.word(target), 0),
             (4, b.word(target + 512), 0),
         ]
+
+
+@cocotb.test()
+@cocotb.parametrize(zero=[False, True], refuse=[False, True])
+async def full_store_overlaps_both_dirty_victims(
+    dut: Any, zero: bool, refuse: bool
+) -> None:
+    """Install lower and twin sectors on victim transfer and refresh owner samples."""
+    from cocotb_tests.cache.test_coherence_l1d import store
+
+    dut.eviction_stall.refuse.value = 0
+    b = StreamPrivate(dut)
+    await b.reset()
+    base, replacement = 0x80000000, 0x80000200
+    for index, address in enumerate((base, base + 32)):
+        await store(b, address, 0xABC000 + index)
+        await b.requests_at_least(index + 1)
+        await b.grant(index)
+        await b.release(index)
+    assert not b.get("wb_live") and not b.get("rd_valid_q")
+    # Hold local service while both full sectors assemble, preserving the
+    # same GetMZero request for scalar stores and cbo.zero.
+    await b.probe(0x80004000)
+    if zero:
+        await b.set(i_address=replacement, i_write_mask=255, i_write_zero=1)
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_zero=0)
+        await b.tick()
+    else:
+        for offset in range(0, 64, 8):
+            await store(b, replacement + offset, 0xDEF000 + offset)
+    assert b.get("store_count") == 2
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.set(i_r_ready=0)
+    await b.requests_at_least(3)
+    ep, request = b.requests[2]
+    assert request[0] == 10 and request[2] == replacement
+    await b.set(
+        i_g_valid=1,
+        i_g=pack(
+            (3, 6), (9, request[1]), (6, ep), (b.p, replacement), (256, 0), (1, 0)
+        ),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    operations = []
+    refused = False
+    sampled_after_update = False
+    for _ in range(200):
+        overlap = b.get("active") and b.get("eviction_update")
+        owner_sample = b.get("look_owner_conflict")
+        if overlap:
+            assert b.get("phase_q") == 4 and b.get("update_ready")
+            assert b.get("look_snapshot_valid_q")
+            operations.append(b.get("operation_q"))
+            if refuse and not refused:
+                # Inject one refusal at the array interface, masking both
+                # sides of its handshake so the victim transfers alone.
+                # The real array is already idle after its reply; this is a
+                # controller backpressure test, not a reachable array delay.
+                dut.eviction_stall.refuse.value = 1
+                await b.set()
+                assert not b.get("update_ready")
+                await b.tick()
+                assert b.get("phase_q") == 5, "Refusal must retain the ordinary Update"
+                dut.eviction_stall.refuse.value = 0
+                await b.set()
+                assert b.get("update_ready")
+                refused = True
+                overlap = False
+        await b.tick()
+        if overlap:
+            assert b.get("phase_q") == 6, "Accepted overlap must skip Update"
+            assert not b.get("look_snapshot_valid_q")
+            sampled_after_update = True
+        if sampled_after_update:
+            assert b.get("look_owner_conflict_q") == owner_sample
+            if b.get("phase_q") == 0:
+                assert not b.get("look_snapshot_valid_q"), (
+                    "Pop must invalidate the sample"
+                )
+                await b.tick()
+                assert b.get("look_snapshot_valid_q")
+                sampled_after_update = False
+        if b.get("o_c_valid") & (1 << ep):
+            break
+    else:
+        raise AssertionError("The paired installation did not complete")
+    assert operations == [2, 9], "Both GrantOp and TwinOp must overlap dirty transfers"
+    assert refused == refuse
+    assert b.get("wb_live") == 3
+    assert not b.get("o_pending_store") and not b.get("o_fatal")
+    await b.release(2)

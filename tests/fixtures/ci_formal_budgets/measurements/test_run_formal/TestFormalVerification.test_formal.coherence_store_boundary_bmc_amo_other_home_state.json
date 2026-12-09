@@ -1,12 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_home_state]": {
-    "seconds": 420.5,
-    "source": "recorded-local-fetch-cache-overlap",
-    "observations": [
-      {
-        "seconds": 329.61,
-        "source": "ci-46749865194"
-      }
-    ]
+    "seconds": 494.9,
+    "source": "local-dispatch-repair"
   }
 }

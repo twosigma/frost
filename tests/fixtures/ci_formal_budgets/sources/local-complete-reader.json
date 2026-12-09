@@ -1,0 +1,5 @@
+{
+  "local-complete-reader": {
+    "description": "Successful complete registered pytest invocation in the pinned frost image after the admission and fetch changes, including startup and artifact qualification. Larger prior measurements are retained."
+  }
+}

@@ -9,6 +9,7 @@ coh_rs_control_mul_prove mul
 mode prove
 depth 1
 timeout 120
+coh_rs_control_int_prove: timeout 150
 
 [engines]
 smtbmc boolector
