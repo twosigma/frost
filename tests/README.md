@@ -1021,7 +1021,8 @@ Static parameter checks remain active from time zero. The control and the
 diagnostic wrappers are absent from synthesis and formal verification.
 
 Consistency checks that depend on reset state and functional cover points
-also require their local reset history. Coherent cache, load-queue, L0
+also require their local reset history. Coherent cache, load-queue,
+store-queue, decoded-bundle-queue, fetch-provider, hart boot-address, L0
 and CPU memory-interface checks use local reset history for combinational and
 clocked assertions. AXI response checks require both CPU and transport reset
 histories. NIC engine, descriptor and DMA-front checks require both the
