@@ -156,6 +156,10 @@ module decoded_bundle_queue #(
     always_comb begin
 `else
     // Registered resets can start deasserted with arbitrary state in simulation.
+    // Skip edges while i_rst is asserted: during reset nonempty_next is 0, so
+    // the check reduces to the producer stall-term and outcome contract, which
+    // cpu_ooo asserts only under reset_seen_q && !i_rst
+    // (p_queue_stall_terms_exact and p_queue_shadow_outcomes_exact).
     logic check_reset_seen_q = 1'b0;
     always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
     always @(posedge i_clk) begin
