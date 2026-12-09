@@ -1376,7 +1376,13 @@ cycles and answering requests after random delays in random order; registers
 and memory must equal in-order execution, a command that must run alone never
 starts beside another, two commands must have been live at once, a store
 must have released its source registers while waiting for acknowledgements,
-and a later command must have started beside a posted store.
+and a later command must have started beside a posted store. Copies whose
+store windows line up with or straddle their load's, with a register split
+between two load sectors, must have a store sector read a register while the
+load sector of the register's other bytes is still outstanding, and still
+match in-order execution. Copies through `v0` at page offsets that are not
+multiples of 32 start their first sector windows below `v0`'s first byte, so
+the window test compares negative bases; they must forward and match too.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
@@ -1397,7 +1403,12 @@ beside the previous strip's posted store, with a load of a just-stored
 sector and two stores to one sector in the same program.
 An FP divide case holds both memory contexts live across a flush, checks CSR
 pending through the flag pulse, and verifies both the posted store's captured
-bytes and the subsequent FP result.
+bytes and the subsequent FP result. A delayed-response case fills both
+execution contexts and both retired descriptor entries, flushes younger work,
+and checks that both queued stores retain their ownership and loaded source
+bytes through completion. A fatal case fails a waiting load's response on the
+edge another load is accepted, and checks that the unit stops with the failed
+sector's address and never requests the dropped load's sector.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
@@ -1558,11 +1569,11 @@ early-exit workloads and all 24 admitted short-string workloads remain strict.
 The measured memory probes cannot appear in the exception list or replace
 an admitted workload. An unlisted ordinary loss
 or tie fails; a listed loss that beats scalar fails until removed.
-The refreshed schema-3 baseline retains 96 pairs (36/31/29 at VLEN
-128/256/512) out of 231 total across 77 workloads on main, using warmed
+The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
+128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the earlier single-warmup schema-2 counts are superseded while preserving full
-workload coverage. The
+the list now retains 75 (28/26/21). The earlier single-warmup schema-2 counts
+are superseded while preserving full workload coverage. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 against that baseline. No new workload may
 establish an ordinary exception. The separate added exception file is forbidden.
@@ -2186,7 +2197,13 @@ The `vec_unit_offhead_v128`, `vec_unit_offhead_v256` and
 instruction's head completion. Its CDB result must survive backpressure and
 arrive after older queued execution drains. A divide burst creates queue
 pressure: a following arithmetic head waits, while faulted crypto and scalar
-heads do not. The faulted instruction must never enter the VIQ.
+heads do not. The faulted instruction must never enter the VIQ. A load that
+retires into the second retired descriptor entry, behind a store waiting for
+an older load, must hold a younger off-head `vmv.x.s` of its register until
+the load writes it; the move must return the loaded value. With translation
+on, a store in the second entry, behind a load waiting for an older load to
+the same register, must hold the next instruction's page-table walk until the
+store's write is acknowledged.
 
 The `vec_crypto_exec_v128`, `vec_crypto_exec_v256` and `vec_crypto_exec_v512`
 benches compare carry-less multiply, AES, SHA-2 and GHASH with independent
@@ -2800,7 +2817,7 @@ strictly below 80% of the job limit (see the formal guide).
 
 Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
-The Tomasulo wrapper job contains all eleven wrapper tasks and both registered
+The Tomasulo wrapper job contains all thirteen wrapper tasks and both registered
 commit-bus tasks and allows 360 minutes. The remaining 29 Block proofs tasks
 keep a separate job, which allows 300 minutes. Fast checks require disjoint,
 exhaustive placement and enforce at least 2.2 times the measured runtime, as
@@ -2828,6 +2845,32 @@ delivery, FP station engine gating, wrapper forward-word delivery on both
 lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace.
+
+In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
+plants each bug of the vector memory unit's load-to-store forwarding design in
+a private staged copy of the RTL or proof code and runs the one task of
+`vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
+that must catch it: forwarding waits that miss a pending write or a byte of
+a store sector's window, or that wait for bytes the sector does not read, the
+posted-store record's ownership and completion, response errors, the idle
+comparison of the builds with and without forwarding, an exemption that
+lets an FP reader issue early, and the record left out of the admission
+invariants. A case fails only through its named assertions, with a saved
+trace; assertions that report the same defect earlier are removed from that
+run, and two cases fix a copy loop or a two-register copy so their deeper
+witnesses stay fast.
+
+In the Vector memory pipeline mutations shard, `test_vec_vmu_pipe_mutations.py`
+plants thirteen pipeline and streaming-gather bugs in private staged copies of
+`vec_vmu.sv` and runs `vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `err_bmc`) to
+verify that each fails its named assertion with a saved solver trace: stage A
+or M advancing into a frozen downstream stage, stage L ignoring slot or queue
+occupancy, premature `ctx_issuing_q` release, stale cover bits or verdicts at
+store hand-off, unmasked gather data carried across sectors, request addresses
+taken from stage A, an empty final sector retaining its store report, occupied
+stages surviving a fatal stop, `o_ready` asserting while stages remain occupied,
+and a streaming hand-off verdict taken from the current register instead of the
+next register.
 
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's

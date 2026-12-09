@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_index_fault_e0_bmc]": {
-    "seconds": 145.72,
-    "source": "local-vector-reservations",
+    "seconds": 227.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 13.06,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 145.72,
+        "source": "local-vector-reservations"
       }
     ]
   }

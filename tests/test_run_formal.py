@@ -165,15 +165,15 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "index_fault_e2_bmc"): 900,
     ("vec_head_mmu", "index_irq_bmc"): 900,
     ("vec_head_mmu", "index_irq_resume_bmc"): 900,
-    ("vec_head_mmu", "index_cover"): 900,
-    ("vec_head_mmu", "uncached_bmc"): 660,
-    ("vec_head_mmu", "uncached_irq_bmc"): 960,
-    ("vec_head_mmu", "uncached_seg_bmc"): 600,
-    ("vec_head_mmu", "uncached_seg_fault_bmc"): 900,
-    ("vec_head_mmu", "uncached_seg_irq_bmc"): 720,
-    ("vec_head_mmu", "uncached_cover"): 1000,
-    ("vec_head_mmu", "run_hold_cover"): 1200,
-    ("vec_head_mmu", "reuse_evict_bmc"): 600,
+    ("vec_head_mmu", "index_cover"): 1200,
+    ("vec_head_mmu", "uncached_bmc"): 1200,
+    ("vec_head_mmu", "uncached_irq_bmc"): 1440,
+    ("vec_head_mmu", "uncached_seg_bmc"): 780,
+    ("vec_head_mmu", "uncached_seg_fault_bmc"): 1080,
+    ("vec_head_mmu", "uncached_seg_irq_bmc"): 900,
+    ("vec_head_mmu", "uncached_cover"): 1440,
+    ("vec_head_mmu", "run_hold_cover"): 1620,
+    ("vec_head_mmu", "reuse_evict_bmc"): 900,
     ("vec_head_mmu", "reuse_evict_cover"): 600,
     ("vec_head_mmu", "reuse_inval_bmc"): 900,
     ("vec_head_mmu", "reuse_inval_cover"): 900,
@@ -191,9 +191,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_csr_memory", "csr_memory_bmc"): 2400,
     ("vec_unit_csr_memory", "csr_memory_cover"): 600,
     ("vec_head_mmu", "cover"): 210,
-    ("vec_head_mmu", "uncached_fault_bmc"): 960,
-    ("vec_head_mmu", "stride_fault_e0_bmc"): 360,
-    ("vec_head_mmu", "index_fault_e0_bmc"): 360,
+    ("vec_head_mmu", "uncached_fault_bmc"): 1440,
+    ("vec_head_mmu", "stride_fault_e0_bmc"): 660,
+    ("vec_head_mmu", "index_fault_e0_bmc"): 540,
     ("vec_head_mmu", "run_hold_prove"): 60,
     ("vec_head_mmu", "span_lemma_prove"): 60,
     ("vec_head_mmu", "stride_lemma_prove"): 60,
@@ -201,23 +201,42 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "page_reuse_prove"): 60,
     ("vec_head_mmu", "page_reuse_cover"): 60,
     ("vec_head_mmu", "reuse_rules_prove"): 60,
-    ("vec_head_prepare", "prepare_bmc"): 1500,
+    ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 660,
-    ("vec_unit_prepare", "write_port_bmc"): 6600,
+    ("vec_head_prepare", "bounds_prove_v128"): 90,
+    ("vec_head_prepare", "bounds_cover_v128"): 90,
+    ("vec_head_prepare", "bounds_prove_v256"): 90,
+    ("vec_head_prepare", "bounds_cover_v256"): 90,
+    ("vec_head_prepare", "bounds_prove_v512"): 90,
+    ("vec_head_prepare", "bounds_cover_v512"): 90,
+    ("vec_unit_prepare", "write_port_bmc"): 7200,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 7200,
-    ("vec_unit_prepare", "store_walk_cover"): 300,
-    ("vec_unit_prepare", "arith_bmc"): 2400,
+    ("vec_unit_prepare", "store_walk_bmc"): 14400,
+    ("vec_unit_prepare", "store_walk_cover"): 360,
+    ("vec_unit_prepare", "arith_bmc"): 2700,
     ("vec_unit_prepare", "arith_cover"): 720,
-    ("vec_vmu_ctx", "ctx_bmc"): 1800,
+    ("vec_unit_prepare", "admit_metadata_prove"): 180,
+    ("vec_unit_prepare", "admit_shape_prove"): 360,
+    ("vec_unit_prepare", "admit_queue_prove"): 900,
+    ("vec_unit_prepare", "admit_owner_prove"): 180,
+    ("vec_unit_prepare", "admit_cover"): 2700,
+    ("vec_vmu_ctx", "ctx_bmc"): 3600,
+    ("vec_vmu_ctx", "ctx_grant_bmc"): 3600,
     ("vec_vmu_ctx", "ctx_cover"): 600,
-    ("vec_vmu_ctx", "route_bmc"): 2400,
+    ("vec_vmu_ctx", "route_bmc"): 4200,
+    ("vec_vmu_ctx", "v512_bmc"): 4200,
+    ("vec_vmu_ctx", "v512_cover"): 900,
+    ("vec_vmu_ctx", "route_v512_bmc"): 3600,
+    ("vec_vmu_ctx", "err_bmc"): 3600,
+    ("vec_vmu_ctx", "err_cover"): 300,
+    ("vec_vmu_fwd_idle", "prove"): 300,
+    ("vec_vmu_fwd_idle", "cover"): 120,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v128"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v256"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v256"): 60,
-    ("vec_vrf_read_arbiter", "port4_bmc_v512"): 720,
+    ("vec_vrf_read_arbiter", "port4_bmc_v512"): 1200,
     ("vec_vrf_read_arbiter", "port4_cover_v512"): 60,
     ("vec_scalar_boundary", "vscalar_nc_bmc"): 600,
     ("vec_scalar_boundary", "vscalar_nc_cover"): 600,
@@ -227,13 +246,19 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_scalar_boundary", "vscalar_cached_cover"): 600,
     ("vec_scalar_boundary", "vscalar_younger_bmc"): 600,
     ("vec_scalar_boundary", "vscalar_younger_cover"): 600,
+    ("vec_scalar_boundary", "vscalar_two_nc_bmc"): 600,
+    ("vec_scalar_boundary", "vscalar_two_nc_cover"): 600,
+    ("vec_scalar_boundary", "vscalar_two_io_bmc"): 600,
+    ("vec_scalar_boundary", "vscalar_two_io_cover"): 600,
     ("vec_csr_pending", "prove"): 300,
     ("vec_csr_pending", "cover"): 300,
     ("vec_fp_contexts", "bmc"): 300,
     ("vec_fp_contexts", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
-    ("vec_fp_mem_overlap", "bmc"): 1500,
+    ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
+    ("vec_fp_mem_overlap", "queue_bmc"): 2100,
+    ("vec_fp_mem_overlap", "queue_cover"): 300,
     ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 3600,
     ("vec_ordered_add", "add32_cover"): 60,
@@ -498,7 +523,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_bmc"): 12600,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
-    ("vec_vmu", "bmc"): 4200,
+    ("vec_vmu", "bmc"): 1200,
+    ("vec_vmu", "misaligned_bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -2260,8 +2286,9 @@ FORMAL_TARGETS = [
         "vec_fp_mem_overlap.sby",
         "Production vec_unit, vec_vmu and vec_fp_contexts prove every live FP context's "
         "read and write masks exclude conflicting VMU accesses, registered conflict_q "
-        "verdicts match conflicts(...), and registered hazard gating matches live memory occupancy",
-        tasks=("bmc", "cover"),
+        "verdicts match conflicts(...), and registered hazard gating matches live "
+        "memory occupancy, with one or two retired descriptors",
+        tasks=("bmc", "cover", "queue_bmc", "queue_cover"),
     ),
     FormalTarget(
         "vec_vtype_tracker.sby",
@@ -2288,14 +2315,32 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
-        tasks=("bmc", "cover", "cover_bmc"),
+        tasks=("bmc", "misaligned_bmc", "cover", "cover_bmc"),
     ),
     FormalTarget(
         "vec_vmu_ctx.sby",
-        "Vector memory unit contexts: identity conservation, command and sector order, "
-        "completion once per command, register and memory order between live commands "
-        "and watched-byte load routing under arbitrary response order",
-        tasks=("ctx_bmc", "ctx_cover", "route_bmc"),
+        "Vector memory unit contexts and posted-store record: identity and owner "
+        "conservation, command and sector order, completion once per command, register "
+        "and memory order between live commands, load-to-store forwarding checked from "
+        "the interface, watched-byte load and forwarded-store routing, and response "
+        "errors, at VLEN 128 and 512 under arbitrary response order",
+        tasks=(
+            "ctx_bmc",
+            "ctx_grant_bmc",
+            "ctx_cover",
+            "route_bmc",
+            "v512_bmc",
+            "v512_cover",
+            "route_v512_bmc",
+            "err_bmc",
+            "err_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_vmu_fwd_idle.sby",
+        "Vector memory unit with no command presented: the build with load-to-store "
+        "forwarding and the posted-store record has the outputs of the build without them",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vec_head_mmu.sby",
@@ -2378,6 +2423,10 @@ FORMAL_TARGETS = [
             "vscalar_cached_cover",
             "vscalar_younger_bmc",
             "vscalar_younger_cover",
+            "vscalar_two_nc_bmc",
+            "vscalar_two_nc_cover",
+            "vscalar_two_io_bmc",
+            "vscalar_two_io_cover",
         ),
     ),
     FormalTarget(
@@ -2386,11 +2435,17 @@ FORMAL_TARGETS = [
         tasks=(
             "prepare_bmc",
             "prepare_cover",
+            "bounds_prove_v128",
+            "bounds_cover_v128",
+            "bounds_prove_v256",
+            "bounds_cover_v256",
+            "bounds_prove_v512",
+            "bounds_cover_v512",
         ),
     ),
     FormalTarget(
         "vec_unit_prepare.sby",
-        "Production head and VMU composition: shared write-port exclusion, uncached full drain, read ownership, vector-store-to-walk ordering and memory beside arithmetic",
+        "Production head and VMU composition: shared write-port exclusion, uncached full drain, read ownership, vector-store-to-walk ordering, memory beside arithmetic and two reserved retired descriptors",
         tasks=(
             "write_port_bmc",
             "write_port_cover",
@@ -2398,6 +2453,11 @@ FORMAL_TARGETS = [
             "store_walk_cover",
             "arith_bmc",
             "arith_cover",
+            "admit_metadata_prove",
+            "admit_shape_prove",
+            "admit_queue_prove",
+            "admit_owner_prove",
+            "admit_cover",
         ),
     ),
     FormalTarget(
@@ -3249,7 +3309,9 @@ FORMAL_TARGETS = [
             "bmc",
             "cover",
             "cover_b2b_reopen",
-            "cover_alu_issue",
+            "cover_alu_granted",
+            "cover_alu_held",
+            "cover_alu_head",
             "fp_repair_bmc",
             "bmc_depth6",
             "bmc_wakeup_depth6",
@@ -5816,6 +5878,22 @@ SBY_TASKS = [
         "bmc_queued_vector",
         "Queued admission with registered vector and station classes",
     ),
+    (
+        "vscalar_two_nc_bmc",
+        "Two older retired vector entries hold scalar aliases through both completions.",
+    ),
+    (
+        "vscalar_two_nc_cover",
+        "Two older retired vector entries hold scalar aliases through both completions.",
+    ),
+    (
+        "vscalar_two_io_bmc",
+        "Two older retired vector entries hold scalar aliases through both completions.",
+    ),
+    (
+        "vscalar_two_io_cover",
+        "Two older retired vector entries hold scalar aliases through both completions.",
+    ),
     ("vscalar_nc_bmc", "Noncacheable alias LQ/SQ and VMT boundary safety."),
     ("vscalar_nc_cover", "Noncacheable alias LQ/SQ and VMT boundary reachability."),
     ("vscalar_io_bmc", "Device alias LQ/SQ and VMT boundary safety."),
@@ -5834,6 +5912,12 @@ SBY_TASKS = [
     ("port4_cover_v256", "Shared VRF read grant and synchronous capture cover_v256."),
     ("port4_bmc_v512", "Shared VRF read grant and synchronous capture bmc_v512."),
     ("port4_cover_v512", "Shared VRF read grant and synchronous capture cover_v512."),
+    ("bounds_prove_v128", "Ordinary-span bounds prove at VLEN 128."),
+    ("bounds_cover_v128", "Ordinary-span bounds cover at VLEN 128."),
+    ("bounds_prove_v256", "Ordinary-span bounds prove at VLEN 256."),
+    ("bounds_cover_v256", "Ordinary-span bounds cover at VLEN 256."),
+    ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
+    ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
     (
         "prepare_bmc",
         "Head preparation ownership, admission and memory order prepare_bmc.",
@@ -5862,9 +5946,50 @@ SBY_TASKS = [
         "arith_bmc",
         "Memory unit beside a ghost arithmetic engine, register reservations, 45 frames.",
     ),
-    ("ctx_bmc", "Memory unit contexts against a three-command ghost, 20 frames."),
-    ("ctx_cover", "Memory unit context overlap reachability, 40 frames."),
-    ("route_bmc", "Memory unit watched-byte load routing across contexts, 20 frames."),
+    (
+        "admit_metadata_prove",
+        "Unbounded admission input metadata and inactive arithmetic.",
+    ),
+    ("admit_shape_prove", "Unbounded decoded-span shape under proved metadata facts."),
+    (
+        "admit_queue_prove",
+        "Unbounded descriptor credit, FIFO identity, command bounds and armed-flush release.",
+    ),
+    (
+        "admit_owner_prove",
+        "Unbounded current conflict and exactly-once completion by induction.",
+    ),
+    (
+        "admit_cover",
+        "Two queued descriptors, both contexts, concurrent handoffs, flush recovery and armed flushes.",
+    ),
+    (
+        "ctx_bmc",
+        "Memory unit contexts and record against a three-command ghost, 20 frames.",
+    ),
+    (
+        "ctx_grant_bmc",
+        "Memory unit contexts and record with a free read-port grant, 20 frames.",
+    ),
+    (
+        "ctx_cover",
+        "Memory unit context, forwarding and record reachability, 40 frames.",
+    ),
+    (
+        "route_bmc",
+        "Memory unit watched-byte load and forwarded-store routing, 20 frames.",
+    ),
+    ("v512_bmc", "Memory unit contexts and record at VLEN 512, 18 frames."),
+    ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
+    (
+        "route_v512_bmc",
+        "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 17 frames.",
+    ),
+    ("err_bmc", "Memory unit contexts and record with response errors, 20 frames."),
+    (
+        "err_cover",
+        "Memory unit response errors beside a forwarded store and in the record.",
+    ),
     (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
@@ -6033,6 +6158,14 @@ SBY_TASKS = [
         "matched fills and invalidation drops, depth 2.",
     ),
     ("bmc", "Check assertions up to the configured depth"),
+    (
+        "queue_bmc",
+        "FP and memory reservations and retired-entry summaries with two queued descriptors.",
+    ),
+    (
+        "queue_cover",
+        "Two queued descriptors beside live FP contexts, promoted holds and tail summaries.",
+    ),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),
     ("bmc_cdb_2", "Compare the second valid CDB packet across wrapper copies."),
     ("bmc_commit", "Compare the first valid combinational commit packet."),
@@ -6278,8 +6411,16 @@ SBY_TASKS = [
         "Cover search for multi-cycle abstracted MUL and FP engine completions reaching the CDB with FU test ports tied to zero",
     ),
     (
-        "cover_alu_issue",
-        "Cover search for the ALU-issue scenarios, split from the other covers",
+        "cover_alu_granted",
+        "Cover search for port 0's result passing through the ALU2 adapter when granted",
+    ),
+    (
+        "cover_alu_held",
+        "Cover search for port 0's result passing through the ALU2 adapter when held",
+    ),
+    (
+        "cover_alu_head",
+        "Cover search for a done head waiting for the link the ALU adapter holds",
     ),
     (
         "cover_b2b_reopen",
@@ -6331,6 +6472,10 @@ SBY_TASKS = [
     (
         "cover_bmc",
         "Cover checking matching the bounded BMC depth and defines",
+    ),
+    (
+        "misaligned_bmc",
+        "Bounded model checking of a misaligned multi-beat read at page offset 1",
     ),
     (
         "bmc_registered",
@@ -7108,6 +7253,7 @@ ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
         {"free_undefined.ys", "axi_coherent_bridge_groups.ys"}
     ),
     "rs_int_equiv": frozenset({"free_undefined.ys", "rs_int_equiv_observe.ys"}),
+    "vec_unit_prepare": frozenset({"free_undefined.ys", "vec_mem_admit_bindings.ys"}),
 }
 
 
@@ -8993,6 +9139,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_fp_stream_cover_reg": "Vector floating-point stream",
         "vec_fp_stream_ring_cover": "Vector floating-point stream",
         "vec_fp_stream_ring_cover_reg": "Vector floating-point stream",
+        "vec_unit_prepare_admit_cover": "Vector admission",
+        "vec_fp_mem_overlap_queue_bmc": "Vector queued memory overlap",
         "rs_payload_twin_bmc_commit_2": "Payload commit",
     }
     data_prefixes = (
@@ -9065,10 +9213,23 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Vector head preparation", node
         if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
             assert shard_name == "Vector arithmetic reservations", node
+        if node.startswith("tests/test_vec_mem_admit_mutations.py::"):
+            assert shard_name == "Vector admission mutations", node
+        if node.startswith(
+            "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug"
+        ):
+            assert shard_name == "Vector queued memory overlap", node
+        if (
+            node
+            == "tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask"
+        ):
+            assert shard_name == "Vector floating-point contexts", node
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
-        if node.startswith("tests/test_vec_fp_mem_overlap_mutations.py::"):
-            assert shard_name == "Vector floating-point contexts", node
+        if node.startswith("tests/test_vec_vmu_fwd_mutations.py::"):
+            assert shard_name == "Vector memory forwarding mutations", node
+        if node.startswith("tests/test_vec_vmu_pipe_mutations.py::"):
+            assert shard_name == "Vector memory pipeline mutations", node
         selected_by_shard[shard_name].append(node)
         selected_limits_s[shard_name].append(task_budgets[node].runner_s)
         for test_id, shard in dedicated_shards.items():
@@ -9248,7 +9409,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector CSR": 195,
         "Vector legality": 165,
         "Vector memory unit": 135,
-        "Vector memory contexts": 180,
+        "Vector memory contexts": 320,
+        "Vector memory forwarding": 295,
+        "Vector memory forwarding mutations": 325,
+        "Vector memory pipeline mutations": 145,
         "Floating-point forwarding": 255,
         "Floating-point forwarding delivery": 215,
         "Floating-point forwarding FIFO and routing": 215,
@@ -9257,17 +9421,20 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point launch": 270,
         "Floating-point interfaces": 320,
         "Floating-point pipeline interfaces": 320,
-        "Vector head span and stride": 115,
-        "Vector head indexed": 120,
-        "Vector head uncached": 135,
-        "Vector head invariants": 150,
+        "Vector head span and stride": 120,
+        "Vector head indexed": 125,
+        "Vector head uncached": 190,
+        "Vector head invariants": 165,
         "Vector store range holds": 250,
-        "Scalar-vector memory boundary": 140,
-        "Vector read ownership": 60,
-        "Vector head preparation": 85,
-        "Vector composed reads": 230,
-        "Vector composed stores": 175,
+        "Scalar-vector memory boundary": 190,
+        "Vector read ownership": 70,
+        "Vector head preparation": 140,
+        "Vector composed reads": 245,
+        "Vector composed stores": 325,
         "Vector arithmetic reservations": 240,
+        "Vector admission": 105,
+        "Vector admission mutations": 140,
+        "Vector queued memory overlap": 90,
         "Page table walker": 294,
         "Page table walker external and errors": 180,
         "IMSIC 2047": 175,
@@ -9320,7 +9487,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         node.split("[", 1)[1].rstrip("]")
         for node in selected_by_shard["Tomasulo wrapper"]
     } == wrapper_ids
-    assert len(wrapper_ids) == 13
+    assert len(wrapper_ids) == 15
     assert len(selected_by_shard["Block proofs"]) == 30
     twin_ids = {
         f"rs_payload_twin_{task}"

@@ -49,18 +49,21 @@ measurements dropped `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
 512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
 `dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 moved into the losing set once
 cold scalar penalties were removed (`96` total: `36`, `31` and `29` at VLEN 128,
-256 and 512). `memset_256` beats scalar at all three widths once warmed on
-main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
+256 and 512). `memset_256` beats scalar at all three widths once warmed with the
+vector memory pipeline (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN
+512 on main; pipelined sector production with streaming store gather removes
+`memset_256` at VLEN 128 as well).
 
 The [baseline](baseline.json) retains the 53 original workloads and the
 24 short-string workloads admitted with strict wins under the warmed schema-3
 snapshot (`96` losses on main: `36`, `31` and `29` by VLEN). The
 [known-slower list](known_slower.json) can only shrink; recoveries leave in the
 same change.
-The current set contains 86 entries (31/28/27 by VLEN), having dropped
-`dot_i16_n64` and `memcpy_256` at VLEN 128, `add_i32_n64` at VLEN 128 and 256,
-and `memcpy_8` and `memcpy_m8_word_256` across all three widths while retaining
-main's string entries.
+With the vector floating-point datapath and the vector memory changes
+(overlapped admission, load-to-store forwarding, and pipelined sector
+production with streaming store gather), the current set retains 75 entries
+(`28/26/21` by VLEN), having additionally dropped `memset_256` at VLEN 128
+beyond the prior vector floating-point and integer recoveries.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical

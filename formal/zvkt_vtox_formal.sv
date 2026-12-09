@@ -40,6 +40,10 @@ module zvkt_vtox_formal #(
   (* anyseq *) logic [31:0] viq_all_wr_mask, eng_wr_mask, non_grp_wr_mask_q, vmu_load_mask;
   (* anyseq *) logic non_grp_busy_q, desc_launch_valid, desc_launch_is_store;
   (* anyseq *) logic vmem_desc_valid_q, vmem_desc_is_store_q, push, varith_commit_only;
+  // The second retired descriptor entry; the projection reads only its kind.
+  typedef struct packed {logic is_store;} vmem_tail_t;
+  (* anyseq *) logic vmem_tail_valid_q;
+  (* anyseq *) vmem_tail_t vmem_tail_q;
   (* anyseq *) logic cpush_valid_q, i_vcfg_commit_valid, o_vl_trim_valid, i_csr_wb_pending;
   (* anyseq *) logic vmu_busy_q, vhead_port_claim_q, vec_backend_idle, o_vmem_head_shield;
   (* anyseq *) logic vmu_xr_req, vhead_vrf_read_req, vmu_xr_en, vhead_vrf_read_en;

@@ -32,6 +32,8 @@ from test_predictor_mutations import MUTATIONS
 from test_probe_launch_mutations import BOUNDARY_PROOF as PROBE_BOUNDARY_PROOF
 from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
 from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
+from test_vec_vmu_fwd_mutations import MUTATIONS as VMU_FWD_MUTATIONS
+from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
@@ -63,6 +65,12 @@ FIXTURE_PROOFS = {
     "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug": (
         ROOT / "formal/vec_head_prepare.sby"
     ),
+    "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug": (
+        ROOT / "formal/vec_unit_prepare.sby"
+    ),
+    "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug": (
+        ROOT / "formal/vec_fp_mem_overlap.sby"
+    ),
     **{
         f"tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[{case}]": (
             ROOT / "formal/vec_unit_prepare.sby"
@@ -86,6 +94,18 @@ FIXTURE_PROOFS = {
             "memory_war",
             "register_order",
         )
+    },
+    **{
+        f"tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[{case}]": (
+            ROOT / "formal" / f"{mutation.proof}.sby"
+        )
+        for case, mutation in VMU_FWD_MUTATIONS.items()
+    },
+    **{
+        f"tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[{case}]": (
+            ROOT / "formal" / f"{mutation.proof}.sby"
+        )
+        for case, mutation in VMU_PIPE_MUTATIONS.items()
     },
     **{
         f"tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[{case}]": (

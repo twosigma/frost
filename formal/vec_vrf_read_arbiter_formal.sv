@@ -122,6 +122,14 @@ module vec_vrf_read_arbiter_formal #(
         p_capture_byte : assert (data[8*watched+:8] == expected_q);
       end
     end
+    logic [4:0] captured_reg_q;
+    always_ff @(posedge i_clk) begin
+      captured_reg_q <= selected;
+      if (!rst && expected_valid_q && read_q[2]) begin
+        c_consecutive_store_capture :
+        cover ($past(read_q[2]) && captured_reg_q != $past(captured_reg_q));
+      end
+    end
     for (genvar p = 0; p < 3; p++) begin : gen_owner_cover
       always_ff @(posedge i_clk) if (!rst) cover (expected_valid_q && read_q[p]);
     end

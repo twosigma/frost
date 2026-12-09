@@ -2,7 +2,9 @@
 bmc concrete
 cover concrete cover_common
 cover_b2b_reopen concrete cover_common
-cover_alu_issue concrete
+cover_alu_granted concrete alu_issue
+cover_alu_held concrete alu_issue
+cover_alu_head concrete alu_issue
 fp_repair_bmc concrete
 bmc_depth6 depth6 depth6_bmc depth6_bmc_all
 bmc_wakeup_depth6 depth6 depth6_bmc depth6_wakeup
@@ -23,9 +25,9 @@ cover_b2b_reopen: depth 24
 cover_b2b_reopen: skip 20
 cover_b2b_reopen: timeout 5400
 cover_b2b_reopen: vcd off
-cover_alu_issue: mode cover
-cover_alu_issue: depth 6
-cover_alu_issue: vcd off
+alu_issue: mode cover
+alu_issue: depth 6
+alu_issue: vcd off
 fp_repair_bmc: mode bmc
 fp_repair_bmc: depth 4
 depth6_bmc: mode bmc
@@ -42,7 +44,7 @@ cover_fu_depth6: depth 8
 [engines]
 bmc: smtbmc boolector
 cover_common: smtbmc boolector
-cover_alu_issue: smtbmc boolector
+alu_issue: smtbmc boolector
 # Skip presat for runtime. The bmc task checks satisfiability with the same
 # harness and assumptions; only the internal ENABLE_DISPATCH_DONE_REPAIR
 # logic differs. This retains a check against contradictory assumptions.
@@ -163,8 +165,8 @@ depth6: opt_clean -purge
 prep -top tomasulo_wrapper
 cover_common: memory_map -keepdc
 cover_common: opt -fast -keepdc
-cover_alu_issue: memory_map -keepdc
-cover_alu_issue: opt -fast -keepdc
+alu_issue: memory_map -keepdc
+alu_issue: opt -fast -keepdc
 cover_fu_depth6: memory_map -keepdc
 cover_fu_depth6: opt -fast -keepdc
 depth6_bmc: memory_map -keepdc
@@ -173,9 +175,11 @@ depth6_bmc: techmap
 depth6_bmc: opt -fast -keepdc
 depth6_bmc: setundef -anyseq
 depth6_bmc: opt_clean
-# Keep all 21 concrete goals across three searches. Admission reopening
+# Keep all 21 concrete goals across five searches. Admission reopening
 # needs the full 16-cycle FP quiet interval. Its queries start at frame 20
 # while retaining every transition from reset and all original assumptions.
+# The alu_issue tasks keep one ALU-issue cover each so Boolector does not
+# stall on the remaining two after reaching the first at step 5.
 # Every search maps memory state while preserving undefined values.
 cover_common: select -assert-count 3 t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %i
 cover_common: chformal -cover -remove c:cover_port0_through_alu2_* c:cover_head_done_result_held %u
@@ -202,10 +206,12 @@ cover_b2b_reopen: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_b2b_ad
 cover_b2b_reopen: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_common: opt_clean -purge
 cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
-# Drop assertions before SBY formalff so cover_alu_issue converges on the concrete wrapper; the bmc tasks prove them.
-cover_alu_issue: chformal -assert -remove
-cover_alu_issue: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %d
-cover_alu_issue: select -assert-count 3 t:$check r:FLAVOR=cover %i
+# Drop assertions before SBY formalff so the alu_issue tasks converge on the concrete wrapper; the bmc tasks prove them.
+alu_issue: chformal -assert -remove
+cover_alu_granted: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_granted %d
+cover_alu_held: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_held %d
+cover_alu_head: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_head_done_result_held %d
+alu_issue: select -assert-count 1 t:$check r:FLAVOR=cover %i
 bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
 fp_repair_bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i

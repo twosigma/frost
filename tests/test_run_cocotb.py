@@ -4483,8 +4483,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 128"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -4492,8 +4494,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 256"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -4501,8 +4505,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 512"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
@@ -4577,7 +4583,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
-                f"read-port ownership, prepared handoff, commit staging, nearly full VIQ and allocation-faulted crypto head completion at VLEN {vlen}"
+                f"read-port ownership, prepared handoff, commit staging, nearly full VIQ, allocation-faulted crypto head completion "
+                f"and an off-head read and a page walk held by queued memory at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -4590,8 +4597,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, and FP CSR ownership across posted stores "
-                f"and a full flush, at VLEN {vlen}"
+                f"reordered line-client responses, FP CSR ownership across posted stores "
+                f"and a full flush, a full retired queue across flush, and a load response "
+                f"error on the edge another load is accepted, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )

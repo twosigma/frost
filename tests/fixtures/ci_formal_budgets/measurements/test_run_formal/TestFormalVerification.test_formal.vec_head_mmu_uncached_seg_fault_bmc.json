@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_uncached_seg_fault_bmc]": {
-    "seconds": 290.0,
-    "source": "local-vector-merged",
+    "seconds": 433.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 172.35,
@@ -10,6 +10,10 @@
       {
         "seconds": 267.25,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 290.0,
+        "source": "local-vector-merged"
       }
     ]
   }
