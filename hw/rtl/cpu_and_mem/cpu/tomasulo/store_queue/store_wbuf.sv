@@ -365,6 +365,13 @@ module store_wbuf #(
       age[i] = IdxW'(i) - head_q;
     end
   end
+  // The write absorbed this cycle is not an entry yet, and the SQ has
+  // already released it: a load checked now that overlaps it matches
+  // without forwarding and checks again (it then finds the entry).
+  wire absorb_conf = absorb && (i_sq_write_zero ?
+      i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
+      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3] &&
+      |(i_sq_write_byte_en & ld_mask));
   logic found;
   logic [IdxW-1:0] win, win_age;
   always_comb begin
@@ -385,8 +392,8 @@ module store_wbuf #(
       o_forward.can_forward <= 1'b0;
       fwd_wait_q <= 1'b0;
     end else begin
-      o_forward.match <= i_check_capture_valid && found;
-      o_forward.can_forward <= i_check_capture_valid && found && cover_load[win];
+      o_forward.match <= i_check_capture_valid && (found || absorb_conf);
+      o_forward.can_forward <= i_check_capture_valid && found && cover_load[win] && !absorb_conf;
       fwd_wait_q <= i_check_capture_valid && found && !cover_load[win];
     end
     if (i_check_capture_valid) fwd_data_q <= data_q[win][ld_dw];
@@ -410,8 +417,9 @@ module store_wbuf #(
   //     frees;
   //   - no reordering: the drain writes of the byte carry strictly increasing
   //     absorption sequence numbers, and each carries its entry's value;
-  //   - forwarding exact: while an entry holds the byte, a load of its dword
-  //     matches, and a forward carries the latest absorbed value;
+  //   - forwarding exact: while an entry holds the byte, or a write of it is
+  //     absorbed, a load of the byte matches, and a forward carries the
+  //     latest absorbed value;
   //   - pending covers every buffered store; drains follow L1D credit.
   (* anyconst *) logic [XLEN-1:0] f_addr;
   logic f_past_q = 1'b0;
@@ -498,11 +506,12 @@ module store_wbuf #(
   // The load check: a load whose bytes include f_addr.
   wire [7:0] f_ld_mask = riscv_pkg::mem_strobe_for(2'(i_check_size), i_check_addr[2:0]);
   wire f_ld_hits = i_check_addr[XLEN-1:3] == f_addr[XLEN-1:3] && f_ld_mask[f_addr[2:0]];
-  logic f_chk_q, f_chk_held_q;
+  logic f_chk_q, f_chk_held_q, f_chk_absorb_q;
   logic [7:0] f_chk_val_q;
   always_ff @(posedge i_clk) begin
     f_chk_q <= i_rst_n && i_check_capture_valid && f_ld_hits;
     f_chk_held_q <= |f_held;
+    f_chk_absorb_q <= absorb && f_sq_hits;
     f_chk_val_q <= f_latest_q;
   end
 
@@ -526,8 +535,10 @@ module store_wbuf #(
         assert (1'b0);  // an unsealed entry with the byte is pending
       // Forwarding.
       if (f_chk_q && f_chk_held_q) p_held_matches : assert (o_forward.match);
+      if (f_chk_q && f_chk_absorb_q) p_absorb_matches : assert (o_forward.match);
       if (f_chk_q && o_forward.can_forward)
-        p_forward_latest : assert (f_chk_held_q && o_forward.data[f_addr[2:0]*8+:8] == f_chk_val_q);
+        p_forward_latest :
+        assert (f_chk_held_q && !f_chk_absorb_q && o_forward.data[f_addr[2:0]*8+:8] == f_chk_val_q);
     end
   // No lost store: freeing an entry that held the byte requires its write.
   always_ff @(posedge i_clk)
@@ -551,6 +562,7 @@ module store_wbuf #(
     if (f_past_q && i_rst_n) begin
       c_merge : cover (merge && f_sq_hits);
       c_forward : cover (f_chk_q && o_forward.can_forward);
+      c_absorb_match : cover (f_chk_q && f_chk_absorb_q && !f_chk_held_q);
       c_full : cover (count_q == CntW'(DEPTH));
       c_two_out : cover (inflight_q == 2'd2);
       c_zero_drain : cover (dr_en_q && o_write_zero);

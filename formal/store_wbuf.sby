@@ -20,8 +20,8 @@ read -formal -sv riscv_pkg.sv store_wbuf.sv
 hierarchy -top store_wbuf
 script free_undefined.ys
 prep -top store_wbuf
-select -assert-count 16 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=cover %i
+select -assert-count 17 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
