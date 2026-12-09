@@ -1064,7 +1064,7 @@ their local reset conditions apply during those resets. Unit benches start
 with assertions enabled and drive reset at their module boundaries.
 The system bench requires the reset request at startup and verifies after
 cold reset that every NIC response checker has observed reset, including
-the optional second NIC and the trace-injection platform.
+the optional second NIC and the RVFI platform.
 After the initial 1 ps settle, while clocks are low, the bench clears each
 NIC front's simulation-only reset history. The cold-reset postcondition
 therefore requires evidence from the driven reset, not an initial scheduling edge.
@@ -1106,7 +1106,10 @@ After building with `FROST_RANDOM_START_SEED` set, run the same check directly:
 Use the registry entry and environment that produced the model. `--seed N`
 selects one explicit Verilator seed. The check writes self-loop images with consistent instruction metadata.
 Each process drives idle external inputs, starts the CPU and NIC clocks,
-applies reset, installs the loop entry, and runs 300 system cycles. Seeds are runtime arguments; the check does not rebuild. A pass
+applies reset, installs the loop entry, and runs 300 system cycles across the
+SoC (`platform_top`), `FROST_RVFI_DII` (`u_rvfi_dii` with an empty injected
+stream), and `FROST_RVFI_MEMORY` (`instruction_memory` with fetch metadata)
+models. Seeds are runtime arguments; the check does not rebuild. A pass
 requires assertion arming, a completion marker, and a fresh passing cocotb
 report. Per-seed logs, XML reports, executable digest, failures and elapsed
 time go to `tests/startup_sweep/` (override with `--output`). `--baseline`
