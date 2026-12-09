@@ -530,7 +530,7 @@ configured physical-memory attributes:
 |----------|--------|----------|
 | Uncached, 8-byte blocks | Executable uncached Normal memory | Narrow AXI reads, two owned slots, no victim cache or next-block prefetch |
 | Optional Normal cache, 32-byte lines | Same Normal region with `CACHE_NORMAL_MEMORY=1` | Two AXI fill slots and a direct-mapped cache, 256 lines by default |
-| Cached, 32-byte lines | Executable cached Normal memory | Two L1I fill engines, next-line prefetch, a 64-line direct-mapped cache (2 KiB), and opposite-engine borrowing for a missing return demand behind an unrelated fill |
+| Cached, 32-byte lines | Executable cached Normal memory | Two L1I fill engines, next-line prefetch, a 64-line direct-mapped cache (2 KiB), and opposite-engine borrowing for a missing xRET return demand behind an unrelated fill |
 
 FROST low BRAM sits behind the SoC AXI slave. Both providers generate their
 predecode metadata from returned instruction bytes. A bus error creates an
@@ -567,13 +567,20 @@ parcels from `fetch_parcel_queue` (emitting NOP bubbles only once the queue is
 empty). A collapsed-lead fetch (when a miss arrives while `f1_req_valid_q` is
 clear) arms `collapsed_armed_q` and accepts the returning window without adding
 a launch cycle. Redirects and F1 resteers retarget the provider via
-`o_fetch_redirect` / `o_fetch_cached_retarget`. On an `i_retarget` or
-`i_invalidate` cycle, `fetch_provider` suppresses miss fills and victim copies
-from its stale registered ask so abandoned pre-redirect lines do not occupy
-fill slots ahead of the recovery target. Once `cpu_ooo` accepts an
-unconditional trap, xRET, or fence-class instruction (`FENCE.I`, `SFENCE.VMA`,
-`satp`, or a write to `mstatus`/`sstatus`) into PD or decodes one in ID, it
-asserts `i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
+`o_fetch_redirect` / `o_fetch_cached_retarget`. `fetch_pc_decoupled` also
+registers `o_fetch_xret_retarget` on an xRET arm-1 redirect (`MRET`, `SRET`, or
+`DRET`). In the cached direct-mapped `fetch_provider`, a published xRET window
+arms a registered hint that is spent only on `i_retarget && i_xret_retarget` to
+enable opposite-engine borrowing for the return target; intervening non-xRET
+retargets (such as a PD redirect, an F1 resteer, or a collapsed-boundary
+retarget on the path fetched past the xRET) clear any active refill priority
+without consuming the hint. On an `i_retarget` or `i_invalidate` cycle,
+`fetch_provider` suppresses miss fills and victim copies from its stale
+registered ask so abandoned pre-redirect lines do not occupy fill slots ahead
+of the recovery target. Once `cpu_ooo` accepts an unconditional trap, xRET, or
+fence-class instruction (`FENCE.I`, `SFENCE.VMA`, `satp`, or a write to
+`mstatus`/`sstatus`) into PD or decodes one in ID, it asserts
+`i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
 fetch-ahead, parcel-queue drain, and next-line prefetch
 (`o_fetch_line_after_ok`).
 

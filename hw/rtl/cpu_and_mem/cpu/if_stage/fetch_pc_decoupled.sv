@@ -19,7 +19,8 @@
  *
  * Drives the live fetch PC (o_pc), dedicated predictor lookup copies
  * (o_pc_tage_lookup, o_pc_even_btb_idx, o_pc_even_dir_idx), tagged path-history
- * events, and registered provider retarget pulses.
+ * events, and registered provider retarget pulses (including
+ * o_fetch_xret_retarget for xRET arm-1 redirects).
  *
  * Next-PC priority uses fixed arm positions so testbench
  * and RVFI observers see uniform redirect encodings:
@@ -108,9 +109,11 @@ module fetch_pc_decoupled #(
     output logic [4:1] o_tage_hist_restore_arm,
 
     // Registered provider retarget pulses (arms 1..5; cached retarget also
-    // fires when a collapsed-lead transfer clears realignment onto a boundary)
+    // fires when a collapsed-lead transfer clears realignment onto a boundary;
+    // xRET retarget fires only on an xRET arm-1 redirect)
     output logic o_fetch_redirect,
     output logic o_fetch_cached_retarget,
+    output logic o_fetch_xret_retarget,
 
     // Observation arms for testbench and RVFI redirect classification
     output logic [riscv_pkg::PcNextArms-1:0] o_npc_sel,
@@ -346,6 +349,7 @@ module fetch_pc_decoupled #(
       o_tage_hist_restore_arm <= '0;
       o_fetch_redirect        <= 1'b0;
       o_fetch_cached_retarget <= 1'b0;
+      o_fetch_xret_retarget   <= 1'b0;
     end else begin
       if (pc_update_en) begin
         pc_q              <= next_pc_load;
@@ -363,6 +367,7 @@ module fetch_pc_decoupled #(
       o_tage_hist_restore_arm <= {4{pc_update_en}} & npc_sel[4:1];
       o_fetch_redirect        <= |npc_sel[5:1];
       o_fetch_cached_retarget <= (|npc_sel[5:1]) || collapsed_boundary_retarget;
+      o_fetch_xret_retarget   <= i_mret_taken && !i_trap_taken;
     end
   end
 

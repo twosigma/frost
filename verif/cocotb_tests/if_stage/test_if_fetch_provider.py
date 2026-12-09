@@ -51,9 +51,13 @@ def _clear_inputs(dut: Any, *, boot_addr: int) -> None:
     dut.i_boot_addr.value = boot_addr
     dut.i_disable_branch_prediction.value = 0
     dut.i_stall.value = 0
+    dut.i_trap_taken.value = 0
+    dut.i_mret_taken.value = 0
+    dut.i_trap_target.value = 0
     dut.i_branch_taken.value = 0
     dut.i_branch_target.value = 0
     dut.i_pd_redirect.value = 0
+    dut.i_pd_redirect_taken.value = 0
     dut.i_pd_redirect_target.value = 0
     dut.i_pd_redirect_ras_push.value = 0
     dut.i_pd_redirect_ras_pop.value = 0
@@ -420,11 +424,13 @@ async def test_bare_cross_tier_pd_call_above_phys_addr_faults_without_fetching(
 
     # Drive a bare-mode cross-tier pure PD call redirect to high_tgt.
     dut.i_pd_redirect.value = 1
+    dut.i_pd_redirect_taken.value = 1
     dut.i_pd_redirect_target.value = high_tgt
     dut.i_pd_redirect_ras_push.value = 1
     dut.i_pd_redirect_ras_pop.value = 0
     await _step(dut)
     dut.i_pd_redirect.value = 0
+    dut.i_pd_redirect_taken.value = 0
     dut.i_pd_redirect_target.value = 0
     dut.i_pd_redirect_ras_push.value = 0
     dut.i_pd_redirect_ras_pop.value = 0

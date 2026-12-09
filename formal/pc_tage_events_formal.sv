@@ -64,6 +64,7 @@ module pc_tage_events_formal #(
   logic [4:1] o_tage_hist_restore_arm;
   logic o_fetch_redirect;
   logic o_fetch_cached_retarget;
+  logic o_fetch_xret_retarget;
   logic [NPcArms-1:0] o_npc_sel;
   logic [NPcArms-1:0][XLEN-1:0] o_npc_val;
 
@@ -119,6 +120,7 @@ module pc_tage_events_formal #(
       .o_tage_hist_restore_arm,
       .o_fetch_redirect,
       .o_fetch_cached_retarget,
+      .o_fetch_xret_retarget,
       .o_npc_sel,
       .o_npc_val
   );
@@ -177,6 +179,8 @@ module pc_tage_events_formal #(
 
   logic prev_valid_q = 1'b0;
   logic prev_reset_q = 1'b0;
+  logic prev_trap_taken_q = 1'b0;
+  logic prev_mret_taken_q = 1'b0;
   logic [XLEN-1:0] prev_boot_q = '0;
   logic [NPcArms-1:0] prev_sel_q = '0;
   logic prev_update_en_q = 1'b0;
@@ -193,6 +197,8 @@ module pc_tage_events_formal #(
   always_ff @(posedge i_clk) begin
     prev_valid_q <= 1'b1;
     prev_reset_q <= i_reset;
+    prev_trap_taken_q <= i_trap_taken;
+    prev_mret_taken_q <= i_mret_taken;
     prev_boot_q <= i_boot_addr;
     prev_sel_q <= ref_sel;
     prev_update_en_q <= ref_update_en;
@@ -242,10 +248,17 @@ module pc_tage_events_formal #(
       assert ((o_fetch_redirect == (!prev_reset_q && (|prev_sel_q[5:1]))) &&
               (o_fetch_cached_retarget ==
                (!prev_reset_q &&
-                ((|prev_sel_q[5:1]) || prev_collapsed_boundary_retarget_q))));
+                ((|prev_sel_q[5:1]) || prev_collapsed_boundary_retarget_q))) &&
+              (o_fetch_xret_retarget ==
+               (!prev_reset_q && prev_mret_taken_q && !prev_trap_taken_q)));
 
       c_restore_arm1 :
       cover (!prev_reset_q && o_tage_hist_restore_arm == 4'b0001 && o_fetch_redirect);
+      c_xret_retarget :
+      cover (!prev_reset_q && o_fetch_xret_retarget && o_fetch_cached_retarget && o_fetch_redirect);
+      c_trap_not_xret_retarget :
+      cover (!prev_reset_q && prev_trap_taken_q && o_fetch_redirect &&
+             o_fetch_cached_retarget && !o_fetch_xret_retarget);
       c_restore_arm4 :
       cover (!prev_reset_q && o_tage_hist_restore_arm == 4'b1000 && o_fetch_redirect);
       c_resteer_arm5 :
