@@ -28,6 +28,18 @@
             "source": "local-vector-reservations"
           }
         ]
+      },
+      {
+        "seconds": 9.79,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 11.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 9.0,
+        "source": "local-vector-forwarding"
       }
     ]
   }

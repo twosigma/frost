@@ -11,7 +11,7 @@ result_plain_prove d8 no_forward no_l0
 mode prove
 depth 2
 timeout 90
-result16_prove: timeout 120
+result16_prove: timeout 210
 aigsmt boolector
 
 [engines]

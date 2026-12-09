@@ -4,6 +4,10 @@
     "source": "local-fetch-direct-capture-depth7",
     "observations": [
       {
+        "seconds": 116.71,
+        "source": "local-dispatch-repair"
+      },
+      {
         "seconds": 102.44,
         "source": "local-fetch-direct-capture-proof"
       },

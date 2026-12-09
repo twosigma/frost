@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_rules_prove]": {
-    "seconds": 9.0,
-    "source": "local-vector-merged",
+    "seconds": 10.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 5.54,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 9.0,
+        "source": "local-vector-merged"
       }
     ]
   }

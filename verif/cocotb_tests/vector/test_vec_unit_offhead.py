@@ -27,6 +27,10 @@ Covers:
     CDB backpressure.
   - Allocation-faulted crypto still completes at the ROB head while its
     queue-space flag stays clear, including behind a full queue.
+  - A load waiting in the second retired descriptor entry holds a younger
+    off-head read of its destination until it writes the loaded value.
+  - A store waiting in the second retired descriptor entry holds a younger
+    instruction's page-table walk until its write is acknowledged.
 """
 
 from typing import Any
@@ -34,6 +38,9 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+
+from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from utils.packed_structs import pack_struct
 
 ROB_DEPTH = 32
 MASK64 = (1 << 64) - 1
@@ -286,6 +293,11 @@ class VecUnitBench:
             "o_vstore_commit": int(dut.o_vstore_commit.value),
             "o_lc_req_valid": int(dut.o_lc_req_valid.value),
             "o_lc_req_id": int(dut.o_lc_req_id.value),
+            "o_lc_req_write": int(dut.o_lc_req_write.value),
+            "o_walk_req_valid": int(dut.o_walk_req_valid.value),
+            "o_walk_vpn": int(dut.o_walk_vpn.value),
+            "vmu_xw_en": int(dut.vmu_xw_en.value),
+            "vmu_xw_addr": int(dut.vmu_xw_addr.value),
             "ov_state": int(dut.ov_state_q.value),
             "ov_pend": int(dut.ov_pend_q.value),
             "ov_s2_cap": int(dut.ov_s2_cap_q.value),
@@ -1126,7 +1138,7 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1), with the
     # load's sector answered after 24 cycles. Tag 1 arms, completes and
     # retires while tag 0's load is still in the memory unit; its descriptor
-    # waits in the handoff latch and launches on the first cycle the unit is
+    # waits in the descriptor queue and launches on the first cycle the unit is
     # idle again, with no extra service cycle.
     await b.tick(
         i_alloc=1,
@@ -1408,4 +1420,225 @@ async def test_faulted_crypto_head_completion_and_queue_pressure(dut: Any) -> No
     assert s["count"] == 0 and s["cpush_valid"] == 0
     dut._log.info(
         f"VLEN={b.vlen}: faulted crypto completed at the head and bypassed queue pressure"
+    )
+
+
+@cocotb.test()
+async def test_queued_load_blocks_offhead_read(dut: Any) -> None:
+    """A load in the second retired entry holds an off-head read of its register."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    await b.reset()
+    old, new = 0x0BADF00D, 0x13572468
+    await b.write_vreg_splat(8, old, sew=32, tag=0)
+
+    vl32 = b.vlen // 32
+    vtype32 = make_vtype(32)
+    # Tag 1 loads v4 and its response is held. Tag 2 stores v4 to the sector
+    # tag 1 reads, so it cannot start beside the load (a store may forward
+    # from a live load only to other sectors) and waits at the head of the
+    # retired descriptor queue. Tag 3 loads v8 and retires into the second
+    # entry. Tag 4 reads v8 off the ROB head.
+    base = {1: 0x80000100, 2: 0x80000100, 3: 0x80000300, 4: 0x80000300}
+    program = (
+        (1, 0, enc_vle32(4)),
+        (2, 1, enc_vse32(4)),
+        (3, 2, enc_vle32(8)),
+    )
+    b.set_state(
+        i_head_tag=1,
+        i_rob_empty=0,
+        i_vl=vl32,
+        i_vtype=vtype32,
+        i_rf_read_data=base[1],
+        i_lc_req_ready=1,
+        i_grant=1,
+    )
+    for tag, vmt, insn in program:
+        await b.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_is_vmem=1,
+            i_alloc_is_vload=int(insn & 0x7F == 0x07),
+            i_alloc_vmt_idx=vmt,
+            i_alloc_vtype=vtype32,
+            i_alloc_insn=insn,
+        )
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=4,
+        i_alloc_is_vtox=1,
+        i_alloc_vtype=vtype32,
+        i_alloc_insn=enc_vmv_xs(8),
+    )
+
+    sector = int.from_bytes(new.to_bytes(4, "little") * 8, "little")
+    head = 1
+    done_at: dict[int, int] = {}
+    pending: list[tuple[int, int]] = []
+    first_read = True
+    queued_load_wait = 0
+    v8_written_at = None
+    result = None
+    read_first = False
+    for cycle in range(600):
+        pulses: dict[str, int] = {}
+        if head in done_at and cycle >= done_at[head] + 2:
+            pulses.update(
+                i_commit_valid=1,
+                i_commit_tag=head,
+                i_head_tag=head + 1,
+                i_rf_read_data=base.get(head + 1, base[4]),
+            )
+            if head == 4:
+                pulses["i_rob_empty"] = 1
+            head += 1
+        due = [p for p in pending if p[1] <= cycle]
+        if due:
+            pending.remove(due[0])
+            pulses.update(
+                i_lc_resp_valid=1, i_lc_resp_id=due[0][0], i_lc_resp_data=sector
+            )
+        s = await b.tick(**pulses)
+        if s["o_lc_req_valid"]:
+            # Hold the first load's response until the second entry has waited.
+            pending.append((s["o_lc_req_id"], cycle + (80 if first_read else 3)))
+            first_read = False
+        if (
+            int(dut.vmem_tail_valid_q.value)
+            and int(dut.vmem_desc_is_store_q.value)
+            and not int(dut.desc_launch_valid.value)
+            and (s["ov_pend"] >> 4) & 1 | (s["ov_state"] != OV_IDLE)
+        ):
+            assert int(dut.backend_vload_live.value), "queued load did not block"
+            queued_load_wait += 1
+        if s["vmu_xw_en"] and s["vmu_xw_addr"] == 8 and v8_written_at is None:
+            v8_written_at = cycle
+        comp = s["comp"]
+        if comp["valid"]:
+            done_at.setdefault(comp["tag"], cycle)
+            if comp["tag"] == 4:
+                result = comp["value"]
+                read_first = v8_written_at is None
+        if head == 5 and s["o_idle"] and not pending:
+            break
+    assert result == new, f"off-head read returned {result:#x}, not the loaded {new:#x}"
+    assert not read_first, "off-head read finished before the load wrote v8"
+    assert queued_load_wait > 20, queued_load_wait
+    dut._log.info(
+        f"VLEN={b.vlen}: off-head read waited {queued_load_wait} cycles behind a "
+        "load in the second retired entry"
+    )
+
+
+@cocotb.test()
+async def test_queued_store_holds_translated_walk(dut: Any) -> None:
+    """A store in the second retired entry holds a younger page-table walk."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    await b.reset()
+
+    vl32 = b.vlen // 32
+    vtype32 = make_vtype(32)
+    # Every access is translated with an identity mapping. Tag 1 loads v4 and
+    # its response is held. Tag 2 also loads v4, so it waits at the head of
+    # the retired descriptor queue. Tag 3 stores v8 into the second entry.
+    # Tag 4's walk must wait until tag 3's write is acknowledged.
+    base = {1: 0x80000100, 2: 0x80000200, 3: 0x80000300, 4: 0x80000400}
+    program = (
+        (1, 0, enc_vle32(4)),
+        (2, 1, enc_vle32(4)),
+        (3, 2, enc_vse32(8)),
+        (4, 3, enc_vle32(12)),
+    )
+    b.set_state(
+        i_head_tag=1,
+        i_rob_empty=0,
+        i_vl=vl32,
+        i_vtype=vtype32,
+        i_rf_read_data=base[1],
+        i_translate=1,
+        i_walk_req_ready=1,
+        i_lc_req_ready=1,
+        i_grant=1,
+    )
+    for tag, vmt, insn in program:
+        await b.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_is_vmem=1,
+            i_alloc_is_vload=int(insn & 0x7F == 0x07),
+            i_alloc_vmt_idx=vmt,
+            i_alloc_vtype=vtype32,
+            i_alloc_insn=insn,
+        )
+
+    head = 1
+    done_at: dict[int, int] = {}
+    pending: list[tuple[int, int, int]] = []
+    walks: list[tuple[int, int]] = []
+    first_read = True
+    store_acked_at = None
+    queued_store_wait = 0
+    tag4_walked_at = None
+    for cycle in range(800):
+        pulses: dict[str, int] = {}
+        if head in done_at and cycle >= done_at[head] + 2:
+            pulses.update(
+                i_commit_valid=1,
+                i_commit_tag=head,
+                i_head_tag=head + 1,
+                i_rf_read_data=base.get(head + 1, base[4]),
+            )
+            if head == 4:
+                pulses["i_rob_empty"] = 1
+            head += 1
+        if walks and walks[0][1] <= cycle:
+            vpn, _ = walks.pop(0)
+            fields = {"vpn": vpn, "ppn": vpn, "perm_r": 1, "perm_w": 1, "perm_d": 1}
+            pulses.update(
+                i_walk_resp_valid=1, i_walk_resp=pack_struct(PTW_RESP_FIELDS, fields)
+            )
+        due = [p for p in pending if p[1] <= cycle]
+        if due:
+            pending.remove(due[0])
+            pulses.update(i_lc_resp_valid=1, i_lc_resp_id=due[0][0], i_lc_resp_data=0)
+            if due[0][2]:
+                store_acked_at = cycle
+        s = await b.tick(**pulses)
+        if s["o_walk_req_valid"]:
+            walks.append((s["o_walk_vpn"], cycle + 2))
+            if head == 4 and tag4_walked_at is None:
+                tag4_walked_at = cycle
+                assert store_acked_at is not None, (
+                    "a younger walk started before the queued store was acknowledged"
+                )
+        if s["o_lc_req_valid"]:
+            write = s["o_lc_req_write"]
+            # Hold the first load's response so the store waits in the queue.
+            delay = 100 if first_read and not write else 3
+            pending.append((s["o_lc_req_id"], cycle + delay, write))
+            first_read = first_read and bool(write)
+        if (
+            head == 4
+            and int(dut.vmem_tail_valid_q.value)
+            and not int(dut.vmem_desc_is_store_q.value)
+        ):
+            assert int(dut.older_vec_store_busy_q.value), (
+                "queued store left the summary"
+            )
+            queued_store_wait += 1
+        comp = s["comp"]
+        if comp["valid"]:
+            assert comp["exception"] == 0, comp
+            done_at.setdefault(comp["tag"], cycle)
+        if head == 5 and s["o_idle"] and not pending:
+            break
+    assert head == 5, f"program did not retire (head {head})"
+    assert tag4_walked_at is not None and store_acked_at is not None
+    assert tag4_walked_at > store_acked_at
+    assert queued_store_wait > 20, queued_store_wait
+    dut._log.info(
+        f"VLEN={b.vlen}: walk waited {queued_store_wait} cycles behind a store in "
+        "the second retired entry"
     )

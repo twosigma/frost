@@ -66,10 +66,10 @@ def test_vec_unit_arith_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     script = proof.read_text(encoding="utf-8")
     # SMT produces a hierarchical counterexample directly for the mutation.
     assert script.count("arith_bmc: abc bmc3") == 1
-    assert script.count("arith_bmc: timeout 2400") == 1
+    assert script.count("arith_bmc: timeout 2700") == 1
     script = script.replace("arith_bmc: abc bmc3", "arith_bmc: smtbmc boolector")
     script = script.replace(
-        "arith_bmc: timeout 2400", f"arith_bmc: timeout {TIMEOUT_S}"
+        "arith_bmc: timeout 2700", f"arith_bmc: timeout {TIMEOUT_S}"
     )
     proof.write_text(script, encoding="utf-8")
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"

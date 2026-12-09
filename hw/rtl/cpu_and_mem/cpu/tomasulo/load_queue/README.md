@@ -31,8 +31,9 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `ENABLE_L0_FAST_PATH` | 1 | Complete loads from the L0 |
 | `ENABLE_SQ_FORWARD_FAST_PATH` | 0; 1 in the core | Complete loads by store-to-load forwarding. With 0, a load that overlaps an older store waits for it to drain |
 | `PREPARE_LOAD_WHILE_BUSY` | `riscv_pkg::PrepareLoadWhileBusy` (1) | Stage the next load while the memory port is busy |
-| `PREISSUE_CANDIDATES`, `PREISSUE_SEL_WIDTH` | 0, 2; 1, 3 in the core | Select one of 2^`PREISSUE_SEL_WIDTH` look-ahead matches and register it (early load wakeup) |
+| `PREISSUE_CANDIDATES`, `PREISSUE_SEL_WIDTH` | 0, 2; 1, 3 in the core | Capture all 2^`PREISSUE_SEL_WIDTH` look-ahead matches with their selector, then select the captured match (early load wakeup) |
 | `PREISSUE_READY_PICK`, `PREISSUE_RS_DEPTH` | 0, 8; 1, 8 in the core | Compare RS entry tags first, then select a match using each candidate's ready vector |
+| `PREISSUE_READY_ONEHOT` | 0; 1 in the core | The producer supplies at most one ready winner per candidate, allowing direct reduction of the matching row |
 | `MEM_RESPONSE_ERRORS` | 0; 1 in the SoC | Capture memory read and AMO-write bus errors into `cdb_stage` so the ROB raises an access fault |
 | `CACHE_UNCACHED_DATA` | 1; 0 in the SoC | Allow L0 caching of uncached local-BRAM reads; with 0, uncached AXI reads bypass the L0 |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, 1 GiB | Cached (DDR) region |
@@ -109,6 +110,13 @@ candidate's winner (entry 0 when nothing is ready). Under translation it
 compares `i_pre_issue_direct_tag` instead. The DMMU can announce a load before
 its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
+
+With `PREISSUE_READY_ONEHOT=1`, the producer (`MEM_RS` with
+`ONEHOT_INDEX_ISSUE=1`) has already selected each candidate's winner as a
+one-hot vector. The LQ reduces the matching row directly and checks the
+one-hot contract in simulation. The default uses a priority selector for an
+arbitrary ready vector. Both forms retain entry-zero fallback when the vector
+is empty.
 
 [`lq_issue_selector.sv`](lq_issue_selector.sv) orders entries by registered
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,

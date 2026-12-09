@@ -1,0 +1,5 @@
+{
+  "local-dispatch-repair": {
+    "description": "Successful complete runner invocations in the pinned frost image on 2026-12-03 after the dispatch and operand-selection changes, including process startup. These observations retain the larger prior successful measurement."
+  }
+}

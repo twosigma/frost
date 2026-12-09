@@ -1,0 +1,5 @@
+{
+  "local-vector-byte-range": {
+    "description": "Successful pinned-container SymbiYosys elapsed times and pytest mutation call durations for byte-range waits in vector load-to-store forwarding, measured on a loaded host with three containers and a Vivado build at once. Larger historical measurements remain in force."
+  }
+}

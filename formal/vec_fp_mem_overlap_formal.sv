@@ -30,6 +30,17 @@
 //   - The registered memory hazard verdict (vmu_hazard_q) matches live
 //     vmu_hazard whenever the VIQ is non-empty, and pop_fp_exec never admits
 //     an instruction that conflicts with an active VMU load or store.
+//
+// With VEC_FP_MEM_OVERLAP_QUEUE, a retired span may also enter the second
+// retired descriptor entry behind a waiting one, as admission permits. The
+// same properties then cover both entries, and two more check the summaries
+// that the head and the off-head read path consume: every retired store
+// keeps the older-store summary set until its write is acknowledged, and
+// every retired load that has not written its register keeps an off-head
+// read of that register blocked. Covers reach a store that the memory unit
+// accepted beside its load waiting for the load's write while an FP context
+// is live, and the older-store summary held by a store that only the
+// memory unit's posted-store record still holds.
 module vec_fp_mem_overlap_formal #(
     localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14
 ) (
@@ -100,6 +111,15 @@ module vec_fp_mem_overlap_formal #(
     input logic vmem_desc_valid_q,
     input logic vmem_desc_is_store_q,
     input logic [31:0] vmem_desc_mask_q,
+    input logic vmem_tail_valid_q,
+    input logic tail_is_store,
+    input logic [31:0] tail_mask,
+    input logic older_vec_store_busy_q,
+    input logic vmu_store_busy,
+    input logic backend_vload_live,
+    input logic backend_vload_d1_q,
+    input logic [31:0] backend_wr_mask_q,
+    input logic o_lc_req_write,
     input logic desc_arith_hazard,
     input logic desc_launch_valid,
     input logic [riscv_pkg::VmtPpnBits-1:0] desc_launch_ppn0,
@@ -123,7 +143,12 @@ module vec_fp_mem_overlap_formal #(
     input logic vhead_cdb_done,
     input logic vhead_retire_vload,
     input logic vhead_retire_vstore,
-    input riscv_pkg::fu_complete_t vhead_complete
+    input riscv_pkg::fu_complete_t vhead_complete,
+    // The memory unit's store waits for a forwarded register, its
+    // posted-store record, and its contexts holding stores.
+    input logic vmu_fwd_wait,
+    input logic vmu_rec_valid,
+    input logic [1:0] vmu_ctx_store_live
 );
   logic past_valid = 1'b0;
   logic [15:0] lc_pending_q;
@@ -227,15 +252,22 @@ module vec_fp_mem_overlap_formal #(
     end
 
     // Blackboxed vec_head_mmu obeys the production span_admit_q contract:
-    // a cached descriptor launches only when the handoff latch is empty and
-    // every older arithmetic instruction has already left the VIQ.
+    // a cached descriptor launches only when every older arithmetic
+    // instruction has already left the VIQ, and only into a free retired
+    // descriptor entry (one entry, or with VEC_FP_MEM_OVERLAP_QUEUE, either
+    // entry; the admission proofs in vec_unit_prepare check that capacity).
     assume (!vhead_vrf_read_req && !vhead_vrf_read_en && !vhead_vrf_write_en);
     assume (!zero_vmt_done_valid && !o_vmem_head_shield && !o_vmem_head_fault);
     assume (!vhead_cdb_done && !vhead_retire_vload && !vhead_retire_vstore);
     assume (!vhead_complete.valid);
     if (desc_launch_valid) begin
+`ifdef VEC_FP_MEM_OVERLAP_QUEUE
+      assume (!(vmem_tail_valid_q && !vmu_accept) && (count_q == 4'd0) && !cpush_valid_q &&
+              !i_fatal_stop && !o_vmu_fatal);
+`else
       assume (!vmem_desc_valid_q && (count_q == 4'd0) && !cpush_valid_q &&
               !i_fatal_stop && !o_vmu_fatal);
+`endif
       assume (desc_launch_vd_vs3 >= 5'd8 && desc_launch_vd_vs3 <= 5'd11);
       assume (desc_launch_first_elem == 16'd0 && desc_launch_last_elem == 16'd3);
       assume (desc_launch_eew_log2 == 2'd2);
@@ -257,6 +289,86 @@ module vec_fp_mem_overlap_formal #(
     assume (!i_lc_resp_error);
     assume (i_lc_resp_valid == (f_lc_reply && lc_pending_q[i_lc_resp_id]));
   end
+
+`ifdef VEC_FP_MEM_OVERLAP_QUEUE
+  // One watched register among v8..v11, chosen in the reset cycle.
+  (* anyseq *)logic [ 1:0] f_watch_in;
+  logic [ 1:0] watch_q;
+  wire  [ 4:0] watch_reg = 5'd8 + 5'(watch_q);
+  // Independent lifecycles: a store from its retirement until its single
+  // write acknowledgement, and a load of the watched register from its
+  // retirement until its register write. Each command covers one sector.
+  logic [15:0] write_id_q;
+  logic [3:0] store_enq_q, store_ack_q;
+  logic store_out_q;
+  logic [2:0] load_pend_q;
+  logic promoted_q, promoted_war_q, tail_store_behind_load_q, tail_load_behind_store_q;
+  wire store_launch = desc_launch_valid && desc_launch_is_store;
+  wire store_ack = i_lc_resp_valid && write_id_q[i_lc_resp_id];
+  wire watch_launch = desc_launch_valid && !desc_launch_is_store &&
+      (desc_launch_vd_vs3 == watch_reg);
+  wire watch_write = vmu_xw_en && (vmu_xw_addr == watch_reg);
+  // A load promoted from the second entry, held only by live FP sources.
+  wire promoted_war_hold = promoted_q && vmem_desc_valid_q && !vmem_desc_is_store_q &&
+      desc_arith_hazard && (|(vmem_desc_mask_q & fp_rw_union)) &&
+      ((vmem_desc_mask_q & fp_wr_union) == 32'd0);
+  wire tail_store_behind_load = vmem_tail_valid_q && tail_is_store && vmem_desc_valid_q &&
+      !vmem_desc_is_store_q && !vmu_store_busy;
+  wire tail_load_behind_store = vmem_tail_valid_q && !tail_is_store && vmem_desc_valid_q &&
+      vmem_desc_is_store_q && !backend_wr_mask_q[watch_reg];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      watch_q <= f_watch_in;
+      write_id_q <= '0;
+      store_enq_q <= '0;
+      store_ack_q <= '0;
+      store_out_q <= 1'b0;
+      load_pend_q <= '0;
+      promoted_q <= 1'b0;
+      promoted_war_q <= 1'b0;
+      tail_store_behind_load_q <= 1'b0;
+      tail_load_behind_store_q <= 1'b0;
+    end else begin
+      if (o_lc_req_valid && i_lc_req_ready) write_id_q[o_lc_req_id] <= o_lc_req_write;
+      store_enq_q <= store_enq_q + 4'(store_launch);
+      store_ack_q <= store_ack_q + 4'(store_ack);
+      store_out_q <= (store_enq_q + 4'(store_launch)) != store_ack_q;
+      load_pend_q <= load_pend_q + 3'(watch_launch) - 3'(watch_write);
+      if (vmu_accept) promoted_q <= vmem_tail_valid_q;
+      if (promoted_war_hold) promoted_war_q <= 1'b1;
+      else if (vmu_accept) promoted_war_q <= 1'b0;
+      tail_store_behind_load_q <= tail_store_behind_load;
+      tail_load_behind_store_q <= tail_load_behind_store && (load_pend_q != 3'd0);
+
+      // The head waits for this summary before a translated walk; a store in
+      // either entry or in the memory unit keeps it set.
+      p_q_store_summary : assert (!store_out_q || older_vec_store_busy_q);
+      // The off-head read path blocks on these terms for any register.
+      p_q_load_summary :
+      assert (load_pend_q == 3'd0 || backend_vload_live || backend_vload_d1_q ||
+              backend_wr_mask_q[watch_reg]);
+
+      c_q_two_queued_beside_two_fp :
+      cover (vmem_tail_valid_q && !tail_is_store && (&u_fp_ctx.valid_q) &&
+             (|(tail_mask & fp_rw_union)));
+      c_q_promoted_war_hold : cover (promoted_war_hold);
+      c_q_promoted_war_release : cover (promoted_war_q && vmu_accept && (|u_fp_ctx.valid_q));
+      c_q_tail_store_behind_load :
+      cover (tail_store_behind_load_q && tail_store_behind_load && store_out_q);
+      c_q_tail_load_behind_store :
+      cover (tail_load_behind_store_q && tail_load_behind_store && (load_pend_q != 3'd0));
+      // A store accepted beside its load waits for the load's write while an
+      // FP context is live.
+      c_q_forwarded_wait_beside_fp : cover (vmu_fwd_wait && (|u_fp_ctx.valid_q));
+      // The older-store summary is held by a store that only the posted-store
+      // record holds: no store waits in a descriptor entry or a context.
+      c_q_store_summary_record :
+      cover (store_out_q && older_vec_store_busy_q && vmu_rec_valid &&
+             (vmu_ctx_store_live == 2'b00) && !(vmem_desc_valid_q && vmem_desc_is_store_q) &&
+             !(vmem_tail_valid_q && tail_is_store));
+    end
+  end
+`endif
 
   always_ff @(posedge i_clk) begin
     past_valid <= 1'b1;
@@ -311,5 +423,11 @@ endmodule
 
 bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
+    .tail_is_store(vmem_tail_q.is_store),
+    .tail_mask(vmem_tail_q.mask),
+    // Store gather waiting for a forwarded register with its registered verdict clear
+    .vmu_fwd_wait(u_vmu.g_rd_valid_q && !u_vmu.g_fwd_ready_q),
+    .vmu_rec_valid(u_vmu.rec_valid_q),
+    .vmu_ctx_store_live(u_vmu.ctx_live_q & u_vmu.ctx_store_q),
     .*
 );

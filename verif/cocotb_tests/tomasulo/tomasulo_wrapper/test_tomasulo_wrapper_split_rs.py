@@ -28,6 +28,7 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     CdbBroadcast,
     FU_ALU,
     FU_ALU2,
+    FU_DIV,
     FU_FP_ADD,
     FU_MEM,
     FU_MUL,
@@ -45,6 +46,7 @@ from .tomasulo_interface import (
     TomasuloInterface,
     instr_op_value,
 )
+from .fence_dispatch import check_fence_retirement
 
 ALL_RS_TYPES = [RS_INT, RS_MUL, RS_MEM, RS_FP]
 RS_NAMES = {
@@ -366,6 +368,89 @@ async def test_split_rs_slot2_same_family_allocates_second_entry(dut: Any) -> No
     assert_rs_counts(dut_if, {RS_INT: 2})
 
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -> None:
+    """Mixed fence/store pairs retain every packet at memory-station capacity."""
+    dut_if = await setup_test(dut)
+    dut_if.set_commit_hold(True)
+    producer = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+    stores = []
+    packets_in_order = []
+
+    async def enqueue(*ops: str) -> None:
+        packets = []
+        for op in ops:
+            tag = await dut_if.dispatch(
+                AllocationRequest(
+                    pc=0x2004 + 4 * dut_if.rob_count,
+                    rs_type=RS_MEM,
+                    is_store=op == "STORE",
+                    is_fence=op == "FENCE",
+                    is_fence_i=op == "FENCE_I",
+                )
+            )
+            packets.append((op, tag))
+            packets_in_order.append((instr_op_value(op), tag))
+            if op == "STORE":
+                stores.append(tag)
+        for lane, (op, tag) in enumerate(packets):
+            drive = (
+                dut_if.drive_split_rs_dispatch
+                if lane == 0
+                else dut_if.drive_split_rs_dispatch_2
+            )
+            drive(
+                RS_MEM,
+                rob_tag=tag,
+                op=instr_op_value(op),
+                src1_ready=op != "STORE",
+                src1_tag=producer,
+                src2_ready=True,
+                src2_value=0xB000 + tag,
+                src3_ready=True,
+                imm=8 * tag,
+                use_imm=True,
+                mem_size=3,
+            )
+        await step_and_clear_dispatch(dut_if)
+        assert_rs_counts(dut_if, {RS_MEM: len(packets_in_order)})
+        assert dut_if.sq_count == len(stores)
+
+    for _ in range(2):
+        await enqueue("STORE", "STORE")
+    await enqueue("FENCE", "STORE")
+    await enqueue("STORE", "FENCE_I")
+    assert dut_if.rs_full_for(RS_MEM)
+
+    dut_if.drive_fu_complete(FU_DIV, tag=producer, value=0x2400)
+    await dut_if.step()
+    dut_if.clear_fu_complete(FU_DIV)
+    dut_if.set_fu_ready(RS_MEM, True)
+    issued = []
+    issue_cycles = []
+    for cycle in range(16):
+        await dut_if.step()
+        issue = dut_if.read_rs_issue_for(RS_MEM)
+        if issue["valid"]:
+            tag = issue["rob_tag"]
+            if issue["op"] == OP_SW:
+                assert issue["src1_value"] == 0x2400
+            assert issue["src2_value"] == 0xB000 + tag
+            assert issue["imm"] == 8 * tag
+            issued.append((issue["op"], tag))
+            issue_cycles.append(cycle)
+    assert issued == packets_in_order
+    assert issue_cycles == list(range(issue_cycles[0], issue_cycles[0] + 8))
+    assert_rs_counts(dut_if, {})
+
+
+@cocotb.test()
+async def test_split_fences_retain_retirement_ordering(dut: Any) -> None:
+    """Split fence issue preserves store draining and instruction synchronization."""
+    dut_if = await setup_test(dut)
+    await check_fence_retirement(dut_if, split=True)
 
 
 @cocotb.test()

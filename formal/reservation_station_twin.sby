@@ -35,7 +35,7 @@ select -assert-count 288 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut reservation_station/w:*
 select -assert-none reservation_station/t:$dff %co:+[Q] reservation_station/w:* %i %co1 reservation_station/t:* %i
-select -assert-count 156 t:$anyseq
+select -assert-count 150 t:$anyseq
 rename -top gold
 design -stash gold
 design -reset
@@ -65,7 +65,7 @@ select -assert-count 288 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut reservation_station/w:*
 select -assert-none reservation_station/t:$dff %co:+[Q] reservation_station/w:* %i %co1 reservation_station/t:* %i
-select -assert-count 156 t:$anyseq
+select -assert-count 150 t:$anyseq
 rename -top gate
 design -stash gate
 design -reset
@@ -80,13 +80,13 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-rs_twin_indexed: select -assert-count 324 t:$anyseq
-select -assert-count 156 t:$anyseq n:*_gold %i
-select -assert-count 156 t:$anyseq n:*_gate %i
+rs_twin_indexed: select -assert-count 312 t:$anyseq
+select -assert-count 150 t:$anyseq n:*_gold %i
+select -assert-count 150 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 rs_twin_indexed: select -assert-min 2144 @blk
-rs_twin_indexed: select -assert-min 32414 t:$equiv
+rs_twin_indexed: select -assert-min 33854 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

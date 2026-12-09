@@ -1,0 +1,37 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 4
+prove: timeout 300
+cover: timeout 120
+
+[engines]
+prove: abc pdr
+cover: smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv
+read -formal -sv vec_vmu.sv
+read -formal -sv vec_vmu_fwd_idle_formal.sv
+hierarchy -top vec_vmu_fwd_idle_formal
+script free_undefined.ys
+prep -top vec_vmu_fwd_idle_formal -flatten
+prove: memory_map -keepdc
+prove: opt -keepdc
+prove: techmap
+prove: opt -keepdc
+prove: setundef -undriven -anyseq
+select -assert-count 1 t:$check r:FLAVOR=assert %i
+select -assert-count 2 t:$check r:FLAVOR=cover %i
+prove: chformal -cover -remove
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+vec_vmu_fwd_idle_formal.sv
+free_undefined.ys

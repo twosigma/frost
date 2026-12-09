@@ -462,15 +462,22 @@ writeback occupancy and drain state. LR and AMO retries read their credits from
 a flop per read slot, and their lookups recheck the credit before acquiring. Frozen slots remain occupied through
 WA. A store error stops the hart without read completion or error disposal.
 
-A demand grant on a load endpoint answers its load from the captured grant in
-the grant's first lookup cycle, before installation, so the answered read slot
-can hold a later read while the line installs; that read becomes selectable
-when the installation completes. The same cycle answers every ordinary load
-attached to the endpoint, each from its own dword of the grant; a speculative
-grant answers its attached loads the same way. On endpoint 0 the update
-handshake records whether a read is due. The selected slot captures its data
-when the array becomes ready after installation. A load endpoint's Done, and the waits of LR and other
-loads on it, follow installation.
+A successful ordinary-load grant on a nonzero endpoint can answer on its
+acceptance edge when every valid read slot already has an endpoint owner,
+no other ordinary demand grant is queued, and the response register is free.
+Queued demand grants use the captured answer path to preserve their service
+order; a queued store or prefetch grant does not prevent the early answer.
+Each endpoint selects its returned dword from its held request offset before
+grant arbitration. The accepted grant records that its load has answered, so
+later installation cannot answer it again. Otherwise, a demand grant answers
+its load from the captured grant in its first lookup cycle, before
+installation. The answered slot can hold a later read while the line installs;
+that read becomes selectable when installation completes. The same lookup cycle
+answers every ordinary load attached to the endpoint, each from its own dword
+of the grant; a speculative grant answers its attached loads the same way. On
+endpoint 0 the update handshake records whether a read is due. The selected
+slot captures its data when the array becomes ready after installation. A load
+endpoint's Done, and the waits of LR and other loads on it, follow installation.
 
 With `GRANT_LAUNCH` (the default), a grant that Idle accepts while the array is
 ready starts its installation lookup in that Idle cycle, as a probe does, so
@@ -479,11 +486,9 @@ probe input under probe priority and from the selected grant otherwise; only a
 launch requests from Idle. The endpoint's own load leaves on the response
 register in the answering cycle when no other response is ready and the
 register is free, and its slot ends there; attached loads answer through their
-ready flags. The launch and the bypassed answer each take one cycle from a
-dependent L2 hit's hop, which needs both: the next load reaches read selection
-when the installation completes, and the shorter installation and the earlier
-answer meet one cycle sooner (one cycle per hop for `l2_capacity_chase`'s
-1 MiB L2 hits).
+ready flags. An acceptance-edge answer does not change the installation or
+endpoint release protocol. Backpressure retains the ordinary captured-grant
+answer path.
 
 With stream look-ahead enabled, a successful demand installation
 with a reader waiting on that endpoint gives an eligible ordinary read one
@@ -721,17 +726,27 @@ arrives, the L1D offers it to the array's hit port from registers, unless a
 probe is in service, an owner holds its slot, or a holder blocks its sector
 by the rule above. The sector hold lasts through the older store's masked
 write, including when another sector reads beside its ownership lookup.
-A hit bypasses `o_hp_dword` straight to the read output register three cycles
-after arrival when the output register can accept and no buffered ready read
-waits, retiring the slot directly; otherwise it advances to stage 4 (`o_hp_data`)
-and completes the slot four cycles after arrival, leaving like any other ready
-read. Both stage-3 hits and stage-4 slots are excluded from read selection. A
-buffered store miss or four occupied store records also exclude the offered
-load and stage 2 from selection, leaving the controller available for store
-lookups and grants. Read eligibility also feeds the registered read priority.
-A refused offer or a load miss remains queued for ordinary selection. With
-no known store miss and space in the store buffer, selection can overlap the
-tag check with an early lookup. A
+A bank refusal during a non-read controller lookup keeps the offer for another
+attempt if no new load arrives. A refusal during a read lookup falls back to
+the controller, so delayed hit-path retries do not add shadow lookups to
+multi-stream read selection. A new load replaces a retained offer; the older load
+remains in the read queue. An allocated store, a pending zero twin or a
+writeback holding its sector blocks the retained offer, which then falls back
+to the controller.
+A hit on an immediately accepted offer bypasses `o_hp_dword` straight to the
+read output register three cycles after arrival when it can accept and no
+buffered ready read waits, retiring the slot directly; otherwise it advances to
+stage 4 (`o_hp_data`) and completes the slot four cycles after arrival, leaving
+like any other ready read. Retained offers start that pipeline when the hit
+port accepts them. Both stage-3 hits and stage-4 slots are excluded from read
+selection. A buffered store miss, four occupied store records, or a live store
+miss with at least two buffered store records (as of the previous cycle) also
+leaves out the load at stage 1, including a retained offer, and the stage-2
+slot, leaving the controller available for store lookups and grants instead of
+taking shadow lookups ahead of the store work. Read eligibility also feeds the
+registered read priority. A dropped offer or a stage-3 miss returns the load to
+ordinary read selection. Otherwise, selection can overlap the tag check with an
+early shadow lookup. A
 read that the controller selects while the hit path holds it gets a shadow
 lookup, which reads tags only, leaves replacement state alone and answers
 nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
@@ -1482,6 +1497,16 @@ L2 holds the zeros of the upper sector, and forwards the lower sector to its
 primary. Its grant, and a hit's, is `GrantMZero` with 64-byte lines and
 `GrantM` with 32-byte lines. The home's prefetcher does not train on
 `GetMZero`, which never reads memory.
+
+A fully masked store grant or twin with no live read slots captures its dirty
+victim in the write-back slot and installs the replacement on the same edge
+when the array is ready. The victim and replacement images are already held
+separately. The store or twin classification is captured before `Freeze`;
+read occupancy and write-back readiness are checked in `Freeze` itself.
+Other traffic retains the separate installation edge. If the array is busy,
+installation waits in `Update`; completion still waits for the array to finish
+writing. The simultaneous victim transfer invalidates the lookahead owner
+sample until its conflicts are sampled again.
 
 **Installation.** A `GrantMZero` grants Modified permission for both sectors.
 The L1D installs the lower record from the grant, then installs the twin as

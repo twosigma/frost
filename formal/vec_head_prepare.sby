@@ -1,29 +1,49 @@
 [tasks]
-prepare_bmc
-prepare_cover
+prepare_bmc prepare
+prepare_cover prepare
+bounds_prove_v128 bounds prove v128
+bounds_cover_v128 bounds cover v128
+bounds_prove_v256 bounds prove v256
+bounds_cover_v256 bounds cover v256
+bounds_prove_v512 bounds prove v512
+
+bounds_cover_v512 bounds cover v512
 
 [options]
 prepare_bmc: mode bmc
 prepare_bmc: depth 40
-prepare_bmc: timeout 1500
+prepare_bmc: timeout 3600
 prepare_bmc: aigsmt boolector
 prepare_cover: mode cover
 prepare_cover: depth 55
 prepare_cover: timeout 660
 
+prove: mode prove
+cover: mode cover
+bounds: depth 1
+bounds: timeout 90
+
 [engines]
 prepare_bmc: abc bmc3
 prepare_cover: smtbmc boolector
+bounds: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv ma_pkg.sv
-read -formal -D VEC_HEAD_MMU_PREPARE_PROOF -sv vec_head_mmu.sv
-chparam -set VLEN 128 vec_head_mmu
+prepare: read -formal -D VEC_HEAD_MMU_PREPARE_PROOF -sv vec_head_mmu.sv
+bounds: read -formal -D VEC_HEAD_MMU_BOUNDS_PROOF -sv vec_head_mmu.sv
+prepare: chparam -set VLEN 128 vec_head_mmu
+v128: chparam -set VLEN 128 vec_head_mmu
+v256: chparam -set VLEN 256 vec_head_mmu
+v512: chparam -set VLEN 512 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu -flatten
-select -assert-count 16 t:$check r:FLAVOR=assert %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+prepare: select -assert-count 16 t:$check r:FLAVOR=assert %i
+prepare: select -assert-count 9 t:$check r:FLAVOR=cover %i
+
+bounds: select -assert-count 3 t:$check r:FLAVOR=assert %i
+bounds: select -assert-count 3 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

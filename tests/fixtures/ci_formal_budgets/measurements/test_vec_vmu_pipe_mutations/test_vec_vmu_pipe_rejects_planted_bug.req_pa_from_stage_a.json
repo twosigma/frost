@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[req_pa_from_stage_a]": {
+    "seconds": 49.2,
+    "source": "local-vector-pipeline"
+  }
+}

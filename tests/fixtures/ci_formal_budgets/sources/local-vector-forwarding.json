@@ -1,0 +1,5 @@
+{
+  "local-vector-forwarding": {
+    "description": "Successful pinned-container SymbiYosys elapsed times and pytest mutation call durations for load-to-store forwarding and the posted-store record in the vector memory unit, measured on a loaded host with up to eight tasks at once. Larger historical measurements remain in force."
+  }
+}

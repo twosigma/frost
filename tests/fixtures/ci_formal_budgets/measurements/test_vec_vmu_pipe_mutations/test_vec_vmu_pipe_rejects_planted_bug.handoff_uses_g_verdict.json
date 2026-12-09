@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[handoff_uses_g_verdict]": {
+    "seconds": 117.9,
+    "source": "local-vector-pipeline"
+  }
+}
