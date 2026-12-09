@@ -14,14 +14,22 @@
 
 """Regression coverage for startup seed selection and failure reporting."""
 
+import importlib
 import json
 from pathlib import Path
 import subprocess
+import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import random_start_sweep as sweep
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "verif") not in sys.path:
+    sys.path.insert(0, str(ROOT / "verif"))
+smoke = importlib.import_module("cocotb_tests.test_random_start_smoke")
 
 
 def test_seed_sets_rotate_and_keep_reproducible_prefixes() -> None:
@@ -394,6 +402,7 @@ def test_designated_ci_job_requires_control_summary() -> None:
     [
         (["ddr_reset_distribution"], 0, 72),
         (["nic_loopback"], 1, 69),
+        (["rvfi_memory"], 1, 69),
         (["ddr_reset_distribution", "nic_loopback"], 1, 34),
     ],
 )
@@ -567,3 +576,100 @@ def test_withheld_control_requires_a_real_completed_violation(
 
     monkeypatch.setattr(sweep.subprocess, "run", simulate)
     assert sweep.run_startup_sweep(binary, {}, tmp_path / "out", seeds=[7]) is expected
+
+
+class _FakeEntry:
+    def __init__(self) -> None:
+        self.value: Any = None
+
+
+def _fake_ram_bank() -> SimpleNamespace:
+    return SimpleNamespace(ram=[_FakeEntry()])
+
+
+def _fake_imem(with_metadata: bool) -> SimpleNamespace:
+    fields: dict[str, Any] = {}
+    for parity in ("even", "odd"):
+        for name in ("cold", "frontend_hot", "compressed"):
+            fields[f"u_{parity}_{name}"] = _fake_ram_bank()
+    if with_metadata:
+        model = smoke._load_imem_predecode_model()
+        meta_fields: dict[str, Any] = {}
+        for parity in ("even", "odd"):
+            meta_fields[f"u_{parity}_sideband"] = _fake_ram_bank()
+            for name, _ in model.SCALAR_REPLICA_BITS:
+                meta_fields[f"u_{parity}_{name}_bank"] = SimpleNamespace(
+                    u_ram=_fake_ram_bank()
+                )
+        fields["gen_fetch_metadata"] = SimpleNamespace(**meta_fields)
+    return SimpleNamespace(**fields)
+
+
+def _immediate_value(entry: _FakeEntry) -> int:
+    assert isinstance(entry.value, smoke.Immediate)
+    return int(entry.value.value)
+
+
+def test_load_startup_loop_handles_soc_dii_and_rvfi_memory() -> None:
+    """Startup self-loop loading supports SoC, RVFI-DII, and RVFI-memory builds."""
+    model = smoke._load_imem_predecode_model()
+    word = 0x0000006F
+    sideband = model.make_sideband(word)
+    assert sideband != 0
+
+    # SoC: platform.soc with instruction_memory (no fetch metadata).
+    soc_imem = _fake_imem(with_metadata=False)
+    soc_dut = SimpleNamespace(
+        cpu_and_memory_subsystem=SimpleNamespace(
+            soc=SimpleNamespace(
+                rst_core=SimpleNamespace(value=1), instruction_memory=soc_imem
+            )
+        )
+    )
+    smoke.load_startup_loop(soc_dut)
+    for parity in ("even", "odd"):
+        assert _immediate_value(
+            getattr(soc_imem, f"u_{parity}_cold").ram[0]
+        ) == model.pack_cold_data(word)
+        assert _immediate_value(
+            getattr(soc_imem, f"u_{parity}_frontend_hot").ram[0]
+        ) == model.pack_frontend_hot(word)
+        assert _immediate_value(
+            getattr(soc_imem, f"u_{parity}_compressed").ram[0]
+        ) == model.make_fast_replica(word, 0)
+
+    # RVFI-DII: no soc, u_rvfi_dii present, no instruction_memory.
+    dii_dut = SimpleNamespace(
+        cpu_and_memory_subsystem=SimpleNamespace(
+            rst_core=SimpleNamespace(value=1), u_rvfi_dii=SimpleNamespace()
+        )
+    )
+    smoke.load_startup_loop(dii_dut)
+
+    # RVFI-memory: no soc, no u_rvfi_dii, instruction_memory with fetch metadata.
+    mem_imem = _fake_imem(with_metadata=True)
+    mem_dut = SimpleNamespace(
+        cpu_and_memory_subsystem=SimpleNamespace(
+            rst_core=SimpleNamespace(value=1), instruction_memory=mem_imem
+        )
+    )
+    smoke.load_startup_loop(mem_dut)
+    metadata = mem_imem.gen_fetch_metadata
+    for parity in ("even", "odd"):
+        assert _immediate_value(
+            getattr(mem_imem, f"u_{parity}_cold").ram[0]
+        ) == model.pack_cold_data(word)
+        assert _immediate_value(
+            getattr(mem_imem, f"u_{parity}_frontend_hot").ram[0]
+        ) == model.pack_frontend_hot(word)
+        assert _immediate_value(
+            getattr(mem_imem, f"u_{parity}_compressed").ram[0]
+        ) == model.make_fast_replica(word, sideband)
+        assert (
+            _immediate_value(getattr(metadata, f"u_{parity}_sideband").ram[0])
+            == sideband
+        )
+        for name, bit in model.SCALAR_REPLICA_BITS:
+            assert _immediate_value(
+                getattr(metadata, f"u_{parity}_{name}_bank").u_ram.ram[0]
+            ) == ((sideband >> bit) & 1)
