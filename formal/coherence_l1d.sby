@@ -19,6 +19,9 @@ coh_l1d_multi_grant_ep2_bmc multi control_multi multiparts multigrant grantmodif
 coh_l1d_multi_grant_ep3_bmc multi control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi control control_multi multiparts multiacquire padded
 coh_l1d_multi_path_bmc multi control control_multi multiparts multipath padded
+coh_l1d_conf1_stores_bmc single control control_single singleparts single_stores conf1
+coh_l1d_conf1_paths_bmc single control control_single singleparts single_paths conf1
+coh_l1d_conf1_multi_store_bmc multi control control_multi multiparts multistore padded conf1
 # The scripted and the free stream control BMCs use the cadical engine. On the
 # default engine their last frames pass or stall with unrelated logic changes.
 coh_l1d_stream_bmc stream multi cadical padded longbmc streamscript streambounded
@@ -40,6 +43,7 @@ coh_l1d_snapshot_cover single snapcover covermode wordcover
 coh_l1d_turn_cover turnstream multi turncovers covermode padded
 coh_l1d_cover single covers covermode
 coh_l1d_path_cover single pathcovers covermode
+coh_l1d_conf1_cover single conf1 conf1covers covermode
 coh_l1d_put_select_prove single putselect
 coh_l1d_window_q_prove stream multi windowq zero
 coh_l1d_data_bmc single data arraydata word0
@@ -173,6 +177,8 @@ ownedprefetch: timeout 1800
 # covers.
 pathcovers: depth 40
 pathcovers: timeout 1800
+conf1covers: depth 40
+conf1covers: timeout 1800
 snapcover: depth 70
 snapcover: vcd_sim on
 # The store cover reaches its last cover in about ten minutes.
@@ -237,15 +243,18 @@ coh_l1d_control_grants_bmc: timeout 12120
 coh_l1d_control_probes_bmc: timeout 4860
 coh_l1d_control_stores_bmc: timeout 7380
 coh_l1d_control_paths_bmc: timeout 11460
+coh_l1d_conf1_stores_bmc: timeout 4800
+coh_l1d_conf1_paths_bmc: timeout 11460
 control_multi: timeout 18000
 # The seven assertion groups have no cross-partition assumptions. The grant
 # group is subdivided below without restricting histories. Other measured
-# times: hold 1,935 s, atomic 4,367 s, store 3,146 s, acquire 3,314 s,
+# times: hold 1,935 s, atomic 4,367 s, store 4,403 s, acquire 3,314 s,
 # path 6,106 s, complement 3,000 s; allowances include execution margin.
 coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
-coh_l1d_multi_store_bmc: timeout 8760
+coh_l1d_multi_store_bmc: timeout 12000
+coh_l1d_conf1_multi_store_bmc: timeout 12600
 coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_grant_ep0_bmc: timeout 1920
 coh_l1d_multi_grant_ep1_bmc: timeout 14760
@@ -364,6 +373,7 @@ cadical: abc bmc3 -c
 conflict: smtbmc boolector
 covers: smtbmc boolector
 pathcovers: smtbmc boolector
+conf1covers: smtbmc boolector
 zsingle: smtbmc boolector
 zlook: smtbmc boolector
 zstreamline: abc bmc3 -g
@@ -444,6 +454,7 @@ hintcovers: read -formal -sv -D PREFETCH_HINT_COVER coherence_read_payload.sv co
 turncovers: read -formal -sv -D STREAM_TURN_COVER coherence_read_payload.sv coherence_l1d.sv
 covers: read -formal -sv -D STORE_COVER -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 pathcovers: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+conf1covers: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
 putselect: read -formal -sv -D PUT_SELECT_PROOF coherence_read_payload.sv coherence_l1d.sv
 windowq: read -formal -sv -D WINDOW_Q_PROOF coherence_read_payload.sv coherence_l1d.sv
 word0: read -formal -sv -D STORE_DATA_PROOF -D STORE_BYTE_WORD=0 coherence_read_payload.sv coherence_l1d.sv
@@ -471,6 +482,10 @@ multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coh
 stream: chparam -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
 turnstream: chparam -set STREAM_PREFETCH 1 coherence_l1d
 hintcovers: chparam -set CACHE_BYTES 128 -set STREAM_PREFETCH 1 coherence_l1d
+# Scale the confidence counter width so four store-miss-coincident misses clear
+# the MSB within the depth-40 free-input cover; BMC and twin tasks keep 6 bits.
+pathcovers: chparam -set PATH_CONF_BITS 3 coherence_l1d
+conf1: chparam -set PATH_CONF_BITS 1 coherence_l1d
 ways: chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
 # Tasks that drive no cbo.zero writes build the L1D without the zero path
 # and without full-line stores; the zero and full tasks build both.
@@ -512,8 +527,8 @@ multigrant: select -assert-count 14 t:$check r:FLAVOR=assert %i
 # other grant checks. Its four cases guard only this assertion by grant_ep_q:
 # MISSES=3 gives EpBits=2, so 0..3 exhaust its values, including the padded
 # index. No case constrains an input or assumes another case's result.
-# All five BMCs retain depth 40 and all twelve original covers.
-multigrant: select -assert-count 12 t:$check r:FLAVOR=cover %i
+# All five BMCs retain depth 40 and all fourteen covers.
+multigrant: select -assert-count 14 t:$check r:FLAVOR=cover %i
 grantcontrol: chformal -assert -remove c:p_grant_keeps_modified
 grantcontrol: select -assert-count 13 t:$check r:FLAVOR=assert %i
 grantmodified: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_keeps_modified %d
@@ -632,10 +647,14 @@ windowq: select -assert-count 1 t:$check r:FLAVOR=assume %i
 # The scripted store covers issue one load, which the hit path cannot take;
 # the hit-path covers run with free inputs and only the interface assumptions.
 covers: chformal -cover -remove c:c_path_*
-pathcovers: select -assert-count 6 c:c_path_*
+pathcovers: select -assert-count 8 c:c_path_*
 pathcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_path_* %d
 pathcovers: chformal -assert -remove
-pathcovers: select -assert-count 6 t:$check r:FLAVOR=cover %i
+pathcovers: select -assert-count 8 t:$check r:FLAVOR=cover %i
+conf1covers: select -assert-count 2 c:c_path_low_conf_shadow c:c_path_conf_rearm %u t:$check %i r:FLAVOR=cover %i
+conf1covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_path_low_conf_shadow c:c_path_conf_rearm %u %d
+conf1covers: chformal -assert -remove
+conf1covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 streamcovers: select -assert-count 4 c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit
 streamcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit %u %u %u %d
 streamcovers: select -assert-count 4 t:$check r:FLAVOR=cover %i

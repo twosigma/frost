@@ -56,6 +56,7 @@ module coherence_l1d #(
     // every valid read already has an endpoint, no other demand grant waits,
     // and the response register is free. Other loads answer during lookup.
     parameter bit GRANT_LAUNCH = 1'b1,
+    parameter int unsigned PATH_CONF_BITS = 6,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned Sets = CACHE_BYTES / (32 * WAYS),
     localparam int unsigned SetBits = $clog2(Sets)
@@ -3415,14 +3416,14 @@ module coherence_l1d #(
   // The hit path holds a slot from its stage-3 hit until its answer.
   assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
-  // While a buffered store is known to miss, all four records are occupied, or
-  // a store-miss stream is active (registered in store_stream_q), let an
-  // offered load and its stage-2 tag check finish before selecting a redundant
-  // controller shadow lookup ahead of store work. A dropped offer or a hit-port
-  // miss remains queued for ordinary selection. Otherwise, selection can
-  // overlap an early shadow lookup. Mirror store-count occupancy into dedicated
-  // 1-bit flops so read selection stays off store_buffer's high-fanout counter
-  // net and endpoint cones.
+  // Defer early shadow lookups for an offered load and its stage-2 tag check
+  // when all four store records are occupied, a store-miss stream is active
+  // (registered in store_stream_q), or a buffered store is known to miss while
+  // hit-path confidence is high; dropped offers and hit-port misses stay
+  // queued for ordinary selection. Otherwise, selection can overlap an early
+  // shadow lookup. Mirror store-count occupancy into dedicated 1-bit flops so
+  // read selection stays off store_buffer's high-fanout counter net and
+  // endpoint cones.
   logic [2:0] path_store_count_next;
   (* keep = "true" *) logic path_store_nonzero_q;
   (* keep = "true" *) logic path_store_four_q;
@@ -3444,8 +3445,22 @@ module coherence_l1d #(
       p_path_store_occ_mirror :
       assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
 `endif
-  assign path_store_defer = (path_store_nonzero_q && pending_miss_q) || path_store_four_q ||
-      store_stream_q;
+  // Track recent hit-path misses during pending store misses so deferral
+  // pauses early shadow lookups while hits continue and releases them after
+  // 2**(PATH_CONF_BITS-1) store-miss-coincident misses; a hit reloads all-1s.
+  localparam int unsigned PathConfMsb = PATH_CONF_BITS - 1;
+  logic [PATH_CONF_BITS-1:0] path_hit_conf_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) path_hit_conf_q <= '1;
+    else if (s3_valid_q) begin
+      if (path_hit) path_hit_conf_q <= '1;
+      else if (pending_miss_q && path_hit_conf_q[PathConfMsb])
+        path_hit_conf_q <= path_hit_conf_q - PATH_CONF_BITS'(1);
+    end
+  end
+  assign path_store_defer =
+      (path_store_nonzero_q && pending_miss_q && path_hit_conf_q[PathConfMsb]) ||
+      path_store_four_q || store_stream_q;
   assign path_select_owned = path_owned | (path_store_defer ?
       ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
        (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
@@ -3476,10 +3491,9 @@ module coherence_l1d #(
       end
     end
   end
-  // Hit-path hits train the stream detector through two entries, on its
-  // second input, which it compares separately and takes in cycles without a
-  // controller report. A hit that finds both entries full is dropped, which
-  // can only delay a confirmed stream's advance.
+  // Hit-path hits train the stream detector on its second input via two
+  // entries, taken in cycles without a controller report; a hit finding both
+  // full is dropped, which can only delay a confirmed stream's advance.
   assign demand_report = active && phase_q == LookupWait && array_valid &&
       operation_q == ReadOp && selected_kind_q == ReadLoad &&
       !perf_read_seen_q[selected_read_q] && !shadow_skip;
@@ -3520,13 +3534,16 @@ module coherence_l1d #(
       c_path_block_refusal : cover (path_req_q && path_blocked);
       c_path_probe_refusal : cover (path_req_q && probe_valid_q);
       c_path_array_refusal : cover (path_offer && !path_ready);
+      c_path_low_conf_shadow : cover (active && pending_miss_q && !path_hit_conf_q[PathConfMsb] &&
+          shadow_now);
+      c_path_conf_rearm : cover (active && pending_miss_q && s3_valid_q && path_hit &&
+          !path_hit_conf_q[PathConfMsb]);
     end
   end
 `endif
 `ifndef SYNTHESIS
 `ifndef FORMAL
-  // Simulation counters for the hit path, and for stream hints that hold the
-  // controller while a demand read is eligible, printed at the end of a run.
+  // Simulation counters for the hit path and stream-hint controller waits.
   int unsigned sim_path_offers, sim_path_takes, sim_path_hits, sim_path_refused;
   int unsigned sim_shadows, sim_shadow_skips, sim_path_queue_drops;
   int unsigned sim_hints, sim_hint_waits;

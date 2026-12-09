@@ -1800,6 +1800,18 @@ jobs:
             budget_convention: allowances
             pytest_filter: coh_l1d_control_paths_bmc
             timeout_minutes: 255
+          - shard: Coherence L1D conf1 stores
+            budget_convention: allowances
+            pytest_filter: coh_l1d_conf1_stores_bmc
+            timeout_minutes: 115
+          - shard: Coherence L1D conf1 paths
+            budget_convention: allowances
+            pytest_filter: coh_l1d_conf1_paths_bmc
+            timeout_minutes: 255
+          - shard: Coherence L1D conf1 multi-endpoint store
+            budget_convention: measured
+            pytest_filter: coh_l1d_conf1_multi_store_bmc
+            timeout_minutes: 220
           # The three-endpoint control assertions have six non-grant groups
           # and the grant family below, all at the original depth.
           - shard: Coherence L1D multi-endpoint
@@ -1817,7 +1829,7 @@ jobs:
           - shard: Coherence L1D multi-endpoint store
             budget_convention: measured
             pytest_filter: coh_l1d_multi_store_bmc
-            timeout_minutes: 170
+            timeout_minutes: 215
           # Preserve the shared grant task's allowance separately from the
           # endpoint partitions, with setup below 80% of each job limit.
           - shard: Coherence L1D multi-endpoint grant
@@ -2083,7 +2095,7 @@ jobs:
               axi_coherent_bridge or
               (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or coherence_l1d_link or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
-              coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
+              coh_l1d_control_ or coh_l1d_conf1_stores_bmc or coh_l1d_conf1_paths_bmc or coh_l1d_conf1_multi_store_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
               coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or
               coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or

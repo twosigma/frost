@@ -759,14 +759,18 @@ buffered ready read waits, retiring the slot directly; otherwise it advances to
 stage 4 (`o_hp_data`) and completes the slot four cycles after arrival, leaving
 like any other ready read. Retained offers start that pipeline when the hit
 port accepts them. Both stage-3 hits and stage-4 slots are excluded from read
-selection. A buffered store miss, four occupied store records, or a live store
-miss with at least two buffered store records (as of the previous cycle) also
-leaves out the load at stage 1, including a retained offer, and the stage-2
-slot, leaving the controller available for store lookups and grants instead of
-taking shadow lookups ahead of the store work. Read eligibility also feeds the
-registered read priority. A dropped offer or a stage-3 miss returns the load to
-ordinary read selection. Otherwise, selection can overlap the tag check with an
-early shadow lookup. A
+selection. A buffered store miss (while a 6-bit confidence counter stays in
+32..63: reset and reloaded to 63 on stage-3 hits, decremented by 1 on stage-3
+misses while a store miss is pending down to a floor at 31), four occupied
+store records, or a live store miss with at least two buffered store records
+(as of the previous cycle) also leaves out the load at stage 1, including a
+retained offer, and the stage-2 slot, leaving the controller available for
+store lookups and grants instead of taking shadow lookups ahead of the store
+work. Read eligibility also feeds the registered read priority. A dropped offer
+or a stage-3 miss returns the load to ordinary read selection. Otherwise (with
+no known store miss, or during hit-path miss bursts without a store-miss stream
+and with space in the store buffer), selection can overlap the tag check with
+an early shadow lookup. A
 read that the controller selects while the hit path holds it gets a shadow
 lookup, which reads tags only, leaves replacement state alone and answers
 nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
