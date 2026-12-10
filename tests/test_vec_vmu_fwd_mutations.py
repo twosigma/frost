@@ -409,7 +409,8 @@ MUTATIONS = {
         ("p_store_busy", "p_idle_empty"),
     ),
     # The record empties without completing when a context completes on the
-    # same edge. The store-busy output sees the lost store on the same edge.
+    # same edge. The store-busy output and the live-command bound (two
+    # contexts plus the record) see the lost store on the same edge.
     "record_drops_completion": Mutation(
         "vec_vmu_ctx",
         "ctx_bmc",
@@ -425,7 +426,7 @@ MUTATIONS = {
             ),
         ),
         ("p_done_once",),
-        ("p_store_busy",),
+        ("p_store_busy", "p_two_contexts"),
     ),
     # The record completes, releasing its VMT entry, on the acknowledgement
     # of any identity it owns.
@@ -635,8 +636,8 @@ MUTATIONS = {
     ),
     # The owner invariants of the admission proof omit the record, so a
     # four-step induction reaches a record that completes an entry nobody
-    # owns or one already finished. The full invariants prove at this depth
-    # too.
+    # owns or one already finished, or a context that still holds an entry
+    # the record finished. The full invariants prove at this depth too.
     "owner_without_record": Mutation(
         "vec_unit_prepare",
         "admit_owner_prove",
@@ -666,7 +667,7 @@ MUTATIONS = {
                 "$onehot0(u_vmu.ctx_done_q));\n",
             ),
         ),
-        ("p_completion_owned", "p_completion_once"),
+        ("p_completion_owned", "p_completion_once", "p_owner_ctx0", "p_owner_ctx1"),
         config=(("admit_owner_prove: depth 12\n", "admit_owner_prove: depth 4\n"),),
         induction=True,
         properties=f"{VECTOR}/vec_unit.sv",
