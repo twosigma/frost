@@ -23,6 +23,13 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUTS_S = {
+    "test_probe_zero_hold_removed_rejected": 300,
+    "test_probe_zero_hold_flush_clear_rejected": 300,
+    "test_probe_sampled_one_cycle_late_rejected": 660,
+    "test_c2b_sector_hold_push_prev_removed_rejected": 600,
+}
+
 ROOT = Path(__file__).resolve().parents[1]
 LOAD_QUEUE = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv")
 SQ_FORWARDING = Path(
@@ -79,7 +86,7 @@ def test_probe_zero_hold_removed_rejected(tmp_path: Path) -> None:
         LOAD_QUEUE,
         "        !coh_launch_hold_q && !probe_zero_hold;",
         "        !coh_launch_hold_q;",
-        timeout_s=300,
+        timeout_s=MUTATION_TIMEOUTS_S["test_probe_zero_hold_removed_rejected"],
     )
     assert (
         "p_probe_block_inval_no_launch" in output
@@ -101,7 +108,7 @@ def test_probe_zero_hold_flush_clear_rejected(tmp_path: Path) -> None:
         "      if (!i_rst_n) twin_wait_q <= 1'b0;\n"
         "      else if (zero_push) twin_wait_q <= 1'b1;\n"
         "      else if (twin_push || i_flush_en || i_flush_all) twin_wait_q <= 1'b0;",
-        timeout_s=300,
+        timeout_s=MUTATION_TIMEOUTS_S["test_probe_zero_hold_flush_clear_rejected"],
     )
     assert "p_probe_zero_twin_no_launch" in output, output
 
@@ -139,7 +146,7 @@ def test_probe_sampled_one_cycle_late_rejected(tmp_path: Path) -> None:
         "      o_sq_forward.can_forward   <= i_sq_check_capture_valid ? fwd_can_fwd_ordered : 1'b0;\n"
         "    end\n"
         "  end",
-        timeout_s=600,
+        timeout_s=MUTATION_TIMEOUTS_S["test_probe_sampled_one_cycle_late_rejected"],
     )
     assert "p_load_value" in output, output
 
@@ -155,6 +162,8 @@ def test_c2b_sector_hold_push_prev_removed_rejected(tmp_path: Path) -> None:
         "             ((push_prev_q && !holder_valid_prev_q[holder]) ?\n"
         "              staged_push_match_q : staged_holder_match_q[holder]));",
         "             staged_holder_match_q[holder]);",
-        timeout_s=600,
+        timeout_s=MUTATION_TIMEOUTS_S[
+            "test_c2b_sector_hold_push_prev_removed_rejected"
+        ],
     )
     assert "p_sector_hold_exact" in output or "p_no_fatal" in output, output

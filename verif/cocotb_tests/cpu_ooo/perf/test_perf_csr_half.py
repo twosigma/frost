@@ -172,7 +172,7 @@ async def test_snapshot_selector_and_previous_cache_bank_phase(dut: Any) -> None
     for address, value, op in (
         (MPERF_SEL, 42, 1),
         (MPERF_DATAH, 0, 0),
-        (MPERF_SEL, 134, 1),
+        (MPERF_SEL, 141, 1),
         (MPERF_DATA, 0, 0),
         (MPERF_CTL, 1, 1),
         (MPERF_DATAH, 0, 0),
@@ -308,7 +308,7 @@ async def test_random_raw_commit_and_snapshot_histories(dut: Any) -> None:
         address = rng.choice(addresses)
         value, op = 0, 0
         if address == MPERF_SEL:
-            value, op = rng.choice((0, 7, 42, 49, 106, 129, 133, 134, 255)), 1
+            value, op = rng.choice((0, 7, 42, 49, 106, 129, 133, 134, 140, 141, 255)), 1
         elif address == MPERF_CTL:
             value, op = rng.randrange(4), 1
         elif address == 0x340:
@@ -497,6 +497,55 @@ async def test_hpm_cache_refill_event_selectors(dut: Any) -> None:
         assert await s.access(MIP) & LCOF
         await s.access(MIP, LCOF, 3)
         await s.access(0x320 + counter, 0, 1)
+
+
+@cocotb.test()
+async def test_hpm_profiling_event_codes(dut: Any) -> None:
+    """Codes 0x100 + index count the aggregator's routed profiling pulses."""
+    s = await setup(dut)
+    # Dispatch fire (index 0) on counter 3, L1I access (index 106) on counter 8.
+    codes = ((3, 0x100, "dispatch_event"), (8, 0x100 + 106, "cache_access"))
+    for counter, code, _ in codes:
+        await s.access(0x320 + counter, code, 1)
+        assert await s.access(0x320 + counter) == code
+        await s.access(0xB00 + counter, 0, 1)
+    # Each pulse adds one per cycle to its own counter only, after the
+    # source's increment register, the aggregator's routing register and the
+    # CSR stage; drain those before reading.
+    for k, (counter, _, name) in enumerate(codes):
+        await s.idle(5 + k, **{name: 1})
+        await s.idle(6, **{name: 0})
+        for j, (other, _, _) in enumerate(codes):
+            assert await s.access(0xB00 + other) == (5 + j if j <= k else 0), (k, other)
+    # MINH stops the count in M-mode; OF wraps like the fixed events.
+    await s.access(0x323, MINH | 0x100, 1)
+    await s.access(0xB03, 0, 1)
+    await s.idle(4, dispatch_event=1)
+    await s.idle(6, dispatch_event=0)
+    assert await s.access(0xB03) == 0
+    await s.access(0x323, 0x100, 1)
+    await s.access(0xB03, MASK64 - 1, 1)
+    await s.idle(2, dispatch_event=1)
+    await s.idle(6, dispatch_event=0)
+    assert await s.access(0xB03) == 0
+    assert await s.access(0x323) == OF | 0x100
+    assert await s.access(MIP) & LCOF
+    await s.access(MIP, LCOF, 3)
+    # Non-selectable codes (a sum, the multi-increment L1D access, reserved,
+    # an unrouted L2 event, past the last index) select zero.
+    for code in (
+        0x100 + 67,
+        0x100 + 110,
+        0x100 + 12,
+        0x100 + 137,
+        0x100 + 141,
+        0x1FF,
+        0x200,
+    ):
+        await s.access(0x323, code, 1)
+        assert await s.access(0x323) == 0, hex(code)
+    await s.access(0x323, 0, 1)
+    await s.access(0x328, 0, 1)
 
 
 @cocotb.test()

@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_vector_bmc]": {
+    "seconds": 5473,
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 2596.12,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

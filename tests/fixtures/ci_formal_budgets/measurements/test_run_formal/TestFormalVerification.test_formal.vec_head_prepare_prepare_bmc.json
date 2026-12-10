@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_prepare_prepare_bmc]": {
+    "seconds": 1560.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 649.59,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

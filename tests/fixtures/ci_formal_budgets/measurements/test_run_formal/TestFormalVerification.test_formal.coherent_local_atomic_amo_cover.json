@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_amo_cover]": {
+    "seconds": 635.33,
+    "source": "local-complete-reader"
+  }
+}

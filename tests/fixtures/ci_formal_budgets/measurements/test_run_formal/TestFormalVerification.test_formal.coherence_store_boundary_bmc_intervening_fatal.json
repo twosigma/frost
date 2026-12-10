@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_intervening_fatal]": {
+    "seconds": 238.19,
+    "source": "ci-46807564232",
+    "parallel_workers": 4,
+    "observations": [
+      {
+        "seconds": 238.19,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 221.78,
+        "source": "local-parallel-4cpu",
+        "parallel_workers": 4
+      }
+    ]
+  }
+}

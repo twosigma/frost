@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[async_fifo_limit_bmc]": {
+    "seconds": 114.23,
+    "source": "ci-46098319719"
+  }
+}

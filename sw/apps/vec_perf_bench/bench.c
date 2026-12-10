@@ -1,0 +1,135 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+#define VT_TRAP_EXTERN
+
+
+#include "bench.h"
+#include "vec_test.h"
+
+static unsigned pair_id;
+static unsigned failures;
+static uint8_t reference[4096] __attribute__((aligned(64)));
+
+static inline uint64_t cycles(void)
+{
+    uint64_t value;
+    __asm__ volatile("csrr %0, cycle" : "=r"(value)::"memory");
+    return value;
+}
+
+static inline void marker(unsigned value)
+{
+    __asm__ volatile("csrw sscratch, %0" ::"r"((unsigned long) value) : "memory");
+}
+
+static inline void drain(void)
+{
+    __asm__ volatile("fence rw,rw" ::: "memory");
+}
+
+static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
+{
+    /* Run iteration 0 untimed at the shared indirect call site to warm caches
+     * and target prediction and gauge kernel length. Scale additional
+     * untimed warmups for short kernels so 128-bit branch history comes from
+     * the kernel itself, then take the minimum of timed repetitions. */
+    uint64_t best = ~0ULL;
+    unsigned warmups = 2U;
+    unsigned total = 3U;
+
+    for (unsigned i = 0; i < total; i++) {
+        /* Branchless marker selection avoids flipping a conditional branch on
+         * the warmup-to-timed boundary immediately before reading cycle. */
+        uint32_t cold = (uint32_t) (i - warmups) >> 31;
+        unsigned active = (cold - 1U) & id;
+        drain();
+        marker(active);
+        uint64_t begin = cycles();
+        fn();
+        drain();
+        uint64_t end = cycles();
+        marker(0);
+        uint64_t elapsed = end - begin;
+        if (i == 0) {
+            warmups = elapsed < 128U    ? 24U
+                      : elapsed < 256U  ? 12U
+                      : elapsed < 512U  ? 6U
+                      : elapsed < 1024U ? 3U
+                      : elapsed < 2048U ? 2U
+                                        : 1U;
+            unsigned samples = elapsed < 1024U ? 2U : 1U;
+            total = warmups + samples;
+        } else if (i >= warmups && elapsed < best) {
+            best = elapsed;
+        }
+    }
+    return best;
+}
+
+void bench_pair(
+    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+{
+    unsigned id = ++pair_id;
+    if (!bytes || bytes > sizeof reference) {
+        failures++;
+        return;
+    }
+    uint64_t sc = measure(scalar, 2 * id);
+    memcpy(reference, output, bytes);
+    /* Poison the destination so a missing vector write is observable. */
+    memset(output, 0xa5, bytes);
+    uint64_t vc = measure(vector, 2 * id + 1);
+    int correct = 1;
+    if (tolerance == 0.0f) {
+        correct = memcmp(output, reference, bytes) == 0;
+    } else {
+        const float *got = output;
+        const float *want = (const float *) reference;
+        for (size_t i = 0; i < bytes / sizeof(float); i++) {
+            float error = __builtin_fabsf(got[i] - want[i]);
+            correct &= error <= tolerance * (1.0f + __builtin_fabsf(want[i]));
+        }
+    }
+    failures += !correct;
+    vt_puts("PAIR ");
+    vt_puts(name);
+    vt_puts(" vlen=");
+    vt_dec(vt_vlenb() * 8);
+    vt_puts(" scalar=");
+    vt_dec(sc);
+    vt_puts(" vector=");
+    vt_dec(vc);
+    vt_puts(" ratio=");
+    uint64_t milli = (vc * 1000 + sc / 2) / sc;
+    vt_dec(milli / 1000);
+    vt_putc('.');
+    vt_putc((char) ('0' + milli / 100 % 10));
+    vt_putc((char) ('0' + milli / 10 % 10));
+    vt_putc((char) ('0' + milli % 10));
+    vt_puts(" id=");
+    vt_dec(id);
+    vt_puts(correct ? " OK\r\n" : " FAIL\r\n");
+}
+
+unsigned bench_failures(void)
+{
+    return failures;
+}
+
+__asm__(".globl vperf_measure\n.set vperf_measure, measure\n"
+        ".globl vperf_pair_id\n.set vperf_pair_id, pair_id\n"
+        ".globl vperf_failures\n.set vperf_failures, failures\n"
+        ".globl vperf_reference\n.set vperf_reference, reference\n");

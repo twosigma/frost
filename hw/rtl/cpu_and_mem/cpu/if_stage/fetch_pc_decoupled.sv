@@ -19,7 +19,8 @@
  *
  * Drives the live fetch PC (o_pc), dedicated predictor lookup copies
  * (o_pc_tage_lookup, o_pc_even_btb_idx, o_pc_even_dir_idx), tagged path-history
- * events, and registered provider retarget pulses.
+ * events, and registered provider retarget pulses (including
+ * o_fetch_xret_retarget for xRET arm-1 redirects).
  *
  * Next-PC priority uses fixed arm positions so testbench
  * and RVFI observers see uniform redirect encodings:
@@ -31,7 +32,9 @@
  *   arm 6: keep PC when neither F0 launch nor collapsed accept fires
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
- *   arm 13: sequential next 64-bit window ({o_pc[XLEN-1:2] + 2, 2'b00})
+ *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
+ *           the last word of a FETCH_LINE_BYTES line when entry protection allows,
+ *           so subsequent windows realign to 8 bytes
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
  */
@@ -39,7 +42,9 @@ module fetch_pc_decoupled #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned BTB_INDEX_BITS = 8,
     parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits,
-    parameter bit PRECOMPUTED_RESTEER_DIR = 1'b0
+    parameter bit PRECOMPUTED_RESTEER_DIR = 1'b0,
+    // Fetch line size at which sequential windows realign (the providers' line).
+    parameter int unsigned FETCH_LINE_BYTES = 32
 ) (
     input logic i_clk,
     input logic [XLEN-1:0] i_boot_addr = '0,
@@ -67,6 +72,10 @@ module fetch_pc_decoupled #(
     input logic [    XLEN-1:0] i_f1_resteer_target,
     input logic [BIM_BITS-3:0] i_f1_resteer_even_dir_idx = '0,
 
+    input logic i_early_entry_protect = 1'b0,
+    input logic i_f0_entry_protect = 1'b0,
+    input logic i_ex_redirect_protect = 1'b0,
+    input logic i_pd_redirect_protect = 1'b0,
     input logic i_f0_launch,
     input logic i_f1_collapsed_accept,
 
@@ -84,6 +93,8 @@ module fetch_pc_decoupled #(
 
     // Registered fetch PC and dedicated lookup address copies
     output logic [XLEN-1:0] o_pc,
+    // Entry policy can retain a complete first line before realignment.
+    output logic o_realign_allowed,
     output logic [riscv_pkg::TageLookupHiBit:2] o_pc_tage_lookup,
     output logic [BTB_INDEX_BITS-2:0] o_pc_even_btb_idx,
     output logic [BIM_BITS-3:0] o_pc_even_dir_idx,
@@ -97,9 +108,12 @@ module fetch_pc_decoupled #(
     output logic       o_tage_hist_push,
     output logic [4:1] o_tage_hist_restore_arm,
 
-    // Registered provider retarget pulses (set after arms 1..5)
+    // Registered provider retarget pulses (arms 1..5; cached retarget also
+    // fires when a collapsed-lead transfer clears realignment onto a boundary;
+    // xRET retarget fires only on an xRET arm-1 redirect)
     output logic o_fetch_redirect,
     output logic o_fetch_cached_retarget,
+    output logic o_fetch_xret_retarget,
 
     // Observation arms for testbench and RVFI redirect classification
     output logic [riscv_pkg::PcNextArms-1:0] o_npc_sel,
@@ -116,8 +130,16 @@ module fetch_pc_decoupled #(
   (* keep = "true", max_fanout = 48 *) logic [EvenBtbBits-1:0] pc_even_btb_idx_q;
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
+  // Preserve complete windows through the first line of a protected control-flow
+  // run. Subsequent sequential crossings use word 0 only and step +4 from
+  // the last word, making the stream 8-byte aligned. Ordinary windows step
+  // +8. The run state holds across a stalled request and resets on redirects
+  // and predicted transfers, including a transfer back to the same PC.
+  localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
+  logic pc_short_window;
+  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) && o_realign_allowed;
   logic [XLEN-1:0] seq_next_pc;
-  assign seq_next_pc = {pc_q[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
+  assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 
   logic trap_or_mret;
   assign trap_or_mret = i_trap_taken || i_mret_taken;
@@ -188,8 +210,10 @@ module fetch_pc_decoupled #(
   assign arm5_dir = PRECOMPUTED_RESTEER_DIR ? i_f1_resteer_even_dir_idx : calc_even_dir(
       i_f1_resteer_target
   );
-  // seq_next_pc adds 8 bytes (bit 3 += 1, bit 2 unchanged).
-  assign arm13_dir = pc_even_dir_idx_q + EvenDirBits'(1);
+  // seq_next_pc adds 8 bytes (bit 3 += 1, bit 2 unchanged), so the even index
+  // steps by one. A short window (bit 2 set) lands on the even word its even
+  // index already names, so the index holds.
+  assign arm13_dir = pc_even_dir_idx_q + EvenDirBits'(!pc_short_window);
 
   // Two-level carry-lookahead increment for PD's late redirect target so the
   // even-bank index never ripples through four serial LUT2 stages.
@@ -209,41 +233,65 @@ module fetch_pc_decoupled #(
     end
   endgenerate
 
-  // Resolve early arms (traps, fence, EX branch, F1 resteer, spanning target,
-  // collapsed-lead target, and sequential next window) in parallel with both
-  // late targets (PD redirect and live F0 BTB) so only one 3:1 LUT5 sits
-  // behind i_pd_redirect_target and i_btb_target.
-  logic [XLEN-1:0] early_next_pc_comb;
-  logic [EvenDirBits-1:0] early_even_dir_comb;
+  // Resolve early arms in groups. Backend recovery and the sequential target
+  // are independent of F1 validation. The last group combines spanning and
+  // collapsed targets with the already selected recovery/resteer target.
+  // PD redirect and live F0 BTB retain the final 3:1 selection below. The
+  // entry-policy realignment bit follows the same grouping.
+  (* keep = "true" *) logic backend_recovery;
+  assign backend_recovery = trap_or_mret || i_fence_i_flush || i_branch_taken;
+  (* keep = "true" *) logic [XLEN-1:0] recovery_or_seq_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_seq_dir;
+  logic recovery_or_seq_realign;
   always_comb begin
     if (trap_or_mret) begin
-      early_next_pc_comb  = i_trap_target;
-      early_even_dir_comb = arm1_dir;
+      recovery_or_seq_pc      = i_trap_target;
+      recovery_or_seq_dir     = arm1_dir;
+      recovery_or_seq_realign = 1'b1;
     end else if (i_fence_i_flush) begin
-      early_next_pc_comb  = i_fence_i_target;
-      early_even_dir_comb = arm2_dir;
+      recovery_or_seq_pc      = i_fence_i_target;
+      recovery_or_seq_dir     = arm2_dir;
+      recovery_or_seq_realign = 1'b1;
     end else if (i_branch_taken) begin
-      early_next_pc_comb  = i_branch_target;
-      early_even_dir_comb = arm3_dir;
-    end else if (i_f1_resteer) begin
-      early_next_pc_comb  = i_f1_resteer_target;
-      early_even_dir_comb = arm5_dir;
-    end else if (i_span_btb_fire) begin
-      early_next_pc_comb  = i_span_btb_target;
-      early_even_dir_comb = i_span_btb_even_dir_idx;
-    end else if (i_f1_collapsed_accept && i_collapsed_btb_taken) begin
-      early_next_pc_comb  = i_collapsed_btb_target;
-      early_even_dir_comb = i_collapsed_btb_even_dir_idx;
+      recovery_or_seq_pc      = i_branch_target;
+      recovery_or_seq_dir     = arm3_dir;
+      recovery_or_seq_realign = !i_ex_redirect_protect;
     end else begin
-      early_next_pc_comb  = seq_next_pc;
-      early_even_dir_comb = arm13_dir;
+      recovery_or_seq_pc = seq_next_pc;
+      recovery_or_seq_dir = arm13_dir;
+      recovery_or_seq_realign =
+          (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
+          1'b1 : o_realign_allowed;
     end
   end
 
+  (* keep = "true" *) logic [XLEN-1:0] recovery_or_resteer_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_resteer_dir;
+  assign recovery_or_resteer_pc = !backend_recovery && i_f1_resteer ?
+      i_f1_resteer_target : recovery_or_seq_pc;
+  assign recovery_or_resteer_dir = !backend_recovery && i_f1_resteer ?
+      arm5_dir : recovery_or_seq_dir;
+  (* keep = "true" *)logic early_recovery;
+  (* keep = "true" *)logic collapsed_taken;
+  assign early_recovery  = backend_recovery || i_f1_resteer;
+  assign collapsed_taken = i_f1_collapsed_accept && i_collapsed_btb_taken;
+
+  logic [XLEN-1:0] early_next_pc_comb;
+  logic [EvenDirBits-1:0] early_even_dir_comb;
+  assign early_next_pc_comb = !early_recovery && i_span_btb_fire ? i_span_btb_target :
+      !early_recovery && collapsed_taken ? i_collapsed_btb_target : recovery_or_resteer_pc;
+  assign early_even_dir_comb = !early_recovery && i_span_btb_fire ? i_span_btb_even_dir_idx :
+      !early_recovery && collapsed_taken ? i_collapsed_btb_even_dir_idx : recovery_or_resteer_dir;
+  logic early_next_realign_comb;
+  assign early_next_realign_comb = !early_recovery && (i_span_btb_fire || collapsed_taken) ?
+      !i_early_entry_protect : (!backend_recovery && i_f1_resteer ? 1'b0 : recovery_or_seq_realign);
+
   (* keep = "true" *) logic [XLEN-1:0] early_next_pc;
   (* keep = "true" *) logic [EvenDirBits-1:0] early_even_dir;
-  assign early_next_pc  = early_next_pc_comb;
-  assign early_even_dir = early_even_dir_comb;
+  (* keep = "true" *) logic early_next_realign;
+  assign early_next_pc      = early_next_pc_comb;
+  assign early_even_dir     = early_even_dir_comb;
+  assign early_next_realign = early_next_realign_comb;
 
   logic f0_btb_qual;
   (* max_fanout = 24 *)logic use_pd_redir;
@@ -255,10 +303,13 @@ module fetch_pc_decoupled #(
 
   logic [XLEN-1:0] next_pc_load;
   logic [EvenDirBits-1:0] next_even_dir_idx;
+  logic next_realign_load;
   assign next_pc_load = use_pd_redir ? i_pd_redirect_target :
                         use_f0_btb   ? i_btb_target : early_next_pc;
   assign next_even_dir_idx = use_pd_redir ? arm4_dir :
                              use_f0_btb   ? i_btb_even_dir_idx : early_even_dir;
+  assign next_realign_load = use_pd_redir ? !i_pd_redirect_protect :
+                             use_f0_btb   ? !i_f0_entry_protect : early_next_realign;
 
   assign next_pc = pc_update_en ? next_pc_load : pc_q;
 
@@ -276,9 +327,21 @@ module fetch_pc_decoupled #(
   assign boot_even_btb_idx = i_boot_addr[BTB_INDEX_BITS+1:3] + EvenBtbBits'(i_boot_addr[2]);
   assign boot_even_dir_idx = i_boot_addr[BIM_BITS:3] + EvenDirBits'(i_boot_addr[2]);
 
+  // A collapsed-lead predicted transfer onto a fetch-line boundary clears
+  // o_realign_allowed without an F1 request in flight; pulse cached retarget
+  // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
+  // Evaluated purely from registered collapsed/spanning metadata, off live BTB.
+  logic collapsed_boundary_retarget;
+  assign collapsed_boundary_retarget = f0_step_qual && i_f1_collapsed_accept &&
+      o_realign_allowed && i_early_entry_protect &&
+      ((i_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
+       (!i_span_btb_fire && i_collapsed_btb_taken &&
+        (&i_collapsed_btb_target[LineOffsetBits-1:2])));
+
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
       pc_q                    <= i_boot_addr;
+      o_realign_allowed       <= 1'b1;
       pc_tage_lookup_q        <= i_boot_addr[riscv_pkg::TageLookupHiBit:2];
       pc_even_btb_idx_q       <= boot_even_btb_idx;
       pc_even_dir_idx_q       <= boot_even_dir_idx;
@@ -286,17 +349,25 @@ module fetch_pc_decoupled #(
       o_tage_hist_restore_arm <= '0;
       o_fetch_redirect        <= 1'b0;
       o_fetch_cached_retarget <= 1'b0;
+      o_fetch_xret_retarget   <= 1'b0;
     end else begin
       if (pc_update_en) begin
         pc_q              <= next_pc_load;
+        o_realign_allowed <= next_realign_load;
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;
+      end else if (i_any_redirect) begin
+        // An unrelated flush or stalled redirect clears any in-flight F1
+        // request without pulsing o_fetch_cached_retarget; drop boundary
+        // protection too so no held short ask is re-armed as complete.
+        o_realign_allowed <= 1'b1;
       end
       o_tage_hist_push        <= pc_update_en && (npc_sel[7] || npc_sel[8]);
       o_tage_hist_restore_arm <= {4{pc_update_en}} & npc_sel[4:1];
       o_fetch_redirect        <= |npc_sel[5:1];
-      o_fetch_cached_retarget <= |npc_sel[5:1];
+      o_fetch_cached_retarget <= (|npc_sel[5:1]) || collapsed_boundary_retarget;
+      o_fetch_xret_retarget   <= i_mret_taken && !i_trap_taken;
     end
   end
 

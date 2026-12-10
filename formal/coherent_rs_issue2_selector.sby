@@ -4,6 +4,8 @@ coh_rs_issue2_16_prove
 coh_rs_issue2_5_prove d5
 coh_rs_issue2_2_prove d2
 coh_rs_issue2_3_prove d3
+coh_rs_issue2_8_lower_prove d8 lower
+coh_rs_issue2_16_lower_prove lower
 
 [options]
 mode prove
@@ -19,6 +21,7 @@ d8: chparam -set DEPTH 8 coherent_rs_issue2_selector
 d5: chparam -set DEPTH 5 coherent_rs_issue2_selector
 d2: chparam -set DEPTH 2 coherent_rs_issue2_selector
 d3: chparam -set DEPTH 3 coherent_rs_issue2_selector
+lower: chparam -set LOWER_READY 1 coherent_rs_issue2_selector
 hierarchy -top coherent_rs_issue2_selector
 script free_undefined.ys
 prep -flatten -top coherent_rs_issue2_selector

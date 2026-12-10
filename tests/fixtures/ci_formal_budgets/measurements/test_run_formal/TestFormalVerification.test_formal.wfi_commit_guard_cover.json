@@ -1,0 +1,32 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_cover]": {
+    "seconds": 40.0,
+    "source": "local-vector-forwarding",
+    "previous_measurements": [
+      {
+        "seconds": 11.02,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 16.36,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 30.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 36.28,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 284160000
+      },
+      {
+        "seconds": 33.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 287490048,
+        "as_run_allowance_seconds": 120,
+        "run": "v1-formal-010"
+      }
+    ]
+  }
+}

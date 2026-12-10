@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_array_reply4_prove]": {
+    "seconds": 6.74,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 345468928,
+    "observations": [
+      {
+        "seconds": 3.06,
+        "source": "ci-46098319719"
+      }
+    ]
+  }
+}

@@ -23,6 +23,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 600
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # Each planted bug, the text it replaces in vec_vmu.sv and the safety
@@ -30,8 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {
     # A later load may share the destination group of a live load.
     "register_order": (
-        "cmd_conflict = |(cmd_reg_mask & o_load_mask);",
-        "cmd_conflict = 1'b0;",
+        "((Fwd && cmd_fwd_q) ? serial_load_mask : o_load_mask)",
+        "((Fwd && cmd_fwd_q) ? serial_load_mask : 32'd0)",
         ("p_loads_disjoint",),
     ),
     # Both contexts may complete on one edge, losing one completion.
@@ -72,7 +74,7 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     proof = stage_proof(ROOT / "formal/vec_vmu_ctx.sby", ROOT, tmp_path)
     # The bit-level engine finds each bug within the task's bound and writes
     # its trace through the SMT witness conversion.
-    assert proof.read_text(encoding="utf-8").count("ctx_bmc: abc bmc3") == 1
+    assert proof.read_text(encoding="utf-8").count("bmc: abc bmc3") == 1
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
     text = source.read_text(encoding="utf-8")
     old, new, properties = MUTATIONS[bug]
@@ -85,7 +87,7 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=600,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

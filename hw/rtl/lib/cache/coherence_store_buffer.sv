@@ -57,7 +57,7 @@ module coherence_store_buffer #(
     output logic o_ready,
     output logic o_done,
     output logic o_combined,
-    output logic [2:0] o_count,
+    (* max_fanout = 24 *) output logic [2:0] o_count,
     output logic [1:0] o_head,
     output logic [3:0] o_valid,
     output logic [3:0] o_sealed,
@@ -520,5 +520,35 @@ module coherence_store_buffer #(
       p_maint_owned_store_no_acquire :
       assert (!i_acquire && !(i_pop && i_seal && i_seal_index == o_head));
     end
+`endif
+`ifdef STORE_BUFFER_STATE_LEMMAS
+  // Observe invalid occupancy changes without restricting any input.
+  logic f_state_seen_q = 1'b0;
+  logic f_state_bad_q = 1'b0;
+  logic f_state_valid;
+  always_comb begin
+    f_state_valid = 1'b1;
+    for (int age = 0; age < 4; age++)
+    if (o_valid[2'(o_head+2'(age))] != (age < o_count)) f_state_valid = 1'b0;
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_state_seen_q <= 1'b1;
+      f_state_bad_q  <= 1'b0;
+    end else begin
+      if ((i_pop && o_count == 0) || ((allocate || o_twin_alloc) && o_count == 4 && !i_pop))
+        f_state_bad_q <= 1'b1;
+    end
+    if (f_state_seen_q && !i_rst) begin
+      p_buffer_state_next : assert (next_q == 2'(o_head + 2'(o_count)));
+      if (!f_state_bad_q) begin
+        p_buffer_state_count : assert (o_count <= 4);
+        p_buffer_state_valid : assert (f_state_valid);
+      end
+`ifdef STORE_BUFFER_STATE_COVER
+      cover (!f_state_bad_q && o_count == 4);
+`endif
+    end
+  end
 `endif
 endmodule

@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_uncached_seg_bmc]": {
+    "seconds": 337.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 129.6,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 224.13,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

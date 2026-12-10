@@ -21,6 +21,11 @@
  * its previous snapshot so software can read both ends of a timed region.
  * Capture occurs one cycle after the trigger; selector and read data are
  * registered. See README.md, "CSR interface" and "Numbering contract".
+ *
+ * It also routes one per-cycle event pulse to each HPM counter 3..10: the
+ * registered increment of the profiling counter that the counter's mhpmevent
+ * names (riscv_pkg::MhpmeventPerfBase + index), registered once more here.
+ * See README.md, "Profiling events on the HPM counters".
  */
 
 module perf_counter_aggregator #(
@@ -71,12 +76,19 @@ module perf_counter_aggregator #(
     output logic [ 7:0] o_wrapper_perf_counter_select,
     output logic [63:0] o_perf_counter_data_q,
     output logic [31:0] o_perf_counter_csr_half_q,
-    output logic [31:0] o_perf_counter_count
+    output logic [31:0] o_perf_counter_count,
+
+    // HPM routing: the back-end counters' event pulses, each HPM counter's
+    // profiling index from csr_file, and the selected pulse per counter,
+    // registered (element k serves mhpmcounter k+3).
+    input  logic [                         63:0]      i_wrapper_perf_event_pulse_q = '0,
+    input  logic [riscv_pkg::HpmCounterLast-3:0][7:0] i_hpm_perf_event_select = '0,
+    output logic [riscv_pkg::HpmCounterLast-3:0]      o_hpm_perf_event_q
 );
 
   localparam int unsigned PerfTopCounterCount = 42;
   localparam int unsigned PerfWrapperCounterCount = 64;
-  localparam int unsigned PerfCacheCounterCount = 28;
+  localparam int unsigned PerfCacheCounterCount = 35;
   localparam int unsigned PerfWrapperBase = PerfTopCounterCount;
   // Global indices are a software interface; append counters without
   // renumbering (README.md, "Numbering contract").
@@ -170,27 +182,35 @@ module perf_counter_aggregator #(
   localparam int unsigned PerfCacheSelBits = $clog2(PerfCacheCounterCount);
 
   // --- Port aliases.
-  riscv_pkg::reorder_buffer_alloc_req_t        rob_alloc_req;
-  logic                                        dispatch_fire_2;
-  riscv_pkg::if_width_events_t                 if_width_events;
-  logic                                        mem_rs_two_ready_one_issued;
-  logic                                        cdb_oversubscribed;
-  riscv_pkg::dispatch_status_t                 dispatch_status;
-  riscv_pkg::reorder_buffer_commit_t           rob_commit_comb;
-  logic                                        flush_pipeline;
-  logic                                 [ 1:0] post_flush_holdoff_q;
-  logic                                        csr_in_flight;
-  logic                                        csr_wb_pending;
-  logic                                        serializing_alloc_fire;
-  logic                                        front_end_cf_serialize_stall;
-  logic                                        rob_empty;
-  logic                                        disable_branch_prediction_ooo;
-  logic                                        prediction_fence_branch;
-  logic                                        prediction_fence_jal;
-  logic                                        prediction_fence_indirect;
-  logic                                 [ 7:0] perf_counter_select;
-  logic                                        perf_snapshot_capture;
-  logic                                 [63:0] wrapper_perf_counter_data;
+  riscv_pkg::reorder_buffer_alloc_req_t rob_alloc_req;
+  localparam int unsigned PerfCacheL2WbSentCyclesSum = 28;
+  localparam int unsigned PerfCacheL2WbValidCyclesSum = 29;
+  localparam int unsigned PerfCacheL2WbFrozenCyclesSum = 30;
+  localparam int unsigned PerfCacheL2WbAlloc = 31;
+  localparam int unsigned PerfCacheL2PrefetchDeclinedWb = 32;
+  localparam int unsigned PerfCacheL2PrefetchPauseCycles = 33;
+  localparam int unsigned PerfCacheL2DmaAccepted = 34;
+
+  logic                                     dispatch_fire_2;
+  riscv_pkg::if_width_events_t              if_width_events;
+  logic                                     mem_rs_two_ready_one_issued;
+  logic                                     cdb_oversubscribed;
+  riscv_pkg::dispatch_status_t              dispatch_status;
+  riscv_pkg::reorder_buffer_commit_t        rob_commit_comb;
+  logic                                     flush_pipeline;
+  logic                              [ 1:0] post_flush_holdoff_q;
+  logic                                     csr_in_flight;
+  logic                                     csr_wb_pending;
+  logic                                     serializing_alloc_fire;
+  logic                                     front_end_cf_serialize_stall;
+  logic                                     rob_empty;
+  logic                                     disable_branch_prediction_ooo;
+  logic                                     prediction_fence_branch;
+  logic                                     prediction_fence_jal;
+  logic                                     prediction_fence_indirect;
+  logic                              [ 7:0] perf_counter_select;
+  logic                                     perf_snapshot_capture;
+  logic                              [63:0] wrapper_perf_counter_data;
   assign rob_alloc_req                 = i_rob_alloc_req;
   assign dispatch_fire_2               = i_dispatch_fire_2;
   assign if_width_events               = i_if_width_events;
@@ -420,6 +440,20 @@ module perf_counter_aggregator #(
     perf_cache_inc[PerfCacheL2WriteReadWaitCycles] = {
       {63{1'b0}}, i_cache_perf_events.hierarchy.l2_write.write_read_waiting
     };
+    perf_cache_inc[PerfCacheL2WbSentCyclesSum] =
+        64'(i_cache_perf_events.hierarchy.l2_write.wb_sent);
+    perf_cache_inc[PerfCacheL2WbValidCyclesSum] =
+        64'(i_cache_perf_events.hierarchy.l2_write.wb_valid);
+    perf_cache_inc[PerfCacheL2WbFrozenCyclesSum] =
+        64'(i_cache_perf_events.hierarchy.l2_write.wb_frozen);
+    perf_cache_inc[PerfCacheL2WbAlloc] = 64'(i_cache_perf_events.hierarchy.l2_write.wb_alloc);
+    perf_cache_inc[PerfCacheL2PrefetchDeclinedWb] =
+        64'(i_cache_perf_events.hierarchy.l2_write.prefetch_declined_wb);
+    perf_cache_inc[PerfCacheL2PrefetchPauseCycles] =
+        64'(i_cache_perf_events.hierarchy.l2_write.prefetch_pause);
+    perf_cache_inc[PerfCacheL2DmaAccepted] =
+        64'(i_cache_perf_events.hierarchy.l2_write.dma_accepted);
+
   end
 
   always_ff @(posedge i_clk) begin
@@ -526,6 +560,38 @@ module perf_counter_aggregator #(
     end
   end else begin : gen_no_csr_half
     assign o_perf_counter_csr_half_q = '0;
+  end
+
+  // HPM routing. Each pulse is bit 0 of a counter's registered increment;
+  // only the events that add 0 or 1 per cycle are routed, and the others
+  // (sums, multi-increment L1D counts, reserved) stay zero. The one-bit
+  // select per HPM counter registers here, and csr_file stages the pulse
+  // once more, so an HPM counter adds each event two cycles after the
+  // profiling counter does; region totals agree.
+  localparam int unsigned NumHpmPerf = riscv_pkg::HpmCounterLast - 2;
+  logic [255:0] perf_event_pulse;
+  always_comb begin
+    perf_event_pulse = '0;
+    for (int i = 0; i < PerfTopCounterCount; i++) begin
+      perf_event_pulse[i] = perf_top_inc_q[i][0];
+    end
+    for (int i = 0; i < PerfWrapperCounterCount; i++) begin
+      perf_event_pulse[PerfWrapperBase+i] = i_wrapper_perf_event_pulse_q[i];
+    end
+    for (int i = 0; i < PerfCacheCounterCount; i++) begin
+      perf_event_pulse[PerfCacheBase+i] = perf_cache_inc_q[i][0];
+    end
+    perf_event_pulse = perf_event_pulse & riscv_pkg::PerfHpmEventSelectable;
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      o_hpm_perf_event_q <= '0;
+    end else begin
+      for (int k = 0; k < int'(NumHpmPerf); k++) begin
+        o_hpm_perf_event_q[k] <= perf_event_pulse[i_hpm_perf_event_select[k]];
+      end
+    end
   end
 
   // --- Output wiring.

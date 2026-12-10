@@ -1,0 +1,19 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc]": {
+    "seconds": 587.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 525537280,
+    "as_run_allowance_seconds": 840,
+    "run": "v1-formal-022",
+    "observations": [
+      {
+        "seconds": 329.77,
+        "source": "local-fetch-queue-redesign"
+      },
+      {
+        "seconds": 491.459,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
+  }
+}

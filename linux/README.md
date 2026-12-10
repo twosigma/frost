@@ -92,7 +92,7 @@ The board and simulation share one physical map.
 | `[0x4003_0000, +4 KiB)` | DMA-coherent NIC, bound by the `frost_net10g` driver ([device-tree binding](buildroot-external/board/frost/frost,net10g.yaml)) |
 | `[0x4400_0000, +4 MiB)` | AIA APLIC with direct and MSI delivery, with M and S domains at `0x4400_0000` and `0x4400_8000`, each 32 KiB and each with one IDC for hart 0. Sources 1 to 5 are the UART, external pin (RJ-45 NIC on VCU118), DMA test engine, QSFP NIC, and memory error unit. OpenSBI delegates all sources to S mode and disables the M-domain node in Linux's DT. |
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
-| `[0x8000_0000, +1 GiB)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3. |
+| `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
 SYSRESET has the same memory contract as debug `ndmreset`: it preserves
 BRAM and DDR storage while discarding dirty cache lines. On the X3 JTAG
@@ -162,12 +162,19 @@ hi/lo/hi loop, and an 8-byte store to `mtimecmp` lands atomically.
 `timebase-frequency` equals the CPU clock: `mtime` counts every core cycle,
 with no divider. (Simulation builds can scale it with the `SIM_TIMER_SPEEDUP`
 parameter.) The packer writes the timebase and the UART's `clock-frequency`
-into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies 322.265625 MHz by
-default, and `FROST_CPU_CLK_HZ` overrides it for divided-clock bitstreams.
+into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies the selected board's
+default CPU clock, and `FROST_CPU_CLK_HZ` overrides it on X3 divided-clock
+builds.
 Because OpenSBI leaves `menvcfg.STCE=1`, the kernel programs its timer
 directly through Sstc (`stimecmp`) instead of an SBI call.
 
 ## Advertised ISA
+
+All configurations advertise `smstateen` and `ssstateen` in both
+`riscv,isa` and `riscv,isa-extensions`, including the default X3 build.
+Smstateen describes the machine controls implemented by FROST; Ssstateen
+is the supervisor component of RVA23S64's Sha aggregate. H and
+Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/cpu/README.md#state-enable-csrs).
 
 The X3 device tree and the opt-in VCU118 vector device tree (`--vector` on
 `frost_boot_image.py` and `load_software.py`, and
@@ -195,7 +202,8 @@ VCU118's 2 GiB DDR map has no uncached alias.
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),
-including Sstc, Smaia, Ssaia, Sscofpmf, Sstvala, Svade, Svinval, Svpbmt and Svvptc, 64-byte
+including Sstc, Smaia, Ssaia, Smstateen, Ssstateen, Sscofpmf, Sstvala, Svade,
+Svinval, Svpbmt and Svvptc, 64-byte
 `riscv,cbom-block-size`, `riscv,cboz-block-size` and `riscv,cbop-block-size`,
 and `mmu-type = "riscv,sv39"`. Userspace uses RV64 ELF and the LP64D
 ABI. The ISA list includes Zihintntl, Zimop, Zcb and Zcmop. Svvptc tells Linux that a PTE changed from invalid to valid becomes
@@ -266,7 +274,7 @@ is an illegal instruction (`mcause` 2, `mtval` the instruction's bits).
 | `mcounteren`, `scounteren` | CY, TM, IR and HPM3..10 occupy bits 10:0; bits 31:11 read zero and ignore writes. Both reset to `0x7ff`. |
 | `mcountinhibit` (0x320) | CY (bit 0), IR (bit 2), and HPM3..10 (bits 10:3) inhibit their counters. TM and bits 31:11 read zero. |
 | `mcycle` (0xB00), `minstret` (0xB02) | Accept full 64-bit M-mode writes |
-| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
+| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); with the profiling counters, every counter also accepts `0x100 + index` (see [Profiling events through perf](#profiling-events-through-perf)); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
 | `mhpmcounter11`-`31`, `mhpmevent11`-`31` | Machine-mode reads return zero and writes are ignored. |
 | `hpmcounter3`-`10` (0xC03-0xC0A) | Read-only aliases, gated by counter enables in S/U modes. |
 | `hpmcounter11`-`31` (0xC0B-0xC1F) | Read-only zero in M-mode; accesses raise illegal instruction on writes or below M-mode (`mcounteren` bits 11..31 are hardwired zero). |
@@ -345,6 +353,41 @@ The cache observer and `cpu_ooo` each register the refill pulse before the
 CSR logic samples it. Privilege filtering uses the hart's mode at that
 sample, including for DMA traffic. A refill caused before a privilege
 transition can therefore count in the mode after the transition.
+
+### Profiling events through perf
+
+A build with the profiling counters (`build.py --perf-counters`,
+`PERF_COUNTERS=1`) also counts its single-pulse profiling events on
+`mhpmcounter3`-`10`: raw selector `0x100 + index`, with the index from the
+[counter reference](../hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/README.md#profiling-events-on-the-hpm-counters),
+on any of the eight counters, with the usual overflow and privilege
+filtering. The DTB's `riscv,raw-event-to-mhpmcounters` maps the whole range
+with one masked entry (`<0x0 0x100 0xffffffff 0xffffff00 0x7f8>`), and the
+generic events map onto them:
+
+| perf event | SBI event | mhpmevent | Counts |
+|---|---|---|---|
+| `stalled-cycles-frontend` | `0x8` | `0x102` | Front-end bubble cycles (profiling index 2) |
+| `stalled-cycles-backend` | `0x9` | `0x101` | Dispatch stall cycles (index 1) |
+| `L1-icache-loads` | `0x10008` | `0x16a` | L1I accesses (index 106) |
+| `LLC-loads` | `0x10010` | `0x172` | L2 accesses (index 114) |
+| `L1-dcache-load-misses` | `0x10001` | `7` | L1D permission misses (counter 7; includes stores) |
+
+FROST's `mvendorid` and `marchid` read zero, so the kernel's perf JSON event
+tables cannot key on them; the events have no names in `perf list`, and
+`perf stat -e r1NN` counts them by code, for example:
+
+```sh
+perf stat -e cycles,instructions,stalled-cycles-frontend,stalled-cycles-backend -- ./app
+perf stat -e r102,r101,r112,r12a,r12e,r16c,r174 -- ./app
+perf stat -a -e r100,r120,r117,r118 -- sleep 5
+```
+
+Named events need a registered `marchid` and a `tools/perf/pmu-events/arch/riscv`
+entry. Without the profiling counters (`PERF_COUNTERS=0`), the `0x100 + index`
+codes and the four generic events mapped to them (`stalled-cycles-frontend`,
+`stalled-cycles-backend`, `L1-icache-loads`, and `LLC-loads`) count zero;
+`L1-dcache-load-misses` uses counter 7's fixed event and counts in every build.
 
 HPM storage and event counting are independent of the optional profiling
 counters. `frost_stress --counters` counts a child process
@@ -492,7 +535,8 @@ is the boot shim for low BRAM, `sw_ddr.{mem,txt}` is the DDR image, and
 DDR image holds OpenSBI, the pinned Debian kernel, and the test initramfs from
 the [Buildroot flow](buildroot-external/README.md).
 
-Linux boots are tested on X3 hardware and under QEMU. RTL simulation covers
+Linux boots are supported on X3 and VCU118 hardware and tested under QEMU.
+RTL simulation covers
 OpenSBI and directed bare-metal tests, but not a full Linux boot. On the
 board, the [hardware regression](../fpga/README.md#hardware-regression) boots
 Debian from its NFS root, and `fpga/linux_boot_soak.py` boots the test image

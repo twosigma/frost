@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_snapshot_coh_snapshot_versions_cover]": {
+    "seconds": 437.3,
+    "source": "recorded-local-fetch-cache-overlap",
+    "observations": [
+      {
+        "seconds": 225.86,
+        "source": "ci-46098319719"
+      }
+    ]
+  }
+}

@@ -335,21 +335,24 @@ def test_ci_scalar_testrig_runs_fp_ext_and_zcb_before_wfi_clean() -> None:
     steps = workflow["jobs"]["test-testrig"]["steps"]
     by_name = {step["name"]: (idx, step) for idx, step in enumerate(steps)}
 
-    fp_idx, fp_step = by_name["Compare FROST with Sail on random scalar FP sequences"]
-    zcb_idx, zcb_step = by_name[
-        "Compare FROST with Sail on random Zcb, Zcmop, Zimop, and Zihintntl sequences"
+    suites_idx, suites_step = by_name[
+        "Compare FROST with Sail on random instruction suites"
     ]
     wfi_idx, _ = by_name["Compare FROST with Sail on directed WFI traces"]
-    assert fp_idx < wfi_idx and zcb_idx < wfi_idx
+    assert suites_idx < wfi_idx
+    assert "!cancelled()" in suites_step["if"]
+    assert "matrix.shard" not in suites_step["if"]
 
-    for step, flag, expected_log in (
-        (fp_step, "--fp-ext", "tests/testrig_logs/fp-ext"),
-        (zcb_step, "--zcb", "tests/testrig_logs/zcb"),
+    tokens = shlex.split(suites_step["run"].replace("\\\n", ""))
+    commands = tokens[tokens.index("--") + 1 :]
+    for flag, expected_log in (
+        ("--fp-ext", "tests/testrig_logs/fp-ext"),
+        ("--zcb", "tests/testrig_logs/zcb"),
     ):
-        assert "!cancelled()" in step["if"]
-        assert "matrix.shard" not in step["if"]
-        tokens = shlex.split(step["run"].replace("\\\n", ""))
-        args = tokens[tokens.index("tests/test_testrig.py") + 1 :]
+        matched = [cmd for cmd in commands if flag in shlex.split(cmd)]
+        assert len(matched) == 1, (flag, commands)
+        cmd_tokens = shlex.split(matched[0])
+        args = cmd_tokens[cmd_tokens.index("tests/test_testrig.py") + 1 :]
         parsed = test_testrig.parse_arguments(args)
         assert getattr(parsed, flag.lstrip("-").replace("-", "_")) >= 50
         assert parsed.continue_on_fail is True

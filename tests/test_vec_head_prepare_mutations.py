@@ -16,12 +16,15 @@
 
 from collections import deque
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
 import pytest
 
 from sby_config import stage_proof
+
+MUTATION_TIMEOUT_S = 300
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +38,13 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     proof = stage_proof(ROOT / "formal/vec_head_prepare.sby", ROOT, tmp_path)
     script = proof.read_text(encoding="utf-8")
     script = script.replace("prepare_bmc: depth 40", "prepare_bmc: depth 25")
-    script = script.replace("prepare_bmc: timeout 1500", "prepare_bmc: timeout 300")
+    script, replaced = re.subn(
+        r"^prepare_bmc: timeout \d+$",
+        "prepare_bmc: timeout 300",
+        script,
+        flags=re.MULTILINE,
+    )
+    assert replaced == 1
     # SMT produces a hierarchical counterexample directly for the mutation.
     script = script.replace("prepare_bmc: abc bmc3", "prepare_bmc: smtbmc boolector")
     proof.write_text(script, encoding="utf-8")
@@ -86,7 +95,7 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=300,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

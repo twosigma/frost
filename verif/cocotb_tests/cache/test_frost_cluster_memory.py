@@ -1,0 +1,677 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Exercise frost_cluster_memory's real D fast path, DMA, line client and prefetcher."""
+
+from collections import deque
+from typing import Any
+
+import cocotb
+from cocotb.triggers import Timer
+
+from cocotb_tests.cache.test_coherence_endpoints import pack
+from cocotb_tests.cache.test_coherence_home import unpack
+
+GET_S = 0
+DMA_READ = 7
+DMA_WRITE = 8
+GRANT_S = 0
+GRANT_DATA = 3
+GRANT_ACK = 4
+
+
+def merge_sector(base_sector: int, wdata: int, mask: int) -> int:
+    """Apply a 32-byte write mask to a 256-bit sector."""
+    result = base_sector
+    for byte in range(32):
+        if (mask >> byte) & 1:
+            shift = 8 * byte
+            result = (result & ~(0xFF << shift)) | ((wdata >> shift & 0xFF) << shift)
+    return result
+
+
+class ClusterMemoryBench:
+    """Drive frost_cluster_memory's hart, line-client, DMA and AXI4 ports."""
+
+    def __init__(self, dut: Any) -> None:
+        """Initialize behavioral AXI memory and protocol queues."""
+        self.dut = dut
+        self.tier = dut.gen_coherent_tier
+        self.p = len(dut.i_coherent_req_addr)
+        self.line = len(dut.i_axi_rdata) // 8
+        self.cycle = 0
+        self.axi_read_delay = 3
+        self.axi_write_delay = 3
+        self.probe_delay = 1
+        self.memory: dict[int, int] = {}
+        self.axi_reads: list[tuple[int, int]] = []
+        self.axi_writes: list[tuple[int, int]] = []
+        self._r_queue: list[tuple[int, int, int]] = []
+        self._b_queue: list[tuple[int, int]] = []
+        self._aw_pending: deque[tuple[int, int]] = deque()
+        self._w_pending: deque[tuple[int, int]] = deque()
+        self._r_replies: list[tuple[int, int]] = []
+        self.hart_grants: deque[tuple[int, ...]] = deque()
+        self.hart_releases: deque[tuple[int, ...]] = deque()
+        self.line_grants: deque[tuple[int, ...]] = deque()
+        self.line_releases: deque[tuple[int, ...]] = deque()
+        self.dma_responses: deque[tuple[int, int, int]] = deque()
+        self.fast_admits: list[tuple[int, int, int]] = []
+        self.d_admits: list[tuple[int, int, int]] = []
+        self.pf_offers: list[tuple[int, int]] = []
+        self.hart_pops: list[int] = []
+        self.auto_complete_hart = True
+        self.auto_complete_line = True
+        self._hart_c_queue: deque[int] = deque()
+        self._line_c_queue: deque[int] = deque()
+
+    def initial_line(self, line_addr: int) -> int:
+        """Return a deterministic 64-byte line image for any line address."""
+        return int.from_bytes(
+            bytes(
+                (((line_addr >> 6) * 13 + i * 29 + 7) & 0xFF) for i in range(self.line)
+            ),
+            "little",
+        )
+
+    def expected_sector(self, addr: int) -> int:
+        """Read a 32-byte sector from the behavioral memory image."""
+        line_addr = addr & -(self.line)
+        data = self.memory.get(line_addr, self.initial_line(line_addr))
+        shift = 8 * (addr - line_addr)
+        return (data >> shift) & ((1 << 256) - 1)
+
+    def get(self, name: str) -> int:
+        """Read a top-level port."""
+        return int(getattr(self.dut, name).value)
+
+    async def set(self, **values: int) -> None:
+        """Drive top-level inputs and let combinational logic settle."""
+        for name, value in values.items():
+            getattr(self.dut, name).value = value
+        await Timer(1, unit="ns")
+
+    def hart_d_packet(
+        self,
+        op: int,
+        addr: int,
+        slot: int = 0,
+        mask: int = 0,
+        wdata: int = 0,
+    ) -> tuple[int, int]:
+        """Build a legal hart demand packet (source 0, class 0, epoch 0)."""
+        q = pack((2, 0), (2, 0), (4, slot), (1, 0))
+        pkt = pack(
+            (4, op),
+            (9, q),
+            (self.p, addr),
+            (5, 0),
+            (3, 3),
+            (32, mask),
+            (1, 0),
+            (1, 0),
+            (1, 0),
+            (256, wdata),
+        )
+        return q, pkt
+
+    def line_d_packet(
+        self,
+        op: int,
+        addr: int,
+        slot: int = 0,
+        mask: int = 0,
+        wdata: int = 0,
+    ) -> tuple[int, int]:
+        """Build a hart line-client demand packet (source 0, class 3, id < 2)."""
+        assert op in (DMA_READ, DMA_WRITE) and 0 <= slot < 2
+        q = pack((2, 0), (2, 3), (4, slot), (1, 0))
+        pkt = pack(
+            (4, op),
+            (9, q),
+            (self.p, addr),
+            (5, 0),
+            (3, 5),
+            (32, mask),
+            (1, 0),
+            (1, 0),
+            (1, 0),
+            (256, wdata),
+        )
+        return q, pkt
+
+    def c_packet(self, grant: tuple[int, ...], written: bool = False) -> int:
+        """Encode a C completion for a received grant."""
+        return pack(
+            (9, grant[1]),
+            (6, grant[2]),
+            (self.p, grant[3]),
+            (2, 2 if grant[5] else 0),
+            (1, int(written)),
+        )
+
+    async def reset(self) -> None:
+        """Reset cluster memory and wait for L2 tag initialization."""
+        for sig in self.dut:
+            if sig._name.startswith("i_"):
+                sig.value = 0
+        await self.set(i_rst=1, i_axi_rst=1)
+        await self.tick(4)
+        await self.set(
+            i_rst=0,
+            i_axi_rst=0,
+            i_axi_arready=1,
+            i_axi_awready=1,
+            i_axi_wready=1,
+            i_coherent_p_ready=1,
+            i_coherent_wa_ready=1,
+            i_coherent_g_ready=1,
+            i_coherent_u_ready=1,
+        )
+        # Wait for L2 tag initialization to complete.
+        for _ in range(128):
+            await self.tick()
+            if int(self.tier.home.array_init_done.value):
+                break
+        assert int(self.tier.home.array_init_done.value)
+
+    async def tick(self, count: int = 1) -> None:
+        """Advance clocks while answering AXI4, probes, and queued completions."""
+        for _ in range(count):
+            r_item = next((x for x in self._r_queue if x[0] <= self.cycle), None)
+            b_item = next((x for x in self._b_queue if x[0] <= self.cycle), None)
+            reply = next((x for x in self._r_replies if x[0] <= self.cycle), None)
+            hart_c = self._hart_c_queue[0] if self._hart_c_queue else None
+            line_c = self._line_c_queue[0] if self._line_c_queue else None
+            await self.set(
+                i_clk=0,
+                i_axi_rvalid=int(r_item is not None),
+                i_axi_rid=r_item[1] if r_item else 0,
+                i_axi_rdata=r_item[2] if r_item else 0,
+                i_axi_rresp=0,
+                i_axi_rlast=int(r_item is not None),
+                i_axi_bvalid=int(b_item is not None),
+                i_axi_bid=b_item[1] if b_item else 0,
+                i_axi_bresp=0,
+                i_coherent_r_valid=int(reply is not None),
+                i_coherent_r=reply[1] if reply else 0,
+                i_coherent_c_valid=int(hart_c is not None),
+                i_coherent_c=hart_c if hart_c is not None else 0,
+                i_line_c_valid=int(line_c is not None),
+                i_line_c=line_c if line_c is not None else 0,
+            )
+
+            # Sample handshakes before rising edge.
+            if r_item is not None and self.get("o_axi_rready"):
+                self._r_queue.remove(r_item)
+            if b_item is not None and self.get("o_axi_bready"):
+                self._b_queue.remove(b_item)
+            if reply is not None and self.get("o_coherent_r_ready"):
+                self._r_replies.remove(reply)
+            if hart_c is not None and self.get("o_coherent_c_ready"):
+                self._hart_c_queue.popleft()
+            if line_c is not None and self.get("o_line_c_ready"):
+                self._line_c_queue.popleft()
+
+            if self.get("o_axi_arvalid") and self.get("i_axi_arready"):
+                arid = self.get("o_axi_arid")
+                araddr = self.get("o_axi_araddr")
+                assert self.get("o_axi_arlen") == 0
+                self.axi_reads.append((self.cycle, araddr))
+                data = self.memory.get(araddr, self.initial_line(araddr))
+                self._r_queue.append((self.cycle + self.axi_read_delay, arid, data))
+
+            if self.get("o_axi_awvalid") and self.get("i_axi_awready"):
+                assert self.get("o_axi_awlen") == 0
+                self._aw_pending.append(
+                    (self.get("o_axi_awid"), self.get("o_axi_awaddr"))
+                )
+            if self.get("o_axi_wvalid") and self.get("i_axi_wready"):
+                assert self.get("o_axi_wlast") == 1
+                self._w_pending.append(
+                    (self.get("o_axi_wdata"), self.get("o_axi_wstrb"))
+                )
+            while self._aw_pending and self._w_pending:
+                awid, awaddr = self._aw_pending.popleft()
+                wdata, wstrb = self._w_pending.popleft()
+                cur = self.memory.get(awaddr, self.initial_line(awaddr))
+                for byte in range(self.line):
+                    if (wstrb >> byte) & 1:
+                        shift = 8 * byte
+                        cur = (cur & ~(0xFF << shift)) | (
+                            (wdata >> shift & 0xFF) << shift
+                        )
+                self.memory[awaddr] = cur
+                self.axi_writes.append((self.cycle, awaddr))
+                self._b_queue.append((self.cycle + self.axi_write_delay, awid))
+
+            if self.get("o_coherent_p_valid") and self.get("i_coherent_p_ready"):
+                p_fields = unpack(
+                    self.get("o_coherent_p"),
+                    (2, 6, 1, self.p, 2, 2, 9, 5, 3),
+                )
+                resp = pack(
+                    (2, 0),
+                    (6, p_fields[1]),
+                    (1, p_fields[2]),
+                    (1, 0),
+                    (self.p, p_fields[3]),
+                    (2, 0),
+                    (1, 1),
+                    (1, 0),
+                    (256, 0),
+                    (1, 0),
+                    (1, 0),
+                    (1, 0),
+                    (1, 0),
+                    (1, 0),
+                )
+                self._r_replies.append((self.cycle + self.probe_delay, resp))
+
+            if self.get("o_coherent_g_valid") and self.get("i_coherent_g_ready"):
+                grant = unpack(self.get("o_coherent_g"), (3, 9, 6, self.p, 256, 1))
+                self.hart_grants.append(grant)
+                if self.auto_complete_hart:
+                    self._hart_c_queue.append(self.c_packet(grant))
+
+            if self.get("o_coherent_u_valid") and self.get("i_coherent_u_ready"):
+                rel = unpack(self.get("o_coherent_u"), (9, 6, self.p))
+                self.hart_releases.append(rel)
+
+            if self.get("o_line_g_valid"):
+                grant = unpack(self.get("o_line_g"), (3, 9, 6, self.p, 256, 1))
+                self.line_grants.append(grant)
+                if self.auto_complete_line:
+                    self._line_c_queue.append(
+                        self.c_packet(grant, written=grant[0] == GRANT_ACK)
+                    )
+
+            if self.get("o_line_u_valid"):
+                rel = unpack(self.get("o_line_u"), (9, 6, self.p))
+                self.line_releases.append(rel)
+
+            if self.get("o_coherent_resp_valid"):
+                self.dma_responses.append(
+                    (
+                        self.get("o_coherent_resp_id"),
+                        self.get("o_coherent_resp_rdata"),
+                        self.get("o_coherent_resp_error"),
+                    )
+                )
+
+            if not self.get("i_rst"):
+                if int(self.tier.home_fast_valid.value) and int(
+                    self.tier.home_fast_ready.value
+                ):
+                    pkt = unpack(
+                        int(self.tier.home_fast_d.value),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                    )
+                    self.fast_admits.append((self.cycle, pkt[0], pkt[2]))
+                if int(self.tier.home_d_valid.value) and int(
+                    self.tier.home_d_ready.value
+                ):
+                    pkt = unpack(
+                        int(self.tier.home_d.value),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                    )
+                    self.d_admits.append((self.cycle, pkt[0], pkt[2]))
+                if int(self.tier.pf_d_valid.value) and int(self.tier.pf_d_ready.value):
+                    pkt = unpack(
+                        int(self.tier.pf_d.value),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                    )
+                    self.pf_offers.append((self.cycle, pkt[2]))
+                if self.get("i_coherent_d_valid") and self.get("o_coherent_d_ready"):
+                    self.hart_pops.append(self.cycle)
+
+            await self.set(i_clk=1)
+            await self.set(i_clk=0)
+            assert not self.get("o_cache_fatal")
+            self.cycle += 1
+
+    async def hart_gets(
+        self, addr: int, slot: int = 0, mask: int = 0, wdata: int = 0
+    ) -> tuple[int, ...]:
+        """Issue one hart GetS, hold until o_coherent_d_ready, and await G and U."""
+        q, pkt = self.hart_d_packet(GET_S, addr, slot=slot, mask=mask, wdata=wdata)
+        await self.set(i_coherent_d_valid=1, i_coherent_d=pkt)
+        for _ in range(200):
+            popped = bool(self.get("o_coherent_d_ready"))
+            await self.tick()
+            if popped:
+                break
+        else:
+            raise AssertionError("hart GetS timed out waiting for o_coherent_d_ready")
+        await self.set(i_coherent_d_valid=0)
+        grant = None
+        for _ in range(400):
+            if self.hart_grants:
+                cand = self.hart_grants.popleft()
+                assert cand[1] == q and cand[3] == addr and cand[5] == 0
+                grant = cand
+                break
+            await self.tick()
+        assert grant is not None, f"hart GetS grant timed out for {addr:#x}"
+        for _ in range(400):
+            if self.hart_releases:
+                rel = self.hart_releases.popleft()
+                assert rel[0] == q and rel[2] == addr
+                break
+            await self.tick()
+        else:
+            raise AssertionError(f"hart GetS release timed out for {addr:#x}")
+        return grant
+
+    async def dma_read(self, addr: int, req_id: int = 0) -> int:
+        """Submit one coherent DMA read and return its 32-byte sector."""
+        await self.set(
+            i_coherent_req_valid=1,
+            i_coherent_req_write=0,
+            i_coherent_req_addr=addr,
+            i_coherent_req_wdata=0,
+            i_coherent_req_wstrb=0,
+            i_coherent_req_id=req_id,
+            i_coherent_req_non_alloc=0,
+        )
+        for _ in range(200):
+            accepted = bool(self.get("o_coherent_req_ready"))
+            await self.tick()
+            if accepted:
+                break
+        else:
+            raise AssertionError("DMA read timed out waiting for ready")
+        await self.set(i_coherent_req_valid=0)
+        for _ in range(400):
+            if self.dma_responses:
+                rid, rdata, err = self.dma_responses.popleft()
+                assert rid == req_id and err == 0
+                return rdata
+            await self.tick()
+        raise AssertionError(f"DMA read response timed out for {addr:#x}")
+
+    async def wait_fills_idle(self) -> None:
+        """Wait until every L2 fill slot is free."""
+        for _ in range(300):
+            if int(self.tier.home.fill_live_q.value) == 0:
+                return
+            await self.tick()
+        raise AssertionError("L2 fills did not return to idle")
+
+
+@cocotb.test()
+async def hart_fast_path_admits_on_presenting_cycle_and_pops_next_cycle(
+    dut: Any,
+) -> None:
+    """Verify an idle cluster admits a hart L2 hit on the fast port in cycle 0 and pops in cycle 1."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    addr = 0x80000000
+    # Warm the line in L2 and wait for fill installation to complete.
+    first = await b.hart_gets(addr, slot=0)
+    assert first[4] == b.expected_sector(addr)
+    await b.wait_fills_idle()
+    await b.tick(4)
+
+    # Drive a resident GetS on the hart link while the cluster is idle.
+    b.fast_admits.clear()
+    b.d_admits.clear()
+    b.hart_pops.clear()
+    q, pkt = b.hart_d_packet(GET_S, addr, slot=1)
+    present_cycle = b.cycle
+    await b.set(i_coherent_d_valid=1, i_coherent_d=pkt)
+    assert int(b.tier.home_fast_valid.value) == 1
+    assert int(b.tier.home_fast_ready.value) == 1
+    assert int(b.tier.home_d_valid.value) == 0
+    assert b.get("o_coherent_d_ready") == 0
+    await b.tick()
+    # Next cycle: fast_taken_q pops the hart link and masks o_fast_valid.
+    assert b.get("o_coherent_d_ready") == 1
+    assert int(b.tier.home_fast_valid.value) == 0
+    await b.tick()
+    await b.set(i_coherent_d_valid=0)
+    assert b.fast_admits == [(present_cycle, GET_S, addr)]
+    assert b.d_admits == []
+    assert b.hart_pops == [present_cycle + 1]
+
+    # Measure grant arrival and verify exact data and release.
+    grant = None
+    grant_cycle = None
+    for _ in range(50):
+        if b.hart_grants:
+            grant = b.hart_grants.popleft()
+            grant_cycle = b.cycle - 1
+            break
+        await b.tick()
+    assert grant is not None and grant_cycle is not None
+    assert grant[0] == GRANT_S and grant[1] == q and grant[3] == addr and grant[5] == 0
+    assert grant[4] == b.expected_sector(addr)
+    # With HOME_FAST_TAG_LAUNCH=1 and FAST_D=1, an idle L2 hit grants in 9 cycles.
+    assert grant_cycle - present_cycle == 9
+    for _ in range(50):
+        if b.hart_releases:
+            rel = b.hart_releases.popleft()
+            assert rel[0] == q and rel[2] == addr
+            break
+        await b.tick()
+    else:
+        raise AssertionError("release timed out")
+
+
+@cocotb.test()
+async def late_write_data_survives_fast_and_registered_d_transitions(dut: Any) -> None:
+    """D_DATA_LATE delivers exact DMA write masks and bytes across fast<->D transitions."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    # Warm four disjoint lines in L2 so every operation below hits in L2.
+    a0 = 0x80000100
+    a1 = 0x80000200
+    b0 = 0x80000300
+    b1 = 0x80000400
+    orig: dict[int, int] = {}
+    for slot, addr in enumerate((a0, a1, b0, b1)):
+        grant = await b.hart_gets(addr, slot=slot)
+        orig[addr] = grant[4]
+        assert grant[4] == b.expected_sector(addr)
+    await b.wait_fills_idle()
+    await b.tick(4)
+
+    # Prepare two distinct masked DMA writes with poison bytes on concurrent hart packets.
+    wdata0 = int.from_bytes(bytes((0xA0 + i) & 0xFF for i in range(32)), "little")
+    mask0 = 0x0F0F_A55A
+    wdata1 = int.from_bytes(bytes((0x50 + i) & 0xFF for i in range(32)), "little")
+    mask1 = 0xF0F0_5AA5
+    poison_data = int.from_bytes(bytes([0xEE] * 32), "little")
+    poison_mask = 0xFFFF_FFFF
+
+    # Enqueue two DMA writes into coherence_dma_ingress so dma_d_valid presents
+    # them back-to-back while hart fast-path demands interleave on adjacent cycles.
+    pending_hart = deque(
+        [
+            b.hart_d_packet(GET_S, b0, slot=0, mask=poison_mask, wdata=poison_data),
+            b.hart_d_packet(GET_S, b1, slot=1, mask=poison_mask, wdata=poison_data),
+        ]
+    )
+    _, cur_pkt = pending_hart.popleft()
+    await b.set(i_coherent_d_valid=1, i_coherent_d=cur_pkt)
+    for req_id, (addr, wdata, mask) in enumerate(
+        ((a0, wdata0, mask0), (a1, wdata1, mask1))
+    ):
+        await b.set(
+            i_coherent_req_valid=1,
+            i_coherent_req_write=1,
+            i_coherent_req_addr=addr,
+            i_coherent_req_wdata=wdata,
+            i_coherent_req_wstrb=mask,
+            i_coherent_req_id=req_id,
+            i_coherent_req_non_alloc=0,
+        )
+        assert b.get("o_coherent_req_ready") == 1
+        popped = bool(b.get("i_coherent_d_valid") and b.get("o_coherent_d_ready"))
+        await b.tick()
+        if popped:
+            if pending_hart:
+                _, next_pkt = pending_hart.popleft()
+                await b.set(i_coherent_d_valid=1, i_coherent_d=next_pkt)
+            else:
+                await b.set(i_coherent_d_valid=0)
+    await b.set(i_coherent_req_valid=0)
+
+    # Finish presenting any remaining hart demand while the two DMA writes drain.
+    hart_done = 0
+    for _ in range(300):
+        popped = bool(b.get("i_coherent_d_valid") and b.get("o_coherent_d_ready"))
+        await b.tick()
+        if popped:
+            if pending_hart:
+                _, next_pkt = pending_hart.popleft()
+                await b.set(i_coherent_d_valid=1, i_coherent_d=next_pkt)
+            else:
+                await b.set(i_coherent_d_valid=0)
+        while b.hart_grants:
+            grant = b.hart_grants.popleft()
+            assert grant[5] == 0 and grant[4] == orig[grant[3]]
+            hart_done += 1
+        if hart_done == 2 and len(b.dma_responses) == 2 and len(b.hart_releases) == 2:
+            break
+    assert hart_done == 2
+    assert len(b.dma_responses) == 2
+    assert all(err == 0 for _, _, err in b.dma_responses)
+    b.dma_responses.clear()
+    b.hart_releases.clear()
+
+    # Verify both fast-path admissions and registered D DMAWrite admissions occurred.
+    assert any(op == GET_S for _, op, _ in b.fast_admits)
+    assert [addr for _, op, addr in b.d_admits if op == DMA_WRITE] == [a0, a1]
+
+    # Read back both DMA-written sectors via DMA read and via hart GetS.
+    expected0 = merge_sector(orig[a0], wdata0, mask0)
+    expected1 = merge_sector(orig[a1], wdata1, mask1)
+    assert await b.dma_read(a0, req_id=2) == expected0
+    assert await b.dma_read(a1, req_id=3) == expected1
+    assert (await b.hart_gets(a0, slot=2))[4] == expected0
+    assert (await b.hart_gets(a1, slot=3))[4] == expected1
+
+
+@cocotb.test()
+async def line_client_write_and_hart_fast_path_interleave_and_route(dut: Any) -> None:
+    """Line-client writes and reads share the D path, late data, and route to o_line_*."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    line_addr = 0x80000800
+    hart_addr = 0x80000900
+    orig_line = (await b.hart_gets(line_addr, slot=0))[4]
+    orig_hart = (await b.hart_gets(hart_addr, slot=1))[4]
+    await b.wait_fills_idle()
+    await b.tick(4)
+
+    # Simultaneously present a line-client masked DMAWrite and a hart GetS with
+    # poison wdata/mask to verify D_DATA_LATE isolation and line-client G/U routing.
+    wdata = int.from_bytes(bytes((0x30 + i * 3) & 0xFF for i in range(32)), "little")
+    mask = 0xC3C3_3C3C
+    poison_data = int.from_bytes(bytes([0xDD] * 32), "little")
+    poison_mask = 0xFFFF_FFFF
+    line_q, line_pkt = b.line_d_packet(
+        DMA_WRITE, line_addr, slot=0, mask=mask, wdata=wdata
+    )
+    hart_q, hart_pkt = b.hart_d_packet(
+        GET_S, hart_addr, slot=2, mask=poison_mask, wdata=poison_data
+    )
+    await b.set(
+        i_line_d_valid=1,
+        i_line_d=line_pkt,
+        i_coherent_d_valid=1,
+        i_coherent_d=hart_pkt,
+    )
+    line_popped = False
+    hart_popped = False
+    for _ in range(100):
+        l_ready = bool(b.get("o_line_d_ready")) and not line_popped
+        h_ready = bool(b.get("o_coherent_d_ready")) and not hart_popped
+        await b.tick()
+        if l_ready:
+            line_popped = True
+            await b.set(i_line_d_valid=0)
+        if h_ready:
+            hart_popped = True
+            await b.set(i_coherent_d_valid=0)
+        if line_popped and hart_popped:
+            break
+    assert line_popped and hart_popped
+
+    for _ in range(200):
+        if (
+            len(b.line_grants) == 1
+            and len(b.line_releases) == 1
+            and len(b.hart_grants) == 1
+            and len(b.hart_releases) == 1
+        ):
+            break
+        await b.tick()
+    assert len(b.line_grants) == 1 and len(b.line_releases) == 1
+    assert len(b.hart_grants) == 1 and len(b.hart_releases) == 1
+    lg = b.line_grants.popleft()
+    lu = b.line_releases.popleft()
+    hg = b.hart_grants.popleft()
+    hu = b.hart_releases.popleft()
+    assert lg[0] == GRANT_ACK and lg[1] == line_q and lg[3] == line_addr and lg[5] == 0
+    assert lu[0] == line_q and lu[2] == line_addr
+    assert hg[1] == hart_q and hg[3] == hart_addr and hg[4] == orig_hart
+    assert hu[0] == hart_q and hu[2] == hart_addr
+
+    # Read back through the line client (DMARead) and check merged data + routing.
+    expected = merge_sector(orig_line, wdata, mask)
+    rd_q, rd_pkt = b.line_d_packet(DMA_READ, line_addr, slot=1)
+    await b.set(i_line_d_valid=1, i_line_d=rd_pkt)
+    for _ in range(100):
+        popped = bool(b.get("o_line_d_ready"))
+        await b.tick()
+        if popped:
+            break
+    await b.set(i_line_d_valid=0)
+    for _ in range(200):
+        if b.line_grants and b.line_releases:
+            break
+        await b.tick()
+    assert len(b.line_grants) == 1 and len(b.line_releases) == 1
+    assert not b.hart_grants and not b.hart_releases
+    rg = b.line_grants.popleft()
+    ru = b.line_releases.popleft()
+    assert rg[0] == GRANT_DATA and rg[1] == rd_q and rg[3] == line_addr and rg[5] == 0
+    assert rg[4] == expected
+    assert ru[0] == rd_q and ru[2] == line_addr
+
+
+@cocotb.test()
+async def prefetcher_trains_on_fast_path_demands_and_shares_d_path(dut: Any) -> None:
+    """Fast-path hart misses train frost_cluster_memory's real prefetcher."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    base = 0x80001000
+    b.pf_offers.clear()
+    b.fast_admits.clear()
+    # Stream sequential 64-byte line misses through the hart fast path.
+    for index in range(6):
+        addr = base + index * b.line
+        grant = await b.hart_gets(addr, slot=index % 4)
+        assert grant[4] == b.expected_sector(addr)
+    await b.tick(40)
+    await b.wait_fills_idle()
+    assert len(b.fast_admits) >= 6
+    assert b.pf_offers, "real frost_cluster_memory prefetcher did not issue a prefetch"
+    prefetched_addr = b.pf_offers[-1][1]
+    reads_before = len(b.axi_reads)
+    grant = await b.hart_gets(prefetched_addr, slot=0)
+    assert grant[4] == b.expected_sector(prefetched_addr)
+    assert len(b.axi_reads) == reads_before

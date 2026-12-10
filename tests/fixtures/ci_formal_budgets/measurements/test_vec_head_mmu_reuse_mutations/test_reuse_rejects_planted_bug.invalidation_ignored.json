@@ -1,0 +1,16 @@
+{
+  "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]": {
+    "seconds": 10.38,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 5.03,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 5.04,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

@@ -267,6 +267,17 @@ module cpu_top #(
       $fatal(1, "cpu_top: third device region overlaps another PMA region");
     if (riscv_pkg::PmaUncachedExecBytes > riscv_pkg::PmaUncachedBytes)
       $fatal(1, "cpu_top: executable uncached prefix exceeds the memory region");
+    // Debug writes invalidate the Normal provider only. The entire slice
+    // must avoid cached memory, including a slice crossing a region boundary.
+    if (64'(riscv_pkg::DebugSliceBase) + 64'(riscv_pkg::DebugSliceBytes) > 64'h1_0000_0000)
+      $fatal(1, "cpu_top: debug execution slice wraps the 32-bit address space");
+    if (regions_overlap(
+            64'(riscv_pkg::DebugSliceBase),
+            64'(riscv_pkg::DebugSliceBytes),
+            riscv_pkg::DdrBase,
+            riscv_pkg::DdrCapacityBytes
+        ))
+      $fatal(1, "cpu_top: debug execution slice overlaps cached memory");
   end
 
   localparam int unsigned NormalFetchBytes = CACHE_NORMAL_MEMORY ? 32 : 8;
@@ -824,6 +835,7 @@ module cpu_top #(
   );
 
   frost_cluster_memory #(
+      .PERF_COUNTERS(PERF_COUNTERS),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .ENABLE_COHERENCE(ENABLE_COHERENCE),
       .L2_CACHE_BYTES(L2_CACHE_BYTES),

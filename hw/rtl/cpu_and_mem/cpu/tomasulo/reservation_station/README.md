@@ -6,8 +6,11 @@ is one parameterized module, and the
 [Tomasulo wrapper](../tomasulo_wrapper/README.md) instantiates it four times.
 Each instance accepts up to two instructions per cycle from dispatch, wakes
 waiting operands from both lanes of the common data bus (CDB), and issues the
-lowest-index ready entry through a stage-2 register. The integer station has a
-second issue port for a second ALU.
+selected ready entry through a stage-2 register. The integer station has a
+second issue port for a second ALU. The integer, memory and multiply stations
+also wake operands from both of the integer station's stage-2 registers, so an
+operation can issue in the cycle after the ALU operation it depends on.
+The wrapper defers this early wakeup while FP work is active.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -45,6 +48,8 @@ dispatch and moves no new entry into stage 2.
 ## Operand wakeup
 
 A source that is not ready at dispatch gets its value in one of three ways.
+INT_RS, MEM_RS and MUL_RS can also issue an entry on an ALU producer that has
+not yet reached the CDB (see [back-to-back wakeup](#back-to-back-wakeup)).
 
 ### From the CDB
 
@@ -54,9 +59,9 @@ edge. The same comparison feeds the ready check, so an entry can issue in the
 cycle its last operand is broadcast, taking the value straight from the CDB.
 Both lanes feed this bypass in every instance (`LANE1_ISSUE_BYPASS`). The two
 lanes never carry the same tag, so at most one lane matches a given source.
-The wrapper can place a staged load result into an idle input lane for INT_RS
-and MEM_RS. The same capture and issue rules apply to that early token; see
-[early load wakeup](../tomasulo_wrapper/README.md#early-load-wakeup).
+The wrapper can place a staged load result into an idle input lane for INT_RS,
+MEM_RS, and FP_RS. The same capture and issue rules apply to that early token;
+see [early load wakeup](../tomasulo_wrapper/README.md#early-load-wakeup).
 
 ### During the dispatch cycle
 
@@ -107,11 +112,25 @@ live CDB, repair, and dispatch writes.
 
 ## Issue
 
-A station's issue port (port 0 on INT_RS) takes the lowest-index ready entry.
+A station's issue port (port 0 on INT_RS) takes the lowest-index ready
+entry. When `ONEHOT_INDEX_ISSUE` is enabled (MEM_RS in the core), each row's
+mask excludes rows that have a lower-index ready row, producing a one-hot
+lowest-index winner for both issue selection and every pre-issue candidate so
+the payload encoder and LQ (`PREISSUE_READY_ONEHOT=1`) avoid another priority
+scan. This option requires the generic single-issue selector (`DUAL_ISSUE`,
+`PREPARE_ISSUE_CONTROLS` and `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` are off).
+Readiness diagnostics and the contention counter still count every eligible
+row, independently of selection priority.
+
 Index is not age: allocation reuses the lowest free entry, so a younger
 instruction can sit below an older one. INT_RS finds that entry in two
 levels, the lowest ready entry in each group of four and then the lowest
 group that has one, which gives the same index as a serial priority encoder.
+The same group winner selects the resident value and its forwarding flags.
+The selected operand prefers lane 0, then lane 1, then CDB or resident/repair
+data. Coincident CDB matches retain the existing bitwise OR of their values.
+This preserves the integer station's grouped operand-selection structure
+alongside the registered admission guard.
 
 An entry issues when it is ready, `i_fu_ready` is high, and the stage-2
 register is empty or being emptied this cycle. At the clock edge the entry
@@ -202,7 +221,9 @@ stage-2 register. Port 1 feeds ALU2.
 
 - Port 1 issues the lowest-index ready entry that is not a branch and is not
   port 0's pick. It excludes port 0's pick even when port 0 is stalled, so the
-  two ports never take the same entry.
+  two ports never take the same entry. It never issues an entry that is ready
+  only through a [back-to-back lane](#back-to-back-wakeup), but still excludes
+  port 0's pick when that is such an entry.
 - Conditional branches and JALR issue only on port 0, which has the only path
   into branch resolution and the ROB's branch update.
 - Port 1 considers only entries below `ISSUE2_WINDOW`, which is eight
@@ -212,6 +233,9 @@ stage-2 register. Port 1 feeds ALU2.
 The window does not break the exclusion. Inside the window, "port 0's pick" is
 the lowest ready entry there, which equals port 0's real pick whenever the
 window holds a ready entry; when it holds none, port 1 has nothing to issue.
+With back-to-back wakeup, port 1's selector picks from the readiness without
+the lanes and excludes the lowest entry of port 0's readiness, with the lanes
+(`LOWER_READY`), which is port 0's real pick.
 
 [`rs_issue2_selector.sv`](rs_issue2_selector.sv) computes port 1's pick with a
 balanced tree. Each subtree reports whether it holds a ready entry, its first
@@ -226,12 +250,18 @@ flags. A pair has a ready entry followed by a ready non-branch entry.
 Each leaf computes these flags from two adjacent entries. An unpaired entry
 contributes readiness and non-branch presence; padding contributes zero.
 Each merge combines pairs within either child and pairs across the children.
+With `LOWER_READY`, both selectors take a second vector, `i_lower_ready`, a
+superset of `i_ready`: the entry below must be ready in it, and its lowest
+entry is the one excluded.
 Readiness and selection are computed for all four CDB-valid
 combinations before the live valid bits select the result.
 The primary port computes each four-entry group's payload index from these
 same readiness combinations. Live CDB validity selects the prepared index.
-Each combination also selects the immediate-use bit, ROB tag and writeback
-hint before live CDB validity.
+Each combination also selects the immediate-use bit and ROB tag before live
+CDB validity. In the INT form with internal lanes, every valid nonbranch row
+has its writeback hint set, so port 1 uses each combination's presence result
+as its selected hint, which is zero when nothing is selected. Other station
+configurations select the hint with the winner mask.
 The secondary clear mask applies port permission to the winner mask. A zero
 winner mask clears no entry.
 
@@ -247,11 +277,74 @@ outcomes after dispatch arithmetic; flush selects the surviving-entry count.
 
 Port 1's stage-2 register captures each operand's final value at issue (CDB
 lane 0, then lane 1, then the resident or repair value), so ALU2 reads its
-operands straight from flip-flops. Port 1 also registers a six-bit shift
-amount, `o_issue_shift_amount_2`: the immediate's low six bits for an
-immediate shift, otherwise the low six bits of the final src2 value, decoded
-by `riscv_pkg::projected_shift_controls` as in the ALU. ALU2 shifts by this
+operands straight from flip-flops. Port 1 also registers a six-bit shift amount,
+`o_issue_shift_amount_2`: the immediate's low six bits for an immediate shift,
+otherwise the low six bits of the final src2 value, decoded by
+`riscv_pkg::projected_shift_controls` as in the ALU. ALU2 shifts by this
 amount; port 0's ALU derives its own.
+
+## Back-to-back wakeup
+
+INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. The wrapper temporarily
+clears `i_b2b_allow` while FP work waits, executes, or holds a result. Those
+stations then use normal CDB wakeup, avoiding early integer-derived addresses
+that reorder memory issues around FP stores. The admission input defaults to
+one and changes neither resident source capture nor the exported producer
+lanes. After FP activity, early wakeup resumes once the FP station, pipeline,
+engine, and result adapters have all been idle for 16 consecutive cycles.
+Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
+registers a separate admitted-valid copy using `i_b2b_allow_next` and the
+producer validity for that edge. Held packets are qualified again every
+cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
+admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
+The wrapper supplies the same next guard to these copies and its reference
+admission register, preserving the original issue cycles.
+
+A CDB broadcast reaches the stations in the cycle after its unit produces
+the result, so a consumer woken by the CDB issues two cycles after its
+producer. Each of INT_RS's stage-2
+registers is therefore also a wakeup lane: with admission enabled, while it
+holds a packet that writes the CDB, a waiting source with that packet's ROB
+tag counts as ready, and an entry issued on it captures that lane's ALU result (`i_b2b_value` for port 0's
+packet, `i_b2b_value_2` for port 1's) as its operand on the same edge. An ALU
+operation, a load or store (address base or store data) or a multiply that
+depends on a single-cycle integer operation issues in the cycle after its
+producer, whichever port the producer used. In INT_RS only port 0 issues an
+entry on a lane wake (see [dual issue](#dual-issue-int_rs)).
+
+- The ALU computes its result from the stage-2 payload, which does not change
+  while the unit holds the packet, so a lane has no ready term: the result is
+  final in every cycle the packet is in stage 2. A load, store or multiply can
+  issue and complete while the unit still holds its producer; the producer's
+  CDB broadcast later carries the same word.
+- A ready source, or one with a deferred dispatch-cycle delivery, does not
+  match, as for the CDB lanes. A packet in stage 2 has not broadcast, so a
+  source a stage-2 lane wakes matches neither the other stage-2 lane nor a CDB
+  lane.
+- The wake changes no resident state. An entry that matches a lane but does
+  not issue in that cycle waits for its producer's CDB broadcast.
+- Nothing issues in a flush cycle or while the wrapper's recovery hold blocks
+  issue. A flush that removes a producer also removes its consumers, which
+  are younger.
+- INT_RS compares its issue tags against one of `ISSUE_CDB_TAG_BANKS`
+  register copies of each lane's valid bit (stage-2 valid with the CDB-write
+  hint) and ROB tag, and keeps `B2B_LANE_EXPORTS` more copies for the other
+  stations, on `o_b2b_lane_valid` and `o_b2b_lane_tag`. The copies load with
+  the terms of the stage-2 registers they copy. Every packet port 1 issues
+  writes the CDB, so each lane-1 valid copy equals port 1's stage-2 valid bit
+  and has a flat next state: it holds while port 1's unit is not ready, takes
+  the current winner's presence when it is ready and no flush blocks issue,
+  and clears on reset or when the held packet is flushed. The tag copies keep
+  their load on every ready cycle, including idle ones. MEM_RS and MUL_RS read
+  their copy on `i_b2b_lane_valid` and `i_b2b_lane_tag` (`B2B_EXTERNAL_LANES`).
+- MEM_RS and MUL_RS store the ALU result in the stage-2 operand register that
+  otherwise holds the resident or repair value, with no CDB bypass mask, so
+  the operand mux after stage 2 is unchanged. MEM_RS's pre-issue look-ahead
+  counts the lanes in every candidate ready vector, so the load queue's match
+  still names the entry that issues.
+
+Conditional branches do not write the CDB and wake nothing. FP_RS wakes on
+integer ALU results from the CDB only; its FP forward wake is unchanged.
 
 ## Storage
 
@@ -306,6 +399,13 @@ address-valid in the cycle MEM_RS presents the load (see the
 [load queue](../load_queue/README.md)). Under data translation the wrapper
 substitutes the data MMU's look-ahead tag.
 
+With `PREISSUE_VALID_COFACTOR`, a one-bit register per entry keeps the load
+class alongside the payload RAM. A one-hot mask of the first ready entry
+reads those bits directly for `o_pre_issue_needs_lq`, in parallel with the
+payload address encoder. Both dispatch ports update the copies on the same
+edge and with the same priority as the payload RAM; issue and address-update
+cycles are unchanged.
+
 With early load wakeup, MEM_RS's winner depends on which registered CDB lanes
 and early-load token are valid, and those arrive late. MEM_RS
 (`PREISSUE_VALID_COFACTOR`, `PREISSUE_RAW_WAKEUP`, `PREISSUE_READY_EXPORT`)
@@ -313,7 +413,7 @@ therefore exports a ready vector for each of the eight combinations on
 `o_pre_issue_ready`, plus its entry tags on `o_pre_issue_entry_tags`, and
 `o_pre_issue_sel` names the actual combination. The LQ compares its own tags
 against the entry tags, finds each candidate's match from its ready vector,
-and selects with `o_pre_issue_sel` after registering. With both lanes valid
+and registers the match chosen by `o_pre_issue_sel`. With both lanes valid
 the token changes nothing, so candidates 3 and 7 share a vector.
 
 ## Flushes
@@ -348,11 +448,16 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREPARE_ISSUE_CONTROLS` | 0 | 1 on INT, MUL | Compute issue controls, count and full flags from prepared outcomes; use prefix eligibility, arithmetic selection and per-entry shift values for port 1 |
 | `HAS_SRC3` | 1 | 1 on FP, 0 elsewhere | Third source operand, for FMA |
 | `DUAL_ISSUE` | 0 | 1 on INT | Second issue port |
+| `B2B_REGISTER_ADMISSION` | 0 | 1 on INT/MEM/MUL | Qualify producer validity at its register edge; external consumers use admitted lane copies |
+| `ONEHOT_INDEX_ISSUE` | 0 | 1 on MEM | Produce a one-hot lowest-index ready winner for issue and pre-issue candidates; requires the generic single-issue selector |
 | `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
 | `FWD_WAKE` | 0 | 1 on FP | Forward wake from the FP pipeline (above) |
 | `FP_ENGINE_GATE` | 0 | 1 on FP | The divide gate's class is every non-pipelined FP operation |
+| `B2B_WAKEUP` | 0 | 1 on INT, MEM and MUL (`INT_B2B_WAKEUP`, `MEM_B2B_WAKEUP`, `MUL_B2B_WAKEUP`) | [Back-to-back wakeup](#back-to-back-wakeup) from INT_RS's two stage-2 registers; INT_RS's own lanes require `PREPARE_ISSUE_CONTROLS`, `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS`, `DUAL_ISSUE` and `TRACK_INT_WRITEBACK_HINT`; both forms require `HAS_SRC3` and `FWD_WAKE` off |
+| `B2B_EXTERNAL_LANES` | 0 | 1 on MEM and MUL | With `B2B_WAKEUP`, read the lanes from `i_b2b_lane_valid` and `i_b2b_lane_tag` instead of this station's stage-2 registers; requires `DUAL_ISSUE` off |
+| `B2B_LANE_EXPORTS` | 0 | 2 on INT, one per station that reads its lanes | Register copies of both lanes on `o_b2b_lane_valid` and `o_b2b_lane_tag` |
 | `DIVIDE_ISSUE_GATE` | 0 | 1 on MUL, FP | A divide entry is not ready while `i_divider_busy` is high or stage 2 holds a divide; `stage2_op` loads only on issue, for `int_muldiv_shim`; requires `DUAL_ISSUE=0` |
 | `TRACK_INT_WRITEBACK_HINT` | 0 | 1 on INT | Drives `o_issue_writes_cdb_hint`, set for every op except conditional branches; `int_alu_shim` raises a completion only when it is set |
 | `ALLOC_INDEXED_REPAIR` | 0 | 1 on INT, MUL, MEM | Done repair by allocation instead of tag match |
@@ -380,6 +485,13 @@ station does:
 
 ## Verification
 
+- `rs_mem_onehot` checks the eight-entry MEM configuration with
+  `ONEHOT_INDEX_ISSUE=1`: an unbounded check proves the masked ready vector is
+  one-hot and matches the lowest-index ready entry, and separate tasks check
+  every raw-wakeup candidate, exported winner, selected ready vector, held
+  stage-2 payload and captured early-lane word. The existing station targets
+  remain enabled.
+
 - The `reservation_station` cocotb bench builds an eight-entry station with
   dual issue, indexed repair, speculative and broadcast writes, the tag
   shadow, and the branch side RAM, and covers dispatch, deferred delivery,
@@ -393,6 +505,29 @@ station does:
   tags, candidate tags and selector agree on every cycle. Covers follow a
   surplus dispatch write to a free row through allocation and issue, flushes
   and dual dispatch.
+- `rs_int_equiv` compares every output and all stored state with the frozen
+  original INT station at its full 16-row, four-bank, two-export configuration.
+  The opcode/hint and lane-valid relations are assertions proved from reset,
+  with no issue delay or validity masking of idle output payloads. Its covers
+  include lane consumers, stalls, deferred delivery, both flush kinds, full
+  windows and row reuse. See the formal guide for the reset and dispatch contract.
+- `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
+  ALU shims that compute its forwarded results, with four entries for the
+  bounded check and eight for the covers. It checks the lane copies, the
+  exported ones included, that a source a lane wakes matches no other lane or
+  CDB lane, that port 1 issues
+  no entry on a lane, that each port-0 issue captures the woken ALU result,
+  and that a producer whose result a consumer took stays in its stage-2
+  register, with the packet its ALU read, until the unit takes it or a flush
+  removes it, so the unit takes the same result. Covers reach a port-0 issue
+  on each lane, a capture from a held producer, and three dependent operations
+  issued in consecutive cycles. Its `mem_*` and `mul_*` tasks build MEM_RS and
+  MUL_RS with the lanes, words, and early-wakeup admission on free inputs,
+  and check the same
+  one-wakeup rule and that an entry issued on a lane presents that lane's
+  word.
+  The `tomasulo_b2b_wakeup` bench checks the issue cycles in the wrapper (see
+  the [wrapper README](../tomasulo_wrapper/README.md)).
 - `rs_issue2_selector` (cocotb and formal) checks port 1's selector against a
   serial reference. The `rs_issue2_shamt` bench checks the shift amount and
   primary opcode selection through stalls, row reuse, and full flushes.

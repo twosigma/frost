@@ -18,8 +18,9 @@ A small pool of 256-byte nodes is zeroed, copied into and read back in
 random order, as the kernel's maple tree reuses slab objects: memset (full
 64-byte lines), memcpy from another node (loads interleaved with full-line
 stores), cbo.zero blocks (clear_page), partial stores and loads that run
-ahead of older stores. The nodes map onto every L1D and home set, so lines
-written in one state are evicted and reused in another. The driver keeps the
+ahead of older stores. The nodes reuse L1D sets, while background DMA nodes
+collide with their home sets. Lines written in one state are evicted and
+reused in another. The driver keeps the
 store queue's rules: stores leave in program order after every older load has
 returned, at the store queue's cadence and hints; a load reaches the L1D only
 after every older store to its dword completed. Each load checks the value
@@ -722,7 +723,9 @@ async def node_reuse(dut: Any, seed: int, ops: int, hold: bool) -> None:
         c.preload_node(node, 0x1000 * (n + 1) + seed)
     # DMA-only nodes in the same sets: DMA writes them, the CPU only reads
     # them at the end.
-    c.dma_nodes = [base + 0x10000 + NODE * n for n in range(4)]
+    c.dma_nodes = [
+        c.home_alias(base + NODE * n, base + 0x10000 + NODE * n) for n in range(4)
+    ]
     for n, node in enumerate(c.dma_nodes):
         c.preload_node(node, 0x9000 + 0x100 * n + seed)
         for offset in range(0, NODE, 8):
@@ -942,6 +945,81 @@ async def zero_twin_beside_stream(dut: Any) -> None:
 
 
 @cocotb.test()
+async def zero_push_before_prefetch_decision(dut: Any) -> None:
+    """Refuse a stream prefetch whose block receives a cbo.zero before its decision.
+
+    Three ascending demand misses confirm a stream. When Idle selects the
+    checked, absent upper sector of a 64-byte block, a cbo.zero pushes for that
+    block. In the fast decision cycle lookup_conflict_q is still low, so the
+    controller steps to Acquire while sampling the pending twin's conflict.
+    Acquire drops the prefetch under !prefetch_acquire_ok without sending GetS.
+    """
+    c = FullCluster(dut)
+    await c.reset()
+    page = 0x80940000
+    block = page + 0x80
+    for offset in range(0, 0x100, 64):
+        c.preload(page + offset, 0x9100 + offset)
+    await c.read(page + 0x00)
+    await c.read(page + 0x20)
+    await c.set(
+        i_address=page + 0x40,
+        i_read_id=0,
+        i_read_kind=0,
+        i_read_size=3,
+        i_read_valid=1,
+        i_read_ready=1,
+    )
+    await c.tick()
+    await c.set(i_read_valid=0)
+    pushed = False
+    for _ in range(200):
+        if (
+            int(dut.hart.phase_q.value) == 0
+            and int(dut.hart.idle_phase_rest.value) == 2
+            and int(dut.hart.operation_next.value) == 7
+            and int(dut.hart.hint_addr_q.value) == block + 32
+        ):
+            assert c.get("o_store_ready") == 1
+            assert int(dut.hart.hint_known_q.value) == 1
+            assert int(dut.hart.hint_absent_q.value) == 1
+            await c.set(
+                i_address=block,
+                i_write_data=0,
+                i_write_mask=0xFF,
+                i_write_zero=1,
+                i_write_tag=5,
+            )
+            c.pushes += 1
+            await c.tick()
+            await c.set(i_write_mask=0, i_write_zero=0)
+            assert int(dut.hart.phase_q.value) == 2
+            assert int(dut.hart.prefetch_fast.value) == 1
+            assert int(dut.hart.array_valid.value) == 0
+            assert int(dut.hart.lookup_conflict_q.value) == 0
+            assert int(dut.hart.store_twin_pending.value) == 1
+            await c.tick()
+            assert int(dut.hart.phase_q.value) == 3
+            assert int(dut.hart.operation_q.value) == 7
+            assert int(dut.hart.prefetch_acquire_ok.value) == 0
+            assert int(dut.hart.acquire_ready.value) == 1
+            assert int(dut.hart.ep_request_valid.value) == 0
+            pushed = True
+            break
+        await c.tick()
+    assert pushed, "stream prefetch never selected block + 32 for its decision"
+    for _ in range(200):
+        if int(dut.hart.rd_valid_q.value) == 0 and not c.get("o_read_valid"):
+            break
+        await c.tick()
+    assert int(dut.hart.rd_valid_q.value) == 0 and not c.get("o_read_valid")
+    await c.set(i_read_ready=0)
+    await c.drain()
+    await c.check_block(block)
+    assert block + 32 not in c.speculative_requests
+
+
+@cocotb.test()
 async def zero_push_during_prefetch_lookup(dut: Any) -> None:
     """Refuse a stream prefetch whose block receives a cbo.zero before array_valid.
 
@@ -972,13 +1050,22 @@ async def zero_push_during_prefetch_lookup(dut: Any) -> None:
     await c.tick()
     await c.set(i_read_valid=0)
     pushed = False
+    # With the hit port's residency check (PREFETCH_PORT), a known-absent
+    # hint's PrefetchOp decides in its LookupWait cycle with no array lookup:
+    # the push lands in that decision cycle instead of the cycle before
+    # array_valid.
+    port = hasattr(dut.hart, "prefetch_fast")
     for _ in range(200):
         if (
             int(dut.hart.phase_q.value) == 2
-            and int(dut.hart.array.phase_q.value) == 3
-            and int(dut.hart.array.count_q.value) == 1
             and int(dut.hart.operation_q.value) == 7
             and int(dut.hart.lookup_addr_q.value) == block + 32
+            and (
+                int(dut.hart.prefetch_fast.value) == 1
+                if port
+                else int(dut.hart.array.phase_q.value) == 3
+                and int(dut.hart.array.count_q.value) == 1
+            )
         ):
             assert c.get("o_store_ready") == 1
             await c.set(
@@ -991,6 +1078,12 @@ async def zero_push_during_prefetch_lookup(dut: Any) -> None:
             c.pushes += 1
             await c.tick()
             await c.set(i_write_mask=0, i_write_zero=0)
+            if port:
+                # The decision cycle took the prefetch to Acquire (or Idle);
+                # the twin is pending as Acquire decides.
+                assert int(dut.hart.store_twin_pending.value) == 1
+                pushed = True
+                break
             assert int(dut.hart.phase_q.value) == 2
             assert int(dut.hart.array_valid.value) == 1
             assert int(dut.hart.store_twin_pending.value) == 1
@@ -1031,8 +1124,8 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     page = 0x80960000
     block = page + 0x80
     head_block = 0x80F01040
-    s1_addr = head_block + 0x4000
-    s2_addr = head_block + 0x8000
+    s1_addr = c.home_alias(head_block, head_block + 0x4000)
+    s2_addr = c.home_alias(head_block, head_block + 0x8000)
     for offset in range(0, 0x140, 64):
         c.preload(page + offset, 0xA100 + offset)
     c.preload(head_block, 0xA200)
@@ -1095,7 +1188,7 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
     assert (int(dut.hart.store_twin.value) >> head_idx) & 1 == 1
 
     for way in range(1, 8):
-        evict_addr = head_block + way * 0x4000
+        evict_addr = c.home_alias(head_block, head_block + way * 0x4000)
         c.preload(evict_addr, 0xA700 + way)
         agent_q = pack((2, 3), (2, 3), (4, 1), (1, 0))
         agent_req = pack(
@@ -1281,8 +1374,8 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     await c.reset()
     block = 0x80960080
     head_block = 0x80F01040
-    s1_addr = head_block + 0x4000
-    s2_addr = head_block + 0x8000
+    s1_addr = c.home_alias(head_block, head_block + 0x4000)
+    s2_addr = c.home_alias(head_block, head_block + 0x8000)
     c.preload(block, 0xA180)
     c.preload(head_block, 0xA200)
     c.preload(s1_addr, 0xA300)
@@ -1297,6 +1390,20 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
         for s in range(8):
             await c.read(0x80E00200 + way * 0x400 + s * 32)
     await c.drain()
+    # Those reads train the L1D stream prefetcher, which goes on filling the
+    # rest of their page, partly into head_block's L1D set. Let it finish
+    # first: a fill landing among the stores below can make head_block the
+    # victim, and its write-back, held by i_hold_wa, then holds the cbo.zero.
+    for _ in range(400):
+        if not (
+            int(dut.hart.live.value)
+            or int(dut.hart.stream_valid.value)
+            or int(dut.hart.hint_valid_q.value)
+        ):
+            break
+        await c.tick()
+    assert int(dut.hart.live.value) == 0
+    assert int(dut.hart.stream_valid.value) == 0
 
     # Park an older cbo.zero's upper twin at store_head_index on endpoint 0
     # waiting on a 600-cycle DDR read.
@@ -1341,7 +1448,7 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
     assert (int(dut.hart.store_twin.value) >> head_idx) & 1 == 1
 
     for way in range(1, 8):
-        evict_addr = head_block + way * 0x4000
+        evict_addr = c.home_alias(head_block, head_block + way * 0x4000)
         c.preload(evict_addr, 0xA700 + way)
         agent_q = pack((2, 3), (2, 3), (4, 1), (1, 0))
         agent_req = pack(

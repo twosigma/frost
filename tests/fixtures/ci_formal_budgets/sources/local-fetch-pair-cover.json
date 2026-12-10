@@ -1,0 +1,5 @@
+{
+  "local-fetch-pair-cover": {
+    "description": "Successful complete pinned-container invocation of the fetch shadow pair cover, including startup."
+  }
+}

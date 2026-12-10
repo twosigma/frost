@@ -16,6 +16,12 @@
 
 // Allocation and completion masks update per-slot read status.
 module coherence_read_flags (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     input logic [7:0] i_valid,
     input logic [7:0] i_miss,
     input logic [7:0] i_ready,
@@ -56,6 +62,9 @@ module coherence_read_flags (
   assign path_mask = i_path_valid ? 8'h01 << i_path_id : '0;
   assign complete_mask = failure_mask | hit_mask | fill_mask | path_mask | i_answer_mask;
   assign o_complete = complete_mask;
+  // A response normally takes a ready slot, which no completion meets; a
+  // completion that leaves on the response register in its own cycle ends
+  // the slot.
   assign ready_preserved = i_ready & ~response_mask;
   assign error_preserved = i_error & ~failure_mask;
   assign error_set = failure_mask & {8{i_failure_error}};
@@ -68,7 +77,7 @@ module coherence_read_flags (
     wire [7:0] mask = allocated != 0 ? selected_slot : '0;
     assign valid_choices[allocated] = valid_preserved | mask;
     assign miss_choices[allocated]  = miss_mask | (i_miss & ~mask);
-    assign ready_choices[allocated] = complete_mask | (ready_preserved & ~mask);
+    assign ready_choices[allocated] = (complete_mask & ~response_mask) | (ready_preserved & ~mask);
     assign error_choices[allocated] = error_set | (error_preserved & ~mask);
   end
   assign o_valid = valid_choices[i_allocate_valid];
@@ -78,7 +87,11 @@ module coherence_read_flags (
 
 `ifndef SYNTHESIS
   logic [7:0] reference_ready, reference_error, reference_valid, reference_miss;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     reference_valid = i_valid;
     reference_miss  = i_miss;
     reference_ready = i_ready;
@@ -102,6 +115,7 @@ module coherence_read_flags (
     if (i_path_valid) reference_ready[i_path_id] = 1'b1;
     for (int slot = 0; slot < 8; slot++) if (i_answer_mask[slot]) reference_ready[slot] = 1'b1;
     if (i_miss_valid) reference_miss[i_hit_id] = 1'b1;
+    if (i_response_valid) reference_ready[i_response_id] = 1'b0;
     p_read_flags_exact :
     assert ({o_valid, o_miss, o_ready, o_error} ==
         {reference_valid, reference_miss, reference_ready, reference_error});

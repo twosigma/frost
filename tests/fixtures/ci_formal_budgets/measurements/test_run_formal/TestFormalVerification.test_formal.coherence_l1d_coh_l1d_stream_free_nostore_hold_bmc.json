@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_nostore_hold_bmc]": {
+    "seconds": 532.38,
+    "source": "local-parallel-4cpu",
+    "parallel_workers": 4,
+    "observations": [
+      {
+        "seconds": 272.93,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 532.38,
+        "source": "local-parallel-4cpu",
+        "parallel_workers": 4
+      }
+    ]
+  }
+}

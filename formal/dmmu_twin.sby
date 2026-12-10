@@ -5,6 +5,7 @@ dmmu_twin dmmu
 mode bmc
 depth 1
 timeout 600
+dmmu_twin: timeout 810
 
 [engines]
 smtbmc boolector
@@ -26,7 +27,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 463 t:$dff
+select -assert-count 465 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut dmmu/w:*
 select -assert-none dmmu/t:$dff %co:+[Q] dmmu/w:* %i %co1 dmmu/t:* %i
@@ -51,7 +52,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 463 t:$dff
+select -assert-count 465 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut dmmu/w:*
 select -assert-none dmmu/t:$dff %co:+[Q] dmmu/w:* %i %co1 dmmu/t:* %i

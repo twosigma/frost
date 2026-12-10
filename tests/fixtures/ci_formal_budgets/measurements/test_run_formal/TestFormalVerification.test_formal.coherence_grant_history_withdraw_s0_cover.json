@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s0_cover]": {
+    "seconds": 58,
+    "source": "local-grant-history-mem",
+    "memory_peak_bytes": 1015681024,
+    "observations": [
+      {
+        "seconds": 339,
+        "source": "recorded-local-grant-histories"
+      }
+    ]
+  }
+}

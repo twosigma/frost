@@ -6,8 +6,11 @@ home_twin_addr40 small addr40
 [options]
 mode bmc
 depth 1
-small: timeout 600
+small: timeout 660
 four: timeout 2400
+home_twin_addr40: timeout 900
+home_twin_four: timeout 3000
+home_twin_small: timeout 900
 
 [engines]
 smtbmc boolector
@@ -38,12 +41,12 @@ small: select -assert-count 2 a:init
 four: select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 small: select -assert-count 321 t:$dff
-four: select -assert-count 512 t:$dff
+four: select -assert-count 513 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home/w:*
 select -assert-none coherence_home/t:$dff %co:+[Q] coherence_home/w:* %i %co1 coherence_home/t:* %i
-small: select -assert-count 629 t:$anyseq
-four: select -assert-count 1452 t:$anyseq
+small: select -assert-count 745 t:$anyseq
+four: select -assert-count 1626 t:$anyseq
 rename -top gold
 design -stash gold
 design -reset
@@ -73,12 +76,12 @@ small: select -assert-count 2 a:init
 four: select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 small: select -assert-count 321 t:$dff
-four: select -assert-count 512 t:$dff
+four: select -assert-count 513 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home/w:*
 select -assert-none coherence_home/t:$dff %co:+[Q] coherence_home/w:* %i %co1 coherence_home/t:* %i
-small: select -assert-count 629 t:$anyseq
-four: select -assert-count 1452 t:$anyseq
+small: select -assert-count 745 t:$anyseq
+four: select -assert-count 1626 t:$anyseq
 rename -top gate
 design -stash gate
 design -reset
@@ -95,12 +98,12 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-small: select -assert-count 1258 t:$anyseq
-small: select -assert-count 629 t:$anyseq n:*_gold %i
-small: select -assert-count 629 t:$anyseq n:*_gate %i
-four: select -assert-count 2904 t:$anyseq
-four: select -assert-count 1452 t:$anyseq n:*_gold %i
-four: select -assert-count 1452 t:$anyseq n:*_gate %i
+small: select -assert-count 1490 t:$anyseq
+small: select -assert-count 745 t:$anyseq n:*_gold %i
+small: select -assert-count 745 t:$anyseq n:*_gate %i
+four: select -assert-count 3252 t:$anyseq
+four: select -assert-count 1626 t:$anyseq n:*_gold %i
+four: select -assert-count 1626 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 home_twin_small: select -assert-min 4177 @blk
@@ -118,6 +121,7 @@ script free_undefined.ys
 prep -top prim_twin_done
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv

@@ -6,8 +6,8 @@ them, parks them in reservation stations (RS) until their operands are ready,
 executes them out of order, and retires them in program order from a 32-entry
 reorder buffer (ROB), so exceptions stay precise. The core implements RV64GCBV
 plus Zicntr, Zihpm, Zicond, Zbc, Zbkb, Zbkc, Zfhmin, Zfa, Zihintpause,
-Zihintntl, Zimop, Zcb, Zcmop, Zawrs, Zicboz, Zicbom, Zicbop, and the
-supervisor extensions listed in the
+Zihintntl, Zimop, Zcb, Zcmop, Zawrs, Zicboz, Zicbom, Zicbop, and the vector
+sub-extensions, profile properties, and supervisor extensions listed in the
 [ISA table](../../../../../README.md#supported-risc-v-extensions).
 
 Dispatch, rename, the common data bus (CDB), and commit are all two wide. Four
@@ -16,16 +16,23 @@ the vector unit. The integer station issues two operations per cycle to two
 ALUs, with branches and JALR only on the first. Every other station issues
 one. Up to five operations can therefore start in one cycle. A result on
 either CDB lane can wake a waiting RS entry and let it issue in the same
-cycle. INT_RS and MEM_RS also accept a staged load result through an idle
-lane before its registered CDB broadcast.
+cycle. INT_RS, MEM_RS and FP_RS also accept a staged load result through an
+idle lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
+wake entries from the ALU operations in INT_RS's two stage-2 registers and
+take the ALU results, so an operation that depends on a single-cycle integer
+result can issue in the cycle after its producer. This early wakeup is deferred
+while FP work or results remain active, and resumes after 16 consecutive idle
+cycles. Reset starts with early wakeup enabled.
 
 ![FROST Tomasulo back-end showing parallel allocation, independent arithmetic and translated-memory execution, two-lane completion, and precise retirement](../../../../../docs/diagrams/tomasulo-backend.svg)
 
 Dispatch allocates ROB, RS, and LQ/SQ entries before issue. Arithmetic results
 reach the CDB through per-unit adapters. Memory operations translate their
-addresses and go through the load and store queues. A successful ordinary
-store marks its ROB entry done directly and never uses the CDB; loads, atomics,
-SC results, and store faults complete through the MEM slot. The diagram shows
+addresses and go through the load and store queues. A non-faulting cached
+store, buffered Normal write-through store, or Zicbom operation (and any
+uncached store when `MEM_RESPONSE_ERRORS=0`) marks its ROB entry done directly
+and never uses the CDB; loads, atomics, SC results, precise uncached-store
+completions, and store faults complete through the MEM slot. The diagram shows
 selected logical paths rather than pipeline timing; matching `A` and `S`
 badges identify allocation and store-retirement connections.
 
@@ -94,8 +101,9 @@ An early JALR restore maps its integer link register to the jump's ROB tag
 and replays its return-stack operation. A mispredicted JAL (no BTB
 prediction, or a stale BTB target) is known when it allocates: a staging
 register holds it, and it launches the same recovery, with the same link and
-return-stack handling, from the next cycle in which no checkpointed branch
-issues (`riscv_pkg::EarlyJalRecovery`). A JALR with `EarlyJalrRecovery`
+return-stack handling, once all older checkpointed branches and JALRs have
+resolved, in a cycle in which no checkpointed branch or JALR issues and the JAL
+is not at the ROB head (`riscv_pkg::EarlyJalRecovery`). A JALR with `EarlyJalrRecovery`
 cleared, a JAL with `EarlyJalRecovery` cleared, or a misprediction that could
 not start early recovery recovers at commit. After the jump or branch
 retires, every uncommitted instruction in the back end is younger and is
@@ -126,8 +134,11 @@ commits, and the CSR file captures the legalized PMM on that edge before a
 younger store can allocate an early address. The trap, xRET or debug
 transition flushes decode when the executing mode's `cbo.zero`, Zicbom or
 `wrs.nto` permission changes (ID reads them as registered gates). The CSR file
-invalidates the TLBs and walker on its own: on every `satp` access, and on an
-`mstatus` write that changes MPRV (or MPP while MPRV is set). SUM and MXR are
+invalidates the page-table walker and walk cache on its own on every `satp`
+access and on an `mstatus` write that changes MPRV (or MPP while MPRV is set);
+it also flushes all TLB entries on an MPRV (or MPP-under-MPRV) change or on a
+`satp` write that changes the root PPN under the same ASID, leaving ASID-tagged
+TLB entries intact on other `satp` accesses. SUM and MXR are
 applied at lookup, so their changes need only the full flush.
 
 Interrupts are held off until an AMO, MMIO read, or precise uncached store commits: for an AMO from one
@@ -148,9 +159,10 @@ MUL  >  MEM  >  ALU  >  ALU2  >  DIV  >  FP_DIV  >  FP_MUL  >  FP_ADD
 
 The FP engine and divider complete on the `FP_ADD` slot; the vector-config unit
 (`vsetvli`, `vsetivli`, `vsetvl`, with the vector unit present) on the `FP_MUL`
-slot; and, with the vector unit, `vmv.x.s`, `vcpop.m`, `vfirst.m` and the
-head-executed `VLOAD` and `VSTORE` translations on the `FP_DIV` slot, through
-its test input, which cpu_ooo drives from the vector unit. The FP pipeline also
+slot; and, with the vector unit, off-head vector-to-scalar completions
+(`vmv.x.s`, `vfmv.f.s`, `vcpop.m`, `vfirst.m`) and head-executed
+`VARITH_C`, `VLOAD`, and `VSTORE` completions on the `FP_DIV` slot, through its
+test input, which `cpu_ooo` drives from the vector unit. The FP pipeline also
 completes on `FP_DIV`, whenever that input presents nothing. A completion that loses waits in its
 [`fu_cdb_adapter`](fu_cdb_adapter/README.md) and competes again the next
 cycle; the pipelined MUL path presents its result directly, and the divider
@@ -188,13 +200,15 @@ the ALU adapter holds the link. The wrapper marks the entry whose result the
 adapter holds, the ROB does not count a marked head as done, and slot 2 does
 not retire head+1 while the adapter holds its result, so the link never
 reaches a reallocated tag. Other entries are not done while their result is
-held. The MEM slot needs care here, because store faults, SC results, and load
-results share it, in that priority order. The LQ pops its result exactly when
-the MEM mux presents it. Outside a full flush, a presented MEM result always
-wins a lane, because only MUL outranks MEM on a two-lane bus. The MEM adapter
-is therefore never left holding a result. A store fault, which its register
-presents for only one cycle, is broadcast unless a flush squashes it; an SC
-result waits in its register only behind a store fault.
+held. The MEM slot needs care here, because store faults, SC results,
+uncached-store completions, and load results share it, in that priority order.
+The LQ pops its result exactly when the MEM mux presents it. Outside a full
+flush, a presented MEM result always wins a lane, because only MUL outranks MEM
+on a two-lane bus. The MEM adapter is therefore never left holding a result. A
+store fault, which its register presents for only one cycle, is broadcast
+unless a flush squashes it; an SC result waits in its register only behind a
+store fault, and an uncached-store completion waits in the SQ behind store
+faults and SC results.
 
 ### Reservation station routing
 
@@ -203,8 +217,17 @@ result waits in its register only behind a store fault.
 | `INT_RS`   | 16 (`INT_RS_DEPTH`) | ALU ops including LUI and AUIPC, shifts, Zba/Zbb/Zbs/Zbkb, Zicond, conditional branches, JALR, CSR\*, ECALL, EBREAK, PAUSE (a NOP with no operands), Zimop, Zcmop, Zihintntl, Zawrs (`wrs.nto`/`wrs.sto`), Zicbop (`prefetch.*`), with `VECTOR=1` OP-V integer/mask/slide/OPFVV vector arithmetic (`VARITH` and `VARITH_X`), and the illegal-instruction and fetch-fault markers |
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
 | `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, `sinval.vma`, `sfence.w.inval`, and `sfence.inval.ir` |
-| `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\* |
-| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_F`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+| `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
+| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+
+FENCE and FENCE.I retain the memory dispatch class and consume a MEM_RS entry
+and issue slot, but no LQ or SQ entry. They are complete at ROB allocation;
+the ROB serializer performs their store drain and instruction synchronization.
+SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
+FP activity uses normal CDB wakeup. Stations select the lowest-index ready
+entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot pre-issue
+candidates to the LQ (see the wrapper's
+[memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. The INT RS's second issue
 port considers only the lowest eight entries (`riscv_pkg::IntRsIssue2Window`).
@@ -253,7 +276,8 @@ bundle rules.
 
 The ROB retires up to two instructions per cycle. The head and head+1 retire
 together when both are done, neither raised an exception, and neither is
-serializing (CSR, FENCE, FENCE.I, SFENCE.VMA, WFI, xRET, AMO, LR, SC). A
+serializing or vector (CSR, FENCE, FENCE.I, SFENCE.VMA, WFI, xRET, AMO, LR, SC,
+or any vector instruction). A
 correctly predicted branch may retire in either slot; a mispredicted or
 early-recovered branch retires alone from the head. The RAT and SQ have second
 commit ports for slot 2, and a correctly predicted branch in slot 2 trains the

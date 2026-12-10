@@ -1,18 +1,24 @@
 [tasks]
-vscalar_nc_bmc bmc nc
-vscalar_nc_cover cover nc
-vscalar_io_bmc bmc io
-vscalar_io_cover cover io
+vscalar_nc_bmc bmc nc single_alias
+vscalar_nc_cover cover nc single_alias
+vscalar_io_bmc bmc io single_alias
+vscalar_io_cover cover io single_alias
 vscalar_cached_bmc bmc cached
 vscalar_cached_cover cover cached
 vscalar_younger_bmc bmc younger
 vscalar_younger_cover cover younger
+
+vscalar_two_nc_bmc bmc nc two
+vscalar_two_nc_cover cover nc two
+vscalar_two_io_bmc bmc io two
+vscalar_two_io_cover cover io two
 
 [options]
 bmc: mode bmc
 bmc: depth 28
 cover: mode cover
 cover: depth 28
+two: depth 30
 timeout 600
 
 [engines]
@@ -24,17 +30,19 @@ read -formal -sv vec_scalar_boundary_formal.sv
 io: chparam -set ACCESS 1 vec_scalar_boundary_formal
 cached: chparam -set ACCESS 2 vec_scalar_boundary_formal
 younger: chparam -set OLDER 0 vec_scalar_boundary_formal
+two: chparam -set TWO 1 vec_scalar_boundary_formal
 hierarchy -top vec_scalar_boundary_formal
 script free_undefined.ys
 prep -top vec_scalar_boundary_formal
 nc: select -assert-count 4 t:$check r:FLAVOR=assert %i
-nc: select -assert-count 3 t:$check r:FLAVOR=cover %i
+single_alias: select -assert-count 3 t:$check r:FLAVOR=cover %i
 io: select -assert-count 4 t:$check r:FLAVOR=assert %i
-io: select -assert-count 3 t:$check r:FLAVOR=cover %i
 cached: select -assert-count 2 t:$check r:FLAVOR=assert %i
 cached: select -assert-count 2 t:$check r:FLAVOR=cover %i
 younger: select -assert-count 2 t:$check r:FLAVOR=assert %i
 younger: select -assert-count 2 t:$check r:FLAVOR=cover %i
+
+two: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_stride_fault_e0_bmc]": {
+    "seconds": 268.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 12.51,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 151.78,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 159.0,
+        "source": "local-vector-merged"
+      }
+    ]
+  }
+}

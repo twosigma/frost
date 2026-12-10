@@ -1,0 +1,24 @@
+{
+  "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_war]": {
+    "seconds": 83.88,
+    "source": "local-vector-pipeline",
+    "previous_measurements": [
+      {
+        "seconds": 31.87,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 48.67,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 56.22,
+        "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 61.86,
+        "source": "local-vector-forwarding"
+      }
+    ]
+  }
+}

@@ -29,10 +29,10 @@ of a pair can be one.
 
 FP-compute ops (bound for FP_RS) and vector instructions stay out of slot 2;
 FP loads and stores go to MEM_RS and may use either slot. The instruction
-aligner advances past slot 1 alone when the next instruction is an
-FP-compute op, so that op arrives later as slot 1. Dispatch backs this up by
-treating an FP-compute slot 2, or (with `VECTOR=1`) a vector slot 2, as absent
-so slot 1 fires alone. With `REGISTERED_QUEUE_CLASSES=1`, dispatch also takes
+aligner advances past slot 1 alone when the next instruction is an FP-compute
+op or a vector instruction, so that instruction arrives later as slot 1.
+Dispatch backs this up by treating an FP-compute slot 2, or (with `VECTOR=1`) a
+vector slot 2, as absent so slot 1 fires alone. With `REGISTERED_QUEUE_CLASSES=1`, dispatch also takes
 pre-registered slot-1 station selects and vector restart permissions from the
 decoded queue.
 
@@ -92,16 +92,17 @@ rounding mode in program order.
 ## Stalls
 
 Dispatch stalls when a resource it needs is exhausted: the ROB, the target
-station, the LQ (loads, LR, AMOs), the SQ (stores, SC), or the checkpoint
-pool (branches and jumps). ID registers whether an instruction needs an LQ or
-SQ entry (`needs_lq`, `needs_sq`, from the operand classifier). An illegal
-instruction, an FS=Off FP load or store among them, or a fetch fault needs
-neither, whatever its bytes decode as: it goes to INT_RS to raise its
-exception, so it never waits for a full queue. The early back-end recovery
-hold (`i_hold`) blocks firing too. `o_status` gives each slot-1 resource its
-own flag, plus `slot2_block_*` flags for cycles where slot 2 alone holds the
-bundle, so the [counter aggregator](../../cpu_ooo/perf/perf_counter_aggregator.sv)
-can count those causes directly. The recovery hold has no flag of its own.
+station, the LQ (loads, LR, AMOs), the SQ (stores, SC, `cbo.zero`, Zicbom), or
+the checkpoint pool (branches and jumps). ID registers whether an instruction
+needs an LQ or SQ entry (`needs_lq`, `needs_sq`, from the operand classifier).
+An illegal instruction, an FS=Off FP load or store among them, or a fetch fault
+needs neither, whatever its bytes decode as: it goes to INT_RS to raise its
+exception, so it never waits for a full queue. The external `i_hold` input
+(driven by early back-end recovery and the misaligned-access engine) blocks
+firing too. `o_status` gives each slot-1 resource its own flag, plus
+`slot2_block_*` flags for cycles where slot 2 alone holds the bundle, so the
+[counter aggregator](../../cpu_ooo/perf/perf_counter_aggregator.sv) can count
+those causes directly. The external hold has no flag of its own.
 
 `o_stall` is `dispatch_valid && !bundle_fire_ok`: a valid bundle is blocked.
 `o_status.stall` has the same value and feeds the counters. With the decoded
@@ -125,13 +126,17 @@ ID pre-decodes each instruction's station (`rs_type`); the
 Dispatch emits one packet per station for each slot and sets
 `valid` only on the selected one.
 
-JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`, `VARITH_F`,
+JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`,
 `VARITH_C`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and
 allocate a ROB entry (plus a VMT entry for `VLOAD` and `VSTORE`). JAL is done at allocation, since its link
 address and target are known then. WFI and the xRETs are also done at
 allocation and wait at the ROB head in the serializing FSM (see "Serializing
 instructions" in the same overview, and in the
 [ROB](../reorder_buffer/README.md#serializing-instructions)).
+
+`VARITH_F` uses FP_RS to capture the f-register scalar, including dependencies
+on older FP writes. It has no scalar destination; its completion value carries
+the operand through the ROB into the committed vector queue.
 
 For a fetch-fault pseudo-op, dispatch clears the JAL, JALR, FENCE, FENCE.I,
 WFI, and xRET class bits in the ROB request. The faulting page's bytes can
@@ -173,3 +178,12 @@ admission equations with `SLOT2_VALID_FROM_BUNDLE` off and on.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.
+
+The decoded queue carries one instruction-only restart check beside its
+control shadow. It includes the fetch-fault and illegal-instruction overrides.
+`QUEUED_RESTART_CHECK` uses this registered bit; direct dispatch computes the
+check locally. The vill and arithmetic-legality classes use the existing
+registered operation, with the fault overrides applied after classification.
+The current `vtype`, arithmetic legality and `vstart` still qualify the classes
+at dispatch. Queue bypass, stalls and pops move the restart check with the
+instruction, so dispatch and allocation retain their existing cycles.

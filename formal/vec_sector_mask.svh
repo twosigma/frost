@@ -60,11 +60,11 @@ always_ff @(posedge i_clk) begin
     else if (o_xw_en) f_mask_written <= 1'b1;
     p_mask_coordinates : assert (f_mask_coordinates);
     p_mask_prepared :
-    assert (issue_state_q != VMU_SEC_ALLOC || (prep_byte_mask_q == f_mask_reference(
+    assert (!l_valid_q || (l_byte_mask_q == f_mask_reference(
         !f_mem_first_page
-    ) && prep_reg_lo_q == f_mask_register));
+    ) && l_reg_lo_q == f_mask_register));
     p_mask_issue_nonzero :
-    assert (issue_state_q != VMU_SEC_ALLOC || ((|prep_byte_mask_q) && (|prep_byte_any_grp_q)));
+    assert (!l_valid_q || ((|l_byte_mask_q) && !l_empty_q));
     p_mask_buffers : assert (f_mask_buffers);
     p_mask_writeback :
     assert (wb_state_q == WB_IDLE ||

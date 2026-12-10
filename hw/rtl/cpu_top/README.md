@@ -120,7 +120,7 @@ The cache is a unified physical memory domain below its private levels: a downst
 
 ID 33 and IDs above 35 are unused. An ID stays owned until its CPU-side response is consumed. Different IDs may complete out of order; each response is matched to its owner. ID values do not select cacheability, device behavior, ordering or address routing.
 
-Instruction-fetch IDs belong only to reads. Their ID, data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
+Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
 
 The R-data payload write condition uses incoming RVALID and either buffer
 vacancy or selected-read readiness. Captures during reset or for unowned
@@ -152,7 +152,12 @@ client instead; other regions still trap.
 RRESP/BRESP SLVERR and DECERR propagate as access faults for data reads,
 precise uncached stores/AMOs, instruction fetch and page-table walks.
 Read-fill errors never install cache data or executable instruction-cache
-entries. Every one of these access faults reports the faulting virtual
+entries. A fetch error belongs only to the current candidate window and its
+next line. Accepted branch steering releases abandoned error records even
+without a recovery redirect, so a later visit retries memory. A response
+still owed by the current window preserves its fault, including through a
+stall or a coincident redirect to that same address. Every one of these
+access faults reports the faulting virtual
 address in `xtval`, as Sstvala requires: the load, store or atomic's address
 (`rs1` plus the offset), the misaligned-access engine's first byte of the
 failed part, or the fetch address of the failed instruction parcel. See the
@@ -160,7 +165,13 @@ failed part, or the fetch address of the failed instruction parcel. See the
 
 Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
 
-The same fatal contract applies to a failed B response for an already-retired Normal write-through store. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and Device writes remain precise and do not use this buffered-store error path. Retirement and new memory requests stop on the cycle after the failure, from the latched flag; the internal execution hold is registered one cycle later, and any intervening execution result cannot retire.
+Fetch delivery and frontend backpressure use local fatal-stop registers and
+stop one edge after the incoming fatal indication. The providers sample
+their own local copies. Retirement and data-side request suppression keep
+their direct fatal controls, so the extra frontend cycle cannot retire an
+instruction or launch a new data-side request after fatal stop.
+
+The same fatal contract applies to a failed B response for an already-retired Normal write-through store. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and Device writes remain precise and do not use this buffered-store error path. Retirement and new data-side requests stop on the cycle after the failure, from the latched flag. Fetch delivery, frontend admission, and provider window suppression follow their local fatal registers one cycle later, together with the internal execution hold; any intervening execution result cannot retire.
 
 Fences cannot pass an uncached store waiting for B. The request router drains older committed stores before a device read. FENCE.I waits for committed-store installation, invalidates L1I and the fetch buffers, and discards old fetch responses before refetch. Instruction refills and page-table reads probe L1D through the home, including dirty resident and evicted data. `i_imem_sync_done` must be high before fence completion; it reports completion of earlier instruction-copy writes outside the home. It may lag by a cycle, because the fence samples it at least two cycles after the last older store response. It defaults high for fabrics whose store responses already guarantee instruction visibility. Ordinary FENCE orders accesses; it is not a flush of all dirty L2 data to external memory. Agents accessing cached memory must use the coherent ingress below. A noncoherent agent cannot assume that an ordinary fence makes private dirty data visible on AXI.
 
@@ -170,9 +181,9 @@ Fences cannot pass an uncached store waiting for B. The request router drains ol
 
 With this option, data reads outside the configured debug slice's 4 KiB page fetch an aligned dword into L0. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise; an explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes; a full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Debug-page data accesses bypass this cache and remain precise.
 
-Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
+Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 
-With Normal instruction caching enabled, `debug_fetch_barrier` captures each debug GO target and issues a registered invalidation pulse before releasing GO to the CPU. The requester makes debug instruction writes visible before asserting GO and holds the request until the CPU acknowledges it. Withdrawal cancels a pending GO; its invalidation may already have occurred. A held request cannot replay after acknowledgement and must drop for a clock edge before another request. CPU reset clears the barrier. The uncached profile connects GO directly to the CPU.
+With Normal instruction caching enabled, `debug_fetch_barrier` captures each debug GO target and issues a registered invalidation pulse before releasing GO to the CPU. The requester makes debug instruction writes visible before asserting GO and holds the request until the CPU acknowledges it. Withdrawal cancels a pending GO; its invalidation may already have occurred. A held request cannot replay after acknowledgement and must drop for a clock edge before another request. CPU reset clears the barrier. The uncached profile connects GO directly to the CPU. Every accepted GO target must be executable uncached Normal memory below 4 GiB. Cached debug execution would also need L1I maintenance and is unsupported.
 
 Direct-cache tag comparisons use the line bits above the entry index. A valid entry's low line bits equal that index because each fill writes the entry selected by its own line address. Error records compare their complete line identities.
 
@@ -199,7 +210,7 @@ The CPU map is a build configuration shared by all modules using `riscv_pkg`. Su
 | `FROST_PMA_DEVICE1_BASE` / `..._BYTES` | `0x44000000` / `0x400000` | Second Device region |
 | `FROST_PMA_DEVICE2_BASE` / `..._BYTES` | `0x48000000` / `0x200000` | Third Device region |
 | `FROST_PMA_LEGACY_DEVICE_STORES` | 1 | Select FROST-specific decoding on the default map, including the DDR alias for supported apertures. Set 0 for generic region decoding |
-| `FROST_CPU_DEBUG_BASE` | `0x17c00` | Debug execution slice; when debug is used, place it in executable memory below 4 GiB |
+| `FROST_CPU_DEBUG_BASE` | `0x17c00` | Debug execution slice; the whole nonwrapping 1 KiB must avoid cached DDR. When debug is used, map it into executable uncached Normal memory below 4 GiB |
 
 Regions use nonoverlapping, page-aligned half-open intervals; elaboration checks alignment, overflow and overlap. A zero size disables an uncached or Device region. The cached region always has its configured power-of-two size. The executable uncached prefix must fit within its data region. Physical width is derived from the highest region limit, with a minimum of 32 bits and a maximum of 56 bits. Device addresses may be above 4 GiB. There is one cached region and one uncached memory region in this implementation; it is not a runtime-programmable PMA table.
 

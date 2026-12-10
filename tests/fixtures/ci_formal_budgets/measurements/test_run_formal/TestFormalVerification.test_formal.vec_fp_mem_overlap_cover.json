@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_cover]": {
+    "seconds": 50.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 31.28,
+        "source": "local-vector-fp-mem-overlap"
+      },
+      {
+        "seconds": 33.0,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 38,
+        "source": "local-vector-fp-mem-overlap"
+      }
+    ]
+  }
+}

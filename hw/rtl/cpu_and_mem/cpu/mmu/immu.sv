@@ -180,7 +180,12 @@ module immu #(
   // while selecting the same VPN bits for ordinary Sv39 configurations.
   assign pc_vpn = VpnBits'({{VpnBits{1'bx}}, i_pc} >> 12);
   assign pc_noncanon = !riscv_pkg::sv39_va_canonical(i_pc);
-  assign pc_page_cross = &i_pc[11:2];
+  // Keep local halves for page-crossing detection so pc_page_cross stays off
+  // shared line-end fanout nets in downstream fetch providers.
+  (* keep = "true" *) logic pc_page_cross_lo, pc_page_cross_hi;
+  assign pc_page_cross_lo = &i_pc[6:2];
+  assign pc_page_cross_hi = &i_pc[11:7];
+  assign pc_page_cross = pc_page_cross_lo && pc_page_cross_hi;
   assign pc_np_va = i_pc[XLEN-1:12] + 1'b1;
   assign pc_plus4_lo = i_pc[11:2] + 1'b1;
 
@@ -483,7 +488,11 @@ module immu #(
 
 `ifndef SYNTHESIS
   // Per-entry checks must equal checks of the selected hit's fields.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int p = 0; p < 2; p++) begin
       if (tlb_hit[p] && !$isunknown(
               {tlb_x[p], tlb_u[p], tlb_hi_nonzero[p], tlb_ppn[p], i_priv_u,
@@ -571,7 +580,13 @@ module immu #(
       end
     endcase
   end
+`ifdef FORMAL
   always_comb begin
+`elsif SYNTHESIS
+  always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     // Proofs have no unknown bits, so they check these in every state.
 `ifndef FORMAL
     if (!$isunknown({super_next_ok, res0.clean_hit, ref_super_end}))
@@ -1002,7 +1017,11 @@ module immu #(
 
 `ifndef SYNTHESIS
   // Check result visibility, timing, and tag matching.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_active,
@@ -1116,9 +1135,24 @@ module immu #(
         pc_page_cross ? f_pa1_ppn_ref_q : pa0_q[riscv_pkg::PhysAddrBits-1:12],
         pc_plus4_lo, 2'b00
       });
+      // Off a page's last word, both words share one page in either mode,
+      // valid or not (fetch_provider's pair proof assumes this).
+      p_word1_same_page :
+      assert (pc_page_cross ||
+              o_pa1[riscv_pkg::PhysAddrBits-1:12] == o_pa0[riscv_pkg::PhysAddrBits-1:12]);
       p_same_page_word1_faults :
       assert (!translated_visible || pc_page_cross ||
               {o_fault1, o_fault1_page} == {o_fault0, o_fault0_page});
+      c_visible_same_page : cover (translated_visible && !pc_page_cross);
+      c_visible_crossing_superpage :
+      cover (translated_visible && pc_page_cross && (pa1_giga_q || pa1_mega_q) && !pa1_use_va_q);
+      c_visible_crossing_4k_res1 :
+      cover (translated_visible && pc_page_cross && !pa1_giga_q && !pa1_mega_q && !pa1_use_va_q &&
+             !o_fault0 && !o_fault1);
+      c_visible_crossing_fault0_neighbor :
+      cover (translated_visible && pc_page_cross && o_fault0 && pa1_use_va_q);
+      c_visible_crossing_fault1 :
+      cover (translated_visible && pc_page_cross && !o_fault0 && o_fault1 && pa1_use_va_q);
     end
   end
 `endif
@@ -1175,6 +1209,35 @@ module immu #(
           ))
         p_unknown_neighbor_stays_faulted :
         assert (f1_q && (f1p_q == $past(res0.page)) && pa1_use_va_q);
+      c_memo_refused_fill :
+      cover ($past(
+          resp_refused && !i_full_flush && !i_tlb_invalidate && !fault_cache_expire
+      ) && memo_valid_q);
+      c_memo_flush_clears :
+      cover ($past(i_full_flush && memo_valid_q && !fault_cache_expire) && !memo_valid_q);
+      c_memo_epoch_expiry :
+      cover ($past(
+          fault_cache_expire && memo_valid_q && !i_full_flush && !i_tlb_invalidate
+      ) && !memo_valid_q);
+      c_registered_fault_flush_drops :
+      cover ($past(
+          i_full_flush && resolved_q && (f0_q || f1_q) && !fault_cache_expire
+      ) && !resolved_q);
+      c_registered_fault_epoch_drops :
+      cover ($past(
+          fault_cache_expire && resolved_q && (f0_q || f1_q) && !i_full_flush && !i_tlb_invalidate
+      ) && !resolved_q);
+      c_first_fault_completes_window :
+      cover ($past(
+          i_active && !i_tlb_invalidate && capture_en && res0.fault && !i_full_flush &&
+          !(fault_cache_expire && resolved_q && (f0_q || f1_q))
+      ) && resolved_q && f0_q);
+      c_unknown_neighbor_stays_faulted :
+      cover ($past(
+          i_active && !i_tlb_invalidate && capture_en && pc_page_cross && res0.fault &&
+          !super_next_ok && (!np_sample_matches || !res1.resolved) && !i_full_flush &&
+          !(fault_cache_expire && resolved_q && (f0_q || f1_q))
+      ) && f1_q && pa1_use_va_q);
     end
   end
 `endif

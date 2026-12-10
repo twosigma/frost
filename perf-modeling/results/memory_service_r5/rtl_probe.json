@@ -1,0 +1,53 @@
+{
+  "command": "cd tests && make clean && ./test_run_cocotb.py coherence_full_line_pressure",
+  "first_pair_observations": [
+    "masks=1,1 sibling_conflict=0 gap=0",
+    "masks=1,1 sibling_conflict=0 gap=1",
+    "masks=1,1 sibling_conflict=0 gap=0",
+    "masks=1,1 sibling_conflict=0 gap=0",
+    "masks=1,1 sibling_conflict=0 gap=0",
+    "masks=1,1 sibling_conflict=0 gap=15",
+    "masks=1,1 sibling_conflict=0 gap=5",
+    "masks=1,1 sibling_conflict=0 gap=5",
+    "masks=1,1 sibling_conflict=0 gap=5",
+    "masks=1,1 sibling_conflict=0 gap=5",
+    "masks=1,1 sibling_conflict=0 gap=5",
+    "masks=1,1 sibling_conflict=0 gap=5"
+  ],
+  "home": {
+    "memory_reads": 213,
+    "memory_writes": 315,
+    "zero_allocations": 254
+  },
+  "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "input_sources_sha256": {
+    "hw/rtl/lib/cache/coherence_home.sv": "9b85468bf81508c748f133d7b510ac6f4e9ea4d1584081e6ae40aacc2e54dc70",
+    "hw/rtl/lib/cache/coherence_l1d.sv": "d63042be8c517fb23019c7d1bc53160d875d57633fdd11b5e5914cdcba49b4ef",
+    "verif/cocotb_tests/cache/test_coherence_full_line.py": "8a2ab1cc28dce4668ed1ccf257ed40f8863aa94d18324fbb11834d3d55e805ef"
+  },
+  "l1d": {
+    "gather_cycles": 765,
+    "ordinary_decisions": 189,
+    "pair_decisions": 256,
+    "pair_wait_cycles": 3762,
+    "sibling_conflict_cycles": 5477,
+    "twin_installations": 256
+  },
+  "log_sha256": "62ac7e4c9273c69a086f628b8a548e5f637f811e7f67915801f957ea7ec2f85a",
+  "passed_tests": [
+    "full_blocks_read_no_memory",
+    "without_hint_blocks_fill",
+    "partial_and_reversed_blocks_fill",
+    "loads_between_stores",
+    "dma_meets_the_block",
+    "stale_and_dirty_copies",
+    "streams_through_evictions",
+    "stream_cycles_with_and_without_hint",
+    "irregular_streams_and_claims",
+    "flushed_hint_closes_the_window",
+    "reset_during_holds"
+  ],
+  "patch_sha256": "f96c3a1772083897d94a35c4ec79ad6423ec4c9bb2fffd29e95ac1190c6e7715",
+  "rtl_revision": "816a109e98801dbb7272e49db90393d74bf5ffe4",
+  "scope": "Source-identical cluster harness with a two-set L1D; aggregate counts span eleven tests and their resets."
+}

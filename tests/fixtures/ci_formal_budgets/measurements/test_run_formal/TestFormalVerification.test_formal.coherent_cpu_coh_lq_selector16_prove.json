@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_selector16_prove]": {
+    "seconds": 160.39,
+    "source": "local-complete-reader"
+  }
+}

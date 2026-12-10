@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[reorder_buffer_cover]": {
+    "seconds": 229.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 39.82,
+        "source": "ci-46098319719"
+      }
+    ]
+  }
+}

@@ -450,7 +450,11 @@ module cached_tier_adapter #(
 `endif
   // The accept state follows its unsplit definition, and each final LUT's INIT
   // gives the same bit as the portable form above.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int s = 0; s < int'(READ_SLOTS); s++) begin
       logic acc, opens, valid_ref, live_ref, sent_ref, open_ref, known;
       logic [4:0] valid_idx, live_idx, sent_idx;

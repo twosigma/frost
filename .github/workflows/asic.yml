@@ -15,7 +15,12 @@
 name: ASIC Flow
 
 on:
-  push:
+  # Run on main after the CI workflow finishes (whether it passed or failed,
+  # but not when it was cancelled), so ASIC synthesis does not compete with
+  # main CI for runners.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   # A pull request starts no run by itself. Adding the run-asic label to it
   # starts one run of synthesis and floorplanning on the commit that merges
@@ -32,19 +37,23 @@ on:
 permissions:
   contents: read
 
-# Synthesis and floorplanning take two to three hours, longer than the gap
-# between pushes to main, so a newer push must not cancel them. On main, a
-# started run finishes; the most recently queued run waits behind it, and
+# Synthesis and floorplanning take several hours, longer than the gap
+# between completed main CI runs, so a newer run must not cancel them. On
+# main, a started run finishes; the most recently queued run waits behind it, and
 # GitHub keeps only one pending run per group, so a run still pending when
-# another run is queued is canceled in its favor. A pull request keeps one
-# run, on purpose: adding run-asic again cancels the run in progress that an
-# earlier labeling started, and the new run takes its place. Adding some
-# other label starts a run in a group of its own, so it does not cancel the
-# pull request's run.
+# another run is queued is canceled in its favor. Cancelled CI runs use a
+# separate group so they skip without displacing a waiting main run. A pull
+# request keeps one run, on purpose: adding run-asic again cancels the run in
+# progress that an earlier labeling started, and the new run takes its place.
+# Adding some other label starts a run in a group of its own, so it does not
+# cancel the pull request's run.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
-    github.event.action == 'labeled' && github.event.label.name != 'run-asic' && '-label' || '' }}
+    github.event.action == 'labeled' && github.event.label.name != 'run-asic' && '-label' || '' }}${{
+    github.event_name == 'workflow_run' &&
+    (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.event == 'pull_request') &&
+    format('-skip-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -56,10 +65,15 @@ env:
 jobs:
   # A pull request's run does the flow only when the label that started it is
   # run-asic. The image build depends on this job's output and the flow's job
-  # depends on the image build, so they are skipped with it. Pushes to main
-  # and manual runs always run synthesis and floorplanning.
+  # depends on the image build, so they are skipped with it. Main runs after
+  # completed (non-cancelled) CI runs and manual runs always run synthesis and
+  # floorplanning.
   gate:
     name: Select jobs (ASIC Flow)
+    if: >-
+      ${{ github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request') }}
     runs-on: ubuntu-26.04
     outputs:
       run: ${{ steps.select.outputs.run }}
@@ -92,6 +106,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
@@ -126,29 +142,37 @@ jobs:
   # and each step's time and memory. The rest of the flow, from placement
   # to GDS, runs with ./asic/orfs.py run outside CI (asic/README.md).
   #
-  # Yosys peaks at about 10 GiB and runs on one thread for most of the
-  # job's two to three hours. --memory-limit 75% keeps the RAM that the
-  # flow's container holds within three quarters of the runner's, so that a
-  # quarter stays with the runner's own processes. Past its limit the
-  # container's memory goes to the runner's swap space, and when that is
-  # full too, the kernel stops the flow; the job then fails and uploads its
-  # logs. orfs.py logs the memory in use every minute.
+  # Recent passing Yosys peaks, in KiB and date order: db0428f7d 11,824,352;
+  # aa49f0aeb 11,741,444; 31ac54a1d 11,862,748; e9bd53603 11,956,032.
+  # e7efd1594 was killed at 12,009,324 KiB (11.45 GiB) with no host swap.
+  # Keep --memory-limit 75%: about 11.5 GiB of the measured runner's 15.3
+  # GiB, reserving about 3.8 GiB for its own processes. Raising it would
+  # reduce that reserve for little growth margin. After freeing disk, add
+  # 8 GiB of swap in /mnt for growth beyond the RAM limit; recent passing
+  # jobs still had 91 GiB of disk free after the flow. orfs.py passes
+  # --memory-swap=-1, which permits host swap but does not create it. The
+  # kernel stops the flow if its RAM and available swap are exhausted; the
+  # job then fails and uploads its logs. orfs.py logs memory every minute.
   #
-  # Every step has a time limit of its own. The setup steps' limits are at
-  # least three times the longest that each took in four earlier runs, 2.75
-  # minutes at most; the run step's, 265 minutes, is about one and a half
-  # times its longest, 181; the steps after it take seconds. The job's limit
-  # is the sum of the steps' and four minutes for the runner's own setup and
-  # completion.
+  # Every step has a time limit of its own. The existing setup steps' limits
+  # are at least three times their earlier measured maxima (2.75 minutes
+  # at most); swap setup gets five minutes of its own. The run step keeps
+  # 265 minutes: the longest of the recent passing steps was 200m25s (job
+  # 142624736508), leaving 64m35s, about 32%, for swapping and other growth.
+  # Heavier swapping has not yet been measured. The steps after the run
+  # take seconds. The job's 320 minutes are the sum of the steps' limits
+  # plus four for the runner's own setup and completion.
   asic-flow-synth:
     name: ASIC Flow (synthesis and floorplan)
     runs-on: ubuntu-26.04
     needs: build-docker
-    timeout-minutes: 315
+    timeout-minutes: 320
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         timeout-minutes: 5
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
 
       - name: Free disk space
         timeout-minutes: 10
@@ -156,6 +180,17 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           nproc
+          free -h
+          df -h / /mnt
+
+      - name: Enable swap
+        timeout-minutes: 5
+        run: |
+          sudo install -m 600 /dev/null /mnt/frost-asic.swap
+          sudo dd if=/dev/zero of=/mnt/frost-asic.swap bs=1M count=8192 status=progress
+          sudo mkswap /mnt/frost-asic.swap
+          sudo swapon /mnt/frost-asic.swap
+          swapon --show
           free -h
           df -h / /mnt
 

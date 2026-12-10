@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_admission_prove]": {
+    "seconds": 14.83,
+    "source": "local-issue-repair"
+  }
+}

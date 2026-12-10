@@ -1,0 +1,20 @@
+{
+  "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership[missing_capture]": {
+    "seconds": 55.25,
+    "source": "local-vector-forwarding",
+    "previous_measurements": [
+      {
+        "seconds": 42.38,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 45.86,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 32.25,
+        "source": "local-csr-ownership-mutations"
+      }
+    ]
+  }
+}

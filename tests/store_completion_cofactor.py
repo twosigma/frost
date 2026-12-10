@@ -140,11 +140,15 @@ def project(raw: str) -> str:
         r"\bcoherent_store_pm_select\s*#\((.*?)\)\s*store_pm_select\s*\((.*?)\);",
         wrapper,
     )
+    # Project the combinational formal check, requiring the clocked simulation
+    # check to retain exactly the same predicate.
     assertion = match_one(
-        r"(?<=\n)`ifndef SYNTHESIS\s+always_comb\s+"
-        r"(assert\s*\(\s*store_complete_valid\b[^;]+;)\s*`endif",
+        r"(?<=\n)`ifndef SYNTHESIS\s+`ifdef FORMAL\s+always_comb\s+"
+        r"(?P<assertion>assert\s*\(\s*store_complete_valid\b[^;]+;)\s*"
+        r"`else\s+always\s*@\(\s*posedge\s+i_clk\s*\)\s*"
+        r"(?P=assertion)\s*`endif\s*`endif",
         wrapper,
-    )[1]
+    )["assertion"]
     assigns = "\n  ".join(
         _assignment(wrapper, name)
         for name in (

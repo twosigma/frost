@@ -131,6 +131,7 @@ module tomasulo_coherent_cut_test_harness #(
     input logic [riscv_pkg::CounterMaskBits-1:0] i_counter_blocked,
     input logic i_stimecmp_blocked,
     input logic i_mireg_illegal = 1'b0,
+    input logic [7:0] i_stateen_blocked = '0,
     input logic i_sireg_illegal = 1'b0,
     input logic i_stopei_illegal = 1'b0,
     input logic i_sret_illegal,
@@ -405,6 +406,9 @@ module tomasulo_coherent_cut_test_harness #(
   logic i_cmo_ready, i_cmo_done;
   assign i_cmo_ready = 1'b0;
   assign i_cmo_done  = 1'b0;
+  // The single-pulse profiling events for the HPM counters (wrapper .*); the
+  // harness leaves them unread.
+  logic [63:0] o_perf_event_pulse_q;
   tomasulo_wrapper #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .SPLIT_RS_DISPATCH(SPLIT_RS_DISPATCH),

@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_scalar_boundary_vscalar_nc_cover]": {
+    "seconds": 53.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 41.0,
+        "source": "local-vector-merged"
+      }
+    ]
+  }
+}

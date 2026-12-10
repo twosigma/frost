@@ -19,10 +19,14 @@ production unit with a modelled reorder buffer, vector memory table and line
 client. The line client stalls requests and returns responses after random
 delays in random order. Every program ends by storing the registers it uses,
 and memory must equal an architectural reference that executes the program in
-order. Each test also counts the overlap it is meant to exercise.
+order. Each test also counts the overlap it is meant to exercise. A directed FP
+case holds both memory contexts through flags and a full flush after retirement.
 """
 
+import ctypes
+import math
 import random
+import struct
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,6 +47,60 @@ from cocotb_tests.vector.test_vec_unit_offhead import (
 )
 
 BASE = 0x8000_4000
+_LIBM = ctypes.CDLL("libm.so.6")
+_LIBM.fmaf.argtypes = (ctypes.c_float, ctypes.c_float, ctypes.c_float)
+_LIBM.fmaf.restype = ctypes.c_float
+
+
+def f32_to_u32(val: float) -> int:
+    """Pack a Python float as IEEE-754 binary32 bits with RISC-V canonical NaN."""
+    if math.isnan(val):
+        return 0x7FC0_0000
+    return struct.unpack("<I", struct.pack("<f", val))[0]
+
+
+def u32_to_f32(bits: int) -> float:
+    """Unpack IEEE-754 binary32 bits as a Python float."""
+    return struct.unpack("<f", struct.pack("<I", bits & 0xFFFF_FFFF))[0]
+
+
+def enc_vfadd_vv(vd: int, vs2: int, vs1: int) -> int:
+    """Encode vfadd.vv vd, vs2, vs1 (unmasked OPFVV add)."""
+    return (
+        (0x00 << 26)
+        | (1 << 25)
+        | (vs2 << 20)
+        | (vs1 << 15)
+        | (1 << 12)
+        | (vd << 7)
+        | 0x57
+    )
+
+
+def enc_vfmacc_vv(vd: int, vs1: int, vs2: int) -> int:
+    """Encode vfmacc.vv vd, vs1, vs2 (unmasked OPFVV fused multiply-add)."""
+    return (
+        (0x2C << 26)
+        | (1 << 25)
+        | (vs2 << 20)
+        | (vs1 << 15)
+        | (1 << 12)
+        | (vd << 7)
+        | 0x57
+    )
+
+
+def enc_vfmv_vf(vd: int, fs1: int = 1) -> int:
+    """Encode vfmv.v.f vd, fs1 (unmasked OPFVF broadcast)."""
+    return (
+        (0x17 << 26)
+        | (1 << 25)
+        | (0 << 20)
+        | (fs1 << 15)
+        | (5 << 12)
+        | (vd << 7)
+        | 0x57
+    )
 
 
 def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
@@ -60,7 +118,7 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
 
 @dataclass(frozen=True)
 class Op:
-    """One instruction: vle, vleff, vlse, vse, vadd, vmv or vmacc."""
+    """One instruction: kind in {vle, vleff, vlse, vse, vadd, vmv, vmacc, vfadd, vfmacc, vfmv}."""
 
     kind: str
     vd: int = 0
@@ -83,6 +141,12 @@ class Op:
             return enc_vadd_vx(self.vd, self.vs2)
         if self.kind == "vmv":
             return enc_vmv_vx(self.vd)
+        if self.kind == "vfadd":
+            return enc_vfadd_vv(self.vd, self.vs2, self.vs1)
+        if self.kind == "vfmacc":
+            return enc_vfmacc_vv(self.vd, self.vs1, self.vs2)
+        if self.kind == "vfmv":
+            return enc_vfmv_vf(self.vd)
         assert self.kind == "vmacc"
         return enc_vmacc_vv(self.vd, self.vs1, self.vs2)
 
@@ -90,41 +154,68 @@ class Op:
 class Reference:
     """Architectural model: 32 registers of VLEN bits and a byte memory."""
 
-    def __init__(self, vlen: int, mem: dict[int, int]) -> None:
+    def __init__(self, vlen: int, mem: dict[int, int], lmul: int = 1) -> None:
         """Start from the given memory image."""
         self.vlen = vlen
+        self.lmul = lmul
         self.regs = [0] * 32
         self.mem = dict(mem)
 
     def elems(self, r: int) -> list[int]:
-        """Return the e32 elements of register r."""
-        return [
-            (self.regs[r] >> (32 * i)) & 0xFFFF_FFFF for i in range(self.vlen // 32)
-        ]
+        """Return the e32 elements of register group r..r+lmul-1."""
+        epr = self.vlen // 32
+        out: list[int] = []
+        for g in range(self.lmul):
+            reg = self.regs[r + g]
+            out.extend((reg >> (32 * i)) & 0xFFFF_FFFF for i in range(epr))
+        return out
 
     def put(self, r: int, values: list[int]) -> None:
-        """Write the e32 elements of register r."""
-        self.regs[r] = sum((v & 0xFFFF_FFFF) << (32 * i) for i, v in enumerate(values))
+        """Write the e32 elements of register group r..r+lmul-1."""
+        epr = self.vlen // 32
+        for g in range(self.lmul):
+            chunk = values[g * epr : (g + 1) * epr]
+            self.regs[r + g] = sum(
+                (v & 0xFFFF_FFFF) << (32 * i) for i, v in enumerate(chunk)
+            )
 
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
         nbytes = self.vlen // 8
         if op.kind in ("vle", "vleff", "vlse"):
-            data = bytes(
-                self.mem.get(
-                    op.addr + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b), 0
-                )
-                for b in range(nbytes)
-            )
-            self.regs[op.vd] = int.from_bytes(data, "little")
+            for g in range(self.lmul):
+                base = op.addr + g * nbytes * (2 if op.kind == "vlse" else 1)
+                data = bytes(self.mem.get(base + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b), 0) for b in range(nbytes))
+                self.regs[op.vd + g] = int.from_bytes(data, "little")
         elif op.kind == "vse":
-            data = self.regs[op.vd].to_bytes(nbytes, "little")
-            for b in range(nbytes):
-                self.mem[op.addr + b] = data[b]
+            for g in range(self.lmul):
+                base = op.addr + g * nbytes
+                data = self.regs[op.vd + g].to_bytes(nbytes, "little")
+                for b in range(nbytes):
+                    self.mem[base + b] = data[b]
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
         elif op.kind == "vmv":
-            self.put(op.vd, [op.scalar] * (self.vlen // 32))
+            self.put(op.vd, [op.scalar] * (self.lmul * (self.vlen // 32)))
+        elif op.kind == "vfmv":
+            self.put(op.vd, [op.scalar & 0xFFFF_FFFF] * (self.lmul * (self.vlen // 32)))
+        elif op.kind == "vfadd":
+            lhs, rhs = self.elems(op.vs2), self.elems(op.vs1)
+            self.put(
+                op.vd,
+                [f32_to_u32(u32_to_f32(x) + u32_to_f32(y)) for x, y in zip(lhs, rhs)],
+            )
+        elif op.kind == "vfmacc":
+            x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
+            self.put(
+                op.vd,
+                [
+                    f32_to_u32(
+                        _LIBM.fmaf(u32_to_f32(xi), u32_to_f32(yi), u32_to_f32(ai))
+                    )
+                    for xi, yi, ai in zip(x, y, acc)
+                ],
+            )
         else:
             x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
             self.put(op.vd, [acc[i] + x[i] * y[i] for i in range(len(x))])
@@ -144,6 +235,9 @@ class Harness:
         self.pending: list[dict[str, int]] = []
         self.events: dict[str, int] = {}
         self.cycle = 0
+        self.response_delay: int | None = None
+        self.flush_retired = False
+        self.flushed = False
 
     def note(self, name: str, hit: bool) -> None:
         """Count an overlap event."""
@@ -194,17 +288,48 @@ class Harness:
             bool(int(dut.vmu_accept.value)) and not int(dut.eng_idle.value),
         )
         self.note("two_memory_commands", int(dut.u_vmu.ctx_live_q.value) == 3)
+        self.note("two_queued_descriptors", bool(int(dut.vmem_tail_valid_q.value)))
+        self.note(
+            "enqueue_and_dequeue",
+            bool(int(dut.desc_launch_valid.value)) and bool(int(dut.vmu_accept.value)),
+        )
         live = int(dut.u_vmu.ctx_live_q.value) & int(dut.u_vmu.ctx_store_q.value)
         masks = int(dut.u_vmu.ctx_mask_q.value)
         wr = int(dut.e_wr_mask.value)
+        # A posted store waits in a context or in the posted-store record.
         self.note(
             "memory_beside_posted_store",
-            bool(int(dut.vmu_accept.value)) and live != 0,
+            bool(int(dut.vmu_accept.value))
+            and (live != 0 or bool(int(dut.u_vmu.rec_valid_q.value))),
         )
+        self.note(
+            "forwarded_store",
+            bool(int(dut.vmu_accept.value))
+            and bool(int(dut.vmem_desc_is_store_q.value))
+            and (int(dut.vmu_load_mask.value) & int(dut.vmem_desc_mask_q.value)) != 0,
+        )
+        self.note("store_in_record", bool(int(dut.u_vmu.rec_valid_q.value)))
         self.note(
             "arith_beside_captured_store",
             bool(int(dut.pop.value))
             and any(live >> c & 1 and wr & (masks >> (32 * c)) for c in range(2)),
+        )
+        fp_owners = int(dut.u_engine.u_fp_exec.u_contexts.valid_q.value)
+        self.note("two_fp_contexts", fp_owners == 3)
+        self.note("fp_beside_memory", bool(int(dut.pop_fp_exec.value)) and vmu_busy)
+        self.note(
+            "memory_beside_fp",
+            bool(int(dut.vmu_accept.value)) and fp_owners != 0,
+        )
+        desc_mask = int(dut.vmem_desc_mask_q.value)
+        arith_wr = int(dut.arith_res_wr_q.value)
+        self.note(
+            "vle_war_held_by_fp",
+            bool(int(dut.vmem_desc_valid_q.value))
+            and not bool(int(dut.vmem_desc_is_store_q.value))
+            and bool(int(dut.desc_arith_hazard.value))
+            and (desc_mask & arith_wr) == 0
+            and fp_owners != 0,
         )
         await RisingEdge(dut.i_clk)
         self.cycle += 1
@@ -240,14 +365,15 @@ class Harness:
             payload = int.from_bytes(
                 bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
             )
-        delay = self.rng.choice([1, 2, 5, 9, 17, 23])
+        delay = self.response_delay or self.rng.choice([1, 2, 5, 9, 17, 23])
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
-    async def run(self, program: list[Op], limit: int = 20000) -> None:
+    async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
-        vtype = make_vtype(32)
-        b.set_state(i_vl=self.vlen // 32, i_vtype=vtype, i_grant=1)
+        lmul_code = {1: 0, 2: 1}[lmul]
+        vtype = make_vtype(32, lmul_code=lmul_code)
+        b.set_state(i_vl=lmul * (self.vlen // 32), i_vtype=vtype, i_grant=1)
         rob: list[dict[str, Any]] = []
         next_op = 0
         next_tag = 0
@@ -282,14 +408,20 @@ class Harness:
             if rob:
                 b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
                 head_op = rob[0]["op"]
-                b.set_state(
-                    i_rf_read_data=8
-                    if head_op.kind == "vlse"
-                    and int(self.dut.o_rf_read_addr.value) == 11
-                    else head_op.addr or BASE
-                )
+                b.set_state(i_rf_read_data=8 if head_op.kind == "vlse" and
+                            int(self.dut.o_rf_read_addr.value) == 11 else head_op.addr or BASE)
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
+            if (
+                self.flush_retired
+                and not self.flushed
+                and not rob
+                and not pulses
+                and int(self.dut.vmem_tail_valid_q.value)
+            ):
+                pulses.update(i_flush_all=1, i_flush_spec=1)
+                self.flushed = True
+                self.note("retired_queue_flush", True)
             pulses.update(self.respond())
             b.set_state(i_lc_req_ready=int(self.rng.random() < 0.8))
             s = await self.step(pulses)
@@ -341,15 +473,22 @@ def initial_memory(rng: random.Random) -> dict[int, int]:
     return {BASE + i: rng.randrange(256) for i in range(8192)}
 
 
-async def check_program(dut: Any, seed: int, program: list[Op]) -> dict[str, int]:
+async def check_program(
+    dut: Any,
+    seed: int,
+    program: list[Op],
+    *,
+    lmul: int = 1,
+    mem: dict[int, int] | None = None,
+) -> dict[str, int]:
     """Run program on the DUT and against the reference; return overlap counts."""
     Clock(dut.i_clk, 10, unit="ns").start()
     rng = random.Random(seed)
-    mem = initial_memory(rng)
-    h = Harness(dut, rng, mem)
+    init_mem = dict(mem) if mem is not None else initial_memory(rng)
+    h = Harness(dut, rng, init_mem)
     await h.bench.reset()
-    await h.run(program)
-    ref = Reference(h.vlen, mem)
+    await h.run(program, lmul=lmul)
+    ref = Reference(h.vlen, init_mem, lmul=lmul)
     for op in program:
         ref.run(op)
     for addr in sorted(set(ref.mem) | set(h.mem)):
@@ -362,6 +501,445 @@ async def check_program(dut: Any, seed: int, program: list[Op]) -> dict[str, int
 def stride(vlen: int) -> int:
     """Return the bytes of one register."""
     return vlen // 8
+
+
+@cocotb.test()
+async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
+    """Independent multiply-adds run beside loads; dependent ones wait for the data."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [
+        Op("vmv", vd=1, scalar=3),
+        Op("vmv", vd=2, scalar=5),
+        Op("vmv", vd=6, scalar=7),
+        *(Op("vmv", vd=8 + k, scalar=0) for k in range(6)),
+    ]
+    for k in range(6):
+        program += [
+            Op("vle", vd=4, addr=BASE + k * r),
+            # Independent of v4: may run while the load is in flight.
+            Op("vmacc", vd=6, vs1=1, vs2=2),
+            # Reads v4: must see the loaded data.
+            Op("vmacc", vd=8 + k, vs1=4, vs2=1),
+            Op("vse", vd=8 + k, addr=BASE + 4096 + k * r),
+        ]
+    program += [Op("vse", vd=6, addr=BASE + 6144)]
+    events = await check_program(dut, 0x2A2 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("aux_beside_memory", 0) > 0, events
+
+
+@cocotb.test()
+async def test_memory_beside_older_arithmetic(dut: Any) -> None:
+    """Loads start beside older arithmetic on other registers; hazards still wait."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [Op("vmv", vd=v, scalar=v + 2) for v in range(1, 7)]
+    for k in range(6):
+        program += [
+            # Older and independent of v4: the load may start while it runs.
+            Op("vmacc", vd=6, vs1=1, vs2=2),
+            Op("vle", vd=4, addr=BASE + k * r),
+            # Reads the load's data.
+            Op("vmacc", vd=5, vs1=4, vs2=1),
+            # Read what the arithmetic before them wrote.
+            Op("vse", vd=6, addr=BASE + 4096 + 2 * k * r),
+            Op("vse", vd=5, addr=BASE + 4096 + (2 * k + 1) * r),
+            # Overwrites a source of the first multiply-add of the next round.
+            Op("vle", vd=2, addr=BASE + (k + 8) * r),
+        ]
+    events = await check_program(dut, 0x2A3 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("memory_beside_arith", 0) > 0, events
+
+
+@cocotb.test()
+async def test_loads_share_the_memory_unit(dut: Any) -> None:
+    """Independent loads overlap in the memory unit; their consumer waits for both."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [Op("vmv", vd=6, scalar=1)]
+    for k in range(8):
+        program += [
+            Op("vle", vd=1, addr=BASE + 2 * k * r),
+            Op("vle", vd=2, addr=BASE + (2 * k + 1) * r),
+            Op("vmacc", vd=6, vs1=1, vs2=2),
+        ]
+    program += [Op("vse", vd=6, addr=BASE + 6144)]
+    events = await check_program(dut, 0x2B2 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("two_memory_commands", 0) > 0, events
+
+
+@cocotb.test()
+async def test_arith_overwrites_captured_store_source(dut: Any) -> None:
+    """Arithmetic may overwrite a store's source once every byte is captured."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [Op("vmv", vd=4, scalar=9)]
+    for k in range(8):
+        program += [
+            Op("vse", vd=4, addr=BASE + 2 * k * r),
+            Op("vadd", vd=4, vs2=4, scalar=k + 1),
+            Op("vse", vd=4, addr=BASE + (2 * k + 1) * r),
+        ]
+    events = await check_program(dut, 0x2C1 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("arith_beside_captured_store", 0) > 0, events
+
+
+@cocotb.test()
+async def test_copy_posts_stores(dut: Any) -> None:
+    """A copy loop's next load starts while the previous store waits for its acknowledgement."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = []
+    for k in range(10):
+        program += [
+            Op("vle", vd=1, addr=BASE + k * r),
+            Op("vse", vd=1, addr=BASE + 4096 + k * r),
+        ]
+    # A store and a load of the same bytes, and two stores to one sector.
+    program += [
+        Op("vmv", vd=3, scalar=0x5A5A5A5A),
+        Op("vse", vd=3, addr=BASE + 4096),
+        Op("vle", vd=2, addr=BASE + 4096),
+        Op("vse", vd=2, addr=BASE + 6144),
+        Op("vse", vd=1, addr=BASE + 6144),
+    ]
+    events = await check_program(dut, 0x2C2 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("memory_beside_posted_store", 0) > 0, events
+    assert events.get("forwarded_store", 0) > 0, events
+    assert events.get("store_in_record", 0) > 0, events
+
+
+@cocotb.test()
+async def test_register_hazards_through_memory(dut: Any) -> None:
+    """Loads, stores and arithmetic on shared registers keep program order."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    rng = random.Random(77 + vlen)
+    program = [Op("vmv", vd=v, scalar=v * 11) for v in range(1, 6)]
+    for k in range(40):
+        kind = rng.choice(["vle", "vse", "vadd", "vmacc", "vmv"])
+        vd = rng.randrange(1, 6)
+        if kind in ("vle", "vleff", "vlse", "vse"):
+            program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(8) * r))
+        elif kind == "vmacc":
+            program.append(
+                Op(kind, vd=vd, vs1=rng.randrange(1, 6), vs2=rng.randrange(1, 6))
+            )
+        else:
+            program.append(
+                Op(kind, vd=vd, vs2=rng.randrange(1, 6), scalar=rng.randrange(1 << 32))
+            )
+    program += [Op("vse", vd=v, addr=BASE + 4096 + v * r) for v in range(1, 6)]
+    events = await check_program(dut, 0x51 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+
+
+@dataclass(frozen=True)
+class FpDivide(Op):
+    """An unmasked e32 divide whose zero divisor raises DZ."""
+
+    def insn(self) -> int:
+        """Encode vfdiv.vv vd, vs2, vs1."""
+        return (
+            (0x20 << 26)
+            | (1 << 25)
+            | (self.vs2 << 20)
+            | (self.vs1 << 15)
+            | (1 << 12)
+            | (self.vd << 7)
+            | 0x57
+        )
+
+
+def two_memory_commands(dut: Any) -> bool:
+    """Both contexts live, or one context and a store in the posted-store record."""
+    live = int(dut.u_vmu.ctx_live_q.value)
+    return live == 3 or (live != 0 and bool(int(dut.u_vmu.rec_valid_q.value)))
+
+
+class CsrMemoryHarness(Harness):
+    """Hold two memory contexts through FP completion and a full flush."""
+
+    def __init__(self, dut: Any, mem: dict[int, int]) -> None:
+        """Use a fixed service schedule with delayed memory acknowledgements."""
+        super().__init__(dut, random.Random(0xC52), mem)
+        self.fp_retired = False
+        self.flags_seen = 0
+        self.flushed = False
+        self.two_context_flags = False
+        self.pending_released = False
+
+    def respond(self) -> dict[str, int]:
+        """Release memory only after the FP flag publication has been observed."""
+        return super().respond() if self.flags_seen else {}
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Check CSR ownership before each edge, including the flush edge."""
+        dut = self.dut
+        # The last instruction is already retired; this flush must preserve
+        # its CSR effect and both retired memory contexts.
+        if (
+            self.bench.state["i_rob_empty"]
+            and int(dut.non_grp_busy_q.value)
+            and two_memory_commands(dut)
+            and not self.flushed
+        ):
+            pulses = {**pulses, "i_flush_all": 1, "i_flush_spec": 1}
+            self.flushed = True
+        if pulses.get("i_commit_valid") and pulses.get("i_commit_tag") == 5:
+            self.fp_retired = True
+
+        # Harness.step samples before the edge. Observe CSR outputs at that
+        # same point so a last-cycle flag pulse cannot escape its reservation.
+        async def observe() -> None:
+            await FallingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            pending = int(dut.o_csr_pending.value)
+            valid = int(dut.o_fp_flags_valid.value)
+            assert not (pending & 1), "non-saturating work reserved vxsat"
+            if self.fp_retired and not self.flags_seen:
+                assert pending & 2, "FP CSR ownership disappeared before its flags"
+            if valid:
+                assert pending & 2, "flags published without FP CSR ownership"
+                assert int(dut.o_fp_flags.value) == 8, "expected divide-by-zero only"
+                self.flags_seen += 1
+                self.two_context_flags |= two_memory_commands(dut)
+            if self.flags_seen and not pending:
+                self.pending_released = True
+
+        observer = cocotb.start_soon(observe())
+        sample = await super().step(pulses)
+        await observer
+        return sample
+
+
+@cocotb.test()
+async def test_fp_csr_pending_with_posted_store_and_two_contexts(dut: Any) -> None:
+    """A flushed retired divide keeps CSR ownership while a captured store drains."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = CsrMemoryHarness(dut, initial_memory(random.Random(0xC52)))
+    await h.bench.reset()
+    await h.run(
+        [
+            Op("vmv", vd=1, scalar=0x11223344),
+            Op("vmv", vd=2, scalar=0x3F800000),
+            Op("vmv", vd=3, scalar=0),
+            Op("vse", vd=1, addr=BASE + 4096),
+            Op("vle", vd=4, addr=BASE),
+            FpDivide("vfdiv", vd=1, vs2=2, vs1=3),
+        ]
+    )
+    assert h.flushed and h.two_context_flags and h.pending_released
+    assert h.flags_seen == 1
+    before = bytes(h.mem[BASE + 4096 + b] for b in range(h.vlen // 8))
+    assert before == bytes.fromhex("44332211") * (h.vlen // 32), (
+        "posted store captured overwritten FP data"
+    )
+    # Read back the FP destination through a subsequent store. It must contain
+    # infinity even though the earlier store of the same register was posted.
+    await h.run([Op("vse", vd=1, addr=BASE + 6144)])
+    after = bytes(h.mem[BASE + 6144 + b] for b in range(h.vlen // 8))
+    assert after == bytes.fromhex("0000807f") * (h.vlen // 32)
+    assert int(dut.o_csr_pending.value) == 0
+
+
+def initial_fp_memory(rng: random.Random) -> dict[int, int]:
+    """Fill 8 KiB above BASE with small exact IEEE-754 binary32 values."""
+    palette = (-2.0, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 3.0)
+    mem: dict[int, int] = {}
+    for word in range(2048):
+        raw = struct.pack("<f", rng.choice(palette))
+        for b, byte in enumerate(raw):
+            mem[BASE + 4 * word + b] = byte
+    return mem
+
+
+@cocotb.test()
+async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
+    """Randomized overlapping FP ops and loads/stores preserve WAR, RAW and WAW order."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    palette = (-2.0, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0, 3.0)
+    total_events: dict[str, int] = {}
+    for lmul, regs in ((1, (1, 2, 3, 4, 5, 6)), (2, (2, 4, 6, 8, 10))):
+        rng = random.Random(0xF900 + lmul * 31 + vlen)
+        mem = initial_fp_memory(rng)
+        program: list[Op] = [
+            Op(
+                "vfmv",
+                vd=v,
+                scalar=0xFFFF_FFFF_0000_0000 | f32_to_u32(palette[i % len(palette)]),
+            )
+            for i, v in enumerate(regs)
+        ]
+        # Seed a few back-to-back overlapping FP pairs followed by conflicting
+        # and disjoint loads, then a randomized stream on the small register pool.
+        span = lmul * r
+        for k in range(3):
+            a, b_reg, c, d, e = regs[0], regs[1], regs[2], regs[3], regs[4]
+            program += [
+                Op("vfmacc", vd=c, vs1=a, vs2=b_reg),
+                Op("vfmacc", vd=e, vs1=d, vs2=a),
+                Op("vle", vd=b_reg if k % 2 == 0 else a, addr=BASE + (k + 1) * span),
+                Op("vse", vd=c, addr=BASE + 4096 + 2 * k * span),
+                Op("vse", vd=e, addr=BASE + 4096 + (2 * k + 1) * span),
+            ]
+        for _ in range(45):
+            kind = rng.choice(["vle", "vse", "vfadd", "vfmacc", "vfmacc", "vfmv"])
+            vd = rng.choice(regs)
+            if kind in ("vle", "vleff", "vlse", "vse"):
+                program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(6) * span))
+            elif kind == "vfmv":
+                val = 0xFFFF_FFFF_0000_0000 | f32_to_u32(rng.choice(palette))
+                program.append(Op(kind, vd=vd, scalar=val))
+            else:
+                vs1 = rng.choice(regs)
+                vs2 = rng.choice(regs)
+                program.append(Op(kind, vd=vd, vs1=vs1, vs2=vs2))
+        program += [
+            Op("vse", vd=v, addr=BASE + 6144 + i * span) for i, v in enumerate(regs)
+        ]
+        events = await check_program(
+            dut, 0xF90 + lmul * 17 + vlen, program, lmul=lmul, mem=mem
+        )
+        for key, count in events.items():
+            total_events[key] = total_events.get(key, 0) + count
+        dut._log.info(f"VLEN={vlen} LMUL={lmul} FP/mem overlap events {events}")
+    assert total_events.get("two_fp_contexts", 0) > 0, total_events
+    assert total_events.get("fp_beside_memory", 0) > 0, total_events
+    assert total_events.get("memory_beside_fp", 0) > 0, total_events
+    assert total_events.get("vle_war_held_by_fp", 0) > 0, total_events
+
+
+@cocotb.test()
+async def test_full_retired_queue_survives_flush(dut: Any) -> None:
+    """Two queued stores retain their ownership and data across a younger flush."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(0xAD017)
+    mem = initial_memory(rng)
+    h = Harness(dut, rng, mem)
+    h.response_delay = 180
+    h.flush_retired = True
+    await h.bench.reset()
+    program = [
+        Op("vle", vd=8, addr=BASE),
+        Op("vle", vd=9, addr=BASE + 128),
+        Op("vse", vd=8, addr=BASE + 4096),
+        Op("vse", vd=9, addr=BASE + 4224),
+    ]
+    await h.run(program)
+    reference = Reference(h.vlen, mem)
+    for op in program:
+        reference.run(op)
+    assert h.mem == reference.mem
+    for event in (
+        "two_memory_commands",
+        "two_queued_descriptors",
+        "retired_queue_flush",
+    ):
+        assert h.events.get(event, 0) > 0, h.events
+    dut._log.info("Full retired queue events %s", h.events)
+
+
+class AcceptErrorHarness(Harness):
+    """Fail a waiting load's response on the edge the unit accepts another command."""
+
+    def __init__(self, dut: Any, mem: dict[int, int]) -> None:
+        """Hold every response, so the first load still waits at the acceptance."""
+        super().__init__(dut, random.Random(0xE44), mem)
+        self.response_delay = 1000
+        self.kind: dict[int, int] = {}
+        self.addr: dict[int, int] = {}
+        self.error_addr: int | None = None
+
+    def respond(self) -> dict[str, int]:
+        """Return nothing: the only response is the injected error."""
+        return {}
+
+    def accept(self, req: tuple[int, int, int, int, int] | None) -> None:
+        """Remember each identity's kind and sector."""
+        super().accept(req)
+        if req is not None:
+            self.kind[req[0]] = req[2]
+            self.addr[req[0]] = req[1]
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Drive the cycle; on the first acceptance beside a waiting load, fail it."""
+        dut = self.dut
+        b = self.bench
+        await FallingEdge(dut.i_clk)
+        values = {**b.state, **b.pulse_defaults, **pulses}
+        for name, value in values.items():
+            getattr(dut, name).value = value
+        await Timer(1, unit="ns")
+        waiting = [p for p in self.pending if not self.kind[p["id"]]]
+        if self.error_addr is None and int(dut.vmu_accept.value) and waiting:
+            pick = waiting[0]
+            self.pending.remove(pick)
+            self.error_addr = self.addr[pick["id"]]
+            dut.i_lc_resp_valid.value = 1
+            dut.i_lc_resp_id.value = pick["id"]
+            dut.i_lc_resp_error.value = 1
+            await Timer(1, unit="ns")
+            # The unit keeps its accept decision independent of the response.
+            assert int(dut.vmu_accept.value), "the error withdrew the acceptance"
+        s: dict[str, Any] = {
+            "comp": unpack_fu_complete(int(dut.o_vtox_complete.value)),
+            "idle": int(dut.o_idle.value),
+            "commit_hold": int(dut.o_commit_hold.value),
+            "done_mask": int(dut.o_vmt_done_mask.value),
+            "req": None,
+        }
+        if int(dut.o_lc_req_valid.value) and values["i_lc_req_ready"]:
+            s["req"] = (
+                int(dut.o_lc_req_id.value),
+                int(dut.o_lc_req_addr.value),
+                int(dut.o_lc_req_write.value),
+                int(dut.o_lc_req_data.value),
+                int(dut.o_lc_req_mask.value),
+            )
+        await RisingEdge(dut.i_clk)
+        self.cycle += 1
+        return s
+
+
+@cocotb.test()
+async def test_load_error_on_accept_edge(dut: Any) -> None:
+    """A load-response error on the edge another command is accepted stops the unit.
+
+    The accepted command is dropped into the fatal state; the simulation checks
+    on the predicted register reports and the registered overlap verdict must
+    not treat it as live.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    vlen = len(dut.u_engine.o_xr_data)
+    h = AcceptErrorHarness(dut, initial_memory(random.Random(0xE44)))
+    await h.bench.reset()
+    # The second load is accepted beside the first; the add reads only its
+    # register, so the registered verdict holds the add on the dropped load.
+    program = [
+        Op("vle", vd=1, addr=BASE),
+        Op("vle", vd=2, addr=BASE + 2 * stride(vlen)),
+        Op("vadd", vd=3, vs2=2, scalar=1),
+    ]
+    try:
+        await h.run(program, limit=300)
+    except AssertionError as err:
+        assert "program did not drain" in str(err), err
+    else:
+        raise AssertionError("the program drained after a fatal response error")
+    assert h.error_addr is not None, "no acceptance beside a waiting load"
+    assert int(dut.o_vmu_fatal.value) == 1
+    assert int(dut.o_vmu_fatal_addr.value) == h.error_addr
+    # The command accepted on the error edge was dropped: it never requested
+    # its sector.
+    second = (BASE + 2 * stride(vlen)) & ~31
+    assert second not in h.addr.values(), "the dropped load issued a request"
 
 
 @cocotb.test()
@@ -600,138 +1178,3 @@ async def test_retired_span_after_sector_cancel(dut: Any) -> None:
             }
             span_requests = (address + h.vlen // 8 - 1) // 32 - address // 32 + 1
             assert h.events["read_requests"] == 1 + span_requests
-
-
-@cocotb.test()
-async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
-    """Independent multiply-adds run beside loads; dependent ones wait for the data."""
-    vlen = len(dut.u_engine.o_xr_data)
-    r = stride(vlen)
-    program = [
-        Op("vmv", vd=1, scalar=3),
-        Op("vmv", vd=2, scalar=5),
-        Op("vmv", vd=6, scalar=7),
-    ]
-    # Reset leaves the vector RAM unchanged, including cancelled load bytes.
-    program += [Op("vmv", vd=8 + k, scalar=0) for k in range(6)]
-    for k in range(6):
-        program += [
-            Op("vle", vd=4, addr=BASE + k * r),
-            # Independent of v4: may run while the load is in flight.
-            Op("vmacc", vd=6, vs1=1, vs2=2),
-            # Reads v4: must see the loaded data.
-            Op("vmacc", vd=8 + k, vs1=4, vs2=1),
-            Op("vse", vd=8 + k, addr=BASE + 4096 + k * r),
-        ]
-    program += [Op("vse", vd=6, addr=BASE + 6144)]
-    events = await check_program(dut, 0x2A2 + vlen, program)
-    dut._log.info(f"VLEN={vlen} overlap events {events}")
-    assert events.get("aux_beside_memory", 0) > 0, events
-
-
-@cocotb.test()
-async def test_memory_beside_older_arithmetic(dut: Any) -> None:
-    """Loads start beside older arithmetic on other registers; hazards still wait."""
-    vlen = len(dut.u_engine.o_xr_data)
-    r = stride(vlen)
-    program = [Op("vmv", vd=v, scalar=v + 2) for v in range(1, 7)]
-    for k in range(6):
-        program += [
-            # Older and independent of v4: the load may start while it runs.
-            Op("vmacc", vd=6, vs1=1, vs2=2),
-            Op("vle", vd=4, addr=BASE + k * r),
-            # Reads the load's data.
-            Op("vmacc", vd=5, vs1=4, vs2=1),
-            # Read what the arithmetic before them wrote.
-            Op("vse", vd=6, addr=BASE + 4096 + 2 * k * r),
-            Op("vse", vd=5, addr=BASE + 4096 + (2 * k + 1) * r),
-            # Overwrites a source of the first multiply-add of the next round.
-            Op("vle", vd=2, addr=BASE + (k + 8) * r),
-        ]
-    events = await check_program(dut, 0x2A3 + vlen, program)
-    dut._log.info(f"VLEN={vlen} overlap events {events}")
-    assert events.get("memory_beside_arith", 0) > 0, events
-
-
-@cocotb.test()
-async def test_loads_share_the_memory_unit(dut: Any) -> None:
-    """Independent loads overlap in the memory unit; their consumer waits for both."""
-    vlen = len(dut.u_engine.o_xr_data)
-    r = stride(vlen)
-    program = [Op("vmv", vd=6, scalar=1)]
-    for k in range(8):
-        program += [
-            Op("vle", vd=1, addr=BASE + 2 * k * r),
-            Op("vle", vd=2, addr=BASE + (2 * k + 1) * r),
-            Op("vmacc", vd=6, vs1=1, vs2=2),
-        ]
-    program += [Op("vse", vd=6, addr=BASE + 6144)]
-    events = await check_program(dut, 0x2B2 + vlen, program)
-    dut._log.info(f"VLEN={vlen} overlap events {events}")
-    assert events.get("two_memory_commands", 0) > 0, events
-
-
-@cocotb.test()
-async def test_arith_overwrites_captured_store_source(dut: Any) -> None:
-    """Arithmetic may overwrite a store's source once every byte is captured."""
-    vlen = len(dut.u_engine.o_xr_data)
-    r = stride(vlen)
-    program = [Op("vmv", vd=4, scalar=9)]
-    for k in range(8):
-        program += [
-            Op("vse", vd=4, addr=BASE + 2 * k * r),
-            Op("vadd", vd=4, vs2=4, scalar=k + 1),
-            Op("vse", vd=4, addr=BASE + (2 * k + 1) * r),
-        ]
-    events = await check_program(dut, 0x2C1 + vlen, program)
-    dut._log.info(f"VLEN={vlen} overlap events {events}")
-    assert events.get("arith_beside_captured_store", 0) > 0, events
-
-
-@cocotb.test()
-async def test_copy_posts_stores(dut: Any) -> None:
-    """A copy loop's next load starts while the previous store waits for its acknowledgement."""
-    vlen = len(dut.u_engine.o_xr_data)
-    r = stride(vlen)
-    program = []
-    for k in range(10):
-        program += [
-            Op("vle", vd=1, addr=BASE + k * r),
-            Op("vse", vd=1, addr=BASE + 4096 + k * r),
-        ]
-    # A store and a load of the same bytes, and two stores to one sector.
-    program += [
-        Op("vmv", vd=3, scalar=0x5A5A5A5A),
-        Op("vse", vd=3, addr=BASE + 4096),
-        Op("vle", vd=2, addr=BASE + 4096),
-        Op("vse", vd=2, addr=BASE + 6144),
-        Op("vse", vd=1, addr=BASE + 6144),
-    ]
-    events = await check_program(dut, 0x2C2 + vlen, program)
-    dut._log.info(f"VLEN={vlen} overlap events {events}")
-    assert events.get("memory_beside_posted_store", 0) > 0, events
-
-
-@cocotb.test()
-async def test_register_hazards_through_memory(dut: Any) -> None:
-    """Loads, stores and arithmetic on shared registers keep program order."""
-    vlen = len(dut.u_engine.o_xr_data)
-    r = stride(vlen)
-    rng = random.Random(77 + vlen)
-    program = [Op("vmv", vd=v, scalar=v * 11) for v in range(1, 6)]
-    for k in range(40):
-        kind = rng.choice(["vle", "vse", "vadd", "vmacc", "vmv"])
-        vd = rng.randrange(1, 6)
-        if kind in ("vle", "vse"):
-            program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(8) * r))
-        elif kind == "vmacc":
-            program.append(
-                Op(kind, vd=vd, vs1=rng.randrange(1, 6), vs2=rng.randrange(1, 6))
-            )
-        else:
-            program.append(
-                Op(kind, vd=vd, vs2=rng.randrange(1, 6), scalar=rng.randrange(1 << 32))
-            )
-    program += [Op("vse", vd=v, addr=BASE + 4096 + v * r) for v in range(1, 6)]
-    events = await check_program(dut, 0x51 + vlen, program)
-    dut._log.info(f"VLEN={vlen} overlap events {events}")

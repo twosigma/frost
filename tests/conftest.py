@@ -39,6 +39,15 @@ def pytest_configure(config: Any) -> None:
         "markers", "cocotb_unit_b: mark unit benches that CI runs in job B"
     )
     config.addinivalue_line(
+        "markers", "cocotb_unit_c: mark unit benches that CI runs in job C"
+    )
+    config.addinivalue_line(
+        "markers", "cocotb_unit_d: mark unit benches that CI runs in job D"
+    )
+    config.addinivalue_line(
+        "markers", "cocotb_unit_e: mark unit benches that CI runs in job E"
+    )
+    config.addinivalue_line(
         "markers", "coremark_pro: mark CoreMark-PRO real-program tests"
     )
 
@@ -53,6 +62,10 @@ def setup_cocotb_env() -> None:
 def pytest_collection_modifyitems(items: list[Any]) -> None:
     """Allocate startup seeds across the selected system configurations."""
     if os.environ.get("FROST_STARTUP_SWEEP") != "1":
+        return
+    # Parallel collection and worker subprocesses let ci_parallel.py write the
+    # startup plan once active_workers is known.
+    if os.environ.get("FROST_PARALLEL_WORKER_ID"):
         return
     from random_start_sweep import plan_startup_sweeps
     from test_run_cocotb import DDR_TIER_EXCLUDE, TEST_REGISTRY

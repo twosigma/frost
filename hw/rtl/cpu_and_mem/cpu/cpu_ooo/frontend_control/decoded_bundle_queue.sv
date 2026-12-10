@@ -151,11 +151,24 @@ module decoded_bundle_queue #(
 `endif
     end
 `ifndef SYNTHESIS
+`ifdef FORMAL
+    wire check_reset_seen_q = 1'b1;
     always_comb begin
-`ifndef FORMAL
-      if (!$isunknown({o_shadow_next, nonempty_next, head_shadow_next, i_shadow_next}))
+`else
+    // Registered resets can start deasserted with arbitrary state in simulation.
+    // Skip edges while i_rst is asserted: during reset nonempty_next is 0, so
+    // the check reduces to the producer stall-term and outcome contract, which
+    // cpu_ooo asserts only under reset_seen_q && !i_rst
+    // (p_queue_stall_terms_exact and p_queue_shadow_outcomes_exact).
+    logic check_reset_seen_q = 1'b0;
+    always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
+    always @(posedge i_clk) begin
 `endif
-      begin
+      if (check_reset_seen_q
+`ifndef FORMAL
+          && !i_rst && !$isunknown({o_shadow_next, nonempty_next, head_shadow_next, i_shadow_next})
+`endif
+          ) begin
         p_split_shadow_next_exact :
         assert (o_shadow_next == (nonempty_next ? head_shadow_next : i_shadow_next));
       end

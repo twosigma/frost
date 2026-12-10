@@ -16,8 +16,9 @@ Lane 0 carries the highest-priority valid completion and lane 1 the next, so
 `o_grant` is 0-, 1-, or 2-hot. Inputs `i_fu_complete_0` to `_7` and the grant
 bits are numbered by `riscv_pkg::fu_type_e` (ALU, MUL, DIV, MEM, FP_ADD,
 FP_MUL, FP_DIV, ALU2), which is not the priority order. In the wrapper the FP
-engine and divider complete on FP_ADD, the vector-config unit (with the vector unit) on
-FP_MUL, and the vector unit's head-executed vector-to-scalar and vector-memory
+engine, OPFVF scalar-operand capture and divider complete on FP_ADD, the
+vector-config unit (with the vector unit) on FP_MUL, and the vector unit's
+off-head vector-to-scalar completions and head-executed OP-VE and vector-memory
 completions on FP_DIV's test input; the FP pipeline completes on FP_DIV when
 that input presents nothing.
 
@@ -35,9 +36,10 @@ The divider
 holds its result until its adapter is free; the FP pipeline queues results in
 its FIFO, and the FP engine runs one operation at a time and issues no more until its adapter is free.
 
-The order matters for the MEM slot. Store faults, SC results, and loads share
-it; a store fault cannot wait, and an SC result can wait only behind a store
-fault. Because only MUL outranks MEM, a MEM result that reaches the arbiter
+The order matters for the MEM slot. Store faults, SC results, uncached-store
+completions, and loads share it; a store fault cannot wait, an SC result waits
+only behind a store fault, and an uncached-store completion waits behind store
+faults and SC results. Because only MUL outranks MEM, a MEM result that reaches the arbiter
 always wins one of the two lanes outside a full flush, so the MEM adapter is
 never left holding a result when the next one arrives. See
 [tag reuse](../README.md#cdb-priority-and-tag-reuse) in the back-end overview.

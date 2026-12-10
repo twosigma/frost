@@ -27,6 +27,8 @@ import subprocess
 import pytest
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 60
+
 ROOT = Path(__file__).resolve().parents[1]
 RTL = "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
 
@@ -111,7 +113,7 @@ def test_vec_head_mmu_run_hold_rejects_mutation(tmp_path: Path, mutation: str) -
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=60,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

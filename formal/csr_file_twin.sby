@@ -29,8 +29,8 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-~vector: select -assert-count 105 t:$dff
-vector: select -assert-count 114 t:$dff
+~vector: select -assert-count 111 t:$dff
+vector: select -assert-count 120 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut csr_file/w:*
 select -assert-none csr_file/t:$dff %co:+[Q] csr_file/w:* %i %co1 csr_file/t:* %i
@@ -57,8 +57,8 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-~vector: select -assert-count 105 t:$dff
-vector: select -assert-count 114 t:$dff
+~vector: select -assert-count 111 t:$dff
+vector: select -assert-count 120 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut csr_file/w:*
 select -assert-none csr_file/t:$dff %co:+[Q] csr_file/w:* %i %co1 csr_file/t:* %i

@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_direct]": {
+    "seconds": 125.58,
+    "source": "local-fetch-direct-capture-depth7",
+    "observations": [
+      {
+        "seconds": 116.71,
+        "source": "local-dispatch-repair"
+      },
+      {
+        "seconds": 102.44,
+        "source": "local-fetch-direct-capture-proof"
+      },
+      {
+        "seconds": 77.772,
+        "source": "local-complete-fetch-windows"
+      }
+    ]
+  }
+}

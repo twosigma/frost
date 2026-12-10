@@ -4,10 +4,10 @@
 
 FROST is a two-wide, out-of-order RISC-V processor for FPGAs, written in
 SystemVerilog. It implements RV64GCBV with machine, supervisor, and user modes
-and Sv39 virtual memory. The AMD Alveo X3522PV configuration targets 322 MHz
-and boots Debian 13 with Debian's unmodified riscv64 kernel, mounting its root
-filesystem over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 5.24 CoreMark/MHz.
+and Sv39 virtual memory. The AMD Alveo X3522PV configuration boots Debian 13
+with Debian's unmodified riscv64 kernel, mounting its root filesystem over NFS
+through its own 10 Gigabit Ethernet NIC. It runs
+[CoreMark](sw/apps/coremark/README.md) at 5.57 CoreMark/MHz.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -247,6 +247,7 @@ every supported extension and privilege mode.
 | **Machine Mode** | M-mode privilege (mret, wfi, ecall, ebreak)    |
 | **Supervisor Mode** | S-mode privilege, trap delegation, Sv39 virtual memory, Sstc timers |
 | **Smaia, Ssaia** | AIA CSRs and machine/supervisor IMSIC files with 63 identities |
+| **Smstateen, Ssstateen** | Machine state-enable controls for supervisor environment, AIA and state-enable CSRs; `sstateen0`-`3` are read-only zero |
 | **Sscofpmf**     | HPM counter overflow (OF, `scountovf`, local counter-overflow interrupt 13) and MINH/SINH/UINH privilege filtering on counters 3..10 |
 | **Ssnpm**        | Pointer masking for U-mode (`senvcfg.PMM`, PMLEN 7 and 16): explicit scalar U-mode accesses, including AMOs, LR/SC and CBOs, ignore the top PMLEN address bits (sign-extended under Sv39, zero-extended under Bare). Vector memory execution applies the same transform to each element address. |
 | **Supm**         | U-mode pointer masking supplied by Ssnpm and exposed by the pinned Debian 7.3 Linux kernel (`CONFIG_RISCV_ISA_SUPM`) through `prctl(PR_SET_TAGGED_ADDR_CTRL)` |
@@ -267,8 +268,8 @@ every supported extension and privilege mode.
 - Four reservation stations, two integer ALUs, and an integer multiply/divide
   unit with carry-less multiplication. Full-width multiplies take eight
   cycles to a dependent use. The radix-4 divider takes up to 35 cycles,
-  or 19 for W forms. A load result can wake dependent integer and memory
-  operations a cycle before the common data bus broadcasts it.
+  or 19 for W forms. A load result can wake dependent integer, memory, and
+  floating-point operations a cycle before the common data bus broadcasts it.
 - Single- and double-precision floating point on three units. A seven-stage
   pipeline runs add, subtract, multiply, and fused multiply-add and accepts
   one operation per cycle. It wakes dependents a cycle before the result
@@ -279,8 +280,9 @@ every supported extension and privilege mode.
   sign injection. Integer-to-FP conversion takes four cycles, or two for zero.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
   whose jump, call and return predictions redirect fetch from predecode, a
-  bimodal and a tagged path-history direction predictor, and an 8-entry
-  return stack. A mispredicted conditional branch or JALR redirects fetch and
+  bimodal and a tagged global direction-history predictor, a tagged
+  path-history indirect target predictor, and an 8-entry return stack. A
+  mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves, and a mispredicted
   JAL launches early recovery once older branches and JALRs resolve.
 - Sv39 virtual memory with hardware page-table walks, separate 16-entry
@@ -374,10 +376,19 @@ RISC-V model, unit benches for the CPU and SoC
 blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
 strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
 benches, and QEMU boots of the Linux images, and it merges the coverage of the
-simulations that contribute most to it, cover points included, into one report. The OpenROAD flow runs in
-its own workflow, so a newer push to `main` does not cancel it.
+simulations that contribute most to it, cover points included, into one report. On
+`main`, the OpenROAD ASIC flow runs in its own workflow after `CI` finishes (so
+a newer push to `main` does not cancel it and it does not compete with `CI` for
+runners).
 The [test guide](tests/README.md#ci-integration) has the details and the commands
 for each suite.
+A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
+compares the native Yosys and slang netlists for changed synthesis modules
+and their parameter variants. It runs on `main` after `CI` finishes, follows
+the `run-ci` label on pull requests, and checks the complete generic, PA-width,
+Xilinx, ASIC and vector inventories weekly. See the
+[comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
+model and resource limits.
 
 In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to run
 only the Cocotb coverage shards with Verilator toggles, the shared image

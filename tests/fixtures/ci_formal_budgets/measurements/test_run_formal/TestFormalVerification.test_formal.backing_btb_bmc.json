@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[backing_btb_bmc]": {
+    "seconds": 613.8,
+    "source": "recorded-local"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_pins_result_pins_xilinx_prove]": {
+    "seconds": 5.38,
+    "source": "ci-46098319719"
+  }
+}

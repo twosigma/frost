@@ -25,11 +25,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from ci_matrix import expand_matrix
+from ci_matrix import expand_matrix, workflow_jobs
 import ci_sim_models as models
 from ci_sim_plan import (
     aperture_tests,
@@ -93,11 +94,14 @@ def test_shared_models_match_the_consumers() -> None:
     producers, consumers = plan(True, matrix("rotation", 1, "", 20), event="push")
     _assert_plan_consistent(producers, consumers)
     assert set(consumers) == set(CONSUMER_JOBS)
-    covered = consumers["test-arch-compliance"]["0"]["shared"]
-    plain = consumers["test-arch-compliance"]["1"]["shared"]
+    arch_rows = workflow_jobs()["test-arch-compliance"]["strategy"]["matrix"]["include"]
+    covered_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 1))
+    plain_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 0))
+    covered = consumers["test-arch-compliance"][covered_idx]["shared"]
+    plain = consumers["test-arch-compliance"][plain_idx]["shared"]
     assert len(covered) == len(plain) == 1 and covered != plain
     assert consumers["test-riscv-tests"]["0"]["shared"] == covered
-    assert consumers["test-riscv-benchmarks"]["3"]["shared"] == plain
+    assert consumers["test-riscv-benchmarks"]["0"]["shared"] == plain
     assert consumers["test-rvv"]["512"]["shared"] == ["rvv-512"]
     assert len(consumers["test-testrig"]["1"]["shared"]) == 1
     assert len(consumers["test-testrig"]["1"]["local"]) == 1
@@ -126,7 +130,7 @@ def test_shared_models_match_the_consumers() -> None:
     assert "test-testrig-vector" not in manual_consumers
     assert all(not row["shared"] for row in manual_consumers["test-rvv"].values())
 
-    # Manual toggle coverage shares toggle-instrumented models across its 32 shards.
+    # Manual toggle coverage shares models across its covered shards.
     toggle_producers, toggle_consumers = plan(
         False, [], toggle=True, event="workflow_dispatch"
     )
@@ -515,10 +519,66 @@ def test_workflow_consumers_do_not_skip_when_shared_build_fails() -> None:
     assert job_condition(jobs["test-verilator"]["if"], toggle_context)
 
 
+@pytest.mark.parametrize("failure", ("exit", "timeout"))
+def test_receive_retries_with_clean_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Recover from transfer failures without partial files or repeated bundles."""
+    store = tmp_path / ".ci-sim-models"
+    monkeypatch.setattr(models, "STORE", store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "999")
+    identity = ["999:sha256:img", "deadbeef"]
+    monkeypatch.setattr(models, "scope", lambda: identity)
+    delays: list[int] = []
+    monkeypatch.setattr(models.time, "sleep", delays.append)
+    attempts: Counter[str] = Counter()
+    directories: list[Path] = []
+
+    def fake_download(
+        cmd: list[str], *, check: bool, timeout: int
+    ) -> subprocess.CompletedProcess:
+        assert check and timeout == models.DOWNLOAD_TIMEOUT_SECONDS
+        assert cmd[:4] == ["gh", "run", "download", "999"]
+        artifact = cmd[cmd.index("--name") + 1]
+        attempts[artifact] += 1
+        directory = Path(cmd[cmd.index("--dir") + 1])
+        assert directory not in directories
+        assert not list(directory.iterdir())
+        directories.append(directory)
+        key = artifact.removeprefix("sim-")
+        dest = directory / key
+        dest.mkdir()
+        if key == "second":
+            if attempts[artifact] < 3:
+                (dest / "partial").write_text("incomplete transfer")
+                if failure == "timeout":
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                raise subprocess.CalledProcessError(1, cmd, stderr="HTTP 503")
+        (dest / "manifest.json").write_text(json.dumps({"scope": identity}))
+        (dest / "Vtop").write_bytes(b"vtop-bin")
+        (dest / "Vtop__verFiles.dat").write_text("")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_download)
+    request = {
+        "artifacts": ["sim-first", "sim-second"],
+        "shared": ["first", "second"],
+        "local": [],
+    }
+    models.receive(request)
+    assert (store / "first" / "Vtop").read_bytes() == b"vtop-bin"
+    assert attempts == {"sim-first": 1, "sim-second": 3}
+    assert delays == list(models.DOWNLOAD_RETRY_DELAYS)
+    assert all(not path.exists() for path in directories)
+    assert not (store / "second" / "partial").exists()
+    assert json.loads((store / "selection.json").read_text()) == request
+
+
 @pytest.mark.parametrize(
     "failure_mode",
     (
         "download_failed",
+        "download_timeout",
         "null_selection",
         "missing_manifest",
         "wrong_scope",
@@ -546,13 +606,28 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
         assert not (store / "selection.json").exists()
         return
 
-    if failure_mode == "download_failed":
+    if failure_mode.startswith("download_"):
+        attempts = 0
+        delays: list[int] = []
+        monkeypatch.setattr(models.time, "sleep", delays.append)
 
         def fail_download(cmd: list[str], **kwargs: object) -> None:
+            nonlocal attempts
+            attempts += 1
+            directory = Path(cmd[cmd.index("--dir") + 1])
+            assert not list(directory.iterdir())
+            (directory / "partial").write_text("incomplete transfer")
+            if failure_mode == "download_timeout":
+                raise subprocess.TimeoutExpired(cmd, models.DOWNLOAD_TIMEOUT_SECONDS)
             raise subprocess.CalledProcessError(1, cmd, stderr="artifact not found")
 
         monkeypatch.setattr(models.subprocess, "run", fail_download)
-        with pytest.raises(subprocess.CalledProcessError):
+        error = (
+            subprocess.TimeoutExpired
+            if failure_mode == "download_timeout"
+            else subprocess.CalledProcessError
+        )
+        with pytest.raises(error):
             models.receive(
                 {
                     "artifacts": ["sim-deadbeef"],
@@ -560,13 +635,18 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
                     "local": [],
                 }
             )
-        assert not (store / "selection.json").exists()
+        assert attempts == len(models.DOWNLOAD_RETRY_DELAYS) + 1
+        assert delays == list(models.DOWNLOAD_RETRY_DELAYS)
+        assert not list(store.iterdir())
         return
 
     is_rvv = failure_mode.startswith("rvv_")
     key = "rvv-128" if is_rvv else "abcd1234abcd1234abcd1234"
+    attempts = 0
 
     def fake_download(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal attempts
+        attempts += 1
         dest = Path(cmd[cmd.index("--dir") + 1]) / key
         dest.mkdir(parents=True, exist_ok=True)
         if failure_mode == "missing_manifest":
@@ -614,6 +694,7 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
     monkeypatch.setattr(models.subprocess, "run", fake_download)
     with pytest.raises((FileNotFoundError, ValueError)):
         models.receive({"artifacts": [f"sim-{key}"], "shared": [key], "local": []})
+    assert attempts == 1
     assert not (store / "selection.json").exists()
 
 
@@ -876,11 +957,15 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.
     if full:
-        plain_selection = consumers["test-arch-compliance"]["1"]
+        arch_rows = workflow_jobs()["test-arch-compliance"]["strategy"]["matrix"][
+            "include"
+        ]
+        plain_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 0))
+        plain_selection = consumers["test-arch-compliance"][plain_idx]
         (store / "selection.json").write_text(json.dumps(plain_selection))
         models.selection.cache_clear()
         base_env = {
-            "FROST_RANDOM_START_SEED": "999-test-arch-compliance-1",
+            "FROST_RANDOM_START_SEED": f"999-test-arch-compliance-{plain_idx}",
             "FROST_COVERAGE": "0",
             "FROST_VERILATOR_THREADS": "1",
         }
@@ -1139,3 +1224,275 @@ def test_missing_build_variable_fails_makefile_consistency_check(
     if omitted.startswith("FROST_"):
         with pytest.raises(AssertionError, match=omitted):
             _assert_makefile_frost_vars_covered()
+
+
+def test_cache_ddr_timing_helper_matches_cocotb_runner() -> None:
+    """Stdlib DDR draw helper in ci_sim_models matches test_run_cocotb exactly."""
+    from test_run_cocotb import ddr_model_timing
+
+    for idx in range(50):
+        seed = f"rvv-{idx}"
+        assert models._ddr_timing_for_seed(seed) == ddr_model_timing(seed)
+
+
+def _make_mini_repo(tmp_path: Path) -> Path:
+    """Create a minimal checkout tree covering every Verilator cache input class."""
+    repo = tmp_path / "repo"
+    for rel, content in (
+        ("hw/rtl/core.sv", "module core; endmodule\n"),
+        ("hw/rtl/defs.svh", "`define WIDTH 64\n"),
+        ("hw/rtl/frost.f", "core.sv\n"),
+        ("hw/sim/frost_cocotb_visibility.vlt", "`verilator_config\n"),
+        ("hw/sim/sim_assertions.cpp", "void frost_assert() {}\n"),
+        ("hw/sim/native/Makefile", "all:\n"),
+        ("asic/sram/frost_sram_1w1r.sv", "module sram; endmodule\n"),
+        ("boards/vcu118/vcu118_frost.sv", "module board; endmodule\n"),
+        ("verif/cocotb_tests/extra.vlt", "`verilator_config\n"),
+        ("tests/fixtures/vcu118/ddr_subsys_wrapper.sv", "module ddr; endmodule\n"),
+        ("tests/Makefile", "TOPLEVEL ?= frost\n"),
+        ("tests/ci_sim_models.py", "# sim models\n"),
+        ("tests/coverage_toggle.py", "# toggle\n"),
+        ("tests/coverage_toggle.json", "{}\n"),
+        ("tests/rvv_simulator.py", "# rvv sim\n"),
+        ("tests/test_riscv_vector_tests.py", "# rvv tests\n"),
+        ("docs/unrelated.md", "# docs\n"),
+    ):
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    return repo
+
+
+@pytest.mark.parametrize(
+    "change",
+    (
+        "rtl",
+        "header",
+        "filelist",
+        "vlt_hw",
+        "vlt_verif",
+        "cpp",
+        "sram",
+        "board",
+        "makefile",
+        "cxxflags",
+        "opt_fast",
+        "verilator_version",
+        "tools_id",
+        "model_config",
+    ),
+)
+def test_bundle_cache_key_changes_on_every_verilator_build_input(
+    tmp_path: Path, change: str
+) -> None:
+    """Any RTL, header, .vlt, C++, Makefile, flag, config or tool change invalidates the key."""
+    repo = _make_mini_repo(tmp_path)
+    bundle = [{"key": "k1", "config": {"TOPLEVEL": "frost", "FROST_COVERAGE": "1"}}]
+    tools_id = "image-" + "1" * 64
+    base_env = {
+        "VERILATOR_VERSION": "5.054",
+        "FROST_VERILATOR_THREADS": "1",
+        "FROST_DDR_MODEL_SEED": "rvv-100",
+    }
+    base_key = models.bundle_cache_key(
+        "sim-k1", bundle, tools_id, env=base_env, root=repo
+    )
+    # Unrelated doc changes and cocotb DDR seed changes keep the same cache key.
+    (repo / "docs/unrelated.md").write_text("# edited docs\n")
+    assert (
+        models.bundle_cache_key(
+            "sim-k1",
+            bundle,
+            tools_id,
+            env={**base_env, "FROST_DDR_MODEL_SEED": "rvv-200"},
+            root=repo,
+        )
+        == base_key
+    )
+
+    env = dict(base_env)
+    mod_bundle = list(bundle)
+    mod_tools = tools_id
+    if change == "rtl":
+        (repo / "hw/rtl/core.sv").write_text("module core; wire a; endmodule\n")
+    elif change == "header":
+        (repo / "hw/rtl/defs.svh").write_text("`define WIDTH 128\n")
+    elif change == "filelist":
+        (repo / "hw/rtl/frost.f").write_text("core.sv\n// extra\n")
+    elif change == "vlt_hw":
+        (repo / "hw/sim/frost_cocotb_visibility.vlt").write_text(
+            "`verilator_config\npublic -module core\n"
+        )
+    elif change == "vlt_verif":
+        (repo / "verif/cocotb_tests/extra.vlt").write_text(
+            "`verilator_config\n// changed\n"
+        )
+    elif change == "cpp":
+        (repo / "hw/sim/sim_assertions.cpp").write_text("void frost_assert() { ; }\n")
+    elif change == "sram":
+        (repo / "asic/sram/frost_sram_1w1r.sv").write_text("module sram2; endmodule\n")
+    elif change == "board":
+        (repo / "boards/vcu118/vcu118_frost.sv").write_text("module b2; endmodule\n")
+    elif change == "makefile":
+        (repo / "tests/Makefile").write_text("TOPLEVEL ?= frost\n# edited\n")
+    elif change == "cxxflags":
+        env["CXXFLAGS"] = "-O2"
+    elif change == "opt_fast":
+        env["OPT_FAST"] = "-O3"
+    elif change == "verilator_version":
+        env["VERILATOR_VERSION"] = "5.056"
+    elif change == "tools_id":
+        mod_tools = "image-" + "2" * 64
+    elif change == "model_config":
+        mod_bundle = [
+            {"key": "k1", "config": {"TOPLEVEL": "frost", "FROST_COVERAGE": "0"}}
+        ]
+
+    changed_key = models.bundle_cache_key(
+        "sim-k1", mod_bundle, mod_tools, env=env, root=repo
+    )
+    assert changed_key != base_key, change
+
+
+def test_bundle_cache_key_tracks_rvv_ddr_timing(tmp_path: Path) -> None:
+    """Native rvv bundles incorporate drawn DDR timing because it is compiled in."""
+    repo = _make_mini_repo(tmp_path)
+    rvv_bundle = [{"key": "rvv-256", "vlen": 256}]
+    tools_id = "image-" + "1" * 64
+    key_a = models.bundle_cache_key(
+        "sim-rvv-256",
+        rvv_bundle,
+        tools_id,
+        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-1"},
+        root=repo,
+    )
+    key_b = models.bundle_cache_key(
+        "sim-rvv-256",
+        rvv_bundle,
+        tools_id,
+        env={"VERILATOR_VERSION": "5.054", "FROST_DDR_MODEL_SEED": "rvv-2"},
+        root=repo,
+    )
+    assert key_a != key_b
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    ("none", "binary", "source", "tools_id", "cache_key", "compiler"),
+)
+def test_save_and_restore_cached_bundle_restamps_scope_and_rejects_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corruption: str
+) -> None:
+    """Valid cached bundles restamp scope for the current run; mismatches fail cleanly."""
+    repo = _make_mini_repo(tmp_path)
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    for var in models.CACHE_COMPILER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    tools_id = "image-" + "a" * 64
+    bundle = [{"key": "k1", "config": {"TOPLEVEL": "frost"}}]
+    cache_key = models.bundle_cache_key("sim-k1", bundle, tools_id, env={}, root=repo)
+
+    # Simulate a previous run producing sim-model-export/k1.
+    built_dir = tmp_path / "run1-export"
+    model_dir = built_dir / "k1"
+    model_dir.mkdir(parents=True)
+    binary = model_dir / "Vtop"
+    binary.write_bytes(b"compiled-verilator-binary")
+    ver_files = model_dir / "Vtop__verFiles.dat"
+    ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+    command = models.compile_command(
+        ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")], "-j4"
+    )
+    manifest = {
+        "scope": ["100:sha256:old-img", "old-commit"],
+        "sources": models.source_digest(ver_files, command),
+        "command": command,
+        "files": {
+            "Vtop": models.checksum(binary),
+            "Vtop__verFiles.dat": models.checksum(ver_files),
+        },
+    }
+    (model_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+
+    cache_dir = tmp_path / "sim-model-cache"
+    models.save_cached_bundle(bundle, built_dir, cache_dir, tools_id, cache_key)
+
+    # New run with a different run ID and commit SHA.
+    new_scope = ["200:sha256:new-img", "new-commit"]
+    monkeypatch.setattr(models, "scope", lambda: new_scope)
+    output_dir = tmp_path / "run2-export"
+    req_tools = tools_id
+    req_key = cache_key
+
+    if corruption == "binary":
+        (cache_dir / "k1" / "Vtop").write_bytes(b"corrupted")
+    elif corruption == "source":
+        (repo / "hw/rtl/core.sv").write_text("module core_v2; endmodule\n")
+    elif corruption == "tools_id":
+        req_tools = "image-" + "b" * 64
+    elif corruption == "cache_key":
+        req_key = cache_key + "-other"
+    elif corruption == "compiler":
+        monkeypatch.setenv("CXXFLAGS", "-O0")
+
+    ok = models.restore_cached_bundle(bundle, cache_dir, output_dir, req_tools, req_key)
+    if corruption == "none":
+        assert ok is True
+        restored_manifest = json.loads(
+            (output_dir / "k1" / "manifest.json").read_text()
+        )
+        assert restored_manifest["scope"] == new_scope
+        assert (output_dir / "k1" / "Vtop").read_bytes() == b"compiled-verilator-binary"
+        assert (output_dir / "k1" / "Vtop").stat().st_mode & 0o111
+        assert not (output_dir / models.CACHE_META_FILE).exists()
+    else:
+        assert ok is False
+        assert not output_dir.exists()
+
+
+def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
+    """build-sim-models restores and saves compiled bundles via actions/cache."""
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    producer = workflow["jobs"]["build-sim-models"]
+    assert "permissions" not in producer
+    steps = producer["steps"]
+    assert any(
+        s.get("uses", "").startswith("actions/download-artifact@")
+        and s.get("with") == {"name": "frost-docker-image", "path": "/tmp"}
+        for s in steps
+    )
+    assert any(
+        "docker load --input /tmp/frost-dev.tar" in str(s.get("run", "")) for s in steps
+    )
+    restore = next(
+        s for s in steps if s.get("uses", "").startswith("actions/cache/restore@")
+    )
+    save = next(s for s in steps if s.get("uses", "").startswith("actions/cache/save@"))
+    assert restore["with"]["path"] == save["with"]["path"] == "sim-model-cache"
+    assert restore["with"]["key"] == save["with"]["key"]
+    assert "restore-keys" not in restore["with"]
+    assert "cache-hit != 'true'" in str(save.get("if", ""))
+    scripts = "\n".join(str(s.get("run", "")) for s in steps)
+    assert "tests/ci_sim_models.py cache-key" in scripts
+    assert "tests/ci_sim_models.py restore-cache" in scripts
+    assert "tests/ci_sim_models.py save-cache" in scripts
+
+
+def test_receive_downloads_independent_bundles_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both transfers can finish before a peer's retry budget is exhausted."""
+    monkeypatch.setattr(models, "STORE", tmp_path)
+    barrier = threading.Barrier(2)
+    finished: list[str] = []
+
+    def download(artifact: str) -> None:
+        barrier.wait(timeout=5)
+        finished.append(artifact)
+
+    monkeypatch.setattr(models, "download", download)
+    models.receive({"artifacts": ["sim-a", "sim-b"], "shared": [], "local": []})
+    assert sorted(finished) == ["sim-a", "sim-b"]
+    assert (tmp_path / "selection.json").is_file()

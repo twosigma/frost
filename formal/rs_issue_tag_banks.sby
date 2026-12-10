@@ -24,6 +24,7 @@ int_equiv_prims: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv sdp_di
 chparam -set PREPARE_ISSUE_CONTROLS 1 -set DEPTH 16 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set TRACK_INT_WRITEBACK_HINT 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set ISSUE2_WINDOW 8 -set ISSUE_CDB_TAG_SHADOW 1 -set ISSUE_CDB_META_ANCHORS 1 -set CAPTURE_PRIMARY_EFFECTIVE_OPERANDS 1 -set BRANCH_PREDICATE_TAG_ANCHOR 1 -set TRUST_DISPATCH_VALID 1 -set DUAL_ISSUE 1 -set TAG_INDEXED_BRANCH_PAYLOAD 1 -set FORMAL_STANDALONE_ENV 0 reservation_station
 hierarchy -check -top reservation_station
 script free_undefined.ys
+setattr -unset init reservation_station/w:stage2_op reservation_station/w:stage2_branch_op reservation_station/w:gen_issue2.stage2b_op reservation_station/w:gen_issue2.stage2b_branch_op
 select -assert-none t:$initstate t:$anyinit
 select -assert-count 34 a:init
 setattr -mod -unset keep_hierarchy *
@@ -49,7 +50,7 @@ select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 # Cut every flop. No cell may read a flop output after the cut.
 expose -dff -cut reservation_station/w:*
 select -assert-none reservation_station/t:$dff %co:+[Q] reservation_station/w:* %i %co1 reservation_station/t:* %i
-select -assert-count 271 t:$anyseq
+select -assert-count 264 t:$anyseq
 # One entry of each quarter compares against its lane's tag.
 sat -seq 1 -verify -prove entry_cdb_tag[0] i_issue_cdb_tag -prove entry_cdb_tag[5] i_issue_cdb_tag -prove entry_cdb_tag[10] i_issue_cdb_tag -prove entry_cdb_tag[15] i_issue_cdb_tag -prove entry_cdb_2_tag[0] i_issue_cdb_2_tag -prove entry_cdb_2_tag[5] i_issue_cdb_2_tag -prove entry_cdb_2_tag[10] i_issue_cdb_2_tag -prove entry_cdb_2_tag[15] i_issue_cdb_2_tag reservation_station
 rename -top gold
@@ -61,6 +62,7 @@ int_equiv_prims: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv sdp_di
 chparam -set PREPARE_ISSUE_CONTROLS 1 -set DEPTH 16 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set TRACK_INT_WRITEBACK_HINT 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set ISSUE2_WINDOW 8 -set ISSUE_CDB_TAG_SHADOW 1 -set ISSUE_CDB_META_ANCHORS 1 -set ISSUE_CDB_TAG_BANKS 4 -set CAPTURE_PRIMARY_EFFECTIVE_OPERANDS 1 -set BRANCH_PREDICATE_TAG_ANCHOR 1 -set TRUST_DISPATCH_VALID 1 -set DUAL_ISSUE 1 -set TAG_INDEXED_BRANCH_PAYLOAD 1 -set FORMAL_STANDALONE_ENV 0 reservation_station
 hierarchy -check -top reservation_station
 script free_undefined.ys
+setattr -unset init reservation_station/w:stage2_op reservation_station/w:stage2_branch_op reservation_station/w:gen_issue2.stage2b_op reservation_station/w:gen_issue2.stage2b_branch_op
 select -assert-none t:$initstate t:$anyinit
 select -assert-count 34 a:init
 setattr -mod -unset keep_hierarchy *
@@ -87,7 +89,7 @@ select -assert-count 388 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut reservation_station/w:*
 select -assert-none reservation_station/t:$dff %co:+[Q] reservation_station/w:* %i %co1 reservation_station/t:* %i
-select -assert-count 271 t:$anyseq
+select -assert-count 264 t:$anyseq
 # One entry of each quarter compares against its lane's tag through its copy.
 sat -seq 1 -verify -prove entry_cdb_tag[0] i_issue_cdb_tag -prove entry_cdb_tag[5] i_issue_cdb_tag -prove entry_cdb_tag[10] i_issue_cdb_tag -prove entry_cdb_tag[15] i_issue_cdb_tag -prove entry_cdb_2_tag[0] i_issue_cdb_2_tag -prove entry_cdb_2_tag[5] i_issue_cdb_2_tag -prove entry_cdb_2_tag[10] i_issue_cdb_2_tag -prove entry_cdb_2_tag[15] i_issue_cdb_2_tag reservation_station
 rename -top gate
@@ -104,12 +106,12 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-select -assert-count 557 t:$anyseq
-select -assert-count 271 t:$anyseq n:*_gold %i
-select -assert-count 271 t:$anyseq n:*_gate %i
+select -assert-count 543 t:$anyseq
+select -assert-count 264 t:$anyseq n:*_gold %i
+select -assert-count 264 t:$anyseq n:*_gate %i
 # A floor on the compared points, so that a pairing that collapses fails.
-int_equiv: select -assert-min 44316 t:$equiv
-int_equiv_prims: select -assert-min 48956 t:$equiv
+int_equiv: select -assert-min 46852 t:$equiv
+int_equiv_prims: select -assert-min 51492 t:$equiv
 equiv_struct -icells
 equiv_simple
 equiv_status -assert

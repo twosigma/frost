@@ -83,6 +83,8 @@ module fp_shim #(
 
     // PIPELINE: no credit for another pipelined operation (registered)
     output logic o_pipe_busy,
+    // PIPELINE: operations remain in the tracker or result FIFO.
+    output logic o_pipe_active,
 
     // PIPELINE: forward wake (tag one cycle ahead of the tail value)
     output logic                                        o_fwd_wake_valid,
@@ -166,7 +168,12 @@ module fp_shim #(
   end
 
 `ifdef FORMAL
+`ifndef FP_SHIM_REAL_ENGINES
 `define FP_SHIM_ABSTRACT_PROOF
+`endif
+`define FP_SHIM_ABSTRACT_PIPE
+`elsif FP_SHIM_ABSTRACT_PROOF
+`define FP_SHIM_ABSTRACT_PIPE
 `endif
 `ifdef FP_SHIM_ABSTRACT_PROOF
   // The engine can finish on any busy cycle. A kill returns it to idle.
@@ -286,10 +293,6 @@ module fp_shim #(
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
 
-  always @(posedge i_clk) begin
-    if (f_past_valid) assume (i_rst_n);
-  end
-
   // FP_RS presents an engine operation only while the engine is free.
   always_comb begin
     if (i_rst_n) begin
@@ -303,8 +306,14 @@ module fp_shim #(
   // and a result only while busy.
   always_comb begin
     if (i_rst_n) begin
-      p_busy_is_engine : assert (o_fu_busy == (f_eng_busy && !squash_q));
+      p_busy_is_engine : assert (o_fu_busy == (!eng_idle && !squash_q));
       p_complete_only_when_busy : assert (!o_fu_complete.valid || o_fu_busy);
+`ifdef FP_SHIM_REAL_ENGINES
+      p_div_and_engine_mutex : assert (e_idle || d_idle);
+      p_div_done_implies_div_busy : assert (!d_done || !d_idle);
+      p_eng_done_implies_eng_busy : assert (!e_done || !e_idle);
+      p_div_and_eng_done_mutex : assert (!(e_done && d_done));
+`endif
     end
   end
 
@@ -362,23 +371,37 @@ module fp_shim #(
   // Inductive strengthening (fp_shim_pipe.sby proves): the engine holds the
   // last started tag, and a squashed watched tag is not the one it holds.
   always_comb begin
-    if (i_rst_n && f_eng_busy) begin
+    if (i_rst_n && !eng_idle) begin
       p_busy_holds_started_tag : assert (tag_q == f_started_tag);
-      if (squash_q) p_squash_before_result : assert (!f_eng_done);
+      if (squash_q) p_squash_before_result : assert (!eng_done);
       if (f_watch_dead_q && !squash_q) p_dead_not_held : assert (tag_q != f_watch_tag);
     end
   end
 
   always @(posedge i_clk) begin
+    cover_reset_while_busy : cover (f_past_valid && !i_rst_n && !eng_idle);
     if (i_rst_n) begin
       cover_complete : cover (o_fu_complete.valid);
       cover_kill : cover (kill);
       if (LAUNCH_SQUASH) begin
-        c_delayed_launch_kill : cover (squash_q && f_eng_busy && kill && !o_fu_busy);
+        c_delayed_launch_kill : cover (squash_q && !eng_idle && kill && !o_fu_busy);
       end
       cover_launch_flushed : cover (i_rs_issue.valid && launch_flushed);
       cover_watch_dead_then_reused :
       cover (f_watch_dead_q && start && (i_rs_issue.rob_tag == f_watch_tag));
+`ifdef FP_SHIM_REAL_ENGINES
+      c_real_eng_start_and_complete : cover (!e_idle && e_done);
+      if (LAUNCH_SQUASH) begin
+        c_real_eng_squash_before_result : cover (squash_q && !e_idle && !e_done);
+      end
+      if (PIPELINE) begin
+        c_real_div_start_and_kill : cover (!d_idle && kill);
+        if (LAUNCH_SQUASH) begin
+          c_real_div_squash_before_result : cover (squash_q && !d_idle && !d_done);
+        end
+        c_real_div_complete : cover (d_done);
+      end
+`endif
     end
   end
 
@@ -400,7 +423,7 @@ module fp_shim #(
     logic [riscv_pkg::FLEN-1:0] pipe_result;
     riscv_pkg::fp_flags_t pipe_flags;
     logic pipe_valid_unused;
-`ifdef FP_SHIM_ABSTRACT_PROOF
+`ifdef FP_SHIM_ABSTRACT_PIPE
     (* anyseq *) logic [riscv_pkg::FLEN-1:0] f_pipe_result;
     (* anyseq *) logic [4:0] f_pipe_flags;
     assign pipe_result = f_pipe_result;
@@ -555,6 +578,7 @@ module fp_shim #(
              (FifoAw + 2)'(FifoDepth));
     end
     assign o_pipe_busy = pipe_busy_q;
+    assign o_pipe_active = (|trk_valid) || fifo_nonempty;
 
     logic unused_pipe;
     assign unused_pipe = pipe_valid_unused;
@@ -759,9 +783,16 @@ module fp_shim #(
     end
 
     always @(posedge i_clk) begin
+      cover_pipe_reset_while_active :
+      cover (f_past_valid && !i_rst_n && (fifo_nonempty || (|trk_valid)));
       if (i_rst_n) begin
         cover_pipe_complete : cover (o_pipe_complete.valid && i_pipe_accepted);
+`ifndef FP_SHIM_REAL_ENGINES
+        // Full 16-deep FIFO saturation takes 17 post-reset cycles and is
+        // witnessed in the unbounded abstract pipe tasks (prove/cover); the
+        // real-engine BMC/cover tasks match at depth 16.
         cover_pipe_busy : cover (pipe_busy_q);
+`endif
         cover_pipe_wake : cover (o_fwd_wake_valid);
         cover_pipe_once : cover (f_pwatch_done == 2'd1);
         cover_pipe_flushed_head : cover (fifo_nonempty && fifo_head_flushed);
@@ -771,6 +802,7 @@ module fp_shim #(
   end else begin : g_no_pipe
     assign o_pipe_complete  = '0;
     assign o_pipe_busy      = 1'b0;
+    assign o_pipe_active = 1'b0;
     assign o_fwd_wake_valid = 1'b0;
     assign o_fwd_wake_tag   = '0;
     assign o_fwd_value      = '0;
@@ -779,6 +811,11 @@ module fp_shim #(
   end
 
 `ifdef FORMAL
+`ifndef FP_SHIM_REAL_ENGINES
 `undef FP_SHIM_ABSTRACT_PROOF
+`endif
+`undef FP_SHIM_ABSTRACT_PIPE
+`elsif FP_SHIM_ABSTRACT_PROOF
+`undef FP_SHIM_ABSTRACT_PIPE
 `endif
 endmodule : fp_shim

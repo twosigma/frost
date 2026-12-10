@@ -1,0 +1,12 @@
+{
+  "tests/test_vec_head_mmu_lemma_mutations.py::test_span_bmc_rejects_partial_boundary": {
+    "seconds": 23.17,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 15.77,
+        "source": "local-vector-merged"
+      }
+    ]
+  }
+}

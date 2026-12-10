@@ -23,6 +23,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 180
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -52,7 +54,7 @@ def test_vec_vmt_rejects_dropped_completion(tmp_path: Path) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=180,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

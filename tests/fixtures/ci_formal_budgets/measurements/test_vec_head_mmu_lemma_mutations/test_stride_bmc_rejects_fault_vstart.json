@@ -1,0 +1,16 @@
+{
+  "tests/test_vec_head_mmu_lemma_mutations.py::test_stride_bmc_rejects_fault_vstart": {
+    "seconds": 18.08,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 10.1,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 10.29,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

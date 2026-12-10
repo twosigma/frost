@@ -231,8 +231,10 @@ pass(unsigned long round, const char *name, int mode, struct l1i_window *w)
 }
 
 /* Overwrite all 768 warm lines in L1D without fence.i and call them again.
- * A 32 KiB L1I keeps all 768 cached (three ways of 256 sets); a 16 KiB L1I
- * plus the 8-line fetch buffer holds at most 520 lines and refetches >= 248. */
+ * A 32 KiB L1I keeps all 768 cached (three ways of 256 sets). A 16 KiB L1I
+ * holds at most 512 of them, and the 64-line direct fetch store keeps none
+ * across the in-order pass (12 of the 768 lines share each entry), so at
+ * least 256 are refetched. */
 static void check_residence(unsigned long round, unsigned long target_bytes)
 {
     unsigned long refetched = 0;

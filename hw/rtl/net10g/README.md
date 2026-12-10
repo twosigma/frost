@@ -35,7 +35,7 @@ flowchart LR
 
 | Module | Responsibility |
 | --- | --- |
-| `eth10g_mac_tx` | Two complete-frame buffers, padding, preamble/SFD, CRC/FCS, termination, conservative IFG |
+| `eth10g_mac_tx` | Two complete-frame buffers, optional TX checksum insertion, padding, preamble/SFD, CRC/FCS, termination, conservative IFG |
 | `eth10g_mac_rx` | Preamble validation, FCS/length checking, speculative circular packet storage, AXIS publication through a two-entry output register |
 | `eth10g_crc_pkg`, `eth10g_crc32_64` | Ethernet reflected CRC-32, byte and parallel-word operations |
 | `eth10g_encode`, `eth10g_decode`, `eth10g_pcs_pkg` | All 15 control-block formats, data blocks, nine C codes and both ordered-set codes |
@@ -56,7 +56,7 @@ correct FCS alone cannot publish a frame with an invalid termination sequence.
 
 ## Raw interface and clocks
 
-`i_tx_clk` and `i_rx_clk` are independent, nominally 161.1328125 MHz. Each
+`i_tx_clk` and `i_rx_clk` are independent transceiver word clocks. Each
 raw word carries 64 consecutive bits of the 10.3125 Gb/s encoded line. The
 receive clock comes from the transceiver's receive clocking path (on the X3,
 the recovered clock). There is no clock crossing of packet data inside this
@@ -65,6 +65,7 @@ top.
 | Interface | Clock | Behavior |
 | --- | --- | --- |
 | `s_axis_*` | `i_tx_clk` | Ordinary valid/ready packet input; ready includes link readiness and gearbox cadence |
+| `i_csum_en`, `i_csum_start`, `i_csum_offset` | `i_tx_clk` | Optional per-frame TX ones-complement checksum insertion sampled on the first accepted beat; tie `i_csum_en` low to disable |
 | `m_axis_*` | `i_rx_clk` | Ordinary valid/ready packet output; can drain on every clock, including PCS block pauses |
 | `o_tx_raw_data`, `o_tx_raw_valid` | `i_tx_clk` | Startup qualification followed by one raw word every clock; no backpressure |
 | `o_tx_word_tick` | `i_tx_clk` | One enabled XGMII word time, including gearbox cadence; protocol timers use this for decoded wire time |
@@ -84,8 +85,8 @@ do not declare link loss; the wrapper must report loss through
 
 The MAC/PCS XGMII side transfers eight bytes per enabled clock. At the raw
 clock rate it advances on average 32 of every 33 clocks. Pipeline latency
-and enable gaps are intentional; no clock is gated. A conventional
-156.25 MHz XGMII interface would require a separate clock/rate adapter.
+and enable gaps are intentional; no clock is gated. A fixed-rate continuous
+XGMII interface would require a separate clock/rate adapter.
 The scrambler state advances only with accepted blocks, including idles
 and faults, and is never reset at frame boundaries.
 
@@ -107,7 +108,7 @@ alignment. Using a GTY hard gearbox instead would require a separate adapter.
 
 Packets begin with the destination MAC address. TX excludes preamble and FCS;
 RX strips them. VLAN tags and other Ethernet payload bytes are transported
-without interpretation. `MAX_FRAME_BYTES` defaults to 9216 and counts
+without interpretation, except when TX checksum insertion is requested. `MAX_FRAME_BYTES` defaults to 9216 and counts
 destination address through payload/padding, excluding FCS; it must be at
 least 60.
 
@@ -115,10 +116,15 @@ least 60.
   has `tkeep=8'hff`. `tlast` terminates the packet.
 - TX `tuser=1`, malformed keeps, and oversized packets discard the entire
   packet through its accepted `tlast`, then pulse `o_tx_drop`.
-- TX buffers the complete packet before transmission. Short packets pad to
-  60 bytes; CRC starts at all ones and the complemented result is sent
-  least-significant byte first. TX starts on lane zero and terminates on
-  any lane.
+- TX buffers the complete packet before transmission. When `i_csum_en` is
+  asserted on a frame's first accepted beat with even `i_csum_start`, even
+  nonzero `i_csum_offset`, and `i_csum_start + i_csum_offset + 2` within the
+  frame, TX replaces those two bytes with the complemented 16-bit
+  ones-complement sum from `i_csum_start` to the end of the frame (`0xFFFF`
+  for an all-zero result) ahead of CRC calculation; otherwise the payload is
+  unchanged. Short packets pad to 60 bytes; CRC starts at all ones and the
+  complemented result is sent least-significant byte first. TX starts on lane
+  zero and terminates on any lane.
 - TX emits 12 to 19 idle characters between termination and the next
   start when another packet is queued. It does not implement deficit-idle
   counting. The encoded stream runs continuously, but this conservative
@@ -143,8 +149,6 @@ image: one 64-bit TX memory with an enabled read and eight independently
 addressed RX byte memories that read every clock. Each memory's two ports
 share its MAC direction's clock. The wrappers infer block RAM on the FPGA
 and use SRAM macros in the [ASIC flow](../../../asic/README.md#sram-macros).
-The FPGA build preserves the TX RAM's write-port enable nets through
-optimization, keeping the BRAM enable inputs active high.
 RX frame starts are word-aligned, and FCS bytes consume storage until the
 frame drains. A two-entry output register decouples the
 RX storage from AXIS backpressure.
@@ -209,7 +213,7 @@ Verilator/cocotb and checks the resulting XML for actual passing tests. See
 coverage, artifact paths, and the extra pinned synthesis frontend.
 
 On X3, the MAC/PCS runs at the transceiver word rate alongside the
-322.265625 MHz CPU and carries Debian's NFS root over fiber. Board transceiver control,
+CPU clock and carries Debian's NFS root over fiber. Board transceiver control,
 packet CDC, DMA, registers, interrupts, and the Linux driver are provided by
 the surrounding NIC and board integration.
 

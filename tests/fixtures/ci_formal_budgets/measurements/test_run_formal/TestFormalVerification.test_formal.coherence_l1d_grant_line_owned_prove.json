@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {
+    "seconds": 171,
+    "source": "local-grant-line-path-lemmas"
+  }
+}

@@ -50,8 +50,8 @@ select -assert-count 2 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut id_stage/w:*
 select -assert-none id_stage/t:$dff %co:+[Q] id_stage/w:* %i %co1 id_stage/t:* %i
-id_kill_equiv: select -assert-count 1230 t:$anyseq
-id_kill_equiv_vector: select -assert-count 1352 t:$anyseq
+id_kill_equiv: select -assert-count 1242 t:$anyseq
+id_kill_equiv_vector: select -assert-count 1372 t:$anyseq
 autoname t:$anyseq
 rename -top gold
 design -stash gold
@@ -78,8 +78,8 @@ select -assert-count 2 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut id_stage/w:*
 select -assert-none id_stage/t:$dff %co:+[Q] id_stage/w:* %i %co1 id_stage/t:* %i
-id_kill_equiv: select -assert-count 1230 t:$anyseq
-id_kill_equiv_vector: select -assert-count 1352 t:$anyseq
+id_kill_equiv: select -assert-count 1242 t:$anyseq
+id_kill_equiv_vector: select -assert-count 1372 t:$anyseq
 autoname t:$anyseq
 rename -top gate
 design -stash gate
@@ -95,12 +95,12 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-id_kill_equiv: select -assert-count 1428 t:$anyseq
-id_kill_equiv: select -assert-count 198 t:$anyseq n:*_gold %i
-id_kill_equiv: select -assert-count 198 t:$anyseq n:*_gate %i
-id_kill_equiv_vector: select -assert-count 1578 t:$anyseq
-id_kill_equiv_vector: select -assert-count 226 t:$anyseq n:*_gold %i
-id_kill_equiv_vector: select -assert-count 226 t:$anyseq n:*_gate %i
+id_kill_equiv: select -assert-count 1452 t:$anyseq
+id_kill_equiv: select -assert-count 210 t:$anyseq n:*_gold %i
+id_kill_equiv: select -assert-count 210 t:$anyseq n:*_gate %i
+id_kill_equiv_vector: select -assert-count 1628 t:$anyseq
+id_kill_equiv_vector: select -assert-count 256 t:$anyseq n:*_gold %i
+id_kill_equiv_vector: select -assert-count 256 t:$anyseq n:*_gate %i
 select -assert-count 34 w:has_int_dest_pre_gold w:has_fp_dest_pre_gold w:uses_int_rs1_pre_gold w:uses_int_rs2_pre_gold w:uses_fp_rs1_pre_gold w:uses_fp_rs2_pre_gold w:uses_fp_rs3_pre_gold w:rs_type_pre_gold w:is_int_store_pre_gold w:is_branch_or_jump_pre_gold w:is_fence_pre_gold w:is_fence_i_pre_gold w:is_sfence_vma_pre_gold w:is_csr_imm_pre_gold w:has_fp_flags_pre_gold w:needs_lq_pre_gold w:needs_sq_pre_gold w:has_int_dest_pre_2_gold w:has_fp_dest_pre_2_gold w:uses_int_rs1_pre_2_gold w:uses_int_rs2_pre_2_gold w:uses_fp_rs1_pre_2_gold w:uses_fp_rs2_pre_2_gold w:uses_fp_rs3_pre_2_gold w:rs_type_pre_2_gold w:is_int_store_pre_2_gold w:is_branch_or_jump_pre_2_gold w:is_fence_pre_2_gold w:is_fence_i_pre_2_gold w:is_sfence_vma_pre_2_gold w:is_csr_imm_pre_2_gold w:has_fp_flags_pre_2_gold w:needs_lq_pre_2_gold w:needs_sq_pre_2_gold
 select -assert-count 8 o:o_from_id_to_ex*
 select -assert-min 7375 t:$equiv

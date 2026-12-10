@@ -24,10 +24,13 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 6300
+
 ROOT = Path(__file__).resolve().parents[1]
-# The SMT engine needs up to about 2,200 seconds to find group_sources and
-# about 650 for aux_release; each run has more than twice that.
-TIMEOUT_S = 5400
+# The SMT engine needs up to 1,969 seconds serially (~2,855 s under 4-way
+# 1.45x parallel contention) to find group_sources and about 650 s serially
+# for aux_release; 6,300 s keeps at least 2.2x margin (2.2 * 2,855 = 6,281 s).
+TIMEOUT_S = 6300
 
 # The arithmetic-mode properties: a memory access that meets the registers of
 # executing or unfinished older arithmetic.
@@ -64,11 +67,14 @@ def test_vec_unit_arith_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     script = proof.read_text(encoding="utf-8")
     # SMT produces a hierarchical counterexample directly for the mutation.
     assert script.count("arith_bmc: abc bmc3") == 1
-    assert script.count("arith_bmc: timeout 2400") == 1
-    script = script.replace("arith_bmc: abc bmc3", "arith_bmc: smtbmc boolector")
-    script = script.replace(
-        "arith_bmc: timeout 2400", f"arith_bmc: timeout {TIMEOUT_S}"
+    script, replaced = re.subn(
+        r"^arith_bmc: timeout \d+$",
+        f"arith_bmc: timeout {TIMEOUT_S}",
+        script,
+        flags=re.MULTILINE,
     )
+    assert replaced == 1
+    script = script.replace("arith_bmc: abc bmc3", "arith_bmc: smtbmc boolector")
     proof.write_text(script, encoding="utf-8")
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
     text = source.read_text(encoding="utf-8")

@@ -409,25 +409,28 @@ dot_i32_rvv_vwmul:
     .size   dot_i32_rvv_vwmul, . - dot_i32_rvv_vwmul
 
 // int32_t dot_i32_rvv_vmacc(const int32_t *a, const int32_t *b, size_t n)
+// Matches dot_i32_vmacc in sw/apps/vec_dot_int/dot_rvv.S: m8 vmacc per strip.
     .globl  dot_i32_rvv_vmacc
     .type   dot_i32_rvv_vmacc, @function
 dot_i32_rvv_vmacc:
-    vsetvli t0, zero, e32, m1, ta, ma
-    vmv.v.i v4, 0
-1:  beqz    a2, 2f
-    vsetvli t0, a2, e32, m1, tu, ma
+    beqz    a2, 2f
+    vsetvli a3, a2, e32, m8, tu, ma
+    vmv.v.i v16, 0
+1:  vsetvli a4, a2, e32, m8, tu, ma
     vle32.v v0, (a0)
-    vle32.v v1, (a1)
-    vmacc.vv v4, v0, v1
-    slli    t1, t0, 2
-    add     a0, a0, t1
-    add     a1, a1, t1
-    sub     a2, a2, t0
-    j       1b
-2:  vsetvli t0, zero, e32, m1, ta, ma
-    vmv.s.x v31, zero
-    vredsum.vs v31, v4, v31
-    vmv.x.s a0, v31
+    vle32.v v8, (a1)
+    vmv.v.i v24, 0
+    vmacc.vv v16, v0, v8
+    sub     a2, a2, a4
+    slli    a4, a4, 2
+    add     a0, a0, a4
+    add     a1, a1, a4
+    bnez    a2, 1b
+    vsetvli zero, a3, e32, m8, ta, ma
+    vredsum.vs v24, v16, v24
+    vmv.x.s a0, v24
+    ret
+2:  li      a0, 0
     ret
     .size   dot_i32_rvv_vmacc, . - dot_i32_rvv_vmacc
 
@@ -459,3 +462,20 @@ memcpy_scalar_asm:
     bnez    a2, 1b
 2:  ret
     .size   memcpy_scalar_asm, . - memcpy_scalar_asm
+
+// void popcount_u64_rvv(uint64_t *dst, const uint64_t *src, size_t n)
+    .globl  popcount_u64_rvv
+    .type   popcount_u64_rvv, @function
+popcount_u64_rvv:
+    beqz    a2, 2f
+1:  vsetvli t0, a2, e64, m1, ta, ma
+    vle64.v v8, (a1)
+    vcpop.v v8, v8
+    vse64.v v8, (a0)
+    sub     a2, a2, t0
+    slli    t1, t0, 3
+    add     a1, a1, t1
+    add     a0, a0, t1
+    bnez    a2, 1b
+2:  ret
+    .size   popcount_u64_rvv, . - popcount_u64_rvv

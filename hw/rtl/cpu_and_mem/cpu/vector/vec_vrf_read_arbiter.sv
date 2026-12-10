@@ -25,16 +25,21 @@ module vec_vrf_read_arbiter (
     input logic [2:0] i_read,
     output logic [2:0] o_grant
 );
-  logic [2:0] grant_d;
+  logic [2:0] priority_d, priority_q, retained_q;
+  // Request priority and the retained owner are sampled independently.
+  // The late read decision writes one data bit; it never clears an owner
+  // register. The output selects the same owner on the same edge as before.
+  (* extract_reset = "no", extract_enable = "no" *) logic retain_q;
   always_comb begin
-    grant_d = '0;
-    if (i_request[2]) grant_d = 3'b100;
-    else if (i_request[1]) grant_d = 3'b010;
-    else if (i_request[0]) grant_d = 3'b001;
-    if (|(i_read & o_grant)) grant_d = o_grant;
+    priority_d = '0;
+    if (i_request[2]) priority_d = 3'b100;
+    else if (i_request[1]) priority_d = 3'b010;
+    else if (i_request[0]) priority_d = 3'b001;
   end
   always_ff @(posedge i_clk) begin
-    if (i_rst) o_grant <= '0;
-    else o_grant <= grant_d;
+    retained_q <= o_grant;
+    priority_q <= i_rst ? 3'b000 : priority_d;
+    retain_q   <= !i_rst && (|(i_read & o_grant));
   end
+  assign o_grant = retain_q ? retained_q : priority_q;
 endmodule

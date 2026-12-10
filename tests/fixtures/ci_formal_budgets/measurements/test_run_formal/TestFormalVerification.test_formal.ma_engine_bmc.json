@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ma_engine_bmc]": {
+    "seconds": 29.45,
+    "source": "ci-46098319719"
+  }
+}

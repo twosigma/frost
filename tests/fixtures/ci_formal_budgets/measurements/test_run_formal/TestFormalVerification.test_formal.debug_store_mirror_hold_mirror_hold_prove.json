@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[debug_store_mirror_hold_mirror_hold_prove]": {
+    "seconds": 0.84,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,35 @@
+[tasks]
+move128_prove move128 prove
+move128_cover move128 cover
+move256_prove move256 prove
+move256_cover move256 cover
+move512_prove move512 prove
+move512_cover move512 cover
+
+[options]
+prove: mode prove
+prove: depth 5
+cover: mode cover
+cover: depth 16
+timeout 120
+
+[engines]
+prove: smtbmc boolector
+cover: smtbmc boolector
+
+[script]
+move128: read_slang --single-unit --top zvkt_vtox_formal -GVLEN=128 riscv_pkg.sv vec_vrf_read_arbiter.sv zvkt_vtox_formal.sv
+move256: read_slang --single-unit --top zvkt_vtox_formal -GVLEN=256 riscv_pkg.sv vec_vrf_read_arbiter.sv zvkt_vtox_formal.sv
+move512: read_slang --single-unit --top zvkt_vtox_formal -GVLEN=512 riscv_pkg.sv vec_vrf_read_arbiter.sv zvkt_vtox_formal.sv
+hierarchy -top zvkt_vtox_formal
+script free_undefined.ys
+prep -top zvkt_vtox_formal -flatten
+select -assert-count 22 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
+zvkt_vtox_formal.sv
+zvkt_vtox_body.svh
+free_undefined.ys

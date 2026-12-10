@@ -24,7 +24,7 @@ import pytest
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMEOUT_S = 300
+MUTATION_TIMEOUT_S = 300
 
 
 @pytest.mark.formal
@@ -55,7 +55,7 @@ def test_vec_sector_rejects_response_class_mutation(tmp_path: Path) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=TIMEOUT_S,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

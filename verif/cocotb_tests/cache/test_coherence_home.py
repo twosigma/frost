@@ -58,6 +58,11 @@ class Home:
         self.dut = dut
         self.p = len(dut.i_d) - 312
         self.line = len(dut.i_mem_resp_data) // 8
+        self.set_bits = len(dut.array.set_q)
+        self.way_bits = (len(dut.array_exclude)).bit_length() - 1
+        # Skip both index bits and the tag bits folded into them. Every
+        # multiple has the same hashed set, preserving deliberate eviction.
+        self.conflict_stride = self.line << (2 * self.set_bits + self.way_bits)
         self.cycle = 0
         self.memory: dict[int, int] = {}
         self.private: dict[int, tuple[int, int]] = {}
@@ -85,6 +90,14 @@ class Home:
         self.prefetch_grants: list[tuple[int, ...]] = []
         # Called after each clock edge with the registered state updated.
         self.observers: list[Callable[[], None]] = []
+        self.before_edge: list[Callable[[], None]] = []
+
+    def set_index(self, address: int) -> int:
+        """Compute the home row from a physical byte address."""
+        line = address // self.line
+        mask = (1 << self.set_bits) - 1
+        tag_low = (line >> (self.set_bits + self.way_bits)) & mask
+        return (line & mask) ^ int(f"{tag_low:0{self.set_bits}b}"[::-1], 2)
 
     def set_modified(self, address: int, data: int) -> None:
         """Install private bytes and mark them owed to the home."""
@@ -280,6 +293,8 @@ class Home:
             if prefetch_grant:
                 self.prefetch_grants.append(grant)
                 await self.set(i_g_ready=1)
+            for observer in self.before_edge:
+                observer()
             await self.set(i_clk=1)
             await self.set(i_clk=0)
             if prefetch_grant:
@@ -304,6 +319,7 @@ class Home:
         mask: int = 0,
         slot: int = 0,
         non_alloc: int = 0,
+        source: int | None = None,
     ) -> tuple[int, int]:
         """Encode hart or agent requests with disjoint source identities."""
         cmo = op in CMO_OPCODES
@@ -312,7 +328,9 @@ class Home:
             size = 0
             q = pack((2, 0), (2, 3), (4, 8), (1, 0))
         elif op in (7, 8):
-            q = pack((2, 2), (2, 3), (4, (9 + slot) % 16), (1, 0))
+            src = 2 if source is None else source
+            identity = slot if src == 0 else (9 + slot) % 16
+            q = pack((2, src), (2, 3), (4, identity), (1, 0))
         elif op == PREFETCH:
             q = pack((2, 3), (2, 3), (4, slot), (1, 0))
         elif op in (5, 6):
@@ -350,9 +368,10 @@ class Home:
         mask: int = 0,
         slot: int = 0,
         non_alloc: int = 0,
+        source: int | None = None,
     ) -> None:
         """Admit a request without waiting for grant service."""
-        _, request = self.demand(op, address, data, mask, slot, non_alloc)
+        _, request = self.demand(op, address, data, mask, slot, non_alloc, source)
         await self.set(i_d_valid=1, i_d=request)
         await self.wait("o_d_ready")
         await self.tick()
@@ -366,9 +385,10 @@ class Home:
         mask: int = 0,
         slot: int = 0,
         non_alloc: int = 0,
+        source: int | None = None,
     ) -> tuple[int, ...]:
         """Accept one request and leave its grant held at the home."""
-        await self.submit(op, address, data, mask, slot, non_alloc)
+        await self.submit(op, address, data, mask, slot, non_alloc, source)
         await self.wait("o_g_valid")
         return unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1))
 
@@ -543,7 +563,7 @@ async def streaming_residency_and_dirty_hits(dut: Any) -> None:
         b = Home(dut)
         await b.reset()
         base = 0x80000000
-        stride = 4 * b.line
+        stride = b.conflict_stride
         for index in range(4):
             address = base + index * stride
             assert await b.read(address) == b.expected(address)
@@ -616,7 +636,7 @@ async def streaming_waits_for_its_pinned_way(dut: Any) -> None:
     await b.submit(7, base, non_alloc=1)
     held = await b.take_grant()
     assert b.allocations == [(base, 0)]
-    await b.submit(7, base + 4 * b.line, slot=1, non_alloc=1)
+    await b.submit(7, base + b.conflict_stride, slot=1, non_alloc=1)
     await b.tick(100)
     assert not b.get("o_g_valid") and b.allocations == [(base, 0)]
     await b.submit(7, base + b.line, slot=2, non_alloc=1)
@@ -625,7 +645,7 @@ async def streaming_waits_for_its_pinned_way(dut: Any) -> None:
     await b.complete(unrelated)
     await b.complete(held)
     waiting = await b.take_grant()
-    assert waiting[3] == base + 4 * b.line and not waiting[5]
+    assert waiting[3] == base + b.conflict_stride and not waiting[5]
     await b.complete(waiting)
     assert all(way == 0 for _, way in b.allocations)
 
@@ -636,7 +656,7 @@ async def streaming_waits_for_way_zero_beside_a_prefetch_fill(dut: Any) -> None:
     b = Home(dut)
     await b.reset()
     base = 0x80000000
-    stride = 4 * b.line
+    stride = b.conflict_stride
     await b.submit(7, base, non_alloc=1)
     held = await b.take_grant()
     assert held[4] == b.expected(base) and not held[5]
@@ -836,7 +856,7 @@ async def recall_all_sectors_and_keep_victim_lock(dut: Any) -> None:
     """Check all-sector recall and refetch ordering through B."""
     b = Home(dut)
     await b.reset()
-    addresses = [0x80000000 + n * b.line * 4 for n in range(9)]
+    addresses = [0x80000000 + n * b.conflict_stride for n in range(9)]
     for index, address in enumerate(addresses[:4]):
         grant = await b.start(1, address)
         b.set_modified(address, 0xBEEF0000 + index)
@@ -924,18 +944,58 @@ async def failed_fill_does_not_reveal_detached_victim(dut: Any) -> None:
     b = Home(dut)
     await b.reset()
     for index in range(4):
-        address = 0x80000000 + index * b.line * 4
+        address = 0x80000000 + index * b.conflict_stride
         grant = await b.start(1, address)
         b.set_modified(address, 0xCAFE0000 + index)
         await b.finish(grant, written=True)
-    failed = 0x80000000 + 4 * b.line * 4
+    failed = 0x80000000 + 4 * b.conflict_stride
     b.errors.add(failed)
     grant = await b.start(0, failed)
     assert grant[5] == 1
     await b.finish(grant)
     for index in range(4):
-        address = 0x80000000 + index * b.line * 4
+        address = 0x80000000 + index * b.conflict_stride
         assert await b.read(address, 7) == 0xCAFE0000 + index
+
+
+@cocotb.test()
+async def hashed_collision_recalls_and_writes_physical_victims(dut: Any) -> None:
+    """Recall both dirty sectors and write their original physical line addresses."""
+    b = Home(dut)
+    await b.reset()
+    b.probe_delay = 7
+    sets = 1 << b.set_bits
+    addresses = []
+    for tag in range(1, 9):
+        reverse = int(f"{tag & (sets - 1):0{b.set_bits}b}"[::-1], 2)
+        physical_tag = (tag << b.way_bits) + 1
+        addresses.append(0x80000000 + (physical_tag * sets + (1 ^ reverse)) * b.line)
+    assert {b.set_index(address) for address in addresses} == {1}
+    assert len({address // b.line % sets for address in addresses}) > 1
+    expected = {}
+    for index, address in enumerate(addresses[:4]):
+        line_data = 0
+        for offset in range(0, b.line, 32):
+            sector = address + offset
+            data = (1 << 255) | (index << 16) | sector
+            grant = await b.start(1, sector)
+            assert not grant[5]
+            b.set_modified(sector, data)
+            await b.finish(grant, written=True)
+            line_data |= data << (8 * offset)
+        expected[address] = line_data
+    for address in addresses[4:]:
+        assert await b.read(address, 7) == b.expected(address)
+    await b.tick(200)
+    writes = [address for _, write, address in b.transactions if write]
+    assert len(writes) == 4 and set(writes) == set(expected), writes
+    for address, data in expected.items():
+        assert b.memory[address] == data
+        for offset in range(0, b.line, 32):
+            assert any(probe[1] == address + offset for probe in b.probes)
+            assert await b.read(address + offset, 7) == (data >> (8 * offset)) & (
+                (1 << 256) - 1
+            )
 
 
 @cocotb.test()
@@ -959,7 +1019,7 @@ async def completion_pins_retry_without_blocking_unrelated_work(dut: Any) -> Non
     b = Home(dut)
     await b.reset()
     base = 0x80000000
-    stride = b.line * 4
+    stride = b.conflict_stride
     grants = []
 
     async def admit(slot: int, address: int) -> None:
@@ -1111,14 +1171,14 @@ async def sibling_completion_pins_share_a_way_until_both_releases(dut: Any) -> N
     upper = await b.take_grant()
     await b.complete(lower)
     for index in range(1, 9):
-        grant = await b.start(0, base + index * b.line * 4, slot=2)
+        grant = await b.start(0, base + index * b.conflict_stride, slot=2)
         await b.finish(grant)
     assert not any(
         addr in (base, base + 32) and reason == 2 for _, addr, reason, _ in b.probes
     )
     await b.complete(upper)
     for index in range(9, 17):
-        grant = await b.start(0, base + index * b.line * 4, slot=2)
+        grant = await b.start(0, base + index * b.conflict_stride, slot=2)
         await b.finish(grant)
     assert any(addr == base and reason == 2 for _, addr, reason, _ in b.probes)
 
@@ -1129,12 +1189,12 @@ async def fatal_then_reset(dut: Any, reset_cycles: int) -> None:
     await b.reset()
     base = 0x80000000
     for index in range(4):
-        address = base + index * b.line * 4
+        address = base + index * b.conflict_stride
         grant = await b.start(1, address)
         b.set_modified(address, 0xDEAD0000 + index)
         await b.finish(grant, written=True)
     b.write_delay = 50000
-    await b.submit(0, base + 4 * b.line * 4, slot=0)
+    await b.submit(0, base + 4 * b.conflict_stride, slot=0)
     first = await b.take_grant()
     await b.set(
         i_c_valid=1,
@@ -1177,6 +1237,35 @@ async def fatal_and_reset_with_held_results_and_dirty_victim(dut: Any) -> None:
 async def fatal_and_single_cycle_reset(dut: Any) -> None:
     """One reset cycle does the same."""
     await fatal_then_reset(dut, 1)
+
+
+@cocotb.test()
+async def fatal_stop_in_engine_done_cycle_allows_idle_slot_drain(dut: Any) -> None:
+    """Verify fatal stop in an engine's done cycle does not fire the opcode check after U."""
+    b = Home(dut)
+    await b.reset()
+    base = 0x80000000
+    assert await b.read(base) == b.expected(base)
+    while int(dut.fill_live_q.value):
+        await b.tick()
+    # Hit in L2 so an engine serves the demand and offers its result. Assert
+    # i_fatal_stop on the offer cycle so run drops on the same edge that accepts
+    # the result into grant_q: that freezes the engine in Result (its done cycle,
+    # result_taken_q=1) while G, C and U return the completion slot to Idle,
+    # where it loads the idle i_d bus into demand_q.
+    await b.submit(0, base)
+    await b.wait("engine_result")
+    await b.set(i_fatal_stop=1)
+    await b.tick()
+    assert not b.get("run") and b.get("o_g_valid")
+    assert int(dut.engine_idle.value) != (1 << len(dut.engine_idle)) - 1
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    await b.finish(grant)
+    _, other = b.demand(7, base + b.line)
+    await b.set(i_d_valid=0, i_d=other)
+    await b.tick(4)
+    assert not b.get("o_fatal")
+    assert int(dut.engine_idle.value) != (1 << len(dut.engine_idle)) - 1
 
 
 @cocotb.test()
@@ -1404,7 +1493,7 @@ async def returned_fills_install_during_same_set_retries(dut: Any) -> None:
     b = Home(dut)
     await b.reset()
     base = 0x80000000
-    stride = 4 * b.line
+    stride = b.conflict_stride
     b.read_delay = 500
     addresses = [base + i * stride for i in range(4)]
     for i, address in enumerate(addresses):
@@ -1431,8 +1520,8 @@ async def victim_claim_and_ordinary_put_are_exclusive(dut: Any) -> None:
         await b.reset()
         base = 0x80000000
         for i in range(4):
-            await b.read(base + i * 4 * b.line)
-        target = base + 16 * b.line
+            await b.read(base + i * b.conflict_stride)
+        target = base + 4 * b.conflict_stride
         await b.submit(0, target)
         for _ in range(100):
             if int(dut.array.selecting.value):
@@ -1503,12 +1592,12 @@ async def dirty_victim_error_preserves_accepted_image(dut: Any) -> None:
     base = 0x80000000
     changed = (1 << 255) | 0x2468ABCD
     for i in range(4):
-        address = base + i * 4 * b.line
+        address = base + i * b.conflict_stride
         await b.read(address)
         b.set_modified(address, changed)
         b.probe_errors.add(address)
     b.probe_delay = 0
-    await b.submit(0, base + 16 * b.line)
+    await b.submit(0, base + 4 * b.conflict_stride)
     await b.wait("o_fatal")
     victim = b.get("o_fatal_addr")
     slot = next(
@@ -1559,7 +1648,7 @@ async def fill_response_crosses_captured_victim_invalidation(dut: Any) -> None:
     b = Home(dut)
     await b.reset()
     base = 0x80000000
-    stride = 4 * b.line
+    stride = b.conflict_stride
     for index in range(4):
         grant = await b.start(0, base + index * stride)
         await b.finish(grant)
@@ -1621,7 +1710,7 @@ async def concurrent_sibling_updates_survive_replacement(dut: Any) -> None:
     await b.tick(20)
     await b.complete(grants[0])
     for index in range(1, 13):
-        grant = await b.start(0, base + index * b.line * 4)
+        grant = await b.start(0, base + index * b.conflict_stride)
         await b.finish(grant)
     await b.tick(b.write_delay + 10)
     assert b.memory[base] == changed[0] | (changed[1] << 256)
@@ -1636,9 +1725,9 @@ async def sibling_misses_reuse_invalidated_clean_victim(dut: Any) -> None:
     await b.reset()
     base = 0x80000000
     for index in range(4):
-        address = base + index * b.line * 4
+        address = base + index * b.conflict_stride
         assert await b.read(address, 7) == b.expected(address)
-    failed = base + 4 * b.line * 4
+    failed = base + 4 * b.conflict_stride
     b.errors.add(failed)
     before = len(b.probes)
     grant = await b.start(7, failed)
@@ -1730,7 +1819,7 @@ async def prefetch_leaves_reserved_fills_and_the_last_way(dut: Any) -> None:
     fills = len(dut.fill_live_q)
     reserve = fills // 4
     sets = 4
-    stride = sets * b.line
+    stride = b.conflict_stride
     base = 0x80000000
     # Demand misses leave reserve + 1 fills free, spread over the sets.
     demands = [
@@ -1868,9 +1957,8 @@ async def demand_replaces_a_line_held_by_resident_prefetches(dut: Any) -> None:
     """Prefetches of every resident way of a set pin none of them."""
     b = Home(dut)
     await b.reset()
-    sets = 4
     base = 0x80000000
-    lines = [base + index * sets * b.line for index in range(5)]
+    lines = [base + index * b.conflict_stride for index in range(5)]
     for address in lines[:4]:
         assert await b.read(address) == b.expected(address)
     held = []
@@ -1890,9 +1978,8 @@ async def prefetch_leaves_the_last_write_back_slot(dut: Any) -> None:
     b = Home(dut)
     await b.reset()
     b.write_delay = 50000
-    sets = 4
     base = 0x80000000
-    lines = [base + index * sets * b.line for index in range(7)]
+    lines = [base + index * b.conflict_stride for index in range(7)]
     # Every way of the set holds a line the L2 has dirty, so each victim
     # needs a write-back, and the first one stays outstanding.
     for address in lines[:4]:
@@ -1920,7 +2007,7 @@ async def fill_responses_install_from_each_arrival_phase(dut: Any) -> None:
         await b.reset()
         monitor = FillMonitor(b)
         base = 0x80000000
-        stride = 4 * b.line
+        stride = b.conflict_stride
         for index in range(4):
             address = base + index * stride
             assert await b.read(address) == b.expected(address)
@@ -2038,7 +2125,7 @@ async def two_fills_install_in_one_set(dut: Any) -> None:
     await b.reset()
     monitor = FillMonitor(b)
     base = 0x80000000
-    stride = 4 * b.line
+    stride = b.conflict_stride
     b.read_delay = 1000
     addresses = [base, base + stride]
     for slot, address in enumerate(addresses):
@@ -2079,7 +2166,6 @@ class SpecMonitor:
         """Keep the signals that relate an update to a parallel read."""
         a = self.b.dut.array
         line_bits = self.b.line.bit_length() - 1
-        sets = len(a.set_q)
         self.rows.append(
             {
                 "cycle": self.b.cycle,
@@ -2092,11 +2178,9 @@ class SpecMonitor:
                 "update_fire": int(a.i_update_valid.value)
                 & int(a.o_update_ready.value)
                 & int(a.i_update_has_data.value),
-                "update_set": (int(a.i_update_addr.value) >> line_bits)
-                & ((1 << sets) - 1),
+                "update_set": self.b.set_index(int(a.i_update_addr.value)),
                 "request_fire": int(a.i_req_valid.value) & int(a.o_req_ready.value),
-                "request_set": (int(a.i_req_addr.value) >> line_bits)
-                & ((1 << sets) - 1),
+                "request_set": self.b.set_index(int(a.i_req_addr.value)),
                 "req_spec": int(a.i_req_spec.value),
                 "req_block": int(a.i_req_addr.value) >> line_bits,
                 "direct_tag": int(self.b.dut.direct_tag_valid.value),
@@ -2155,7 +2239,9 @@ async def data_updates_meet_parallel_reads_of_their_set(dut: Any) -> None:
     fill install does; the cluster cbo_zero benches cover it end to end.
     """
     base = 0x80000000
-    stride = 4 * len(dut.i_mem_resp_data) // 8
+    stride = (len(dut.i_mem_resp_data) // 8) << (
+        2 * len(dut.array.set_q) + len(dut.array_exclude).bit_length() - 1
+    )
     observed: set[str] = set()
     for source in ("probe", "put", "fill"):
         for delay in range(-16, 17):
@@ -2230,7 +2316,14 @@ async def hits_follow_each_other_through_the_reply(dut: Any) -> None:
     line = len(dut.i_mem_resp_data) // 8
     reply = 5
     seen = set()
-    for kind, stride in (("same_set", 4 * line), ("other_set", line)):
+    for kind, stride in (
+        (
+            "same_set",
+            line
+            << (2 * len(dut.array.set_q) + len(dut.array_exclude).bit_length() - 1),
+        ),
+        ("other_set", line),
+    ):
         b = Home(dut)
         await b.reset()
         monitor = SpecMonitor(b)
@@ -2327,13 +2420,14 @@ async def fast_tag_launch_cuts_hit_round_trip_by_two_cycles(dut: Any) -> None:
         assert "direct_d" not in events and "direct_tag" not in events
         assert d_to_tag == 3
     # Verify exact end-to-end home grant latency (2 cycles saved when fast=1;
-    # same-cycle parallel read saves 1 further cycle on UltraRAM hits).
+    # same-cycle parallel read saves 1 further cycle on UltraRAM hits; the
+    # result handed straight to the grant register saves 1 more in every case).
     if ultra and parallel:
-        assert d_to_grant == (10 if fast else 12)
+        assert d_to_grant == (9 if fast else 11)
     elif ultra and not parallel:
-        assert d_to_grant == (16 if fast else 18)
+        assert d_to_grant == (15 if fast else 17)
     else:
-        assert d_to_grant == (11 if fast else 13)
+        assert d_to_grant == (10 if fast else 12)
 
     # Confirm a waiting PutM is not starved when continuous demands arrive.
     other = base + b.line
@@ -2435,7 +2529,7 @@ async def dma_write_and_cmo_skip_parallel_way_read(dut: Any) -> None:
 
     # Contended DMAWrite and CMO behind an active lookup go through tag_arbiter
     # (lookup_spec) and still skip parallel way reads.
-    contend_base = base + 4 * b.line
+    contend_base = base + b.conflict_stride
     contend_dma = base + 5 * b.line
     contend_cmo = base + 6 * b.line
     await b.read(contend_base)
@@ -2463,3 +2557,137 @@ async def dma_write_and_cmo_skip_parallel_way_read(dut: Any) -> None:
             (r["spec_cycle"] or r["spec_fire"]) and r["query"] == target_block
             for r in rows
         )
+
+
+@cocotb.test()
+async def service_counter_windows(dut: Any) -> None:
+    """Count delayed writes, recall ownership, admission and blocked prefetches."""
+    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
+        return
+    b = Home(dut)
+    await b.reset()
+    sums = [0] * 7
+    pending: set[int] = set()
+    external_sent_cycles = 0
+    expected = [0] * 7
+
+    def before() -> None:
+        nonlocal external_sent_cycles
+        # The integral starts after acceptance and includes the response edge.
+        external_sent_cycles += len(pending)
+        expected[:3] = [
+            b.get(n).bit_count() for n in ("wb_sent_q", "wb_valid_q", "wb_frozen_q")
+        ]
+        request = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        expected[6] = int(
+            b.get("i_d_valid")
+            and b.get("o_d_ready")
+            and request[0] in (7, 8)
+            and request[1] >> 7 == 2
+        )
+        if b.get("i_mem_resp_valid"):
+            pending.discard(b.get("i_mem_resp_id"))
+        if (
+            b.get("o_mem_req_valid")
+            and b.get("i_mem_req_ready")
+            and b.get("o_mem_req_write")
+        ):
+            pending.add(b.get("o_mem_req_id"))
+
+    def after() -> None:
+        observed = unpack(b.get("o_write_perf_events") >> 8, (5, 5, 5, 1, 1, 1, 1))
+        assert observed[:3] == tuple(expected[:3])
+        assert observed[6] == expected[6]
+        for i, value in enumerate(observed):
+            sums[i] += value
+
+    b.before_edge.append(before)
+    b.observers.append(after)
+    b.write_delay = 400
+    lines = [0x80000000 + i * b.conflict_stride for i in range(8)]
+    for address in lines[:4]:
+        await b.finish(await b.start(8, address, 0x1234, 0xF))
+    await b.read(lines[4])
+    await b.prefetch(lines[5])
+    await b.tick(10)
+    assert sums[4] == 1
+    assert b.reads_of(lines[5]) == 0
+    b.read_delay = 200
+    await b.submit(0, lines[6])
+    while b.reads_of(lines[6]) == 0:
+        await b.tick()
+    for _ in range(20):
+        if len(pending) == 2:
+            break
+        await b.tick()
+    assert len(pending) == 2
+    blocked_misses = []
+
+    def witness_blocked() -> None:
+        if b.get("array_response") and b.get("lookup_prefetch_q"):
+            blocked_misses.append((b.get("array_hit"), b.get("decision_blocked")))
+
+    b.before_edge.append(witness_blocked)
+    await b.prefetch(lines[6])
+    assert (0, 1) in blocked_misses
+    assert sums[4] == 1  # The conflict declines without another WB decline.
+    await b.wait("o_g_valid")
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    await b.finish(grant)
+    await b.tick(500)
+    assert not pending
+    assert sums[0] == external_sent_cycles > 0
+    assert sums[1] >= sums[2] >= sums[0]
+    assert sums[3] == 2 and sums[6] == 4
+    assert sums[5] == 0  # Pause is observed by the cluster, outside the home.
+
+
+@cocotb.test()
+async def service_counter_dma_sources(dut: Any) -> None:
+    """Count both SoC DMA opcodes but exclude both hart line-client opcodes."""
+    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
+        return
+    b = Home(dut)
+    await b.reset()
+    accepted = []
+    b.observers.append(lambda: accepted.append(b.get("o_write_perf_events") >> 8 & 1))
+    total = 0
+    for index, (source, opcode) in enumerate(((2, 7), (0, 7), (2, 8), (0, 8))):
+        grant = await b.start(
+            opcode, 0x80000000 + index * b.line, data=0x1234, mask=0xF, source=source
+        )
+        await b.finish(grant)
+        await b.tick(2)
+        total += source == 2
+        assert sum(accepted) == total
+
+
+@cocotb.test()
+async def service_counter_clean_recall(dut: Any) -> None:
+    """Check that a delayed clean recall owns a WB slot without a frozen write."""
+    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
+        return
+    b = Home(dut)
+    await b.reset()
+    lines = [0x80000000 + i * b.conflict_stride for i in range(5)]
+    for address in lines[:4]:
+        await b.read(address)
+        b.private[address] = (2, b.expected(address))
+    sums = [0] * 7
+    recall_levels = []
+    b.probe_delay = 100
+
+    def observe() -> None:
+        values = unpack(b.get("o_write_perf_events") >> 8, (5, 5, 5, 1, 1, 1, 1))
+        for i, value in enumerate(values):
+            sums[i] += value
+        if b.replies:
+            recall_levels.append(values[:3])
+
+    b.observers.append(observe)
+    await b.read(lines[4])
+    await b.tick(120)
+    assert b.probes and all(not write for _, write, _ in b.transactions)
+    assert any(valid > frozen for sent, valid, frozen in recall_levels)
+    assert sums[1] > sums[2] >= sums[0] == 0
+    assert sums[3:] == [1, 0, 0, 0]

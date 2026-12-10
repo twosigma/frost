@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_vtox_move256_prove]": {
+    "seconds": 8,
+    "source": "recorded-local",
+    "previous_measurements": [
+      {
+        "seconds": 3.0,
+        "source": "local-vector-admission"
+      }
+    ]
+  }
+}

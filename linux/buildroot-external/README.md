@@ -38,6 +38,7 @@ For the boot interface, memory map, and kernel requirements, see the
 | `board/frost/post-image-mmu.sh` | Builds the firmware, stages Debian's kernel and driver modules, and packs the images |
 | `board/frost/frost_boot_image.py` | Packs firmware, kernel, device tree, and optional initramfs for the JTAG loader |
 | `board/frost/frost,net10g.yaml` | NIC device-tree binding |
+| `board/frost/frost,memory-error.yaml` | Memory error unit device-tree binding |
 
 ## Toolchain
 
@@ -84,7 +85,7 @@ clock and DDR size:
 ```
 
 It sets `FPGA_CPU_CLK_FREQ` and `FROST_LINUX_MEM_SIZE` (1 GiB on X3). A
-standalone build defaults to 322.265625 MHz and 64 MiB:
+standalone build defaults to the X3 clock setting and 64 MiB:
 
 ```bash
 ./scripts/frost.py run make -C sw/apps/linux_boot
@@ -127,7 +128,7 @@ adds the modules to the test initramfs. The [kernel](../README.md#kernel) and
 [module](../README.md#driver-modules) sections of the Linux reference describe
 its commands.
 
-CI builds these images and boots them under QEMU. On the X3,
+CI builds these images and boots them under QEMU. On X3 and VCU118,
 `fpga/linux_boot_soak.py` boots the test image repeatedly, and the hardware
 regression's `linux_boot` stage boots Debian from NFS with this tree's
 OpenSBI. RTL simulation does not boot Linux.

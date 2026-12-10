@@ -47,6 +47,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -86,6 +87,7 @@ wfi = importlib.import_module("testrig.wfi")
 run_stats = importlib.import_module("testrig.run_stats")
 TraceMonitor = run_stats.TraceMonitor
 SAIL_CONFIG = REPO_ROOT / "verif" / "testrig" / "sail_frost.json"
+PRODUCTION_PMA_CONFIG = REPO_ROOT / "verif" / "targets" / "sail_x3_pma.json"
 DEFAULT_VECTOR_LENGTH = 128
 SAVED_TRACES_DIR = REPO_ROOT / "verif" / "testrig" / "traces"
 VECTOR_SOURCE_WIDTH_TRACES = tuple(
@@ -104,6 +106,7 @@ VECTOR_DIRECTED_TRACES = tuple(
         "fp_convert",
         "cached_load",
         "cached_store",
+        "misaligned_ddr",
         "unit_stride",
         "int_compare",
         "strided",
@@ -240,15 +243,21 @@ def write_sail_config(
     sscofpmf: bool = False,
     vlen: int | None = None,
     wfi_mode: bool = False,
+    production_pma: bool = False,
 ) -> Path:
     """Match DDR capacity and apply the selected test-mode overlays.
 
+    `production_pma` selects the declared X3 target's PMAs; it requires its
+    1 GiB aperture and VLEN 256. Injection and device emulation still differ
+    from the physical platform, as the target manifest records.
     `sscofpmf` selects the dedicated Sscofpmf control config filename suffix;
     the vector unit at `vlen` is for the --vector traces, which FROST must be
     built for with -GVECTOR=1 -GVLEN and -GVECTOR_ADVERTISE=1.
     """
     if capacity_log2_bytes not in range(30, 38):
         raise ValueError("DDR capacity must be 1, 2, 4, 8, 16, 32, 64 or 128 GiB")
+    if production_pma and (capacity_log2_bytes != 30 or vlen != 256):
+        raise ValueError("production PMAs require the 1 GiB, VLEN 256 target")
     config = load_sail_json(SAIL_CONFIG)
     if vlen is not None:
         merge_settings(config, load_sail_json(sail_vector_overlay(vlen)))
@@ -256,6 +265,8 @@ def write_sail_config(
         merge_settings(
             config, load_sail_json(SAIL_CONFIG.with_name("sail_frost_wfi.json"))
         )
+    if production_pma:
+        merge_settings(config, load_sail_json(PRODUCTION_PMA_CONFIG))
     ddr_regions = [
         region
         for region in config["memory"]["regions"]
@@ -268,6 +279,8 @@ def write_sail_config(
     suffix = ("_sscofpmf" if sscofpmf else "") + (f"_v{vlen}" if vlen else "")
     if wfi_mode:
         suffix += "_wfi"
+    if production_pma:
+        suffix += "_production"
     path = work_dir / f"sail_frost_ddr{capacity_log2_bytes}{suffix}.json"
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return path
@@ -371,16 +384,34 @@ def start_frost(
     if records_log is not None:
         environment["FROST_RVFI_DII_RECORDS_LOG"] = str(records_log)
     environment["FROST_RVFI_DII_WFI_OBSERVE"] = "1" if wfi_timeout_cycles else "0"
-    if runner._verilator_needs_rebuild(sim_build_dir):
-        subprocess.run(["make", "clean"], cwd=TESTS_DIR, check=False)
+    work_dir = getattr(runner, "work_directory", TESTS_DIR)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    make_argv = (
+        runner._make_argv()
+        if hasattr(runner, "_make_argv")
+        else ["make", "-f", str(TESTS_DIR / "Makefile")]
+    )
+    prebuilt_local = False
+    if hasattr(runner, "_prepare_local_shared_model"):
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(work_dir)
+            prebuilt_local = runner._prepare_local_shared_model(
+                environment, sim_build_dir
+            )
+        finally:
+            os.chdir(original_cwd)
+    if not prebuilt_local and runner._verilator_needs_rebuild(sim_build_dir):
+        subprocess.run([*make_argv, "clean"], cwd=work_dir, check=False)
+    make_prefix = shlex.join(make_argv)
     command = (
-        "make COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
+        f"{make_prefix} COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
         "touch .rvfi_dii_build_ok"
     )
     log = log_path.open("w", encoding="utf-8")
     process = subprocess.Popen(
         ["bash", "-c", command],
-        cwd=TESTS_DIR,
+        cwd=work_dir,
         env=environment,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -731,6 +762,7 @@ def run(arguments: argparse.Namespace) -> int:
         sscofpmf=arguments.sscofpmf,
         vlen=arguments.vlen,
         wfi_mode=arguments.wfi,
+        production_pma=arguments.production_pma,
     )
     try:
         plan = prepare_inputs(arguments, work_dir, sail_config)
@@ -893,7 +925,12 @@ def run(arguments: argparse.Namespace) -> int:
         stop(frost, grace=120)
         stop(sail, grace=10)
         frost_text = frost_log.read_text(encoding="utf-8", errors="replace")
-        if (TESTS_DIR / ".rvfi_dii_build_ok").exists():
+        build_ok_dir = (
+            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
+            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+            else TESTS_DIR
+        )
+        if (build_ok_dir / ".rvfi_dii_build_ok").exists():
             record_frost_build()
         harness_failed = "FAIL=0" not in frost_text or "harness errors" in frost_text
         if harness_failed:
@@ -957,7 +994,12 @@ def run(arguments: argparse.Namespace) -> int:
         stop(sail, grace=1)
         for image in images:
             image.unlink(missing_ok=True)
-        (TESTS_DIR / ".rvfi_dii_build_ok").unlink(missing_ok=True)
+        build_ok_dir = (
+            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
+            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+            else TESTS_DIR
+        )
+        (build_ok_dir / ".rvfi_dii_build_ok").unlink(missing_ok=True)
 
 
 def positive_count(value: str) -> int:
@@ -980,6 +1022,11 @@ def nonempty_path(value: str) -> str:
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the command line."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--production-pma",
+        action="store_true",
+        help="use the declared non-H target's production PMAs (1 GiB, VLEN 256)",
+    )
     parser.add_argument(
         "--tests",
         type=positive_count,
@@ -1167,6 +1214,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="seconds the engine waits for one test's trace (default 600)",
     )
     arguments = parser.parse_args(argv)
+    if arguments.production_pma:
+        if arguments.ddr_capacity_log2_bytes != 30 or arguments.vlen not in (None, 256):
+            parser.error("--production-pma requires 1 GiB DDR and VLEN 256")
+        arguments.vlen = 256
     if arguments.vector_source_widths and arguments.vector is None:
         parser.error("--vector-source-widths requires --vector")
     if arguments.vector_directed and arguments.vector is None:

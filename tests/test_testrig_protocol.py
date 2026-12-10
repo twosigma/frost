@@ -77,7 +77,12 @@ def test_server_ports_survive_immediate_reuse(monkeypatch: pytest.MonkeyPatch) -
             "parameter",
             r"\b((?:parameter|localparam)\s+(?:int unsigned|longint unsigned|bit|logic)"
             r"(?:\s*\[[^\]]+\])?)\s+(\w+)",
-            {"ASYNC_CPU_CLOCK", "CACHE_NORMAL_MEMORY", "BOOT_ADDR"},
+            {
+                "ASYNC_CPU_CLOCK",
+                "CACHE_NORMAL_MEMORY",
+                "NORMAL_FETCH_LINES",
+                "BOOT_ADDR",
+            },
         ),
         (
             "port",
@@ -109,8 +114,9 @@ def test_platform_interface_matches_testrig_fixture(
             interface[name] = re.sub(r"\s+", "", datatype)
         interfaces.append(interface)
     production, fixture = interfaces
-    # TestRIG injects instructions at reset and uses a single CPU clock with
-    # fixed-latency Normal memory. These controls belong to platform_top.
+    # TestRIG injects instructions at reset, uses a single CPU clock, and fixes
+    # CACHE_NORMAL_MEMORY=0 without a Normal instruction cache. These controls
+    # belong to platform_top.
     for name in production_only:
         production.pop(name)
     assert fixture == production
@@ -569,7 +575,7 @@ def test_svinval_generator_reproducibility_and_coverage(tmp_path: Path) -> None:
     assert texts_a == texts_b
 
     joined = "\n".join(texts_a)
-    assert ".noshrink" in joined and ".shrink" in joined
+    assert ".noshrink" in joined and ".shrink" not in joined
     assert "0x18000073" in joined  # sfence.w.inval
     assert "0x18100073" in joined  # sfence.inval.ir
     assert "0x16000073" in joined  # sinval.vma x0, x0

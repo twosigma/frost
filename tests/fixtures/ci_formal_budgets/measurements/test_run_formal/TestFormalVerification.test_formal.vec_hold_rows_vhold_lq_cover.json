@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_vhold_lq_cover]": {
+    "seconds": 8.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 3.34,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

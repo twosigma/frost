@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_engine_twin_home_engine_twin64]": {
+    "seconds": 74.22,
+    "source": "ci-46749865194"
+  }
+}

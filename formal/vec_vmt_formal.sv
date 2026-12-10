@@ -299,6 +299,8 @@ module vec_vmt_formal (
     if (!rst) begin
       // The table fills, and an entry later completes and is reused.
       c_full_then_reuse : cover (rob_order && full_seen && alloc_en && g_live != '0);
+      // Multiple retired handoffs retain their generations through a flush.
+      c_two_retired_flush : cover (rob_order && flush_all && $countones(g_live & g_ret) >= 2);
       // A partial flush removes one entry and keeps an older one.
       c_partial_keeps_older :
       cover (rob_order && flush_en && |(g_live & ~g_ret & {V{1'b1}}) && g_live[0] &&

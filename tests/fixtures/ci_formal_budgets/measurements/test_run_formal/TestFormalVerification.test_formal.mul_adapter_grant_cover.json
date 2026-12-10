@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mul_adapter_grant_cover]": {
+    "seconds": 1.55,
+    "source": "ci-46098319719"
+  }
+}

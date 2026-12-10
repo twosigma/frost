@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_intervening_other_flow]": {
+    "seconds": 3983.48,
+    "source": "ci-46807564232"
+  }
+}

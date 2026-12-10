@@ -47,6 +47,9 @@ class StreamInterface(TomasuloInterface):
         self.requests: list[tuple[int, tuple[int, ...]]] = []
         self.values: dict[int, int] = {}
         self.commits: list[dict[str, Any]] = []
+        # Loads attached without a lookup of their own: merged by another
+        # load's lookup, or attached at hit-path stage 1 while the controller
+        # is busy.
         self.merged_attaches = 0
         self.grant_answers = 0
 
@@ -55,7 +58,9 @@ class StreamInterface(TomasuloInterface):
         await Timer(1, unit="ps")
         d = self.dut
         if int(d.i_rst_n.value):
-            self.merged_attaches |= int(d.cache.merge_attach_slots.value)
+            self.merged_attaches |= int(d.cache.merge_attach_slots.value) | int(
+                d.cache.path_attach_slots.value
+            )
             self.grant_answers |= int(d.cache.grant_answer_slots.value)
             valid = int(d.o_cache_d_valid.value) & int(d.i_cache_d_ready.value)
             for ep in range(len(d.o_cache_d_valid)):
@@ -343,7 +348,7 @@ async def attached_loads_extract_signed_and_unsigned_values(dut: Any) -> None:
         else:
             raise AssertionError("The same-sector loads did not attach")
         assert len(b.requests) == 1
-        assert b.merged_attaches, "No same-sector lookup merged another load"
+        assert b.merged_attaches, "No same-sector load attached without its own lookup"
         await b.complete(request, int.from_bytes(image, "little"))
         for tag, value in expected.items():
             await b.wait_value(tag, value)

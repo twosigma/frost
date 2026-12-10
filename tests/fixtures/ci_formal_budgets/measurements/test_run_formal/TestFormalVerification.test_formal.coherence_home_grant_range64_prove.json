@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range64_prove]": {
+    "seconds": 51,
+    "source": "local-l1d-home-merged",
+    "peak_bytes": 552689664,
+    "observations": [
+      {
+        "seconds": 36,
+        "source": "recorded-local-grant-histories"
+      },
+      {
+        "seconds": 42.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 551006208,
+        "as_run_allowance_seconds": 180,
+        "run": "merge-formal-010"
+      }
+    ]
+  }
+}

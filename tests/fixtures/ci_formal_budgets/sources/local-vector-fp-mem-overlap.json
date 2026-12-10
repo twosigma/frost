@@ -1,0 +1,5 @@
+{
+  "local-vector-fp-mem-overlap": {
+    "description": "Successful complete pinned-container SymbiYosys runs for the composed FP and vector memory overlap proof (depth-20 BMC and 24-frame coverage)."
+  }
+}

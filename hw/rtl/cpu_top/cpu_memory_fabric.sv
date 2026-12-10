@@ -142,6 +142,12 @@ module cpu_memory_fabric #(
   logic [$clog2(DATA_BYTES)-4:0] fetch_dword_q[2];
   logic [$clog2(DATA_BYTES)-4:0] fetch_resp_dword_q;
   logic read_resp_capture;
+  // Keep the fetch slot's ID beside its consumer, separate from the cache IDs.
+  // Match the master's ID capture, including both reset holds.
+  (* dont_touch = "true" *) logic fetch_resp_id_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst && !i_axi_rst && read_resp_capture) fetch_resp_id_q <= i_axi_rid[0];
+  end
   // Lane selection captures beside the master's R payload on the same edge.
   always_ff @(posedge i_clk) begin
     if (read_resp_capture) fetch_resp_dword_q <= fetch_dword_q[i_axi_rid[0]];
@@ -209,8 +215,13 @@ module cpu_memory_fabric #(
 `else
   wire sim_reset_seen_q = reset_seen_q && axi_reset_seen_q;
 `endif
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q) begin
+`endif
       p_cache_selected_exact : assert (cache_selected == (selected == 0));
     end
 `endif
@@ -253,7 +264,7 @@ module cpu_memory_fabric #(
       (read_resp_id == ID_BITS'(34) || read_resp_id == ID_BITS'(35));
   // Fetch IDs belong only to reads. Select their word lanes from the R buffer
   // while the shared response arbitration controls publication.
-  assign o_fetch_resp_id = read_resp_id[0];
+  assign o_fetch_resp_id = fetch_resp_id_q;
   assign o_fetch_resp_data = (FETCH_BYTES * 8)'(read_resp_data >> {fetch_resp_dword_q, 6'b0});
   assign o_fetch_resp_error = read_resp_status[1];
 
@@ -263,7 +274,11 @@ module cpu_memory_fabric #(
     if (i_rst) reset_seen_q <= 1'b1;
     if (i_axi_rst) axi_reset_seen_q <= 1'b1;
   end
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sim_reset_seen_q)
       if (i_rst || i_axi_rst || (reset_seen_q && axi_reset_seen_q)) begin
         p_fetch_response_valid_exact :

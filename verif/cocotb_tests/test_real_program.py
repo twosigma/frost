@@ -51,6 +51,7 @@ from typing import Any, TextIO
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
 from cocotb_tests.calibration_trace import CalibrationTrace
+from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
     COMMIT_FIELDS,
     FROM_EX_FIELDS,
@@ -177,6 +178,14 @@ def _load_symbol_ranges(
         symbol_ranges[symbol_name] = (symbol_addr, end_addr)
 
     return symbol_ranges
+
+
+def program_elf_path(app_name: str) -> Path:
+    """Return sw.elf next to the linked sw.mem image, falling back to sw/apps."""
+    sw_mem_path = Path("sw.mem")
+    if sw_mem_path.is_symlink():
+        return sw_mem_path.resolve().with_name("sw.elf")
+    return Path(__file__).resolve().parents[2] / "sw" / "apps" / app_name / "sw.elf"
 
 
 def _load_symbol_address(symbol_name: str, app_name: str | None = None) -> int | None:
@@ -1364,7 +1373,7 @@ class FefuzzActivity:
             _packed_struct(dut, base + name, IF_TO_PD_FIELDS, "fefuzz ITT hit")
             for name in ("i_from_if_to_pd", "i_from_if_to_pd_2")
         ]
-        elf = Path(__file__).resolve().parents[2] / "sw/apps/fefuzz/sw.elf"
+        elf = program_elf_path("fefuzz")
         nm = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "nm"
         symbols = subprocess.check_output([nm, "-S", str(elf)], text=True, timeout=15)
         span = re.search(r"^([\da-f]+)\s+([\da-f]+)\s+T fe_run$", symbols, re.M)
@@ -1518,10 +1527,12 @@ class FastBtbContractCoverage:
             _packed_struct(dut, base + name, IF_TO_PD_FIELDS, "fast_btb_contract")
             for name in ("i_from_if_to_pd", "i_from_if_to_pd_2")
         ]
-        elf = (
-            Path(__file__).resolve().parents[2]
-            / "sw/apps/fast_btb_contract_test/sw.elf"
-        )
+        commit_base = "cpu_and_memory_subsystem.cpu.hart.cpu_inst."
+        self.commit_packets = [
+            _packed_struct(dut, commit_base + name, COMMIT_FIELDS, "fast_btb_contract")
+            for name in ("rob_commit_comb", "rob_commit_comb_2")
+        ]
+        elf = program_elf_path("fast_btb_contract_test")
         nm = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "nm"
         symbols = subprocess.check_output([nm, str(elf)], text=True, timeout=15)
         self.sym: dict[str, int] = {}
@@ -1538,6 +1549,7 @@ class FastBtbContractCoverage:
     def clear(self) -> None:
         """Reset every reach counter for a new run."""
         self._await_c4_clear = False
+        self.retired_cases: dict[str, list[int]] = {"hit": [], "stale": []}
         self.counts = dict.fromkeys(
             (
                 "c1_early_train_hit",
@@ -1594,6 +1606,21 @@ class FastBtbContractCoverage:
             ) and int(self.ifs.f0_btb_valid.value)
             btb_hit_pc = (f0_pc & ~3) + 2 * int(self.ifs.btb_taken_pos.value)
             btb_tgt = int(self.ifs.f0_btb_eff_target.value)
+            # Observe retirement without inserting instructions into the
+            # software's original cycle-measurement interval or its layout.
+            for commit in self.commit_packets:
+                raw = commit.read()
+                if raw is None or not commit.field(raw, "valid"):
+                    continue
+                pc = commit.field(raw, "pc")
+                for case, symbol, mret_count in (
+                    ("hit", "fbc_mh_jalr", "c1_mret_keeps_hit"),
+                    ("stale", "fbc_mm_jalr", "c1_mret_keeps_miss"),
+                ):
+                    if self.counts[mret_count] and pc == s[symbol]:
+                        self.retired_cases[case].append(
+                            commit.field(raw, "misprediction")
+                        )
             f1_btb_pc = (int(self.ifs.f1_win_pc.value) & ~3) + 2 * int(
                 self.ifs.f1_btb_pos.value
             )
@@ -1752,6 +1779,16 @@ class FastBtbContractCoverage:
         assert not missing, (
             f"fast_btb_contract_test run {run_number} missed reach events: "
             f"{', '.join(missing)}"
+        )
+        cocotb.log.info(
+            "Run %d fast_btb_contract retired mispredictions: hit=%s stale=%s",
+            run_number,
+            self.retired_cases["hit"],
+            self.retired_cases["stale"],
+        )
+        assert self.retired_cases == {"hit": [0], "stale": [1]}, (
+            f"fast_btb_contract_test run {run_number} retired recovery counts: "
+            f"{self.retired_cases}"
         )
 
 
@@ -2031,6 +2068,9 @@ class OddHalfwordPredictionCoverage:
             "f1_btb_ok": f"{stage}.f1_btb_ok",
             "f1_btb_fault": f"{stage}.f1_btb_fault",
             "f1_false_btb": f"{stage}.f1_false_btb",
+            "f1_short_win": f"{stage}.f1_short_win",
+            "f1_fault0_eff": f"{stage}.f1_fault0_eff",
+            "f1_resteer": f"{stage}.f1_resteer",
             "f0_span_fault_veto": f"{stage}.f0_span_fault_veto",
             "f1_span_tail_fault": f"{stage}.f1_span_tail_fault",
             "f1_ras_restore_comb": f"{stage}.f1_ras_restore_comb",
@@ -2054,6 +2094,7 @@ class OddHalfwordPredictionCoverage:
         self.odd_slot1_native_call = 0
         self.even_to_odd_plus4_native_target = 0
         self.fault_vetoed_btb_pred = 0
+        self.short_window_vetoes = 0
         self.stale_pending_drops = 0
         self._armed_odd_target: int | None = None
         self._expect_ras_restore_q = False
@@ -2104,8 +2145,32 @@ class OddHalfwordPredictionCoverage:
                     "faulted slot-1 packet carried a taken BTB prediction"
                 )
 
+            # A short window (the last word of a fetch line) vetoes fast-BTB
+            # predictions into word 1 through f1_btb_fault; that word is valid
+            # code and the next window does not fault, so F0 may update the RAS
+            # for the next window. Only a word-0 fault is a real fault there.
+            short_only = _read_bool(s["f1_short_win"]) and not _read_bool(
+                s["f1_fault0_eff"]
+            )
+            if (
+                _read_bool(s["f1_false_btb"])
+                and _read_bool(s["f1_btb_fault"])
+                and short_only
+            ):
+                if _read_bool(s["f1_resteer"]):
+                    assert _read_bool(s["f1_ras_restore_comb"]), (
+                        "short-window BTB veto resteered without a RAS restore"
+                    )
+                    assert not _read_bool(s["ras_push"]) and not _read_bool(
+                        s["ras_pop"]
+                    ), "short-window BTB veto resteer updated the RAS"
+                self.short_window_vetoes += 1
             fault_veto = (
-                (_read_bool(s["f1_false_btb"]) and _read_bool(s["f1_btb_fault"]))
+                (
+                    _read_bool(s["f1_false_btb"])
+                    and _read_bool(s["f1_btb_fault"])
+                    and not short_only
+                )
                 or _read_bool(s["f1_span_tail_fault"])
                 or (f0_fire and _read_bool(s["f0_span_fault_veto"]))
             )
@@ -2136,6 +2201,7 @@ class OddHalfwordPredictionCoverage:
             f"odd_slot1_native_call={self.odd_slot1_native_call}, "
             f"even_to_odd_plus4_native_target={self.even_to_odd_plus4_native_target}, "
             f"fault_vetoed_btb_pred={self.fault_vetoed_btb_pred}, "
+            f"short_window_vetoes={self.short_window_vetoes}, "
             f"stale_pending_drops={self.stale_pending_drops}"
         )
         assert self.odd_slot1_native_btb > 0, (
@@ -3195,6 +3261,11 @@ async def run_until_complete(
     coremark_retire_slot2_pc_sig = None
     # The performance model's calibration trace (calibration_trace.py), None
     # unless FROST_CALIBRATION_TRACE_PATH asks for this run.
+    capture_service = (
+        CaptureServiceMonitor(dut, app_name, _load_symbol_machine_code)
+        if os.environ.get("FROST_CAPTURE_SERVICE_CHECK") == "1"
+        else None
+    )
     calibration = CalibrationTrace.from_environment(
         dut,
         app_name=app_name,
@@ -5029,6 +5100,8 @@ async def run_until_complete(
                         f"a0_tag={_read_int(rat_a0_tag_sig)}"
                     )
 
+        if capture_service is not None:
+            capture_service.sample(cycle)
         if calibration is not None:
             calibration.sample(cycle)
 
@@ -5720,6 +5793,8 @@ async def run_until_complete(
         )
     if calibration is not None:
         calibration.finish(uart_monitor.get_output())
+    if capture_service is not None:
+        capture_service.finish()
 
 
 async def run_uart_echo_interaction(
@@ -5784,6 +5859,14 @@ async def test_real_program(dut: Any) -> None:
         from cocotb_tests.mmu.reach_trace import capture_coherence
 
         cocotb.start_soon(capture_coherence(dut, cpu_clock(dut), trace_path))
+    if trace_path := os.environ.get("FROST_VEC_PERF_TRACE"):
+        from cocotb_tests.vector.perf_trace import capture as capture_vector_perf
+
+        cocotb.start_soon(capture_vector_perf(dut, cpu_clock(dut), trace_path))
+    if trace_path := os.environ.get("FROST_VEC_FP_PROFILE"):
+        from cocotb_tests.vector.fp_profile import capture as capture_fp_profile
+
+        cocotb.start_soon(capture_fp_profile(dut, cpu_clock(dut), trace_path))
     # i_clk_div4 exists only in frost.sv, not in the cpu_tb.sv testbench. It is
     # derived from i_clk rather than started as an independent Clock because the
     # dc_fifo clock domain crossing needs a fixed phase relationship.
@@ -5837,6 +5920,13 @@ async def test_real_program(dut: Any) -> None:
                 ranges["wp_slot2_at_stale"][1],
             )
         )
+
+    latency_watch = None
+    if os.environ.get("FROST_VEC_IRQ_LATENCY") == "1":
+        from cocotb_tests.vec_irq_latency import VectorIrqLatency
+
+        latency_watch = VectorIrqLatency(dut, cpu_clock(dut), app_name)
+        cocotb.start_soon(latency_watch.run())
 
     # Optional trap and MRET hang diagnostics.
     if os.environ.get("FROST_WEDGE_MONITOR") == "1":
@@ -5915,6 +6005,15 @@ async def test_real_program(dut: Any) -> None:
 
         vector_watch = VectorMemoryWatch(dut)
         cocotb.start_soon(vector_watch.run())
+
+    crypto_watch = None
+    if app_name == "vec_crypto_irq_test":
+        from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
+
+        crypto_watch = CryptoIrqWatch(
+            dut, _load_symbol_ranges(list(CryptoIrqWatch.GATE_NAMES), app_name)
+        )
+        cocotb.start_soon(crypto_watch.run())
 
     # The architecture-test runner names the low-BRAM bytes that hold the
     # signature once the program passes, as "address:length" in hex, and the
@@ -6023,6 +6122,18 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
+        if app_name == "vec_perf_bench":
+            from vector_perf import check_output
+
+            rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
+            cocotb.log.info("Vector/scalar ratchet checked %d pairs", len(rows))
+        elif app_name == "vec_perf_bench_shapes":
+            from vector_perf_shapes import check_shapes_output
+
+            rows = check_shapes_output(
+                uart_monitor.get_output(), int(os.environ["VLEN"])
+            )
+            cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
             await check_uart_line(dut, uart_monitor, line_monitor)
         if coverage is not None:
@@ -6033,9 +6144,13 @@ async def test_real_program(dut: Any) -> None:
             full_line_watch.verify(cocotb.log)
         if vector_watch is not None:
             vector_watch.verify()
+        if crypto_watch is not None:
+            crypto_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
 
+    if latency_watch is not None:
+        latency_watch.verify()
     uart_monitor.stop()
     if line_monitor is not None:
         line_monitor.stop()

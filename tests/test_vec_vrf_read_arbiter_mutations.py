@@ -23,6 +23,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 60
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -38,10 +40,23 @@ def test_port4_rejects_capture_grant_theft(tmp_path: Path) -> None:
     proof.write_text(script, encoding="utf-8")
     path = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv"
     source = path.read_text(encoding="utf-8")
-    original = "if (|(i_read & o_grant)) grant_d = o_grant;"
+    original = "!i_rst && (|(i_read & o_grant))"
     assert source.count(original) == 1
+    # Plant the bug in the owner checked by p_capture_owner. Keep the separate
+    # unrestricted-equivalence instance intact so it cannot preempt that trace.
+    unmutated = source.replace(
+        "module vec_vrf_read_arbiter (", "module vec_vrf_read_arbiter_unmutated ("
+    )
     path.write_text(
-        source.replace(original, "if (1'b0) grant_d = o_grant;"), encoding="utf-8"
+        source.replace(original, "1'b0") + "\n" + unmutated, encoding="utf-8"
+    )
+    harness = tmp_path / "formal/vec_vrf_read_arbiter_formal.sv"
+    harness.write_text(
+        harness.read_text(encoding="utf-8").replace(
+            "vec_vrf_read_arbiter unrestricted (",
+            "vec_vrf_read_arbiter_unmutated unrestricted (",
+        ),
+        encoding="utf-8",
     )
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
@@ -50,7 +65,7 @@ def test_port4_rejects_capture_grant_theft(tmp_path: Path) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=60,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

@@ -100,6 +100,8 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("abc", "bmc3", "-c"): frozenset({"bmc"}),
     ("abc", "bmc3", "-c", "-S", "139"): frozenset({"bmc"}),
     ("abc", "bmc3", "-g"): frozenset({"bmc"}),
+    ("abc", "dc2;", "bmc3", "-c"): frozenset({"bmc"}),
+    ("abc", "dc2;", "bmc3", "-g"): frozenset({"bmc"}),
     ("abc", "pdr"): frozenset({"prove"}),
     ("abc", "pdr", "-r"): frozenset({"prove"}),
     ("abc", "lcorr;", "pdr"): frozenset({"prove"}),
@@ -614,6 +616,15 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         "chformal",
         required_flags=frozenset({"-lower"}),
         safe_reason="lowers property cells without adding state",
+        transition="passive",
+        log_kind="none",
+    ),
+    CommandForm(
+        "add_output",
+        "add",
+        opt_args=(("-output", (IDENT, POS_INT)),),
+        required_opts=frozenset({"-output"}),
+        safe_reason="adds an undriven observation port without replacing logic or state",
         transition="passive",
         log_kind="none",
     ),
@@ -1634,12 +1645,23 @@ def store_completion_cone_helper(path: Path) -> Path | None:
     return None
 
 
+def zvkt_vtox_projection_inputs(path: Path) -> tuple[Path, ...]:
+    """Locate the off-head projection checker and the source it reads."""
+    if path.name != "zvkt_vtox.sby":
+        return ()
+    root = path.parent.parent
+    return (
+        root / "tests/zvkt_vtox_projection.py",
+        root / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv",
+    )
+
+
 def stage_proof(path: Path, root: Path, fixture: Path) -> Path:
     """Copy a proof and all its inputs into a private checkout layout.
 
     SymbiYosys stages every external input from [files], including sources
     read by nested Yosys scripts. Inline [file] bodies travel with the proof.
-    The source projection and witness replay travel in the tests directory.
+    Source projection checks and witness replays travel with their inputs.
     """
     root = Path(os.path.abspath(root))
     sources = proof_inputs(path)
@@ -1647,6 +1669,7 @@ def stage_proof(path: Path, root: Path, fixture: Path) -> Path:
         sources.append(replay)
     if projection := store_completion_cone_helper(path):
         sources.append(projection)
+    sources.extend(zvkt_vtox_projection_inputs(path))
     destinations = [
         fixture / Path(os.path.abspath(source_file)).relative_to(root)
         for source_file in sources
@@ -1665,7 +1688,8 @@ def sby_outcomes(texts: dict[str, str]) -> dict[str, dict]:
     """Return SymbiYosys's verdict on each configuration text, unchecked.
 
     Each value is {"error": message} when SymbiYosys refuses the text, else
-    {"tasks": {task: configuration fields}}.
+    {"tasks": {task: configuration fields}}. Engines combine the common
+    section with the section for that task's resolved mode, as SBY runs them.
     """
     driver = Path(__file__).with_name("sby_dump.sby")
     run = subprocess.run(

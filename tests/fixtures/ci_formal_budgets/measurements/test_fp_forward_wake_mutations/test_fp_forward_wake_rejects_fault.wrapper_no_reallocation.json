@@ -1,0 +1,13 @@
+{
+  "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[wrapper_no_reallocation]": {
+    "seconds": 75.67,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 875036672,
+    "observations": [
+      {
+        "seconds": 45.85,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

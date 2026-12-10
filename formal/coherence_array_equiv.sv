@@ -205,11 +205,25 @@ Rows
   end
 
   logic store_lookup_q;
+  logic [15:0] lfsr_mirror_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) store_lookup_q <= 1'b0;
-    else if (i_req_valid && req_ready[1])
-      store_lookup_q <= i_req_no_bank && i_req_skip_data_on_hit && !(i_req_visit ||
-          i_req_data_if_hit || i_req_data_if_modified || i_req_data_if_victim_modified);
+    if (i_rst) begin
+      store_lookup_q <= 1'b0;
+`ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
+      lfsr_mirror_q <= 16'h8780;
+`else
+      lfsr_mirror_q <= 16'hACE1;
+`endif
+    end else begin
+      if (i_req_valid && req_ready[1])
+        store_lookup_q <= i_req_no_bank && i_req_skip_data_on_hit && !(i_req_visit ||
+            i_req_data_if_hit || i_req_data_if_modified || i_req_data_if_victim_modified);
+      if (i_update_valid && update_ready[1] && i_update_insert)
+        lfsr_mirror_q <= {
+          lfsr_mirror_q[14:0],
+          lfsr_mirror_q[15] ^ lfsr_mirror_q[13] ^ lfsr_mirror_q[12] ^ lfsr_mirror_q[10]
+        };
+    end
   end
 
   wire data_mismatch = DATA_BYTE >= 0 && written_q[response_row] &&
@@ -227,6 +241,13 @@ Rows
       if (resp_valid[1] && resp_data_valid[1]) p_equiv_data : assert (!data_mismatch);
       c_equiv_data_hit :
       cover (resp_valid[1] && resp_data_valid[1] && resp_hit[1] && written_q[response_row]);
+      if (DATA_BYTE >= 0) begin
+        c_equiv_data_hit_held :
+        cover (resp_valid[1] && resp_data_valid[1] && resp_hit[1] && written_q[response_row] &&
+               $past(
+            resp_valid[1] && resp_data_valid[1] && !i_resp_ready
+        ));
+      end
       c_equiv_store_hit :
       cover (store_lookup_q && impl_no_bank && resp_valid[0] && resp_valid[1] &&
           resp_hit[1] && !resp_data_valid[0] && !resp_data_valid[1]);
@@ -234,6 +255,13 @@ Rows
       cover (store_lookup_q && impl_no_bank && resp_valid[0] && resp_valid[1] &&
           !resp_hit[1] && !resp_data_valid[0] && !resp_data_valid[1]);
       c_equiv_insert : cover (i_update_valid && update_ready[1] && i_update_insert);
+`ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
+      if (BIMODAL_INSERT) begin
+        c_equiv_bimodal_promote :
+        cover (i_update_valid && update_ready[1] && i_update_insert &&
+               (lfsr_mirror_q[6:0] == 7'd0));
+      end
+`endif
     end
   end
 endmodule

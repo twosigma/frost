@@ -27,12 +27,17 @@ fourbram: depth 24
 timeout 180
 bounded: timeout 1200
 four: timeout 1800
-# The one-way hit-port BMC takes about 19 minutes and has twice that.
+coh_array4_uram_bmc: timeout 4320
+# The one-way hit-port cover keeps 40 minutes; the BMC gets 55 minutes (>= 2.2x CI max).
 port: timeout 2400
-# The four-way hit-port BMC takes about 50 minutes for its 24 frames and
-# has twice that; CI runs it beside the free-input L1D stream BMC.
-fourport: timeout 6000
+coh_array_port_bmc: timeout 4200
+# The four-way hit-port BMC retains 24 frames with a 150-minute allowance
+# against its 3,985.86-second CI result, in a dedicated 205-minute job.
+fourport: timeout 9000
 bounded: aigsmt boolector
+coh_array4_bmc: timeout 2280
+coh_array4_port_bmc: timeout 12720
+coh_array_bmc: timeout 1500
 
 [engines]
 bounded: abc bmc3

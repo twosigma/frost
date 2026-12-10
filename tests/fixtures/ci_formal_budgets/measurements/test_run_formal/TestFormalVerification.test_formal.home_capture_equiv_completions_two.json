@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[home_capture_equiv_completions_two]": {
+    "seconds": 2.17,
+    "source": "ci-46098319719"
+  }
+}

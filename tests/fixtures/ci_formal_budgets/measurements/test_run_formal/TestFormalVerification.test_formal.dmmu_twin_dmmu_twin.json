@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_twin_dmmu_twin]": {
+    "seconds": 314.63,
+    "source": "local-dispatch-repair"
+  }
+}

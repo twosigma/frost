@@ -20,19 +20,29 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+import ci_reuse
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 STORE = ROOT / ".ci-sim-models"
+DOWNLOAD_TIMEOUT_SECONDS = 40
+DOWNLOAD_RETRY_DELAYS = (5, 10)
+DOWNLOAD_WORKERS = 2
 DDR_PARAMETERS = ("DDR_MODEL_LATENCY", "DDR_MODEL_LATENCY_JITTER", "DDR_MODEL_REORDER")
 SOURCE_SUFFIXES = (
     ".sv",
@@ -49,6 +59,37 @@ SOURCE_SUFFIXES = (
     ".hh",
     ".hpp",
 )
+CACHE_SCHEMA = "verilator-sim-model-cache-v1"
+CACHE_META_FILE = "cache-meta.json"
+CACHE_COMPILER_ENV_VARS = (
+    "CC",
+    "CXX",
+    "CFLAGS",
+    "CPPFLAGS",
+    "CXXFLAGS",
+    "LDFLAGS",
+    "OPT_FAST",
+    "OPT_SLOW",
+    "OPT_GLOBAL",
+    "CXX_OPT_FAST",
+    "CXX_OPT_SLOW",
+    "CXX_OPT_GLOBAL",
+    "NATIVE_LDFLAGS",
+)
+CACHE_BUILD_FILES = (
+    "tests/Makefile",
+    "tests/ci_sim_models.py",
+    "tests/coverage_toggle.py",
+    "tests/coverage_toggle.json",
+    "tests/rvv_simulator.py",
+    "tests/test_riscv_vector_tests.py",
+)
+CACHE_FULL_TREES = ("hw", "asic/sram")
+CACHE_SUFFIX_TREES = ("boards", "verif", "tests/fixtures")
+_CACHE_SKIP_DIRS = frozenset({"sim_build", "__pycache__", ".git"})
+_RVV_DEFAULT_DDR_BYTES = 8 * 1024 * 1024
+_DDR_LATENCY_RANGE = (1, 160)
+_DDR_JITTER_CHOICES = (0, 3, 7, 15, 31)
 
 
 # tests/Makefile turns these environment variables into Verilator arguments:
@@ -276,7 +317,10 @@ def scope() -> list[str]:
 def source_digest(record: Path, command: dict) -> str:
     """Check the checkout files read by Verilator and the linked C++ sources."""
     root = ROOT.resolve()
-    files = {(TESTS / "Makefile").resolve()}
+    files = {
+        (TESTS / "Makefile").resolve(),
+        (ROOT / "hw/sim/fix_verilator_mtask_ids.py").resolve(),
+    }
     for line in record.read_text().splitlines():
         if line.startswith("S "):
             raw = Path(line.rsplit('"', 2)[1])
@@ -397,6 +441,41 @@ def build_bundle(models: list[dict], output: Path) -> None:
             build(model["config"], directory)
 
 
+def download(artifact: str) -> None:
+    """Retry failed or stalled transfers without reusing partially extracted files."""
+    attempts = len(DOWNLOAD_RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        print(
+            f"{artifact}: download attempt {attempt + 1}/{attempts} "
+            f"(timeout {DOWNLOAD_TIMEOUT_SECONDS}s)",
+            flush=True,
+        )
+        try:
+            with TemporaryDirectory(dir=STORE) as directory:
+                subprocess.run(
+                    [
+                        "gh",
+                        "run",
+                        "download",
+                        os.environ["GITHUB_RUN_ID"],
+                        "--name",
+                        artifact,
+                        "--dir",
+                        directory,
+                    ],
+                    check=True,
+                    timeout=DOWNLOAD_TIMEOUT_SECONDS,
+                )
+                shutil.copytree(directory, STORE, dirs_exist_ok=True)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if attempt == attempts - 1:
+                raise
+            delay = DOWNLOAD_RETRY_DELAYS[attempt]
+            print(f"{artifact}: {error}; retrying in {delay}s", flush=True)
+            time.sleep(delay)
+
+
 def receive(request: dict) -> None:
     """Download this job's exact bundles from the run and check their scope."""
     if (
@@ -406,21 +485,10 @@ def receive(request: dict) -> None:
     ):
         raise ValueError(f"missing simulator selection: {request!r}")
     STORE.mkdir(exist_ok=True)
-    for artifact in request.get("artifacts", []):
-        subprocess.run(
-            [
-                "gh",
-                "run",
-                "download",
-                os.environ["GITHUB_RUN_ID"],
-                "--name",
-                artifact,
-                "--dir",
-                str(STORE),
-            ],
-            check=True,
-            timeout=600,
-        )
+    # Bundles contain disjoint model directories, so two transfers can finish
+    # independently while keeping the per-artifact retry allowance unchanged.
+    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as workers:
+        list(workers.map(download, request.get("artifacts", [])))
     for key in request["shared"]:
         directory = STORE / key
         record = json.loads((directory / "manifest.json").read_text())
@@ -442,16 +510,292 @@ def receive(request: dict) -> None:
     (STORE / "selection.json").write_text(json.dumps(request))
 
 
+def _ddr_timing_for_seed(seed: str) -> dict[str, int]:
+    """Mirror test_run_cocotb.ddr_model_timing using only the standard library."""
+    generator = random.Random(seed)
+    return {
+        "DDR_MODEL_LATENCY": generator.randint(*_DDR_LATENCY_RANGE),
+        "DDR_MODEL_LATENCY_JITTER": generator.choice(_DDR_JITTER_CHOICES),
+        "DDR_MODEL_REORDER": generator.randint(0, 1),
+    }
+
+
+def _compiler_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return the C/C++ compiler flags checked by compile_command."""
+    env_map = os.environ if env is None else env
+    return {
+        key: env_map[key]
+        for key in (
+            "CC",
+            "CXX",
+            "CFLAGS",
+            "CPPFLAGS",
+            "CXXFLAGS",
+            "LDFLAGS",
+            "OPT_FAST",
+            "OPT_SLOW",
+            "OPT_GLOBAL",
+        )
+        if key in env_map
+    }
+
+
+def verilator_cache_inputs(
+    models: list[dict[str, Any]], root: Path | None = None
+) -> list[Path]:
+    """Return every checkout file that can affect Verilator model compilation."""
+    repo = (ROOT if root is None else root).resolve()
+    files: set[Path] = set()
+
+    def walk(directory: Path, *, suffix_filter: tuple[str, ...] | None) -> None:
+        if not directory.is_dir():
+            return
+        for entry in sorted(directory.iterdir()):
+            if entry.is_dir():
+                if entry.name in _CACHE_SKIP_DIRS:
+                    continue
+                walk(entry, suffix_filter=suffix_filter)
+            elif entry.is_file():
+                if suffix_filter is None or entry.suffix in suffix_filter:
+                    files.add(entry.resolve())
+
+    for rel_tree in CACHE_FULL_TREES:
+        walk(repo / rel_tree, suffix_filter=None)
+    for rel_tree in CACHE_SUFFIX_TREES:
+        walk(repo / rel_tree, suffix_filter=SOURCE_SUFFIXES)
+    for rel_file in CACHE_BUILD_FILES:
+        path = (repo / rel_file).resolve()
+        if path.is_file():
+            files.add(path)
+
+    tests_dir = repo / "tests"
+    for model in models:
+        config = model.get("config")
+        if not isinstance(config, dict):
+            continue
+        extra = str(config.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        for token in extra.split():
+            if token.startswith(("-", "+")):
+                continue
+            candidates: list[Path] = []
+            if token.startswith("/workspace/"):
+                candidates.append(repo / token.removeprefix("/workspace/"))
+            raw = Path(token)
+            if raw.is_absolute():
+                candidates.append(raw)
+            else:
+                candidates.append(tests_dir / raw)
+                candidates.append(repo / raw)
+            for candidate in candidates:
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(repo) and resolved.is_file():
+                    files.add(resolved)
+                    break
+
+    return sorted(files)
+
+
+def _normalize_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a deterministic ordering of bundle models for cache keys and metadata."""
+    return sorted(models, key=lambda model: str(model["key"]))
+
+
+def bundle_cache_key(
+    artifact: str,
+    models: list[dict[str, Any]],
+    tools_id: str,
+    env: Mapping[str, str] | None = None,
+    root: Path | None = None,
+) -> str:
+    """Compute a content-addressed actions/cache key following ci_reuse.py hashing."""
+    if not tools_id.strip():
+        raise ValueError("tools_id must be non-empty for Verilator model cache keys")
+    repo = (ROOT if root is None else root).resolve()
+    env_map = os.environ if env is None else env
+    normalized = _normalize_models(models)
+
+    file_hashes = {
+        path.relative_to(repo).as_posix(): checksum(path)
+        for path in verilator_cache_inputs(normalized, repo)
+    }
+    compiler = {key: env_map[key] for key in CACHE_COMPILER_ENV_VARS if key in env_map}
+    payload: dict[str, Any] = {
+        "schema": CACHE_SCHEMA,
+        "artifact": artifact,
+        "tools_id": tools_id,
+        "verilator_version": env_map.get("VERILATOR_VERSION", ""),
+        "compiler": compiler,
+        "models": normalized,
+        "files": ci_reuse.canonical_digest(file_hashes),
+    }
+    if env_map.get("FROST_VERILATOR_THREADS", "").strip():
+        payload["frost_verilator_threads"] = env_map["FROST_VERILATOR_THREADS"].strip()
+    if any("vlen" in model for model in normalized):
+        seed = env_map.get("FROST_DDR_MODEL_SEED", "").strip()
+        rvv_env: dict[str, Any] = {
+            key: env_map[key]
+            for key in (
+                "SIM_MEM_SIZE_BYTES",
+                "ENABLE_CACHED_TIER",
+                "DDR_MODEL_BYTES",
+                "DDR_MODEL_LATENCY",
+                "SIM_FAST_MAINT",
+                "MEMORY_LINK_STAGES",
+                "MISALIGNED_HW",
+            )
+            if key in env_map
+        }
+        if seed:
+            rvv_env["ddr_timing"] = _ddr_timing_for_seed(seed)
+        payload["rvv_env"] = rvv_env
+    digest = ci_reuse.canonical_digest(payload)
+    safe_artifact = re.sub(r"[^A-Za-z0-9_.-]", "_", artifact)
+    return f"{CACHE_SCHEMA}-{safe_artifact}-{digest[:32]}"
+
+
+def save_cached_bundle(
+    models: list[dict[str, Any]],
+    source: Path,
+    cache_dir: Path,
+    tools_id: str,
+    cache_key: str,
+) -> None:
+    """Copy a freshly built bundle and its cache metadata for actions/cache/save."""
+    normalized = _normalize_models(models)
+    if cache_dir.exists():
+        shutil.rmtree(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for model in normalized:
+        key = str(model["key"])
+        shutil.copytree(source / key, cache_dir / key)
+    meta = {
+        "schema": CACHE_SCHEMA,
+        "cache_key": cache_key,
+        "tools_id": tools_id,
+        "models": normalized,
+    }
+    (cache_dir / CACHE_META_FILE).write_text(
+        json.dumps(meta, indent=2, sort_keys=True) + "\n"
+    )
+
+
+def _validate_native_cached_model(
+    model: dict[str, Any], dst_dir: Path, manifest: dict[str, Any]
+) -> None:
+    """Check cached native rvv simulator checksums, settings, and source identity."""
+    vlen = int(model["vlen"])
+    if manifest.get("vlen") != vlen or manifest.get("threads") != 4:
+        raise ValueError(f"{model['key']}: cached native configuration mismatch")
+    for name in ("frost-native", "frost-native.json"):
+        if checksum(dst_dir / name) != manifest["files"][name]:
+            raise ValueError(f"{model['key']}/{name}: cached checksum differs")
+    binary = dst_dir / "frost-native"
+    binary.chmod(0o755)
+    from rvv_simulator import VectorSimulator
+
+    ddr_bytes = int(os.environ.get("DDR_MODEL_BYTES", str(_RVV_DEFAULT_DDR_BYTES)))
+    VectorSimulator("native", vlen, ddr_bytes, 1).use_native(binary)
+
+
+def restore_cached_bundle(
+    models: list[dict[str, Any]],
+    cache_dir: Path,
+    output: Path,
+    tools_id: str,
+    cache_key: str,
+) -> bool:
+    """Validate a restored cache bundle, re-stamp scope, and export it to output."""
+    normalized = _normalize_models(models)
+    try:
+        meta = json.loads((cache_dir / CACHE_META_FILE).read_text())
+        if (
+            meta.get("schema") != CACHE_SCHEMA
+            or meta.get("cache_key") != cache_key
+            or meta.get("tools_id") != tools_id
+            or meta.get("models") != normalized
+        ):
+            raise ValueError("cache metadata does not match requested bundle")
+
+        current_scope = scope()
+        expected_compiler = _compiler_env()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output.parent) as staging_root:
+            staging = Path(staging_root) / "export"
+            staging.mkdir()
+            for model in normalized:
+                key = str(model["key"])
+                src_dir = cache_dir / key
+                dst_dir = staging / key
+                shutil.copytree(src_dir, dst_dir)
+                manifest = json.loads((dst_dir / "manifest.json").read_text())
+                if "vlen" in model:
+                    _validate_native_cached_model(model, dst_dir, manifest)
+                else:
+                    for name in ("Vtop", "Vtop__verFiles.dat"):
+                        if checksum(dst_dir / name) != manifest["files"][name]:
+                            raise ValueError(f"{key}/{name}: cached checksum differs")
+                    command = manifest["command"]
+                    if command.get("compiler", {}) != expected_compiler:
+                        raise ValueError(f"{key}: cached compiler flags differ")
+                    if (
+                        source_digest(dst_dir / "Vtop__verFiles.dat", command)
+                        != manifest["sources"]
+                    ):
+                        raise ValueError(f"{key}: cached simulator sources differ")
+                    (dst_dir / "Vtop").chmod(0o755)
+                manifest["scope"] = current_scope
+                (dst_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+
+            if output.exists():
+                shutil.rmtree(output)
+            shutil.move(str(staging), str(output))
+        print(
+            f"Restored cached Verilator bundle ({len(normalized)} models) "
+            f"for {cache_key}.",
+            flush=True,
+        )
+        return True
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(
+            f"Verilator model cache miss/rejected ({error}); rebuilding bundle.",
+            flush=True,
+        )
+        if output.exists():
+            shutil.rmtree(output)
+        return False
+
+
 def main() -> None:
-    """Run the producer, download, or Verilator make recipe."""
+    """Run the producer, cache helper, download, or Verilator make recipe."""
     if sys.argv[1] == "verilate":
         verilate(sys.argv[2], sys.argv[3], sys.argv[4:])
     elif sys.argv[1] == "receive":
         receive(json.loads(sys.argv[2]))
     elif sys.argv[1] == "build":
         build_bundle(json.loads(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] == "cache-key":
+        print(bundle_cache_key(sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]))
+    elif sys.argv[1] == "restore-cache":
+        ok = restore_cached_bundle(
+            json.loads(sys.argv[2]),
+            Path(sys.argv[3]),
+            Path(sys.argv[4]),
+            sys.argv[5],
+            sys.argv[6],
+        )
+        sys.exit(0 if ok else 1)
+    elif sys.argv[1] == "save-cache":
+        save_cached_bundle(
+            json.loads(sys.argv[2]),
+            Path(sys.argv[3]),
+            Path(sys.argv[4]),
+            sys.argv[5],
+            sys.argv[6],
+        )
     else:
-        raise ValueError("expected build, receive or verilate")
+        raise ValueError(
+            "expected build, receive, verilate, cache-key, restore-cache or save-cache"
+        )
 
 
 if __name__ == "__main__":

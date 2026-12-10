@@ -25,7 +25,7 @@ localparam logic signed [14:0] FMemUpper = FMemStride ? 15'sd8 : 15'sd16;
 logic f_mem_sampled = 1'b0;
 wire f_mem_first_page = ppn0_q == VmtPpnBits'(20'h83000);
 wire f_mem_second_page = ppn0_q == VmtPpnBits'(20'h83100);
-wire f_mem_prepared = issue_state_q == VMU_SEC_MASK || issue_state_q == VMU_SEC_ALLOC;
+wire f_mem_prepared = m_valid_q || l_valid_q;
 wire signed [14:0] f_mem_base = f_mem_first_page ? FMemLower : FMemUpper;
 wire [PhysAddrBits-1:0] f_mem_address = f_mem_first_page ?
     PhysAddrBits'(64'h83000fe0) : PhysAddrBits'(64'h83100000);
@@ -76,16 +76,19 @@ always_ff @(posedge i_clk) begin
     p_memory_issue_states :
     assert (issue_state_q == VMU_IDLE || issue_state_q == VMU_FATAL ||
           (f_mem_sampled && ctx_live_q[iss_ctx_q] && ctx_issuing_q[iss_ctx_q] &&
-           (issue_state_q == VMU_SEC_BASE || issue_state_q == VMU_SEC_MASK ||
-            issue_state_q == VMU_SEC_ALLOC)));
+           (issue_state_q == VMU_ACTIVE && $onehot({a_valid_q, m_valid_q, l_valid_q}) &&
+            !g_valid_q && !g_rd_valid_q && !g_cap_valid_q)));
     p_memory_one_sector :
     assert (!f_mem_sampled ||
-          (cur_sec_q == end_sec_q && cur_sec_q == (f_mem_first_page ? 9'd127 : 9'd0)));
+          (end_sec_q == (f_mem_first_page ? 9'd127 : 9'd0) &&
+           (!a_valid_q || cur_sec_q == end_sec_q)));
     p_memory_preparation :
-    assert (!f_mem_prepared ||
-          (prep_vrf_base_q == f_mem_base && prep_vrf_base_rep_q == {4{f_mem_base}} &&
-           prep_reg_lo_q == prep_reg_hi_q && prep_reg_hi_q <= (FMemStride ? 3'd0 : 3'd1) &&
-           prep_pa_q == f_mem_address));
+    assert ((!m_valid_q ||
+          (m_vrf_base_q == f_mem_base && m_vrf_base_rep_q == {4{f_mem_base}} &&
+           m_reg_lo_q == m_reg_hi_q && m_reg_hi_q <= (FMemStride ? 3'd0 : 3'd1) &&
+           m_pa_q == f_mem_address && m_last_q)) &&
+          (!l_valid_q || (l_vrf_base_q == f_mem_base && l_reg_lo_q == l_reg_hi_q &&
+           l_reg_hi_q <= (FMemStride ? 3'd0 : 3'd1) && l_pa_q == f_mem_address && l_last_q)));
     p_memory_contexts : assert (f_mem_contexts);
     p_memory_buffers : assert (f_mem_buffers);
     p_memory_payloads : assert (f_mem_payloads);
@@ -181,7 +184,7 @@ always_ff @(posedge i_clk) begin
     assert (wb_state_q == WB_IDLE || wb_data_q == f_flow_pattern(wb_vrf_base_q == FMemUpper));
     p_flow_output_data : assert (!xw_en_q || f_flow_output_data);
     p_flow_stride_mask :
-    assert (!FMemStride || issue_state_q != VMU_SEC_ALLOC || prep_byte_mask_q[31:16] == 0);
+    assert (!FMemStride || !l_valid_q || l_byte_mask_q[31:16] == 0);
     p_flow_slot_bound : assert (alloc_ptr_q < SlotBits'(NumSlots));
     p_flow_queue_pointers : assert ((pay_wr_q == pay_rd_q) == !(|pay_valid_q));
   end

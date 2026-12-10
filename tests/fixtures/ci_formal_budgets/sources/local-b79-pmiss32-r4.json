@@ -1,0 +1,5 @@
+{
+  "local-b79-pmiss32-r4": {
+    "description": "Successful complete pinned-container pytest/SymbiYosys runs (2026-12-08, shared host, up to two containers concurrently) for the coherence_l1d narrow-counter confidence tasks (PATH_CONF_BITS=1), path covers, and three-endpoint store BMC."
+  }
+}

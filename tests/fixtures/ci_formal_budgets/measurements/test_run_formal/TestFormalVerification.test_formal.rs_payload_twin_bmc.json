@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc]": {
+    "seconds": 1301.86,
+    "source": "local-issue-repair"
+  }
+}

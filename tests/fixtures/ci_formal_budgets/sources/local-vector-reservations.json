@@ -1,0 +1,5 @@
+{
+  "local-vector-reservations": {
+    "description": "Maximum successful container measurements retained through b2db004bef7864a4d885949b4dfb9901333495cf for vector register reservations, context routing and translation reuse. Existing larger main measurements remain in force."
+  }
+}

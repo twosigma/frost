@@ -1,0 +1,84 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+prove: timeout 1800
+cover: mode cover
+cover: depth 24
+cover: timeout 900
+cover: vcd off
+
+[engines]
+prove: smtbmc --nopresat boolector -- --noincr
+cover: smtbmc boolector
+
+[script]
+read_verilog -sv -D SYNTHESIS riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_payload_store.sv reservation_station.reference.sv
+chparam -set PREPARE_ISSUE_CONTROLS 1 -set DEPTH 16 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set TRACK_INT_WRITEBACK_HINT 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set ISSUE_CDB_TAG_SHADOW 1 -set ISSUE_CDB_META_ANCHORS 1 -set ISSUE_CDB_TAG_BANKS 4 -set CAPTURE_PRIMARY_EFFECTIVE_OPERANDS 1 -set BRANCH_PREDICATE_TAG_ANCHOR 1 -set TRUST_DISPATCH_VALID 1 -set DUAL_ISSUE 1 -set ISSUE2_WINDOW 8 -set B2B_WAKEUP 1 -set B2B_LANE_EXPORTS 2 -set TAG_INDEXED_BRANCH_PAYLOAD 1 -set FORMAL_STANDALONE_ENV 0 reservation_station
+hierarchy -check -top reservation_station
+script free_undefined.ys
+setattr -mod -unset keep_hierarchy *
+flatten
+memory_map -keepdc
+dffunmap
+opt_clean
+rename -top reservation_station
+script rs_int_equiv_observe.ys
+rename -top gold_inner
+design -stash gold
+design -reset
+read_verilog -sv -D SYNTHESIS riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_payload_store.sv reservation_station.sv
+chparam -set PREPARE_ISSUE_CONTROLS 1 -set DEPTH 16 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set TRACK_INT_WRITEBACK_HINT 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set ISSUE_CDB_TAG_SHADOW 1 -set ISSUE_CDB_META_ANCHORS 1 -set ISSUE_CDB_TAG_BANKS 4 -set CAPTURE_PRIMARY_EFFECTIVE_OPERANDS 1 -set BRANCH_PREDICATE_TAG_ANCHOR 1 -set TRUST_DISPATCH_VALID 1 -set DUAL_ISSUE 1 -set ISSUE2_WINDOW 8 -set B2B_WAKEUP 1 -set B2B_LANE_EXPORTS 2 -set TAG_INDEXED_BRANCH_PAYLOAD 1 -set FORMAL_STANDALONE_ENV 0 reservation_station
+hierarchy -check -top reservation_station
+script free_undefined.ys
+setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
+setattr -mod -unset keep_hierarchy *
+flatten
+memory_map -keepdc
+dffunmap
+opt_clean
+rename -top reservation_station
+script rs_int_equiv_observe.ys
+rename -top gate
+design -stash gate
+design -reset
+read_verilog -sv rs_int_equiv_models.sv
+design -copy-from gold -as gold_inner gold_inner
+hierarchy -check -top gold
+script free_undefined.ys
+flatten
+rename -top gold
+design -stash adapted_gold
+design -reset
+read_verilog -sv rs_int_equiv_models.sv
+design -copy-from adapted_gold -as gold gold
+design -copy-from gate -as gate gate
+read_verilog -sv riscv_pkg.sv
+read_verilog -formal -sv rs_int_equiv_harness.sv
+hierarchy -check -top rs_int_equiv_harness
+script free_undefined.ys
+select -assert-count 160 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=assume %i
+select -assert-count 15 t:$check r:FLAVOR=cover %i
+select -clear
+write_json rs_int_pair.json
+prep -top rs_int_equiv_harness -flatten
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+rs_int_reference/reservation_station.reference.sv
+rs_int_equiv_observe.ys
+rs_int_equiv_harness.sv
+rs_int_equiv_models.sv
+free_undefined.ys

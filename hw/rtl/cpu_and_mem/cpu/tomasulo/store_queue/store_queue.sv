@@ -638,6 +638,12 @@ module store_queue #(
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
+`ifdef FORMAL
+  wire check_reset_seen_q = 1'b1;
+`else
+  // Registered resets can start deasserted with arbitrary state in simulation.
+  wire check_reset_seen_q = reset_seen_q;
+`endif
 
   // Check trusted allocation against the room-qualified form to prevent live
   // slot overwrites. Sample at the edge, where all allocation consumers act.
@@ -1048,7 +1054,11 @@ module store_queue #(
   logic [   DEPTH-1:0] drain_mask_rotated;
   logic [IdxWidth-1:0] drain_first_offset;
   logic [IdxWidth-1:0] drain_idx_legacy;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int unsigned i = 0; i < DEPTH; i++) begin
       drain_mask_legacy[i] = drain_mask_base[i] &&
           !(drain_complete_fire_next && (drain_idx_q == IdxWidth'(i)));
@@ -1196,7 +1206,7 @@ module store_queue #(
     // per-entry 64-bit range checkers on sq_address.
 `ifndef SYNTHESIS
     always_comb begin
-      if (i_rst_n && sq_valid[slot] && sq_addr_valid[slot]
+      if (check_reset_seen_q && i_rst_n && sq_valid[slot] && sq_addr_valid[slot]
 `ifndef FORMAL
           && !$isunknown({sq_address[slot], sq_is_cached_q[slot], sq_normal_buf_q[slot]})
 `endif
@@ -2033,7 +2043,9 @@ endmodule
   logic [3:0] bank_early_mmio, bank_early_cached, bank_early_nbuf;
   logic [3:0] bank_wr_mmio, bank_wr_cached, bank_wr_nbuf;
   (* keep = "true" *) logic [XLEN-1:0] bank_early_addr[4];
-  (* keep = "true" *) logic [XLEN-1:0] bank_wr_addr[4];
+  // Packed: native Yosys drops a parameterized primitive's output connected
+  // to an element of an unpacked array and reads the array as undefined.
+  (* keep = "true" *) logic [3:0][XLEN-1:0] bank_wr_addr;
   always_comb begin
     bank_upd_match  = '0;
     bank_early1_cap = '0;
@@ -3227,6 +3239,11 @@ endmodule
       // slots, p_committed_survives_flush.
       cover_dead_window :
       cover (o_full && o_empty && !i_flush_en && !i_flush_all && !flush_pullback_pending);
+      if (f_past_valid && !i_flush_all)
+        cover_dead_window_collapse_antecedent :
+        cover ($past(
+            i_rst_n && !i_flush_all && o_full && o_empty && !i_flush_en && !flush_pullback_pending
+        ));
       cover_committed_survives_slot6 :
       cover (i_flush_en && !i_flush_all && sq_valid[DEPTH-2] && sq_committed[DEPTH-2]);
       cover_committed_survives_slot7 :

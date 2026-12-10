@@ -59,7 +59,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/coherence_array.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_home_array)
-COMPILE_ARGS := \
+COMPILE_ARGS := -I$(ROOT)/hw/rtl/lib/cache \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         $(ROOT)/hw/rtl/lib/cache/coherence_home_array.sv
 VERILOG_SOURCES :=
@@ -137,6 +137,13 @@ COMPILE_ARGS := \
         $(ROOT)/hw/sim/fp_softfloat_ref.c \
         -CFLAGS -I/usr/local/include \
         -LDFLAGS '-L/usr/local/lib -Wl,-rpath,/usr/local/lib -lsoftfloat'
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_ordered_add_equiv_harness)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv \
+        $(ROOT)/hw/sim/vec_ordered_add_equiv_harness.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),fp_fma_pipe_equiv_harness)
 # Pipelined FP multiply-add against Berkeley SoftFloat, one operation per cycle.
@@ -293,6 +300,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),fetch_parcel_queue)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),if_stage)
 # IF-stage top-level integration test (the ITLB's generic TLB module comes
 # from the mmu directory; the full-core lists get it via tomasulo_wrapper.f)
@@ -304,6 +316,18 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),if_fetch_provider_tb)
+# Coupled IF-stage + cached fetch_provider boundary-width integration bench
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/lib/ram/sdp_block_ram.sv \
+        $(ROOT)/hw/rtl/lib/stall_capture_reg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode_line.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv
+VERILOG_SOURCES := $(ROOT)/hw/sim/if_fetch_provider_tb.sv
 else ifeq ($(TOPLEVEL),pd_stage)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
@@ -551,6 +575,15 @@ else ifeq ($(TOPLEVEL),cpu_uncached_adapter)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_top/cpu_uncached_adapter.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),frost_cluster_memory)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        -f $(ROOT)/hw/rtl/lib/cache/cache.f \
+        $(ROOT)/hw/rtl/cpu_top/cpu_axi_master.sv \
+        $(ROOT)/hw/rtl/cpu_top/cpu_memory_fabric.sv \
+        $(ROOT)/hw/rtl/cpu_top/frost_cluster_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),line_port_axi_bridge)
 # Line-port AXI bridge unit bench (the bench plays an AXI slave it never resets)
@@ -850,6 +883,20 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 VERILATOR_CMD := $(CMD)
 ifneq ($(strip $(FROST_SIM_EXPORT)$(FROST_SIM_IMPORT)),)
 $(SIM_BUILD)/Vtop.mk: private CMD := python3 $(ROOT)/tests/ci_sim_models.py verilate $(CMD) '$(BUILD_ARGS)'
+endif
+
+# Verilator 5.054 emits Verilated::mtaskId(0) in *_mtask0, colliding with the
+# runtime sentinel 0 ("outside any mtask") in VerilatedThreadMsgQueue::post().
+# Shift 0-based mtask IDs to 1-based before compiling local multithreaded C++
+# so $stop/assertions in mtask0 queue cleanly for evalEnd() on the main thread.
+MTASK_ID_FIXER := $(ROOT)/hw/sim/fix_verilator_mtask_ids.py
+ifneq ($(strip $(if $(filter-out 1,$(EFFECTIVE_VERILATOR_THREADS)),yes,)$(findstring --threads,$(EXTRA_ARGS) $(COMPILE_ARGS))),)
+ifeq ($(strip $(FROST_SIM_IMPORT)),)
+$(SIM_BUILD)/.mtask_ids_fixed: $(SIM_BUILD)/Vtop.mk $(MTASK_ID_FIXER)
+	python3 $(MTASK_ID_FIXER) $(SIM_BUILD)
+	@touch $@
+$(SIM_BUILD)/Vtop: $(SIM_BUILD)/.mtask_ids_fixed
+endif
 endif
 
 # Makefile.verilator appends --public-flat-rw unconditionally; remove it when

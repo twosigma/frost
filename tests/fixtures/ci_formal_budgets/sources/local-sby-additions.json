@@ -1,0 +1,5 @@
+{
+  "local-sby-additions": {
+    "description": "Successful pinned-container SBY elapsed seconds retained in the verification logs for the proof additions merged in c112544153201be961871d558971c24a7f8c0e06. Subsecond completions are rounded up to one second."
+  }
+}

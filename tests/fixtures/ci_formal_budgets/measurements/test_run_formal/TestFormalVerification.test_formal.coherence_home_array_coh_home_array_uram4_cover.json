@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_array_coh_home_array_uram4_cover]": {
+    "seconds": 36,
+    "source": "local-proof-additions"
+  }
+}

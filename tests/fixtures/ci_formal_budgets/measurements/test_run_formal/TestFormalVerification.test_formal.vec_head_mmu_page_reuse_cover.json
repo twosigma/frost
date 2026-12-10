@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_page_reuse_cover]": {
+    "seconds": 3.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 1.01,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 1.0,
+        "source": "local-vector-admission"
+      }
+    ]
+  }
+}

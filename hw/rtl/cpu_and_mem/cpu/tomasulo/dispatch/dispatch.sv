@@ -44,7 +44,9 @@ module dispatch #(
     // builds add zero gates to dispatch admission.
     parameter bit VECTOR = 1'b0,
     // The decoded queue supplies same-edge station selects and registered vector restart permissions.
-    parameter bit REGISTERED_QUEUE_CLASSES = 1'b0
+    parameter bit REGISTERED_QUEUE_CLASSES = 1'b0,
+    // The decoded bundle carries its instruction-only restart check.
+    parameter bit QUEUED_RESTART_CHECK = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -67,6 +69,7 @@ module dispatch #(
     // bits, formed before the decoded queue. ID rejects OP-V and OP-VE in
     // this configuration. The defaults suit benches without vector arithmetic.
     input logic                      [3:0] i_vec_lmul_illegal = 4'd0,
+    input logic i_vec_restart_forbidden = 1'b0,
     // The tracker's prediction that vstart is nonzero at slot 1
     input logic                            i_vec_vstart_nonzero = 1'b0,
     // Registered slot-2 vector marker carried beside the decoded queue shadow
@@ -773,6 +776,16 @@ module dispatch #(
              i_from_id_to_ex.insn_bits[31:26] == 6'h10))) ||
           (op == riscv_pkg::VTOX && i_from_id_to_ex.insn_bits[19:15] != 0));
   end
+  // Use the registered operation directly for the two simple classes. Apply
+  // the fault override once, after classification, without storing copies.
+  logic vec_op_arithmetic, vec_op_extract_fp;
+  assign vec_op_arithmetic =
+      (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
+      (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
+      (VECTOR && ((i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
+                  (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C)));
+  assign vec_op_extract_fp = VECTOR &&
+      (i_from_id_to_ex.instruction_operation == riscv_pkg::VTOF);
   logic op_is_vtof;
   assign slot1_is_varith = (op == riscv_pkg::VARITH) || (op == riscv_pkg::VARITH_X) ||
       (VECTOR && ((op == riscv_pkg::VARITH_F) || (op == riscv_pkg::VARITH_C)));
@@ -949,6 +962,23 @@ module dispatch #(
     end
   end
 `endif
+`ifdef DISPATCH_EXCEPTION_LOCAL_PROOF
+  always_comb begin
+    assume (i_vec_restart_forbidden ==
+        riscv_pkg::vector_restart_forbidden(i_from_id_to_ex, VECTOR));
+    if (VECTOR && REGISTERED_QUEUE_CLASSES)
+      assume (i_vec_restart_ok == riscv_pkg::vector_restart_ok(i_from_id_to_ex.insn_bits));
+    p_vector_exception_equivalent :
+    assert (o_rob_alloc_req.vec_illegal ==
+        (((slot1_is_varith || (op == riscv_pkg::VTOX) || op_is_vtof) &&
+                                   i_vtype_spec[8]) ||
+        ((slot1_is_varith || op_is_vtof) &&
+         (VECTOR ? i_vec_arith_illegal :
+                   i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
+        (i_vec_vstart_nonzero && restart_forbidden)));
+  end
+`endif
+
 `ifdef VEC_LMUL_LEGALITY_LOCAL_PROOF
   // With VECTOR (the proof sets it): vec_arith_legality, which forms the
   // registered i_vec_arith_illegal, equals the reference for every vtype and
@@ -1556,12 +1586,23 @@ module dispatch #(
     // arithmetic legality. Arithmetic other than whole-register moves,
     // scalar inserts, carry-less multiply and element groups requires zero vstart.
     // The same restriction applies to vcpop.m and vfirst.m.
-    o_rob_alloc_req.vec_illegal = ((slot1_is_varith || (op == riscv_pkg::VTOX) || op_is_vtof) &&
-                                   i_vtype_spec[8]) ||
-        ((slot1_is_varith || op_is_vtof) &&
-         (VECTOR ? i_vec_arith_illegal :
-                   i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
-        (i_vec_vstart_nonzero && restart_forbidden);
+    if (QUEUED_RESTART_CHECK) begin
+      o_rob_alloc_req.vec_illegal =
+          (!i_from_id_to_ex.is_fetch_fault && !i_from_id_to_ex.is_illegal_instruction &&
+           (((vec_op_arithmetic || vec_op_extract_fp ||
+              i_from_id_to_ex.instruction_operation == riscv_pkg::VTOX) && i_vtype_spec[8]) ||
+            ((vec_op_arithmetic || vec_op_extract_fp) &&
+             (VECTOR ? i_vec_arith_illegal :
+                       i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])))) ||
+          (i_vec_restart_forbidden && i_vec_vstart_nonzero);
+    end else begin
+      o_rob_alloc_req.vec_illegal = ((slot1_is_varith || (op == riscv_pkg::VTOX) || op_is_vtof) &&
+                                     i_vtype_spec[8]) ||
+          ((slot1_is_varith || op_is_vtof) &&
+           (VECTOR ? i_vec_arith_illegal :
+                     i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
+          (i_vec_vstart_nonzero && restart_forbidden);
+    end
     // Sstvala: raw instruction bits, the illegal-instruction xtval.
     o_rob_alloc_req.insn_bits = i_from_id_to_ex.insn_bits;
 
@@ -1968,7 +2009,11 @@ module dispatch #(
 `ifndef SYNTHESIS
   // Reject memory ops that fall through to the default word size. Queue
   // needs qualify this check because FENCE and other sizeless ops use no slot.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && dispatch_valid && rs_type == riscv_pkg::RS_MEM &&
         (need_lq || need_sq) && !$isunknown(
             op
@@ -1999,7 +2044,11 @@ module dispatch #(
   // i_valid and i_valid_2 arrive before flush qualification, so the direct
   // i_flush gate must suppress every combinational allocation side effect and
   // must never feed a recovery pulse back as dispatch backpressure.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_flush,

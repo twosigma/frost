@@ -1,9 +1,12 @@
 [tasks]
 bmc
+cover
 
 [options]
 bmc: mode bmc
-bmc: depth 8
+bmc: depth 12
+cover: mode cover
+cover: depth 12
 
 [engines]
 smtbmc boolector
@@ -15,8 +18,11 @@ chparam -set ALLOW_GRANT_REFILL_PAYLOAD_WRITE 0 fu_cdb_adapter
 hierarchy -top fu_cdb_adapter
 script free_undefined.ys
 prep -top fu_cdb_adapter
-select -assert-count 20 t:$check r:FLAVOR=assert %i
-select -assert-count 13 t:$check r:FLAVOR=cover %i
+select -assert-count 21 t:$check r:FLAVOR=assert %i
+# In cover, a_no_input_while_pending forbids result_pending && i_fu_result.valid.
+cover: chformal -cover -remove c:cover_back_to_back c:cover_watch_squashed_refill
+bmc: select -assert-count 16 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 14 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

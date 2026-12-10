@@ -88,7 +88,7 @@ def matrix(
                 "step_minutes": plan.deadline_minutes + 3,
                 "job_minutes": plan.job_minutes,
             }
-            for width, plan in plans.items()
+            for width, plan in reversed(list(plans.items()))
             for k in range(1, plan.shards + 1)
         ]
     else:
@@ -96,8 +96,8 @@ def matrix(
         parts = [str((start + offset) % SLICES) for offset in range(slices_per_run)]
     return [
         {"vlen": width, "mode": "slice", "part": part}
+        for width in reversed(list(COMPLETE_PLANS))
         for part in parts
-        for width in COMPLETE_PLANS
     ]
 
 

@@ -1,46 +1,46 @@
 {
   "aggregate": {
     "l2_mshr_12": {
-      "geomean_cycle_ratio_to_baseline": 0.9930273577319801,
-      "mean_cycles": 38714.833333333336,
-      "mean_ipc": 0.2556139707381102,
+      "geomean_cycle_ratio_to_baseline": 0.9930270335266389,
+      "mean_cycles": 38690.666666666664,
+      "mean_ipc": 0.25562068323049464,
       "total_l1d_mshr_backpressure": 0,
       "total_l2_mshr_backpressure": 0
     },
     "l2_mshr_12_wb_4": {
-      "geomean_cycle_ratio_to_baseline": 0.9930273577319801,
-      "mean_cycles": 38714.833333333336,
-      "mean_ipc": 0.2556139707381102,
+      "geomean_cycle_ratio_to_baseline": 0.9930270335266389,
+      "mean_cycles": 38690.666666666664,
+      "mean_ipc": 0.25562068323049464,
       "total_l1d_mshr_backpressure": 0,
       "total_l2_mshr_backpressure": 0
     },
     "l2_mshr_8": {
       "geomean_cycle_ratio_to_baseline": 1.0,
-      "mean_cycles": 38849.333333333336,
-      "mean_ipc": 0.2546602726243746,
+      "mean_cycles": 38825.166666666664,
+      "mean_ipc": 0.2546669493633738,
       "total_l1d_mshr_backpressure": 1,
-      "total_l2_mshr_backpressure": 1556
+      "total_l2_mshr_backpressure": 1557
     },
     "l2_mshr_8_prefetch_off": {
       "geomean_cycle_ratio_to_baseline": 1.0461616654669668,
-      "mean_cycles": 39270.333333333336,
-      "mean_ipc": 0.20429767342155103,
+      "mean_cycles": 39246.166666666664,
+      "mean_ipc": 0.20430435016055024,
       "total_l1d_mshr_backpressure": 4,
-      "total_l2_mshr_backpressure": 1553
+      "total_l2_mshr_backpressure": 1554
     },
     "l2_mshr_8_wb_4": {
       "geomean_cycle_ratio_to_baseline": 1.0,
-      "mean_cycles": 38849.333333333336,
-      "mean_ipc": 0.2546602726243746,
+      "mean_cycles": 38825.166666666664,
+      "mean_ipc": 0.2546669493633738,
       "total_l1d_mshr_backpressure": 1,
-      "total_l2_mshr_backpressure": 1556
+      "total_l2_mshr_backpressure": 1557
     },
     "rtl_baseline": {
       "geomean_cycle_ratio_to_baseline": 1.0,
-      "mean_cycles": 38849.333333333336,
-      "mean_ipc": 0.2546602726243746,
+      "mean_cycles": 38825.166666666664,
+      "mean_ipc": 0.2546669493633738,
       "total_l1d_mshr_backpressure": 1,
-      "total_l2_mshr_backpressure": 1556
+      "total_l2_mshr_backpressure": 1557
     }
   },
   "model_version": "1.0",
@@ -108,13 +108,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -158,7 +161,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -283,7 +286,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -387,7 +390,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 6948,
+        "micro_ops_per_second": 2633,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -420,7 +423,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 114174,
+        "simulated_cycles_per_second": 43269,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -466,7 +469,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.141039,
+        "wall_time_seconds": 0.372157,
         "workload": "redis_kv"
       },
       "score": {
@@ -539,13 +542,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -589,7 +595,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -724,7 +730,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -836,7 +842,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 4971,
+        "micro_ops_per_second": 1961,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -871,7 +877,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 120146,
+        "simulated_cycles_per_second": 47391,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -917,7 +923,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.308931,
+        "wall_time_seconds": 0.783201,
         "workload": "http_api"
       },
       "score": {
@@ -990,13 +996,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -1031,13 +1040,12 @@
         },
         "cpu_top": {
           "axi_master": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "l1d": {
             "occupancy": {
@@ -1046,18 +1054,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -1070,7 +1077,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -1084,20 +1091,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -1113,8 +1120,8 @@
             "stats": {
               "branch_mispredicts": 40,
               "completed": 2240,
-              "dispatch_stall_lq": 14962,
-              "dispatch_stall_mem_rs": 75572,
+              "dispatch_stall_lq": 14925,
+              "dispatch_stall_mem_rs": 75466,
               "dispatched": 2240,
               "early_load_tokens": 960,
               "fetch_requests": 1080,
@@ -1123,9 +1130,9 @@
               "l0_fills": 960,
               "l0_misses": 960,
               "l1i_request_backpressure": 1138,
-              "load_store_disambiguation_stall": 22335,
+              "load_store_disambiguation_stall": 22297,
               "loads_issued": 960,
-              "retire_head_not_ready": 92767,
+              "retire_head_not_ready": 92623,
               "retired": 2240,
               "stores_drained": 160
             }
@@ -1135,17 +1142,16 @@
             "streams_allocated": 1119
           }
         },
-        "cycles": 92896,
-        "ipc": 0.02411298656562177,
+        "cycles": 92752,
+        "ipc": 0.024150422632396067,
         "memory": {
           "axi": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "ddr": {
             "configuration": {
@@ -1166,12 +1172,12 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "l1d": {
@@ -1181,18 +1187,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -1205,7 +1210,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -1219,20 +1224,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -1274,24 +1279,24 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 2167,
-                "completed": 2167,
+                "accepted": 2170,
+                "completed": 2170,
                 "read_completed": 2081,
                 "reads": 2081,
-                "write_completed": 86,
-                "writes": 86
+                "write_completed": 89,
+                "writes": 89
               }
             },
             "kind": "frost_soc_top",
             "stats": {
               "ddr_reads_forwarded": 2081,
-              "ddr_writes_forwarded": 86,
-              "soc_aw_slot_backpressure": 2
+              "ddr_writes_forwarded": 89,
+              "soc_aw_slot_backpressure": 4
             }
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 2967,
+        "micro_ops_per_second": 1157,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -1305,8 +1310,8 @@
           "stats": {
             "branch_mispredicts": 40,
             "completed": 2240,
-            "dispatch_stall_lq": 14962,
-            "dispatch_stall_mem_rs": 75572,
+            "dispatch_stall_lq": 14925,
+            "dispatch_stall_mem_rs": 75466,
             "dispatched": 2240,
             "early_load_tokens": 960,
             "fetch_requests": 1080,
@@ -1315,16 +1320,16 @@
             "l0_fills": 960,
             "l0_misses": 960,
             "l1i_request_backpressure": 1138,
-            "load_store_disambiguation_stall": 22335,
+            "load_store_disambiguation_stall": 22297,
             "loads_issued": 960,
-            "retire_head_not_ready": 92767,
+            "retire_head_not_ready": 92623,
             "retired": 2240,
             "stores_drained": 160
           }
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 123084,
+        "simulated_cycles_per_second": 47945,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -1359,30 +1364,30 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "kind": "frost_soc_top",
           "stats": {
             "ddr_reads_forwarded": 2081,
-            "ddr_writes_forwarded": 86,
-            "soc_aw_slot_backpressure": 2
+            "ddr_writes_forwarded": 89,
+            "soc_aw_slot_backpressure": 4
           }
         },
-        "wall_time_seconds": 0.754736,
+        "wall_time_seconds": 1.93451,
         "workload": "faas_cold"
       },
       "score": {
-        "axi_controller_backpressure": 2,
-        "cycles": 92896,
+        "axi_controller_backpressure": 4,
+        "cycles": 92752,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 92767
+        "retire_head_not_ready": 92623
       },
       "workload": "faas_cold"
     },
@@ -1447,13 +1452,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -1497,7 +1505,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -1627,7 +1635,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -1734,7 +1742,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 3387,
+        "micro_ops_per_second": 1203,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -1769,7 +1777,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 132527,
+        "simulated_cycles_per_second": 47091,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -1815,7 +1823,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.448746,
+        "wall_time_seconds": 1.262874,
         "workload": "linux_service"
       },
       "score": {
@@ -1888,13 +1896,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -1938,20 +1949,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -1978,15 +1989,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -2000,16 +2010,16 @@
             },
             "stats": {
               "completed": 1098,
-              "dispatch_stall_lq": 19630,
+              "dispatch_stall_lq": 19629,
               "dispatched": 1098,
               "early_load_tokens": 960,
               "fetch_requests": 121,
               "frontend_fetch_stall": 511,
               "l0_fills": 960,
               "l0_misses": 960,
-              "load_store_disambiguation_stall": 43767,
+              "load_store_disambiguation_stall": 43772,
               "loads_issued": 960,
-              "retire_head_not_ready": 20365,
+              "retire_head_not_ready": 20364,
               "retired": 1098,
               "stores_drained": 138
             }
@@ -2019,8 +2029,8 @@
             "streams_allocated": 1097
           }
         },
-        "cycles": 20455,
-        "ipc": 0.05367880713761916,
+        "cycles": 20454,
+        "ipc": 0.05368143150484013,
         "memory": {
           "axi": {
             "inflight_cycles": 92640,
@@ -2057,20 +2067,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -2097,15 +2107,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -2160,7 +2169,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 5505,
+        "micro_ops_per_second": 2355,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -2172,23 +2181,23 @@
           },
           "stats": {
             "completed": 1098,
-            "dispatch_stall_lq": 19630,
+            "dispatch_stall_lq": 19629,
             "dispatched": 1098,
             "early_load_tokens": 960,
             "fetch_requests": 121,
             "frontend_fetch_stall": 511,
             "l0_fills": 960,
             "l0_misses": 960,
-            "load_store_disambiguation_stall": 43767,
+            "load_store_disambiguation_stall": 43772,
             "loads_issued": 960,
-            "retire_head_not_ready": 20365,
+            "retire_head_not_ready": 20364,
             "retired": 1098,
             "stores_drained": 138
           }
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 102555,
+        "simulated_cycles_per_second": 43883,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -2234,15 +2243,15 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.199453,
+        "wall_time_seconds": 0.466099,
         "workload": "memory_stress"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 20455,
+        "cycles": 20454,
         "l1d_mshr_backpressure": 0,
-        "l2_mshr_backpressure": 1553,
-        "retire_head_not_ready": 20365
+        "l2_mshr_backpressure": 1554,
+        "retire_head_not_ready": 20364
       },
       "workload": "memory_stress"
     },
@@ -2307,13 +2316,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -2609,7 +2621,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 71813,
+        "micro_ops_per_second": 36701,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -2643,7 +2655,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 54306,
+        "simulated_cycles_per_second": 27754,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -2689,7 +2701,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.129892,
+        "wall_time_seconds": 0.254157,
         "workload": "coremark"
       },
       "score": {
@@ -2762,13 +2774,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -2812,7 +2827,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -2937,7 +2952,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -3041,7 +3056,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 7086,
+        "micro_ops_per_second": 2657,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3074,7 +3089,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 116437,
+        "simulated_cycles_per_second": 43669,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3120,7 +3135,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.138297,
+        "wall_time_seconds": 0.36875,
         "workload": "redis_kv"
       },
       "score": {
@@ -3193,13 +3208,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -3243,7 +3261,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -3378,7 +3396,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -3490,7 +3508,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 5242,
+        "micro_ops_per_second": 1858,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3525,7 +3543,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 126682,
+        "simulated_cycles_per_second": 44914,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3571,7 +3589,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.292991,
+        "wall_time_seconds": 0.826399,
         "workload": "http_api"
       },
       "score": {
@@ -3644,13 +3662,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -3685,13 +3706,12 @@
         },
         "cpu_top": {
           "axi_master": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "l1d": {
             "occupancy": {
@@ -3700,18 +3720,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -3724,7 +3743,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -3738,20 +3757,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -3767,8 +3786,8 @@
             "stats": {
               "branch_mispredicts": 40,
               "completed": 2240,
-              "dispatch_stall_lq": 14962,
-              "dispatch_stall_mem_rs": 75572,
+              "dispatch_stall_lq": 14925,
+              "dispatch_stall_mem_rs": 75466,
               "dispatched": 2240,
               "early_load_tokens": 960,
               "fetch_requests": 1080,
@@ -3777,9 +3796,9 @@
               "l0_fills": 960,
               "l0_misses": 960,
               "l1i_request_backpressure": 1138,
-              "load_store_disambiguation_stall": 22335,
+              "load_store_disambiguation_stall": 22297,
               "loads_issued": 960,
-              "retire_head_not_ready": 92767,
+              "retire_head_not_ready": 92623,
               "retired": 2240,
               "stores_drained": 160
             }
@@ -3789,17 +3808,16 @@
             "streams_allocated": 1119
           }
         },
-        "cycles": 92896,
-        "ipc": 0.02411298656562177,
+        "cycles": 92752,
+        "ipc": 0.024150422632396067,
         "memory": {
           "axi": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "ddr": {
             "configuration": {
@@ -3820,12 +3838,12 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "l1d": {
@@ -3835,18 +3853,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -3859,7 +3876,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -3873,20 +3890,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -3928,24 +3945,24 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 2167,
-                "completed": 2167,
+                "accepted": 2170,
+                "completed": 2170,
                 "read_completed": 2081,
                 "reads": 2081,
-                "write_completed": 86,
-                "writes": 86
+                "write_completed": 89,
+                "writes": 89
               }
             },
             "kind": "frost_soc_top",
             "stats": {
               "ddr_reads_forwarded": 2081,
-              "ddr_writes_forwarded": 86,
-              "soc_aw_slot_backpressure": 2
+              "ddr_writes_forwarded": 89,
+              "soc_aw_slot_backpressure": 4
             }
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 2823,
+        "micro_ops_per_second": 1268,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3959,8 +3976,8 @@
           "stats": {
             "branch_mispredicts": 40,
             "completed": 2240,
-            "dispatch_stall_lq": 14962,
-            "dispatch_stall_mem_rs": 75572,
+            "dispatch_stall_lq": 14925,
+            "dispatch_stall_mem_rs": 75466,
             "dispatched": 2240,
             "early_load_tokens": 960,
             "fetch_requests": 1080,
@@ -3969,16 +3986,16 @@
             "l0_fills": 960,
             "l0_misses": 960,
             "l1i_request_backpressure": 1138,
-            "load_store_disambiguation_stall": 22335,
+            "load_store_disambiguation_stall": 22297,
             "loads_issued": 960,
-            "retire_head_not_ready": 92767,
+            "retire_head_not_ready": 92623,
             "retired": 2240,
             "stores_drained": 160
           }
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 117081,
+        "simulated_cycles_per_second": 52527,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4013,30 +4030,30 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "kind": "frost_soc_top",
           "stats": {
             "ddr_reads_forwarded": 2081,
-            "ddr_writes_forwarded": 86,
-            "soc_aw_slot_backpressure": 2
+            "ddr_writes_forwarded": 89,
+            "soc_aw_slot_backpressure": 4
           }
         },
-        "wall_time_seconds": 0.793428,
+        "wall_time_seconds": 1.76577,
         "workload": "faas_cold"
       },
       "score": {
-        "axi_controller_backpressure": 2,
-        "cycles": 92896,
+        "axi_controller_backpressure": 4,
+        "cycles": 92752,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 92767
+        "retire_head_not_ready": 92623
       },
       "workload": "faas_cold"
     },
@@ -4101,13 +4118,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -4151,7 +4171,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -4281,7 +4301,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -4388,7 +4408,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 3312,
+        "micro_ops_per_second": 1238,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -4423,7 +4443,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 129602,
+        "simulated_cycles_per_second": 48452,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4469,7 +4489,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.458872,
+        "wall_time_seconds": 1.227413,
         "workload": "linux_service"
       },
       "score": {
@@ -4542,13 +4562,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -4592,20 +4615,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -4632,15 +4655,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -4654,16 +4676,16 @@
             },
             "stats": {
               "completed": 1098,
-              "dispatch_stall_lq": 19630,
+              "dispatch_stall_lq": 19629,
               "dispatched": 1098,
               "early_load_tokens": 960,
               "fetch_requests": 121,
               "frontend_fetch_stall": 511,
               "l0_fills": 960,
               "l0_misses": 960,
-              "load_store_disambiguation_stall": 43767,
+              "load_store_disambiguation_stall": 43772,
               "loads_issued": 960,
-              "retire_head_not_ready": 20365,
+              "retire_head_not_ready": 20364,
               "retired": 1098,
               "stores_drained": 138
             }
@@ -4673,8 +4695,8 @@
             "streams_allocated": 1097
           }
         },
-        "cycles": 20455,
-        "ipc": 0.05367880713761916,
+        "cycles": 20454,
+        "ipc": 0.05368143150484013,
         "memory": {
           "axi": {
             "inflight_cycles": 92640,
@@ -4711,20 +4733,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -4751,15 +4773,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -4814,7 +4835,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 4969,
+        "micro_ops_per_second": 2586,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -4826,23 +4847,23 @@
           },
           "stats": {
             "completed": 1098,
-            "dispatch_stall_lq": 19630,
+            "dispatch_stall_lq": 19629,
             "dispatched": 1098,
             "early_load_tokens": 960,
             "fetch_requests": 121,
             "frontend_fetch_stall": 511,
             "l0_fills": 960,
             "l0_misses": 960,
-            "load_store_disambiguation_stall": 43767,
+            "load_store_disambiguation_stall": 43772,
             "loads_issued": 960,
-            "retire_head_not_ready": 20365,
+            "retire_head_not_ready": 20364,
             "retired": 1098,
             "stores_drained": 138
           }
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 92585,
+        "simulated_cycles_per_second": 48180,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4888,15 +4909,15 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.220932,
+        "wall_time_seconds": 0.42453,
         "workload": "memory_stress"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 20455,
+        "cycles": 20454,
         "l1d_mshr_backpressure": 0,
-        "l2_mshr_backpressure": 1553,
-        "retire_head_not_ready": 20365
+        "l2_mshr_backpressure": 1554,
+        "retire_head_not_ready": 20364
       },
       "workload": "memory_stress"
     },
@@ -4961,13 +4982,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -5263,7 +5287,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 69842,
+        "micro_ops_per_second": 35704,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -5297,7 +5321,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 52816,
+        "simulated_cycles_per_second": 27000,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -5343,7 +5367,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.133557,
+        "wall_time_seconds": 0.261256,
         "workload": "coremark"
       },
       "score": {
@@ -5416,13 +5440,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -5466,7 +5493,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -5591,7 +5618,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -5695,7 +5722,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 7063,
+        "micro_ops_per_second": 2737,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -5728,7 +5755,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 116066,
+        "simulated_cycles_per_second": 44981,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -5774,7 +5801,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.13874,
+        "wall_time_seconds": 0.357989,
         "workload": "redis_kv"
       },
       "score": {
@@ -5847,13 +5874,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -5897,7 +5927,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -6032,7 +6062,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -6144,7 +6174,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 5191,
+        "micro_ops_per_second": 1779,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6179,7 +6209,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 125439,
+        "simulated_cycles_per_second": 42999,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6225,7 +6255,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.295895,
+        "wall_time_seconds": 0.863204,
         "workload": "http_api"
       },
       "score": {
@@ -6298,13 +6328,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -6339,13 +6372,12 @@
         },
         "cpu_top": {
           "axi_master": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "l1d": {
             "occupancy": {
@@ -6354,18 +6386,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -6378,7 +6409,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -6392,20 +6423,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -6421,8 +6452,8 @@
             "stats": {
               "branch_mispredicts": 40,
               "completed": 2240,
-              "dispatch_stall_lq": 14962,
-              "dispatch_stall_mem_rs": 75572,
+              "dispatch_stall_lq": 14925,
+              "dispatch_stall_mem_rs": 75466,
               "dispatched": 2240,
               "early_load_tokens": 960,
               "fetch_requests": 1080,
@@ -6431,9 +6462,9 @@
               "l0_fills": 960,
               "l0_misses": 960,
               "l1i_request_backpressure": 1138,
-              "load_store_disambiguation_stall": 22335,
+              "load_store_disambiguation_stall": 22297,
               "loads_issued": 960,
-              "retire_head_not_ready": 92767,
+              "retire_head_not_ready": 92623,
               "retired": 2240,
               "stores_drained": 160
             }
@@ -6443,17 +6474,16 @@
             "streams_allocated": 1119
           }
         },
-        "cycles": 92896,
-        "ipc": 0.02411298656562177,
+        "cycles": 92752,
+        "ipc": 0.024150422632396067,
         "memory": {
           "axi": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "ddr": {
             "configuration": {
@@ -6474,12 +6504,12 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "l1d": {
@@ -6489,18 +6519,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -6513,7 +6542,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -6527,20 +6556,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -6582,24 +6611,24 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 2167,
-                "completed": 2167,
+                "accepted": 2170,
+                "completed": 2170,
                 "read_completed": 2081,
                 "reads": 2081,
-                "write_completed": 86,
-                "writes": 86
+                "write_completed": 89,
+                "writes": 89
               }
             },
             "kind": "frost_soc_top",
             "stats": {
               "ddr_reads_forwarded": 2081,
-              "ddr_writes_forwarded": 86,
-              "soc_aw_slot_backpressure": 2
+              "ddr_writes_forwarded": 89,
+              "soc_aw_slot_backpressure": 4
             }
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 3006,
+        "micro_ops_per_second": 1174,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6613,8 +6642,8 @@
           "stats": {
             "branch_mispredicts": 40,
             "completed": 2240,
-            "dispatch_stall_lq": 14962,
-            "dispatch_stall_mem_rs": 75572,
+            "dispatch_stall_lq": 14925,
+            "dispatch_stall_mem_rs": 75466,
             "dispatched": 2240,
             "early_load_tokens": 960,
             "fetch_requests": 1080,
@@ -6623,16 +6652,16 @@
             "l0_fills": 960,
             "l0_misses": 960,
             "l1i_request_backpressure": 1138,
-            "load_store_disambiguation_stall": 22335,
+            "load_store_disambiguation_stall": 22297,
             "loads_issued": 960,
-            "retire_head_not_ready": 92767,
+            "retire_head_not_ready": 92623,
             "retired": 2240,
             "stores_drained": 160
           }
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 124694,
+        "simulated_cycles_per_second": 48617,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6667,30 +6696,30 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "kind": "frost_soc_top",
           "stats": {
             "ddr_reads_forwarded": 2081,
-            "ddr_writes_forwarded": 86,
-            "soc_aw_slot_backpressure": 2
+            "ddr_writes_forwarded": 89,
+            "soc_aw_slot_backpressure": 4
           }
         },
-        "wall_time_seconds": 0.744988,
+        "wall_time_seconds": 1.907773,
         "workload": "faas_cold"
       },
       "score": {
-        "axi_controller_backpressure": 2,
-        "cycles": 92896,
+        "axi_controller_backpressure": 4,
+        "cycles": 92752,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 92767
+        "retire_head_not_ready": 92623
       },
       "workload": "faas_cold"
     },
@@ -6755,13 +6784,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -6805,7 +6837,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -6935,7 +6967,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -7042,7 +7074,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 3325,
+        "micro_ops_per_second": 1261,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7077,7 +7109,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 130121,
+        "simulated_cycles_per_second": 49338,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7123,7 +7155,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.457041,
+        "wall_time_seconds": 1.20536,
         "workload": "linux_service"
       },
       "score": {
@@ -7196,13 +7228,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -7246,20 +7281,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -7286,15 +7321,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -7308,16 +7342,16 @@
             },
             "stats": {
               "completed": 1098,
-              "dispatch_stall_lq": 19630,
+              "dispatch_stall_lq": 19629,
               "dispatched": 1098,
               "early_load_tokens": 960,
               "fetch_requests": 121,
               "frontend_fetch_stall": 511,
               "l0_fills": 960,
               "l0_misses": 960,
-              "load_store_disambiguation_stall": 43767,
+              "load_store_disambiguation_stall": 43772,
               "loads_issued": 960,
-              "retire_head_not_ready": 20365,
+              "retire_head_not_ready": 20364,
               "retired": 1098,
               "stores_drained": 138
             }
@@ -7327,8 +7361,8 @@
             "streams_allocated": 1097
           }
         },
-        "cycles": 20455,
-        "ipc": 0.05367880713761916,
+        "cycles": 20454,
+        "ipc": 0.05368143150484013,
         "memory": {
           "axi": {
             "inflight_cycles": 92640,
@@ -7365,20 +7399,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -7405,15 +7439,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -7468,7 +7501,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 4740,
+        "micro_ops_per_second": 2502,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7480,23 +7513,23 @@
           },
           "stats": {
             "completed": 1098,
-            "dispatch_stall_lq": 19630,
+            "dispatch_stall_lq": 19629,
             "dispatched": 1098,
             "early_load_tokens": 960,
             "fetch_requests": 121,
             "frontend_fetch_stall": 511,
             "l0_fills": 960,
             "l0_misses": 960,
-            "load_store_disambiguation_stall": 43767,
+            "load_store_disambiguation_stall": 43772,
             "loads_issued": 960,
-            "retire_head_not_ready": 20365,
+            "retire_head_not_ready": 20364,
             "retired": 1098,
             "stores_drained": 138
           }
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 88313,
+        "simulated_cycles_per_second": 46609,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7542,15 +7575,15 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.231618,
+        "wall_time_seconds": 0.438835,
         "workload": "memory_stress"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 20455,
+        "cycles": 20454,
         "l1d_mshr_backpressure": 0,
-        "l2_mshr_backpressure": 1553,
-        "retire_head_not_ready": 20365
+        "l2_mshr_backpressure": 1554,
+        "retire_head_not_ready": 20364
       },
       "workload": "memory_stress"
     },
@@ -7615,13 +7648,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -7917,7 +7953,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 73198,
+        "micro_ops_per_second": 39153,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7951,7 +7987,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 55354,
+        "simulated_cycles_per_second": 29608,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7997,7 +8033,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.127434,
+        "wall_time_seconds": 0.238241,
         "workload": "coremark"
       },
       "score": {
@@ -8070,13 +8106,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": false,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -8120,7 +8159,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -8242,7 +8281,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -8343,7 +8382,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 7017,
+        "micro_ops_per_second": 2585,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -8376,7 +8415,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 115308,
+        "simulated_cycles_per_second": 42477,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8422,7 +8461,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.139651,
+        "wall_time_seconds": 0.379097,
         "workload": "redis_kv"
       },
       "score": {
@@ -8495,13 +8534,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": false,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -8545,7 +8587,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 504,
@@ -8670,7 +8712,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 504,
@@ -8772,7 +8814,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 4723,
+        "micro_ops_per_second": 1812,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -8807,7 +8849,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 115490,
+        "simulated_cycles_per_second": 44314,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8853,7 +8895,7 @@
             "ddr_reads_forwarded": 655
           }
         },
-        "wall_time_seconds": 0.325205,
+        "wall_time_seconds": 0.847541,
         "workload": "http_api"
       },
       "score": {
@@ -8926,13 +8968,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": false,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -8967,13 +9012,12 @@
         },
         "cpu_top": {
           "axi_master": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "l1d": {
             "occupancy": {
@@ -8982,18 +9026,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -9006,7 +9049,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -9020,20 +9063,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -9049,8 +9092,8 @@
             "stats": {
               "branch_mispredicts": 40,
               "completed": 2240,
-              "dispatch_stall_lq": 14962,
-              "dispatch_stall_mem_rs": 75572,
+              "dispatch_stall_lq": 14925,
+              "dispatch_stall_mem_rs": 75466,
               "dispatched": 2240,
               "early_load_tokens": 960,
               "fetch_requests": 1080,
@@ -9059,26 +9102,25 @@
               "l0_fills": 960,
               "l0_misses": 960,
               "l1i_request_backpressure": 1138,
-              "load_store_disambiguation_stall": 22335,
+              "load_store_disambiguation_stall": 22297,
               "loads_issued": 960,
-              "retire_head_not_ready": 92767,
+              "retire_head_not_ready": 92623,
               "retired": 2240,
               "stores_drained": 160
             }
           },
           "prefetcher": {}
         },
-        "cycles": 92896,
-        "ipc": 0.02411298656562177,
+        "cycles": 92752,
+        "ipc": 0.024150422632396067,
         "memory": {
           "axi": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "ddr": {
             "configuration": {
@@ -9099,12 +9141,12 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "l1d": {
@@ -9114,18 +9156,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -9138,7 +9179,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -9152,20 +9193,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -9204,24 +9245,24 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 2167,
-                "completed": 2167,
+                "accepted": 2170,
+                "completed": 2170,
                 "read_completed": 2081,
                 "reads": 2081,
-                "write_completed": 86,
-                "writes": 86
+                "write_completed": 89,
+                "writes": 89
               }
             },
             "kind": "frost_soc_top",
             "stats": {
               "ddr_reads_forwarded": 2081,
-              "ddr_writes_forwarded": 86,
-              "soc_aw_slot_backpressure": 2
+              "ddr_writes_forwarded": 89,
+              "soc_aw_slot_backpressure": 4
             }
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 3261,
+        "micro_ops_per_second": 1178,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9235,8 +9276,8 @@
           "stats": {
             "branch_mispredicts": 40,
             "completed": 2240,
-            "dispatch_stall_lq": 14962,
-            "dispatch_stall_mem_rs": 75572,
+            "dispatch_stall_lq": 14925,
+            "dispatch_stall_mem_rs": 75466,
             "dispatched": 2240,
             "early_load_tokens": 960,
             "fetch_requests": 1080,
@@ -9245,16 +9286,16 @@
             "l0_fills": 960,
             "l0_misses": 960,
             "l1i_request_backpressure": 1138,
-            "load_store_disambiguation_stall": 22335,
+            "load_store_disambiguation_stall": 22297,
             "loads_issued": 960,
-            "retire_head_not_ready": 92767,
+            "retire_head_not_ready": 92623,
             "retired": 2240,
             "stores_drained": 160
           }
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 135240,
+        "simulated_cycles_per_second": 48809,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9289,30 +9330,30 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "kind": "frost_soc_top",
           "stats": {
             "ddr_reads_forwarded": 2081,
-            "ddr_writes_forwarded": 86,
-            "soc_aw_slot_backpressure": 2
+            "ddr_writes_forwarded": 89,
+            "soc_aw_slot_backpressure": 4
           }
         },
-        "wall_time_seconds": 0.686894,
+        "wall_time_seconds": 1.900302,
         "workload": "faas_cold"
       },
       "score": {
-        "axi_controller_backpressure": 2,
-        "cycles": 92896,
+        "axi_controller_backpressure": 4,
+        "cycles": 92752,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 92767
+        "retire_head_not_ready": 92623
       },
       "workload": "faas_cold"
     },
@@ -9377,13 +9418,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": false,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -9427,7 +9471,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -9554,7 +9598,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -9658,7 +9702,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 3579,
+        "micro_ops_per_second": 1276,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9693,7 +9737,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 140036,
+        "simulated_cycles_per_second": 49930,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9739,7 +9783,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.424681,
+        "wall_time_seconds": 1.191065,
         "workload": "linux_service"
       },
       "score": {
@@ -9812,13 +9856,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": false,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -9862,20 +9909,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -9902,15 +9949,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -9924,24 +9970,24 @@
             },
             "stats": {
               "completed": 1098,
-              "dispatch_stall_lq": 19630,
+              "dispatch_stall_lq": 19629,
               "dispatched": 1098,
               "early_load_tokens": 960,
               "fetch_requests": 121,
               "frontend_fetch_stall": 511,
               "l0_fills": 960,
               "l0_misses": 960,
-              "load_store_disambiguation_stall": 43767,
+              "load_store_disambiguation_stall": 43772,
               "loads_issued": 960,
-              "retire_head_not_ready": 20365,
+              "retire_head_not_ready": 20364,
               "retired": 1098,
               "stores_drained": 138
             }
           },
           "prefetcher": {}
         },
-        "cycles": 20455,
-        "ipc": 0.05367880713761916,
+        "cycles": 20454,
+        "ipc": 0.05368143150484013,
         "memory": {
           "axi": {
             "inflight_cycles": 92640,
@@ -9978,20 +10024,20 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1061,
+              "bimodal_untouched_allocations": 1065,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 1562,
+              "downstream_backpressure": 1554,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 37,
+              "mru_allocations": 33,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -10018,15 +10064,14 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158,
-              "mshr_backpressure": 1553
+              "mshr_backpressure": 1554
             }
           },
           "line_size_adapter": {
-            "backpressure": 1562,
-            "requests": 2789,
+            "backpressure": 1554,
+            "requests": 2781,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -10078,7 +10123,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 5754,
+        "micro_ops_per_second": 2615,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10090,23 +10135,23 @@
           },
           "stats": {
             "completed": 1098,
-            "dispatch_stall_lq": 19630,
+            "dispatch_stall_lq": 19629,
             "dispatched": 1098,
             "early_load_tokens": 960,
             "fetch_requests": 121,
             "frontend_fetch_stall": 511,
             "l0_fills": 960,
             "l0_misses": 960,
-            "load_store_disambiguation_stall": 43767,
+            "load_store_disambiguation_stall": 43772,
             "loads_issued": 960,
-            "retire_head_not_ready": 20365,
+            "retire_head_not_ready": 20364,
             "retired": 1098,
             "stores_drained": 138
           }
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 107204,
+        "simulated_cycles_per_second": 48721,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -10152,15 +10197,15 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.190804,
+        "wall_time_seconds": 0.419815,
         "workload": "memory_stress"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 20455,
+        "cycles": 20454,
         "l1d_mshr_backpressure": 0,
-        "l2_mshr_backpressure": 1553,
-        "retire_head_not_ready": 20365
+        "l2_mshr_backpressure": 1554,
+        "retire_head_not_ready": 20364
       },
       "workload": "memory_stress"
     },
@@ -10225,13 +10270,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 8,
           "l2_prefetch": false,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -10496,7 +10544,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 81488,
+        "micro_ops_per_second": 35515,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10529,7 +10577,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 79836,
+        "simulated_cycles_per_second": 34795,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -10575,7 +10623,7 @@
             "ddr_reads_forwarded": 96
           }
         },
-        "wall_time_seconds": 0.114471,
+        "wall_time_seconds": 0.262649,
         "workload": "coremark"
       },
       "score": {
@@ -10648,13 +10696,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -10698,7 +10749,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -10823,7 +10874,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -10927,7 +10978,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 6931,
+        "micro_ops_per_second": 2428,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10960,7 +11011,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 113903,
+        "simulated_cycles_per_second": 39901,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11006,7 +11057,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.141374,
+        "wall_time_seconds": 0.403569,
         "workload": "redis_kv"
       },
       "score": {
@@ -11079,13 +11130,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -11129,7 +11183,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -11264,7 +11318,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -11376,7 +11430,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 5261,
+        "micro_ops_per_second": 1737,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -11411,7 +11465,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 127139,
+        "simulated_cycles_per_second": 41974,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11457,7 +11511,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.291939,
+        "wall_time_seconds": 0.884283,
         "workload": "http_api"
       },
       "score": {
@@ -11530,13 +11584,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -11571,13 +11628,12 @@
         },
         "cpu_top": {
           "axi_master": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "l1d": {
             "occupancy": {
@@ -11586,18 +11642,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -11610,7 +11665,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -11624,20 +11679,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -11653,8 +11708,8 @@
             "stats": {
               "branch_mispredicts": 40,
               "completed": 2240,
-              "dispatch_stall_lq": 14962,
-              "dispatch_stall_mem_rs": 75572,
+              "dispatch_stall_lq": 14925,
+              "dispatch_stall_mem_rs": 75466,
               "dispatched": 2240,
               "early_load_tokens": 960,
               "fetch_requests": 1080,
@@ -11663,9 +11718,9 @@
               "l0_fills": 960,
               "l0_misses": 960,
               "l1i_request_backpressure": 1138,
-              "load_store_disambiguation_stall": 22335,
+              "load_store_disambiguation_stall": 22297,
               "loads_issued": 960,
-              "retire_head_not_ready": 92767,
+              "retire_head_not_ready": 92623,
               "retired": 2240,
               "stores_drained": 160
             }
@@ -11675,17 +11730,16 @@
             "streams_allocated": 1119
           }
         },
-        "cycles": 92896,
-        "ipc": 0.02411298656562177,
+        "cycles": 92752,
+        "ipc": 0.024150422632396067,
         "memory": {
           "axi": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "ddr": {
             "configuration": {
@@ -11706,12 +11760,12 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "l1d": {
@@ -11721,18 +11775,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -11745,7 +11798,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -11759,20 +11812,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -11814,24 +11867,24 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 2167,
-                "completed": 2167,
+                "accepted": 2170,
+                "completed": 2170,
                 "read_completed": 2081,
                 "reads": 2081,
-                "write_completed": 86,
-                "writes": 86
+                "write_completed": 89,
+                "writes": 89
               }
             },
             "kind": "frost_soc_top",
             "stats": {
               "ddr_reads_forwarded": 2081,
-              "ddr_writes_forwarded": 86,
-              "soc_aw_slot_backpressure": 2
+              "ddr_writes_forwarded": 89,
+              "soc_aw_slot_backpressure": 4
             }
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 3243,
+        "micro_ops_per_second": 1140,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -11845,8 +11898,8 @@
           "stats": {
             "branch_mispredicts": 40,
             "completed": 2240,
-            "dispatch_stall_lq": 14962,
-            "dispatch_stall_mem_rs": 75572,
+            "dispatch_stall_lq": 14925,
+            "dispatch_stall_mem_rs": 75466,
             "dispatched": 2240,
             "early_load_tokens": 960,
             "fetch_requests": 1080,
@@ -11855,16 +11908,16 @@
             "l0_fills": 960,
             "l0_misses": 960,
             "l1i_request_backpressure": 1138,
-            "load_store_disambiguation_stall": 22335,
+            "load_store_disambiguation_stall": 22297,
             "loads_issued": 960,
-            "retire_head_not_ready": 92767,
+            "retire_head_not_ready": 92623,
             "retired": 2240,
             "stores_drained": 160
           }
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 134520,
+        "simulated_cycles_per_second": 47230,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11899,30 +11952,30 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "kind": "frost_soc_top",
           "stats": {
             "ddr_reads_forwarded": 2081,
-            "ddr_writes_forwarded": 86,
-            "soc_aw_slot_backpressure": 2
+            "ddr_writes_forwarded": 89,
+            "soc_aw_slot_backpressure": 4
           }
         },
-        "wall_time_seconds": 0.690569,
+        "wall_time_seconds": 1.963799,
         "workload": "faas_cold"
       },
       "score": {
-        "axi_controller_backpressure": 2,
-        "cycles": 92896,
+        "axi_controller_backpressure": 4,
+        "cycles": 92752,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 92767
+        "retire_head_not_ready": 92623
       },
       "workload": "faas_cold"
     },
@@ -11987,13 +12040,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -12037,7 +12093,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -12167,7 +12223,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -12274,7 +12330,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 3445,
+        "micro_ops_per_second": 1242,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12309,7 +12365,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 134808,
+        "simulated_cycles_per_second": 48631,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12355,7 +12411,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.441153,
+        "wall_time_seconds": 1.222901,
         "workload": "linux_service"
       },
       "score": {
@@ -12428,13 +12484,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -12478,20 +12537,19 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1069,
+              "bimodal_untouched_allocations": 1066,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 9,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 29,
+              "mru_allocations": 32,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -12518,14 +12576,12 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158
             }
           },
           "line_size_adapter": {
-            "backpressure": 9,
-            "requests": 1236,
+            "requests": 1227,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -12539,16 +12595,16 @@
             },
             "stats": {
               "completed": 1098,
-              "dispatch_stall_lq": 18866,
+              "dispatch_stall_lq": 18865,
               "dispatched": 1098,
               "early_load_tokens": 960,
               "fetch_requests": 121,
               "frontend_fetch_stall": 511,
               "l0_fills": 960,
               "l0_misses": 960,
-              "load_store_disambiguation_stall": 38275,
+              "load_store_disambiguation_stall": 38274,
               "loads_issued": 960,
-              "retire_head_not_ready": 19577,
+              "retire_head_not_ready": 19576,
               "retired": 1098,
               "stores_drained": 138
             }
@@ -12558,8 +12614,8 @@
             "streams_allocated": 1097
           }
         },
-        "cycles": 19667,
-        "ipc": 0.05582956221080999,
+        "cycles": 19666,
+        "ipc": 0.05583240109834232,
         "memory": {
           "axi": {
             "inflight_cycles": 92640,
@@ -12596,20 +12652,19 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1069,
+              "bimodal_untouched_allocations": 1066,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 9,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 29,
+              "mru_allocations": 32,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -12636,14 +12691,12 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158
             }
           },
           "line_size_adapter": {
-            "backpressure": 9,
-            "requests": 1236,
+            "requests": 1227,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -12698,7 +12751,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 5906,
+        "micro_ops_per_second": 2751,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12710,23 +12763,23 @@
           },
           "stats": {
             "completed": 1098,
-            "dispatch_stall_lq": 18866,
+            "dispatch_stall_lq": 18865,
             "dispatched": 1098,
             "early_load_tokens": 960,
             "fetch_requests": 121,
             "frontend_fetch_stall": 511,
             "l0_fills": 960,
             "l0_misses": 960,
-            "load_store_disambiguation_stall": 38275,
+            "load_store_disambiguation_stall": 38274,
             "loads_issued": 960,
-            "retire_head_not_ready": 19577,
+            "retire_head_not_ready": 19576,
             "retired": 1098,
             "stores_drained": 138
           }
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 105797,
+        "simulated_cycles_per_second": 49282,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12772,15 +12825,15 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.185893,
+        "wall_time_seconds": 0.399047,
         "workload": "memory_stress"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 19667,
+        "cycles": 19666,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 19577
+        "retire_head_not_ready": 19576
       },
       "workload": "memory_stress"
     },
@@ -12845,13 +12898,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -13143,7 +13199,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 81657,
+        "micro_ops_per_second": 41370,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -13177,7 +13233,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 61584,
+        "simulated_cycles_per_second": 31200,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -13223,7 +13279,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.114233,
+        "wall_time_seconds": 0.225474,
         "workload": "coremark"
       },
       "score": {
@@ -13296,13 +13352,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -13346,7 +13405,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -13471,7 +13530,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -13575,7 +13634,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 7293,
+        "micro_ops_per_second": 2904,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -13608,7 +13667,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 119846,
+        "simulated_cycles_per_second": 47730,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -13654,7 +13713,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.134363,
+        "wall_time_seconds": 0.337373,
         "workload": "redis_kv"
       },
       "score": {
@@ -13727,13 +13786,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -13777,7 +13839,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -13912,7 +13974,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -14024,7 +14086,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 5187,
+        "micro_ops_per_second": 1998,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14059,7 +14121,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 125351,
+        "simulated_cycles_per_second": 48291,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -14105,7 +14167,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.296104,
+        "wall_time_seconds": 0.76861,
         "workload": "http_api"
       },
       "score": {
@@ -14178,13 +14240,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -14219,13 +14284,12 @@
         },
         "cpu_top": {
           "axi_master": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "l1d": {
             "occupancy": {
@@ -14234,18 +14298,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -14258,7 +14321,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -14272,20 +14335,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -14301,8 +14364,8 @@
             "stats": {
               "branch_mispredicts": 40,
               "completed": 2240,
-              "dispatch_stall_lq": 14962,
-              "dispatch_stall_mem_rs": 75572,
+              "dispatch_stall_lq": 14925,
+              "dispatch_stall_mem_rs": 75466,
               "dispatched": 2240,
               "early_load_tokens": 960,
               "fetch_requests": 1080,
@@ -14311,9 +14374,9 @@
               "l0_fills": 960,
               "l0_misses": 960,
               "l1i_request_backpressure": 1138,
-              "load_store_disambiguation_stall": 22335,
+              "load_store_disambiguation_stall": 22297,
               "loads_issued": 960,
-              "retire_head_not_ready": 92767,
+              "retire_head_not_ready": 92623,
               "retired": 2240,
               "stores_drained": 160
             }
@@ -14323,17 +14386,16 @@
             "streams_allocated": 1119
           }
         },
-        "cycles": 92896,
-        "ipc": 0.02411298656562177,
+        "cycles": 92752,
+        "ipc": 0.024150422632396067,
         "memory": {
           "axi": {
-            "controller_backpressure": 2,
-            "inflight_cycles": 173446,
-            "max_inflight": 7,
+            "controller_backpressure": 4,
+            "inflight_cycles": 173689,
+            "max_inflight": 6,
             "read_beats": 2081,
-            "read_channel_backpressure": 1,
-            "responses": 2167,
-            "write_beats": 86
+            "responses": 2170,
+            "write_beats": 89
           },
           "ddr": {
             "configuration": {
@@ -14354,12 +14416,12 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "l1d": {
@@ -14369,18 +14431,17 @@
               "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1085,
+              "bimodal_untouched_allocations": 1089,
               "controller_busy_cycles": 13871,
               "dirty_evictions": 147,
-              "downstream_backpressure": 146,
               "fills_issued": 1119,
               "hit_path_offers": 960,
               "hit_path_refused": 117,
               "hit_path_takes": 843,
               "installations": 1119,
               "misses": 1120,
-              "mru_allocations": 35,
-              "shadow_lookups": 798,
+              "mru_allocations": 31,
+              "shadow_lookups": 799,
               "store_acquisitions": 160,
               "store_records": 160,
               "store_records_installed": 159,
@@ -14393,7 +14454,7 @@
               "writeback_slots": 0
             },
             "stats": {
-              "downstream_backpressure": 256,
+              "downstream_backpressure": 154,
               "fills_issued": 1080,
               "input_backpressure": 96,
               "misses": 1080,
@@ -14407,20 +14468,20 @@
               "writeback_slots": 0
             },
             "stats": {
-              "dirty_evictions": 86,
-              "downstream_backpressure": 3,
+              "dirty_evictions": 89,
+              "downstream_backpressure": 4,
               "fills_issued": 2081,
               "hits": 263,
-              "input_backpressure": 402,
+              "input_backpressure": 154,
               "misses": 2081,
               "mru_allocations": 2081,
               "mshr_merges": 1,
-              "writebacks_completed": 86
+              "writebacks_completed": 89
             }
           },
           "line_size_adapter": {
-            "backpressure": 402,
-            "requests": 2747,
+            "backpressure": 154,
+            "requests": 2499,
             "sector_0": 1443,
             "sector_1": 902
           },
@@ -14462,24 +14523,24 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 2167,
-                "completed": 2167,
+                "accepted": 2170,
+                "completed": 2170,
                 "read_completed": 2081,
                 "reads": 2081,
-                "write_completed": 86,
-                "writes": 86
+                "write_completed": 89,
+                "writes": 89
               }
             },
             "kind": "frost_soc_top",
             "stats": {
               "ddr_reads_forwarded": 2081,
-              "ddr_writes_forwarded": 86,
-              "soc_aw_slot_backpressure": 2
+              "ddr_writes_forwarded": 89,
+              "soc_aw_slot_backpressure": 4
             }
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 3314,
+        "micro_ops_per_second": 1138,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14493,8 +14554,8 @@
           "stats": {
             "branch_mispredicts": 40,
             "completed": 2240,
-            "dispatch_stall_lq": 14962,
-            "dispatch_stall_mem_rs": 75572,
+            "dispatch_stall_lq": 14925,
+            "dispatch_stall_mem_rs": 75466,
             "dispatched": 2240,
             "early_load_tokens": 960,
             "fetch_requests": 1080,
@@ -14503,16 +14564,16 @@
             "l0_fills": 960,
             "l0_misses": 960,
             "l1i_request_backpressure": 1138,
-            "load_store_disambiguation_stall": 22335,
+            "load_store_disambiguation_stall": 22297,
             "loads_issued": 960,
-            "retire_head_not_ready": 92767,
+            "retire_head_not_ready": 92623,
             "retired": 2240,
             "stores_drained": 160
           }
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 137470,
+        "simulated_cycles_per_second": 47160,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -14547,30 +14608,30 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 2167,
-              "completed": 2167,
+              "accepted": 2170,
+              "completed": 2170,
               "read_completed": 2081,
               "reads": 2081,
-              "write_completed": 86,
-              "writes": 86
+              "write_completed": 89,
+              "writes": 89
             }
           },
           "kind": "frost_soc_top",
           "stats": {
             "ddr_reads_forwarded": 2081,
-            "ddr_writes_forwarded": 86,
-            "soc_aw_slot_backpressure": 2
+            "ddr_writes_forwarded": 89,
+            "soc_aw_slot_backpressure": 4
           }
         },
-        "wall_time_seconds": 0.675751,
+        "wall_time_seconds": 1.966744,
         "workload": "faas_cold"
       },
       "score": {
-        "axi_controller_backpressure": 2,
-        "cycles": 92896,
+        "axi_controller_backpressure": 4,
+        "cycles": 92752,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 92767
+        "retire_head_not_ready": 92623
       },
       "workload": "faas_cold"
     },
@@ -14635,13 +14696,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -14685,7 +14749,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -14815,7 +14879,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -14922,7 +14986,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 3593,
+        "micro_ops_per_second": 1239,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14957,7 +15021,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 140605,
+        "simulated_cycles_per_second": 48496,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15003,7 +15067,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.422963,
+        "wall_time_seconds": 1.226302,
         "workload": "linux_service"
       },
       "score": {
@@ -15076,13 +15140,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -15126,20 +15193,19 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1069,
+              "bimodal_untouched_allocations": 1066,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 9,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 29,
+              "mru_allocations": 32,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -15166,14 +15232,12 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158
             }
           },
           "line_size_adapter": {
-            "backpressure": 9,
-            "requests": 1236,
+            "requests": 1227,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -15187,16 +15251,16 @@
             },
             "stats": {
               "completed": 1098,
-              "dispatch_stall_lq": 18866,
+              "dispatch_stall_lq": 18865,
               "dispatched": 1098,
               "early_load_tokens": 960,
               "fetch_requests": 121,
               "frontend_fetch_stall": 511,
               "l0_fills": 960,
               "l0_misses": 960,
-              "load_store_disambiguation_stall": 38275,
+              "load_store_disambiguation_stall": 38274,
               "loads_issued": 960,
-              "retire_head_not_ready": 19577,
+              "retire_head_not_ready": 19576,
               "retired": 1098,
               "stores_drained": 138
             }
@@ -15206,8 +15270,8 @@
             "streams_allocated": 1097
           }
         },
-        "cycles": 19667,
-        "ipc": 0.05582956221080999,
+        "cycles": 19666,
+        "ipc": 0.05583240109834232,
         "memory": {
           "axi": {
             "inflight_cycles": 92640,
@@ -15244,20 +15308,19 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
-              "bimodal_untouched_allocations": 1069,
+              "bimodal_untouched_allocations": 1066,
               "controller_busy_cycles": 13196,
               "dirty_evictions": 9,
-              "downstream_backpressure": 9,
               "fills_issued": 1097,
               "hit_path_offers": 960,
               "hit_path_refused": 273,
               "hit_path_takes": 687,
               "installations": 1097,
               "misses": 1098,
-              "mru_allocations": 29,
+              "mru_allocations": 32,
               "shadow_lookups": 1,
               "store_acquisitions": 138,
               "store_records": 138,
@@ -15284,14 +15347,12 @@
             "stats": {
               "fills_issued": 1158,
               "hits": 69,
-              "input_backpressure": 9,
               "misses": 1158,
               "mru_allocations": 1158
             }
           },
           "line_size_adapter": {
-            "backpressure": 9,
-            "requests": 1236,
+            "requests": 1227,
             "sector_0": 1167,
             "sector_1": 60
           },
@@ -15346,7 +15407,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 5837,
+        "micro_ops_per_second": 2697,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -15358,23 +15419,23 @@
           },
           "stats": {
             "completed": 1098,
-            "dispatch_stall_lq": 18866,
+            "dispatch_stall_lq": 18865,
             "dispatched": 1098,
             "early_load_tokens": 960,
             "fetch_requests": 121,
             "frontend_fetch_stall": 511,
             "l0_fills": 960,
             "l0_misses": 960,
-            "load_store_disambiguation_stall": 38275,
+            "load_store_disambiguation_stall": 38274,
             "loads_issued": 960,
-            "retire_head_not_ready": 19577,
+            "retire_head_not_ready": 19576,
             "retired": 1098,
             "stores_drained": 138
           }
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 104551,
+        "simulated_cycles_per_second": 48309,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15420,15 +15481,15 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.188108,
+        "wall_time_seconds": 0.407081,
         "workload": "memory_stress"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 19667,
+        "cycles": 19666,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 19577
+        "retire_head_not_ready": 19576
       },
       "workload": "memory_stress"
     },
@@ -15493,13 +15554,16 @@
           "l1i_ways": 4,
           "l2_bimodal_insert": false,
           "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
           "l2_data_cycles": 6,
           "l2_id_bits": 5,
           "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
           "l2_mshrs": 12,
           "l2_prefetch": true,
           "l2_prefetch_distance": 8,
           "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
           "l2_prefetch_streams": 4,
           "l2_tag_cycles": 3,
           "l2_waiters": 2,
@@ -15791,7 +15855,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 81258,
+        "micro_ops_per_second": 42712,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -15825,7 +15889,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 61283,
+        "simulated_cycles_per_second": 32212,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15871,7 +15935,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.114795,
+        "wall_time_seconds": 0.218392,
         "workload": "coremark"
       },
       "score": {

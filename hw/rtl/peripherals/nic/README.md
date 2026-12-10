@@ -6,8 +6,8 @@ Software sees a 4 KiB register window at `0x4003_0000` and one interrupt
 DDR, which the NIC reads and writes through its AXI4 master and the
 cache hierarchy's coherent DMA port, so the driver needs no cache
 maintenance. Packet FIFOs cross between
-the CPU clock and the MAC's two clocks; on the X3 those are the transceiver's
-161.13 MHz TX and RX clocks. This file is the hardware reference the Linux
+the CPU clock and the MAC's two transceiver user clocks (TX and RX). This file
+is the hardware reference the Linux
 driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 
 | Module | Domain | Responsibility |
@@ -37,7 +37,8 @@ driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 | `nic_reset_test_harness.sv` | bench | Controller, two domains, two `async_fifo`s, and a `cdc_gray_count` across three clocks |
 
 The crossing primitives live in `hw/rtl/lib/cdc` (`cdc_sync`,
-`cdc_reset_sync`, `cdc_gray_count`) and `hw/rtl/lib/fifo/async_fifo.sv`.
+`cdc_reset_sync`, `cdc_gray_count`, `cdc_mailbox`) and
+`hw/rtl/lib/fifo/async_fifo.sv`.
 
 ## Integration
 
@@ -55,8 +56,8 @@ Beat-code/TKEEP conversion at the boundary (`nic_pkg::beat_code_to_tkeep` and
 | Interface | Connection |
 | --- | --- |
 | Registers | A 4 KiB window at `0x4003_0000` (and `0x4002_2000` for the optional 1G port), inside the strongly ordered MMIO range |
-| Interrupt | APLIC source 4 (and source 2 for the optional 1G port) |
-| DMA | An AXI4 master with 256-bit data, 3-bit ids and 64-bit addresses. Each line request is one 32-byte beat (AxLEN 0, AxSIZE 5, INCR) at its full physical address, and an SLVERR or DECERR response fails it. `soc_top` connects it to `axi_mux` alongside the DMA test engine, round-robin per burst, and `axi_coherent_bridge` takes the bursts to the cache hierarchy's coherent DMA port ([AXI library](../../lib/axi/README.md)) |
+| Interrupt | APLIC source 4 (and source 2, wired-OR with `i_external_interrupt`, for the optional 1G port) |
+| DMA | An AXI4 master with 256-bit data, 3-bit ids and 64-bit addresses. Each line request is one 32-byte beat (AxLEN 0, AxSIZE 5, INCR) at its full physical address, and an SLVERR or DECERR response fails it. `soc_top` connects it to `axi_mux` alongside the DMA test engine, the hart's non-cacheable alias port, and any optional 1G NIC or external DMA ports, round-robin per burst, and `axi_coherent_bridge` (after `axi_cdc` when `ASYNC_CPU_CLOCK != 0`) takes the bursts to the cache hierarchy's coherent DMA port ([AXI library](../../lib/axi/README.md)) |
 | MAC clocks | `frost.sv` brings in the TX and RX clocks separately, each with a presence level (`i_nic_tx_clk`, `i_nic_rx_clk`, `i_nic_tx_clk_ok`, `i_nic_rx_clk_ok`), and gives the PHY inputs defaults |
 | Block lock | `o_nic_rx_block_lock` exports the PCS block lock (LINK's RX_LOCKED, already synchronized to the core clock) for a board's transceiver supervisor |
 
@@ -96,8 +97,8 @@ transceiver, wrapped by `boards/x3/x3_nic_gty.sv`:
 | --- | --- |
 | Channel | Channel 0 of quad 231 (GTYE4_CHANNEL_X0Y28), lane 1 of the DSFP28 cage labelled 2 |
 | Line | Raw 64-bit PMA at 10.3125 Gb/s; the soft PCS does the 64b/66b coding |
-| Clocks | QPLL0 from the card's 161.1328125 MHz Ethernet reference clock. The TX USRCLK2 and the recovered RX USRCLK2 are the MAC clocks |
-| Supervisor | Runs on a free-running 150 MHz clock and controls the transceiver's resets |
+| Clocks | QPLL0 from the card's Ethernet reference clock. The TX USRCLK2 and the recovered RX USRCLK2 are the MAC clocks |
+| Supervisor | Runs on a free-running supervisor clock and controls the transceiver's resets |
 
 A direction's clock-OK means its user clock is running and no reset that
 stops that clock is pending (an RX PCS reset leaves it up); every low
@@ -222,9 +223,10 @@ mode. The old reserved word is **not** an implicit address high half.
 
 A ring has 2^SIZE entries at a 32-byte-aligned BASE in cached DDR. Software
 posts descriptors below TAIL, zeroing the status word: word 2 in the legacy
-layout or word 3 in the extended layout. Hardware consumes them in order
-from HEAD, one frame per descriptor, and writes that status word when it is
-done. Software polls DONE in the same word; extended word 2 retains the
+layout or word 3 in the extended layout. Hardware consumes them in order from
+HEAD (one frame per descriptor on RX; one or more chained descriptors per frame
+on TX, optionally preceded by a segmentation parameter descriptor) and writes
+that status word when it is done. Software polls DONE in the same word; extended word 2 retains the
 length and flags.
 
 `nic_desc_fetch` runs a prefetch cursor ahead of HEAD. When the cursor is
@@ -406,7 +408,7 @@ bits:
 | `0x064` | PHY_CTRL | 0 MAC_LOOPBACK, 1 PHY_RESET, 2 PMA_LOOPBACK, 3 TX_DISABLE |
 | `0x068` | PHY_STATUS | 0 CLK_SHARED, 1 GT_RESET_DONE, 2 CDR_LOCK, 3 MODULE_PRESENT, 4 LOS |
 | `0x06C` | ABI_CTRL | R: bit 0 extended mode, bit 1 extended mode supported, bit 2 RX checksum enabled, bit 3 checksum offload supported, bit 4 packet segmentation supported, bit 5 pause supported, bit 6 long TX segments with descriptor chaining and frame abort supported; W: bits 0 and 2 change only while both directions are disabled and idle (bit 0 also clears the rings) |
-| `0x070`, `0x078` | RX_BASE64, TX_BASE64 | Aligned 64-bit ring bases; accept only one complete eight-byte store in extended mode. Partial writes and high bits beyond `ADDR_WIDTH` are ignored |
+| `0x070`, `0x078` | RX_BASE64, TX_BASE64 | Aligned 64-bit ring bases; accept only one complete eight-byte store in extended mode while disabled and idle. Partial writes, unaligned values (nonzero bits `[4:0]`), and values with any bit set at or above `ADDR_WIDTH` are ignored as a whole |
 | `0x130`, `0x134`, `0x138` | PAUSE_HIGH_WATER, PAUSE_LOW_WATER, PAUSE_INTERVAL | Flow control high and low water thresholds in RX FIFO words (0 selects default relative to RX_FIFO_LIMIT) and pause duration. Same write rule as PAUSE_CTRL |
 | `0x080`–`0x127` | Counters | 64-bit counters in `nic_pkg` order: RX frames, bytes, filtered, truncated, descriptor errors, and aborts; TX descriptor completions (`tx_frames`), bytes, descriptor errors, and aborts; the MAC's RX overflow, bad frame, bad FCS, and PCS bad block, and TX drop and PCS bad block; GMII preamble discards and `rx_er` bursts (zero on 10GBASE-R); then PAUSE frames received, PAUSE frames sent (requests, refreshes and releases), and TX MAC clock cycles spent paused |
 | `0x140`–`0x1B7` | Receive diagnostics | Counters 21 through 35, in the order below |
@@ -513,8 +515,9 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
 - *Receive.* The wire observer validates preamble, length, control symbols and FCS, then counts
   a frame to 01-80-C2-00-00-01 or the station address with EtherType 0x8808 and opcode 0x0001.
   It progresses while the ingress FIFO is full or ordinary MAC packet storage overflows. The
-  host-facing filter consumes the same frame type, whether or not pause is enabled; its first
-  two beats are held until the opcode is known, and other frames pass unchanged. With
+  host-facing filter consumes the same frame type, whether or not pause is
+  enabled; its first beat is held until the second beat arrives and reveals the
+  EtherType and opcode, and other frames pass unchanged. With
   PAUSE_CTRL bit 0 set, the wire event's pause_time loads a
   timer of 512-bit-time quanta (8 words at 10G, 64 byte times on GMII at any speed); pause_time 0
   clears it. Word times follow the PCS enable, including gearbox gaps, rather than every raw
@@ -557,8 +560,10 @@ the low 32 bits of the active base in extended mode. Writes to them do not
 change the extended base.
 
 - An enable is accepted only while the direction is READY and its ring is
-  valid: SIZE in 2..16 and the whole ring inside cached DDR. BASE ignores the
-  low five bits of a write, so it is always 32-byte aligned. A refused enable
+  valid: SIZE in 2..16 and the whole ring inside cached DDR. Legacy 32-bit
+  `RX_BASE` and `TX_BASE` ignore the low five bits of a write so they are
+  always 32-byte aligned; extended `RX_BASE64` and `TX_BASE64` ignore the
+  entire write if any bit in `[4:0]` or at or above `ADDR_WIDTH` is set. A refused enable
   sets the direction's CONFIG_ERR and raises DESC_ERR.
 - Clearing an enable stops new frames and descriptor fetches; a frame already
   admitted finishes, and one not yet admitted waits for the next enable. The
@@ -593,7 +598,7 @@ change the extended base.
 | 1 | TX | Moderated TX completions |
 | 2 | RX_DROP | A received frame filtered out, completed with ERR or ABORT, or lost to MAC overflow |
 | 3 | LINK | A change of LINK's CARRIER |
-| 4 | DESC_ERR | A descriptor completed with ERR or ABORT, or a refused enable |
+| 4 | DESC_ERR | A descriptor completed with ERR or ABORT, a TX segmentation error, or a refused enable |
 
 RX_DROP, LINK, and DESC_ERR are plain event latches. RX and TX are moderated
 notifications, not "descriptors are waiting". For each direction:

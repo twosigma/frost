@@ -15,7 +15,8 @@
  */
 
 /**
- * Vector engine microbenchmark suite.
+ * Vector engine probes followed by the paired application suite.
+ * See README.md for inputs, scalar baselines, and the measurement contract.
  *
  * Measures and self-checks:
  *  - vadd.vv at e32 vl=4 with LMUL m1, m4, m8
@@ -27,6 +28,7 @@
  *  - 256-byte memcpy at m1 (RVV vs scalar) for reference
  */
 
+#include "bench.h"
 #include "vec_test.h"
 
 uint64_t bench_vadd_m1_vl4(unsigned iters, uint64_t *out_elem0);
@@ -223,48 +225,59 @@ int main(void)
     VT_EQ(out, 10 * 7, "vmv_xs_behind_vec_long");
     report_op("vmv_xs_behind_vec", t1, t2, 8);
 
-    /* i32 dot product (64 elements, warmed in L1D). */
-    int64_t ref_dot = dot_i32_scalar_asm(dot_a, dot_b, DOT_N);
+    /* i32 dot product (64 elements, warmed in L1D and branch predictor). */
+    int64_t ref_dot = 0;
+    for (int w = 0; w < 8; w++)
+        ref_dot = dot_i32_scalar_asm(dot_a, dot_b, DOT_N);
     uint64_t c0 = rdcycle();
     int64_t got_sc = dot_i32_scalar_asm(dot_a, dot_b, DOT_N);
     uint64_t c1 = rdcycle();
     VT_EQ(got_sc, ref_dot, "dot_i32_scalar");
     report_kernel("dot_i32_scalar", c1 - c0, DOT_N, "elem");
 
-    (void) dot_i32_rvv_vwmacc(dot_a, dot_b, DOT_N);
+    for (int w = 0; w < 8; w++)
+        (void) dot_i32_rvv_vwmacc(dot_a, dot_b, DOT_N);
     c0 = rdcycle();
     int64_t got_vwmacc = dot_i32_rvv_vwmacc(dot_a, dot_b, DOT_N);
     c1 = rdcycle();
     VT_EQ(got_vwmacc, ref_dot, "dot_i32_rvv_vwmacc");
     report_kernel("dot_i32_vwmacc", c1 - c0, DOT_N, "elem");
 
-    (void) dot_i32_rvv_vwmul(dot_a, dot_b, DOT_N);
+    for (int w = 0; w < 8; w++)
+        (void) dot_i32_rvv_vwmul(dot_a, dot_b, DOT_N);
     c0 = rdcycle();
     int64_t got_vwmul = dot_i32_rvv_vwmul(dot_a, dot_b, DOT_N);
     c1 = rdcycle();
     VT_EQ(got_vwmul, ref_dot, "dot_i32_rvv_vwmul");
     report_kernel("dot_i32_vwmul", c1 - c0, DOT_N, "elem");
 
-    (void) dot_i32_rvv_vmacc(dot_a, dot_b, DOT_N);
+    for (int w = 0; w < 8; w++)
+        (void) dot_i32_rvv_vmacc(dot_a, dot_b, DOT_N);
     c0 = rdcycle();
     int32_t got_vmacc = dot_i32_rvv_vmacc(dot_a, dot_b, DOT_N);
     c1 = rdcycle();
     VT_EQ((uint32_t) got_vmacc, (uint32_t) ref_dot, "dot_i32_rvv_vmacc");
     report_kernel("dot_i32_vmacc", c1 - c0, DOT_N, "elem");
 
-    /* Reference memcpy at m1 (256 bytes, warmed in L1D). */
-    memcpy_scalar_asm(copy_ref, copy_src, COPY_N);
+    /* Reference memcpy at m1 (256 bytes, warmed in L1D and branch predictor). */
+    for (int w = 0; w < 8; w++)
+        memcpy_scalar_asm(copy_ref, copy_src, COPY_N);
     c0 = rdcycle();
     memcpy_scalar_asm(copy_ref, copy_src, COPY_N);
     c1 = rdcycle();
     report_kernel("memcpy_scalar", c1 - c0, COPY_N / 16, "16B");
 
-    memcpy_m1_rvv(copy_dst, copy_src, COPY_N);
+    for (int w = 0; w < 8; w++)
+        memcpy_m1_rvv(copy_dst, copy_src, COPY_N);
     c0 = rdcycle();
     memcpy_m1_rvv(copy_dst, copy_src, COPY_N);
     c1 = rdcycle();
     VT_EQ(memcmp(copy_dst, copy_ref, COPY_N), 0, "memcpy_m1_rvv");
     report_kernel("memcpy_m1_rvv", c1 - c0, COPY_N / 16, "16B");
 
+    VT_EQ(bench_workloads(), 0, "paired workload results");
+    VT_EQ(bench_crypto(), 0, "crypto known answers");
+    VT_EQ(bench_failures(), 0, "paired results");
+    VT_EQ(vt_trap_count, 0, "no traps in performance suite");
     return vt_finish("vec_perf_bench");
 }

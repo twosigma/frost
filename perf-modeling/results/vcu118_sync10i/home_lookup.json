@@ -1,0 +1,81 @@
+{
+  "accepted_cycles": [
+    0,
+    5,
+    10,
+    15,
+    20,
+    25,
+    30,
+    35,
+    40,
+    45,
+    50,
+    55
+  ],
+  "environment": {
+    "cocotb": "2.1.0",
+    "python": "3.14.9",
+    "verilator": "Verilator 5.054 2026-11-01 rev v5.054"
+  },
+  "interval_cycles": [
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5
+  ],
+  "latency_cycles": [
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5
+  ],
+  "parameters": {
+    "CACHE_BYTES": 1024,
+    "TAG_READ_LATENCY": 3,
+    "ULTRA": 1
+  },
+  "response_cycles": [
+    5,
+    10,
+    15,
+    20,
+    25,
+    30,
+    35,
+    40,
+    45,
+    50,
+    55,
+    60
+  ],
+  "rtl_commit": "699b7068e8e8f192463ea9727266e0248f4c5fff",
+  "sources": {
+    "hw/rtl/lib/cache/coherence_home_array.sv": "d84f11a62bd40322d129c6719001bb0a3d0cc724684ab8d53f33ddfb42efe590",
+    "hw/rtl/lib/ram/mwp_dist_ram.sv": "f602daa45f93b98917f6db864c2f81f2183cfa1bfd1b295bb1823dfd8af1b3ce",
+    "hw/rtl/lib/ram/mwp_dist_ram_ohread.sv": "1ff3c6ff322cfe38f41c14f29badbc37485c188c97f8c78cc3df5c9e5b8a8aaa",
+    "hw/rtl/lib/ram/sdp_block_ram.sv": "316e5113f9ece82469d91244ba9dceffeb23f417d6d4fa050deec02329b88332",
+    "hw/rtl/lib/ram/sdp_block_ram_dc.sv": "70f38e5aaf3da8bb047b77eafcae96779822c1cb7d240ea994237054d73ad76c",
+    "hw/rtl/lib/ram/sdp_block_ram_dc_init.sv": "5d547b20501a47f3afbb52067d93e69cb51f8756c4232abf82825778f10c3f9b",
+    "hw/rtl/lib/ram/sdp_dist_ram.sv": "674f39678f5663433af26738e785c240f02786cc0135f37b70b5d482d5efdcbb",
+    "hw/rtl/lib/ram/sdp_dist_ram_init.sv": "b54cd4135f08791be4a2887fdce80a02db345b71931f3f54bb2ccd1ca09d9e1f",
+    "hw/rtl/lib/ram/sdp_packed_tag_uram.sv": "ba3fd941d192b0d1e255d4861395dfb1b33183c5db06837b09f77fc045adfbad",
+    "hw/rtl/lib/ram/sdp_ram_byte_en.sv": "57c6580f017d1d387e7537a7e6607963e5c14b560efb7ccbd745d6cbfc7e8cb8",
+    "hw/rtl/lib/ram/tdp_bram_dc_byte_en.sv": "4f3ea460b7f95940a77825da47ebfbdd2c1d8df88aab68621d0adcd31e7b55e4"
+  }
+}

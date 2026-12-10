@@ -68,6 +68,10 @@ coh_home_array_uram4_byte0_prove proof uram4 uram4_b0
 coh_home_array_uram4_byte31_prove proof uram4 uram4_b31
 coh_home_array_uram4_byte32_prove proof uram4 uram4_b32
 coh_home_array_uram4_byte63_prove proof uram4 uram4_b63
+coh_home_array_uram4_cover covers uram4 uram4_b0
+coh_home_array_uram4_byte31_cover covers uram4 uram4_b31
+coh_home_array_uram4_byte32_cover covers uram4 uram4_b32
+coh_home_array_uram4_byte63_cover covers uram4 uram4_b63
 coh_home_array_cover covers bram_covers
 coh_home_array_uram_cover covers uram_cover
 
@@ -168,14 +172,19 @@ opt -keepdc
 proof: techmap
 proof: opt -keepdc
 proof: setundef -undriven -anyseq
-~uram_cover: select -assert-count 23 t:$check r:FLAVOR=assert %i
-uram_cover: select -assert-count 26 t:$check r:FLAVOR=assert %i
+bram: select -assert-count 25 t:$check r:FLAVOR=assert %i
+uram: select -assert-count 25 t:$check r:FLAVOR=assert %i
+bram_covers: select -assert-count 25 t:$check r:FLAVOR=assert %i
+uram_cover: select -assert-count 28 t:$check r:FLAVOR=assert %i
+uram4: select -assert-count 23 t:$check r:FLAVOR=assert %i
 bram: select -assert-count 2 t:$check r:FLAVOR=cover %i
 bram_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 uram: select -assert-count 3 t:$check r:FLAVOR=cover %i
 uram_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+uram4: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/ram/sdp_block_ram.sv
 ../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
 ../hw/rtl/lib/ram/sdp_ram_byte_en.sv

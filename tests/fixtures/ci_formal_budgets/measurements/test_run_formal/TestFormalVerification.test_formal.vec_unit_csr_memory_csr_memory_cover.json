@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_csr_memory_csr_memory_cover]": {
+    "seconds": 112.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 59,
+        "source": "local-vector-csr-memory"
+      },
+      {
+        "seconds": 80.0,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 91.0,
+        "source": "local-vector-forwarding"
+      }
+    ]
+  }
+}

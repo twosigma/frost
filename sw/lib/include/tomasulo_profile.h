@@ -23,22 +23,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOMASULO_PROFILE_COUNTER_COUNT 134U
+#define TOMASULO_PROFILE_COUNTER_COUNT 141U
 #define TOMASULO_PROFILE_LEGACY_COUNTER_COUNT 106U
-#define TOMASULO_PROFILE_CACHE_COUNTER_COUNT 28U
+#define TOMASULO_PROFILE_CACHE_COUNTER_COUNT 35U
 /*
  * Counter indices must match the RTL; see "Numbering contract" in
  * hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/README.md.
  *
- * A snapshot captures counters 0-105. The capture loop runs before a
- * benchmark's timed region, so it and the snapshot layout stay fixed: changing
- * either changes the code and stores that precede the timer. The 28 cache
- * counters (106-133) are read after the region instead, into caller-bound
- * arrays. Hardware keeps the preceding cache snapshot, so both ends of the
- * region are still available then. A snapshot holds its array's address in
- * cache_counters_addr, a 32-bit field in what would otherwise be alignment
- * padding at offset 20. A build without the counters (PERF_COUNTERS=0) reads
- * mperfcount as 0: snapshots then hold no counters and every delta is 0.
+ * A snapshot captures counters 0-105, records cycle/instret timestamps, then
+ * zeroes and reads the counter array. Its timestamps therefore precede that
+ * loop; callers that need kernel-only cycles must read their own timer after
+ * the starting snapshot and before the ending snapshot. Keep the capture code
+ * and snapshot layout fixed: existing callers depend on their code and stores
+ * before the timer. The 35 cache counters (106-140) are read after the region
+ * instead, into caller-bound arrays. Hardware keeps the preceding cache
+ * snapshot, so both ends of the region are available then. A snapshot holds
+ * its array's address in cache_counters_addr, a 32-bit field in what would
+ * otherwise be alignment padding at offset 20. A build without the counters
+ * (PERF_COUNTERS=0) reads mperfcount as 0: snapshots then hold no counters and
+ * every delta is 0.
  */
 
 enum tomasulo_profile_counter_idx {
@@ -150,7 +153,7 @@ enum tomasulo_profile_counter_idx {
     /* 104 is reserved and reads 0. */
     TOMASULO_PERF_HEAD_LOAD_BBS_CAPTURE_GAP = 105,
     /*
-     * Cache-hierarchy block: global indices 106-133. Indices are a software
+     * Cache-hierarchy block: global indices 106-140. Indices are a software
      * interface: add new counters at the end and never renumber existing ones.
      */
     TOMASULO_PERF_L1I_ACCESS = 106,
@@ -188,6 +191,14 @@ enum tomasulo_profile_counter_idx {
     TOMASULO_PERF_L2_WRITE_FILL_CYCLES_SUM = 131,
     TOMASULO_PERF_L2_WRITE_READ_WAIT = 132,
     TOMASULO_PERF_L2_WRITE_READ_WAIT_CYCLES = 133,
+    TOMASULO_PERF_L2_WB_SENT_CYCLES_SUM = 134,
+    TOMASULO_PERF_L2_WB_VALID_CYCLES_SUM = 135,
+    TOMASULO_PERF_L2_WB_FROZEN_CYCLES_SUM = 136,
+    TOMASULO_PERF_L2_WB_ALLOC = 137,
+    TOMASULO_PERF_L2_PREFETCH_DECLINED_WB = 138,
+    TOMASULO_PERF_L2_PREFETCH_PAUSE_CYCLES = 139,
+    TOMASULO_PERF_L2_DMA_ACCEPTED = 140,
+
 };
 
 typedef struct tomasulo_profile_snapshot {

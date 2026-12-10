@@ -1,0 +1,91 @@
+# Back-to-back wakeup. bmc and cover: INT_RS with the two ALU shims that feed
+# it: lane copies, one wakeup per lane-woken source, captured results, held
+# producers, and reachable back-to-back issue. mem_* and mul_*: MEM_RS and
+# MUL_RS on INT_RS's lanes: one wakeup per lane-woken source and the captured
+# words.
+[tasks]
+bmc
+cover
+mem_bmc
+mem_cover
+mul_bmc
+mul_cover
+
+[options]
+bmc: mode bmc
+bmc: depth 8
+cover: mode cover
+cover: depth 8
+mem_bmc: mode bmc
+mem_bmc: depth 6
+mem_cover: mode cover
+mem_cover: depth 6
+mul_bmc: mode bmc
+mul_bmc: depth 6
+mul_cover: mode cover
+mul_cover: depth 6
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv
+read -formal -sv rs_issue2_selector.sv
+read -sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv
+read -sv alu.sv int_alu_shim.sv
+read -formal -D RS_B2B_WAKEUP_PROOF -sv reservation_station.sv
+read -formal -sv rs_b2b_wakeup_formal.sv
+# Four entries keep the bounded check small; each is its own issue-tag bank
+# and port 1 scans the lower two. The covers keep eight entries. MEM_RS has
+# eight entries and MUL_RS four, as in tomasulo_wrapper.
+bmc: chparam -set DEPTH 4 rs_b2b_wakeup_formal
+mem_bmc: chparam -set STATION 1 rs_b2b_wakeup_formal
+mem_cover: chparam -set STATION 1 rs_b2b_wakeup_formal
+mul_bmc: chparam -set STATION 2 -set DEPTH 4 rs_b2b_wakeup_formal
+mul_cover: chparam -set STATION 2 -set DEPTH 4 rs_b2b_wakeup_formal
+hierarchy -top rs_b2b_wakeup_formal
+script free_undefined.ys
+setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
+# reservation_station.sby checks the station's own assertions and covers in
+# this configuration. Each task keeps the station's assumptions and the
+# RS_B2B_WAKEUP_PROOF checks of its kind.
+bmc: chformal -cover -remove
+bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_b2b_* %d
+cover: chformal -assert -remove
+cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_b2b_* %d
+mem_bmc: chformal -cover -remove
+mem_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_b2b_ext_* %d
+mem_cover: chformal -assert -remove
+mem_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_b2b_ext_* %d
+mul_bmc: chformal -cover -remove
+mul_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_b2b_ext_* %d
+mul_cover: chformal -assert -remove
+mul_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_b2b_ext_* %d
+prep -top rs_b2b_wakeup_formal
+bmc: select -assert-count 17 t:$check r:FLAVOR=assume %i
+cover: select -assert-count 17 t:$check r:FLAVOR=assume %i
+mem_bmc: select -assert-count 13 t:$check r:FLAVOR=assume %i
+mem_cover: select -assert-count 13 t:$check r:FLAVOR=assume %i
+mul_bmc: select -assert-count 13 t:$check r:FLAVOR=assume %i
+mul_cover: select -assert-count 13 t:$check r:FLAVOR=assume %i
+bmc: select -assert-count 13 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+mem_bmc: select -assert-count 6 t:$check r:FLAVOR=assert %i
+mem_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+mul_bmc: select -assert-count 6 t:$check r:FLAVOR=assert %i
+mul_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+rs_b2b_wakeup_formal.sv
+free_undefined.ys

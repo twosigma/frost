@@ -28,6 +28,8 @@ import subprocess
 import pytest
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 120
+
 ROOT = Path(__file__).resolve().parents[1]
 RTL = "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
 TIMEOUT_S = 120

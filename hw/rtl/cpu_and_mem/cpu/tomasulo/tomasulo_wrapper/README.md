@@ -38,7 +38,7 @@ Glue that is large enough to stand alone lives in submodules:
 | `sq_early_addr_pipeline` | `store_addr/` | Early store addresses for both dispatch slots, with persistent repair |
 | `sc_pending_unit` | `atomics/` | Store-conditional table and fire decision |
 | `lq_coherence_port` | `coherence/` | The core's side of the DMA coherence handshake: holds atomics off an admitted line, invalidates the LQ's copies, and marks loads that observed the line for replay (see the [cache library](../../../../lib/cache/README.md)) |
-| `mem_wakeup_merge` | `wakeup/` | Early load wakeup for INT_RS and MEM_RS |
+| `mem_wakeup_merge` | `wakeup/` | Early load wakeup for INT_RS, MEM_RS, and FP_RS |
 | `tomasulo_perf_counters` | `perf/` | The back-end profiling counters |
 
 The rest stays in `tomasulo_wrapper.sv`: CDB registration, flush
@@ -54,6 +54,9 @@ adapter wiring.
 | `ROB_SHARED_LINK_BANK` | 0 | Shares the ROB value memories' allocation link bank when dispatch never allocates slot 2 behind a slot-1 branch; enabled by `cpu_ooo` |
 | `INT_RS_DEPTH` | 16 (`riscv_pkg::IntRsDepth`) | INT_RS entries: a power of two from 2 to 32, the ROB depth. It changes only INT_RS and the width of its occupancy count; port 1's window stays at eight entries, or the whole station if smaller |
 | `EARLY_LOAD_WAKEUP` | 1 (`riscv_pkg::EarlyLoadWakeup`) | [Early load wakeup](#early-load-wakeup) |
+| `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while the FP admission guard permits it, a dependent ALU operation can issue on port 0 in the cycle after its producer |
+| `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
+| `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | Optional Normal read-cache/write-through policy; FROST enables it, excluding the debug data page |
@@ -62,7 +65,7 @@ adapter wiring.
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |
-| `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, and exports `o_vcfg_commit` and `o_vcfg_in_flight` |
+| `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, exports `o_vcfg_commit` and `o_vcfg_in_flight`, and passes `VECTOR` to `load_queue` for vector low-BRAM store invalidations (`i_vec_inval_*`) |
 | `VLEN` | 256 | Vector register width in bits (128, 256, or 512), passed to `int_muldiv_shim` for `vec_cfg_unit` when `VECTOR=1` |
 | `REGISTERED_SECTOR_MATCH` | 0 | Register the LQ's same-sector matches against coherent L1D store pushes and atomic state; `cpu_ooo` sets 1 |
 
@@ -80,6 +83,15 @@ slot 2's entry early. All of them are gated by `i_backend_recovery_hold`. Each
 station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
+
+The wrapper preserves the dispatcher's memory class and slot-1 allocation
+intent, including `FENCE` and `FENCE.I`. Each fence consumes a memory station
+entry and an issue slot, but no LQ or SQ entry. These instructions are complete
+at ROB allocation; the ROB serializer performs their store drain and
+instruction synchronization. `SFENCE.VMA` delivers its address and ASID
+operands through MEM_RS to the ROB.
+The shared and split dispatch tests check store draining, instruction sync,
+SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
 ## Flush coordination
 
@@ -118,9 +130,10 @@ signals and ROB head tag.
 
 `i_backend_recovery_hold` is not a flush. While it is high, the wrapper blocks
 dispatch into every station, blocks issue, and holds the FP dispatch buffer.
-A fatal memory error stops architectural retirement, front-end admission,
-and new memory requests from its latched flag, on the cycle after the
-failure. Its execution-only hold reaches the wrapper one clock later, keeping
+A fatal memory error stops architectural retirement and new data-side requests
+from its latched flag, on the cycle after the failure. Front-end admission
+stops through local fatal registers one clock later. The execution-only
+hold also reaches the wrapper one clock later, keeping
 the fatal flag out of the branch completion path; results produced in that
 interval cannot retire or launch new side effects.
 The early-recovery controller registers the combined execution hold on the
@@ -179,7 +192,7 @@ which the wrapper formal target checks. `o_tlb_invalidate` is the ROB's
 SFENCE.VMA window OR the CSR file's `i_csr_translation_flush_req`.
 
 Both CDB lanes are registered once after the arbiter. The ROB and stations
-receive the registered lanes; INT_RS and MEM_RS also receive early load
+receive the registered lanes; INT_RS, MEM_RS, and FP_RS also receive early load
 results as described below. The grants stay combinational, so an
 adapter can clear its holding register in the cycle it is granted. The
 wrapper also keeps copies of each lane's register for particular consumers
@@ -212,16 +225,18 @@ Slot 5 (`FU_FP_MUL`) carries the vector-config unit's results through its own
 registered adapter when `VECTOR` is set. The wrapper keeps a side record per ROB
 tag of each vector-config result (new `vtype`, `vl`, VLMAX, whether rs1 was
 x0) and, when that tag commits, presents the `vl`/`vtype` update to the CSR
-file on `o_vcfg_commit`. Slot 6 (`FU_FP_DIV`) carries the FP pipeline's adapter and cpu_ooo's test
-input, which the vector unit drives with its vector-to-scalar results (held
-until granted) and which is zero without the unit. The test input takes the
+file on `o_vcfg_commit`. Slot 6 (`FU_FP_DIV`) carries the FP pipeline's adapter
+and `cpu_ooo`'s test input, which the vector unit drives with its off-head
+vector-to-scalar results and ROB-head completions (held until granted) and
+which is zero without the unit. The test input takes the
 slot first: the arbiter sees it whenever it is valid, and the FP pipeline
 adapter's grant is slot 6's grant without it; slot 5's test input does the same without
 the unit.
 
 With refill off, a granted adapter always returns to idle.
 `REGISTER_OUTPUT=1` removes the same-cycle pass-through, adding a cycle to
-every DIV and FP result. The [adapter README](../fu_cdb_adapter/README.md)
+every DIV, FP engine/divider, and vector-config result (the FP pipeline adapter
+keeps `REGISTER_OUTPUT=0`). The [adapter README](../fu_cdb_adapter/README.md)
 describes each parameter.
 
 A pending ALU adapter receives no input; simulation asserts this for both
@@ -320,16 +335,23 @@ registered PMM on the CSR write edge, before a younger store can allocate.
 CSR serialization and full flushes prevent an early-address candidate from
 surviving a mode change.
 
-A store whose base is not ready becomes the slot's repair candidate. It waits
-for its base tag on the done-repair channels (1 through 6) or either CDB lane
-(lane 0 then lane 1), selects the matching base, adds the immediate with one
-adder per slot, and latches the repaired address into the slot's hold register.
-The held address emits on the next cycle that a fresh ready-base store does not
-take the slot's SQ port. A candidate is
-replaced by a newer unready store on the same slot (the old store then gets
-its address at MEM_RS issue), cancelled when MEM_RS issues the store (the
-issue delivers the address anyway), and cleared by any flush. Cancelling at
-issue also keeps a stale candidate from writing into a later store that
+A store whose base is not ready becomes the slot's repair candidate. Dispatch
+asks the ROB about its base, and the answer arrives on the slot's own
+done-repair channel (1 for slot 1, 4 for slot 2) in the next cycle. When the
+answer reports the base done, the match is registered with the store's ROB tag
+and immediate beside the channel's base, and the following cycle adds them the
+way a ready store's base and immediate are added: the address reaches the SQ
+two cycles after dispatch, even if a newer store has replaced the candidate in
+between. Otherwise the candidate watches both CDB lanes (lane 0 first), adds
+the matching value to its immediate, and latches the address with its ROB tag
+into the slot's hold register. A fresh ready-base store takes the slot's SQ
+port first, then the hold, then an own-answer address; an own-answer address
+that finds the port taken moves to the hold when the hold is free. A candidate
+is replaced by a newer unready store on the same slot (the old store then gets
+its address from its own answer or at MEM_RS issue), cancelled when MEM_RS
+issues the store (the issue delivers the address anyway), and cleared by any
+flush; MEM_RS issue also cancels a waiting hold with that ROB tag. Cancelling at
+issue keeps a stale candidate or hold from writing into a later store that
 reuses the ROB tag: a store cannot complete, and so its tag cannot be reused,
 before MEM_RS issues it.
 
@@ -490,7 +512,8 @@ This is safe because:
   the CDB is two lanes wide. The wrapper asserts that every injected packet is
   also broadcast in the same cycle.
 - The token is built from registered LQ state and ignores recovery. During
-  recovery INT_RS and MEM_RS accept no dispatch and select no entry for stage 2.
+  recovery INT_RS, MEM_RS, and FP_RS accept no dispatch and select no entry for
+  stage 2.
   A packet in stage 2 captured its operands earlier, so a token in a
   recovery cycle can only mark sources ready in surviving resident entries. A
   surviving consumer is older than the recovery point, so its producer load is
@@ -502,6 +525,48 @@ This is safe because:
   broadcast, and in-flight tags are unique. When the registered broadcast
   arrives a cycle later, the source is already ready or about to receive the
   same value, so the duplicate has no effect.
+
+## Back-to-back integer issue
+
+With `INT_B2B_WAKEUP=1` (the default), INT_RS wakes its entries from both of
+its stage-2 registers as well as from the CDB, and with `MEM_B2B_WAKEUP` and
+`MUL_B2B_WAKEUP` (also the defaults) MEM_RS and MUL_RS wake from the same two
+registers (see the
+[reservation station](../reservation_station/README.md#back-to-back-wakeup)).
+INT_RS exports one register copy of its lanes for each of the other two
+stations. The wrapper feeds each ALU shim's result to the three stations
+(`i_b2b_value` from `u_alu_shim`, `i_b2b_value_2` from `u_alu2_shim`). The
+shims compute from the stage-2 payload, so the forwarded word is the result
+that port's adapter takes when the unit accepts the packet, including a
+port-0 result that passes through the ALU2 adapter. A load, store or
+multiply can therefore issue and complete while port 0 still holds its
+producer behind a pending ALU adapter.
+
+The integer stage-2 lanes remain exported while FP work is active. The INT,
+MEM, and MUL stations use ordinary CDB wakeup until the FP station and its
+dispatch buffer, issued packet, engine, pipeline and result FIFO, and both
+result adapters have all been idle for 16 consecutive cycles. Any activity
+clears the saturating idle counter and closes the registered admission bit.
+Reset starts with admission enabled, so integer-only work does not
+wait through an initial idle interval. The `tomasulo_b2b_wakeup` regression
+checks CDB delivery while admission is closed, all 16 idle cycles, and
+consecutive dependent issue after admission reopens. INT_RS registers
+admitted-valid copies alongside raw producer validity using the next guard.
+The stations compare source tags against those copies, so the separate
+admission register does not feed their ready selection. Assertions compare
+the admitted exports with raw validity qualified by the reference guard.
+
+In simulation the wrapper checks, for every ROB tag, that each consumer of a
+producer, in any of the three stations, takes the same word, that the
+producer's ROB entry stays live, and that the producer's CDB broadcast
+carries that word, until the broadcast or a flush that removes the producer.
+
+## Memory issue selection
+
+MEM_RS selects the lowest-index ready entry. It enables `ONEHOT_INDEX_ISSUE=1`
+so the station exports a one-hot winner for each LQ pre-issue candidate; the
+LQ reduces the matching row directly and retains entry-zero fallback for an
+empty mask.
 
 ## Performance counters
 
@@ -523,7 +588,17 @@ top-level and cache counter blocks. See the
   `tomasulo_wrapper_split_rs` tests per-station dispatch as the CPU uses it.
   `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
   ports, operand capture, lane contention, stalls, recovery, and tag reuse
-  through retirement wraparound.
+  through retirement wraparound. `tomasulo_b2b_wakeup` covers back-to-back
+  integer issue: a five-operation chain on consecutive cycles, port 0 woken
+  by producers on either port, port 1 issuing the entry beside port 0's lane
+  wake, loads, stores and multiplies that issue the cycle after their
+  producers (a multiply on both lanes at once), a load that issues on the
+  result of a producer port 0 holds, and partial flushes in the cycle a
+  consumer would issue. It also checks CDB wakeup while FP work is pending,
+  the pipeline remains active after FP_RS empties, and early issue resumes.
+  Its memory-order case fills the SQ, reuses a low MEM row behind older
+  waiting loads, runs a partial flush, and checks that ready loads still issue
+  in index order.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,

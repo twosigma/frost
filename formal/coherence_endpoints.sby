@@ -24,20 +24,28 @@ request_equiv_wide_ptw equiv proof equiv_wide ptw
 request_equiv_cover equiv reach
 home_prove home proof
 home_cover home reach
+home_late_prove home proof late
+home_late_cover home reach late
 put_prove put proof
 put_cover put reach
+put_slot1_prove put put_slot1 proof
+put_slot1_cover put put_slot1 reach
 channel_prove channel proof
 channel_cover channel reach
 home_wide home proof wide
 home_pending_prove home proof pending
 home_pending_wide_prove home proof wide pending
 home_pending_cover home reach pending
-layout32 layout
-layout56 layout layout_wide
+layout32 layout layout_bmc
+layout32_cover layout layout_reach
+layout56 layout layout_wide layout_bmc
+layout56_cover layout layout_wide layout_reach
 
 [options]
-layout: mode bmc
-layout: depth 2
+layout_bmc: mode bmc
+layout_bmc: depth 10
+layout_reach: mode cover
+layout_reach: depth 10
 proof: mode prove
 proof: depth 12
 reach: mode cover
@@ -61,12 +69,14 @@ layout: hierarchy -top coherence_endpoints_test_harness
 layout: script free_undefined.ys
 layout: prep -top coherence_endpoints_test_harness
 wide: chparam -set ADDR_WIDTH 56 -set L2_NUM_MSHR 16 coherence_home_endpoint
+late: chparam -set D_DATA_LATE 1 coherence_home_endpoint
 request: hierarchy -top coherence_request_endpoint
 request: script free_undefined.ys
 request: prep -top coherence_request_endpoint
 home: hierarchy -top coherence_home_endpoint
 home: script free_undefined.ys
 home: prep -top coherence_home_endpoint
+put_slot1: chparam -set SLOT 1 coherence_put_endpoint
 put: hierarchy -top coherence_put_endpoint
 put: script free_undefined.ys
 put: prep -top coherence_put_endpoint
@@ -86,11 +96,14 @@ equiv: select -assert-count 3 t:$check r:FLAVOR=cover %i
 home_prove: select -assert-count 38 t:$check r:FLAVOR=assert %i
 home_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
 home_wide: select -assert-count 38 t:$check r:FLAVOR=assert %i
+home_late_prove: select -assert-count 39 t:$check r:FLAVOR=assert %i
+home_late_cover: select -assert-count 39 t:$check r:FLAVOR=assert %i
 home_prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
 home_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
-put_prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
-put_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+put: select -assert-count 2 t:$check r:FLAVOR=cover %i
 home_wide: select -assert-count 2 t:$check r:FLAVOR=cover %i
+home_late_prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
+home_late_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 put: select -assert-count 7 t:$check r:FLAVOR=assert %i
 channel_prove: select -assert-count 4 t:$check r:FLAVOR=assert %i
 channel_cover: select -assert-count 4 t:$check r:FLAVOR=assert %i
@@ -98,7 +111,7 @@ home_pending_prove: select -assert-count 4 t:$check r:FLAVOR=assert %i
 home_pending_wide_prove: select -assert-count 4 t:$check r:FLAVOR=assert %i
 home_pending_cover: select -assert-count 4 t:$check r:FLAVOR=assert %i
 layout: select -assert-count 112 t:$check r:FLAVOR=assert %i
-layout: select -assert-count 10 t:$check r:FLAVOR=cover %i
+layout: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_pkg.sv

@@ -3,6 +3,7 @@ bmc
 prove_order induction pdr
 prove_addresses induction pdr
 prove_buffer_source induction pdr
+prove_queue_sideband induction pdr
 prove_slot1_sources induction smt
 prove_slot2_sources induction smt
 prove_targets induction smt
@@ -10,6 +11,17 @@ cover covers
 cover_backing covers
 
 [options]
+bmc: timeout 240
+cover: timeout 180
+cover_backing: timeout 1260
+prove_addresses: timeout 120
+prove_buffer_source: timeout 1200
+prove_queue_sideband: timeout 1800
+prove_queue_sideband: aigsmt boolector
+prove_order: timeout 180
+prove_slot1_sources: timeout 660
+prove_slot2_sources: timeout 660
+prove_targets: timeout 120
 bmc: mode bmc
 bmc: depth 6
 # Replay an ABC counterexample with the SMT solver used by the source checks.
@@ -20,7 +32,6 @@ covers: mode cover
 cover: depth 9
 cover_backing: depth 521
 cover_backing: skip 513
-cover_backing: timeout 420
 cover_backing: vcd off
 
 [engines]
@@ -38,11 +49,12 @@ setattr -unset dont_touch *
 setattr -unset keep *
 setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
-# Keep fetch on a deterministic 2-wide self-loop at the boot address during
-# this witness so the full-size BTB can finish its 512 reset writes and emit a
-# slot-2 backing hit right after. All proofs retain arbitrary traffic.
+# Keep fetch on a deterministic 2-wide self-loop near the PhysAddrBits region
+# boundary during this witness so the full-size BTB can finish its 512 reset
+# writes and emit a slot-2 backing hit right after. All proofs retain arbitrary
+# traffic.
 cover_backing: cd if_prediction_walk_past_formal
-cover_backing: connect -set boot_addr_hw 0
+cover_backing: connect -set boot_addr_hw 63'h000000007ffffffc
 cover_backing: connect -set raw_stall 0
 cover_backing: connect -set raw_trap_taken 0
 cover_backing: connect -set raw_mret_taken 0
@@ -57,12 +69,12 @@ cover_backing: connect -set raw_pd_redirect_target_hw 0
 cover_backing: connect -set raw_instr_valid 1
 cover_backing: connect -set i_disable_branch_prediction 0
 cover_backing: connect -set i_fetch_trap_hold 0
-cover_backing: connect -set i_fetch_translation_active 0
+cover_backing: connect -set i_fetch_translation_active 1
 cover_backing: connect -set i_btb_invalidate 0
 cover_backing: connect -set i_fetch_priv_u 0
 cover_backing: connect -set i_fetch_asid 0
 cover_backing: connect -set provider_q 0
-cover_backing: connect -set served_word 0
+cover_backing: connect -set served_word 124'h00000000fffffff800000003ffffffe
 cover_backing: connect -set fetch_bank 0
 cover_backing: connect -set i_instr_fault0 0
 cover_backing: connect -set i_instr_fault0_page 0
@@ -75,7 +87,7 @@ cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_comp 0
 cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_call 0
 cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_ret 0
 cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_tgt_cached 0
-cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_target_hw 0
+cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_target_hw 63'h000000007ffffffc
 cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_w0 0
 cover_backing: connect -set u_if_stage.u_fetch_btb_2w.f_w1 0
 cover_backing: connect -set u_if_stage.u_immu.f_pa_valid 1
@@ -83,8 +95,8 @@ cover_backing: connect -set u_if_stage.u_immu.f_fault0 0
 cover_backing: connect -set u_if_stage.u_immu.f_fault0_page 0
 cover_backing: connect -set u_if_stage.u_immu.f_fault1 0
 cover_backing: connect -set u_if_stage.u_immu.f_fault1_page 0
-cover_backing: connect -set u_if_stage.u_immu.f_pa0 0
-cover_backing: connect -set u_if_stage.u_immu.f_pa1 4
+cover_backing: connect -set u_if_stage.u_immu.f_pa0 32'hfffffff8
+cover_backing: connect -set u_if_stage.u_immu.f_pa1 32'hfffffffc
 cover_backing: connect -set u_if_stage.u_immu.f_line_ok 0
 cover_backing: connect -set u_if_stage.u_immu.f_walk_req 0
 cover_backing: connect -set u_if_stage.u_immu.f_walk_vpn 0
@@ -106,40 +118,49 @@ cover_backing: cd ..
 prep -flatten -top if_prediction_walk_past_formal
 select -assert-count 29 t:$check r:FLAVOR=assert %i
 select -assert-count 1 t:$check r:FLAVOR=assume %i
-select -assert-count 5 t:$check r:FLAVOR=cover %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
 prove_order: select -set queue_inv c:p_queue_source_on_use c:p_queue_sideband
 prove_order: select -assert-count 2 @queue_inv t:$check %i r:FLAVOR=assert %i
 prove_order: chformal -assert2assume @queue_inv
 prove_order: select -set obligations c:contract.p_pair_control c:contract.p_pair_fault c:contract.p_pair_bubble c:contract.p_pd_restore c:contract.p_slot1_cond_clear
 prove_order: select -assert-count 5 @obligations t:$check %i r:FLAVOR=assert %i
+prove_addresses: select -set queue_source c:p_queue_source_on_use
+prove_addresses: select -assert-count 1 @queue_source t:$check %i r:FLAVOR=assert %i
+prove_addresses: chformal -assert2assume @queue_source
+prove_addresses: select -assert-count 2 t:$check r:FLAVOR=assume %i
 prove_addresses: select -set obligations c:contract.p_packet_step c:contract.p_backing_region c:contract.p_backing_by_size
 prove_addresses: select -assert-count 3 @obligations t:$check %i r:FLAVOR=assert %i
-# Prove that every occupied parcel-queue slot was written from a live window
-# with matching predecode sideband. The slot-1, slot-2, and order proofs assume
-# only these proven queue invariants.
+# Prove that occupied parcels were written and their head controls match.
+# Prove stored predecode sidebands independently. Slot and order checks reuse
+# these established invariants; the address check uses the queue-source invariant.
 prove_buffer_source: select -set obligations c:p_queue_source_on_use
 prove_buffer_source: select -assert-count 1 @obligations t:$check %i r:FLAVOR=assert %i
-prove_slot1_sources: select -set queue_source c:p_queue_source_on_use
-prove_slot1_sources: select -assert-count 1 @queue_source t:$check %i r:FLAVOR=assert %i
+prove_queue_sideband: select -assert-count 1 t:$check r:FLAVOR=assume %i
+prove_queue_sideband: select -set obligations c:p_queue_sideband
+prove_queue_sideband: select -assert-count 1 @obligations t:$check %i r:FLAVOR=assert %i
+prove_slot1_sources: select -set queue_source c:p_queue_source_on_use c:p_queue_sideband
+prove_slot1_sources: select -assert-count 2 @queue_source t:$check %i r:FLAVOR=assert %i
 prove_slot1_sources: chformal -assert2assume @queue_source
-prove_slot1_sources: select -assert-count 2 t:$check r:FLAVOR=assume %i
-prove_slot1_sources: select -set obligations c:p_queue_sideband c:contract.p_s1_expansion c:contract.p_s1_hot c:contract.p_s1_rs1 c:contract.p_s1_rs2
-prove_slot1_sources: select -assert-count 5 @obligations t:$check %i r:FLAVOR=assert %i
-prove_slot2_sources: select -set queue_source c:p_queue_source_on_use
-prove_slot2_sources: select -assert-count 1 @queue_source t:$check %i r:FLAVOR=assert %i
+prove_slot1_sources: select -assert-count 3 t:$check r:FLAVOR=assume %i
+prove_slot1_sources: select -set obligations c:contract.p_s1_expansion c:contract.p_s1_hot c:contract.p_s1_rs1 c:contract.p_s1_rs2
+prove_slot1_sources: select -assert-count 4 @obligations t:$check %i r:FLAVOR=assert %i
+prove_slot2_sources: select -set queue_source c:p_queue_source_on_use c:p_queue_sideband
+prove_slot2_sources: select -assert-count 2 @queue_source t:$check %i r:FLAVOR=assert %i
 prove_slot2_sources: chformal -assert2assume @queue_source
-prove_slot2_sources: select -assert-count 2 t:$check r:FLAVOR=assume %i
-prove_slot2_sources: select -set obligations c:p_queue_sideband c:contract.p_s2_size c:contract.p_s2_expansion c:contract.p_s2_branch c:contract.p_s2_hot c:contract.p_s2_rs1 c:contract.p_s2_rs2 c:contract.p_s2_rs1_hot
-prove_slot2_sources: select -assert-count 8 @obligations t:$check %i r:FLAVOR=assert %i
+prove_slot2_sources: select -assert-count 3 t:$check r:FLAVOR=assume %i
+prove_slot2_sources: select -set obligations c:contract.p_s2_size c:contract.p_s2_expansion c:contract.p_s2_branch c:contract.p_s2_hot c:contract.p_s2_rs1 c:contract.p_s2_rs2 c:contract.p_s2_rs1_hot
+prove_slot2_sources: select -assert-count 7 @obligations t:$check %i r:FLAVOR=assert %i
 prove_targets: select -set obligations c:contract.p_s1_native* c:contract.p_s2_native* c:contract.p_s1_compressed* c:contract.p_s2_compressed*
 prove_targets: select -assert-count 8 @obligations t:$check %i r:FLAVOR=assert %i
 induction: chformal -assert -remove t:$check r:FLAVOR=assert %i @obligations %d
 ~covers: chformal -cover -remove
 covers: chformal -assert -remove
-covers: select -set backing_hit c:contract.c_backing_hit
-covers: select -assert-count 1 @backing_hit t:$check %i r:FLAVOR=cover %i
+covers: select -set backing_hit c:contract.c_backing_hit c:c_backing_hit_near_region_boundary
+covers: select -assert-count 2 @backing_hit t:$check %i r:FLAVOR=cover %i
 cover: chformal -cover -remove @backing_hit
 cover_backing: chformal -cover -remove t:$check r:FLAVOR=cover %i @backing_hit %d
+cover_backing: memory_map -keepdc
+cover_backing: opt -keepdc
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pm_mode_select_bmc_ddr36]": {
+    "seconds": 4.75,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 254881792,
+    "observations": [
+      {
+        "seconds": 1.81,
+        "source": "ci-46098319719"
+      }
+    ]
+  }
+}

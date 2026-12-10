@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_bimodal_promote_cover]": {
+    "seconds": 196.08,
+    "source": "local-insertion-sampling"
+  }
+}

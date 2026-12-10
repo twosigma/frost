@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_lmul_legality_equiv_cover]": {
+    "seconds": 4.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 3.883,
+        "source": "local-vector-retirement"
+      },
+      {
+        "seconds": 2.07,
+        "source": "ci-46807564232"
+      }
+    ]
+  }
+}

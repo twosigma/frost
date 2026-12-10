@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_onehot_raw_vector_bmc]": {
+    "seconds": 13.25,
+    "source": "local-issue-repair"
+  }
+}

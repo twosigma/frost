@@ -17,7 +17,8 @@
 Each bug must fail a named safety property with a trace: a table that
 ignores invalidation, a page-1 hit read through the entry it was looked up in
 (which the page-0 fill may have replaced) instead of its copy, and a page-1
-hit taken before the canonicality check.
+hit taken before the canonicality check, and a stale verdict retained across
+a held run after invalidation.
 """
 
 from collections import deque
@@ -30,10 +31,21 @@ from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 RTL = "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
-TIMEOUT_S = 420
+MUTATION_TIMEOUT_S = 300
+TIMEOUT_S = MUTATION_TIMEOUT_S
 
 # bug: (task, RTL text, replacement, SBY edits, property that must fail)
 BUGS = {
+    "stale_hold": (
+        "reuse_rules_prove",
+        "end else if (i_tlb_invalidate && translate_q && run_q &&",
+        "end else if (i_tlb_invalidate && !midrun_mismatch_hold && translate_q && run_q &&",
+        {
+            "reuse_rules_prove: mode prove": "reuse_rules_prove: mode bmc",
+            "reuse_rules_prove: depth 2": "reuse_rules_prove: depth 3",
+        },
+        "p_stale_mark",
+    ),
     "invalidation_ignored": (
         "reuse_rules_prove",
         "  assign kill = i_clear || i_invalidate;",

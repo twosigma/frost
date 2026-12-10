@@ -28,6 +28,9 @@ from memory. The refill events take the `fill` and `fill_prefetch` fields of
 `fill_prefetch` at bit 16. The three instances and the eight write-event
 bits form a 62-bit hierarchy; the fetch-stall bit makes the CPU bus 63 bits.
 Privilege filtering uses the mode when the CSR logic samples these pulses.
+With `PERF_COUNTERS=1`, every HPM counter also counts any single-pulse
+profiling event, selected by code `0x100 + index` (see
+[Profiling events on the HPM counters](#profiling-events-on-the-hpm-counters)).
 Linux `perf` accesses
 them through the OpenSBI PMU mapping; the [Linux counter guide](../../../../../../linux/README.md#counters-and-mcounteren)
 describes their event selectors, enables and user aliases. The custom
@@ -46,19 +49,18 @@ ignore writes, and writes to the read-only ones still trap. The C library then
 sees no counters, every delta is 0, and reports print
 `Profiling counters: absent`.
 
-Taking a snapshot runs code before the timed region, which can change
-predictor state, so compare scores only between runs built with the same
-setting.
+Snapshot capture and counter reads can change predictor state, so compare
+scores only between runs built with the same setting and snapshot placement.
 
 ## CSR interface
 
 | CSR | Address | Access | Purpose |
 |-----|---------|--------|---------|
-| `mperfsel` | `0x7C0` | RW | Global counter index to read (0–133) |
+| `mperfsel` | `0x7C0` | RW | Global counter index to read (0–140) |
 | `mperfctl` | `0x7C1` | W | Bit 0 = take a snapshot; bit 1 = read the preceding cache snapshot (reads as 0) |
 | `mperfdata` | `0xFC0` | R | Selected counter, low 32 bits |
 | `mperfdatah` | `0xFC1` | R | Selected counter, high 32 bits |
-| `mperfcount` | `0xFC2` | R | Number of counters (134; 0 without `PERF_COUNTERS`) |
+| `mperfcount` | `0xFC2` | R | Number of counters (141; 0 without `PERF_COUNTERS`) |
 
 Every counter is 64 bits wide and free-running, and only reset clears it.
 Each cycle a counter adds 0 or 1, except a `sum` counter, which adds a value
@@ -78,7 +80,7 @@ Reads return a snapshot, never a live value, so take a snapshot first:
 The cache block also keeps the snapshot before the current one: each capture
 moves the cache block's current snapshot into a preceding bank. Every
 `mperfctl` write sets the bank select from bit 1, and a read leaves it
-unchanged. While it is set, indices 106–133 read the preceding bank; indices
+unchanged. While it is set, indices 106–140 read the preceding bank; indices
 0–105 are unaffected. Bit 1 alone does not take a snapshot. Software can
 therefore snapshot both ends of a timed region and read both sets of cache
 counters afterward.
@@ -95,7 +97,7 @@ and `mperfdatah` (`UsePerfCsrHalf`). The pick must use the raw commit address
 that the commit bus registers on the same edge; any other copy of the address
 returns the wrong half.
 
-The counters decode only the low 8 bits of `mperfsel`: indices 134–255 read 0,
+The counters decode only the low 8 bits of `mperfsel`: indices 141–255 read 0,
 and larger values wrap.
 
 ## Numbering contract
@@ -106,7 +108,7 @@ The global index space is three blocks placed end to end:
 |-------|----------------|------------|-------------|
 | Top level | 0–41, `[0, PerfTopCounterCount)` | `perf_counter_aggregator.sv` | Same as global |
 | Back end (wrapper) | 42–105, `[PerfWrapperBase, PerfCacheBase)` | `tomasulo_perf_counters.sv` | Global − 42 |
-| Cache | 106–133, `[PerfCacheBase, PerfCounterCount)` | `perf_counter_aggregator.sv` | Global − 106 |
+| Cache | 106–140, `[PerfCacheBase, PerfCounterCount)` | `perf_counter_aggregator.sv` | Global − 106 |
 
 `PerfWrapperBase = PerfTopCounterCount` = 42 and
 `PerfCacheBase = PerfTopCounterCount + PerfWrapperCounterCount` = 106.
@@ -134,6 +136,8 @@ and must change together:
    by global index, and `LOAD_WAIT_INDICES`, the load window's indices)
 7. `fpga/debug/cache_counters.tcl` (the first cache index and the load window's
    indices)
+8. `perf-modeling/tools/capture_results.py` (the capture's required counter
+   count), and the CSR/debug cocotb checks that select the final index
 
 ## Counter reference
 
@@ -216,11 +220,8 @@ same-cycle alignment with other counters shifts.
 | 40 | `MEM_RS_TWO_READY_ONE_ISSUED` | cycle | MEM_RS issued while two or more entries had all operands ready, so its single issue port was the limit (registered in the RS, one cycle late) |
 | 41 | `CDB_OVERSUBSCRIBED` | cycle | Three or more FU completions requested the two-lane CDB, so at least one had to wait (registered in the wrapper, one cycle late) |
 
-The IF 2-wide rate is 24 / 23. Counters 25–30 are mutually exclusive. Their
-sum equals the 1-wide handoffs (23 − 24), except for handoffs held 1-wide by a
-pending slot-1 prediction (such as a released predecessor whose slot-2 branch,
-compressed or 32-bit at an odd halfword, waits for its own slot-1 handoff),
-which go uncounted.
+The IF 2-wide rate is 24 / 23. Counters 25–30 are mutually exclusive and
+partition the 1-wide handoffs, so their sum equals `23 − 24`.
 
 The dispatch 2-wide rate is 32 / 0, and the number of instructions
 dispatched is 0 + 32.
@@ -368,7 +369,7 @@ and done, and they partition the hazard-blocked gap:
 | 104 | 62 | (reserved) | n/a | Reads 0 |
 | 105 | 63 | `HEAD_LOAD_BBS_CAPTURE_GAP` | cycle | `HEAD_LOAD_BB_STAGING`, and staging is free: the head load has not been captured yet (a selector or capture-recycle bubble) |
 
-### Cache hierarchy 106–133: cache traffic, fetch stalls, miss occupancy, concurrency, L2 write costs
+### Cache hierarchy 106–140: cache traffic, fetch stalls, miss occupancy, concurrency, L2 write costs
 
 L1I events come from `frost_cache`, L1D events from `coherence_l1d`, and L2
 events and write costs from `coherence_home`. The fetch-miss stall comes from
@@ -406,6 +407,13 @@ increment register. Totals and snapshot deltas are unaffected.
 | 131 | 25 | `L2_WRITE_FILL_CYCLES_SUM` | sum | The number of L2 fills held by those DMA write misses this cycle (a subset of 120) |
 | 132 | 26 | `L2_WRITE_READ_WAIT` | event | Not implemented by the L2 coherence home; reads 0 |
 | 133 | 27 | `L2_WRITE_READ_WAIT_CYCLES` | cycle | Not implemented by the L2 coherence home; reads 0 |
+| 134 | 28 | `L2_WB_SENT_CYCLES_SUM` | sum | Slots waiting for a memory write response (`wb_sent_q`); divide by 117 for mean response cycles |
+| 135 | 29 | `L2_WB_VALID_CYCLES_SUM` | sum | Valid writeback slots, including recall and detach |
+| 136 | 30 | `L2_WB_FROZEN_CYCLES_SUM` | sum | Frozen dirty victims awaiting write completion |
+| 137 | 31 | `L2_WB_ALLOC` | event | A fill reserves a writeback slot |
+| 138 | 32 | `L2_PREFETCH_DECLINED_WB` | event | A prefetch miss with `!decision_blocked` finds a valid victim and fewer than two free slots |
+| 139 | 33 | `L2_PREFETCH_PAUSE_CYCLES` | cycle | The registered prefetch pause is asserted |
+| 140 | 34 | `L2_DMA_ACCEPTED` | event | A source-2 coherent DMA read/write is accepted at the home D port; excludes the hart's source-0 line client |
 
 Access accounting is an exact partition:
 
@@ -478,6 +486,62 @@ invalidate L1I without a full L1D writeback.
 
 With `ENABLE_CACHED_TIER=0`, all cache counters read 0.
 
+## Profiling events on the HPM counters
+
+With `PERF_COUNTERS=1`, each of `mhpmevent3`-`mhpmevent10` also selects a
+profiling event: an event field (bits 55:0) of `0x100 + Idx`, with `Idx` from
+the counter reference below, makes that HPM counter count the event, so Linux
+`perf` and any other Zihpm user can count it. The counter keeps its Sscofpmf
+behaviour: `mcountinhibit`, MINH/SINH/UINH filtering, overflow and LCOFI. The
+fixed events and selectors 3-10 and 16-21 keep their meaning, and any counter
+can take any selectable code, so up to eight profiling events count at once.
+
+Only events that add 0 or 1 per cycle are selectable
+(`riscv_pkg::PerfHpmEventSelectable`, 107 of the 141 indices). These stay
+`mperf`-only, and their codes select zero like any other unsupported value
+(the event field reads 0 and the counter does not count):
+
+| Idx | Why |
+|-----|-----|
+| 12, 13, 50, 51, 61, 62, 74, 75, 89, 91, 104 | Reserved (read 0) |
+| 67-73, 119, 120, 131 | Occupancy and miss-cycle sums, which add a count per cycle |
+| 110, 111, 122 | L1D access, hit and hit-under-miss, which add up to 3 per cycle |
+| 123, 132, 133 | Not implemented (always 0) |
+| 134-140 | L2 write-back and DMA counters: not routed to the HPM counters |
+
+Frequently used codes:
+
+| Code | Idx | Event |
+|------|-----|-------|
+| `0x100` | 0 | `DISPATCH_FIRE` (slot-1 dispatches) |
+| `0x101` | 1 | `DISPATCH_STALL` (perf `stalled-cycles-backend`) |
+| `0x102` | 2 | `FRONTEND_BUBBLE` (perf `stalled-cycles-frontend`) |
+| `0x111` | 17 | `NO_RETIRE_NOT_EMPTY` |
+| `0x112` | 18 | `ROB_EMPTY` |
+| `0x117`, `0x118` | 23, 24 | `IF_DELIVER1`, `IF_DELIVER2` (IF 2-wide rate) |
+| `0x120` | 32 | `DISPATCH_FIRE_2` (slot-2 dispatches) |
+| `0x12a` | 42 | `HEAD_WAIT_TOTAL` (ROB head waiting) |
+| `0x12e` | 46 | `HEAD_WAIT_MEM_LOAD` |
+| `0x142` | 66 | `LQ_MEM_READ_FIRE` |
+| `0x14c` | 76 | `LQ_L0_HIT` |
+| `0x152` | 82 | `COMMIT_2_OPPORTUNITY` |
+| `0x16a`, `0x16b`, `0x16c` | 106-108 | `L1I_ACCESS`, `L1I_HIT`, `L1I_MISS` (perf `L1-icache-loads`) |
+| `0x170` | 112 | `L1D_MISS` |
+| `0x172`, `0x173`, `0x174` | 114-116 | `L2_ACCESS`, `L2_HIT`, `L2_MISS` (perf `LLC-loads`) |
+| `0x176` | 118 | `L1I_FETCH_MISS_STALL` |
+
+Each HPM counter has a one-bit event multiplexer in the aggregator, indexed
+by its stored `Idx`, that picks bit 0 of the profiling counter's registered
+increment and registers the result; `csr_file` samples that pulse like any
+other HPM event. An HPM counter therefore sees each event two cycles after the
+profiling counter does, every selectable event alike, and region totals
+agree. The privilege filter uses the hart's mode when `csr_file` samples the
+pulse, which is two to four cycles after the event, so an event just before a
+privilege change can count in the later mode. Without `PERF_COUNTERS`, these
+codes read 0 and count nothing, and nothing traps. `hpm_perf_event_test`
+checks the HPM deltas against the snapshot deltas with and without the
+counters.
+
 ## Using the counters from software
 
 `sw/lib/include/tomasulo_profile.h` wraps the CSR protocol;
@@ -511,10 +575,13 @@ garbage value that later gets used as the cache-counter array address.
 
 `tomasulo_profile_take_snapshot()` writes 1 to `mperfctl`, records
 `rdcycle64()` and `rdinstret64()`, then reads indices 0–105 through `mperfsel`,
-`mperfdata`, and `mperfdatah`.
+`mperfdata`, and `mperfdatah`. These timestamps precede the counter-array
+zeroing and read loop. For kernel-only cycles, take separate cycle readings
+after the starting snapshot and before the ending snapshot, as `ddr_bench`
+does. Its instruction and profiling-counter deltas still span the snapshots.
 
 `tomasulo_profile_read_cache_pair()` reads the current (end) and preceding
-(start) cache snapshots into the two bound 28-entry arrays. It reads only the
+(start) cache snapshots into the two bound 35-entry arrays. It reads only the
 counters `mperfcount` reports and zeroes the rest, and the report prints "n/a"
 for counters that do not exist. Call it after the end snapshot and before the
 next one, which advances both cache banks.
@@ -522,7 +589,10 @@ next one, which advances both cache banks.
 `tomasulo_profile_delta(&start, &stop, idx)` returns one counter's delta,
 indexed by the `TOMASULO_PERF_*` enum.
 
-Software below M-mode, Linux among it, cannot read the counters. Over JTAG,
+Software below M-mode cannot read the `mperf*` CSRs; Linux counts the
+selectable events through the HPM counters instead (see
+[Profiling events on the HPM counters](#profiling-events-on-the-hpm-counters)).
+Over JTAG,
 [`fpga/debug/cache_counters.py`](../../../../../../fpga/debug/cache_counters.py)
 takes snapshots through the debug module around a command or wait. The cache
 window reads the current and preceding cache banks and prints the deltas

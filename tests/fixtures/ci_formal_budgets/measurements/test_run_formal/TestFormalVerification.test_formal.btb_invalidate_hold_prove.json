@@ -1,0 +1,24 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_prove]": {
+    "seconds": 7.2,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 255242240,
+    "observations": [
+      {
+        "seconds": 1.62,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 7.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 257929216,
+        "as_run_allowance_seconds": 2400,
+        "run": "v1-formal-001"
+      },
+      {
+        "seconds": 1.818,
+        "source": "local-complete-fetch-windows-composed"
+      }
+    ]
+  }
+}

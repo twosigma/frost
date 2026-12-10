@@ -26,6 +26,7 @@ selector: hierarchy -top reservation_station
 # All readiness states, with arbitrary RAM outputs and no environment assumptions.
 selector: delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread
 selector: script free_undefined.ys
+selector: setattr -unset init reservation_station/w:stage2_op reservation_station/w:stage2_branch_op reservation_station/w:gen_issue2.stage2b_op reservation_station/w:gen_issue2.stage2b_branch_op
 selector: setundef -undriven -anyseq
 selector: delete -port reservation_station/o:*
 selector: opt
@@ -35,7 +36,8 @@ selector: select -assert-none a:init
 # winner, and the pre-issue tag identity.
 selector: select -assert-count 5 t:$check r:FLAVOR=assert %i
 
-# Compare a full-width RAM against grouped payload RAMs and opcode registers.
+# Compare a full-width RAM against grouped payload RAMs, opcode registers,
+# and a single-bit register copy used by the load-class look-ahead.
 # An arbitrary constant watched address proves equality at every address for
 # all time; reads do not change state, so changing read addresses is covered.
 # Write data, enables and addresses are free, including port collisions.
@@ -47,7 +49,7 @@ ram: prep -top rs_primary_payload_equiv -flatten
 ram: memory_map
 ram: techmap
 ram: opt
-ram: select -assert-count 1 t:$check r:FLAVOR=assert %i
+ram: select -assert-count 2 t:$check r:FLAVOR=assert %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 

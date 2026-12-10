@@ -1,0 +1,54 @@
+[tasks]
+alu_prove alu prove
+alu_cover alu cover
+alu_hint_prove alu_hint prove
+alu_hint_cover alu_hint cover
+mul_prove mul prove
+mul_cover mul cover
+mul_direct_prove mul_direct prove
+mul_direct_cover mul_direct cover
+mul_full_prove mul_full prove
+mul_full_cover mul_full cover
+mul_direct_full_prove mul_direct_full prove
+mul_direct_full_cover mul_direct_full cover
+
+[options]
+prove: mode prove
+prove: depth 16
+cover: mode cover
+cover: depth 32
+timeout 120
+mul_prove: timeout 180
+mul_cover: timeout 180
+
+[engines]
+prove: abc pdr
+cover: smtbmc boolector
+
+[script]
+alu: read_slang --single-unit --top zkt_scalar_formal -GHINT=0 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+alu_hint: read_slang --single-unit --top zkt_scalar_formal -GHINT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul_direct: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GDIRECT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul_full: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GSHORT=0 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul_direct_full: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GSHORT=0 -GDIRECT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+hierarchy -top zkt_scalar_formal
+script free_undefined.ys
+prep -top zkt_scalar_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+zkt_scalar_formal.sv
+free_undefined.ys

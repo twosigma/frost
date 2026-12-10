@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_atomic_cover]": {
+    "seconds": 135,
+    "source": "local-l1d-links"
+  }
+}

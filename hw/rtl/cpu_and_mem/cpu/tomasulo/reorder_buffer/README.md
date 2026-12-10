@@ -23,6 +23,14 @@ blocks.
 Head and tail pointers carry an extra wrap bit to tell full from empty.
 `dest_rf` selects the register file an entry writes.
 
+The external `o_empty` status is registered from the exact next occupancy,
+including accepted allocations, both retirement slots and recovery. It equals
+the current pointer comparison on every cycle after reset. The logic compares
+occupancy for each possible retirement width before selecting the result, so
+vector commit backpressure reads the register directly. The `rob_empty_status`
+proof checks this equality without an occupancy bound, and the full ROB proof
+and simulation assertion check it alongside the entry state.
+
 Multi-bit fields live in distributed RAM: PC, fall-through PC, destination
 register, checkpoint ID, head metadata, value, exception cause, FP flags,
 branch target, the CSR address, op, and write data, and the instruction
@@ -92,20 +100,28 @@ slot 2 only with slot 1 and never while `full_for_2` is set.
 
 ### Legality checks at allocation
 
+Scalar legality and the dispatch vector fault are reduced separately and joined
+at the allocation edge. The exception bit and cause still update together, with
+the existing CDB and replay priorities. `rob_alloc_legality` compares both slots
+against the original combined predicate with arbitrary allocation and CSR inputs.
+
 The ROB decides at allocation whether an instruction is illegal and records
 it as an exception with cause `ExcIllegalInstr`. The check covers privilege
 level, counter enables, `mstatus` TVM, TW, and TSR, S-mode `stimecmp` access
-without `menvcfg.STCE` or `mcounteren.TM`, Debug-only instructions and CSRs,
-unimplemented CSRs,
+without `menvcfg.STCE` or `mcounteren.TM`, AIA `mireg`/`sireg`/`stopei`
+legality, Smstateen gates for supervisor state-enable/environment/AIA CSRs,
+Debug-only instructions and CSRs, unimplemented CSRs,
 writes to read-only CSRs, FP use while `mstatus.FS` is Off, vector CSR
 accesses while `mstatus.VS` is Off (with `VECTOR=1`; without it the vector
-CSRs do not exist), and an FP
-instruction with the dynamic rounding mode (rm = 111) while `frm` holds a
+CSRs do not exist), dispatch-time vector legality (`vec_illegal`, covering
+tracked `vtype` and nonzero `vstart`), and an FP
+instruction with dynamic rounding while `frm` holds a
 reserved value (5 to 7), which traps like the reserved static modes do.
 Dispatch marks such an instruction with the request's `fp_dyn_rm` bit: an F/D
-instruction whose funct3 is 111. That funct3 is always an rm field set to
-dynamic, since every F/D instruction without an rm field has a funct3 of 011
-or less.
+instruction whose `funct3` is `111`, or (with `VECTOR=1`) any vector FP
+instruction (`OPC_OP_V` with `is_fp_instruction`). For F/D instructions,
+`funct3` `111` is always an `rm` field set to dynamic, since every legal F/D
+instruction without an `rm` field has a `funct3` of `101` or less.
 
 Deciding at allocation is exact because that state cannot change under a
 live entry: every CSR instruction keeps younger instructions out of dispatch
@@ -135,7 +151,7 @@ either CDB lane; the two lanes always carry different tags. The others:
 | JAL | At allocation: ID computes its link address and target |
 | JALR, conditional branch | On its branch update |
 | FENCE, FENCE.I, SFENCE.VMA, WFI, xRET | At allocation; the serializer handles them at the head |
-| Store other than SC | When it issues without a fault, on a direct store-completion port instead of the CDB |
+| Cached store, buffered Normal write-through store, or Zicbom (and uncached stores when `MEM_RESPONSE_ERRORS=0`), other than SC | When it issues without a fault, on a direct store-completion port instead of the CDB (with `MEM_RESPONSE_ERRORS=1`, precise Device and strict uncached stores complete on the MEM CDB slot after their write response) |
 
 Allocation writes the link address into the value field of every branch and
 jump, so JAL and JALR hold their register result from the start. It also
@@ -181,8 +197,8 @@ during a debugger single step, so exactly one instruction retires before the
 halt, and the Tomasulo wrapper does it while the ALU adapter holds head+1's
 result. Slot 2 has no serializer, trap, or redirect path, so the gate keeps on
 slot 1 anything that needs one: CSRs, FENCE, FENCE.I, SFENCE.VMA, WFI, xRETs,
-AMO, LR, SC, exceptions, a mispredicted branch at the head, and a
-mispredicted or early-recovered branch at head+1.
+AMO, LR, SC, vector instructions, exceptions, a mispredicted branch at the
+head, and a mispredicted or early-recovered branch at head+1.
 
 Slot 2 carries the register write, store commit, and RAT clear, plus branch
 and checkpoint fields for a correctly predicted branch; its strobe
@@ -211,11 +227,12 @@ acts in the retirement cycle, on the combinational buses and the strobes
 `o_commit_correct_branch_2_raw`.
 
 The registered bus also drives `instret`, through cpu_ooo's `commit_actions`.
-A full flush masks that bus a cycle after it is raised, so three retirements
-never reach it, and cpu_ooo counts them separately: an xRET, which never
+A full flush masks that bus a cycle after it is raised, so four retirements
+never reach it, and `cpu_ooo` counts them separately: an xRET, which never
 commits; a FENCE.I or SFENCE.VMA, whose own flush masks its registered
-commit; and a WFI that a halt or interrupt takes over at the head, where the
-take saves the PC after the WFI.
+commit; a WFI that a halt or interrupt takes over at the head, where the
+take saves the PC after the WFI; and a misaligned load or store completed by
+the misaligned-access engine (`ma_done`).
 
 ### Early-recovered branches
 
@@ -327,8 +344,11 @@ signal a cycle later, requests the flush:
 
 The extra cycle lets the CSR write land before the flush, and cpu_ooo stalls
 the trap unit from the shadow cycle through the flush. The CSR file requests
-the TLB and page-table-walker invalidate itself: for every `satp` access, and
-for an `mstatus` write that changes MPRV, or changes MPP while MPRV is set.
+the page-table-walker and walk-cache invalidate itself for every `satp` access
+and for an `mstatus` write that changes MPRV (or changes MPP while MPRV is
+set); it also requests a full TLB flush on an MPRV (or MPP-under-MPRV) change
+or on a `satp` write that changes the root PPN under the same ASID, retaining
+ASID-tagged TLB entries on other `satp` accesses.
 SUM and MXR changes need no invalidate, because every TLB lookup applies them
 live. The ROB's broader classification decides only the drain and the flush.
 

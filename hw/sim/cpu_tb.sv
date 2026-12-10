@@ -60,7 +60,7 @@ module cpu_tb
   logic [3:0] i_slot2_start_valid_lo_by_provider_parity;
   logic i_instr_pc_metadata_served_high;
   logic i_instr_bank_sel_r;  // Fetch-word parity (pc_reg[2]) for the window
-  logic i_instr_valid;  // Fetch window valid (tie 1: fixed 1-cycle provider)
+  logic i_instr_valid;  // Fetch window valid (driven when paired or holding)
   logic [riscv_pkg::XLEN-3:0] i_served_word_low;
   logic [riscv_pkg::XLEN-3:0] i_served_last_word_low;
   logic [riscv_pkg::XLEN-3:0] i_served_prev_word_low;
@@ -75,9 +75,14 @@ module cpu_tb
   logic reset_to_cpu;  // Reset signal monitoring
 
   // Independent black-box 64-bit fetch provider: pairs two sequential 32-bit
-  // testbench words into one 64-bit window and holds an unclaimed window
-  // (driving i_instr_valid high until o_fetch_live_claim or a redirect)
-  // without reading any internal if_stage backpressure signals.
+  // testbench words into one 64-bit window, serves a 1-word short window at
+  // the last word of a 32-byte fetch line when o_fetch_need_word1 is low
+  // (matching if_stage's sequential realignment), and holds an unclaimed
+  // window (driving i_instr_valid high until o_fetch_live_claim or a
+  // redirect) without reading any internal if_stage backpressure signals.
+  // Must match if_stage::FETCH_LINE_BYTES.
+  localparam int unsigned FetchLineBytes = 32;
+  localparam int unsigned FetchLineOffsetBits = $clog2(FetchLineBytes);
   typedef enum logic [1:0] {
     TB_IDLE     = 2'd0,
     TB_HAVE_LO  = 2'd1,
@@ -89,7 +94,12 @@ module cpu_tb
   tb_fetch_state_e tb_eff_state;
   logic [riscv_pkg::XLEN-1:0] tb_req_pc_q;
   logic [riscv_pkg::XLEN-1:0] tb_next_pc_q;
+  logic [riscv_pkg::XLEN-1:0] tb_claim_next_pc;
   logic tb_use_next_pc_q;
+  logic tb_short_q;
+  logic tb_next_need_word1_q;
+  logic tb_idle_need_word1;
+  logic tb_idle_short;
   logic [riscv_pkg::XLEN-1:0] tb_idle_pc;
   logic [31:0] tb_buf_lo_q;
   logic [31:0] tb_buf_hi_q;
@@ -97,6 +107,11 @@ module cpu_tb
   logic tb_bank_sel_q;  // parity (PC[2]) of the fetched address
   logic tb_retarget;
   riscv_pkg::fetch_verdict_t tb_idle_verdict;
+
+  // Fetch handshake ports connecting this black-box provider to cpu_ooo.
+  logic o_fetch_live_claim;
+  logic o_fetch_need_word1;
+  logic i_instr_word1_ready;
 
   // Ports below are unused by this instruction-feed testbench but must exist as
   // local signals so the wildcard (.*) connection to cpu_ooo resolves.
@@ -108,7 +123,6 @@ module cpu_tb
   logic o_mmio_uart_rx_ready_pulse;
   logic o_pipeline_stall;
   logic o_fetch_replay_consume;
-  logic o_fetch_live_claim;
   // FENCE.I cache-sync handshake (no I-cache here; completed immediately below)
   logic o_fence_i_sync_req;
   logic i_fence_i_sync_done;
@@ -141,6 +155,7 @@ module cpu_tb
   logic o_fetch_line_after_ok;
   logic o_fetch_redirect;  // low-presenter stale-request retarget
   logic o_fetch_cached_retarget;  // cached-provider architectural/epoch retarget
+  logic o_fetch_xret_retarget;  // cached-provider xRET arm-1 retarget
   logic i_instr_fault0;
   logic i_instr_fault0_page;
   logic i_instr_fault1;
@@ -219,8 +234,8 @@ module cpu_tb
   assign i_mtime = i_mtime_reg;
 
   // Track window pairing and hold unclaimed windows using only cpu_ooo's
-  // public fetch interface (o_pc, o_fetch_redirect, o_fetch_live_claim) and
-  // pipeline_ctrl.{reset,flush,stall}.
+  // public fetch interface (o_pc, o_fetch_redirect, o_fetch_live_claim,
+  // o_fetch_need_word1) and pipeline_ctrl.{reset,flush,stall}.
   logic tb_flush;
   assign tb_flush = i_rst || device_under_test.pipeline_ctrl.reset ||
                     device_under_test.pipeline_ctrl.flush;
@@ -228,6 +243,15 @@ module cpu_tb
   assign tb_eff_state = tb_retarget ? TB_IDLE : tb_state_q;
   assign tb_idle_pc = (!tb_retarget && tb_use_next_pc_q) ? tb_next_pc_q : cpu_o_pc;
   assign tb_idle_verdict = riscv_pkg::fetch_verdict(tb_idle_pc);
+  assign tb_idle_need_word1 = (tb_idle_pc == cpu_o_pc) ? o_fetch_need_word1 :
+                              (!tb_retarget && tb_use_next_pc_q) ? tb_next_need_word1_q : 1'b0;
+  assign tb_idle_short = (&tb_idle_pc[FetchLineOffsetBits-1:2]) && !tb_idle_need_word1;
+  assign tb_claim_next_pc = {
+    tb_req_pc_q[riscv_pkg::XLEN-1:2] +
+        (riscv_pkg::XLEN - 2)'(((tb_eff_state == TB_HOLD_WIN) && tb_short_q) ? 1 : 2),
+    2'b00
+  };
+  assign i_instr_word1_ready = !((tb_eff_state == TB_HOLD_WIN) && tb_short_q);
 
   // Expose the exact PC of the word currently being fed by the testbench.
   assign o_pc = (tb_eff_state == TB_HAVE_LO) ?
@@ -237,8 +261,10 @@ module cpu_tb
   always_ff @(posedge i_clk) begin
     pipeline_stall_from_cpu <= device_under_test.pipeline_ctrl.stall;
     if (tb_flush) begin
-      tb_state_q       <= TB_IDLE;
-      tb_use_next_pc_q <= 1'b0;
+      tb_state_q           <= TB_IDLE;
+      tb_use_next_pc_q     <= 1'b0;
+      tb_short_q           <= 1'b0;
+      tb_next_need_word1_q <= 1'b0;
     end else begin
       unique case (tb_eff_state)
         TB_IDLE: begin
@@ -251,19 +277,29 @@ module cpu_tb
             tb_bank_sel_q <= tb_idle_pc[2];
             tb_fault0_q <= (tb_idle_pc == cpu_o_pc) ? o_fetch_fault0 : tb_idle_verdict.bare_fault0;
             tb_fault0_page_q <= (tb_idle_pc == cpu_o_pc) ? o_fetch_fault0_page : 1'b0;
-            tb_fault1_q <= (tb_idle_pc == cpu_o_pc) ? o_fetch_fault1 : tb_idle_verdict.bare_fault1;
-            tb_fault1_page_q <= (tb_idle_pc == cpu_o_pc) ? o_fetch_fault1_page : 1'b0;
-            tb_state_q <= TB_HAVE_LO;
+            tb_fault1_q <= tb_idle_short ? 1'b0 :
+                ((tb_idle_pc == cpu_o_pc) ? o_fetch_fault1 : tb_idle_verdict.bare_fault1);
+            tb_fault1_page_q <= tb_idle_short ? 1'b0 :
+                ((tb_idle_pc == cpu_o_pc) ? o_fetch_fault1_page : 1'b0);
+            tb_short_q <= tb_idle_short;
+            if (tb_idle_short) begin
+              tb_buf_hi_q <= 32'h0000_0013;
+              tb_state_q  <= TB_HOLD_WIN;
+            end else begin
+              tb_state_q <= TB_HAVE_LO;
+            end
           end else begin
             tb_state_q <= TB_IDLE;
+            tb_short_q <= 1'b0;
           end
         end
         TB_HAVE_LO: begin
           if (!device_under_test.pipeline_ctrl.stall) begin
             if (o_fetch_live_claim) begin
               tb_state_q <= TB_IDLE;
-              tb_next_pc_q <= {tb_req_pc_q[riscv_pkg::XLEN-1:2] + (riscv_pkg::XLEN - 2)'(2), 2'b00};
+              tb_next_pc_q <= tb_claim_next_pc;
               tb_use_next_pc_q <= 1'b1;
+              tb_next_need_word1_q <= (tb_claim_next_pc == cpu_o_pc) ? o_fetch_need_word1 : 1'b0;
             end else begin
               tb_buf_hi_q <= instruction_from_testbench;
               tb_state_q  <= TB_HOLD_WIN;
@@ -273,13 +309,17 @@ module cpu_tb
         TB_HOLD_WIN: begin
           if (o_fetch_live_claim) begin
             tb_state_q <= TB_IDLE;
-            tb_next_pc_q <= {tb_req_pc_q[riscv_pkg::XLEN-1:2] + (riscv_pkg::XLEN - 2)'(2), 2'b00};
+            tb_next_pc_q <= tb_claim_next_pc;
             tb_use_next_pc_q <= 1'b1;
+            tb_next_need_word1_q <= (tb_claim_next_pc == cpu_o_pc) ? o_fetch_need_word1 : 1'b0;
+            tb_short_q <= 1'b0;
           end
         end
         default: begin
-          tb_state_q       <= TB_IDLE;
-          tb_use_next_pc_q <= 1'b0;
+          tb_state_q           <= TB_IDLE;
+          tb_use_next_pc_q     <= 1'b0;
+          tb_short_q           <= 1'b0;
+          tb_next_need_word1_q <= 1'b0;
         end
       endcase
     end
