@@ -1953,16 +1953,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 290
             pytest_filter: '(coherence_store_boundary and bmc_amo_other_home_id)'
+          - shard: Coherence L1D 3c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 215
+            pytest_filter: '(coh_l1d_multi_store_bmc) or (test_coherence_l1d_path_mutations)'
           - shard: Coherence L1D 1c
             workers: 1
             budget_convention: measured
             timeout_minutes: 290
             pytest_filter: '(coh_l1d_control_paths_bmc)'
-          - shard: Coherence L1D 3c
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 210
-            pytest_filter: '(coh_l1d_multi_store_bmc) or (test_coherence_l1d_path_mutations)'
           - shard: Tomasulo and ROB 2
             workers: 1
             budget_convention: measured

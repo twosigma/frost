@@ -919,12 +919,13 @@ selections. `tests/test_coherence_l1d_path_mutations.py` plants two bugs, and
 each must fail `p_route_path_request` with a counterexample both in
 `s1_path_prove` and in `s1_controller_prove`, which assumes the path facts.
 Letting LR and AMO reads raise the hit-path request fails both stages' base
-cases at step 3 (61 and 59 seconds). Letting the response port free the slot
-of a request kept through a non-read lookup first fails at step 8, past the
-four-step base case, so that case runs each stage's own premises and targets
-as a twelve-step bounded check (130 and 118 seconds). Both bugs also fail the
-home composition's `path_prove` and `prove`, whose base cases end at step 2:
-the first in six-step bounded checks (58 and 61 seconds), the second in
+cases at step 3 (61 and 59 seconds; 94 and 97 in an earlier run, which the
+records keep). Letting the response port free the slot of a request kept
+through a non-read lookup first fails at step 8, past the four-step base case,
+so that case runs each stage's own premises and targets as a twelve-step
+bounded check (130 and 118 seconds). Both bugs also fail the home
+composition's `path_prove` and `prove`, whose base cases end at step 2: the
+first in six-step bounded checks (58 and 61 seconds), the second in
 twelve-step ones at step 8 (108 and 129 seconds). Every case has a 900-second
 allowance.
 
