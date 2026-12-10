@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Fast checks that TestRIG requires completed, nonempty comparisons."""
+"""Fast checks for TestRIG startup isolation and completed, nonempty comparisons."""
 
 import importlib
 import io
@@ -77,6 +77,8 @@ def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         engine_running=False,
         engine_polls=0,
         stopped_running_engine=False,
+        start_frost=testrig.start_frost,
+        write_empty_images=testrig.write_empty_images,
     )
 
     class Process:
@@ -149,6 +151,93 @@ def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         )
     )
     return state
+
+
+@pytest.mark.parametrize("private", (False, True))
+@pytest.mark.parametrize("preparation", ("cached", "stale", "shared"))
+def test_images_survive_build_preparation(
+    private: bool,
+    preparation: str,
+    session: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Serial and worker images exist at launch even when preparation removes them."""
+    checkout = tmp_path / "tests"
+    checkout.mkdir()
+    monkeypatch.setattr(testrig, "TESTS_DIR", checkout)
+    if private:
+        work_dir = tmp_path / "worker"
+        monkeypatch.setenv("FROST_COCOTB_WORK_DIR", str(work_dir))
+    else:
+        work_dir = checkout
+        monkeypatch.delenv("FROST_COCOTB_WORK_DIR", raising=False)
+    work_dir.mkdir(exist_ok=True)
+    expected = {"sw.mem": "00000000\n", "sw64.mem": "0000000000000000\n"}
+    for name in expected:
+        (work_dir / name).write_text("stale image\n")
+    events = []
+
+    def clean_images() -> None:
+        events.append("clean")
+        for name in expected:
+            (work_dir / name).unlink(missing_ok=True)
+
+    def prepare_shared(environment: Any, directory: Path) -> bool:
+        events.append("prepare")
+        assert Path.cwd() == work_dir
+        if preparation == "shared":
+            clean_images()
+            return True
+        return False
+
+    runner = SimpleNamespace(
+        work_directory=work_dir,
+        setup_environment=lambda: {},
+        _get_sim_build_dir=lambda environment: work_dir / "sim_build",
+        _make_argv=lambda: ["make", "-f", str(checkout / "Makefile")],
+        _prepare_local_shared_model=prepare_shared,
+        _verilator_needs_rebuild=lambda directory: preparation == "stale",
+        _update_verilator_toplevel_marker=lambda directory: None,
+    )
+
+    def clean(command: list[str], **kwargs: Any) -> None:
+        assert command[-1] == "clean"
+        assert kwargs["cwd"] == work_dir
+        clean_images()
+
+    def write_images() -> list[Path]:
+        events.append("images")
+        return session.write_empty_images()
+
+    popen = testrig.subprocess.Popen
+
+    def launch(command: list[str], **kwargs: Any) -> Any:
+        if command[0] == "bash":
+            events.append("launch")
+            assert kwargs["cwd"] == work_dir
+            for name, contents in expected.items():
+                assert (work_dir / name).is_file(), f"missing startup image: {name}"
+                assert (work_dir / name).read_text() == contents
+            kwargs["stdout"].write("TESTS=1 PASS=1 FAIL=0\n")
+            kwargs["stdout"].close()
+            (tmp_path / "logs" / "frost_ready").touch()
+        return popen(command, **kwargs)
+
+    monkeypatch.setattr(testrig, "start_frost", session.start_frost)
+    monkeypatch.setattr(testrig, "write_empty_images", write_images)
+    monkeypatch.setattr(testrig.CocotbRunner, "from_config", lambda config: runner)
+    monkeypatch.setattr(testrig.subprocess, "run", clean)
+    monkeypatch.setattr(testrig.subprocess, "Popen", launch)
+    trace = tmp_path / "trace.S"
+    trace.write_text(".4byte 0x13\n.2byte 0x1\n")
+    assert session.run(["--trace", str(trace)]) == 0
+    assert events == (
+        ["prepare", "images", "launch"]
+        if preparation == "cached"
+        else ["prepare", "clean", "images", "launch"]
+    )
+    assert all(not (work_dir / name).exists() for name in expected)
 
 
 @pytest.mark.parametrize(
@@ -517,12 +606,27 @@ def test_images_live_in_the_simulator_work_directory(
     assert testrig.simulator_work_directory() == testrig.TESTS_DIR
 
 
+@pytest.mark.parametrize("symlinks", (False, True))
 def test_parallel_runs_do_not_share_or_delete_images(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, symlinks: bool
 ) -> None:
-    """Two concurrent runs each create and remove only their own images."""
+    """Workers create and remove their own images and preserve checkout entries."""
     import threading
 
+    checkout = tmp_path / "tests"
+    checkout.mkdir()
+    monkeypatch.setattr(testrig, "TESTS_DIR", checkout)
+    sentinels = {}
+    for name in ("sw.mem", "sw64.mem"):
+        contents = f"checkout {name}\n"
+        target = tmp_path / f"sentinel-{name}"
+        target.write_text(contents)
+        image = checkout / name
+        if symlinks:
+            image.symlink_to(target)
+        else:
+            image.write_text(contents)
+        sentinels[image] = (target, contents)
     directories = [tmp_path / "a", tmp_path / "b"]
     barrier = threading.Barrier(2)
     errors: list[BaseException] = []
@@ -553,5 +657,11 @@ def test_parallel_runs_do_not_share_or_delete_images(
     assert not errors
     assert {path.parent for path in seen[0]} == {directories[0]}
     assert {path.parent for path in seen[1]} == {directories[1]}
-    assert not any(directory.joinpath("sw.mem").exists() for directory in directories)
-    assert not (testrig.TESTS_DIR / "sw.mem").is_symlink()
+    for directory in directories:
+        assert not (directory / "sw.mem").exists()
+        assert not (directory / "sw64.mem").exists()
+    for image, (target, contents) in sentinels.items():
+        assert image.is_symlink() == symlinks
+        if symlinks:
+            assert image.readlink() == target
+        assert image.read_text() == target.read_text() == contents

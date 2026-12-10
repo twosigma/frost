@@ -371,9 +371,12 @@ def start_frost(
     records_log: Path | None = None,
     *,
     wfi_timeout_cycles: int = 0,
+    before_launch: Callable[[], None] | None = None,
 ) -> tuple[subprocess.Popen, Callable[[], None]]:
     """Build (if needed) and start the frost RVFI-DII simulation.
 
+    Call before_launch after shared-model preparation and any stale-build
+    cleanup, so startup images survive until the simulation reads them.
     Returns the process and a function that records a successful build, so
     the next run reuses it.
     """
@@ -412,6 +415,8 @@ def start_frost(
             os.chdir(original_cwd)
     if not prebuilt_local and runner._verilator_needs_rebuild(sim_build_dir):
         subprocess.run([*make_argv, "clean"], cwd=work_dir, check=False)
+    if before_launch is not None:
+        before_launch()
     make_prefix = shlex.join(make_argv)
     command = (
         f"{make_prefix} COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
@@ -793,7 +798,7 @@ def run(arguments: argparse.Namespace) -> int:
     mode_check = plan.mode_check
     monitors: list[Any] = []
     output_thread = None
-    images = write_empty_images()
+    images: list[Path] = []
     architecture = arguments.arch or (
         ATOMICS_ARCHITECTURE
         if (arguments.atomics or arguments.mmu or arguments.cmo or arguments.misaligned)
@@ -836,6 +841,7 @@ def run(arguments: argparse.Namespace) -> int:
             arguments.vlen,
             records_log=records_log,
             wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES if arguments.wfi else 0,
+            before_launch=lambda: images.extend(write_empty_images()),
         )
         print(f"Building and starting the frost RVFI-DII simulation (log: {frost_log})")
         deadline = time.monotonic() + arguments.startup_timeout

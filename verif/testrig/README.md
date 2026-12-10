@@ -81,7 +81,11 @@ repository root:
 ```
 
 The first run builds the `rvfi_dii` simulation, and later runs reuse it
-until `tests/` is cleaned. Counterexamples go to
+until `tests/` is cleaned. After shared-model preparation and any stale-build
+cleanup, the runner writes `sw.mem` and `sw64.mem` before launching the
+simulation. These startup images live in `FROST_COCOTB_WORK_DIR` for a parallel
+worker, or `tests/` for a serial run, and each run removes only its own images.
+Counterexamples go to
 `tests/testrig_failures/`, and the simulation log, Sail's log, and the
 engine's output (`engine.log`) and instruction coverage table go to
 `tests/testrig_logs/`. A
