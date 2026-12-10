@@ -5279,7 +5279,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_store_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Concurrent ordered store acquisitions, combining, probes, endpoint release, load grants and LR errors held by cbo.zero twins",
+        description="Concurrent ordered store acquisitions, combining, probes, endpoint release, load grants, LR errors held by cbo.zero twins and a head store's write-back credit wait",
     ),
     "coherence_l1d": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),

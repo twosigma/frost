@@ -20,7 +20,12 @@ import cocotb
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
-from cocotb_tests.cache.test_coherence_l1d import Private, collect_modified, store
+from cocotb_tests.cache.test_coherence_l1d import (
+    Private,
+    collect_modified,
+    put_ack,
+    store,
+)
 
 
 class Stream(Private):
@@ -900,3 +905,70 @@ async def completed_load_grant_supplies_the_read_turn(dut: Any) -> None:
         assert await collect_modified(b, a) == 0x333
         assert await collect_modified(b, c) == 0x222
         assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
+    """Keep a head store's miss while it waits for endpoint 0's write-back credit."""
+    b = Stream(dut)
+    await b.reset()
+    base = 0x80000000
+    # Six sectors compete for the four ways of set 0: the last two installs
+    # evict dirty sectors, so both write-back slots are live until their acks.
+    for index in range(6):
+        address = base + index * 128
+        await store(b, address, 0x1000 + index)
+        await b.grant(address)
+        await b.release(address)
+    puts = []
+    for _ in range(2):
+        await b.wait("o_w_valid")
+        puts.append(unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1)))
+        await b.set(i_w_ready=1)
+        await b.tick()
+        await b.set(i_w_ready=0)
+    assert b.get("wb_live") == 3
+    # The head misses in set 0 without credit. The younger store is in
+    # another set and another home set, so lookahead could acquire it.
+    head, younger = base + 6 * 128, base + 0x20
+    await store(b, head, 0x66)
+    await store(b, younger, 0x77)
+    issued = len(b.demands)
+    await b.tick(40)
+    assert len(b.demands) == issued, b.demands[issued:]
+    # One acknowledgement returns the credit: the head acquires at once, on
+    # endpoint 0 and ahead of the younger store, without a second lookup.
+    await b.set(i_wa_valid=1, i_wa=put_ack(b, puts[0], False))
+    await b.wait("o_wa_ready")
+    await b.tick()
+    await b.set(i_wa_valid=0)
+    for _ in range(4):
+        if len(b.demands) > issued:
+            break
+        await b.tick()
+    assert len(b.demands) == issued + 1, b.demands[issued:]
+    assert b.demands[issued][0] == 0 and b.demands[issued][1][2] == head
+    await b.issued(younger)
+    assert b.demands[issued + 1][0] != 0
+    await b.set(i_wa_valid=1, i_wa=put_ack(b, puts[1], False))
+    await b.wait("o_wa_ready")
+    await b.tick()
+    await b.set(i_wa_valid=0)
+    await b.grant(head)
+    await b.grant(younger)
+    # The head's installation evicts a third dirty sector.
+    await b.wait("o_w_valid")
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    await b.set(i_w_ready=1)
+    await b.tick()
+    await b.set(i_w_ready=0, i_wa_valid=1, i_wa=put_ack(b, put, False))
+    await b.wait("o_wa_ready")
+    await b.tick()
+    await b.set(i_wa_valid=0)
+    await b.release(head)
+    await b.release(younger)
+    await b.wait("o_pending_store", 0)
+    assert b.installs[-2:] == [head, younger]
+    assert await collect_modified(b, head) == 0x66
+    assert await collect_modified(b, younger) == 0x77
+    assert not b.get("wb_live") and not b.get("o_fatal")
