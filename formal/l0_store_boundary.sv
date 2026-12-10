@@ -80,6 +80,9 @@ module load_queue #(
 ) (
     input logic i_cache_invalidate_valid,
     input logic [63:0] i_cache_invalidate_addr,
+    // The store's registered L0 index bits [2:0] (load_queue L0_STORE_INDEX_IN);
+    // the observed port does not carry them.
+    input logic [2:0] i_cache_invalidate_index_lo,
     input logic i_cache_invalidate_block,
     input logic [63:0] i_cache_store_data,
     input logic [7:0] i_cache_store_strb,

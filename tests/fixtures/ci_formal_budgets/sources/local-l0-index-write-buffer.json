@@ -1,0 +1,5 @@
+{
+  "local-l0-index-write-buffer": {
+    "description": "Wall-clock seconds of single-task runs (python3 tests/test_run_formal.py --target T --task K) in the pinned frost image on a shared 30-core host on 2026-12-06, for the hashed L0 index, deferred L0 store write and post-commit write buffer tasks. No reuse markers were enabled; other formal and simulation jobs ran concurrently on the host."
+  }
+}

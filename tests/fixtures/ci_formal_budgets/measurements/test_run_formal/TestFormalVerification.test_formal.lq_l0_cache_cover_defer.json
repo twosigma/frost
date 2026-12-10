@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_cover_defer]": {
+    "seconds": 10.121,
+    "source": "local-integrated-l0-buffer",
+    "observations": [
+      {
+        "seconds": 8,
+        "source": "local-l0-index-write-buffer"
+      }
+    ]
+  }
+}

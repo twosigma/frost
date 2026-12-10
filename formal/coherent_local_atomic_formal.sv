@@ -23,12 +23,12 @@ module coherent_local_reservation_formal (
     input logic i_coherent_atomic_live,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_coherent_sc_tag,
     input logic i_coherent_sc_write_done,
-    input logic sq_cache_invalidate_valid,
-    input logic sq_cache_invalidate_block,
+    input logic l0_inv_valid,
+    input logic l0_inv_block,
     input logic lq_reservation_valid,
     input logic o_coherent_write_sc,
     input logic o_sq_mem_write_is_cached,
-    input logic [63:0] sq_cache_invalidate_addr,
+    input logic [63:0] l0_inv_addr,
     input logic [63:0] lq_reservation_addr,
     output logic sc_clear_reservation,
     output logic reservation_snoop_invalidate,
@@ -38,13 +38,13 @@ module coherent_local_reservation_formal (
       !(!commit_q_sc_failed &&
         i_coherent_atomic_live && commit_bus_q.tag == o_coherent_sc_tag)) ||
       (i_coherent_sc_write_done);
-  assign reservation_snoop_invalidate = sq_cache_invalidate_valid &&
+  assign reservation_snoop_invalidate = l0_inv_valid &&
       lq_reservation_valid &&
       !(o_coherent_write_sc && o_sq_mem_write_is_cached) &&
-      ((sq_cache_invalidate_addr[riscv_pkg::XLEN-1:6] ==
+      ((l0_inv_addr[riscv_pkg::XLEN-1:6] ==
         lq_reservation_addr[riscv_pkg::XLEN-1:6]) &&
-       (sq_cache_invalidate_block ||
-        sq_cache_invalidate_addr[5] == lq_reservation_addr[5]));
+       (l0_inv_block ||
+        l0_inv_addr[5] == lq_reservation_addr[5]));
   assign sc_discard = commit_bus_q_valid && commit_q_sc_failed;
   always_comb begin
     if (commit_bus_q_valid && commit_q_is_sc && !commit_q_sc_failed &&

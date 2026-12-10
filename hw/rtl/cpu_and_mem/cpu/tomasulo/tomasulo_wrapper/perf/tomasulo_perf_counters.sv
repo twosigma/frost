@@ -47,6 +47,10 @@ module tomasulo_perf_counters #(
     input logic i_sq_committed_empty,
     input logic i_o_sq_mem_write_en,
     input logic i_o_lq_mem_read_en,
+    // Post-commit write buffer (store_wbuf): a drain write on the router port,
+    // and the buffer's entry count (both zero without the buffer).
+    input logic i_wbuf_drain_write = 1'b0,
+    input logic [2:0] i_wbuf_count = '0,
 
     // Occupancy counts.
     input logic [ riscv_pkg::ReorderBufferTagWidth:0] i_o_rob_count,
@@ -152,8 +156,8 @@ module tomasulo_perf_counters #(
   // Local indices 0-63 are global indices 42-105, a software interface. The
   // cache-hierarchy block follows at 106 in perf_counter_aggregator; nothing
   // may renumber these (perf README, "Numbering contract"). Local slots 8, 9,
-  // 19, 20, 32, 33, 47, 49 and 62 (global 50, 51, 61, 62, 74, 75, 89, 91 and
-  // 104) are reserved: nothing drives them, so they read 0.
+  // 19, 20, 47, 49 and 62 (global 50, 51, 61, 62, 89, 91 and 104) are
+  // reserved: nothing drives them, so they read 0.
   localparam int unsigned WrapperPerfCounterCount = 64;
   localparam int unsigned PerfHeadWaitTotal = 0;
   localparam int unsigned PerfHeadWaitInt = 1;
@@ -185,7 +189,8 @@ module tomasulo_perf_counters #(
   localparam int unsigned PerfMulRsOccupancySum = 29;
   localparam int unsigned PerfMemRsOccupancySum = 30;
   localparam int unsigned PerfFpRsOccupancySum = 31;
-  // 32 and 33 are reserved.
+  localparam int unsigned PerfWbufOccupancySum = 32;
+  localparam int unsigned PerfWbufDrainWrite = 33;
   localparam int unsigned PerfLqL0Hit = 34;
   localparam int unsigned PerfLqL0Fill = 35;
   localparam int unsigned PerfHeadAndNextDone = 36;
@@ -282,6 +287,8 @@ module tomasulo_perf_counters #(
     perf_inc[PerfMulRsOccupancySum] = {{(64 - $bits(o_mul_rs_count)) {1'b0}}, o_mul_rs_count};
     perf_inc[PerfMemRsOccupancySum] = {{(64 - $bits(o_mem_rs_count)) {1'b0}}, o_mem_rs_count};
     perf_inc[PerfFpRsOccupancySum] = {{(64 - $bits(o_fp_rs_count)) {1'b0}}, o_fp_rs_count};
+    perf_inc[PerfWbufOccupancySum] = {61'd0, i_wbuf_count};
+    perf_inc[PerfWbufDrainWrite] = {{63{1'b0}}, i_wbuf_drain_write};
     perf_inc[PerfLqL0Hit] = {{63{1'b0}}, lq_l0_hit};
     perf_inc[PerfLqL0Fill] = {{63{1'b0}}, lq_l0_fill};
     perf_inc[PerfHeadAndNextDone] = {{63{1'b0}}, rob_perf_events.head_and_next_done};

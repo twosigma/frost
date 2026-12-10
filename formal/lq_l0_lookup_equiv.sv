@@ -23,7 +23,8 @@ module lq_l0_lookup_equiv #(
     input logic [IndexWidth-1:0] i_index,
     input logic i_mmio,
     input logic i_invalidated,
-    input logic i_line_invalidated
+    input logic i_line_invalidated,
+    input logic i_pending
 );
   logic permitted;
   lq_l0_lookup_permission #(
@@ -34,9 +35,11 @@ module lq_l0_lookup_equiv #(
       .i_mmio,
       .i_invalidated,
       .i_line_invalidated,
+      .i_pending,
       .o_permitted(permitted)
   );
   always_comb begin
-    assert (permitted == (i_valid[i_index] && !i_mmio && !i_invalidated && !i_line_invalidated));
+    assert (permitted == (i_valid[i_index] && !i_mmio && !i_invalidated && !i_line_invalidated &&
+                          !i_pending));
   end
 endmodule

@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_probe_launch]": {
-    "seconds": 532.11,
-    "source": "ci-46098319719"
+    "seconds": 670.217,
+    "source": "local-integrated-l0-buffer",
+    "observations": [
+      {
+        "seconds": 532.11,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

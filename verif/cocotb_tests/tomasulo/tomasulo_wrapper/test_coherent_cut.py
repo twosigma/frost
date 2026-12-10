@@ -62,6 +62,8 @@ async def request(dut_if: TomasuloInterface) -> dict:
 
 async def cut(dut: Any, dut_if: TomasuloInterface) -> None:
     """Capture hold precedes admission and remains asserted through invalidation."""
+    dut.i_coh_admit_addr.value = LINE
+    dut.i_coh_cut_capture_addr.value = LINE
     dut.i_coherent_cut_hold.value = 1
     await _admit_now(dut, dut_if)
     assert int(dut.i_coherent_cut_hold.value)
@@ -182,6 +184,7 @@ async def unrelated_capture_preserves_lr_eligibility(dut: Any) -> None:
     req = await request(dut_if)
     await dut_if.step()
     dut.i_coh_admit_addr.value = LINE + 32
+    dut.i_coh_cut_capture_addr.value = LINE + 32
     dut.i_coherent_cut_hold.value = 1
     dut_if.drive_lq_mem_response(0x12345678, cached=True, slot=req["id"])
     await dut_if.step()
@@ -211,6 +214,7 @@ async def responses_cross_each_cut_edge(dut: Any) -> None:
             req = await request(dut_if)
             await dut_if.step()
             dut.i_coh_admit_addr.value = LINE
+            dut.i_coh_cut_capture_addr.value = LINE
             dut.i_coherent_cut_hold.value = 1
             if response_phase == 0:
                 dut_if.drive_lq_mem_response(0x12345678, cached=True, slot=req["id"])

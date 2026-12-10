@@ -131,6 +131,9 @@ module coherence_l1d #(
     // skips the CPU invalidation and its wait.
     input logic i_cut_admit_clean = 1'b0,
     output logic [ADDR_WIDTH-1:0] o_cut_address,
+    // The probe channel's address: o_cut_address in the hold's capture cycle
+    // (an invalidating capture needs !probe_valid_q), without its select.
+    output logic [ADDR_WIDTH-1:0] o_cut_capture_address,
     output logic o_cut_inval_valid,
     input logic i_cut_inval_done,
     output logic o_cut_release,
@@ -375,8 +378,9 @@ module coherence_l1d #(
   logic [SetBits-1:0] maint_set_q;
   logic [WayBits-1:0] maint_way_q;
   logic maint_last_q;
-  // probe_valid_q selects the cut address on its way to the load queue's
-  // fill checks; replicas keep each copy's load small.
+  // probe_valid_q selects the cut address for the DMA admission port (the
+  // load queue compares o_cut_capture_address); replicas keep each copy's
+  // load small.
   (* max_fanout = 32 *) logic probe_valid_q;
   // These select 260-bit payloads (the probe reply data and the absorbed
   // write-back), so each copy's load stays small.
@@ -1586,6 +1590,7 @@ module coherence_l1d #(
   end
 `endif
   assign o_cut_address = probe_valid_q ? probe_q.addr : probe_in.addr;
+  assign o_cut_capture_address = probe_in.addr;
   assign o_cut_admit_valid = active && (cut_phase_q == CutAdmit ||
       (probe_capture && probe_in.opcode == coherence_pkg::ProbeInvalidate));
   assign o_cut_inval_valid = active && cut_phase_q == CutInvalidate;

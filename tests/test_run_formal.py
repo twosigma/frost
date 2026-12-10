@@ -536,6 +536,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 8640,
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
+    ("store_wbuf", "bmc_deep"): 15600,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -617,7 +618,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_array_equiv", "coh_array_equiv4_uram_cover"): 1800,
     ("coherence_array_equiv", "coh_array_equiv_port_bmc"): 3600,
     ("coherence_array_equiv", "coh_array_equiv_port_data0_bmc"): 3540,
-    ("coherence_l1d", "coh_l1d_control_ownership_bmc"): 19320,
+    ("coherence_l1d", "coh_l1d_control_ownership_bmc"): 19200,
     ("coherence_l1d", "coh_l1d_control_grants_bmc"): 17580,
     ("coherence_l1d", "coh_l1d_control_probes_bmc"): 7020,
     ("coherence_l1d", "coh_l1d_control_stores_bmc"): 10680,
@@ -754,6 +755,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "prove_cached_slots"): 420,
     ("load_queue", "prove_port1_amo"): 300,
     ("load_queue", "cover_port1_amo"): 540,
+    ("load_queue", "bmc_cut"): 2700,
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
@@ -1951,6 +1953,12 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "store_wbuf.sby",
+        "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
+        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        tasks=("bmc", "bmc_deep", "cover"),
+    ),
+    FormalTarget(
         "sq_next_same.sby",
         "Store-queue sent bits and same-sector claim match the reference updates",
         tasks=("bmc", "bmc_cpu"),
@@ -2967,6 +2975,8 @@ FORMAL_TARGETS = [
             "cover_probe_launch_depth14",
             "bmc_core_config",
             "cover_core_config",
+            "bmc_cut",
+            "bmc_l0_defer",
         ),
     ),
     FormalTarget(
@@ -3062,8 +3072,19 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_l0_cache.sby",
-        "L0 load-cache data and DMA invalidation at 128 and 256 entries",
-        tasks=("bmc", "prove", "cover", "bmc_256", "prove_256", "cover_256"),
+        "L0 load-cache data and DMA invalidation at 128 and 256 entries, "
+        "direct-mapped, with the hashed index and with the deferred store write",
+        tasks=(
+            "bmc",
+            "prove",
+            "cover",
+            "bmc_256",
+            "prove_256",
+            "cover_256",
+            "bmc_defer",
+            "cover_defer",
+            "bmc_256_defer",
+        ),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -6357,6 +6378,7 @@ SBY_TASKS = [
         "mul_cover",
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
+    ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
@@ -6383,6 +6405,11 @@ SBY_TASKS = [
         "bmc_age_order",
         "Load queue registered-age order and oldest-eligible issue selection",
     ),
+    (
+        "bmc_cut",
+        "Load queue registered cut compare from reset under the L1D's cut contract",
+    ),
+    ("bmc_l0_defer", "Load queue bounded checking with the deferred L0 store write"),
     ("prove_alignment", "Unbounded mixed-width tracker and physical FU alignment"),
     ("prove_alignment_direct", "Unbounded direct multiply completion alignment"),
     ("prove_direct_fallback", "Unbounded direct full-width fallback control"),
@@ -6542,6 +6569,18 @@ SBY_TASKS = [
     ("bmc_256", "Bounded checking with a 256-entry L0 cache"),
     ("prove_256", "Unbounded k-induction proof with a 256-entry L0 cache"),
     ("cover_256", "Cover checking with a 256-entry L0 cache"),
+    (
+        "bmc_defer",
+        "Bounded checking with a 128-entry L0 cache and deferred store writes",
+    ),
+    (
+        "cover_defer",
+        "Cover checking with a 128-entry L0 cache and deferred store writes",
+    ),
+    (
+        "bmc_256_defer",
+        "Bounded checking with a 256-entry L0 cache and deferred store writes",
+    ),
     (
         "bmc_trusted",
         "Bounded checking with allocation trusted to dispatch, as the core builds it",
@@ -9125,7 +9164,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         shard["shard"]: shard["timeout_minutes"] * 60 for shard in shards
     }
     shard_workers = {shard["shard"]: shard.get("workers", 1) for shard in shards}
-    assert all(0 < limit <= 360 * 60 for limit in shard_timeouts_s.values())
+    assert all(0 < limit <= 330 * 60 for limit in shard_timeouts_s.values())
     assert all(1 <= w <= 4 for w in shard_workers.values())
     assert shard_workers["Coherence L1D home premises"] <= 2
     retire_limits = sby_timeouts["rob_retire_successor"]
@@ -9193,13 +9232,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
-    # GitHub stops a job at 360 minutes. A Coherence L1D job with several
-    # tasks keeps its timeout at or below 330 minutes, so a slower measurement
-    # can raise it without splitting the family again. A job with one task
-    # follows that task's own allowance.
-    for name, cases in selected_by_shard.items():
-        if name.startswith("Coherence L1D") and len(cases) > 1:
-            assert shard_timeouts_s[name] <= 330 * 60, name
+    # Every formal shard fits the 330-minute cap, including single-task jobs.
+    for name in selected_by_shard:
+        assert shard_timeouts_s[name] <= 330 * 60, name
     fixture = load_formal_budgets(root / "tests/fixtures/ci_formal_budgets")
     check_formal_shard_budgets(
         shards,
@@ -15463,6 +15498,7 @@ def test_rs_payload_twin_assertion_groups(
         "read -sv -DFROST_YOSYS load_queue.sv",
         "read -sv sq_forwarding_unit.sv",
         "read -sv store_queue.sv",
+        "read -sv store_wbuf.sv",
         "read -sv dtlb.sv",
         "read -sv dmmu.sv",
         "read -sv tomasulo_perf_counters.sv",
@@ -15525,6 +15561,7 @@ def test_rs_payload_twin_assertion_groups(
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv",
+        "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv",
         "../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv",
         "../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv",
@@ -15559,8 +15596,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "93b9aee178594c8b402b41fabdb90ba1862c323634b2616f53a633dd77333ced",
-            "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
+            "rs_payload_twin.sby": "e55ab5e2eff12329b835cae0b1ba3fad16c5f77b003f611d9d614c1fcf8ffe89",
+            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -17173,7 +17210,7 @@ def test_l1d_multi_partitions_complete() -> None:
     assert kept_total == 201
     assert (
         "a:src=*coherence_read_payload.sv:* "
-        "c:$assert$coherence_l1d.sv:8* "
+        "c:$assert$coherence_l1d.sv:[89]* "
         "c:$assert$coherence_l1d.sv:2*"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
     assert (
@@ -17188,7 +17225,7 @@ def test_l1d_multi_partitions_complete() -> None:
     assert sorted(named_checks(other[1])) == sorted(kept_named)
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
-        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
+        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:[89]* "
         "c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:4* "
         "c:$assert$coherence_l1d.sv:5* %u %u %u %u %i"
     )
@@ -21180,7 +21217,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc", 3600),
-        ("coherence_l1d", "coh_l1d_control_ownership_bmc", 19320),
+        ("coherence_l1d", "coh_l1d_control_ownership_bmc", 19200),
         ("coherence_l1d", "coh_l1d_control_grants_bmc", 17580),
         ("coherence_l1d", "coh_l1d_control_probes_bmc", 7020),
         ("coherence_l1d", "coh_l1d_control_stores_bmc", 10680),

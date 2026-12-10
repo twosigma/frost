@@ -92,6 +92,7 @@ module coherence_l1d #(
     input logic i_cut_admit_ready,
     input logic i_cut_admit_clean = 1'b0,
     output logic [ADDR_WIDTH-1:0] o_cut_address,
+    output logic [ADDR_WIDTH-1:0] o_cut_capture_address,
     output logic o_cut_inval_valid,
     input logic i_cut_inval_done,
     output logic o_cut_release,
@@ -270,6 +271,7 @@ module coherence_l1d #(
   assign o_cut_hold = 0;
   assign o_cut_admit_valid = 0;
   assign o_cut_address = 0;
+  assign o_cut_capture_address = 0;
   assign o_cut_inval_valid = 0;
   assign o_cut_release = 0;
   assign o_perf_events = '0;

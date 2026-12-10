@@ -5,6 +5,9 @@ cover
 bmc_256
 prove_256
 cover_256
+bmc_defer defer
+cover_defer defer
+bmc_256_defer defer
 
 [options]
 bmc: mode bmc
@@ -19,6 +22,12 @@ prove_256: mode prove
 prove_256: depth 3
 cover_256: mode cover
 cover_256: depth 12
+bmc_defer: mode bmc
+bmc_defer: depth 8
+cover_defer: mode cover
+cover_defer: depth 12
+bmc_256_defer: mode bmc
+bmc_256_defer: depth 8
 
 [engines]
 smtbmc boolector
@@ -34,11 +43,16 @@ cover: chparam -set DEPTH 128 lq_l0_cache
 bmc_256: chparam -set DEPTH 256 lq_l0_cache
 prove_256: chparam -set DEPTH 256 lq_l0_cache
 cover_256: chparam -set DEPTH 256 lq_l0_cache
+bmc_defer: chparam -set DEPTH 128 -set STORE_DEFER 1 lq_l0_cache
+cover_defer: chparam -set DEPTH 128 -set STORE_DEFER 1 lq_l0_cache
+bmc_256_defer: chparam -set DEPTH 256 -set STORE_DEFER 1 lq_l0_cache
 hierarchy -top lq_l0_cache
 script free_undefined.ys
 prep -top lq_l0_cache
-select -assert-count 22 t:$check r:FLAVOR=assert %i
-select -assert-count 12 t:$check r:FLAVOR=cover %i
+~defer: select -assert-count 22 t:$check r:FLAVOR=assert %i
+defer: select -assert-count 25 t:$check r:FLAVOR=assert %i
+~defer: select -assert-count 12 t:$check r:FLAVOR=cover %i
+defer: select -assert-count 15 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

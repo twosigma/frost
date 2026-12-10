@@ -17,9 +17,7 @@
 // Simulation-only wrapper around cpu_ooo for the cocotb directed tests. The
 // instruction feed is registered one cycle to mimic the read latency of the
 // block-RAM instruction memory.
-module cpu_tb
-  import riscv_pkg::*;
-#(
+module cpu_tb #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned MEM_SIZE_BYTES = 2 ** 16
 ) (
@@ -123,6 +121,9 @@ module cpu_tb
   logic o_mmio_uart_rx_ready_pulse;
   logic o_pipeline_stall;
   logic o_fetch_replay_consume;
+  // L0 cut capture address: the bench has no cached tier, so it idles at zero.
+  logic [riscv_pkg::XLEN-1:0] i_coh_cut_capture_addr;
+  assign i_coh_cut_capture_addr = '0;
   // FENCE.I cache-sync handshake (no I-cache here; completed immediately below)
   logic o_fence_i_sync_req;
   logic i_fence_i_sync_done;
@@ -217,9 +218,9 @@ module cpu_tb
   // Interrupt and timer inputs to the CPU. A test forces or deposits onto the
   // _reg copies, which nothing drives after the initial block below. The
   // continuous assigns carry them to the CPU-facing names.
-  interrupt_t i_interrupts_reg;
+  riscv_pkg::interrupt_t i_interrupts_reg;
   logic [63:0] i_mtime_reg;
-  interrupt_t i_interrupts;
+  riscv_pkg::interrupt_t i_interrupts;
   logic [63:0] i_mtime;
   // Supervisor external-interrupt line: held low in this bench.
   logic i_seip_line;

@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_lookup_lookup8_xilinx_prove]": {
-    "seconds": 5.21,
-    "source": "ci-46098319719"
+    "seconds": 10.165,
+    "source": "local-integrated-l0-buffer",
+    "observations": [
+      {
+        "seconds": 5.21,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

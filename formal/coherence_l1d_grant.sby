@@ -71,6 +71,9 @@ scheduled: connect -set i_cut_admit_clean 1'b1
 scheduled: connect -set i_cut_inval_done 1'b1
 # These connections are the schedule's input equalities. Exposing the driver
 # expressions before optimization removes redundant free-input constraints.
+# o_cut_capture_address is i_p's address field: drop the port so the
+# connections below do not take its driver.
+scheduled: delete -output w:o_cut_capture_address
 scheduled: delete -input w:i_p_valid w:i_p w:i_read_valid w:i_read_id w:i_read_kind w:i_read_size w:i_read_tag w:i_address w:i_sc_valid w:i_sc_address w:i_sc_size w:i_sc_tag w:i_sc_commit w:i_write_mask w:i_write_sc w:i_write_tag w:i_write_data w:i_reservation_valid w:i_reservation_addr w:i_reservation_size w:i_atomic_protected w:i_g_valid w:i_g w:i_u_valid w:i_u w:i_wa_valid
 scheduled: connect -set i_p_valid f_go_probe_offer
 scheduled: connect -set i_p f_go_check

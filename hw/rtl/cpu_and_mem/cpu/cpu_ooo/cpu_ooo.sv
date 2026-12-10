@@ -293,6 +293,8 @@ module cpu_ooo #(
     input logic i_coh_admit_valid,
     input logic [riscv_pkg::DmaCoherenceLockBits-1:0] i_coh_admit_slot,
     input logic [XLEN-1:0] i_coh_admit_addr,
+    // The cut's address in its capture cycle (the L1D's probe channel).
+    input logic [XLEN-1:0] i_coh_cut_capture_addr = '0,
     output logic o_coh_admit_ready,
     output logic o_coh_admit_clean,
     input logic i_coh_inval_valid,
@@ -2807,13 +2809,18 @@ module cpu_ooo #(
       .VECTOR(VECTOR),
       .VLEN(VLEN),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
+      // Cacheable normal memory (the coherent hierarchy) writes a store into
+      // the L0 a cycle after its launch.
+      .L0_STORE_DEFER(CACHE_NORMAL_MEMORY && riscv_pkg::NormalLqL0StoreDefer),
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),
       .INT_RS_DEPTH(INT_RS_DEPTH),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
-      .REGISTERED_SECTOR_MATCH(1'b1)
+      .REGISTERED_SECTOR_MATCH(1'b1),
+      // The post-commit write buffer needs the coherent L1D's store contract.
+      .STORE_WBUF(CACHE_NORMAL_MEMORY && CMO_HOME && riscv_pkg::NormalStoreWbuf)
   ) u_tomasulo (
       .i_coherent_store_pending(i_coherent_store_pending),
       .i_coherent_store_ready(i_coherent_store_ready),
@@ -3011,6 +3018,7 @@ module cpu_ooo #(
       .i_coh_admit_valid(i_coh_admit_valid),
       .i_coh_admit_slot(i_coh_admit_slot),
       .i_coh_admit_addr(i_coh_admit_addr),
+      .i_coh_cut_capture_addr(i_coh_cut_capture_addr),
       .o_coh_admit_ready(o_coh_admit_ready),
       .o_coh_admit_clean(o_coh_admit_clean),
       .i_coh_inval_valid(i_coh_inval_valid),

@@ -72,6 +72,7 @@ def _present_admit(dut_if: TomasuloInterface, addr: int = LINE) -> None:
     dut_if.coherence_admit_requested = True
     dut_if.dut.i_coh_admit_slot.value = SLOT
     dut_if.dut.i_coh_admit_addr.value = addr
+    dut_if.dut.i_coh_cut_capture_addr.value = addr
     if dut_if.model_coherent_cache:
         dut_if._drive_coherent_cache()
     else:

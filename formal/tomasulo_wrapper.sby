@@ -82,6 +82,7 @@ read -sv coherent_lq_address_store.sv
 read -sv -DFROST_YOSYS load_queue.sv
 read -sv sq_forwarding_unit.sv
 read -sv store_queue.sv
+read -sv store_wbuf.sv
 read -sv dtlb.sv
 read -sv dmmu.sv
 read -sv tomasulo_perf_counters.sv
@@ -239,6 +240,7 @@ fp_repair_bmc: select -assert-count 828 t:$check r:FLAVOR=assert %i
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
 ../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
 ../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv

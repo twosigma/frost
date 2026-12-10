@@ -41,6 +41,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
 # Store queue and its store-to-load forwarding submodule
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
 
 # Data MMU: DTLB and translation stage (the page-table walker lives in cpu_ooo)
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
