@@ -617,18 +617,66 @@ def memory_observations(module: Module, cell: dict[str, Any]) -> dict[str, list[
     return connections
 
 
+def constant_sum_bits(module: Module) -> dict[int, str]:
+    """Return the $add output bits that no value of the cell's signal inputs changes.
+
+    Native read_verilog addresses an element of a two-dimensional array as the
+    outer index's offset plus the inner index. With a constant outer index, as
+    in each bank's read of fetch_provider's direct_data_q[w][index], the sum's
+    high bits are w, but opt_expr keeps the $add whole. Each output bit is
+    evaluated with the cell's constant inputs and every signal bit unknown.
+    """
+
+    def both(x: str | None, y: str | None) -> str | None:
+        return "0" if "0" in (x, y) else "1" if x == y == "1" else None
+
+    def either(x: str | None, y: str | None) -> str | None:
+        return "1" if "1" in (x, y) else "0" if x == y == "0" else None
+
+    def differ(x: str | None, y: str | None) -> str | None:
+        return None if x is None or y is None else "01"[x != y]
+
+    constants: dict[int, str] = {}
+    for cell in module["cells"].values():
+        if cell["type"] != "$add":
+            continue
+        params, connections = cell["parameters"], cell["connections"]
+        output = connections["Y"]
+        signed = all(int(params[key], 2) for key in ("A_SIGNED", "B_SIGNED"))
+        operands = []
+        for port in ("A", "B"):
+            values: list[str | None] = [
+                bit if isinstance(bit, str) and bit in ("0", "1") else None
+                for bit in connections[port]
+            ]
+            fill = values[-1] if signed and values else "0"
+            operands.append((values + [fill] * len(output))[: len(output)])
+        carry: str | None = "0"
+        for bit, lhs, rhs in zip(output, *operands, strict=True):
+            total = differ(differ(lhs, rhs), carry)
+            carry = either(either(both(lhs, rhs), both(lhs, carry)), both(rhs, carry))
+            if isinstance(bit, int) and total is not None:
+                constants[bit] = total
+    return constants
+
+
 def canonical_memory_ports(
     gold: Module, gate: Module, ref: dict[str, Any], impl: dict[str, Any]
 ) -> bool:
     """Align independent ports by shared address/clock names without changing logic.
 
-    Return whether names aligned every direction with more than one port.
+    Where names do not tell the ports apart or pair them, address bits that an
+    $add holds constant (constant_sum_bits) take their place: slang's unpacked
+    layout of fetch_provider's direct_data_q puts each read's bank in constant
+    bits, and native read_verilog in the high bits of a sum. Return whether
+    every direction with more than one port was aligned.
     """
     cells = (ref, impl)
     geometry = ("WIDTH", "ABITS", "SIZE", "OFFSET", "RD_PORTS", "WR_PORTS")
     if any(ref["parameters"][key] != impl["parameters"][key] for key in geometry):
         return False
     unaligned = []
+    folded: list[dict[int, str]] | None = None
     aliases: list[dict[int, tuple[str, int]]] = [{}, {}]
     for name in sorted(gold["netnames"].keys() & gate["netnames"].keys()):
         nets = [model["netnames"][name] for model in (gold, gate)]
@@ -647,7 +695,10 @@ def canonical_memory_ports(
                     names.setdefault(bit, (name, index))
 
     def keys(
-        cell: dict[str, Any], names: dict[int, tuple[str, int]], prefix: str
+        cell: dict[str, Any],
+        names: dict[int, tuple[str, int]],
+        prefix: str,
+        constants: dict[int, str],
     ) -> list[tuple[Any, ...]]:
         count = int(cell["parameters"][prefix + "_PORTS"], 2)
         field = prefix + ("_ADDR" if prefix == "RD" else "_CLK")
@@ -656,12 +707,13 @@ def canonical_memory_ports(
         for port in range(count):
             signature = []
             for bit in cell["connections"][field][port * width : (port + 1) * width]:
-                if isinstance(bit, int):
+                value = constants.get(bit, bit) if isinstance(bit, int) else bit
+                if isinstance(value, int):
                     # An internal address bit, such as another memory's read
                     # data, still distinguishes this port from constant ones.
-                    signature.append(names.get(bit, ("!internal", 0)))
+                    signature.append(names.get(value, ("!internal", 0)))
                 else:
-                    signature.append(("!constant", ord(bit)))
+                    signature.append(("!constant", ord(value)))
             result.append(tuple(signature))
         return result
 
@@ -681,9 +733,16 @@ def canonical_memory_ports(
         ):
             continue
         lhs, rhs = (
-            keys(cell, names, prefix)
+            keys(cell, names, prefix, {})
             for cell, names in zip(cells, aliases, strict=True)
         )
+        if len(set(lhs)) != len(lhs) or set(lhs) != set(rhs):
+            if folded is None:
+                folded = [constant_sum_bits(model) for model in (gold, gate)]
+            lhs, rhs = (
+                keys(cell, names, prefix, constants)
+                for cell, names, constants in zip(cells, aliases, folded, strict=True)
+            )
         # Ports that remain indistinguishable keep their order. Any order is
         # sound: the paired addresses, enables and write data are compared.
         if len(set(lhs)) != len(lhs) or set(lhs) != set(rhs):
@@ -1035,8 +1094,9 @@ def abstract_memories(
     memory state. Shared arbitrary read words overapproximate that state;
     comparing every read address/control and write transaction preserves the
     relation. Layouts that differ, and the memories in mapped, are left for
-    explicit state mapping. Return each abstracted memory and whether names
-    aligned its ports; ports that names do not align keep their order.
+    explicit state mapping. Return each abstracted memory and whether its
+    ports were aligned (canonical_memory_ports); unaligned ports keep their
+    order.
     """
     memories = []
     for module in (gold, gate):
@@ -1671,12 +1731,14 @@ def prove_partitioned(
 ) -> None:
     """Prove the transition with memories abstracted, retrying once if needed.
 
-    Ports that names do not align keep their order, so the readers can list
-    them differently: fetch_parcel_queue reads each bank's row and next row,
-    which slang lists bank by bank and native read_verilog statement by
-    statement. When a counterexample breaks such a memory's port comparisons,
-    the proof runs once more with that memory mapped to explicit state, within
-    the time the first attempt left.
+    Unaligned ports keep their order, so the readers can list them
+    differently: fetch_parcel_queue reads each bank's row and next row, which
+    slang lists bank by bank and native read_verilog statement by statement.
+    When a counterexample breaks such a memory's port comparisons, the proof
+    runs once more with that memory mapped to explicit state, within the time
+    the first attempt left. A large array cannot take that path:
+    fetch_provider's direct_data_q holds 65,536 bits, and mapped it exceeded
+    the hosted memory ceiling, so its reads must align in the first attempt.
     """
     global DEADLINE
     started = time.monotonic()

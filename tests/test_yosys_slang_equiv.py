@@ -1057,6 +1057,73 @@ def test_memory_ports_align_around_an_internal_address(named: bool) -> None:
     assert data == [list(range(100, 106)), [102, 103, 104, 105, 100, 101]]
 
 
+def sum_cell(offset: int, index: list[str | int], output: list[int]) -> dict[str, Any]:
+    """Model native read_verilog's address: a constant offset plus an index."""
+    return {
+        "type": "$add",
+        "parameters": {
+            "A_SIGNED": format(0, "032b"),
+            "B_SIGNED": format(0, "032b"),
+            "A_WIDTH": format(len(output), "032b"),
+            "B_WIDTH": format(len(index), "032b"),
+            "Y_WIDTH": format(len(output), "032b"),
+        },
+        "port_directions": {"A": "input", "B": "input", "Y": "output"},
+        "connections": {
+            "A": list(reversed(format(offset, f"0{len(output)}b"))),
+            "B": index,
+            "Y": output,
+        },
+    }
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_memory_ports_pair_on_constant_sum_bits(offset: int) -> None:
+    """Pair bank reads by the bank bits of native read_verilog's address sum.
+
+    slang's unpacked layout of fetch_provider's direct_data_q reads each bank
+    with unnamed element bits and the bank in constant bits. Native
+    read_verilog adds the bank's offset to the element index, and the readers
+    list the reads in different orders. With an offset whose carry into the
+    bank bits depends on the index, no bit is constant and the order stays.
+    """
+    banks = range(4)
+    gold = {
+        "netnames": {},
+        "cells": {
+            "ram": memory_cell(
+                [
+                    [20 + 2 * bank, 21 + 2 * bank, str(bank & 1), str(bank >> 1)]
+                    for bank in banks
+                ]
+            )
+        },
+    }
+    # Gate port p reads bank 3 - p.
+    cells = {
+        f"sum{port}": sum_cell(
+            4 * (3 - port) + offset, [30, 31], [40 + 4 * port + bit for bit in range(4)]
+        )
+        for port in banks
+    }
+    cells["ram"] = memory_cell(
+        [cells[f"sum{port}"]["connections"]["Y"] for port in banks]
+    )
+    gate = {"netnames": {}, "cells": cells}
+    for model in (gold, gate):
+        model["cells"]["ram"]["parameters"]["ABITS"] = format(4, "032b")
+    canonical_memory_ports(gold, gate, gold["cells"]["ram"], gate["cells"]["ram"])
+    data = [
+        model["cells"]["ram"]["connections"]["RD_DATA"][::2] for model in (gold, gate)
+    ]
+    gold_banks = [(bit - 100) // 2 for bit in data[0]]
+    gate_banks = [3 - (bit - 100) // 2 for bit in data[1]]
+    if offset:
+        assert (gold_banks, gate_banks) == ([0, 1, 2, 3], [3, 2, 1, 0])
+    else:
+        assert gold_banks == gate_banks and sorted(gold_banks) == [0, 1, 2, 3]
+
+
 def test_sat_outcomes_leave_unfinished_comparisons_open(tmp_path: Path) -> None:
     """A timed-out or interrupted comparison is neither a pass nor a failure."""
     log = tmp_path / "sat.log"
@@ -1691,6 +1758,60 @@ def test_packed_array_memory_relates_to_native_words(
         assert not any(cell["type"] == "$mem_v2" for cell in model["cells"].values())
         assert "frost_state_q" not in model["ports"]
         assert any(name.startswith("frost_memory_") for name in model["ports"])
+
+
+BANK_READS_SOURCE = """module bank_reads(input logic clk, we, input logic [3:0] bank,
+input logic [2:0] widx, ridx0, ridx1, input logic [7:0] wdata,
+output logic [31:0] q);
+  logic [7:0] mem [4][8];
+  always_ff @(posedge clk)
+    for (int w = 0; w < 4; w++)
+      if (we && bank[w]) mem[w][widx] <= wdata;
+  assign q[7:0] = mem[0][ridx1];
+  assign q[15:8] = mem[1][ridx0];
+  assign q[23:16] = mem[2][ridx0];
+  assign q[31:24] = mem[3][ridx0];
+endmodule
+"""
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("fault", ["none", "index"])
+def test_bank_reads_pair_without_names(tmp_path: Path, fault: str) -> None:
+    """Pair each bank's read of a packed array that the readers list differently.
+
+    As in fetch_provider's direct_data_q, no address bit has a name in both
+    readers: slang's element bits come from the logic that unpacking adds,
+    and native read_verilog sums the bank's offset and the index. Native
+    lists the reads in reverse. The first attempt proves the symbolic memory, so its explicit
+    mapping, which for direct_data_q exceeded the hosted memory ceiling, is
+    not needed. A read at the wrong index fails.
+    """
+    module = "bank_reads"
+    assigns = [
+        line for line in BANK_READS_SOURCE.splitlines(keepends=True) if "assign" in line
+    ]
+    native = BANK_READS_SOURCE.replace("".join(assigns), "".join(reversed(assigns)))
+    assert len(assigns) == 4 and native != BANK_READS_SOURCE
+    if fault == "index":
+        native = native.replace("mem[2][ridx0]", "mem[2][ridx1]")
+    elaborate_pair(tmp_path, module, {"slang": BANK_READS_SOURCE, "native": native})
+    if fault == "index":
+        with pytest.raises(pytest.fail.Exception, match="unproven"):
+            prove(tmp_path, module, partitioned=True)
+        assert (tmp_path / module / "counterexample.json").exists()
+        return
+    prove(tmp_path, module, partitioned=True)
+    assert not (tmp_path / f"{module}.abstracted").exists()
+    models = json.loads((tmp_path / module / "transition.json").read_text())
+    for model in models["modules"].values():
+        assert "frost_state_q" not in model["ports"]
+        reads = [
+            port
+            for name, port in model["ports"].items()
+            if name.startswith("frost_memory_") and name.endswith("_read")
+        ]
+        assert [len(port["bits"]) for port in reads] == [32]
 
 
 def packed_memory_module(gated: bool) -> dict[str, Any]:
