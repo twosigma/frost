@@ -884,6 +884,14 @@ module vec_vmu_ctx_formal #(
                (!dut.a_valid_q && !dut.m_valid_q && !dut.l_valid_q && !dut.g_valid_q)) &&
               (dut.g_valid_q == (dut.g_rd_valid_q || dut.g_cap_valid_q)) &&
               !(dut.g_last_cap && dut.g_rd_valid_q));
+      // The registered flags equal the values they precompute, on every
+      // cycle: stage G's last-capture flag is set exactly while it captures
+      // its sector's last register, and stage L's empty flag says whether
+      // the sector it holds has no active byte.
+      p_pipe_last_cap_equiv :
+      assert (dut.g_last_cap_q ==
+              (dut.g_valid_q && dut.g_cap_valid_q && (dut.g_cap_reg_q == dut.g_reg_hi_q)));
+      p_pipe_empty_equiv : assert (!dut.l_valid_q || (dut.l_empty_q == (dut.l_byte_mask_q == '0)));
 `ifdef VEC_VMU_CTX_ERROR
       // After a response error nothing leaves the unit: no request, no VRF
       // read or write, no completion or VMT release; the fatal address names

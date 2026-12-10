@@ -2673,14 +2673,23 @@ a memory that is not abstracted is mapped with its own ports. Independent
 ports are aligned by shared address or clock names only when no priority,
 forwarding, collision or wide-port relationships would be reordered. An
 address bit without a shared name, such as another memory's read data, still
-separates its port from constant-address ports; ports that remain
-indistinguishable keep their order. Any order is sound, because each pair's
+separates its port from constant-address ports. Where names do not tell the
+ports apart or pair them, address bits that an `$add` holds constant for
+every value of its signal inputs take their place. No address bit of
+`fetch_provider`'s `direct_data_q` and `direct_sb_q` reads has a name in both
+readers: slang's unpacked layout puts each read's bank in constant bits, and
+native `read_verilog` adds the bank's offset to the line index, so the sum's
+high bits hold the bank. Ports that remain indistinguishable keep their
+order. Any order is sound, because each pair's
 addresses, enables and write data are compared, but the readers can list
 such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
 reads bank by bank, and native `read_verilog` statement by statement. When a
-counterexample breaks the comparisons of a memory whose port names did not
-align, the proof runs once more with that memory mapped to explicit state,
-within the time the first attempt left. Read
+counterexample breaks the comparisons of a memory whose ports did not align,
+the proof runs once more with that memory mapped to explicit state, within
+the time the first attempt left. Mapped, the 65,536-bit `direct_data_q`
+exceeds the 14,000,000,000-byte ceiling below, so its bank reads, which the
+readers list in different orders in the widest-aperture view, must align in
+the first attempt. Read
 and write route mutations verify this alignment. Different layouts use
 explicit memory mapping, including the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
@@ -2785,7 +2794,8 @@ pending executor, with its real child interfaces, corrected and reverted.
 Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
-slang packs, read ports the readers list in different orders, two-state
+slang packs, read ports the readers list in different orders, with and
+without an address name in both readers, two-state
 register initial values, both parts of the second stage, a gate that
 tests for an undefined value, x-producing cells outside
 `UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
@@ -2863,7 +2873,7 @@ lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace.
 
-In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
+In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
 `vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
@@ -2877,17 +2887,17 @@ trace; assertions that report the same defect earlier are removed from that
 run, and two cases fix a copy loop or a two-register copy so their deeper
 witnesses stay fast.
 
-In the Vector memory pipeline mutations shard, `test_vec_vmu_pipe_mutations.py`
-plants thirteen pipeline and streaming-gather bugs in private staged copies of
-`vec_vmu.sv` and runs `vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `err_bmc`) to
-verify that each fails its named assertion with a saved solver trace: stage A
-or M advancing into a frozen downstream stage, stage L ignoring slot or queue
+In the Vector 1b job, `test_vec_vmu_pipe_mutations.py` plants fifteen pipeline
+and streaming-gather bugs in private staged copies of `vec_vmu.sv` and runs
+`vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `route_bmc`, `err_bmc`) to verify
+that each fails its named assertion with a saved solver trace: stage A or M
+advancing into a frozen downstream stage, stage L ignoring slot or queue
 occupancy, premature `ctx_issuing_q` release, stale cover bits or verdicts at
 store hand-off, unmasked gather data carried across sectors, request addresses
 taken from stage A, an empty final sector retaining its store report, occupied
 stages surviving a fatal stop, `o_ready` asserting while stages remain occupied,
-and a streaming hand-off verdict taken from the current register instead of the
-next register.
+a streaming hand-off verdict taken from the current register instead of the next
+register, and stage G's last-capture or stage L's empty flag never set.
 
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's
