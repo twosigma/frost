@@ -4,6 +4,7 @@ l1d_twin_multi multi
 # Stream prefetching sets the credited read turn, the operation LUT6's other
 # half of rows.
 l1d_twin_stream stream
+l1d_twin_line32 line32
 
 [options]
 mode bmc
@@ -23,6 +24,7 @@ read -sv -D SYNTHESIS sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
 multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
 stream: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
+line32: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
 hierarchy -check -top coherence_l1d
 script free_undefined.ys
 select -assert-none a:init t:$initstate t:$anyinit
@@ -39,15 +41,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 303 t:$dff
-multi: select -assert-count 340 t:$dff
-stream: select -assert-count 443 t:$dff
+single: select -assert-count 306 t:$dff
+multi: select -assert-count 345 t:$dff
+stream: select -assert-count 450 t:$dff
+line32: select -assert-count 444 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
 single: select -assert-count 532 t:$anyseq
 multi: select -assert-count 543 t:$anyseq
 stream: select -assert-count 584 t:$anyseq
+line32: select -assert-count 584 t:$anyseq
 autoname t:$anyseq
 rename -top gold
 design -stash gold
@@ -61,6 +65,7 @@ read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS sdp_block_ram.sv sdp_packed_tag_uram
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
 multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
 stream: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
+line32: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
 hierarchy -check -top coherence_l1d
 script free_undefined.ys
 select -assert-none a:init t:$initstate t:$anyinit
@@ -78,15 +83,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 303 t:$dff
-multi: select -assert-count 340 t:$dff
-stream: select -assert-count 443 t:$dff
+single: select -assert-count 306 t:$dff
+multi: select -assert-count 345 t:$dff
+stream: select -assert-count 450 t:$dff
+line32: select -assert-count 444 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 532 t:$anyseq
-multi: select -assert-count 543 t:$anyseq
-stream: select -assert-count 584 t:$anyseq
+single: select -assert-count 636 t:$anyseq
+multi: select -assert-count 671 t:$anyseq
+stream: select -assert-count 712 t:$anyseq
+line32: select -assert-count 712 t:$anyseq
 autoname t:$anyseq
 rename -top gate
 design -stash gate
@@ -102,23 +109,28 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 628 t:$anyseq
-single: select -assert-count 56 t:$anyseq n:*_gold %i
-single: select -assert-count 56 t:$anyseq n:*_gate %i
-multi: select -assert-count 623 t:$anyseq
+single: select -assert-count 733 t:$anyseq
+single: select -assert-count 57 t:$anyseq n:*_gold %i
+single: select -assert-count 161 t:$anyseq n:*_gate %i
+multi: select -assert-count 751 t:$anyseq
 multi: select -assert-count 52 t:$anyseq n:*_gold %i
-multi: select -assert-count 52 t:$anyseq n:*_gate %i
-stream: select -assert-count 643 t:$anyseq
+multi: select -assert-count 180 t:$anyseq n:*_gate %i
+stream: select -assert-count 771 t:$anyseq
 stream: select -assert-count 56 t:$anyseq n:*_gold %i
-stream: select -assert-count 56 t:$anyseq n:*_gate %i
+stream: select -assert-count 184 t:$anyseq n:*_gate %i
+line32: select -assert-count 771 t:$anyseq
+line32: select -assert-count 56 t:$anyseq n:*_gold %i
+line32: select -assert-count 184 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
-l1d_twin_single: select -assert-min 9 @blk
-l1d_twin_multi: select -assert-min 12 @blk
-l1d_twin_stream: select -assert-min 14 @blk
-l1d_twin_single: select -assert-min 31387 t:$equiv
-l1d_twin_multi: select -assert-min 40315 t:$equiv
-l1d_twin_stream: select -assert-min 62430 t:$equiv
+l1d_twin_single: select -assert-min 13 @blk
+l1d_twin_multi: select -assert-min 16 @blk
+l1d_twin_stream: select -assert-min 18 @blk
+l1d_twin_line32: select -assert-min 18 @blk
+l1d_twin_single: select -assert-min 31826 t:$equiv
+l1d_twin_multi: select -assert-min 41472 t:$equiv
+l1d_twin_stream: select -assert-min 65346 t:$equiv
+l1d_twin_line32: select -assert-min 65323 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

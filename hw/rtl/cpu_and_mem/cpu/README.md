@@ -111,10 +111,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   multi-cycle fetch waits are active (back-end stalls clear the wait detector
   and hold a short cooldown), and predicted returns use the calling path's
   recovery state while also keeping complete windows for well-predicted
-  line-end returns when no fetch waits are active. EX and PD redirects other
-  than pure calls retain a complete first line, as do cached EX call redirects
-  to halfword-aligned targets. Reset, traps, instruction fences, and
-  non-retargeting flushes allow immediate realignment.
+  returns when no fetch waits are active. EX and PD redirects other than pure
+  calls retain a complete first line, as do cached EX call redirects to
+  halfword-aligned targets and bare-mode cross-tier uncached-to-cached PD call
+  redirects. Reset, traps, instruction fences, and non-retargeting flushes allow
+  immediate realignment.
   This speculative hint neither selects the physical provider nor certifies
   response bytes or virtual/physical pairing.
   A collapsed transfer that changes a boundary request from short to complete
@@ -529,7 +530,7 @@ configured physical-memory attributes:
 |----------|--------|----------|
 | Uncached, 8-byte blocks | Executable uncached Normal memory | Narrow AXI reads, two owned slots, no victim cache or next-block prefetch |
 | Optional Normal cache, 32-byte lines | Same Normal region with `CACHE_NORMAL_MEMORY=1` | Two AXI fill slots and a direct-mapped cache, 256 lines by default |
-| Cached, 32-byte lines | Executable cached Normal memory | Two L1I fill engines, next-line prefetch, a 64-line direct-mapped cache (2 KiB), and opposite-engine borrowing for a missing return demand behind an unrelated fill |
+| Cached, 32-byte lines | Executable cached Normal memory | Two L1I fill engines, next-line prefetch, a 64-line direct-mapped cache (2 KiB), and opposite-engine borrowing for a missing xRET return demand behind an unrelated fill |
 
 FROST low BRAM sits behind the SoC AXI slave. Both providers generate their
 predecode metadata from returned instruction bytes. A bus error creates an
@@ -566,13 +567,20 @@ parcels from `fetch_parcel_queue` (emitting NOP bubbles only once the queue is
 empty). A collapsed-lead fetch (when a miss arrives while `f1_req_valid_q` is
 clear) arms `collapsed_armed_q` and accepts the returning window without adding
 a launch cycle. Redirects and F1 resteers retarget the provider via
-`o_fetch_redirect` / `o_fetch_cached_retarget`. On an `i_retarget` or
-`i_invalidate` cycle, `fetch_provider` suppresses miss fills and victim copies
-from its stale registered ask so abandoned pre-redirect lines do not occupy
-fill slots ahead of the recovery target. Once `cpu_ooo` accepts an
-unconditional trap, xRET, or fence-class instruction (`FENCE.I`, `SFENCE.VMA`,
-`satp`, or a write to `mstatus`/`sstatus`) into PD or decodes one in ID, it
-asserts `i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
+`o_fetch_redirect` / `o_fetch_cached_retarget`. `fetch_pc_decoupled` also
+registers `o_fetch_xret_retarget` on an xRET arm-1 redirect (`MRET`, `SRET`, or
+`DRET`). In the cached direct-mapped `fetch_provider`, a published xRET window
+arms a registered hint that is spent only on `i_retarget && i_xret_retarget` to
+enable opposite-engine borrowing for the return target; intervening non-xRET
+retargets (such as a PD redirect, an F1 resteer, or a collapsed-boundary
+retarget on the path fetched past the xRET) clear any active refill priority
+without consuming the hint. On an `i_retarget` or `i_invalidate` cycle,
+`fetch_provider` suppresses miss fills and victim copies from its stale
+registered ask so abandoned pre-redirect lines do not occupy fill slots ahead
+of the recovery target. Once `cpu_ooo` accepts an unconditional trap, xRET, or
+fence-class instruction (`FENCE.I`, `SFENCE.VMA`, `satp`, or a write to
+`mstatus`/`sstatus`) into PD or decodes one in ID, it asserts
+`i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
 fetch-ahead, parcel-queue drain, and next-line prefetch
 (`o_fetch_line_after_ok`).
 
@@ -1250,18 +1258,25 @@ head-match predicate in local registers. Ordinary unmasked unit-stride
 loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
 span and translation while older vector work drains. Masked, indexed,
 strided, segment, whole-register, mask and fault-only-first forms keep their
-serialized admission. Preparation does not read `v0`.
+serialized admission. Preparation does not read `v0`. Ordinary unmasked
+zero-`vstart` spans derive the first and last element directly from `vl`,
+skipping the two mask-search states while retaining registered address sums
+and page checks. Empty spans still perform no memory access.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. A prepared span that
 translated to cached DDR without a fault also leaves that state once
-`vec_unit` admits it (`i_span_admit`, registered): the descriptor latch is
-empty, and since only the head fills it, it stays empty for this
-instruction's retirement; and every older arithmetic instruction has left
-the queue, so none waits to be ordered behind the descriptor. The span then
+`vec_unit` admits it (`i_span_admit`, registered): one of the two retired
+descriptor entries is free, and every older arithmetic instruction has left
+the queue. Arming reserves that entry before VMT publication; the reservation
+lasts through retirement or cancellation. Only this head can consume it.
+Both retired descriptors survive younger flushes and carry their complete
+routing payload, register group and VMT index. The private head record may
+prepare another command while either entry waits. The span then
 arms, publishes its range, completes and retires while older vector work
 still executes. Its descriptor waits until the memory unit can accept another
-command and the registered reservations of older executing arithmetic no longer meet its
+command and the registered reservations of older executing arithmetic, those
+of every live FP context included, no longer meet its
 register group (read or written for a load, written for a store). The cycle
 after an arithmetic issue is also excluded, because its registers reach the
 registered reservations a cycle later. Prepared success,
@@ -1327,7 +1342,7 @@ the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
 nonzero). Translated walk admission first waits for a registered verdict
 that all older committed scalar stores and vector stores have drained. The
-vector summary covers retirement handoff, the descriptor latch and active
+vector summary covers retirement handoff, both descriptor entries and active
 stores through final acknowledgement; unpublished preparation does not count
 as its own predecessor. The final arm also requires committed scalar stores
 to be empty. These checks preserve invalid-to-valid PTE visibility without an
@@ -1355,11 +1370,19 @@ entry once all sector responses and VRF writes finish. Each command owns one
 of two instruction contexts until it completes, and every identity records
 its context, request kind, sector, byte mask and VRF routing, so a response
 never uses another command's state; contexts complete one per cycle. One
-datapath forms the sectors of one command at a time, in instruction order,
-into a two-entry request queue; a store sector's 32 bytes are copied into
-its entry when the last VRF beat is read, and the entry is free again when
-the line client takes the request. Idle command registers, free context
-payloads and the empty queue entry may sample their inputs before admission;
+pipelined datapath forms the sectors of one command at a time, in instruction
+order, across address, mask, allocation and store-gather stages into a
+two-entry request queue: loads issue up to one sector per cycle, and stores
+stream VRF reads across beats of a sector and overlap the next sector's word-0
+read with the previous sector's final capture once that sector has spent a
+cycle in stage L (back-to-back across multi-word sectors at VLEN 128; two
+cycles of three for one-word sectors at VLEN 256 and 512). A store sector's 32 bytes are
+copied into its queue entry when the last VRF beat is captured, and the entry
+is free again when the line client takes the request. Forwarding cover masks
+for up to three VRF registers per sector are computed in the mask stage and
+shifted as reads advance in the gather stage. Idle command registers, free
+context payloads and the empty queue entry may sample their inputs before
+admission;
 ownership and valid flags expose them on the accepting edge. A live context's
 register group stays fixed, with separate flags reporting it through load
 completion or store capture. A retired span may start in the free
@@ -1369,12 +1392,33 @@ a live load's destination group, and its VMT sectors must not meet a live
 store's, or for a store a live load's. The descriptor captures its register
 group mask alongside its other fields; the integrated VMU uses that mask
 directly, with an independent decoder checking the handoff in simulation.
-Standalone VMU users retain the local decoder by default. A store is therefore posted: once
+Standalone VMU users retain the local decoder by default. Selecting the next
+descriptor after an acceptance invalidates the cached verdict; its next check
+includes the newly allocated context. An enqueue behind the selected
+descriptor leaves that selection and its payload unchanged. A store is
+therefore posted: once
 its payload is captured, the next span starts while the store waits for its
 acknowledgements, and its VMT entry, which holds scalar accesses to its
 sectors and every fence-like drain, stays live until the last of them; the
-Svvptc walk guard waits for it through the unit's store-busy output. Element runs and partial launches start only in an empty
-unit, and uncached accesses wait for the whole unit to drain. The unit reports the
+Svvptc walk guard waits for it through the unit's store-busy output. A
+retired store may also start while the retired load that writes its source
+registers is live in the other context (load-to-store forwarding): before
+each VRF beat it waits until no load identity, writeback beat or registered
+write still has to write a byte of that register in the store sector's
+32-byte VRF window, requesting the read port on the cycle a next-state
+verdict says the last such write lands, so it reads the register on the
+cycle after. A load sector that writes only other bytes of the register (the
+other half of a VLEN 512 register, or the part of a register past a window
+that starts mid-register) does not hold the read. A store never forwards
+from a serial load. Once
+a retired store has captured every byte while it still waits for an
+acknowledgement, it moves into a one-entry posted-store record, which frees
+its context without completing it and completes the store, with its VMT
+release, after the last acknowledgement; the record counts as a live store
+for the sector check, the store-busy output and the idle outputs, and serial
+stores never move. [Load-to-store forwarding](../../../../docs/vector_load_store_forwarding.md)
+describes the rule and its checks. Element runs and partial launches start only in an empty
+unit (record included), and uncached accesses wait for the whole unit to drain. The unit reports the
 registers its live loads own until their last write and the registers its
 live stores read until every byte is captured, and the vector unit orders
 younger arithmetic against them, so arithmetic may overwrite a store's

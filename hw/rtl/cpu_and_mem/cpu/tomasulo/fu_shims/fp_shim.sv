@@ -83,6 +83,8 @@ module fp_shim #(
 
     // PIPELINE: no credit for another pipelined operation (registered)
     output logic o_pipe_busy,
+    // PIPELINE: operations remain in the tracker or result FIFO.
+    output logic o_pipe_active,
 
     // PIPELINE: forward wake (tag one cycle ahead of the tail value)
     output logic                                        o_fwd_wake_valid,
@@ -576,6 +578,7 @@ module fp_shim #(
              (FifoAw + 2)'(FifoDepth));
     end
     assign o_pipe_busy = pipe_busy_q;
+    assign o_pipe_active = (|trk_valid) || fifo_nonempty;
 
     logic unused_pipe;
     assign unused_pipe = pipe_valid_unused;
@@ -799,6 +802,7 @@ module fp_shim #(
   end else begin : g_no_pipe
     assign o_pipe_complete  = '0;
     assign o_pipe_busy      = 1'b0;
+    assign o_pipe_active = 1'b0;
     assign o_fwd_wake_valid = 1'b0;
     assign o_fwd_wake_tag   = '0;
     assign o_fwd_value      = '0;

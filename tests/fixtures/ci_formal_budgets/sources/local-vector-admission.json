@@ -1,0 +1,5 @@
+{
+  "local-vector-admission": {
+    "description": "Successful pinned-container SymbiYosys elapsed times and pytest mutation call durations for retired descriptor admission on the vector floating-point reservations, measured on a loaded host with up to twelve tasks at once. Larger historical measurements remain in force."
+  }
+}

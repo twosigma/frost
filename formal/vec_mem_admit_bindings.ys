@@ -1,0 +1,47 @@
+# The metadata and shape tasks prove every guarded value used here.
+# Removing a driver follows its replacement; check rejects conflicting drivers.
+connect -set dut.u_head_mmu.i_head_insn dut.f_h_head_insn
+connect -set dut.u_head_mmu.i_head_vmt_idx dut.f_h_head_idx
+connect -set dut.is_varith_q dut.f_h_bound_is_varith_q
+delete c:$driver$dut.is_varith_q
+connect -set dut.head_xs_q dut.f_h_bound_head_xs_q
+delete c:$driver$dut.head_xs_q
+connect -set dut.ov_pend_q dut.f_h_bound_ov_pend_q
+delete c:$driver$dut.ov_pend_q
+connect -set dut.count_q dut.f_h_bound_count_q
+delete c:$driver$dut.count_q
+connect -set dut.cpush_valid_q dut.f_h_bound_cpush_valid_q
+delete c:$driver$dut.cpush_valid_q
+connect -set dut.xs dut.f_h_bound_xs
+delete c:$driver$dut.xs
+connect -set dut.ov_state_q dut.f_h_bound_ov_state_q
+delete c:$driver$dut.ov_state_q
+connect -set dut.issued_non_grp_q dut.f_h_bound_issued_non_grp_q
+delete c:$driver$dut.issued_non_grp_q
+connect -set dut.eng_idle 1'1
+connect -set dut.eng_grp_ready 1'1
+connect -set dut.eng_fp_ready 1'1
+connect -set dut.eng_wr_mask 32'd0
+connect -set dut.eng_rd_mask 32'd0
+opt_clean
+check -assert
+connect -set dut.u_head_mmu.run_q dut.f_h_bound_shape_run_q
+delete c:$driver$dut.u_head_mmu.run_q
+connect -set dut.u_head_mmu.zero_active_q dut.f_h_bound_shape_zero_active_q
+delete c:$driver$dut.u_head_mmu.zero_active_q
+connect -set dut.u_head_mmu.eew_log2_q dut.f_h_bound_shape_eew_log2_q
+delete c:$driver$dut.u_head_mmu.eew_log2_q
+connect -set dut.u_head_mmu.first_p0_elem_q dut.f_h_bound_shape_first_p0_elem_q
+delete c:$driver$dut.u_head_mmu.first_p0_elem_q
+connect -set dut.u_head_mmu.last_active_elem_q dut.f_h_bound_shape_last_active_elem_q
+delete c:$driver$dut.u_head_mmu.last_active_elem_q
+connect -set dut.u_head_mmu.active_mask_q dut.f_h_bound_shape_active_mask_q
+delete c:$driver$dut.u_head_mmu.active_mask_q
+connect -set dut.u_head_mmu.vl_q dut.f_h_bound_shape_vl_q
+delete c:$driver$dut.u_head_mmu.vl_q
+connect -set dut.u_head_mmu.vtype_q dut.f_h_bound_shape_vtype_q
+delete c:$driver$dut.u_head_mmu.vtype_q
+connect -set dut.u_head_mmu.vstart_q dut.f_h_bound_shape_vstart_q
+delete c:$driver$dut.u_head_mmu.vstart_q
+opt_clean
+check -assert

@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Negative witness for FP read reservations in the composed FP/VMU overlap proof."""
+"""Planted bugs in the composed FP and memory overlap proof."""
 
 from collections import deque
 from pathlib import Path
@@ -21,11 +21,61 @@ import shutil
 import subprocess
 
 import pytest
-
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 720
+QUEUE_MUTATION_TIMEOUT_S = 300
+DROPPED_MASK_TIMEOUT_S = 720
+MUTATION_TIMEOUTS_S = {
+    "test_queue_overlap_rejects_planted_bug": QUEUE_MUTATION_TIMEOUT_S,
+    "test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask": DROPPED_MASK_TIMEOUT_S,
+}
+NEWEST_ENTRY = (
+    "  assign desc_arith_hazard = |(vmem_desc_mask_q & (vmem_desc_is_store_q ? arith_res_wr_q :\n"
+    "                                                   (arith_res_rd_q | arith_res_wr_q)));",
+    "  assign desc_arith_hazard = vmem_tail_valid_q ?\n"
+    "      |(vmem_tail_q.mask & (vmem_tail_q.is_store ? arith_res_wr_q :\n"
+    "                                                 (arith_res_rd_q | arith_res_wr_q))) :\n"
+    "      |(vmem_desc_mask_q & (vmem_desc_is_store_q ? arith_res_wr_q :\n"
+    "                                                   (arith_res_rd_q | arith_res_wr_q)));",
+)
+# Each planted bug, the text it replaces in vec_unit.sv, the assertions that
+# may report it, and assertions removed so a later one must report it.
+MUTATIONS = {
+    # A store in the second entry is missing from the older-store summary.
+    "tail_store_summary": (
+        "        (vmem_tail_valid_q && vmem_tail_q.is_store) || vmu_store_busy;",
+        "        vmu_store_busy;",
+        {"p_q_store_summary"},
+        (),
+    ),
+    # A load in the second entry is missing from the off-head pending load.
+    "tail_load_summary": (
+        "      (vmem_desc_valid_q && !vmem_desc_is_store_q) ||\n"
+        "      (vmem_tail_valid_q && !vmem_tail_q.is_store);",
+        "      (vmem_desc_valid_q && !vmem_desc_is_store_q);",
+        {"p_q_load_summary"},
+        (),
+    ),
+    # The arithmetic check examines the newest entry instead of the one the
+    # memory unit is offered, so a waiting head can launch over live FP work.
+    "newest_entry_checked": (
+        *NEWEST_ENTRY,
+        {
+            "p_reservations_disjoint",
+            "p_no_vmu_load_write_fp_rw",
+            "p_no_vmu_store_read_fp_wr",
+        },
+        (),
+    ),
+    # The same bug without the reservation check, which fails first: a VMU
+    # access must then use a register a live FP context has not finished with.
+    "newest_entry_checked_access": (
+        *NEWEST_ENTRY,
+        {"p_no_vmu_load_write_fp_rw", "p_no_vmu_store_read_fp_wr"},
+        ("p_reservations_disjoint",),
+    ),
+}
 
 # Drop the direct mask-export assertion so the solver must reach a real VMU
 # WAR violation (p_no_vmu_load_write_fp_rw) when FP read reservations are
@@ -38,6 +88,54 @@ EXPORT_ASSERT = (
 
 
 @pytest.mark.formal
+@pytest.mark.parametrize("bug", sorted(MUTATIONS))
+def test_queue_overlap_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
+    """Each second-entry defect must fail a named property with a witness."""
+    if shutil.which("sby") is None:
+        pytest.skip("SymbiYosys is unavailable")
+    proof = stage_proof(ROOT / "formal/vec_fp_mem_overlap.sby", ROOT, tmp_path)
+    # The SMT engine names the failing assertion and writes a VCD witness.
+    before, after, properties, removed = MUTATIONS[bug]
+    config = proof.read_text(encoding="utf-8")
+    assert config.count("queue_bmc: abc bmc3") == 1
+    config = config.replace("queue_bmc: abc bmc3", "queue_bmc: smtbmc boolector")
+    count = "queue: select -assert-count 12 t:$check r:FLAVOR=assert %i"
+    assert config.count(count) == 1
+    removals = "".join(
+        f"queue: chformal -assert -remove c:*{name}\n" for name in removed
+    )
+    config = config.replace(
+        count, removals + count.replace("12", str(12 - len(removed)))
+    )
+    proof.write_text(config, encoding="utf-8")
+    rtl = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
+    text = rtl.read_text(encoding="utf-8")
+    assert text.count(before) == 1, bug
+    rtl.write_text(text.replace(before, after), encoding="utf-8")
+    logfile = tmp_path / "mutation.log"
+    with logfile.open("w", encoding="utf-8") as log:
+        result = subprocess.run(
+            ["sby", "-f", proof.name, "queue_bmc"],
+            cwd=proof.parent,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=QUEUE_MUTATION_TIMEOUT_S,
+            check=False,
+        )
+    with logfile.open(encoding="utf-8") as log:
+        output = "".join(deque(log, maxlen=160))
+    assert result.returncode != 0 and "DONE (FAIL," in output, output
+    failed = {
+        name.rsplit(".", 1)[-1]
+        for name in re.findall(r"Assert failed in \S+: ([\w.$\\]+)", output)
+    }
+    assert failed and failed <= properties, output
+    assert list(
+        proof.parent.glob("vec_fp_mem_overlap_queue_bmc/engine_*/trace*.vcd")
+    ), output
+
+
+@pytest.mark.formal
 def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None:
     """Omitting FP read reservations must fail p_no_vmu_load_write_fp_rw with a witness."""
     if shutil.which("sby") is None:
@@ -47,14 +145,17 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
     # The AIG engine finds the counterexample, but its witness conversion
     # cannot represent all undefined memory bits in this composition.
     config = proof.read_text(encoding="utf-8")
-    assert config.count("bmc: abc bmc3") == 1
-    assert config.count("bmc: timeout 1500") == 1
-    assert config.count("select -assert-count 10 t:$check r:FLAVOR=assert %i") == 1
-    config = config.replace("bmc: abc bmc3", "bmc: smtbmc boolector")
-    config = config.replace("bmc: timeout 1500", f"bmc: timeout {MUTATION_TIMEOUT_S}")
+    assert config.count("\nbmc: abc bmc3") == 1
+    assert config.count("\nbmc: timeout 1800") == 1
+    count = "~queue: select -assert-count 10 t:$check r:FLAVOR=assert %i"
+    assert config.count(count) == 1
+    config = config.replace("\nbmc: abc bmc3", "\nbmc: smtbmc boolector")
     config = config.replace(
-        "select -assert-count 10 t:$check r:FLAVOR=assert %i",
-        "select -assert-count 9 t:$check r:FLAVOR=assert %i",
+        "\nbmc: timeout 1800", f"\nbmc: timeout {DROPPED_MASK_TIMEOUT_S}"
+    )
+    config = config.replace(
+        count,
+        "~queue: select -assert-count 9 t:$check r:FLAVOR=assert %i",
     )
     proof.write_text(config, encoding="utf-8")
 
@@ -74,7 +175,7 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=MUTATION_TIMEOUT_S,
+            timeout=DROPPED_MASK_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

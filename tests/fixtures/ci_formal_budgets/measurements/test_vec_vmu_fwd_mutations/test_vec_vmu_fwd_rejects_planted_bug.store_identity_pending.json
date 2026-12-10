@@ -1,0 +1,16 @@
+{
+  "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[store_identity_pending]": {
+    "seconds": 117.55,
+    "source": "local-vector-pipeline",
+    "previous_measurements": [
+      {
+        "seconds": 75.84,
+        "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 89.12,
+        "source": "local-vector-forwarding"
+      }
+    ]
+  }
+}

@@ -1,11 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_ctx_cover]": {
-    "seconds": 51.47,
-    "source": "local-vector-reservations",
+    "seconds": 153.0,
+    "source": "local-vector-forwarding",
     "previous_measurements": [
       {
         "seconds": 49.08,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 51.47,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 138.58,
+        "source": "local-vector-byte-range"
       }
     ]
   }

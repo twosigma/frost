@@ -2,16 +2,10 @@
   "tests/test_vec_vrf_read_arbiter_mutations.py::test_port4_rejects_capture_grant_theft": {
     "seconds": 0.91,
     "source": "local-vector-reservations",
-    "parallel_workers": 4,
-    "observations": [
+    "previous_measurements": [
       {
-        "seconds": 0.91,
-        "source": "local-vector-reservations"
-      },
-      {
-        "seconds": 0.52,
-        "source": "local-parallel-4cpu",
-        "parallel_workers": 4
+        "seconds": 0.73,
+        "source": "local-vector-admission"
       }
     ]
   }

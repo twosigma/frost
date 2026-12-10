@@ -41,10 +41,10 @@ class StreamPrivate(Private):
         """Record handshakes before each active edge."""
         for _ in range(count):
             if not self.get("i_rst"):
-                # A grant's Update phase, with the array ready for it.
+                # A grant's installation edge, with the array ready for it.
                 if (
                     self.get("active")
-                    and self.get("phase_q") == 5
+                    and self.get("array_update_phase")
                     and self.get("operation_q") == 2
                     and self.get("update_ready")
                 ):
@@ -3016,6 +3016,388 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
     assert grant_order[2] == other_ep, f"Expected other load third: {grant_order}"
     assert b.grant_answers & (1 << 3), "Stage-1 attached load was not answered by grant"
     for idx in (pf_idx, store_req_idx, other_req_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def single_load_grant_answers_on_acceptance(dut: Any) -> None:
+    """Deliver one ordinary load once, before its cache installation finishes."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 2:
+        return
+    await b.reset()
+    address = 0x80006008
+    await b.set(i_read_ready=1)
+    await b.issue(3, address)
+    await b.requests_at_least(1)
+    await b.send_grant(0)
+    for _ in range(50):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Grant did not enter local service")
+    assert not b.responses
+    await b.tick()
+    assert b.get("o_read_valid")
+    assert (b.get("o_read_id"), b.get("o_read_data"), b.get("o_read_error")) == (
+        3,
+        b.word(address),
+        0,
+    )
+    assert not b.get("installed_q") >> b.requests[0][0] & 1
+    await b.tick(40)
+    assert b.responses == [(3, b.word(address), 0)]
+    await b.release(0)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+@cocotb.parametrize(blocked=[False, True])
+async def owned_load_grant_answers_beside_another_miss(dut: Any, blocked: bool) -> None:
+    """Answer an out-of-order grant early and retain both independent payloads."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 3:
+        return
+    await b.reset()
+    addresses = (0x80006008, 0x80006258)
+    await b.set(i_read_ready=int(not blocked))
+    await b.issue(2, addresses[0])
+    await b.requests_at_least(1)
+    await b.issue(3, addresses[1])
+    await b.requests_at_least(2)
+    assert not b.responses
+    await b.send_grant(1)
+    for _ in range(50):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Second grant did not enter local service")
+    assert b.get("rd_valid_q") == (1 << 2) | (1 << 3)
+    await b.tick()
+    assert b.get("o_read_valid")
+    assert (b.get("o_read_id"), b.get("o_read_data"), b.get("o_read_error")) == (
+        3,
+        b.word(addresses[1]),
+        0,
+    )
+    assert not b.get("installed_q") >> b.requests[1][0] & 1
+    await b.tick(40)
+    await b.send_grant(0)
+    await b.tick(40)
+    if blocked:
+        assert not b.responses
+        assert b.get("o_read_valid")
+        assert (b.get("o_read_id"), b.get("o_read_data")) == (3, b.word(addresses[1]))
+        await b.set(i_read_ready=1)
+        await b.tick(40)
+    assert b.responses == [(3, b.word(addresses[1]), 0), (2, b.word(addresses[0]), 0)]
+    await b.release(1)
+    await b.release(0)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def queued_load_grants_preserve_responses_after_probe(dut: Any) -> None:
+    """Drain two grants queued behind a probe without duplicating either load."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 3:
+        return
+    await b.reset()
+    addresses = (0x80006008, 0x80006258)
+    await b.set(i_read_ready=1)
+    for slot, address in enumerate(addresses):
+        await b.issue(slot, address)
+        await b.requests_at_least(slot + 1)
+    await b.probe(0x80008000)
+    await b.send_grant(0)
+    await b.send_grant(1)
+    assert not b.responses
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.set(i_r_ready=0)
+    for _ in range(50):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Queued grants did not enter local service")
+    assert b.get("ep_grant_valid").bit_count() == 2
+    first_ep = b.get("grant_pick")
+    first = next(i for i, (ep, _) in enumerate(b.requests) if ep == first_ep)
+    await b.tick()
+    assert not b.get("o_read_valid")
+    await b.tick()
+    assert b.get("o_read_valid")
+    assert (b.get("o_read_id"), b.get("o_read_data"), b.get("o_read_error")) == (
+        first,
+        b.word(addresses[first]),
+        0,
+    )
+    await b.tick(80)
+    assert sorted(b.responses) == [
+        (slot, b.word(address), 0) for slot, address in enumerate(addresses)
+    ]
+    await b.release(0)
+    await b.release(1)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+@cocotb.parametrize(replace=[False, True])
+async def hit_port_retries_a_load_refused_by_a_grant(dut: Any, replace: bool) -> None:
+    """Retry a bank collision, give new reads priority, and answer every load once."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 2:
+        return
+    await b.reset()
+    resident = 0x80006000
+    missed = resident + 96
+    await b.issue(0, resident)
+    await b.drain(1)
+    b.responses.clear()
+    await b.issue(1, missed)
+    await b.requests_at_least(2)
+    await b.send_grant(1)
+    for _ in range(50):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Grant did not enter local service")
+    await b.issue(2, resident)
+    assert b.get("phase_q") == 2 and b.get("operation_q") == 2
+    assert b.get("path_offer") and not b.get("path_ready")
+    if replace:
+        await b.set(i_read_valid=1, i_read_id=3, i_address=resident + 8)
+    await b.tick()
+    await b.set(i_read_valid=0)
+    assert b.get("path_req_q") and b.get("path_take")
+    assert b.get("path_id_q") == (3 if replace else 2)
+    assert b.get("path_addr_q") == resident + (8 if replace else 0)
+    await b.tick(60)
+    expected = [(1, b.word(missed), 0), (2, b.word(resident), 0)]
+    if replace:
+        expected.append((3, b.word(resident + 8), 0))
+    assert sorted(b.responses) == expected
+    await b.release(1)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+@cocotb.parametrize(same_sector=[False, True])
+async def hit_port_retry_respects_a_read_lookup(dut: Any, same_sector: bool) -> None:
+    """Drop a refused hit-port offer during a read lookup and answer via the controller."""
+    b = StreamPrivate(dut)
+    await b.reset()
+    base = 0x80006000
+    other = base + 96
+    for address in (base, other):
+        await b.issue(0, address)
+        await b.drain(1)
+        b.responses.clear()
+    await b.issue(1, base, kind=1)
+    for _ in range(40):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 0:
+            break
+        await b.tick()
+    else:
+        raise AssertionError("The read did not enter its lookup")
+    address = base + 8 if same_sector else other
+    await b.issue(2, address)
+    assert b.get("phase_q") == 2 and b.get("operation_q") == 0
+    assert b.get("path_offer") and not b.get("path_ready")
+    await b.tick()
+    assert not b.get("path_req_q")
+    await b.drain(2)
+    await b.tick(40)
+    assert sorted(b.responses) == [(1, b.word(base), 0), (2, b.word(address), 0)]
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def retained_hit_offer_waits_for_unallocated_zero_twin(dut: Any) -> None:
+    """Exclude a refused upper-sector load when the next write creates its twin."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 2:
+        return
+    await b.reset()
+    block = 0x80006000
+    upper, missed = block + 32, block + 128
+    await b.issue(0, upper)
+    await b.drain(1)
+    b.responses.clear()
+    await b.issue(1, missed)
+    await b.requests_at_least(2)
+    await b.send_grant(1)
+    for _ in range(50):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Grant did not enter local service")
+    await b.issue(2, upper)
+    assert b.get("phase_q") == 2 and b.get("operation_q") == 2
+    assert b.get("path_offer") and not b.get("path_ready")
+    assert b.get("o_store_ready") and not b.get("store_count")
+    await b.set(i_address=block, i_write_mask=255, i_write_zero=1, i_write_data=0)
+    assert b.get("store_push")
+    await b.tick()
+    await b.set(i_write_mask=0, i_write_zero=0)
+    assert b.get("path_req_q") and b.get("path_addr_q") == upper
+    assert b.get("store_twin_pending") and b.get("store_twin_addr") == upper
+    # Only the lower record exists: the allocated-record checks cannot block
+    # this retry. The ready bank would otherwise accept it on this edge.
+    assert b.get("store_count") == 1
+    assert b.get("path_ready") and b.get("path_blocked")
+    assert not b.get("path_take")
+    await b.tick()
+    assert not b.get("path_req_q")
+    assert b.get("store_count") == 2 and not b.get("store_twin_pending")
+    assert not any(slot == 2 for slot, _, _ in b.responses)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+@cocotb.parametrize(other_kind=["store", "prefetch"])
+async def demand_grant_bypasses_beside_non_demand_grant(
+    dut: Any, other_kind: str
+) -> None:
+    """Keep demand bypass eligible beside a queued store or unattached prefetch."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 8:
+        return
+    await b.reset()
+    await b.set(i_read_ready=1)
+    base, demand = 0x80006000, 0x80008008
+    if other_kind == "store":
+        await b.set(i_address=base, i_write_mask=255, i_write_data=123)
+        await b.tick()
+        await b.set(i_write_mask=0)
+        await b.requests_at_least(1)
+        other = 0
+        assert b.get("ep_store") & (1 << b.requests[other][0])
+    else:
+        for slot in range(3):
+            await b.issue(slot, base + 32 * slot)
+        await b.requests_at_least(5)
+        for index in range(3):
+            await b.grant(index)
+            await b.release(index)
+        await b.tick(20)
+        other = next(
+            i
+            for i, (ep, _) in enumerate(b.requests)
+            if b.get("ld_prefetch_q") & (1 << ep)
+        )
+        assert not b.get("rd_valid_q")
+    b.responses.clear()
+    load = len(b.requests)
+    await b.issue(3, demand)
+    await b.requests_at_least(load + 1)
+    load_ep, other_ep = b.requests[load][0], b.requests[other][0]
+    await b.probe(0x8000A000)
+    await b.send_grant(other)
+    await b.send_grant(load)
+    assert b.get("ep_grant_valid") & ((1 << load_ep) | (1 << other_ep)) == (
+        (1 << load_ep) | (1 << other_ep)
+    )
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.set(i_r_ready=0)
+    for _ in range(50):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Queued demand did not enter service")
+    assert b.get("grant_pick") == load_ep and b.get("grant_bypass")
+    assert b.get("ep_grant_valid") & (1 << other_ep)
+    await b.tick()
+    assert b.get("o_read_valid") and b.get("o_read_id") == 3
+    assert b.get("o_read_data") == b.word(demand)
+    assert not b.get("installed_q") & (1 << load_ep)
+    await b.tick(80)
+    assert b.responses == [(3, b.word(demand), 0)]
+    await b.release(load)
+    await b.release(other)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def multiple_borrowed_stores_and_head_borrow(dut: Any) -> None:
+    """Overlap up to three borrowed stores and borrow a head store while ep 0 awaits U."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 5:
+        return
+    await b.reset()
+
+    a0 = 0x80034000
+    a1 = 0x800340A0
+    a2 = 0x80034140
+    a3 = 0x800341E0
+    load_addr = 0x8005C000
+
+    # Acquire head store on endpoint 0 and lookahead store on endpoint 1.
+    await b.store(a0, 0x0102030405060708)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 0
+    await b.store(a1, 0x1112131415161718)
+    await b.requests_at_least(2)
+    ep1 = b.requests[1][0]
+    assert ep1 > 0 and ((b.get("ld_store_q") >> ep1) & 1)
+
+    # Install endpoint 0 and hold it awaiting U while endpoint 1 promotes to head.
+    await b.send_grant(0)
+    for _ in range(200):
+        if b.get("o_c_valid") & 1:
+            break
+        await b.tick()
+    assert b.get("o_c_valid") & 1
+    await b.accept_completion(0)
+    assert b.get("live") & 1
+
+    # Lookahead acquires a second borrowed store while ep 0 awaits U and ep 1 is head.
+    await b.store(a2, 0x2122232425262728)
+    await b.requests_at_least(3)
+    ep2 = b.requests[2][0]
+    assert ep2 > 0 and ep2 != ep1 and ((b.get("ld_store_q") >> ep2) & 1)
+
+    # Install both borrowed stores and hold them awaiting U alongside endpoint 0.
+    for idx, ep in ((1, ep1), (2, ep2)):
+        await b.send_grant(idx)
+        for _ in range(200):
+            if (b.get("o_c_valid") >> ep) & 1:
+                break
+            await b.tick()
+        assert (b.get("o_c_valid") >> ep) & 1
+        await b.accept_completion(idx)
+    assert (
+        (b.get("live") & 1)
+        and ((b.get("live") >> ep1) & 1)
+        and ((b.get("live") >> ep2) & 1)
+    )
+
+    # With endpoint 0 still awaiting U, the next head store borrows a third nonzero endpoint.
+    await b.store(a3, 0x3132333435363738)
+    await b.requests_at_least(4)
+    ep3 = b.requests[3][0]
+    assert ep3 > 0 and ep3 not in (ep1, ep2) and ((b.get("ld_store_q") >> ep3) & 1)
+
+    # A demand load can still acquire a free nonzero endpoint alongside three borrowed stores.
+    await b.issue(0, load_addr)
+    await b.requests_at_least(5)
+    load_ep = b.requests[4][0]
+    assert load_ep > 0 and load_ep not in (ep1, ep2, ep3)
+
+    await b.send_grant(3)
+    await b.send_grant(4)
+    for idx in (0, 1, 2):
+        await b.release(idx)
+    for idx in (3, 4):
         await b.complete(idx)
     await b.checked()
     assert not b.get("o_fatal")

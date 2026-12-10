@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[window_ignored]": {
+    "seconds": 61.06,
+    "source": "local-vector-byte-range"
+  }
+}

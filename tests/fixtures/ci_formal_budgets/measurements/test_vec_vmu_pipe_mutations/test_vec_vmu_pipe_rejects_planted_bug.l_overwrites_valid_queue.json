@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[l_overwrites_valid_queue]": {
+    "seconds": 40.71,
+    "source": "local-vector-pipeline"
+  }
+}

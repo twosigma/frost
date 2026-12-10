@@ -40,8 +40,9 @@
        masked form's data group containing v0, a masked indexed form's index
        group containing v0, and an indexed store's data overlapping its index
        group at a different EEW: the last two read one register at two widths).
-    3. Computes the active element mask [vstart, evl) & v0.t and reduces the
-       lowest and highest active element indices across shallow 16-bit stages.
+    3. Computes the active element mask [vstart, evl) & v0.t. Ordinary
+       unmasked zero-vstart spans take bounds directly from vl; other forms
+       reduce the lowest and highest indices across shallow 16-bit stages.
        Zero-active-element instructions perform no translation or memory check,
        record an empty VMT range, complete on CDB slot 6, and free their VMT
        entry on retirement.
@@ -122,18 +123,20 @@ module vec_head_mmu #(
     input logic            i_commit_exception,
 
     // Ordering & quiescence inputs
-    input logic i_vec_idle,
+    input  logic i_vec_idle,
     // Only ordinary unmasked spans may prepare while older work drains.
-    input logic i_prepare_enable = 1'b0,
+    input  logic i_prepare_enable = 1'b0,
     // A prepared cached span may arm beside older vector work (registered)
-    input logic i_span_admit = 1'b0,
-    input logic i_older_vec_store_busy = 1'b0,
-    input logic i_vcfg_commit_valid = 1'b0,
-    input logic i_vl_trim_pending = 1'b0,
-    input logic i_flush_en = 1'b0,
-    input logic i_csr_wb_pending,
-    input logic i_sq_committed_empty,
-    input logic i_int_take_armed,
+    input  logic i_span_admit = 1'b0,
+    // Credit held from the arm edge through the retired descriptor handoff.
+    output logic o_desc_reserved,
+    input  logic i_older_vec_store_busy = 1'b0,
+    input  logic i_vcfg_commit_valid = 1'b0,
+    input  logic i_vl_trim_pending = 1'b0,
+    input  logic i_flush_en = 1'b0,
+    input  logic i_csr_wb_pending,
+    input  logic i_sq_committed_empty,
+    input  logic i_int_take_armed,
 
     // Architectural vector CSRs
     input logic [15:0] i_vl,
@@ -331,6 +334,8 @@ module vec_head_mmu #(
   // registers per field, and the segment's last byte offset (EEW - 1 when
   // nf = 0)
   logic [2:0] nf_q, field_q;
+  logic [ 4:0] field_vd_q;
+  logic [12:0] field_off_q;
   // Fault-only-first: the form, whether the run stopped at a fault, and the
   // element it stopped at (the new vl)
   logic ff_q, trim_q;
@@ -461,6 +466,12 @@ module vec_head_mmu #(
   logic dec_seg_bad, dec_seg_idx_overlap;
   logic dec_illegal;
   logic [15:0] dec_evl;
+  logic dec_ordinary_span;
+  logic [15:0] dec_span_last;
+  assign dec_ordinary_span = dec_vm && (dec_mop == 2'b00) &&
+      (dec_nf == 3'd0) && (dec_umop == 5'd0) && (vstart_q == 16'd0);
+  // Match the bounded active mask even for an out-of-range CSR input.
+  assign dec_span_last = ((vl_q < 16'(VLEN)) ? vl_q : 16'(VLEN)) - 16'd1;
   logic [VLEN-1:0] dec_active_mask;
 
   assign dec_vill  = vtype_q[8];
@@ -644,8 +655,8 @@ module vec_head_mmu #(
   // whether it starts on the segment's second page.
   logic [12:0] field_off, next_field_off;
   logic next_field_is_cached;
-  assign field_off = {1'b0, va_first_q[11:0]} + (13'(field_q) << eew_log2_q);
-  assign next_field_off = {1'b0, va_first_q[11:0]} + (13'(field_q + 3'd1) << eew_log2_q);
+  assign field_off = field_off_q;
+  assign next_field_off = field_off_q + (13'd1 << eew_log2_q);
   assign next_field_is_cached = (has_p1_q && next_field_off[12]) ? p1_cached_q : p0_cached_q;
 
   // An indexed element's index: byte offset i * EEW_index into the index
@@ -688,8 +699,7 @@ module vec_head_mmu #(
   logic [VlenBytes-1:0] unc_load_wbe;
 
   assign elem_byte = run_elem_q << eew_log2_q;
-  assign elem_vrf_reg = (vd_vs3_q + (5'(field_q) << emul_regs_log2_q)) +
-                        {2'b00, elem_byte[Log2VlenBytes+:3]};
+  assign elem_vrf_reg = field_vd_q + {2'b00, elem_byte[Log2VlenBytes+:3]};
   assign elem_vrf_byte = elem_byte[Log2VlenBytes-1:0];
   assign unc_field_pa = {field_off[12] ? ppn1_q : ppn0_q, field_off[11:0]};
   assign unc_field_va = va_first_q + (XLEN'(field_q) << eew_log2_q);
@@ -1075,6 +1085,12 @@ module vec_head_mmu #(
   );
   // After the pages of the span (or of one run element) are translated.
   hm_state_e translated_next;
+`ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
+  wire f_admit_early_state = (state_q == HM_IDLE) || (state_q == HM_WAIT) || (state_q == HM_DECODE);
+  wire f_admit_decode_write = !fatal_q && !flush_q &&
+      service_state == HM_DECODE && head_matches_q && !i_int_take_armed;
+`endif
+
   assign translated_next = run_q ? HM_RUN_ARM : HM_COMMIT_ARM;
 
   // A fault-only-first run's fault on an element above 0 ends the run.
@@ -1212,40 +1228,52 @@ module vec_head_mmu #(
           end
 
           HM_DECODE: begin
-            // The illegal-instruction cause and value are loaded whatever the
-            // checks say: they are read only with a fault, and every later
-            // fault writes its own.
+            // The illegal-instruction cause, value, and run-element reset are
+            // loaded whatever the checks say: faults ignore run_elem_q, and
+            // later states overwrite these registers for every active form.
             fault_cause_q <= riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcIllegalInstr);
             fault_tval_q  <= XLEN'(insn_q);
+            run_elem_q    <= 16'd0;
             if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
             end else begin
-              rs1_q            <= (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
-              is_store_q       <= dec_is_store;
-              is_whole_q       <= dec_is_whole;
-              is_mask_q        <= dec_is_mask;
-              vm_q             <= dec_vm;
-              vd_vs3_q         <= dec_vd_vs3;
-              eew_log2_q       <= dec_eew_log2;
-              evl_q            <= dec_evl;
-              active_mask_q    <= dec_active_mask;
-              run_q            <= dec_strided || dec_indexed || dec_unit_seg;
-              run_started_q    <= 1'b0;
-              idx_q            <= dec_indexed;
-              ff_q             <= dec_ff;
-              trim_q           <= 1'b0;
-              vs2_q            <= dec_umop;
-              ieew_log2_q      <= dec_weew_log2;
-              nf_q             <= dec_seg ? dec_nf : 3'd0;
-              emul_regs_log2_q <= dec_emul_regs_log2;
-              seg_last_q       <= XLEN'(dec_seg_bytes - 7'd1);
+              rs1_q              <= (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+              is_store_q         <= dec_is_store;
+              is_whole_q         <= dec_is_whole;
+              is_mask_q          <= dec_is_mask;
+              vm_q               <= dec_vm;
+              vd_vs3_q           <= dec_vd_vs3;
+              eew_log2_q         <= dec_eew_log2;
+              evl_q              <= dec_evl;
+              active_mask_q      <= dec_active_mask;
+              run_q              <= dec_strided || dec_indexed || dec_unit_seg;
+              run_started_q      <= 1'b0;
+              idx_q              <= dec_indexed;
+              ff_q               <= dec_ff;
+              trim_q             <= 1'b0;
+              vs2_q              <= dec_umop;
+              ieew_log2_q        <= dec_weew_log2;
+              nf_q               <= dec_seg ? dec_nf : 3'd0;
+              emul_regs_log2_q   <= dec_emul_regs_log2;
+              seg_last_q         <= XLEN'(dec_seg_bytes - 7'd1);
               // Preload the element/segment byte step (EEW when nf = 0) so
               // unit-stride span fallback reuses stride_q without an extra
               // write cone; a strided form overwrites stride_q in HM_STRIDE_CAP.
-              stride_q         <= XLEN'(dec_seg_bytes);
+              stride_q           <= XLEN'(dec_seg_bytes);
+              // Preload ordinary-span bounds unconditionally here; fault paths
+              // ignore them, HM_COMMIT_ARM builds empty segments when
+              // zero_active_q is set, and later states overwrite them for
+              // every non-ordinary or active form.
+              zero_active_q      <= (vl_q == 16'd0);
+              first_p0_elem_q    <= 16'd0;
+              last_active_elem_q <= dec_span_last;
               if (dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
+              end else if (dec_ordinary_span) begin
+                // Bounds come directly from vl; the next two states still
+                // register the address sums and the page-boundary checks.
+                state_q <= (vl_q == 16'd0) ? HM_COMMIT_ARM : HM_SPAN1_ADD;
               end else begin
                 state_q <= dec_strided ? HM_STRIDE_RD : HM_SPAN0;
               end
@@ -1272,9 +1300,6 @@ module vec_head_mmu #(
           HM_SPAN1: begin
             if (!red_lo_any) begin
               zero_active_q <= 1'b1;
-              has_p1_q      <= 1'b0;
-              seg0_q        <= '0;
-              seg1_q        <= '0;
               state_q       <= HM_COMMIT_ARM;
             end else begin
               zero_active_q      <= 1'b0;
@@ -1736,6 +1761,8 @@ module vec_head_mmu #(
           HM_RUN_ADDR: begin
             if (!midrun_mismatch_hold) begin
               field_q             <= '0;
+              field_vd_q          <= vd_vs3_q;
+              field_off_q         <= {1'b0, run_va_d[11:0]};
               va_first_q          <= run_va_d;
               va_last_end_q       <= run_va_last_d;
               first_p0_elem_q     <= run_elem_q;
@@ -1811,6 +1838,8 @@ module vec_head_mmu #(
             if (i_vmu_done && (field_q != nf_q)) begin
               // The segment's next field, under the shield already up.
               field_q <= field_q + 3'd1;
+              field_vd_q <= field_vd_q + (5'd1 << emul_regs_log2_q);
+              field_off_q <= next_field_off;
               unc_bus_hold_q <= !next_field_is_cached;
               state_q        <= next_field_is_cached ? HM_RUN_LAUNCH :
                                 is_store_q ? HM_RUN_UNC_RD : HM_RUN_UNC_PRE;
@@ -1936,6 +1965,8 @@ module vec_head_mmu #(
                 state_q        <= HM_RUN_UNC_WB;
               end else if (field_q != nf_q) begin
                 field_q        <= field_q + 3'd1;
+                field_vd_q     <= field_vd_q + (5'd1 << emul_regs_log2_q);
+                field_off_q    <= next_field_off;
                 unc_bus_hold_q <= !next_field_is_cached;
                 state_q        <= next_field_is_cached ? HM_RUN_LAUNCH : HM_RUN_UNC_RD;
               end else if (run_elem_q == last_active_elem_q) begin
@@ -1955,6 +1986,8 @@ module vec_head_mmu #(
           HM_RUN_UNC_WB: begin
             if (field_q != nf_q) begin
               field_q        <= field_q + 3'd1;
+              field_vd_q     <= field_vd_q + (5'd1 << emul_regs_log2_q);
+              field_off_q    <= next_field_off;
               unc_bus_hold_q <= !next_field_is_cached;
               state_q        <= next_field_is_cached ? HM_RUN_LAUNCH : HM_RUN_UNC_PRE;
             end else if (run_elem_q == last_active_elem_q) begin
@@ -2118,6 +2151,8 @@ module vec_head_mmu #(
 
   // A run element's descriptor covers that element alone; its segments
   // bound the requests for vec_vmu's check and are not written to the VMT.
+  assign o_desc_reserved = !zero_active_q && !run_q &&
+      ((state_q == HM_COMMIT_SETTLE) || (state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE));
   assign o_desc_valid = partial_launch || retire_launch || run_launch;
   assign o_desc_ppn0 = (run_q && field_off[12]) ? ppn1_q : ppn0_q;
   assign o_desc_ppn1 = ppn1_q;
@@ -2131,7 +2166,7 @@ module vec_head_mmu #(
   assign o_desc_eew_log2 = eew_log2_q;
   assign o_desc_active_mask = active_mask_q;
   assign o_desc_is_store = is_store_q;
-  assign o_desc_vd_vs3 = run_q ? (vd_vs3_q + (5'(field_q) << emul_regs_log2_q)) : vd_vs3_q;
+  assign o_desc_vd_vs3 = run_q ? field_vd_q : vd_vs3_q;
   assign o_desc_vmt_idx = vmt_idx_q;
   assign o_desc_free_vmt_on_done = !partial_launch && !run_q;
   assign o_desc_seg0 = seg0_q;
@@ -3031,7 +3066,8 @@ module vec_head_mmu #(
         `VHM_LEMMA(l_address,
             (va_first_q == f_l_va) && (va_last_end_q == f_l_va_last) &&
             (first_p0_elem_q == run_elem_q) && (first_p1_elem_q == run_elem_q) &&
-            !has_p0_only_elems_q && (field_q == 3'd0))
+            !has_p0_only_elems_q && (field_q == 3'd0) &&
+            (field_vd_q == vd_vs3_q) && (field_off_q == {1'b0, f_l_va[11:0]}))
       end
       if (f_l_checked) begin
         `VHM_LEMMA(l_split, (has_p1_q == f_l_strad) && (p1_tval_q == f_l_p1_tval))
@@ -3517,6 +3553,7 @@ module vec_head_mmu #(
         (state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_EVAL_P0) ||
         (state_q == HM_CHECK_P1) || (state_q == HM_WALK_REQ_P1) ||
         (state_q == HM_WALK_WAIT_P1) || (state_q == HM_WALK_EVAL_P1);
+    // verilog_format: off
     f_run_inv =
         (!f_state_nonrun_only || !run_q) &&
         (!f_state_run_pre_addr || run_q) &&
@@ -3529,6 +3566,7 @@ module vec_head_mmu #(
            (prepared_resume_q == HM_PARTIAL_ARM) || (prepared_resume_q == HM_RUN_SEEK)) &&
           ((prepared_resume_q != HM_RUN_SEEK) || run_q) &&
           ((prepared_resume_q != HM_PARTIAL_ARM) || !run_q)));
+    // verilog_format: on
     p_head_fault_comb :
     assert (o_vmem_head_fault == (fault_pending_q && head_matches_q && !flush_q));
     // A held started run issues no descriptor, walk request or VRF read.
@@ -3748,8 +3786,13 @@ module vec_head_mmu #(
           p_prestart_settle_mismatch_abandons : assert ((state_q == HM_IDLE) && !shield_q);
         end else if (($past(state_q) == HM_WALK_REQ_P0) || ($past(state_q) == HM_WALK_REQ_P1)) begin
           p_prestart_walk_req_holds :
-          assert ((state_q == ($past(preparing_q) ? HM_IDLE : $past(state_q))) &&
-                  !$past(o_walk_req_valid));
+          assert ((state_q == ($past(
+              preparing_q
+          ) ? HM_IDLE : $past(
+              state_q
+          ))) && !$past(
+              o_walk_req_valid
+          ));
         end
       end
       if (($past(
@@ -4313,6 +4356,33 @@ module vec_head_mmu #(
   end
 `endif
   // verilog_format: on
+
+`ifdef VEC_HEAD_MMU_BOUNDS_PROOF
+  // Compare the direct ordinary-span bounds with the general active-mask
+  // search for arbitrary instruction and CSR register contents.
+  logic f_bounds_any;
+  logic [15:0] f_bounds_first, f_bounds_last;
+  always_comb begin
+    f_bounds_any   = 1'b0;
+    f_bounds_first = '0;
+    f_bounds_last  = '0;
+    for (int k = 0; k < VLEN; k++) begin
+      if (dec_active_mask[k]) begin
+        if (!f_bounds_any) f_bounds_first = 16'(k);
+        f_bounds_last = 16'(k);
+        f_bounds_any  = 1'b1;
+      end
+    end
+    if (dec_ordinary_span) begin
+      p_direct_empty : assert (f_bounds_any == (vl_q != 0));
+      p_direct_first : assert (!f_bounds_any || f_bounds_first == 0);
+      p_direct_last : assert (!f_bounds_any || f_bounds_last == dec_span_last);
+    end
+    c_empty_bounds : cover (dec_ordinary_span && vl_q == 0);
+    c_single_bounds : cover (dec_ordinary_span && vl_q == 1 && dec_eew_log2 == 3);
+    c_full_bounds : cover (dec_ordinary_span && vl_q == VLEN && dec_eew_log2 == 0);
+  end
+`endif
 
 `ifdef VEC_HEAD_MMU_PREPARE_PROOF
   // One architectural head with nondeterministic older-store completion,

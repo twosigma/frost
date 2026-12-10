@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_prepare_bounds_cover_v512]": {
+    "seconds": 28.0,
+    "source": "local-vector-admission"
+  }
+}

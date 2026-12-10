@@ -228,6 +228,7 @@
     "hitpath_probe_order_probe_launch": 16,
     "id_stage": 21,
     "if_fetch_provider": 30,
+    "if_fetch_provider_direct": 30,
     "if_stage": 39,
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
@@ -614,7 +615,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8664,
+    "Unit Tests A": 8684,
     "Unit Tests B": 9527,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,

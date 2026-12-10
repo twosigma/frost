@@ -1,0 +1,12 @@
+{
+  "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[retired_flush]": {
+    "seconds": 526.31,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 520.72,
+        "source": "local-vector-forwarding"
+      }
+    ]
+  }
+}

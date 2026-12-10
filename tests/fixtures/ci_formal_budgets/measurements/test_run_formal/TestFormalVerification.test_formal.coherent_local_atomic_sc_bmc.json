@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_sc_bmc]": {
-    "seconds": 789.49,
-    "source": "ci-46749865194"
+    "seconds": 1127.03,
+    "source": "local-complete-reader"
   }
 }

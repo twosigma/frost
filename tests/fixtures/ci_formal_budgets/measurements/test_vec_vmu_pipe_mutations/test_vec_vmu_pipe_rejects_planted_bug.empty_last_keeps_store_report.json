@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[empty_last_keeps_store_report]": {
+    "seconds": 50.36,
+    "source": "local-vector-pipeline"
+  }
+}

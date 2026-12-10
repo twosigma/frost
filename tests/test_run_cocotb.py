@@ -4526,8 +4526,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 128"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -4535,8 +4537,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 256"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -4544,8 +4548,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 512"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
@@ -4620,7 +4626,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
-                f"read-port ownership, prepared handoff, commit staging, nearly full VIQ and allocation-faulted crypto head completion at VLEN {vlen}"
+                f"read-port ownership, prepared handoff, commit staging, nearly full VIQ, allocation-faulted crypto head completion "
+                f"and an off-head read and a page walk held by queued memory at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -4633,8 +4640,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, and FP CSR ownership across posted stores "
-                f"and a full flush, at VLEN {vlen}"
+                f"reordered line-client responses, FP CSR ownership across posted stores "
+                f"and a full flush, a full retired queue across flush, and a load response "
+                f"error on the edge another load is accepted, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -5241,11 +5249,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative ownership, attached data and response fairness, store/probe races and grant deferral with 8 endpoints",
+        description="Speculative ownership, attached data, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
     ),
     "coherence_stream_dirty": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
+            "../verif/cocotb_tests/cache/coherence_l1d_eviction_stall.sv",
             "-GCACHE_BYTES=512",
             "-GWAYS=1",
             "-GMISSES=8",
@@ -5253,7 +5262,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_stream_dirty",
         hdl_toplevel_module="coherence_l1d",
-        description="Frozen dirty data excludes speculative acquisitions through writeback and probe absorption",
+        description="Dirty ownership, full-store victim overlap, snapshot refresh and injected array backpressure",
     ),
     "coherence_cluster_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=8", "-GL1D_STREAM_PREFETCH=1"),
@@ -5276,7 +5285,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, fast load bursts beside held store acquisitions and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description="Buffered stores, masked hits, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -7302,9 +7311,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="if_fetch_provider_tb",
         description=(
             "Coupled if_stage and cached fetch_provider word-1 certification across "
-            "page-crossing translation, victim eviction and collapsed-lead self-loops"
+            "page-crossing translation, victim eviction and collapsed-lead self-loops, "
+            "plus bare-mode above-PhysAddrBits access-fault no-fetch suppression"
         ),
         verilator_extra_args=("--assert",),
+    ),
+    "if_fetch_provider_direct": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_fetch_provider_direct",
+        hdl_toplevel_module="if_fetch_provider_tb",
+        description=(
+            "Coupled if_stage and direct cached fetch_provider xRET refill-priority "
+            "hint preservation across PD redirects, F1 resteers and collapsed-boundary retargets"
+        ),
+        verilator_extra_args=("--assert", "-GDIRECT_LOOKUP=1", "-GVICTIM_LINES=64"),
     ),
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
@@ -7372,7 +7391,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
-            "on INT_RS's two ALU stage-2 lanes, with held producers and partial flushes"
+            "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
+            "CDB fallback during FP activity, and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -7396,8 +7416,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_split_rs",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Tomasulo integration with split-RS dispatch and dispatch done repair "
-            "enabled"
+            "Tomasulo integration with split-RS dispatch, done repair, and "
+            "fence/store dispatch with serialized retirement"
         ),
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",

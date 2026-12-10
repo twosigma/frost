@@ -580,7 +580,7 @@ module frost_rvfi_platform #(
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
   logic fetch_pa_valid;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
-  logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget;
+  logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high;
   logic instruction_pc_metadata_served_high;
@@ -1140,6 +1140,7 @@ module frost_rvfi_platform #(
       .o_fetch_line_after_ok(fetch_line_after_ok),
       .o_fetch_redirect(fetch_redirect),
       .o_fetch_cached_retarget(fetch_cached_retarget),
+      .o_fetch_xret_retarget(fetch_xret_retarget),
       .o_pipeline_stall(pipeline_stall),
       .o_fence_i_sync_req(fence_i_sync_req),
       .i_fence_i_sync_done(fence_i_sync_done),
@@ -1520,6 +1521,7 @@ module frost_rvfi_platform #(
         .i_fault1_page(fetch_fault1_page),
         .i_line_after_ok(fetch_line_after_ok),
         .i_retarget(fetch_cached_retarget),
+        .i_xret_retarget(fetch_xret_retarget),
         .i_fetch_replay_consume(fetch_replay_consume),
         .i_pipeline_stall(pipeline_stall),
         .o_instr(cached_fetch_instr),

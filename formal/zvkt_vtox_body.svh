@@ -124,7 +124,8 @@
   assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
       (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
-      (vmem_desc_valid_q && !vmem_desc_is_store_q);
+      (vmem_desc_valid_q && !vmem_desc_is_store_q) ||
+      (vmem_tail_valid_q && !vmem_tail_q.is_store);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       backend_wr_mask_q  <= 32'd0;
@@ -161,10 +162,10 @@
   assign ov_hazard = |ov_hazard_group;
 
   // Full speculative flushes (i_flush_spec) are already suppressed at the CDB
-  // arbiter via i_kill and take effect here on flush_spec_d1_q; partial
-  // flushes use local head_tag_q (exact for any live uncommitted ov_tag_q and
-  // early-recovery i_flush_tag) so neither i_flush_spec nor i_head_tag enters
-  // the CDB arbiter or ov_state_q paths.
+  // arbiter via i_kill and take effect here on flush_spec_d1_q. A partial
+  // flush pauses off-head writeback for that cycle. The local age comparison
+  // removes younger work at the edge; an older result remains available for
+  // the next grant, so its age decision does not enter CDB selection.
   logic ov_partial_killed, ov_port4_busy, ov_xr_en;
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
@@ -302,8 +303,6 @@
     else if (ov_state_q == OV_REDUCE) ov_res_q <= ov_red_res;
   end
 
-  // Pause all off-head returns during a partial flush. Younger work is removed
-  // at the edge; an older result remains in OV_OUT for the following grant.
   always_comb begin
     ov_complete       = '0;
     ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;

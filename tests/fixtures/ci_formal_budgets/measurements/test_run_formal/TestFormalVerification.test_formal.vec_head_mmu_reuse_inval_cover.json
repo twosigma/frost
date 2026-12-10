@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_inval_cover]": {
-    "seconds": 110.0,
-    "source": "local-vector-merged",
+    "seconds": 128.0,
+    "source": "local-vector-admission",
     "previous_measurements": [
       {
         "seconds": 97.73,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 110.0,
+        "source": "local-vector-merged"
       }
     ]
   }

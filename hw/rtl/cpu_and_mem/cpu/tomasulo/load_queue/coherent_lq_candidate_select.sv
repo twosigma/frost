@@ -14,8 +14,8 @@
  *    limitations under the License.
  */
 
-// Registers the candidate mask the select names. Reset and a full flush zero
-// the registered selection.
+// Capture candidates and their selector together. Selection uses only the
+// captured values; reset and full flush clear every candidate.
 module coherent_lq_candidate_select #(
     parameter int unsigned WIDTH = 8,
     parameter int unsigned SELECT_WIDTH = 3,
@@ -28,10 +28,14 @@ module coherent_lq_candidate_select #(
     input logic [CANDIDATES*WIDTH-1:0] i_candidates,
     output logic [WIDTH-1:0] o_selected
 );
+  logic [CANDIDATES*WIDTH-1:0] candidates_q;
+  logic [SELECT_WIDTH-1:0] select_q;
   always_ff @(posedge i_clk) begin
-    if (!i_rst_n || i_flush_all) o_selected <= '0;
-    else o_selected <= i_candidates[i_select*WIDTH+:WIDTH];
+    select_q <= i_select;
+    if (!i_rst_n || i_flush_all) candidates_q <= '0;
+    else candidates_q <= i_candidates;
   end
+  assign o_selected = candidates_q[select_q*WIDTH+:WIDTH];
 `ifndef SYNTHESIS
 `ifdef FORMAL
   wire sim_reset_seen_q = 1'b1;

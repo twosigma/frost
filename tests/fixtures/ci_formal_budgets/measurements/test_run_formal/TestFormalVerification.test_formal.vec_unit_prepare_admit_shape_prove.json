@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_admit_shape_prove]": {
+    "seconds": 116.83,
+    "source": "local-vector-byte-range",
+    "previous_measurements": [
+      {
+        "seconds": 113.0,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 114.0,
+        "source": "local-vector-admission"
+      }
+    ]
+  }
+}

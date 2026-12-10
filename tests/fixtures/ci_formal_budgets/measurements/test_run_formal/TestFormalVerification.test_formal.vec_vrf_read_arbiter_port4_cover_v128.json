@@ -6,6 +6,10 @@
       {
         "seconds": 1.93,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 3.0,
+        "source": "local-vector-admission"
       }
     ],
     "parallel_workers": 4,

@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_scalar_boundary_vscalar_younger_cover]": {
-    "seconds": 27.0,
-    "source": "local-vector-merged"
+    "seconds": 45.0,
+    "source": "local-vector-admission",
+    "previous_measurements": [
+      {
+        "seconds": 27.0,
+        "source": "local-vector-merged"
+      }
+    ]
   }
 }

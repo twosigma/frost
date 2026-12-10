@@ -35,40 +35,58 @@ from cocotb_tests.test_real_program import (
 )
 
 
+def _write_bank_entry0(bank: Any, value: int) -> None:
+    """Write word 0 into a RAM bank, SRAM wrapper, or macro array."""
+    if hasattr(bank, "ram"):
+        bank.ram[0].value = Immediate(value)
+    elif hasattr(bank.u_sram, "gen_array"):
+        bank.u_sram.gen_array.memory[0].value = Immediate(value)
+    else:
+        for column_index, column in enumerate(
+            bank.u_sram.gen_macros.gen_row[0].gen_column
+        ):
+            array = column.gen_macro.u_macro.mem
+            width = len(array[0])
+            array[0].value = Immediate(
+                (value >> (column_index * width)) & ((1 << width) - 1)
+            )
+
+
 def load_startup_loop(dut: Any) -> None:
-    """Install the entry self loop after reset; the sweep preloads its banks."""
+    """Install the entry self loop after reset; the sweep preloads its banks.
+
+    Covers the SoC platform (``platform.soc``), the RVFI-DII fixture
+    (``platform.u_rvfi_dii``, which supplies C.NOP from an empty injected
+    stream), and the RVFI-memory fixture (``frost_rvfi_platform`` without
+    ``u_rvfi_dii``, which fetches from ``instruction_memory`` with fetch
+    metadata enabled).
+    """
     platform = dut.cpu_and_memory_subsystem
     has_soc = hasattr(platform, "soc")
     soc = platform.soc if has_soc else platform
     assert int(soc.rst_core.value), "startup loop load requires system reset"
-    if not has_soc:
-        _ = platform.u_rvfi_dii
+    if not has_soc and hasattr(platform, "u_rvfi_dii"):
         # An empty injected stream supplies C.NOP instructions.
         return
     memory = soc.instruction_memory
     model = _load_imem_predecode_model()
     word = 0x0000006F  # jal x0, 0
+    metadata = getattr(memory, "gen_fetch_metadata", None)
+    sideband = model.make_sideband(word) if metadata is not None else 0
     packed = {
         "cold": model.pack_cold_data(word),
         "frontend_hot": model.pack_frontend_hot(word),
-        "compressed": model.make_fast_replica(word, 0),
+        "compressed": model.make_fast_replica(word, sideband),
     }
     for parity in ("even", "odd"):
         for name, value in packed.items():
-            bank = getattr(memory, f"u_{parity}_{name}")
-            if hasattr(bank, "ram"):
-                bank.ram[0].value = Immediate(value)
-            elif hasattr(bank.u_sram, "gen_array"):
-                bank.u_sram.gen_array.memory[0].value = Immediate(value)
-            else:
-                for column_index, column in enumerate(
-                    bank.u_sram.gen_macros.gen_row[0].gen_column
-                ):
-                    array = column.gen_macro.u_macro.mem
-                    width = len(array[0])
-                    array[0].value = Immediate(
-                        (value >> (column_index * width)) & ((1 << width) - 1)
-                    )
+            _write_bank_entry0(getattr(memory, f"u_{parity}_{name}"), value)
+        if metadata is not None:
+            _write_bank_entry0(getattr(metadata, f"u_{parity}_sideband"), sideband)
+            for name, bit in model.SCALAR_REPLICA_BITS:
+                getattr(metadata, f"u_{parity}_{name}_bank").u_ram.ram[
+                    0
+                ].value = Immediate((sideband >> bit) & 1)
 
 
 @cocotb.test()
@@ -90,10 +108,15 @@ async def startup_smoke(dut: Any) -> None:
     assert inputs_zeroed > 0, "no top-level i_* inputs visible on dut"
     platform = dut.cpu_and_memory_subsystem
     if not hasattr(platform, "soc"):
-        harness = platform.u_rvfi_dii
-        harness.dii_count.value = Immediate(0)
-        harness.event_target.value = Immediate(1024)
-        harness.hang_limit.value = Immediate(10000)
+        if hasattr(platform, "u_rvfi_dii"):
+            harness = platform.u_rvfi_dii
+            harness.dii_count.value = Immediate(0)
+            harness.event_target.value = Immediate(1024)
+            harness.hang_limit.value = Immediate(10000)
+        else:
+            assert hasattr(platform, "instruction_memory"), (
+                "non-SoC frost build has neither u_rvfi_dii nor instruction_memory"
+            )
     await prepare_program_start(dut)
     dut.i_uart_rx.value = 1
     dut.i_external_interrupt.value = 0

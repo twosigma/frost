@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_store_limit_prove]": {
+    "seconds": 60,
+    "source": "local-l1d-stream-store-limit"
+  }
+}

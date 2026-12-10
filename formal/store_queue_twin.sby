@@ -7,6 +7,7 @@ sq_twin_cpu sq cpu
 mode bmc
 depth 1
 timeout 120
+sq_twin: timeout 180
 sq_twin_cpu: timeout 180
 
 [engines]

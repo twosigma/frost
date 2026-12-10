@@ -199,7 +199,7 @@ module frost_hart #(
   logic fetch_pa0_is_cached, fetch_pa_valid;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
-  logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget;
+  logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high, instruction_pc_metadata_served_high;
   logic fetch_replay_consume, fetch_live_claim, pipeline_stall;
@@ -320,8 +320,15 @@ module frost_hart #(
   end
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
+  wire check_reset_seen_q = 1'b1;
+`else
+  // Random-start initial clock edges can evaluate before reset is driven.
+  logic check_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
+`endif
   always_ff @(posedge i_clk) begin
-    if (!i_rst && o_dbg_go_taken) begin
+    if (check_reset_seen_q && !i_rst && o_dbg_go_taken) begin
       p_debug_go_uses_normal_memory :
       assert (riscv_pkg::pma_fetch_ok(
           riscv_pkg::XLEN'(debug_go_addr)
@@ -441,6 +448,7 @@ module frost_hart #(
       .o_fetch_line_after_ok(fetch_line_after_ok),
       .o_fetch_redirect(fetch_redirect),
       .o_fetch_cached_retarget(fetch_cached_retarget),
+      .o_fetch_xret_retarget(fetch_xret_retarget),
       .o_pipeline_stall(pipeline_stall),
       .o_fence_i_sync_req(fence_i_sync_req),
       .i_fence_i_sync_done(fence_i_sync_done),
@@ -668,6 +676,7 @@ module frost_hart #(
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(CACHE_NORMAL_MEMORY && fetch_line_after_ok),
       .i_retarget(fetch_cached_retarget),
+      .i_xret_retarget(1'b0),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[1]),
       .o_instr(fetch_instr[0]),
@@ -723,6 +732,7 @@ module frost_hart #(
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(fetch_line_after_ok),
       .i_retarget(fetch_cached_retarget),
+      .i_xret_retarget(fetch_xret_retarget),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[2]),
       .o_instr(fetch_instr[1]),
@@ -1097,7 +1107,7 @@ module frost_hart #(
   );
 `ifndef SYNTHESIS
   always @(posedge i_clk) begin
-    if (i_rst)
+    if (check_reset_seen_q && i_rst)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
   end

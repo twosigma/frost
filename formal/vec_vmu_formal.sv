@@ -36,7 +36,11 @@ module vec_vmu_formal (
       .i_cmd_valid(i_cmd_valid),
       .i_ppn0(riscv_pkg::VmtPpnBits'(20'h83000)),
       .i_ppn1(riscv_pkg::VmtPpnBits'(20'h83100)),
+`ifdef VEC_VMU_MISALIGNED
       .i_page_offset(12'd1),
+`else
+      .i_page_offset(12'd0),
+`endif
       .i_first_elem(16'd0),
       .i_last_elem(16'd192),
       .i_eew_log2(2'd0),
