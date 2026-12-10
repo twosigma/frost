@@ -16,8 +16,8 @@
 // the CHERI Alliance Sail model. Do not edit; edit the template or the
 // script and run `extract_clauses.py generate`. `extract_clauses.py check`
 // fails if this file is not what the model at the commit below gives.
-// rvy-model-commit: 16e42196314e066546bbee006c7a0b99969bcd46
-// rvy-model-file: model/cheri/cheri_insts.sail sha256 1878bd0ff7ec0524f757d606762e872bf770ca8e02d4eb795c052dc73a000642
+// rvy-model-commit: 419db92af22416ddfad0c13ccf9d951ffdb1d2f7
+// rvy-model-file: model/cheri/cheri_insts.sail sha256 057072d8e5fa64f59705d532ee37eef84920f31839cc025c89aab7becdb26b2a
 // rvy-template: rvy_entry.sail.in sha256 98405a4af8980ad4b9e470677cc56c79bfd95aeef69d52e0f6d2326bd03429eb
 // rvy-clauses: YBASER YTOPR YLENR YPERMR YTAGR YTYPER YHIR YEQ YSS YAMASK YPERMC YHIW YBNDSW YBNDSWI YBNDSRW YBLD YSEALE YUNSEALS YADD YADDRW
 
@@ -54,7 +54,7 @@ function rvy_out(c : Capability) -> RvyCapOut =
 
 // ---- Extracted from the model (rewritten as described above) ----
 
-// model/cheri/cheri_insts.sail lines 447-452: encdec_ybndsw_imm (called from an extracted clause)
+// model/cheri/cheri_insts.sail lines 463-468: encdec_ybndsw_imm (called from an extracted clause)
 mapping encdec_ybndsw_imm : bits(9) <-> bits(13) = {
   0b0_0000_0000                                <-> 0b1_0000_0000_0000,
   0b0 @ i7_0                  if i7_0 != 0x00  <-> 0b0_0000 @ i7_0              if i7_0 != 0x00,
@@ -62,7 +62,7 @@ mapping encdec_ybndsw_imm : bits(9) <-> bits(13) = {
   0b1 @ i7_5 @ i4_0:bits(5)   if i7_5 != 0b000 <-> 0b0 @ i7_5 @ i4_0 @ 0b0000   if i7_5 != 0b000,
 }
 
-// model/cheri/cheri_insts.sail lines 164-171: function clause execute (YBASER(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 170-177: function clause execute (YBASER(rd, rs1)) =
 function rvy_clause_YBASER(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   let rvy_rd : xlenbits = match getCapBoundsBits(rs1_cap) {
@@ -72,18 +72,18 @@ function rvy_clause_YBASER(rvy_y_rs1 : Capability) -> xlenbits = {
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 184-192: function clause execute (YTOPR(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 190-198: function clause execute (YTOPR(rd, rs1)) =
 function rvy_clause_YTOPR(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   let top : CapLenInt = match getCapBounds(rs1_cap) {
     None() => 0,
     Some(_, top) => top
   };
-  let rvy_rd : xlenbits = to_bits(xlen, if top > cap_max_addr then cap_max_addr else top) ;
+  let rvy_rd : xlenbits = to_bits(xlen, if top > cap_max_addr then cap_max_addr else top);
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 239-245: function clause execute (YLENR(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 245-251: function clause execute (YLENR(rd, rs1)) =
 function rvy_clause_YLENR(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   // getCapLength returns 0 if the bounds are malformed
@@ -92,64 +92,64 @@ function rvy_clause_YLENR(rvy_y_rs1 : Capability) -> xlenbits = {
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 147-151: function clause execute (YPERMR(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 153-157: function clause execute (YPERMR(rd, rs1)) =
 function rvy_clause_YPERMR(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   let rvy_rd : xlenbits = getCapPermsLegalized(rs1_cap).bits;
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 255-259: function clause execute (YTAGR(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 261-265: function clause execute (YTAGR(rd, rs1)) =
 function rvy_clause_YTAGR(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
-  let rvy_rd : xlenbits = zero_extend(bool_to_bits(rs1_cap.tag));
+  let rvy_rd : xlenbits = zero_extend(bool_to_bit(rs1_cap.tag));
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 133-137: function clause execute (YTYPER(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 139-143: function clause execute (YTYPER(rd, rs1)) =
 function rvy_clause_YTYPER(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
-  let rvy_rd : xlenbits = zero_extend(bool_to_bits(rs1_cap.sealed));
+  let rvy_rd : xlenbits = zero_extend(bool_to_bit(rs1_cap.sealed));
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 202-206: function clause execute (YHIR(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 208-212: function clause execute (YHIR(rd, rs1)) =
 function rvy_clause_YHIR(rvy_y_rs1 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   let rvy_rd : xlenbits = capToMetadataBits(rs1_cap);
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 664-669: function clause execute (YEQ(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 682-687: function clause execute (YEQ(rd, rs1, rs2)) =
 function rvy_clause_YEQ(rvy_y_rs1 : Capability, rvy_y_rs2 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   let rs2_cap = rvy_y_rs2;
-  let rvy_rd : xlenbits = zero_extend(bool_to_bits(rs1_cap == rs2_cap));
+  let rvy_rd : xlenbits = zero_extend(bool_to_bit(rs1_cap == rs2_cap));
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 641-652: function clause execute (YSS(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 659-670: function clause execute (YSS(rd, rs1, rs2)) =
 function rvy_clause_YSS(rvy_y_rs1 : Capability, rvy_y_rs2 : Capability) -> xlenbits = {
   let rs1_cap = rvy_y_rs1;
   let rs2_cap = rvy_y_rs2;
 
-  let rvy_rd : xlenbits = zero_extend(bool_bits(
+  // capIsSubset returns false if either input has malformed bounds,
+  // perms, or non-zero reserved bits.
+  let rvy_rd : xlenbits = zero_extend(bool_bit(
     (rs1_cap.tag == rs2_cap.tag) &
-    capIsSubset(rs2_cap, rs1_cap) /* capIsSubset returns false if either input
-                                     has malformed bounds, perms, or non-zero
-                                     reserved bits */
+    capIsSubset(rs2_cap, rs1_cap)
   ));
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 619-623: function clause execute(YAMASK(rd, rs1)) =
+// model/cheri/cheri_insts.sail lines 637-641: function clause execute(YAMASK(rd, rs1)) =
 function rvy_clause_YAMASK(rvy_x_rs1 : xlenbits) -> xlenbits = {
   let len = rvy_x_rs1;
   let rvy_rd : xlenbits = getRepresentableAlignmentMask(len);
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 270-287: function clause execute(YPERMC(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 276-301: function clause execute(YPERMC(rd, rs1, rs2)) =
 function rvy_clause_YPERMC(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let rs2_val = rvy_x_rs2;
@@ -158,18 +158,26 @@ function rvy_clause_YPERMC(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capa
 
   let new_perms = old_perms & ~(rs2_val);
 
-  let (new_arch_perms, new_g, new_sd_perms) = unpackPerms(struct {bits = new_perms});
-  let newCap = { setArchPerms(rs1_cap, new_arch_perms) with g = new_g, sd_perms = new_sd_perms };
+  let (new_arch_perms, new_g, new_sd_perms) =
+    unpackPerms(struct {bits = new_perms});
+  let newCap = {
+    setArchPerms(rs1_cap, new_arch_perms) with
+    g = new_g,
+    sd_perms = new_sd_perms
+  };
 
-  // YPERMC only clears the tag on a sealed capability if AP or SDP bits are modified;
-  // clearing GL (or masking with zero / already-clear bits) preserves the tag.
-  let perms_modified = (newCap.ap_p != rs1_cap.ap_p) | (newCap.sd_perms != rs1_cap.sd_perms);
-  let clear_tag = (capIsSealed(rs1_cap) & perms_modified) | capIsMalformed(rs1_cap);
+  // YPERMC only clears the tag on a sealed capability if AP or SDP bits
+  // are modified; clearing G (or masking with zero / already-clear bits)
+  // preserves the tag.
+  let perms_modified =
+    (newCap.ap_p != rs1_cap.ap_p) | (newCap.sd_perms != rs1_cap.sd_perms);
+  let clear_tag =
+    (capIsSealed(rs1_cap) & perms_modified) | capIsMalformed(rs1_cap);
   let rvy_rd : Capability = clearTagIf(newCap, clear_tag);
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 218-224: function clause execute (YHIW(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 224-230: function clause execute (YHIW(rd, rs1, rs2)) =
 function rvy_clause_YHIW(rvy_x_rs1 : xlenbits, rvy_x_rs2 : xlenbits) -> Capability = {
   let lo = rvy_x_rs1;
   let hi = rvy_x_rs2;
@@ -178,7 +186,7 @@ function rvy_clause_YHIW(rvy_x_rs1 : xlenbits, rvy_x_rs2 : xlenbits) -> Capabili
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 502-516: function clause execute (YBNDSW(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 519-534: function clause execute (YBNDSW(rd, rs1, rs2)) =
 function rvy_clause_YBNDSW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let length = rvy_x_rs2;
@@ -187,7 +195,8 @@ function rvy_clause_YBNDSW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capa
   assert(2 ^ xlen <= cap_max_len);
   // inCapBoundsNoWrap returns false if the input bounds are malformed.
   let inBounds = inCapBoundsNoWrap(rs1_cap, newBase, unsigned(length));
-  let (exact, newCap) : (bool, Capability) = setCapBounds(rs1_cap, newBase, newTop);
+  let (exact, newCap) : (bool, Capability) =
+    setCapBounds(rs1_cap, newBase, newTop);
   let cond = not(inBounds & exact) |
              capIsMalformed(newCap) |
              capIsSealed(newCap);
@@ -195,7 +204,7 @@ function rvy_clause_YBNDSW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capa
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 469-483: function clause execute (YBNDSWI(rd, rs1, uimm9)) =
+// model/cheri/cheri_insts.sail lines 485-500: function clause execute (YBNDSWI(rd, rs1, uimm9)) =
 function rvy_clause_YBNDSWI(rvy_y_rs1 : Capability, uimm9 : bits(9)) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let length : CapLenBits = zero_extend(encdec_ybndsw_imm(uimm9));
@@ -203,7 +212,8 @@ function rvy_clause_YBNDSWI(rvy_y_rs1 : Capability, uimm9 : bits(9)) -> Capabili
   let newTop : CapLenBits = zero_extend(newBase) + length;
   // inCapBoundsNoWrap returns false if the input bounds are malformed.
   let inBounds = inCapBoundsNoWrap(rs1_cap, newBase, unsigned(length));
-  let (exact, newCap) : (bool, Capability) = setCapBounds(rs1_cap, newBase, newTop);
+  let (exact, newCap) : (bool, Capability) =
+    setCapBounds(rs1_cap, newBase, newTop);
   let cond = not(inBounds) |
              not(exact) |
              capIsMalformed(newCap) |
@@ -212,7 +222,7 @@ function rvy_clause_YBNDSWI(rvy_y_rs1 : Capability, uimm9 : bits(9)) -> Capabili
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 429-443: function clause execute (YBNDSRW(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 444-459: function clause execute (YBNDSRW(rd, rs1, rs2)) =
 function rvy_clause_YBNDSRW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let length = rvy_x_rs2;
@@ -221,7 +231,8 @@ function rvy_clause_YBNDSRW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Cap
   assert(2 ^ xlen <= cap_max_len);
   // inCapBoundsNoWrap returns false if the input bounds are malformed.
   let inBounds = inCapBoundsNoWrap(rs1_cap, newBase, unsigned(length));
-  let (_, newCap) : (bool, Capability) = setCapBounds(rs1_cap, newBase, newTop);
+  let (_, newCap) : (bool, Capability) =
+    setCapBounds(rs1_cap, newBase, newTop);
   let cond = not(inBounds) |
              capIsMalformed(newCap) |
              capIsSealed(newCap);
@@ -229,47 +240,48 @@ function rvy_clause_YBNDSRW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Cap
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 556-567: function clause execute (YBLD(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 574-585: function clause execute (YBLD(rd, rs1, rs2)) =
 function rvy_clause_YBLD(rvy_y_rs1 : Capability, rvy_y_rs2 : Capability) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let rs2_cap = rvy_y_rs2;
 
+  // capIsSubset checks for malformed bounds, perms, and reserved bits.
   let tag = rs1_cap.tag &
             not(capIsSealed(rs1_cap)) &
-            capIsSubset(rs2_cap, rs1_cap); /* Subset checks for malformed bounds,
-                                              perms, and reserved bits */
+            capIsSubset(rs2_cap, rs1_cap);
 
   let rvy_rd : Capability = { rs2_cap with tag = tag };
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 681-686: function clause execute (YSEALE(rd, rs2)) =
+// model/cheri/cheri_insts.sail lines 699-705: function clause execute (YSEALE(rd, rs2)) =
 function rvy_clause_YSEALE(rvy_y_rs2 : Capability) -> Capability = {
   let rs2_cap = rvy_y_rs2;
-  let rs2_cap = clearTagIf(rs2_cap, capIsSealed(rs2_cap) | capIsMalformed(rs2_cap));
+  let rs2_cap =
+    clearTagIf(rs2_cap, capIsSealed(rs2_cap) | capIsMalformed(rs2_cap));
   let rvy_rd : Capability = sealCap(rs2_cap);
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 591-606: function clause execute (YUNSEALS(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 609-624: function clause execute (YUNSEALS(rd, rs1, rs2)) =
 function rvy_clause_YUNSEALS(rvy_y_rs1 : Capability, rvy_y_rs2 : Capability) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let rs2_cap = rvy_y_rs2;
 
   let new_cap = { rs2_cap with sealed=false };
 
+  // capIsSubset checks for malformed bounds, perms, and reserved bits.
   let tag = rs1_cap.tag &
             new_cap.tag &
             not(capIsSealed(rs1_cap)) &
             capIsSealed(rs2_cap) &
-            capIsSubset(new_cap, rs1_cap); /* Subset checks for malformed bounds,
-                                              perms, and reserved bits */
+            capIsSubset(new_cap, rs1_cap);
 
   let rvy_rd : Capability = { new_cap with tag = tag };
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 361-369: function clause execute (YADD(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 376-384: function clause execute (YADD(rd, rs1, rs2)) =
 function rvy_clause_YADD(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
   let rs1_cap = rvy_y_rs1;
   let rs2_val = rvy_x_rs2;
@@ -280,7 +292,7 @@ function rvy_clause_YADD(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capabi
   rvy_rd
 }
 
-// model/cheri/cheri_insts.sail lines 409-412: function clause execute (YADDRW(rd, rs1, rs2)) =
+// model/cheri/cheri_insts.sail lines 424-427: function clause execute (YADDRW(rd, rs1, rs2)) =
 function rvy_clause_YADDRW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
   let rvy_rd : Capability = setCapAddrChecked(rvy_y_rs1, rvy_x_rs2, false);
   rvy_rd

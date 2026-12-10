@@ -1,4 +1,4 @@
-// COPIED by formal/sailref/make_sailref.sh from the Sail 0.19.1 compiler's
+// COPIED by formal/sailref/make_sailref.sh from the Sail 0.20.3 compiler's
 // SystemVerilog library, share/sail/lib/sv/sail_memory.sv, unchanged below this header.
 // Sail is under the BSD two-clause licence of its LICENSE file.
 // SPDX-License-Identifier: BSD-2-Clause

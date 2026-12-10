@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0; see rvy_entry.sail.
 """Give each module of a `sail --sv` file its own copy of the Sail global constants.
 
-Sail 0.19.1 declares every top-level `let` of the model as a variable in the
+Sail 0.20.3 declares every top-level `let` of the model as a variable in the
 compilation-unit scope, drives it from an instance of a `sail_setup_let_<n>`
 module inside `sail_toplevel`, and reads it by bare name in any module. A
 synthesis front end has no net for a variable outside every module. The
