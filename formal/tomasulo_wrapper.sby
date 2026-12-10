@@ -176,7 +176,7 @@ depth6_bmc: opt -fast -keepdc
 depth6_bmc: setundef -anyseq
 depth6_bmc: opt_clean
 # Keep all 21 concrete goals across five searches. Admission reopening
-# needs the full 16-cycle FP quiet interval. Its queries start at frame 20
+# needs 16 cycles without FP/memory overlap. Its queries start at frame 20
 # while retaining every transition from reset and all original assumptions.
 # The alu_issue tasks keep one ALU-issue cover each so Boolector does not
 # stall on the remaining two after reaching the first at step 5.
