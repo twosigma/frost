@@ -30,6 +30,34 @@ import ci_parallel
 import ci_parallel_worker
 
 
+@pytest.fixture(autouse=True)
+def _bounded_slot_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make a slot that is never released fail a worker instead of hanging the suite."""
+    monkeypatch.setenv("FROST_PARALLEL_CLAIM_TIMEOUT_SEC", "60")
+
+
+def test_worker_fails_when_a_slot_is_never_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker waiting on a slot held forever raises once the claim timeout passes."""
+    monkeypatch.setenv("FROST_PARALLEL_CLAIM_TIMEOUT_SEC", "0.3")
+    monkeypatch.setenv("FROST_PARALLEL_POLL_SEC", "0.01")
+    state = {
+        "pending": ["t::next"],
+        "running": {
+            "1": {"nodeid": "t::held", "memory_bytes": None, "exclusive": True}
+        },
+        "memory_bytes": {"t::next": 10},
+        "memory_budget_bytes": 100,
+    }
+    (tmp_path / "queue.json").write_text(json.dumps(state))
+    plugin = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="never released"):
+        plugin._claim_next()
+    assert time.monotonic() - started < 10.0
+
+
 def _load_crypto_irq_watch() -> Any:
     path = (
         Path(__file__).resolve().parents[1]
@@ -1069,3 +1097,13 @@ def test_program_elf_path_follows_sw_mem_symlink_and_no_shared_elf_reads(
         if "sw/apps/" in text and "sw.elf" in text:
             offenders.append(rel)
     assert not offenders, f"Direct shared sw/apps/.../sw.elf reads found: {offenders}"
+
+
+@pytest.mark.parametrize("mode", ("commands", "cocotb-names"))
+@pytest.mark.parametrize("separator", ([], ["--"]))
+def test_empty_selection_is_rejected(
+    mode: str, separator: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty command or test-name list fails instead of reporting success."""
+    assert ci_parallel.main([mode, "--workers", "2", *separator]) != 0
+    assert "no " in capsys.readouterr().err

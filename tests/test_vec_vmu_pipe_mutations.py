@@ -241,6 +241,34 @@ MUTATIONS = {
         ("p_gather_after_pending_write",),
         harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + STREAM_HANDOFF_COPY),),
     ),
+    # 14. A stage G read beat never sets the last-capture flag, so a store
+    #     sector whose last register stage G reads never completes.
+    "read_beat_never_last": Mutation(
+        "vec_vmu_ctx",
+        "ctx_bmc",
+        "vec_vmu.sv",
+        (
+            (
+                "              g_last_cap_q    <= (g_rd_reg_q == g_reg_hi_q);",
+                "              g_last_cap_q    <= 1'b0;",
+            ),
+        ),
+        ("p_pipe_last_cap_equiv",),
+    ),
+    # 15. Stage L's empty flag is never set, so a sector with no active byte
+    #     is requested.
+    "empty_flag_never_set": Mutation(
+        "vec_vmu_ctx",
+        "ctx_bmc",
+        "vec_vmu.sv",
+        (
+            (
+                "            l_empty_q     <= (prep_byte_mask_d == '0);",
+                "            l_empty_q     <= 1'b0;",
+            ),
+        ),
+        ("p_pipe_empty_equiv",),
+    ),
 }
 
 

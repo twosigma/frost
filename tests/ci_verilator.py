@@ -238,15 +238,6 @@ VERILATOR_MATRIX: dict[str, Any] = {
         # One register stage between the hart and the cluster memory
         # (MEMORY_LINK_STAGES=1).
         {
-            "name": "Real Programs (Memory link stage, DDR programs)",
-            "workers": 3,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": (
-                "[ddr_bench_link1] or [ddr_atomic_test_link1] or [ddr_mlp_test_link1]"
-            ),
-        },
-        {
             "name": "Real Programs (Memory link stage, other programs)",
             "workers": 4,
             "coverage": ["ddr"],
@@ -551,6 +542,21 @@ VERILATOR_MATRIX: dict[str, Any] = {
             }
             for width in (128, 256, 512)
         ),
+        # The ddr_* programs already target DDR and are not run in the ddr
+        # tier, so this shard has only a BRAM entry.
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (Memory link stage, DDR programs)",
+                "workers": 3,
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": (
+                    "[ddr_bench_link1] or [ddr_atomic_test_link1] or "
+                    "[ddr_mlp_test_link1]"
+                ),
+            },
+        },
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {

@@ -30,12 +30,21 @@ import os
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from ci_formal_memory import (
+    RECORDS_ENV,
+    SAMPLE_INTERVAL_S,
+    append_record,
+    choose_peak,
+    make_record,
+)
+
 DEFAULT_POLL_INTERVAL_S = 0.1
-DEFAULT_MEMORY_SAMPLE_INTERVAL_S = 0.2
+DEFAULT_MEMORY_SAMPLE_INTERVAL_S = SAMPLE_INTERVAL_S
 
 
 def _read_cgroup_current_bytes() -> int | None:
@@ -51,6 +60,15 @@ def _read_cgroup_current_bytes() -> int | None:
         except OSError:
             continue
     return None
+
+
+def _read_cgroup_peak_bytes() -> int | None:
+    """Return the container cgroup's own high-water mark (cgroup v2 only)."""
+    try:
+        raw = Path("/sys/fs/cgroup/memory.peak").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return int(raw) if raw.isdigit() else None
 
 
 def _process_tree_rss_bytes(root_pid: int) -> int | None:
@@ -107,15 +125,22 @@ class _TaskMemorySampler:
         self,
         root_pid: int | None = None,
         interval_s: float = DEFAULT_MEMORY_SAMPLE_INTERVAL_S,
+        overlap_probe: Callable[[], int] | None = None,
     ) -> None:
         self.root_pid = os.getpid() if root_pid is None else root_pid
         self.interval_s = interval_s
+        self.overlap_probe = overlap_probe
+        self.samples = 0
+        self.max_overlap = 1
         self.cgroup_peak_bytes: int | None = None
         self.rss_peak_bytes: int | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def _sample_once(self) -> None:
+        self.samples += 1
+        if self.overlap_probe is not None:
+            self.max_overlap = max(self.max_overlap, self.overlap_probe())
         cg = _read_cgroup_current_bytes()
         if cg is not None and (
             self.cgroup_peak_bytes is None or cg > self.cgroup_peak_bytes
@@ -242,6 +267,20 @@ def release_worker_slot(queue_dir: Path, worker_id: str) -> None:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def _claim_timeout_s() -> float | None:
+    """Return the longest a worker may wait for a slot, or None for no limit.
+
+    Set ``FROST_PARALLEL_CLAIM_TIMEOUT_SEC`` so a slot that is never released
+    fails the worker instead of leaving it polling forever.
+    """
+    raw = os.environ.get("FROST_PARALLEL_CLAIM_TIMEOUT_SEC", "").strip()
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    return val if val > 0 else None
+
+
 def _poll_interval_s() -> float:
     raw = os.environ.get("FROST_PARALLEL_POLL_SEC", "").strip()
     if raw:
@@ -265,11 +304,23 @@ class _ParallelWorkerPlugin:
         self.results_path = queue_dir / "results.jsonl"
         self.results_lock = queue_dir / "results.lock"
         self.poll_interval_s = _poll_interval_s()
+        self.claim_timeout_s = _claim_timeout_s()
+        raw_records = os.environ.get(RECORDS_ENV, "").strip()
+        self.memory_records_path = Path(raw_records) if raw_records else None
         self._current_nodeid: str | None = None
         self._current_outcome: str = "passed"
         self._current_error: str = ""
 
+    def _running_count(self) -> int:
+        """Return how many workers hold a task right now (0 if unreadable)."""
+        try:
+            raw = json.loads(self.queue_path.read_text())
+            return len(raw.get("running", {}))
+        except (OSError, ValueError, AttributeError):
+            return 0
+
     def _claim_next(self) -> tuple[str, int | None, bool] | None:
+        wait_started = time.monotonic()
         while True:
             with self.queue_lock.open("a+") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -320,6 +371,14 @@ class _ParallelWorkerPlugin:
                         return nodeid, peak, exclusive
                 finally:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            if (
+                self.claim_timeout_s is not None
+                and time.monotonic() - wait_started > self.claim_timeout_s
+            ):
+                raise RuntimeError(
+                    f"worker {self.worker_id} waited {self.claim_timeout_s:g}s for "
+                    "a task slot that was never released"
+                )
             time.sleep(self.poll_interval_s)
 
     def _release_current(self) -> None:
@@ -389,7 +448,10 @@ class _ParallelWorkerPlugin:
                 self._current_error = ""
                 started = time.monotonic()
                 caught: BaseException | None = None
-                with _TaskMemorySampler() as mem_sampler:
+                peak_before = _read_cgroup_peak_bytes()
+                with _TaskMemorySampler(
+                    overlap_probe=self._running_count
+                ) as mem_sampler:
                     try:
                         item.ihook.pytest_runtest_protocol(item=item, nextitem=None)
                     except BaseException as exc:
@@ -419,6 +481,32 @@ class _ParallelWorkerPlugin:
                 if mem_sampler.rss_peak_bytes is not None:
                     record["rss_peak_bytes"] = mem_sampler.rss_peak_bytes
                 self._record_result(record)
+                peak_after = _read_cgroup_peak_bytes()
+                chosen = choose_peak(
+                    mem_sampler.rss_peak_bytes,
+                    mem_sampler.cgroup_peak_bytes,
+                    peak_before,
+                    peak_after,
+                    mem_sampler.max_overlap,
+                )
+                if (
+                    self.memory_records_path is not None
+                    and outcome == "passed"
+                    and chosen is not None
+                ):
+                    append_record(
+                        self.memory_records_path,
+                        make_record(
+                            nodeid,
+                            chosen[0],
+                            elapsed,
+                            chosen[1],
+                            samples=mem_sampler.samples,
+                            max_overlap=mem_sampler.max_overlap,
+                            exact=chosen[2],
+                            upper_bound_bytes=peak_after,
+                        ),
+                    )
                 mem_parts: list[str] = []
                 if mem_sampler.cgroup_peak_bytes is not None:
                     mem_parts.append(
