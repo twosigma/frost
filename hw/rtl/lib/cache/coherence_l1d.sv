@@ -1634,7 +1634,7 @@ module coherence_l1d #(
   // to a waiting load grant, that grant can install at once, so the head
   // returns to Idle. A probe, a selectable grant or a waiting read ends the
   // wait; the head then looks up again once the credit returns.
-  assign store_credit_enter = ep0_wb_ok || !wb_free;
+  assign store_credit_enter = !(wb_free && load_grant_waiting && |wb_live);
   assign store_credit_wait = active && phase_q == Acquire && operation_q == StoreOp &&
       acq_ep_q == '0 && !ep0_wb_ok;
   assign store_credit_yield = i_p_valid || grant_valid || read_waiting_q;
