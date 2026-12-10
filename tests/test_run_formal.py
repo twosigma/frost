@@ -87,6 +87,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s1_routing_prove"): 3150,
     ("coherence_l1d_link", "s1_history_prove"): 450,
     ("coherence_l1d_link", "s1_probe_prove"): 1200,
+    ("coherence_l1d_link", "s1_path_prove"): 1200,
     ("coherence_l1d_link", "s1_controller_prove"): 1200,
     ("coherence_l1d_link", "s1_mirror_prove"): 600,
     ("coherence_l1d_link", "s1_writeback_prove"): 1620,
@@ -113,6 +114,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s2_routing_prove"): 3600,
     ("coherence_l1d_link", "s2_history_prove"): 450,
     ("coherence_l1d_link", "s2_probe_prove"): 1200,
+    ("coherence_l1d_link", "s2_path_prove"): 1200,
     ("coherence_l1d_link", "s2_controller_prove"): 1200,
     ("coherence_l1d_link", "s2_mirror_prove"): 600,
     ("coherence_l1d_link", "s2_writeback_prove"): 1980,
@@ -139,6 +141,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s3_routing_prove"): 4500,
     ("coherence_l1d_link", "s3_history_prove"): 450,
     ("coherence_l1d_link", "s3_probe_prove"): 1200,
+    ("coherence_l1d_link", "s3_path_prove"): 1200,
     ("coherence_l1d_link", "s3_controller_prove"): 1200,
     ("coherence_l1d_link", "s3_mirror_prove"): 600,
     ("coherence_l1d_link", "s3_wcontrol_prove"): 1920,
@@ -1326,6 +1329,7 @@ FORMAL_TARGETS = [
             "s1_routing_prove",
             "s1_history_prove",
             "s1_probe_prove",
+            "s1_path_prove",
             "s1_controller_prove",
             "s1_mirror_prove",
             "s1_writeback_prove",
@@ -1352,6 +1356,7 @@ FORMAL_TARGETS = [
             "s2_routing_prove",
             "s2_history_prove",
             "s2_probe_prove",
+            "s2_path_prove",
             "s2_controller_prove",
             "s2_mirror_prove",
             "s2_writeback_prove",
@@ -1378,6 +1383,7 @@ FORMAL_TARGETS = [
             "s3_routing_prove",
             "s3_history_prove",
             "s3_probe_prove",
+            "s3_path_prove",
             "s3_controller_prove",
             "s3_mirror_prove",
             "s3_wcontrol_prove",
@@ -3570,6 +3576,10 @@ SBY_TASKS = [
         "Prove probe identity through one link stage.",
     ),
     (
+        "s1_path_prove",
+        "Prove hit-path request read slots with one link stage.",
+    ),
+    (
         "s1_controller_prove",
         "Prove L1D controller state with one link stage.",
     ),
@@ -3674,6 +3684,10 @@ SBY_TASKS = [
         "Prove probe identity through two link stages.",
     ),
     (
+        "s2_path_prove",
+        "Prove hit-path request read slots with two link stages.",
+    ),
+    (
         "s2_controller_prove",
         "Prove L1D controller state with two link stages.",
     ),
@@ -3776,6 +3790,10 @@ SBY_TASKS = [
     (
         "s3_probe_prove",
         "Prove probe identity through three link stages.",
+    ),
+    (
+        "s3_path_prove",
+        "Prove hit-path request read slots with three link stages.",
     ),
     (
         "s3_controller_prove",
@@ -9117,6 +9135,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
+        if node.startswith("tests/test_coherence_l1d_link_mutation.py::"):
+            assert shard_name == "Coherence L1D 3c", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_vmt_mutations.py::"):
@@ -18121,6 +18141,7 @@ def test_l1d_link_composition_contract() -> None:
                 "routing",
                 "history",
                 "probe",
+                "path",
                 "controller",
                 "mirror",
                 "writeback",
@@ -18227,7 +18248,21 @@ def test_l1d_link_composition_contract() -> None:
                 "select -assert-count 6 c:gen_write_control.* "
                 "t:$check %i r:FLAVOR=assert %i" in scripts["wcontrol"]
             )
-        assert conversions["controller"] == conversions[""][:7]
+        # The hit-path request stage proves its read-slot facts from the
+        # controller's premises; the controller assumes the ones it does not
+        # prove itself.
+        assert conversions["path"] == conversions[""][:7]
+        assert len(conversions["controller"]) == 8
+        assert conversions["controller"][:7] == conversions[""][:7]
+        path_targets = {
+            token
+            for token in next(
+                line
+                for line in scripts["path"]
+                if line.startswith("chformal -assert -remove")
+            ).split()
+            if token.startswith("c:")
+        }
         controller_targets = next(
             line
             for line in scripts["controller"]
@@ -18236,6 +18271,14 @@ def test_l1d_link_composition_contract() -> None:
         assert set(conversions[""][8].split()[2:]) == {
             token for token in controller_targets if token.startswith("c:")
         }
+        assert path_targets & set(controller_targets) == {
+            "c:p_route_path_request",
+            "c:gen_route_read_kind*",
+        }
+        assert set(conversions["controller"][7].split()[2:]) == path_targets - set(
+            controller_targets
+        )
+        assert "select -assert-count 32 t:$check r:FLAVOR=assert %i" in scripts["path"]
         assert (
             "select -assert-count 25 t:$check r:FLAVOR=assert %i"
             in scripts["controller"]

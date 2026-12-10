@@ -810,11 +810,20 @@ and completion ownership through D, G, C and U, including the shared arbiters.
 A separate four-step `writeback_prove` checks mirrored W returns, frozen-put
 ownership, absorbed replies and keyed WA acknowledgements before the joint
 consumer uses those facts. It assumes only the already proved transport and
-private ownership facts. A four-step `controller_prove` stage proves 25 facts
-about acquisition addresses, atomic state and captured grants. Store-ring facts,
-endpoint acquisition metadata, atomic grant classification and endpoint drain
-checks are proved with the queue snapshots in a later stage. A separate
-four-step `mirror_prove` stage checks sequence bits and return-register
+private ownership facts. A four-step `path_prove` stage proves 32 hit-path
+request facts from the controller stage's premises. A load offered to the hit
+path but not taken stays requested while a non-read lookup waits, so the stage
+proves that the requested slot stays valid, unanswered and a load: it is in no
+hit-path stage and is not the read under lookup, local check or acquisition, and
+no other route answers it first. Load endpoints, the local atomic and a failed
+read keep valid, unanswered slots, and endpoint reads are loads and local atomic
+reads AMOs. These facts do not depend on the controller being active, since a
+fatal stop freezes the controller but not the slot flags. A four-step
+`controller_prove` stage assumes the 23 of them it does not prove itself and
+proves 25 facts about acquisition addresses, atomic state and captured grants.
+Store-ring facts, endpoint acquisition metadata, atomic grant classification and
+endpoint drain checks are proved with the queue snapshots in a later stage. A
+separate four-step `mirror_prove` stage checks sequence bits and return-register
 positions; the three-register writeback stage consumes those facts. Its
 `wcontrol_prove` stage first checks header ownership and acknowledgement order
 with 96 assertions; `writeback_prove` then keeps the seven original full-payload
@@ -880,13 +889,17 @@ non-store grant whose lookup hits its sector). All 66 cover checks pass and
 replay across the twenty-seven profiles. Cover-only schedules add no safety
 premise. `test_l1d_link_composition_contract` audits input wiring, shared
 arbitration, link modes, parameters, original assumption count and predecessor
-selections.
+selections. A planted bug in `tests/test_coherence_l1d_link_mutation.py` that
+lets LR and AMO reads raise the hit-path request must fail
+`p_route_path_request` in `s1_path_prove` and in `s1_controller_prove`, which
+assumes the path facts (94 and 97 seconds, under a 900-second allowance).
 
-All 51 safety tasks pass unbounded induction. Together with the 27 cover
-profiles, the runner registers 78 tasks. Complete pinned-image serial runner
+All 54 safety tasks pass unbounded induction. Together with the 27 cover
+profiles, the runner registers 81 tasks. Complete pinned-image serial runner
 measurements, rounded up; no reused result is counted (`s2_writeback_prove`
 records the 604 s measurement from the five-worker merge run;
-`s{1,2,3}_hit_cover` ran under a 14 GiB container limit):
+`s{1,2,3}_hit_cover` ran under a 14 GiB container limit; the path and controller
+stages ran two at a time):
 
 | Link task | One stage seconds | Two stages seconds | Three stages seconds |
 | --- | --- | --- | --- |
@@ -899,7 +912,8 @@ records the 604 s measurement from the five-worker merge run;
 | `routing_prove` | 949 | 1126 | 1406 |
 | `history_prove` | 123 | 123 | 118 |
 | `probe_prove` | 245 | 269 | 360 |
-| `controller_prove` | 231 | 293 | 308 |
+| `path_prove` | 211 | 246 | 226 |
+| `controller_prove` | 289 | 277 | 295 |
 | `mirror_prove` | 123 | 127 | 128 |
 | `wcontrol_prove` | — | — | 592 |
 | `writeback_prove` | 491 | 604 | 224 |
@@ -922,14 +936,15 @@ Per-task SBY and runner limits live in `formal/coherence_l1d_link.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times its parallel-load
 measurement in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
-and all 78 tasks run in the parallel `test-formal` matrix of
+and all 81 tasks run in the parallel `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
-Every task ran with a 13 GiB container limit, except the three hit covers,
-which ran with 14 GiB. The largest measured peak was
-5,436,207,104 bytes, below 14 GB. This result covers one-way caches and 64-byte
-home lines with one through three register stages. CPU-side contract discharge,
-four-way replacement and 32-byte home-line composition remain open.
+Every task ran with a 13 GiB container limit, except the three hit covers, which
+ran with 14 GiB, and the path and controller stages, which ran with 32 GiB and
+peaked below 1.5 GB in samples taken every five seconds. The largest measured
+peak was 5,436,207,104 bytes, below 14 GB. This result covers one-way caches and
+64-byte home lines with one through three register stages. CPU-side contract
+discharge, four-way replacement and 32-byte home-line composition remain open.
 
 All six `coherence_home_grant` tasks pass through the repository runner. Both cover tasks reach
 zero, load, LR, AMO and successful SC grants at steps 12, 14, 14, 28 and 29.
@@ -1269,8 +1284,9 @@ open [verification item](../ROADMAP.md#verification).
 The CI jobs collect `tests/test_run_formal.py`,
 `tests/test_pa_bridge_mutation.py`, `tests/test_predictor_mutations.py`,
 `tests/test_fp_forward_wake_mutations.py`,
-`tests/test_probe_launch_mutations.py`, and
-`tests/test_lq_port1_amo_mutations.py`, plus the vector mutation suites
+`tests/test_probe_launch_mutations.py`,
+`tests/test_lq_port1_amo_mutations.py`, and
+`tests/test_coherence_l1d_link_mutation.py`, plus the vector mutation suites
 `tests/test_vec_head_mmu_run_hold_mutations.py`,
 `tests/test_vec_head_mmu_lemma_mutations.py`,
 `tests/test_vec_head_mmu_reuse_mutations.py`,

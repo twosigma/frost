@@ -2900,6 +2900,11 @@ removing the `push_prev_q` push-match term from `coherent_sector_hold`).
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified
 induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
+`test_coherence_l1d_link_mutation.py` lets every read kind, not only loads,
+raise the L1D hit-path request in a private copy of `coherence_l1d.sv` and
+requires `coherence_l1d_link:s1_path_prove` and `s1_controller_prove` to fail
+`p_route_path_request`, so the controller stage still finds the bug while it
+assumes the path stage's read-slot facts.
 The standalone `aplic_msi_mutations.py` diagnostic
 checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the

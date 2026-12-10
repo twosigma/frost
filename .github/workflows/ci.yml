@@ -1622,6 +1622,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - shard: Coherence L1D 8a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: '(coherence_l1d_link_s1) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)'
           - shard: Vector 2a
             workers: 1
             budget_convention: measured
@@ -1637,11 +1642,21 @@ jobs:
             budget_convention: measured
             timeout_minutes: 355
             pytest_filter: '(coherence_store_boundary_bmc_intervening_same_value) or (coherence_store_boundary_bmc_intervening_same_flow or coherence_store_boundary_bmc_intervening_fatal or coherence_store_boundary_prove_intervening_fatal_sticky)'
+          - shard: Coherence L1D 7a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 355
+            pytest_filter: '(coherence_l1d_link_s3)'
           - shard: Core blocks and equivalence 1
             workers: 1
             budget_convention: measured
             timeout_minutes: 355
             pytest_filter: '(cache_flash_valid or vec_vmt or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or rs_payload_twin_bmc_operands) or ((_twin and not rs_payload_twin) or (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence)'
+          - shard: Coherence L1D 7b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 355
+            pytest_filter: '(coherence_l1d_link_s2) or (coh_l1d_zero_stream_upper_ep1_)'
           - shard: Store boundary 3a
             workers: 1
             budget_convention: measured
@@ -1652,26 +1667,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 355
             pytest_filter: '(ptw and (external or resp_errors) and not (coherence_ or coherent_ or _twin)) or (ptw and not (coherence_ or coherent_ or _twin or external or resp_errors)) or (imsic and ids2047) or ((tlb or imsic or aplic or immu or dmmu) and not (ids2047 or coherence_ or coherent_ or _twin or dmmu_ppn_equiv))'
-          - shard: Coherence L1D 8a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 350
-            pytest_filter: '(coherence_l1d_link_s1) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)'
           - shard: Coherence L1D 2b
             workers: 1
             budget_convention: measured
             timeout_minutes: 350
             pytest_filter: '(coh_l1d_multi_atomic_bmc) or (coh_l1d_full_multi_bmc) or (coh_l1d_stream_hold_bmc) or (coh_l1d_local_hold_bmc)'
-          - shard: Coherence L1D 7a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 350
-            pytest_filter: '(coherence_l1d_link_s3)'
-          - shard: Coherence L1D 7b
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 345
-            pytest_filter: '(coherence_l1d_link_s2) or (coh_l1d_zero_stream_upper_ep1_)'
           - shard: Coherence L1D 6b
             workers: 1
             budget_convention: measured
@@ -1971,7 +1971,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 210
-            pytest_filter: '(coh_l1d_multi_store_bmc)'
+            pytest_filter: '(coh_l1d_multi_store_bmc) or (test_coherence_l1d_link_mutation)'
           - shard: Coherence L1D 2c
             workers: 1
             budget_convention: measured
@@ -2070,6 +2070,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
+            tests/test_coherence_l1d_link_mutation.py \
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
@@ -2091,6 +2092,7 @@ jobs:
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
+            tests/test_coherence_l1d_link_mutation.py \
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
