@@ -501,3 +501,57 @@ def test_five_tests_per_default_template(session: SimpleNamespace, capsys: Any) 
     output = capsys.readouterr().out
     assert "compared 100 traces and 8000 instructions" in output
     assert "expected at least 100 traces" in output
+
+
+def test_images_live_in_the_simulator_work_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Images land in FROST_COCOTB_WORK_DIR, where the simulator reads them."""
+    private = tmp_path / "worker"
+    monkeypatch.setenv("FROST_COCOTB_WORK_DIR", str(private))
+    images = testrig.write_empty_images()
+    assert sorted(path.name for path in images) == ["sw.mem", "sw64.mem"]
+    assert all(path.parent == private.resolve() for path in images)
+    assert all(path.read_text().strip() for path in images)
+    monkeypatch.delenv("FROST_COCOTB_WORK_DIR")
+    assert testrig.simulator_work_directory() == testrig.TESTS_DIR
+
+
+def test_parallel_runs_do_not_share_or_delete_images(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two concurrent runs each create and remove only their own images."""
+    import threading
+
+    directories = [tmp_path / "a", tmp_path / "b"]
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+    seen: list[list[Path]] = [[], []]
+
+    def run(index: int) -> None:
+        try:
+            for _ in range(50):
+                barrier.wait(timeout=30)
+                images = testrig.write_empty_images(directories[index])
+                seen[index] = images
+                barrier.wait(timeout=30)
+                other = directories[1 - index]
+                assert (other / "sw.mem").exists()
+                assert (other / "sw64.mem").exists()
+                barrier.wait(timeout=30)
+                for image in images:
+                    image.unlink(missing_ok=True)
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+            barrier.abort()
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert {path.parent for path in seen[0]} == {directories[0]}
+    assert {path.parent for path in seen[1]} == {directories[1]}
+    assert not any(directory.joinpath("sw.mem").exists() for directory in directories)
+    assert not (testrig.TESTS_DIR / "sw.mem").is_symlink()

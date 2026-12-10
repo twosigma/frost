@@ -286,17 +286,26 @@ def write_sail_config(
     return path
 
 
-def write_empty_images() -> list[Path]:
+def simulator_work_directory() -> Path:
+    """Return the directory the simulator runs in: the private parallel one, else tests/."""
+    private = os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+    return Path(private).resolve() if private else TESTS_DIR
+
+
+def write_empty_images(directory: Path | None = None) -> list[Path]:
     """Write the memory images the frost toplevel loads at time zero.
 
     The rvfi_dii build fetches from the injected stream and clears memory on
-    every reset, so the images only need to exist.
+    every reset, so the images only need to exist. They go in the directory the
+    simulator runs in, so concurrent runs never share or delete each other's
+    files.
     """
+    directory = simulator_work_directory() if directory is None else directory
+    directory.mkdir(parents=True, exist_ok=True)
     images = []
     for name, word in (("sw.mem", "00000000"), ("sw64.mem", "0000000000000000")):
-        path = TESTS_DIR / name
-        if path.is_symlink() or path.exists():
-            path.unlink()
+        path = directory / name
+        path.unlink(missing_ok=True)
         path.write_text(f"{word}\n", encoding="ascii")
         images.append(path)
     return images
