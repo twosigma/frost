@@ -4145,8 +4145,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_fp_overlap_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_overlap",
             hdl_toplevel_module="vec_fp_exec",
-            description=f"Independent FP instructions, register hazards, mixed returns, exclusive sums, flags and reset at VLEN {vlen}",
+            description=(
+                f"Independent and rounded dependent FP chains, prepared operands, register "
+                f"hazards, mixed returns, exclusive sums, flags and reset at VLEN {vlen}"
+            ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_fp_overlap_reg_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_overlap",
+            hdl_toplevel_module="vec_fp_exec",
+            description=(
+                f"Registered-hazard (REGISTERED_HAZARD=1, PREDECODED_OVERLAP=1) FP "
+                f"forwarding, fast admissions, multi-producer hazards and reset at VLEN {vlen}"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GVRF_REG_DATA=1",
+                "-GPREDECODED_OVERLAP=1",
+                "-GREGISTERED_HAZARD=1",
+            ),
         )
         for vlen in (128, 256, 512)
     },
@@ -4289,7 +4310,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_fp_contexts",
         hdl_toplevel_module="vec_fp_contexts",
         verilator_extra_args=("--assert",),
-        description="Two FP instruction owners, register hazards, writes, flags and ordered completion",
+        description="Two FP owners, qualified forwarding, final-write reuse and ordered flags",
     ),
     "vec_fp_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fp_lane",
@@ -8091,6 +8112,9 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_fp_overlap_v128",
         "vec_fp_overlap_v256",
         "vec_fp_overlap_v512",
+        "vec_fp_overlap_reg_v128",
+        "vec_fp_overlap_reg_v256",
+        "vec_fp_overlap_reg_v512",
         "vec_fp_vmu_v128",
         "vec_fp_vmu_v256",
         "vec_fp_vmu_v512",

@@ -266,8 +266,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_csr_pending", "prove"): 300,
     ("vec_csr_pending", "cover"): 300,
     ("vec_fp_contexts", "bmc"): 300,
+    ("vec_fp_forward", "bmc"): 300,
     ("vec_fp_contexts", "prove"): 300,
+    ("vec_fp_forward", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
+    ("vec_fp_forward", "cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 2100,
@@ -2313,8 +2316,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_contexts.sby",
-        "Two FP owners exclude register hazards, preserve ordered flags and completion, "
+        "Two FP owners interlock unsupported dependencies, admit qualified rounded forwarding, "
         "and account for every reserved write through simultaneous events and reset",
+        tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_forward.sby",
+        "Rounded FP beat identity, direct and stored operands, allocation invalidation "
+        "and reset through a symbolic owner and beat",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(

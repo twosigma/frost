@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_bmc]": {
-    "seconds": 1443.97,
-    "source": "recorded-local"
+    "seconds": 1589.309,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 1443.97,
+        "source": "recorded-local"
+      },
+      {
+        "seconds": 1589.309,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 1443.97,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }
