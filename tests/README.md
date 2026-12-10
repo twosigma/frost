@@ -3601,11 +3601,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 427 benches (219 in A, 190 in B, 14 in C, 2 in D and 2 in
+The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
 E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
 three `coherence_stale_line*` cases and `directed_traps` in C, and the four
 expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 427 tests exactly once and leaving ample headroom below both the
+retaining all 428 tests exactly once and leaving ample headroom below both the
 288-minute ceiling and the 2.2-times margin in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
