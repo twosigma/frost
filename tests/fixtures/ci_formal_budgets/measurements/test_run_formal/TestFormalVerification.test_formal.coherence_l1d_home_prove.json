@@ -4,6 +4,11 @@
     "source": "local-l2-set-hash",
     "observations": [
       {
+        "seconds": 2139,
+        "source": "local-l1d-path-facts",
+        "memory_peak_bytes": 1112588288
+      },
+      {
         "seconds": 2932.0,
         "source": "recorded-fetch-pc-validation",
         "memory_peak_bytes": 1654292480,

@@ -1,0 +1,6 @@
+{
+  "tests/test_coherence_l1d_path_mutations.py::test_l1d_path_request_rejects_planted_bug[free_home_path]": {
+    "seconds": 108,
+    "source": "local-l1d-path-facts"
+  }
+}

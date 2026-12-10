@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fcntl
 import hashlib
 import json
 import os
@@ -644,7 +645,12 @@ class Reuse:
         }
         self.report_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.report_path, "a") as stream:
-            stream.write(json.dumps(entry, sort_keys=True) + "\n")
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            try:
+                stream.write(json.dumps(entry, sort_keys=True) + "\n")
+                stream.flush()
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 def describe_origin(origin: dict[str, str]) -> str:

@@ -11,6 +11,18 @@
         "seconds": 32.0,
         "source": "local-vector-merged"
       }
+    ],
+    "parallel_workers": 4,
+    "observations": [
+      {
+        "seconds": 32.0,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 28.78,
+        "source": "local-parallel-4cpu",
+        "parallel_workers": 4
+      }
     ]
   }
 }

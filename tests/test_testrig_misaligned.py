@@ -256,11 +256,13 @@ def test_ci_scalar_testrig_runs_misaligned_trace_set() -> None:
         for s in steps
         if s["name"] == "Replay saved TestRIG counterexamples and counter controls"
     )
+    tokens = shlex.split(step["run"].replace("\\\n", ""))
+    commands = tokens[tokens.index("--") + 1 :] if "--" in tokens else [step["run"]]
     found = False
-    for line in step["run"].splitlines():
-        if "--misaligned" in line:
-            tokens = shlex.split(line)
-            args = tokens[tokens.index("tests/test_testrig.py") + 1 :]
+    for cmd in commands:
+        cmd_tokens = shlex.split(cmd)
+        if "--misaligned" in cmd_tokens:
+            args = cmd_tokens[cmd_tokens.index("tests/test_testrig.py") + 1 :]
             parsed = test_testrig.parse_arguments(args)
             assert parsed.misaligned is True
             assert parsed.continue_on_fail is True

@@ -20,7 +20,7 @@ vector_bmc: depth 20
 vector_cover: mode cover
 vector_cover: depth 25
 
-vector_bmc: timeout 12600
+vector_bmc: timeout 17460
 vector_cover: timeout 2400
 
 [engines]

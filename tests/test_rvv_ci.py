@@ -368,7 +368,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
         "${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}"
     )
     assert job["strategy"]["fail-fast"] is False
-    assert job["strategy"]["max-parallel"] == 20
+    assert "max-parallel" not in job["strategy"]
     assert "needs.build-docker.outputs.rvv_matrix" in job["strategy"]["matrix"]
     assert (
         jobs["build-docker"]["outputs"]["rvv_matrix"]
@@ -432,7 +432,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
         plans = ci.COMPLETE_PLANS if mode == "complete" else ci.FORM_PLANS
         if mode == "slice":
             assert [(r["part"], r["vlen"]) for r in rows] == [
-                (p, v) for p in parts for v in (128, 256, 512)
+                (p, v) for v in (512, 256, 128) for p in parts
             ]
         else:
             widths = {vlen: plan.shards for vlen, plan in plans.items()}

@@ -10,6 +10,7 @@ covers: depth 64
 covers: vcd_sim on
 proof: timeout 600
 covers: timeout 300
+prove: timeout 660
 
 [engines]
 proof: smtbmc --nopresat boolector -- --noincr

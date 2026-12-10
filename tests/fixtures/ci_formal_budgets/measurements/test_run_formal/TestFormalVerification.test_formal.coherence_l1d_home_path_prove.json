@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_path_prove]": {
+    "seconds": 103,
+    "source": "local-l1d-path-facts",
+    "memory_peak_bytes": 1064235008
+  }
+}

@@ -16,7 +16,7 @@ prepare_bmc: timeout 3600
 prepare_bmc: aigsmt boolector
 prepare_cover: mode cover
 prepare_cover: depth 55
-prepare_cover: timeout 660
+prepare_cover: timeout 720
 
 prove: mode prove
 cover: mode cover

@@ -1,0 +1,13 @@
+{
+  "local-parallel-4cpu": {
+    "description": "Successful parallel pytest call durations in the pinned frost image inside a 4-CPU, 15 GiB container limit on 2026-12-07 with no reuse markers. Benchmarks compared 1-worker, 2-worker, and 4-worker execution on coherence_l1d tasks (4-worker wall 533.87 s vs 1,805.86 s task sum, 3.38x speedup, 4.23 GiB cgroup peak; 2-worker overhead 1.016x and 0.938x; 4-worker overhead 1.238x and 1.428x), on the 8-task vec_vrf_read_arbiter proof+mutation shard (4-worker wall 249.08 s vs 336.87 s serial, 10.42 GiB cgroup peak), and on 4-worker coherence_store_boundary proofs (wall 530.83 s vs 1,397.80 s task sum; bmc_old 529.84 s, cover_four 314.02 s, bmc_intervening_fatal 221.78 s). Derived conservative 4-CPU contention factors: 1.00x (1 worker), 1.10x (2 workers), 1.28x (3 workers), 1.45x (4 workers).",
+    "container_cpus": 4,
+    "container_memory_gib": 15,
+    "contention_factors": {
+      "1": 1.0,
+      "2": 1.1,
+      "3": 1.28,
+      "4": 1.45
+    }
+  }
+}

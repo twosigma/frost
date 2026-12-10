@@ -47,6 +47,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -285,17 +286,26 @@ def write_sail_config(
     return path
 
 
-def write_empty_images() -> list[Path]:
+def simulator_work_directory() -> Path:
+    """Return the directory the simulator runs in: the private parallel one, else tests/."""
+    private = os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+    return Path(private).resolve() if private else TESTS_DIR
+
+
+def write_empty_images(directory: Path | None = None) -> list[Path]:
     """Write the memory images the frost toplevel loads at time zero.
 
     The rvfi_dii build fetches from the injected stream and clears memory on
-    every reset, so the images only need to exist.
+    every reset, so the images only need to exist. They go in the directory the
+    simulator runs in, so concurrent runs never share or delete each other's
+    files.
     """
+    directory = simulator_work_directory() if directory is None else directory
+    directory.mkdir(parents=True, exist_ok=True)
     images = []
     for name, word in (("sw.mem", "00000000"), ("sw64.mem", "0000000000000000")):
-        path = TESTS_DIR / name
-        if path.is_symlink() or path.exists():
-            path.unlink()
+        path = directory / name
+        path.unlink(missing_ok=True)
         path.write_text(f"{word}\n", encoding="ascii")
         images.append(path)
     return images
@@ -361,9 +371,12 @@ def start_frost(
     records_log: Path | None = None,
     *,
     wfi_timeout_cycles: int = 0,
+    before_launch: Callable[[], None] | None = None,
 ) -> tuple[subprocess.Popen, Callable[[], None]]:
     """Build (if needed) and start the frost RVFI-DII simulation.
 
+    Call before_launch after shared-model preparation and any stale-build
+    cleanup, so startup images survive until the simulation reads them.
     Returns the process and a function that records a successful build, so
     the next run reuses it.
     """
@@ -383,16 +396,36 @@ def start_frost(
     if records_log is not None:
         environment["FROST_RVFI_DII_RECORDS_LOG"] = str(records_log)
     environment["FROST_RVFI_DII_WFI_OBSERVE"] = "1" if wfi_timeout_cycles else "0"
-    if runner._verilator_needs_rebuild(sim_build_dir):
-        subprocess.run(["make", "clean"], cwd=TESTS_DIR, check=False)
+    work_dir = getattr(runner, "work_directory", TESTS_DIR)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    make_argv = (
+        runner._make_argv()
+        if hasattr(runner, "_make_argv")
+        else ["make", "-f", str(TESTS_DIR / "Makefile")]
+    )
+    prebuilt_local = False
+    if hasattr(runner, "_prepare_local_shared_model"):
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(work_dir)
+            prebuilt_local = runner._prepare_local_shared_model(
+                environment, sim_build_dir
+            )
+        finally:
+            os.chdir(original_cwd)
+    if not prebuilt_local and runner._verilator_needs_rebuild(sim_build_dir):
+        subprocess.run([*make_argv, "clean"], cwd=work_dir, check=False)
+    if before_launch is not None:
+        before_launch()
+    make_prefix = shlex.join(make_argv)
     command = (
-        "make COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
+        f"{make_prefix} COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
         "touch .rvfi_dii_build_ok"
     )
     log = log_path.open("w", encoding="utf-8")
     process = subprocess.Popen(
         ["bash", "-c", command],
-        cwd=TESTS_DIR,
+        cwd=work_dir,
         env=environment,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -765,7 +798,7 @@ def run(arguments: argparse.Namespace) -> int:
     mode_check = plan.mode_check
     monitors: list[Any] = []
     output_thread = None
-    images = write_empty_images()
+    images: list[Path] = []
     architecture = arguments.arch or (
         ATOMICS_ARCHITECTURE
         if (arguments.atomics or arguments.mmu or arguments.cmo or arguments.misaligned)
@@ -808,6 +841,7 @@ def run(arguments: argparse.Namespace) -> int:
             arguments.vlen,
             records_log=records_log,
             wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES if arguments.wfi else 0,
+            before_launch=lambda: images.extend(write_empty_images()),
         )
         print(f"Building and starting the frost RVFI-DII simulation (log: {frost_log})")
         deadline = time.monotonic() + arguments.startup_timeout
@@ -906,7 +940,12 @@ def run(arguments: argparse.Namespace) -> int:
         stop(frost, grace=120)
         stop(sail, grace=10)
         frost_text = frost_log.read_text(encoding="utf-8", errors="replace")
-        if (TESTS_DIR / ".rvfi_dii_build_ok").exists():
+        build_ok_dir = (
+            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
+            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+            else TESTS_DIR
+        )
+        if (build_ok_dir / ".rvfi_dii_build_ok").exists():
             record_frost_build()
         harness_failed = "FAIL=0" not in frost_text or "harness errors" in frost_text
         if harness_failed:
@@ -970,7 +1009,12 @@ def run(arguments: argparse.Namespace) -> int:
         stop(sail, grace=1)
         for image in images:
             image.unlink(missing_ok=True)
-        (TESTS_DIR / ".rvfi_dii_build_ok").unlink(missing_ok=True)
+        build_ok_dir = (
+            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
+            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+            else TESTS_DIR
+        )
+        (build_ok_dir / ".rvfi_dii_build_ok").unlink(missing_ok=True)
 
 
 def positive_count(value: str) -> int:
