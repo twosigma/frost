@@ -17452,8 +17452,18 @@ def test_composed_grant_history_contracts() -> None:
         )
         assert declaration is not None, kind
         assert declaration.group(1).replace(",", " ").split() == members.split()
-    assert "PhaseLookupWait = 2, PhaseFreeze = 4, PhaseUpdate = 5;" in harness
+    assert "PhaseLookupWait = 2, PhaseFreeze = 4;" in harness
     assert "OpGrant = 2, OpLookahead = 8, OpTwin = 9;" in harness
+    # Installations are checked on the array's own write handshake, which
+    # Update and the Freeze-edge eviction update both use.
+    array = (root / "hw/rtl/lib/cache/coherence_array.sv").read_text()
+    assert "assign update_fire = i_update_valid && o_update_ready;" in array
+    assert (
+        "wire array_write = cluster.hart.array.i_update_valid && "
+        "cluster.hart.array.o_update_ready;"
+    ) in compact_harness
+    assert compact_harness.count("if (array_write && cluster.hart.update_addr_q") == 3
+    assert "PhaseUpdate" not in harness
     assert "logic past_q = 0;" in harness and "rst = !past_q;" in harness
     assert "past_q <= 1;" in compact_harness
     assert (
