@@ -2678,10 +2678,14 @@ ports apart or pair them, address bits that arithmetic holds constant for
 every value of its signal inputs take their place. Constant `$mul` bank
 offsets are folded and propagated through `$add` sums independently of cell
 order. A variable bank multiplied by a constant stride also retains its
-invariant bits; products with two variable operands remain unknown. Bank
-strides are not restricted to powers of two: the RV64 tiled multiplier's `pipe_terms` has
-six terms per stage, and the parcel queue's `candidates` has five entries
-per row. These hints only choose port pairs; the full transactions still
+invariant bits; products with two variable operands remain unknown. This
+only matches invariant bit patterns, without inferring array bounds or
+general address relations. Non-power-of-two strides pair only when enough
+bits distinguish ports: stride 5 plus a three-bit inner index leaves no
+constant bits for banks 2 and 3 in a five-bit address. An odd stride times
+a full-width variable bank can likewise leave no constant bits. Without
+unique matching shared names or bit signatures, ports retain their original
+order. These hints only choose port pairs; the full transactions still
 have to prove equal. No address bit of
 `fetch_provider`'s `direct_data_q` and `direct_sb_q` reads has a name in both
 readers: slang's unpacked layout puts each read's bank in constant bits, and
@@ -2698,8 +2702,11 @@ the retry, the checker estimates each remaining memory's cost as
 `SIZE * (WIDTH + total read-data width + total write-data width)`, in
 state/mux bits. The sum per reader must be at most **262,144**. This includes
 other layouts already left for mapping, so several smaller arrays cannot
-bypass the budget. Exceeding it fails immediately with the memory's name,
-dimensions, port widths, estimate and limit; the first attempt's logs and
+bypass the budget. Exceeding it fails immediately, reporting every reader
+over budget and its full total. Each reader's diagnostic names the memory
+that crosses the limit, its dimensions, port widths, estimate and mapping
+reason: unaligned ports selected for retry, a differing memory layout, or
+differing port semantics. The first attempt's logs and
 counterexample remain in the `.abstracted` directory. Align the ports or
 split the memory before retrying. The mapped 65,536-bit `direct_data_q`
 with eight reads and eight writes costs 1,114,112 by this estimate and
@@ -2814,10 +2821,12 @@ Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, with and
-without an address name in both readers, non-power-of-two bank strides,
+without an address name in both readers, non-power-of-two bank strides that
+retain distinguishing bits and odd strides that fall back to port order,
 signed and unknown stride products, a large symbolic memory above the retry
 budget, an oversized misaligned memory rejected before mapping, inclusive
-and aggregate retry budgets, two-state
+and aggregate retry budgets (including duplicate memory names), mapping
+reasons and all readers over budget, two-state
 register initial values, both parts of the second stage, a gate that
 tests for an undefined value, x-producing cells outside
 `UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final

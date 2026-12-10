@@ -632,11 +632,14 @@ def constant_arithmetic_bits(module: Module) -> dict[int, str]:
     in each bank's read of fetch_provider's direct_data_q[w][index], the sum's
     high bits are w, but opt_expr keeps the $add whole. Fold constant $mul
     offsets too, then propagate them through sums regardless of cell order.
-    Bank strides need not be powers of two: the RV64 tiled multiplier has
-    six pipe_terms per stage, and fetch_parcel_queue's candidates has five
-    entries per row. Evaluate sums and constant-stride products with every
-    signal bit unknown, retaining invariant bits even when the bank varies.
-    Products with two variable operands stay unknown.
+    Evaluate sums and constant-stride products with every signal bit unknown;
+    products with two variable operands stay unknown. This only finds
+    invariant bits, not general address relations or array-bound constraints.
+    Non-power-of-two strides pair only when enough bits distinguish ports:
+    stride 5 plus a three-bit inner index leaves no constant bits for banks
+    2 and 3 in a five-bit address. An odd stride times a full-width variable
+    bank can likewise leave no constant bits. Without unique matching shared
+    names or bit signatures, canonical_memory_ports keeps the port order.
     These bits only choose port pairs; all paired transactions still prove.
     """
 
@@ -1264,37 +1267,72 @@ def lower_remaining_memories(
     return mapped
 
 
-def check_retry_memory_budget(models: tuple[Module, Module], case: str) -> None:
+def check_retry_memory_budget(
+    models: tuple[Module, Module], case: str, mapped: frozenset[str]
+) -> None:
     """Reject an expensive retry before either reader maps any remaining memory.
 
     Charge state bits and a full word-selection/write mux per data port and
     word. Sum all remaining memories per reader: several individually small
     arrays can otherwise create the same oversized transition miter. Include
-    layouts that were already left for mapping in the first attempt.
+    layouts that were already left for mapping in the first attempt. Report
+    every reader over budget, distinguishing those layouts from memories
+    selected for retry because their ports did not align.
     """
-    for frontend, model in zip(("slang", "native"), models, strict=True):
+    # MEMID identifies counterparts, but charge every cell even if names repeat.
+    memories = [
+        [cell for cell in model["cells"].values() if cell["type"] == "$mem_v2"]
+        for model in models
+    ]
+    exceeded = []
+    for reader, frontend in enumerate(("slang", "native")):
         total = 0
-        memories = sorted(
-            (cell for cell in model["cells"].values() if cell["type"] == "$mem_v2"),
-            key=lambda cell: cell["parameters"]["MEMID"],
-        )
-        for cell in memories:
+        offender = None
+        for cell in sorted(
+            memories[reader], key=lambda cell: cell["parameters"]["MEMID"]
+        ):
             params = cell["parameters"]
+            memid = params["MEMID"]
             size, width, reads, writes = (
                 int(params[key], 2) for key in ("SIZE", "WIDTH", "RD_PORTS", "WR_PORTS")
             )
             cost = size * width * (1 + reads + writes)
             total += cost
-            if total > RETRY_MEMORY_BIT_LIMIT:
-                raise UnsupportedModelError(
-                    f"{case}: refusing whole-memory retry for {frontend} memory "
-                    f"{params['MEMID']}: unaligned ports require explicit state; "
-                    f"{size} words x {width} bits, {reads * width} read-data bits, "
-                    f"{writes * width} write-data bits estimate {cost} state/mux bits "
-                    f"({total} total > {RETRY_MEMORY_BIT_LIMIT} retry limit). "
-                    "Align the memory ports or split the memory before retrying "
-                    "on a 16 GiB runner."
+            if total > RETRY_MEMORY_BIT_LIMIT and offender is None:
+                other = next(
+                    (
+                        candidate
+                        for candidate in memories[1 - reader]
+                        if candidate["parameters"]["MEMID"] == memid
+                    ),
+                    None,
                 )
+                if memid in mapped:
+                    reason = "unaligned ports require explicit state"
+                elif other is None:
+                    reason = "memory layout differs: array exists only in this reader"
+                elif any(
+                    params[key] != other["parameters"][key]
+                    for key in ("WIDTH", "SIZE", "OFFSET")
+                ):
+                    reason = "memory layouts differ between readers"
+                else:
+                    reason = "memory port semantics differ between readers"
+                offender = (
+                    f"{frontend} memory {memid}: {reason}; "
+                    f"{size} words x {width} bits, {reads * width} read-data bits, "
+                    f"{writes * width} write-data bits estimate {cost} state/mux bits"
+                )
+        if offender is not None:
+            exceeded.append(
+                f"{offender} ({total} total > {RETRY_MEMORY_BIT_LIMIT} retry limit)"
+            )
+    if exceeded:
+        raise UnsupportedModelError(
+            f"{case}: refusing whole-memory retry for " + "; ".join(exceeded) + ". "
+            "Align the memory ports, match the layouts or split the memory before "
+            "retrying on a 16 GiB runner."
+        )
 
 
 def alias_packed_memories(gold: Module, gate: Module) -> None:
@@ -1866,7 +1904,7 @@ def prove_transition(
     )
     abstracted.update(abstract_memories(gold, gate, mapped))
     if mapped:
-        check_retry_memory_budget((gold, gate), case)
+        check_retry_memory_budget((gold, gate), case, mapped)
     gold, gate = (
         lower_remaining_memories(model, work, route, module_name or case)
         for model, route in zip((gold, gate), routes, strict=True)
