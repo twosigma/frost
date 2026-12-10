@@ -1,0 +1,5 @@
+{
+  "local-l1d-path-facts": {
+    "description": "Successful pinned-container runner invocations, at most two at a time under a 32 GiB container limit, after the hit-path read-slot facts moved to formal/coherence_l1d_path_facts.svh: coherence_l1d_home path_prove and prove, coherence_l1d_link s{1,2,3}_retain_cover, s{1,2,3}_path_prove, s{1,2,3}_controller_prove and s1_hit_cover, and the hit-path request mutation cases, without reuse; durations and peak memory are recorded in formal/README.md."
+  }
+}

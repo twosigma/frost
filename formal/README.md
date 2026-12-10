@@ -683,11 +683,20 @@ input contracts become assertions. Each stage consumes only earlier results:
   same environment, without standalone L1D home premises.
 - `request_prove` (4 steps) uses the ownership result to check 31 request
   identities and opcode classifications.
+- `path_prove` (3 steps) proves the 32 hit-path request facts of
+  `coherence_l1d_path_facts.svh`, `p_route_path_request` and the eight
+  read-kind bounds among them, from the joint stage's own premises: the home
+  results, the input contracts and the ownership, metadata and request facts.
+  A load whose hit-path offer is refused stays requested while a non-read
+  lookup waits; without these facts the joint stage's three-step induction
+  fails on `p_route_path_request`, as the link stages' did at four steps.
 - `prove` (3 steps) checks snapshot ownership, routing and all sixteen original
   home premises together: two same-sector SC/writeback exclusions, atomic/probe
   exclusion, checked-SC identity, probe format and eleven grant-class checks.
   The snapshot facts remain assertions because their standalone proof assumed
-  the SC/writeback exclusion. No target premise is assumed in this stage.
+  the SC/writeback exclusion. No target premise is assumed in this stage; it
+  assumes the 23 read-slot facts that `path_prove` proves and still checks
+  `p_route_path_request` and the read-kind bounds itself.
   A whole-expression guard retains exactly 313 assertions on the merged
   model (after collapsing each nine-port arbiter's per-port `later_q`
   assertions into one vector `p_control_later` assertion, removing sixteen
@@ -729,12 +738,18 @@ the wrapper's one-second clock resolution.
 | `metadata_prove` | 94 | 103 | 112 |
 | `owned_prove` | 619 | 778 | 927 |
 | `request_prove` | 106 | 101 | 131 |
-| `prove` | 2,488 | 2,238 | 2,932 |
+| `path_prove` | — | — | 103 |
+| `prove` | 2,488 | 2,238 | 2,139 |
 | `atomic_cover` | 116 | 105 | 121 |
 | `ordinary_cover` | 135 | 118 | 131 |
 | `absorbed_cover` | 135 | 137 | 137 |
 | `other_cover` | 128 | 132 | 146 |
 | `endpoints_cover` | 116 | 127 | 117 |
+
+`path_prove` and the current `prove`, which assumes its read-slot facts, ran
+under a 32 GiB container limit beside at most one other proof and peaked at
+1,064,235,008 and 1,112,588,288 bytes. The previous `prove` measurements, 2,932
+and 3,234 seconds without those facts, remain in its record.
 
 Per-task limits live in `formal/coherence_l1d_home.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times every retained parallel-load
@@ -817,10 +832,15 @@ proves that the requested slot stays valid, unanswered and a load: it is in no
 hit-path stage and is not the read under lookup, local check or acquisition, and
 no other route answers it first. Load endpoints, the local atomic and a failed
 read keep valid, unanswered slots, and endpoint reads are loads and local atomic
-reads AMOs. These facts do not depend on the controller being active, since a
-fatal stop freezes the controller but not the slot flags. A four-step
-`controller_prove` stage assumes the 23 of them it does not prove itself and
-proves 25 facts about acquisition addresses, atomic state and captured grants.
+reads AMOs. These read-slot facts live in `coherence_l1d_path_facts.svh`, which
+the home composition proves as well. They have no term for the controller being
+active, since a fatal stop can freeze the controller while the slot flags and
+the hit path's later stages keep changing. Without them the four-step induction
+failed from unreachable states in which another route answers and frees the
+requested slot. That shows four steps are not enough; a deeper induction was not
+tried. A four-step `controller_prove` stage assumes the 23 of
+them it does not prove itself and proves 25 facts about acquisition addresses,
+atomic state and captured grants.
 Store-ring facts, endpoint acquisition metadata, atomic grant classification and
 endpoint drain checks are proved with the queue snapshots in a later stage. A
 separate four-step `mirror_prove` stage checks sequence bits and return-register
@@ -886,20 +906,34 @@ profile reaches an Error completion, a later successful DMA grant and then SC
 GrantM. The hit-cover profile (`s{1,2,3}_hit_cover`) loads `0x40`, drains the
 read, and issues an AMO to `0x40`, reaching the grant theorem's own trigger (a
 non-store grant whose lookup hits its sector). All 66 cover checks pass and
-replay across the twenty-seven profiles. Cover-only schedules add no safety
-premise. `test_l1d_link_composition_contract` audits input wiring, shared
+replay across these twenty-seven profiles. Cover-only schedules add no safety
+premise. The retain profile (`s{1,2,3}_retain_cover`, 20 steps) runs the proof
+harness itself instead of the cover wrapper, under its 23 CPU contracts alone
+with fatal stops free, and reaches the states the read-slot facts above are
+for: a load refused during a non-read lookup stays requested and is then
+taken, and a fatal stop freezes the controller while such a request is kept.
+With one link stage both are first reached at step 8.
+`test_l1d_link_composition_contract` audits input wiring, shared
 arbitration, link modes, parameters, original assumption count and predecessor
-selections. A planted bug in `tests/test_coherence_l1d_link_mutation.py` that
-lets LR and AMO reads raise the hit-path request must fail
-`p_route_path_request` in `s1_path_prove` and in `s1_controller_prove`, which
-assumes the path facts (94 and 97 seconds, under a 900-second allowance).
+selections. `tests/test_coherence_l1d_path_mutations.py` plants two bugs, and
+each must fail `p_route_path_request` with a counterexample both in
+`s1_path_prove` and in `s1_controller_prove`, which assumes the path facts.
+Letting LR and AMO reads raise the hit-path request fails both stages' base
+cases at step 3 (61 and 59 seconds). Letting the response port free the slot
+of a request kept through a non-read lookup first fails at step 8, past the
+four-step base case, so that case runs each stage's own premises and targets
+as a twelve-step bounded check (130 and 118 seconds). Both bugs also fail the
+home composition's `path_prove` and `prove`, whose base cases end at step 2:
+the first in six-step bounded checks (58 and 61 seconds), the second in
+twelve-step ones at step 8 (108 and 129 seconds). Every case has a 900-second
+allowance.
 
-All 54 safety tasks pass unbounded induction. Together with the 27 cover
-profiles, the runner registers 81 tasks. Complete pinned-image serial runner
+All 54 safety tasks pass unbounded induction. Together with the 30 cover
+profiles, the runner registers 84 tasks. Complete pinned-image serial runner
 measurements, rounded up; no reused result is counted (`s2_writeback_prove`
 records the 604 s measurement from the five-worker merge run;
 `s{1,2,3}_hit_cover` ran under a 14 GiB container limit; the path and controller
-stages ran two at a time):
+stages ran two at a time, and the retain covers beside one other proof):
 
 | Link task | One stage seconds | Two stages seconds | Three stages seconds |
 | --- | --- | --- | --- |
@@ -931,17 +965,22 @@ stages ran two at a time):
 | `amo_cover` | 143 | 116 | 161 |
 | `endpoints_cover` | 189 | 168 | 209 |
 | `hit_cover` | 170 | 148 | 156 |
+| `retain_cover` | 62 | 59 | 61 |
+
+After the read-slot facts moved to `coherence_l1d_path_facts.svh`, the path
+stages passed again in 136, 162 and 154 seconds and the controller stages in
+199, 199 and 187 seconds; each record keeps the task's largest measurement.
 
 Per-task SBY and runner limits live in `formal/coherence_l1d_link.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times its parallel-load
 measurement in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
-and all 81 tasks run in the parallel `test-formal` matrix of
+and all 84 tasks run in the parallel `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 Every task ran with a 13 GiB container limit, except the three hit covers, which
-ran with 14 GiB, and the path and controller stages, which ran with 32 GiB and
-peaked below 1.5 GB in samples taken every five seconds. The largest measured
+ran with 14 GiB, and the path and controller stages and retain covers, which ran
+with 32 GiB and peaked below 1.9 GB in samples taken every five seconds. The largest measured
 peak was 5,436,207,104 bytes, below 14 GB. This result covers one-way caches and
 64-byte home lines with one through three register stages. CPU-side contract
 discharge, four-way replacement and 32-byte home-line composition remain open.
@@ -1184,7 +1223,10 @@ budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
 recorded `memory_peak_bytes` or above 12.0 GB run alone). A shard declares
 `workers > 1` only when every task in it has a recorded `memory_peak_bytes`;
 all other formal shards run at `workers: 1` with 2.2x planned wall time under
-the 360-minute job cap. The fast shard check collects the workflow's actual test
+the 360-minute job cap. Coherence L1D jobs with more than one task keep
+`timeout_minutes` at or below 330, so a slower measurement can raise one without
+another split; a single-task job follows its task's allowance. The fast shard
+check collects the workflow's actual test
 command and checks every selected proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
 machine-readable per-case records, with sources. Every collected case needs a
@@ -1286,7 +1328,7 @@ The CI jobs collect `tests/test_run_formal.py`,
 `tests/test_fp_forward_wake_mutations.py`,
 `tests/test_probe_launch_mutations.py`,
 `tests/test_lq_port1_amo_mutations.py`, and
-`tests/test_coherence_l1d_link_mutation.py`, plus the vector mutation suites
+`tests/test_coherence_l1d_path_mutations.py`, plus the vector mutation suites
 `tests/test_vec_head_mmu_run_hold_mutations.py`,
 `tests/test_vec_head_mmu_lemma_mutations.py`,
 `tests/test_vec_head_mmu_reuse_mutations.py`,

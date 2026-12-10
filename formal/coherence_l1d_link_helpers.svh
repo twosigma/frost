@@ -20,7 +20,6 @@ localparam int L1dIdle=0, L1dLookup=1, L1dLookupWait=2, L1dAcquire=3, L1dFreeze=
     L1dLocalWaitWrite=11, L1dLocalMerge=12, L1dLocalRelease=13, L1dLocalFail=14;
 localparam int L1dReadOp=0, L1dStoreOp=1, L1dGrantOp=2, L1dProbeOp=3, L1dMaintOp=4,
     L1dAtomicWriteOp=5, L1dSCOp=6, L1dPrefetchOp=7, L1dLookaheadOp=8, L1dTwinOp=9;
-localparam int L1dReadLoad = 0, L1dReadAMO = 2;
 localparam int EngineFree=0, EngineLookup=1, EngineService=2, EngineUpdate=3,
     EngineUpdateWait=4, EngineResult=5, EngineFatal=6;
 localparam int EngineProbeDone = 0, EngineProbeOffer = 1, EngineProbeWait = 2, EngineProbeAck = 3;
@@ -41,90 +40,22 @@ always_ff @(posedge i_clk)
       (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait || hart.phase_q == L1dAcquire))
     p_route_speculative_atomic_idle : assert (!hart.atomic_q);
 
-// Hit-path request read slots. A load offered to the hit path but not taken
-// stays requested while a non-read lookup waits, so p_route_path_request needs
-// the facts below: no other route answers or frees the requested slot first.
-// The s{1,2,3}_path_prove stages prove them with the controller's premises;
-// the controller stages then assume them. None depends on the controller
-// being active, because a fatal stop freezes the controller while the slot
-// flags and the hit path's later stages keep running.
-logic [7:0] route_path_stages;
-assign route_path_stages = (hart.s2_valid_q ? 8'd1 << hart.s2_slot_q : 8'd0) |
-    (hart.s3_valid_q ? 8'd1 << hart.s3_slot_q : 8'd0) |
-    (hart.s4_valid_q ? 8'd1 << hart.s4_slot_q : 8'd0);
-logic path_shadow;
-assign path_shadow = hart.first_lookup ? hart.shadow_now : hart.shadow_q;
-// A requested slot without an owner is neither answered nor waiting.
+`include "coherence_l1d_path_facts.svh"
+// The s{1,2,3}_retain_cover tasks reach the case these facts are for, under
+// the CPU contracts alone: a load refused during a non-read LookupWait stays
+// requested and is then taken, or a fatal stop freezes the controller while
+// such a request is kept. path_kept_q marks a request kept by that rule.
+logic path_kept_q;
 always_ff @(posedge i_clk)
-  if (!rst && hart.path_req_q && !hart.rd_owned[hart.path_id_q])
-    p_path_unanswered :
-    assert (!hart.rd_ready_q[hart.path_id_q] && !hart.rd_wait_q[hart.path_id_q]);
-// The requested slot is in no hit-path stage, and staged slots have no owner
-// and wait on no endpoint.
+  if (rst || i_read_valid) path_kept_q <= 1'b0;
+  else
+    path_kept_q <= hart.path_offer && !hart.path_ready && hart.phase_q == L1dLookupWait &&
+        hart.operation_q != L1dReadOp;
 always_ff @(posedge i_clk)
-  if (!rst && hart.path_req_q)
-    p_path_unstaged : assert (!route_path_stages[hart.path_id_q]);
-always_ff @(posedge i_clk)
-  if (!rst)
-    p_path_stage_free : assert ((route_path_stages & (hart.rd_owned_q | hart.rd_wait_q)) == 0);
-// The requested slot is not the read under lookup, local check or
-// acquisition. Only a shadow lookup whose read the hit path has answered can
-// see its slot taken by a new read before the lookup ends.
-always_ff @(posedge i_clk)
-  if (!rst && hart.path_req_q && hart.operation_q == L1dReadOp &&
-      (((hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait) &&
-        !(path_shadow && hart.path_hit_q)) ||
-       hart.phase_q == L1dAcquire || hart.phase_q == L1dLocalCheck))
-    p_path_selected : assert (hart.selected_read_q != hart.path_id_q);
-// A read under a non-shadow lookup, local check, acquisition or local atomic
-// read is in no hit-path stage.
-always_ff @(posedge i_clk)
-  if (!rst && hart.operation_q == L1dReadOp &&
-      (((hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait) &&
-        !hart.first_lookup && !hart.shadow_q) ||
-       hart.phase_q == L1dAcquire || hart.phase_q == L1dLocalCheck))
-    p_path_lookup_unstaged : assert (!route_path_stages[hart.selected_read_q]);
-always_ff @(posedge i_clk)
-  if (!rst && hart.phase_q == L1dLocalReadReady)
-    p_path_local_unstaged : assert (!route_path_stages[hart.atomic_read_q]);
-// As hart.p_owned_read_live, without its active term: the read under lookup,
-// local check or acquisition stays valid and unanswered, unless the hit path
-// holds or has answered a shadow lookup's read.
-always_ff @(posedge i_clk)
-  if (!rst && hart.operation_q == L1dReadOp &&
-      (hart.phase_q == L1dLocalCheck || hart.phase_q == L1dAcquire ||
-       ((hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait) &&
-        (!path_shadow || (hart.shadow_q && !hart.path_hit_q)))))
-    p_slot_selected_live :
-    assert (hart.rd_valid_q[hart.selected_read_q] && !hart.rd_ready_q[hart.selected_read_q]);
-// A load endpoint that owns a read holds a valid, unanswered load slot from
-// its request until its grant, and a failed owned read clears a valid,
-// unanswered slot.
-for (genvar ep = 1; ep < 8; ep++) begin : gen_slot_owner
-  always_ff @(posedge i_clk)
-    if (!rst && hart.f_owner[ep] && |hart.f_ep_phase[ep][3:1])
-      p_slot_owner_live :
-      assert (hart.rd_valid_q[hart.ld_read_q[ep]] && !hart.rd_ready_q[hart.ld_read_q[ep]] &&
-          hart.rd_kind_q[hart.ld_read_q[ep]] == L1dReadLoad);
-end
-always_ff @(posedge i_clk)
-  if (!rst && hart.fail_clear_q && hart.fail_owner_q)
-    p_slot_failure_live :
-    assert (hart.rd_valid_q[hart.fail_clear_slot_q] && !hart.rd_ready_q[hart.fail_clear_slot_q]);
-// A bypassed grant answers the endpoint that the grant selector picked.
-always_ff @(posedge i_clk)
-  if (!rst && hart.grant_bypass)
-    p_slot_bypass_pick : assert (hart.bypass_ep_win == hart.pick_onehot);
-// Local atomics serve AMO reads, and other endpoints acquire only for loads.
-always_ff @(posedge i_clk)
-  if (!rst && hart.phase_q == L1dLocalReadReady)
-    p_slot_local_kind : assert (hart.rd_kind_q[hart.atomic_read_q] == L1dReadAMO);
-always_ff @(posedge i_clk)
-  if (!rst && hart.operation_q == L1dReadOp && hart.phase_q == L1dLocalCheck)
-    p_slot_check_kind : assert (hart.rd_kind_q[hart.selected_read_q] == L1dReadAMO);
-always_ff @(posedge i_clk)
-  if (!rst && hart.operation_q == L1dReadOp && hart.phase_q == L1dAcquire && hart.acq_ep_q != 0)
-    p_slot_acquire_kind : assert (hart.rd_kind_q[hart.selected_read_q] == L1dReadLoad);
+  if (!rst) begin
+    c_retain_taken : cover (path_kept_q && hart.path_take);
+    c_retain_stopped : cover (path_kept_q && !hart.active);
+  end
 
 logic [1:0] fill_probe_owner;
 for (genvar fill = 0; fill < 2; fill++) begin : gen_route_fill_packet

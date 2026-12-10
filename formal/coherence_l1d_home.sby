@@ -3,6 +3,7 @@ env_prove env
 metadata_prove metadata theorem
 owned_prove owned theorem
 request_prove request theorem
+path_prove path theorem
 prove proof theorem
 atomic_cover covers profile0
 ordinary_cover covers profile1
@@ -16,6 +17,7 @@ env: depth 4
 metadata: depth 4
 owned: depth 8
 request: depth 4
+path: depth 3
 proof: depth 3
 covers: mode cover
 covers: vcd_sim on
@@ -33,6 +35,7 @@ env: timeout 300
 metadata: timeout 330
 owned: timeout 2400
 request: timeout 450
+path: timeout 600
 proof: timeout 7140
 covers: timeout 360
 endpoints_cover: timeout 420
@@ -46,6 +49,7 @@ env: smtbmc --nopresat boolector -- --noincr
 metadata: smtbmc --nopresat boolector -- --noincr
 owned: smtbmc --nopresat boolector -- --noincr
 request: smtbmc --nopresat boolector -- --noincr
+path: smtbmc --nopresat boolector -- --noincr
 proof: smtbmc --nopresat boolector -- --noincr
 covers: btor btormc
 
@@ -83,12 +87,22 @@ request: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src
 request: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
 request: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode %u %u %u %u %d
 request: select -assert-count 31 t:$check r:FLAVOR=assert %i
+# Prove the hit-path request's read slots from the joint stage's premises
+# (coherence_l1d_path_facts.svh); the joint stage then assumes them.
+path: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
+path: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+path: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
+path: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
+path: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read c:p_route_path_request c:gen_route_read_kind* %u %u %u %u %u %u %u %u %d
+path: select -assert-count 32 t:$check r:FLAVOR=assert %i
+path: select -assert-count 1 c:p_route_path_request t:$check %i r:FLAVOR=assert %i
 # Finally check snapshot ownership and the interface premises together,
 # using the independent metadata and read-ownership stages.
 # The snapshot facts cannot be assumed here: their standalone proof assumed
 # the SC/write-back exclusion that this joint proof must discharge.
 proof: chformal -assert2assume c:foundation.* a:src=coherence_home*.sv:* a:src=coherence_seat_select.sv:* a:src=coherence_work_select.sv:* c:*p_env_*
 proof: chformal -assert2assume c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable
+proof: chformal -assert2assume c:p_path_* c:gen_slot_owner* c:p_slot_* c:hart.p_bounded_path_slots c:hart.p_bounded_path_answer_once c:hart.p_atomic_read_onehot c:hart.p_local_read
 proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_failed_owned c:hart.p_owned_* c:hart.p_local_write_pending c:hart.p_local_write_op c:hart.p_local_amo_acquire c:hart.p_local_acquired_amo c:hart.p_local_phase c:hart.p_local_granted c:hart.p_local_acquired_sc c:hart.p_local_active c:hart.p_local_service c:hart.p_local_failure c:hart.p_selected_kind c:hart.p_path_shadowed c:hart.p_local_addr_stable c:hart.p_local_tag_stable c:hart.p_local_size_stable c:hart.p_local_way_stable c:hart.p_local_read_stable c:hart.p_snapshot_absorbed_clean c:hart.p_snapshot_put_owner c:hart.p_snap_* c:hart.p_store_head_address c:hart.p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u c:*p_route_* c:*p_sc_* c:hart.p_atomic_no_load_endpoint c:hart.p_bounded_pending_atomic c:hart.p_atomic_store_exclusive c:hart.p_acquire_read_role %u %u %u %u %u %u a:src=coherence_d_arbiter.sv:* %u %d
 # Retain the original probe-format target as an assertion in the joint proof.
 proof: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
@@ -165,5 +179,6 @@ coherence_l1d_line_properties.svh
 coherence_l1d_home_unit.sv
 coherence_l1d_home_formal.sv
 coherence_l1d_home_properties.svh
+coherence_l1d_path_facts.svh
 coherence_l1d_home_cover_unit.sv
 coherence_l1d_home_cover.sv

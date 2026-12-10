@@ -24,8 +24,7 @@ import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
 import sby_config
-from test_coherence_l1d_link_mutation import PROOF as L1D_LINK_PROOF
-from test_coherence_l1d_link_mutation import TASKS as L1D_LINK_TASKS
+from test_coherence_l1d_path_mutations import MUTATIONS as L1D_PATH_MUTATIONS
 from test_fp_forward_wake_mutations import MUTATIONS as FP_FORWARD_WAKE_MUTATIONS
 from test_lq_port1_amo_mutations import LQ_PROOF as PORT1_AMO_LQ_PROOF
 from test_lq_port1_amo_mutations import MUTATIONS as LQ_PORT1_AMO_MUTATIONS
@@ -119,10 +118,10 @@ FIXTURE_PROOFS = {
         PA_BRIDGE_PROOF
     ),
     **{
-        f"tests/test_coherence_l1d_link_mutation.py::test_l1d_link_path_request_rejects_atomic_read[{task}]": (
-            L1D_LINK_PROOF
+        f"tests/test_coherence_l1d_path_mutations.py::test_l1d_path_request_rejects_planted_bug[{case}]": (
+            mutation.proof
         )
-        for task in L1D_LINK_TASKS
+        for case, mutation in L1D_PATH_MUTATIONS.items()
     },
     "tests/test_lq_port1_amo_mutations.py::test_lq_port1_amo_prove_rejects_dropped_fence": (
         PORT1_AMO_LQ_PROOF

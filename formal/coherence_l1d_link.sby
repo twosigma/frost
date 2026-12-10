@@ -25,6 +25,7 @@ s1_error_cover covers s1 profile5
 s1_amo_cover covers s1 profile6
 s1_endpoints_cover covers s1 profile7
 s1_hit_cover covers s1 profile8
+s1_retain_cover s1 retain s1_retain
 s2_env_prove s2 env s2_env
 s2_metadata_prove s2 metadata s2_metadata
 s2_owned_prove s2 owned s2_owned
@@ -52,6 +53,7 @@ s2_error_cover covers s2 profile5
 s2_amo_cover covers s2 profile6
 s2_endpoints_cover covers s2 profile7
 s2_hit_cover covers s2 profile8
+s2_retain_cover s2 retain s2_retain
 s3_env_prove s3 env s3_env
 s3_metadata_prove s3 metadata s3_metadata
 s3_owned_prove s3 owned s3_owned
@@ -80,9 +82,14 @@ s3_error_cover covers s3 profile5
 s3_amo_cover covers s3 profile6
 s3_endpoints_cover covers s3 profile7
 s3_hit_cover covers s3 profile8
+s3_retain_cover s3 retain s3_retain
 
 [options]
+~retain:
 ~covers: mode prove
+--
+retain: mode cover
+retain: depth 20
 env: depth 4
 metadata: depth 4
 owned: depth 8
@@ -125,6 +132,7 @@ classes: timeout 600
 queue: timeout 1200
 proof: timeout 3600
 covers: timeout 600
+retain: timeout 600
 theorem: timeout 1200
 profile0: depth 161
 profile0: skip 160
@@ -160,8 +168,11 @@ s3_routing_prove: timeout 4500
 s3_wcontrol_prove: timeout 1920
 
 [engines]
+~retain:
 ~covers: smtbmc --nopresat boolector -- --noincr
+--
 covers: btor btormc
+retain: smtbmc boolector
 
 [script]
 s1_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
@@ -190,6 +201,7 @@ s1_error_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-syn
 s1_amo_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=6 coherence_l1d_link_cover_unit.sv
 s1_endpoints_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=7 coherence_l1d_link_cover_unit.sv
 s1_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=8 coherence_l1d_link_cover_unit.sv
+s1_retain: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 coherence_l1d_link_unit.sv
 s2_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
@@ -217,6 +229,7 @@ s2_error_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-syn
 s2_amo_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=6 coherence_l1d_link_cover_unit.sv
 s2_endpoints_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=7 coherence_l1d_link_cover_unit.sv
 s2_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=8 coherence_l1d_link_cover_unit.sv
+s2_retain: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s3_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
@@ -245,13 +258,20 @@ s3_error_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-syn
 s3_amo_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=6 coherence_l1d_link_cover_unit.sv
 s3_endpoints_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=7 coherence_l1d_link_cover_unit.sv
 s3_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=8 coherence_l1d_link_cover_unit.sv
+s3_retain: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 ~covers: hierarchy -top coherence_l1d_link_formal
 covers: hierarchy -top coherence_l1d_link_cover
 script free_undefined.ys
 ~covers: prep -flatten -top coherence_l1d_link_formal
 covers: prep -flatten -top coherence_l1d_link_cover
 select -assert-count 23 t:$check r:FLAVOR=assume %i
+~retain:
 ~covers: chformal -cover -remove
+--
+# The retain covers keep the CPU contracts and their own two covers only.
+retain: chformal -assert -remove
+retain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_retain_* %d
+retain: select -assert-count 2 t:$check r:FLAVOR=cover %i
 # Each stage uses only the preceding matched proofs at the same link depth.
 env: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_env_* %d
 env: select -assert-count 9 t:$check r:FLAVOR=assert %i
@@ -510,6 +530,7 @@ coherence_l1d_link_cover.sv
 coherence_l1d_link_cover_unit.sv
 coherence_l1d_link_formal.sv
 coherence_l1d_link_helpers.svh
+coherence_l1d_path_facts.svh
 coherence_l1d_link_properties.svh
 coherence_l1d_link_unit.sv
 coherence_l1d_link_writeback.svh

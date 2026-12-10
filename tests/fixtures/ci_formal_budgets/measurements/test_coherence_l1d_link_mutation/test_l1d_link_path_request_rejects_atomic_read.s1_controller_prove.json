@@ -1,6 +1,0 @@
-{
-  "tests/test_coherence_l1d_link_mutation.py::test_l1d_link_path_request_rejects_atomic_read[s1_controller_prove]": {
-    "seconds": 97,
-    "source": "local-l1d-link-path-request"
-  }
-}

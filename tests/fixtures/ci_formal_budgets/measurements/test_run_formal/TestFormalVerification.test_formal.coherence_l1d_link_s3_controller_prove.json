@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_controller_prove]": {
-    "seconds": 295,
-    "source": "local-l1d-link-path-request"
+    "seconds": 308,
+    "source": "local-l1d-links",
+    "observations": [
+      {
+        "seconds": 295,
+        "source": "local-l1d-link-path-request"
+      },
+      {
+        "seconds": 187,
+        "source": "local-l1d-path-facts"
+      }
+    ]
   }
 }
