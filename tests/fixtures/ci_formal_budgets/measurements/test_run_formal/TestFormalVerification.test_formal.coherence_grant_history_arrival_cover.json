@@ -1,17 +1,23 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_arrival_cover]": {
-    "seconds": 272.76,
-    "source": "local-dispatch-repair",
+    "seconds": 90,
+    "source": "local-grant-history-arrival-cover-remeasure",
     "memory_peak_bytes": 843046912,
     "observations": [
+      {
+        "seconds": 272.76,
+        "source": "local-dispatch-repair",
+        "superseded": "measured before the covers were bit-blasted; the task is now much faster"
+      },
+      {
+        "seconds": 154,
+        "source": "recorded-local-grant-histories",
+        "superseded": "measured before the covers were bit-blasted; the task is now much faster"
+      },
       {
         "seconds": 57,
         "source": "local-grant-history-mem",
         "memory_peak_bytes": 843046912
-      },
-      {
-        "seconds": 154,
-        "source": "recorded-local-grant-histories"
       }
     ]
   }

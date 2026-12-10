@@ -343,7 +343,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_grant_history", "pair_bmc"): 1800,
     ("coherence_grant_history", "upper_zero_cover"): 600,
     ("coherence_grant_history", "upper_zero_bmc"): 1800,
-    ("coherence_grant_history", "arrival_cover"): 780,
+    ("coherence_grant_history", "arrival_cover"): 600,
     ("coherence_grant_history", "arrival_bmc"): 1800,
     ("coherence_grant_history", "attached_cover"): 600,
     ("coherence_grant_history", "attached_bmc"): 1800,
@@ -9108,7 +9108,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if step.get("name") == "Run formal verification"
     )
     assert "ci_parallel.py formal" in command
-    assert f"--memory-budget-bytes {FORMAL_MEMORY_BUDGET_BYTES}" in command
+    # The 12.0 GB budget is ci_formal.FORMAL_MEMORY_BUDGET_BYTES, which is the
+    # default of ci_parallel.py formal; the job must not set a second value.
+    assert "--memory-budget-bytes" not in command
+    assert "--memory-records formal-memory-records.jsonl" in command
     nodes = collect_nodes(command, "")
     assert nodes
     for target_name, names in required.items():

@@ -1605,7 +1605,7 @@ jobs:
           key: ${{ env.REUSE_CACHE }}${{ github.run_id }}-${{ github.run_attempt }}
 
   # SymbiYosys formal verification. Shards run tasks in parallel via
-  # tests/ci_parallel.py (--memory-budget-bytes 12000000000, leaving 4 GB
+  # tests/ci_parallel.py (the 12.0 GB budget in tests/ci_formal.py, leaving 4 GB
   # headroom on a 16 GB hosted runner; tasks without memory_peak_bytes or above
   # 12.0 GB run alone) only when every task in the shard has a recorded
   # memory_peak_bytes. Every other shard uses workers: 1, split so 2.2x planned
@@ -2094,7 +2094,7 @@ jobs:
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py formal --workers "$FORMAL_WORKERS" \
-            --memory-budget-bytes 12000000000 -- \
+            --memory-records formal-memory-records.jsonl -- \
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
@@ -2112,6 +2112,18 @@ jobs:
         run: |
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \
             --title "Formal tasks ($SHARD)" >> "$GITHUB_STEP_SUMMARY"
+
+      # One line per task that ran (reused tasks run nothing and write none);
+      # tests/import_formal_memory.py --run <id> merges them into the budget
+      # fixtures.
+      - name: Upload the tasks' memory records
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: formal-memory-${{ strategy.job-index }}
+          path: formal-memory-records.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Save the pass markers
         if: always() && env.FROST_REUSE_DIR != '' && steps.plan.outputs.need_image == 'true'

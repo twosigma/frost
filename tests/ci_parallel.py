@@ -39,7 +39,14 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
-DEFAULT_FORMAL_MEMORY_BUDGET_BYTES = 12_000_000_000
+
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
+
+from ci_formal import (  # noqa: E402
+    FORMAL_MEMORY_BUDGET_BYTES as DEFAULT_FORMAL_MEMORY_BUDGET_BYTES,
+)
+from ci_formal_memory import RECORDS_ENV  # noqa: E402
 
 
 def available_cpus() -> int:
@@ -412,21 +419,31 @@ def run_pytest_parallel(
     command: list[str],
     report_json: str | None = None,
     memory_budget_bytes: int | None = None,
+    memory_records: str | None = None,
 ) -> int:
-    """Collect pytest nodes and run them dynamically across persistent workers."""
+    """Collect pytest nodes and run them dynamically across persistent workers.
+
+    ``memory_records`` names a JSON-lines file that every worker appends one
+    peak-memory record per passed task to (see ``ci_formal_memory``); it keeps
+    even a single-worker run on the queue path that measures tasks.
+    """
     pytest_args = _extract_pytest_args(command)
     workers = max(1, workers)
     if mode == "formal" and memory_budget_bytes is None:
         memory_budget_bytes = DEFAULT_FORMAL_MEMORY_BUDGET_BYTES
     if memory_budget_bytes is not None and memory_budget_bytes <= 0:
         memory_budget_bytes = None
-    if workers == 1 and not report_json:
+    if workers == 1 and not report_json and not memory_records:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *pytest_args], cwd=ROOT
         )
         return result.returncode
 
     env = os.environ.copy()
+    if memory_records:
+        env[RECORDS_ENV] = str(Path(memory_records).resolve())
+    else:
+        env.pop(RECORDS_ENV, None)
     existing_pp = env.get("PYTHONPATH", "")
     tests_str = str(TESTS)
     if tests_str not in existing_pp.split(":"):
@@ -451,6 +468,10 @@ def run_pytest_parallel(
     if mode == "formal":
         estimates = _formal_duration_estimates()
         ordered = _order_longest_first(nodes, estimates, by_test_name=False)
+        if workers == 1 and not report_json:
+            # Only recording sent this single-worker run down the queue path:
+            # keep the collection order the plain pytest run would use.
+            ordered = list(nodes)
         if memory_budget_bytes is not None:
             peaks = _formal_memory_peaks()
             memory_by_node = {node: peaks.get(node) for node in ordered}
@@ -1027,6 +1048,15 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--workers", type=int, default=1)
         sub.add_argument("--report-json", default=None)
         sub.add_argument(
+            "--memory-records",
+            default=None,
+            help=(
+                "Append one peak-memory record per passed task to this "
+                "JSON-lines file (runs through the measuring worker even at "
+                "--workers 1)."
+            ),
+        )
+        sub.add_argument(
             "--memory-budget-bytes",
             type=int,
             default=DEFAULT_FORMAL_MEMORY_BUDGET_BYTES if mode_name == "formal" else 0,
@@ -1058,16 +1088,23 @@ def main(argv: list[str] | None = None) -> int:
             cmd,
             args.report_json,
             memory_budget_bytes=args.memory_budget_bytes,
+            memory_records=args.memory_records,
         )
     if args.mode == "cocotb-names":
         names = list(args.names)
         if names and names[0] == "--":
             names = names[1:]
+        if not names:
+            print("cocotb-names: no test names were given", file=sys.stderr)
+            return 2
         return run_cocotb_names_parallel(args.workers, names, args.report_json)
     if args.mode == "commands":
         cmds = list(args.commands)
         if cmds and cmds[0] == "--":
             cmds = cmds[1:]
+        if not cmds:
+            print("commands: no commands were given", file=sys.stderr)
+            return 2
         return run_commands_parallel(args.workers, cmds, args.report_json)
     return 2
 

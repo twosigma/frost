@@ -2982,13 +2982,25 @@ records in `fixtures/ci_formal_budgets/`. Formal jobs run through
 `tests/ci_parallel.py formal`, scheduled by recorded `memory_peak_bytes` under
 a 12.0 GB concurrent peak budget (leaving 4 GB headroom on a 16 GB hosted
 runner; tasks with no recorded peak or with a recorded peak above 12.0 GB run
-alone, longest tasks dispatched first). A formal shard declares `workers > 1`
+alone, longest tasks dispatched first when more than one worker runs, collection order at one worker; the budget is
+`FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py`, the default of
+`ci_parallel.py formal`). A formal shard declares `workers > 1`
 only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time under the
 360-minute cap. Coherence L1D jobs with more than one task keep
 `timeout_minutes` at or below 330, so a slower measurement can raise one without
-another split; a single-task job follows its task's allowance. Every collected
-case needs a measurement record, including cases in jobs
+another split; a single-task job follows its task's allowance.
+Every formal job passes `--memory-records` so each task that
+passes appends its sampled peak memory to a JSON-lines file, uploaded as the
+`formal-memory-<job index>` artifact;
+`tests/import_formal_memory.py --run <run id>` merges those peaks (exact peaks,
+else the container's memory bound, with a 10% margin; plain samples only with
+`--accept-sampled`; never lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
+`fixtures/ci_formal_budgets/measurements/`, so shards can turn parallel as
+records arrive. The [formal guide](../formal/README.md) gives the method and
+its measured error. `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has
+waited that long for a slot fail instead of polling forever; the parallel-runner
+tests set it. Every collected case needs a measurement record, including cases in jobs
 that sum allowances, with at least a 2.2x per-task and per-job margin under
 parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
 serial-only records are scaled by the empirical 4-CPU contention factors in
@@ -3021,6 +3033,9 @@ file per job under `fixtures/ci_formal_budgets/job_measurements/`.
 When refreshing a task, keep its earlier observations in an `observations`
 array in that record. Set `seconds` and `source` to the largest retained
 completed measurement so the policy check preserves the earlier margin.
+An observation measured before an optimization that made the task much faster
+may carry a `superseded` reason; it stays in the history but no longer sets
+`seconds`, which is the largest measurement that is not superseded.
 `ci_formal.load_formal_budgets()` assembles the same `sources`, `measurements`
 and `job_measurements` dictionaries used by the policy checks and rejects
 duplicate record keys across files. No shared index or merge driver is needed.
@@ -3616,11 +3631,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 427 benches (219 in A, 190 in B, 14 in C, 2 in D and 2 in
+The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
 E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
 three `coherence_stale_line*` cases and `directed_traps` in C, and the four
 expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 427 tests exactly once and leaving ample headroom below both the
+retaining all 428 tests exactly once and leaving ample headroom below both the
 288-minute ceiling and the 2.2-times margin in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs

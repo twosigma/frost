@@ -1011,7 +1011,7 @@ peaks are container kernel memory peaks in decimal GB.
 | --- | --- | --- | --- | --- | --- |
 | `pair` | 185 | 58 | 138 | 0.83 / 4.13 | 600 / 1,800 |
 | `upper_zero` | 99 | 57 | 112 | 0.84 / 2.53 | 600 / 1,800 |
-| `arrival` | 212 | 57 | 103 | 0.84 / 2.53 | 600 / 1,800 |
+| `arrival` | 212 | 90 | 103 | 0.84 / 2.53 | 600 / 1,800 |
 | `attached` | 129 | 54 | 102 | 0.84 / 2.49 | 600 / 1,800 |
 | `snapshot` | 177 | 55 | 106 | 0.83 / 3.25 | 600 / 1,800 |
 | `writeback` | 152 | 50 | 108 | 0.79 / 2.56 | 600 / 1,800 |
@@ -1244,6 +1244,44 @@ fast suite. Summed plans charge the runner allowance, including its fallback,
 even when an inner SBY timeout is shorter. The margin check uses the smaller of
 the runner and SBY limits. A timed-out measurement is a lower bound and cannot
 certify a completed plan.
+
+Every formal job records each task's peak memory: it passes
+`--memory-records formal-memory-records.jsonl` to `tests/ci_parallel.py formal`,
+which appends one JSON line for each task that passed (`task`, `peak_bytes`,
+`seconds`, `method`, `exact`, `upper_bound_bytes`, the sample count and how many
+tasks overlapped) and uploads the file as the `formal-memory-<job index>`
+artifact. Tasks skipped as reused write nothing. A single-worker job keeps
+pytest's collection order while recording. The job's container cannot create a
+cgroup of its own, so `peak_bytes` is sampled every 0.2 seconds. While a task
+runs alone the sample is the container's `memory.current`, the quantity the
+container `memory.peak` records in the fixtures measure (`cgroup-sampler`);
+while tasks overlap it is the summed resident memory of the task's worker and
+everything it started (`rss-tree-sampler`). Against the container `memory.peak`
+of the same task alone in a fresh container (twelve tasks from 0.1 to 8.3 GB)
+the container samples ranged from 0.97 to 1.00 of the peak and the resident
+sums from 0.90 to 1.27.
+
+A sample can miss an allocation shorter than the interval, and the container's
+`memory.peak` cannot be reset per task, so only some records are measured
+peaks. A record is `exact` when the task ran alone and the container's own
+`memory.peak` rose during it. Every record also carries `upper_bound_bytes`,
+the container's `memory.peak` after the task; the container's lifetime peak is
+at least the task's own peak however short its spikes, so it is a sound but
+pessimistic bound (a 128 MiB burst lasting 0.1 s after a 384 MiB task, which both
+samplers miss, is bounded by 384 MiB plus the container baseline instead of
+being recorded as 22 MB).
+
+`tests/import_formal_memory.py --run <run id>` (or a directory of the records)
+writes, per task, 1.10 times its largest exact peak, else 1.10 times its
+smallest `upper_bound_bytes`, into the matching measurement file as
+`memory_peak_bytes` with a `memory_source` label. Tasks that only have plain
+samples are listed and left out unless `--accept-sampled` is given. It never
+lowers an existing value (integer or float) without `--allow-lower`, skips
+tasks with no measurement file, and prints how many tasks gained, raised or
+kept a record and how many of the fixtures now have one. A shard can declare
+`workers > 1` once every task in it has a record; the shards that already do
+(for example `Coherence L1D home premises` and `Coherence grant history`) are
+unchanged.
 
 The recorded plans combine fresh CI call durations with successful local
 container receipts for new and updated proofs. The merged-source receipts
