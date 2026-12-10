@@ -2058,10 +2058,12 @@ early (one of the three FP reservation assertions; the registered-hazard
 and off-head load summary checks, which see the dropped report first, are
 removed). In `vec_unit_prepare:admit_owner_prove`: the record left out of
 the owner invariants, which a four-step induction rejects
-(`p_completion_owned` or `p_completion_once`). The next-load case fixes a
-copy loop and raises the bound to 24, since that load's write lands at step
-21; the two-register route case fixes a two-register copy. Each case allows
-480 seconds and runs in the Vector 1b job.
+(`p_completion_owned`, `p_completion_once`, or `p_owner_ctx0` or
+`p_owner_ctx1` for a context left holding an entry the record finished).
+The next-load case fixes a copy loop and raises the bound to 24, since that
+load's write lands at step 21; the two-register route case fixes a
+two-register copy. Each case allows 480 seconds and runs in the Vector 1b
+job.
 
 `tests/test_vec_vmu_pipe_mutations.py` plants fifteen bugs of the pipelined
 sector-issue stages and streaming store gather in private copies of
