@@ -25,9 +25,9 @@ bmc: mode bmc
 write_port_bmc: depth 75
 store_walk_bmc: depth 75
 arith_bmc: depth 45
-write_port_bmc: timeout 7200
+write_port_bmc: timeout 8640
 store_walk_bmc: timeout 14400
-arith_bmc: timeout 2700
+arith_bmc: timeout 2940
 bmc: aigsmt boolector
 cover: mode cover
 write_port_cover: depth 90
@@ -36,7 +36,7 @@ arith_cover: depth 50
 admit_cover: depth 110
 write_port_cover: timeout 300
 store_walk_cover: timeout 360
-arith_cover: timeout 720
+arith_cover: timeout 1020
 admit_cover: timeout 2700
 
 [engines]

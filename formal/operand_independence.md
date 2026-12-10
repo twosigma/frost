@@ -173,46 +173,45 @@ runtime for every task. The scalar proofs use PDR; the other proofs use
 k-induction. An induction depth is not a bound on the proved execution trace.
 Covers are separate bounded reachability checks.
 
-| Target / task prefix | Prove (s) | Cover (s) | Prove / cover allowance (s) |
-| --- | ---: | ---: | ---: |
-| `zkt_scalar` `alu` | 8 | 10 | 120 / 120 |
-| `zkt_scalar` `alu_hint` | 9 | 13 | 120 / 120 |
-| `zkt_scalar` `mul` | 39 | 41 | 180 / 120 |
-| `zkt_scalar` `mul_direct` | 5 | 8 | 120 / 120 |
-| `zkt_scalar` `mul_full` | 31 | 23 | 120 / 120 |
-| `zkt_scalar` `mul_direct_full` | 5 | 8 | 120 / 120 |
-| `zkt_products` | 3 | 3 | 60 / 60 |
-| `zvkt_lane` `lane` | 3 | 5 | 60 / 60 |
-| `zvkt_exec` `crypto128` | 9 | 57 | 180 / 600 |
-| `zvkt_exec` `crypto256` | 10 | 54 | 180 / 600 |
-| `zvkt_exec` `crypto512` | 12 | 64 | 180 / 600 |
-| `zvkt_exec` `int128` | 7 | 376 | 180 / 1200 |
-| `zvkt_exec` `int256` | 11 | 405 | 180 / 1200 |
-| `zvkt_exec` `int512` | 13 | 678 | 180 / 1800 |
-| `zvkt_exec` `slide128` | 81 | 38 | 240 / 600 |
-| `zvkt_exec` `slide256` | 89 | 35 | 240 / 600 |
-| `zvkt_exec` `slide512` | 84 | 49 | 240 / 600 |
-| `zvkt_group` `group128` | 104 | 27 | 600 / 600 |
-| `zvkt_group` `group256` | 124 | 47 | 600 / 600 |
-| `zvkt_group` `group512` | 102 | 121 | 600 / 900 |
-| `zvkt_vtox` `move128` | 7 | 8 | 120 / 120 |
-| `zvkt_vtox` `move256` | 8 | 14 | 120 / 120 |
-| `zvkt_vtox` `move512` | 10 | 32 | 120 / 120 |
+| Target / task prefix | Prove (s) | Cover (s) |
+| --- | ---: | ---: |
+| `zkt_scalar` `alu` | 8 | 10 |
+| `zkt_scalar` `alu_hint` | 9 | 13 |
+| `zkt_scalar` `mul` | 39 | 41 |
+| `zkt_scalar` `mul_direct` | 5 | 8 |
+| `zkt_scalar` `mul_full` | 31 | 23 |
+| `zkt_scalar` `mul_direct_full` | 5 | 8 |
+| `zkt_products` | 3 | 3 |
+| `zvkt_lane` `lane` | 3 | 5 |
+| `zvkt_exec` `crypto128` | 9 | 57 |
+| `zvkt_exec` `crypto256` | 10 | 54 |
+| `zvkt_exec` `crypto512` | 12 | 64 |
+| `zvkt_exec` `int128` | 7 | 376 |
+| `zvkt_exec` `int256` | 11 | 405 |
+| `zvkt_exec` `int512` | 13 | 678 |
+| `zvkt_exec` `slide128` | 81 | 38 |
+| `zvkt_exec` `slide256` | 89 | 35 |
+| `zvkt_exec` `slide512` | 84 | 49 |
+| `zvkt_group` `group128` | 104 | 27 |
+| `zvkt_group` `group256` | 124 | 47 |
+| `zvkt_group` `group512` | 102 | 121 |
+| `zvkt_vtox` `move128` | 7 | 8 |
+| `zvkt_vtox` `move256` | 8 | 14 |
+| `zvkt_vtox` `move512` | 10 | 32 |
 
 The `int512_cover` remeasurement took 678 seconds through the registered
-runner; its 1,800-second allowance provides 2.655 times that measurement.
-The FP slide and group rows, and the integer and crypto proofs, come from
-runs with the two-lane FP executor; the slide and group covers use the idle
-FP stand-ins. The slide and group rows keep the longest of several runs on
-a loaded host, the slide proofs including an independent rerun. The
-smallest ratio of allowance to measurement across all tasks is 2.65
-(`zvkt_exec:int512_cover`, 678 seconds against 1800 seconds).
+runner. The FP slide and group rows, and the integer and crypto proofs, come
+from runs with the two-lane FP executor; the slide and group covers use the
+idle FP stand-ins. The slide and group rows keep the longest of several runs on
+a loaded host, the slide proofs including an independent rerun. Per-task SBY
+and runner allowances live in `formal/zkt_*.sby`, `formal/zvkt_*.sby`, and
+`tests/test_run_formal.py`, each sized to at least 2.2 times its runtime
+against `tests/fixtures/ci_formal_budgets/`.
 
-The `Operand independence` CI shard selects exactly 46 cases. The sum of
-all task allowances is 266 minutes; adding ten minutes for setup gives
-276 minutes (76.7%) of the 360-minute job limit, below its 80% cap. Fast tests
-enforce that selection, matching SBY/runner limits, and the per-task
-2.2-times margin.
+All 46 operand-independence cases run in the `test-formal` matrix of
+`.github/workflows/ci.yml`. Fast tests enforce unique shard selection, matching
+SBY/runner limits, and at least a 2.2-times margin against
+`tests/fixtures/ci_formal_budgets/`.
 
 The scalar covers require an unflushed, granted completion associated with
 differing operands; ALU witnesses use ADD so both differing source registers

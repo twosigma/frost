@@ -16,13 +16,6 @@
           }
         },
         {
-          "name": "OpenOCD and GDB",
-          "overhead_seconds": 2150,
-          "case_seconds": {
-            "debug_openocd_test": 9500
-          }
-        },
-        {
           "name": "UART and reset",
           "overhead_seconds": 1123,
           "case_seconds": {
@@ -369,7 +362,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 16066,
+      "observed_seconds": 8684,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -379,7 +372,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 12832,
+      "observed_seconds": 9527,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -389,7 +382,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests C": {
-      "observed_seconds": 10343,
+      "observed_seconds": 9480,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -400,24 +393,27 @@
     },
     "Real Programs (Vector crypto interrupts)": {
       "observed_seconds": 9779,
-      "old_timeout_minutes": 240,
+      "old_timeout_minutes": 300,
       "parts": [
         {
-          "overhead_seconds": 600,
+          "overhead_seconds": 2452,
+          "parallel_measured": true,
           "case_seconds": {
-            "vec_crypto_irq_test_v256": 4662,
-            "vec_crypto_irq_test_v128": 4517
+            "vec_crypto_irq_test_v128_sha512": 6407,
+            "vec_crypto_irq_test_v128_aes_sha256": 6452,
+            "vec_crypto_irq_test_v256_sha512": 3894,
+            "vec_crypto_irq_test_v256_aes_sha256": 7202
           }
         }
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 14671,
+      "observed_seconds": 4710,
       "old_timeout_minutes": 360,
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests E": {
-      "observed_seconds": 15264,
+      "observed_seconds": 6029,
       "old_timeout_minutes": 360,
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
@@ -429,6 +425,18 @@
           "overhead_seconds": 1346,
           "case_seconds": {
             "vec_csr_order_test_v256": 2400
+          }
+        }
+      ]
+    },
+    "Real Programs (Debug and UART, OpenOCD and GDB)": {
+      "observed_seconds": 11650,
+      "old_timeout_minutes": 240,
+      "parts": [
+        {
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "debug_openocd_test": 9500
           }
         }
       ]

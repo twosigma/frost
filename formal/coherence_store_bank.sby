@@ -19,8 +19,9 @@ single: timeout 1800
 # The multi cover took 224 s with prefetch hit-port sharing; allow 600 s.
 class: timeout 4800
 multiprove: timeout 600
-coh_store_bank_multi_cover: timeout 600
+coh_store_bank_multi_cover: timeout 720
 ~covers: aigsmt boolector
+coh_store_bank_class_bmc: timeout 5520
 
 [engines]
 proof: abc pdr

@@ -84,7 +84,10 @@ on its BRAM matrix axis with the program forced into cached DDR. The DDR
 axis skips the duplicate. Coverage collection and startup sweeps are disabled.
 DDR latency is 80 cycles, jitter and response reordering are zero, and the
 cocotb seed is 1. Default zero register initialization keeps the samples
-comparable. Per-width watchdogs and execution allowances are recorded in the
+comparable. Because each width shares its 4-thread simulator configuration with
+the corresponding `vec_perf_bench_shapes_v*` shard, CI builds (or restores) all
+three models once in `build-sim-models` and downloads them into the job.
+Per-width watchdogs and execution allowances are recorded in the
 registry and CI budget fixture.
 
 The instruction probes report four-element `vadd` at m1/m4/m8, independent
@@ -240,7 +243,8 @@ Check the companion policy with
 or a saved run with `check-log --vlen 128 <log>`.
 The companion widths run once on the BRAM matrix axis in the separate
 Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached DDR with the
-same fixed memory/start settings and coverage disabled. The simulator limit
+same fixed memory/start settings and coverage disabled, downloading their shared
+4-thread models from `build-sim-models`. The simulator limit
 includes the numerical checks. Method descriptions, numerical checks,
 `known_slower.json` entries, and CI allowances are recorded in
 [SHAPES.md](SHAPES.md).

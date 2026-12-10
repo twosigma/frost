@@ -21,14 +21,17 @@ covers: vcd_sim on
 basic_covers: depth 22
 twin_covers: depth 28
 hit_covers: depth 32
-owned_prove: timeout 600
-owned_prove_32: timeout 900
-snapshot_prove: timeout 2400
-snapshot_prove_32: timeout 9000
+owned_prove: timeout 780
+owned_prove_32: timeout 960
+snapshot_prove: timeout 3120
+snapshot_prove_32: timeout 12720
 theorem: timeout 1200
 basic_covers: timeout 900
 twin_covers: timeout 600
 hit_covers: timeout 1800
+cover: timeout 900
+hit_cover: timeout 2400
+prove: timeout 1500
 
 [engines]
 smtbmc boolector

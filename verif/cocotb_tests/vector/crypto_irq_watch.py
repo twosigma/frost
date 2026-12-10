@@ -179,6 +179,25 @@ class CryptoIrqWatch:
                     if state in (12, 13):
                         self.hits[f6, "write_gap"] += 1
 
+    @staticmethod
+    def expected_sha_cases() -> set[tuple[int, int]]:
+        """Return (funct6, sew) pairs enabled by FROST_CRYPTO_IRQ_CASE_MASK."""
+        mask = int(os.environ.get("FROST_CRYPTO_IRQ_CASE_MASK", "0x1ff"), 0)
+        if not 0 < mask <= 0x1FF:
+            raise ValueError(f"invalid FROST_CRYPTO_IRQ_CASE_MASK: {mask:#x}")
+        cases: set[tuple[int, int]] = set()
+        for bit, case in (
+            (3, (0x2D, 3)),
+            (4, (0x2E, 3)),
+            (5, (0x2F, 3)),
+            (6, (0x2D, 2)),
+            (7, (0x2E, 2)),
+            (8, (0x2F, 2)),
+        ):
+            if mask & (1 << bit):
+                cases.add(case)
+        return cases
+
     def verify(self) -> None:
         """Reject a passing architectural test if the required traps were absent."""
         cocotb.log.info(
@@ -189,10 +208,13 @@ class CryptoIrqWatch:
             self.vlen,
             sorted(self.sha256_hits.items()),
         )
+        expected = self.expected_sha_cases()
         for f6 in (0x2D, 0x2E, 0x2F):
             for sew in (2, 3):
-                assert self.gate_hits[f6, sew] == 1, (
-                    f"missing gated ECALL funct6={f6:#x} sew={sew}: {self.gate_hits}"
+                want = 1 if (f6, sew) in expected else 0
+                assert self.gate_hits[f6, sew] == want, (
+                    f"unexpected gated ECALL count funct6={f6:#x} sew={sew} "
+                    f"(want {want}): {self.gate_hits}"
                 )
         assert self.active_gate is None and not self.waking, (
             "crypto ECALL gate did not finish"
@@ -203,11 +225,15 @@ class CryptoIrqWatch:
         if self.vlen == 128:
             events += ("read_gap", "write_gap")
         for f6 in (0x2D, 0x2E, 0x2F):
+            if (f6, 3) not in expected:
+                continue
             for event in events:
                 assert self.hits[f6, event], (
                     f"SHA funct6={f6:#x} missed {event}: {self.hits}"
                 )
         for f6 in (0x2D, 0x2E, 0x2F):
+            if (f6, 2) not in expected:
+                continue
             for event in ("interrupt", "exception", "flush"):
                 assert self.sha256_hits[f6, event], (
                     f"SHA-256 funct6={f6:#x} missed {event}: {self.sha256_hits}"

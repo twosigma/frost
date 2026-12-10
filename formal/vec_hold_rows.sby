@@ -32,6 +32,8 @@ vhold_sq_new_idx16_cover: mode cover
 vhold_sq_new_idx16_cover: depth 2
 timeout 1800
 idx16_tasks: timeout 180
+vhold_lq_bmc: timeout 2280
+vhold_sq_bmc: timeout 2100
 
 [engines]
 ~vhold_lq_bmc: smtbmc boolector

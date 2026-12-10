@@ -11,17 +11,17 @@ cover covers
 cover_backing covers
 
 [options]
-bmc: timeout 180
+bmc: timeout 240
 cover: timeout 180
-cover_backing: timeout 900
+cover_backing: timeout 1260
 prove_addresses: timeout 120
 prove_buffer_source: timeout 1200
 prove_queue_sideband: timeout 1800
 prove_queue_sideband: aigsmt boolector
-prove_order: timeout 120
-prove_slot1_sources: timeout 480
-prove_slot2_sources: timeout 480
-prove_targets: timeout 60
+prove_order: timeout 180
+prove_slot1_sources: timeout 660
+prove_slot2_sources: timeout 660
+prove_targets: timeout 120
 bmc: mode bmc
 bmc: depth 6
 # Replay an ABC counterexample with the SMT solver used by the source checks.

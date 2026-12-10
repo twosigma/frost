@@ -79,7 +79,11 @@ async def trace_exec_latency(dut: Any) -> None:
         for address, name in re.findall(
             r"^([0-9a-f]+) \w (\S+)$",
             subprocess.check_output(
-                ["riscv64-linux-nm", "-n", "../sw/apps/exec_latency_probe/sw.elf"],
+                [
+                    "riscv64-linux-nm",
+                    "-n",
+                    str(program.program_elf_path("exec_latency_probe")),
+                ],
                 text=True,
             ),
             re.MULTILINE,

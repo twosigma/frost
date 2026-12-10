@@ -578,6 +578,99 @@ def test_withheld_control_requires_a_real_completed_violation(
     assert sweep.run_startup_sweep(binary, {}, tmp_path / "out", seeds=[7]) is expected
 
 
+@pytest.mark.parametrize(
+    ("workers", "expected_regular", "expected_toggle"),
+    [
+        (1, 300, 2400),
+        (2, 405, 3240),
+        (3, 525, 4200),
+        (4, 630, 5040),
+    ],
+)
+def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+    workers: int,
+    expected_regular: int,
+    expected_toggle: int,
+) -> None:
+    """Parallel workers scale the cumulative timeout while keeping seed counts."""
+    monkeypatch.delenv("FROST_STARTUP_SEEDS", raising=False)
+    monkeypatch.delenv("FROST_STARTUP_TIMEOUT_SEC", raising=False)
+    monkeypatch.setenv("FROST_PARALLEL_WORKERS", str(workers))
+    assert sweep.startup_limits() == (180, expected_regular)
+    assert sweep.startup_count(2.5) == 69
+    assert sweep.startup_count(4.25) == 39
+
+    monkeypatch.setenv("FROST_STARTUP_TIMEOUT_SEC", "2400")
+    assert sweep.startup_limits() == (180, expected_toggle)
+    # Per-worker wall share stays below the 45-minute minimum toggle job timeout.
+    assert expected_toggle / workers < 45 * 60
+
+    # 4-CPU / 15 GiB container measurements retain at least 2.2x margin:
+    # 106.90 s serial coverage (42 starts) and 219.34 s under 1 sweep + -j4 build + 2 sims.
+    if workers == 1:
+        assert expected_regular >= 2.2 * 106.90
+    if workers == 4:
+        assert expected_regular >= 2.2 * 219.34
+
+
+def test_parallel_startup_workers_validation_and_shared_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Invalid worker counts fail, and 4-worker jobs share the 630 s cumulative limit."""
+    monkeypatch.delenv("FROST_STARTUP_SEEDS", raising=False)
+    monkeypatch.delenv("FROST_STARTUP_TIMEOUT_SEC", raising=False)
+    for bad in ("0", "-2"):
+        monkeypatch.setenv("FROST_PARALLEL_WORKERS", bad)
+        with pytest.raises(ValueError, match="FROST_PARALLEL_WORKERS"):
+            sweep.startup_limits()
+
+    monkeypatch.delenv("FROST_PARALLEL_WORKERS", raising=False)
+    monkeypatch.setattr(sweep, "__file__", str(tmp_path / "runner.py"))
+    monkeypatch.setattr(sweep, "startup_fixture_digest", lambda: "fixture")
+    for name in (
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "FROST_CPU_PERIOD_PS",
+        "FROST_DDR_MODEL_SEED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FROST_COVERAGE", "0")
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "par-plan")
+    sweep.plan_startup_sweeps(
+        ["nic_loopback", "async_nic_loopback"], parallel_workers=4
+    )
+    plan = json.loads((tmp_path / "startup_sweep/plan.json").read_text())
+    assert plan["parallel_workers"] == 4
+    assert plan["limit_seconds"] == 630
+    expected_count = plan["count"]
+
+    binary = tmp_path / "Vtop"
+    binary.write_bytes(b"build-a")
+    (tmp_path / "Vtop__verFiles.dat").write_text("FROST_RANDOM_START")
+    clock = [0.0]
+    monkeypatch.setattr(sweep.time, "monotonic", lambda: clock[0])
+    seen: list[tuple[int, float]] = []
+
+    def simulate(
+        _binary: Path, _env: dict[str, str], output: Path, **kwargs: Any
+    ) -> bool:
+        seen.append((kwargs["count"], kwargs["budget_seconds"]))
+        output.mkdir(parents=True, exist_ok=True)
+        clock[0] += 250.0
+        return True
+
+    monkeypatch.setattr(sweep, "run_startup_sweep", simulate)
+    env = {"FROST_RANDOM_START_SEED": "par-plan", "FROST_PARALLEL_WORKERS": "4"}
+    sweep.check_built_model(binary, env)
+    binary.write_bytes(b"build-b")
+    sweep.check_built_model(binary, env)
+    assert seen == [(expected_count, 630), (expected_count, 380)]
+
+    binary.write_bytes(b"build-c")
+    with pytest.raises(RuntimeError, match="startup check failed"):
+        sweep.check_built_model(binary, env)
+
+
 class _FakeEntry:
     def __init__(self) -> None:
         self.value: Any = None

@@ -613,5 +613,898 @@
       "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "b678ac614986a3ad9c9d09729058233a763c26b851385f4d50041a615e08f939",
       "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "363ff7e305cdcdd4eab51493018f1963eb2a1a5ac704fbf3fda15b15599b5ab7"
     }
+  },
+  "shard_planned_seconds": {
+    "Unit Tests A": 8684,
+    "Unit Tests B": 9527,
+    "Unit Tests C": 9480,
+    "Unit Tests D": 4710,
+    "Unit Tests E": 6029
+  },
+  "parallel_benchmark": {
+    "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+    "workers": 4,
+    "cpu_limit": 4,
+    "memory_limit_gib": 15,
+    "peak_memory_gib": 7.38,
+    "description": "Four coherence_full_line* unit benches run with FROST_COVERAGE=1 and FROST_COVERAGE_TOGGLE=1 in a 4-CPU/15 GiB container: 4-worker wall 450.73s vs 1-worker 900.64s (2.00x speedup). Pure simulation scaled at 0.864x; per-case compile+run slowdown peaked at 2.080x due to -j1 vs -j4 unit builds, which calibrates UNIT_PARALLEL_FACTOR=2.08.",
+    "serial_wall_seconds": 900.64,
+    "parallel_wall_seconds": 450.73,
+    "cases": {
+      "coherence_full_line": {
+        "serial_s": 208.93,
+        "parallel_s": 434.55
+      },
+      "coherence_full_line_equal_lines": {
+        "serial_s": 238.67,
+        "parallel_s": 449.7
+      },
+      "coherence_full_line_misses": {
+        "serial_s": 241.0,
+        "parallel_s": 446.01
+      },
+      "coherence_full_line_pressure": {
+        "serial_s": 211.11,
+        "parallel_s": 421.94
+      }
+    }
+  },
+  "memory_budget_bytes": 11500000000,
+  "memory_peak_measurements": {
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (140 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). Any unrecorded toplevel runs alone.",
+    "cpu_limit": 4,
+    "memory_limit_gib": 16,
+    "measured_toplevels": {
+      "frost": {
+        "case": "ddr_dma_reset_stopped",
+        "jobs": 4,
+        "wall_seconds": 678.2,
+        "peak_rss_bytes": 8020000000,
+        "peak_cgroup_bytes": 8680000000,
+        "planned_peak_bytes": 8700000000
+      },
+      "platform_top": {
+        "case": "platform_dma_reset_async",
+        "jobs": 4,
+        "wall_seconds": 572.6,
+        "peak_rss_bytes": 7850000000,
+        "peak_cgroup_bytes": 8270000000,
+        "planned_peak_bytes": 8300000000
+      },
+      "cpu_top": {
+        "case": "cpu_top_boundary",
+        "jobs": 4,
+        "wall_seconds": 715.9,
+        "peak_rss_bytes": 7470000000,
+        "peak_cgroup_bytes": 8060000000,
+        "planned_peak_bytes": 8100000000
+      },
+      "cpu_tb": {
+        "case": "mops",
+        "jobs": 4,
+        "wall_seconds": 358.9,
+        "peak_rss_bytes": 4910000000,
+        "peak_cgroup_bytes": 5020000000,
+        "planned_peak_bytes": 5100000000
+      },
+      "tomasulo_coherent_cut_test_harness": {
+        "case": "hitpath_probe_order",
+        "jobs": 2,
+        "wall_seconds": 291.2,
+        "peak_rss_bytes": 3150000000,
+        "peak_cgroup_bytes": 3520000000,
+        "planned_peak_bytes": 3600000000
+      },
+      "tomasulo_wrapper": {
+        "case": "tomasulo_wrapper",
+        "jobs": 2,
+        "wall_seconds": 218.3,
+        "peak_rss_bytes": 2780000000,
+        "peak_cgroup_bytes": 2990000000,
+        "planned_peak_bytes": 3000000000
+      },
+      "coherence_cluster_test_harness": {
+        "case": "coherence_cluster_fill_cycle_4",
+        "jobs": 2,
+        "wall_seconds": 190.5,
+        "peak_rss_bytes": 2410000000,
+        "peak_cgroup_bytes": 2750000000,
+        "planned_peak_bytes": 2800000000
+      },
+      "coherence_home": {
+        "case": "coherence_home",
+        "jobs": 2,
+        "wall_seconds": 156.9,
+        "peak_rss_bytes": 2120000000,
+        "peak_cgroup_bytes": 2420000000,
+        "planned_peak_bytes": 2500000000
+      },
+      "coherence_prefetch_test_harness": {
+        "case": "coherence_prefetch",
+        "jobs": 2,
+        "wall_seconds": 168.3,
+        "peak_rss_bytes": 2030000000,
+        "peak_cgroup_bytes": 2350000000,
+        "planned_peak_bytes": 2400000000
+      },
+      "frost_cluster_memory": {
+        "case": "frost_cluster_memory",
+        "jobs": 2,
+        "wall_seconds": 134.5,
+        "peak_rss_bytes": 1890000000,
+        "peak_cgroup_bytes": 2100000000,
+        "planned_peak_bytes": 2100000000
+      },
+      "coherence_readers_test_harness": {
+        "case": "coherence_readers",
+        "jobs": 4,
+        "wall_seconds": 61.4,
+        "peak_rss_bytes": 1980000000,
+        "peak_cgroup_bytes": 2020000000,
+        "planned_peak_bytes": 2100000000
+      },
+      "vec_unit": {
+        "case": "vec_unit_offhead_v512",
+        "jobs": 2,
+        "wall_seconds": 76.9,
+        "peak_rss_bytes": 1830000000,
+        "peak_cgroup_bytes": 1920000000,
+        "planned_peak_bytes": 2000000000
+      },
+      "vec_engine": {
+        "case": "vec_engine_split_v512",
+        "jobs": 2,
+        "wall_seconds": 76.4,
+        "peak_rss_bytes": 1440000000,
+        "peak_cgroup_bytes": 1690000000,
+        "planned_peak_bytes": 1700000000
+      },
+      "frost_cache_test_harness": {
+        "case": "frost_cache_dma_equal_lines",
+        "jobs": 2,
+        "wall_seconds": 66.7,
+        "peak_rss_bytes": 1290000000,
+        "peak_cgroup_bytes": 1520000000,
+        "planned_peak_bytes": 1600000000
+      },
+      "frost_rvfi_dii": {
+        "case": "rvfi_recorder",
+        "jobs": 4,
+        "wall_seconds": 23.4,
+        "peak_rss_bytes": 1240000000,
+        "peak_cgroup_bytes": 1250000000,
+        "planned_peak_bytes": 1300000000
+      },
+      "nic_top": {
+        "case": "nic_top_unrelated_clocks",
+        "jobs": 2,
+        "wall_seconds": 41.4,
+        "peak_rss_bytes": 1000000000,
+        "peak_cgroup_bytes": 1110000000,
+        "planned_peak_bytes": 1200000000
+      },
+      "soc_top": {
+        "case": "soc_axil_no_cached_tier",
+        "jobs": 2,
+        "wall_seconds": 38.0,
+        "peak_rss_bytes": 720000000,
+        "peak_cgroup_bytes": 900000000,
+        "planned_peak_bytes": 1000000000
+      },
+      "vec_fp_exec": {
+        "case": "vec_fp_exec_v512",
+        "jobs": 2,
+        "wall_seconds": 168.5,
+        "peak_rss_bytes": 740000000,
+        "peak_cgroup_bytes": 780000000,
+        "planned_peak_bytes": 800000000
+      },
+      "vec_crypto_exec": {
+        "case": "vec_crypto_exec_reg_v512",
+        "jobs": 2,
+        "wall_seconds": 116.4,
+        "peak_rss_bytes": 730000000,
+        "peak_cgroup_bytes": 760000000,
+        "planned_peak_bytes": 800000000
+      },
+      "aplic": {
+        "case": "aplic_default",
+        "jobs": 2,
+        "wall_seconds": 20.2,
+        "peak_rss_bytes": 720000000,
+        "peak_cgroup_bytes": 720000000,
+        "planned_peak_bytes": 800000000
+      },
+      "vec_fd_fma": {
+        "case": "vec_fd_fma",
+        "jobs": 2,
+        "wall_seconds": 58.1,
+        "peak_rss_bytes": 728338432,
+        "peak_cgroup_bytes": 755568640,
+        "planned_peak_bytes": 800000000
+      },
+      "vec_fp_contexts": {
+        "case": "vec_fp_contexts",
+        "jobs": 2,
+        "wall_seconds": 22.8,
+        "peak_rss_bytes": 701677568,
+        "peak_cgroup_bytes": 628514816,
+        "planned_peak_bytes": 800000000
+      },
+      "vec_fp_lane": {
+        "case": "vec_fp_lane",
+        "jobs": 2,
+        "wall_seconds": 57.1,
+        "peak_rss_bytes": 731631616,
+        "peak_cgroup_bytes": 778784768,
+        "planned_peak_bytes": 800000000
+      },
+      "vec_ordered_add_equiv_harness": {
+        "case": "vec_ordered_add32",
+        "jobs": 2,
+        "wall_seconds": 24.2,
+        "peak_rss_bytes": 715509760,
+        "peak_cgroup_bytes": 656666624,
+        "planned_peak_bytes": 800000000
+      }
+    }
+  },
+  "toplevel_memory_peak_bytes": {
+    "aplic": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "aplic_imsic_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "async_fifo": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_behavioral_memory": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_cdc": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_checker": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_coherent_bridge": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_mux_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_register_slice": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axil_reg_bridge": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axil_register_slice": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "backing_btb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "branch_jump_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "branch_resolution": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cached_tier_adapter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cdb_arbiter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cdc_gray_count": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cdc_mailbox": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cdc_reset_pair": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "coherence_array": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "coherence_cluster_test_harness": {
+      "bytes": 2800000000,
+      "source": "measured"
+    },
+    "coherence_dma_ingress": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "coherence_endpoints_test_harness": {
+      "bytes": 2000000000,
+      "source": "assumed"
+    },
+    "coherence_home": {
+      "bytes": 2500000000,
+      "source": "measured"
+    },
+    "coherence_home_array": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "coherence_home_completions": {
+      "bytes": 2000000000,
+      "source": "assumed"
+    },
+    "coherence_l1d": {
+      "bytes": 2000000000,
+      "source": "assumed"
+    },
+    "coherence_prefetch_test_harness": {
+      "bytes": 2400000000,
+      "source": "measured"
+    },
+    "coherence_read_stream": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "coherence_readers_test_harness": {
+      "bytes": 2100000000,
+      "source": "measured"
+    },
+    "coherence_store_buffer": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "coherent_axi_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "commit_actions": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cpu_axi_master": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cpu_memory_fabric": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "cpu_tb": {
+      "bytes": 5100000000,
+      "source": "measured"
+    },
+    "cpu_top": {
+      "bytes": 8100000000,
+      "source": "measured"
+    },
+    "cpu_uncached_adapter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "data_mem_request_router": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "data_mem_response_mux_tb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "dc_fifo": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "debug_fetch_barrier_tb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "debug_module": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "decoded_bundle_queue": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "dispatch": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "divider": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "dma_test_engine": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "dmmu": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "dtm_core": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "early_misprediction_recovery": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "ex_comb_synthesizer": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "fetch_parcel_queue": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "fetch_provider": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "fp_engine_equiv_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "fp_fma_pipe_equiv_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "fp_shim": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "frontend_validity_tracker": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "frost": {
+      "bytes": 8700000000,
+      "source": "measured"
+    },
+    "frost_cache": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "frost_cache_test_harness": {
+      "bytes": 1600000000,
+      "source": "measured"
+    },
+    "frost_cluster_memory": {
+      "bytes": 2100000000,
+      "source": "measured"
+    },
+    "frost_rvfi_dii": {
+      "bytes": 1300000000,
+      "source": "measured"
+    },
+    "fu_cdb_adapter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "hang_triage": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "id_stage": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "if_fetch_provider_tb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "if_stage": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "imem_predecode": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "imem_predecode_line": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "immu_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "imsic": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "int_alu_shim": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "int_muldiv_shim": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "ittage_predictor": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "l2_stream_prefetcher": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "l2tlb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "line_port_arbiter_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "line_port_axi_bridge": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "load_queue": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "low_bram_fetch_presenter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "lq_l0_cache": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "ma_engine": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "memory_error_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "misprediction_flush_controller": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_byte_pack": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_byte_unpack": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_dma_front": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_engine": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_irq": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_mac_10g": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_mac_1g": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_pause_rx_wire": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_reset_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_rx_engine": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_top": {
+      "bytes": 1200000000,
+      "source": "measured"
+    },
+    "nic_tx_engine": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_tx_segment": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "ooo_pipeline_control": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "ooo_register_files": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "pd_stage": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "perf_counter_aggregator": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "perf_csr_half_test_harness": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "platform_top": {
+      "bytes": 8300000000,
+      "source": "measured"
+    },
+    "ptw": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "register_alias_table": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "reorder_buffer": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "reservation_station": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "return_address_stack": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "rob_link_value_ram": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "rs_issue2_selector": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "rvc_decompressor": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "sdp_block_ram": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "sdp_block_ram_dc": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "sdp_block_ram_dc_init": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "sdp_packed_tag_uram": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "sdp_ram_byte_en": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "soc_axi_slave": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "soc_top": {
+      "bytes": 1000000000,
+      "source": "measured"
+    },
+    "store_queue": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "tage_history": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "tage_predictor": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "tdp_bram_dc_byte_en": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "tomasulo_coherent_cut_test_harness": {
+      "bytes": 3600000000,
+      "source": "measured"
+    },
+    "tomasulo_wrapper": {
+      "bytes": 3000000000,
+      "source": "measured"
+    },
+    "trap_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vcu118_ddr_init": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vcu118_frost": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vcu118_phy_mdio": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vcu118_sgmii_link": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_aes_group": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_arith_legality": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_clmul_lane": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_crypto_exec": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "vec_engine": {
+      "bytes": 1700000000,
+      "source": "measured"
+    },
+    "vec_f2f": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_f2i": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_fd_fma": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "vec_fdivsqrt": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_fma": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_fp_contexts": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "vec_fp_estimate": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_fp_exec": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "vec_fp_lane": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "vec_fp_misc": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_ghash_group": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_head_mmu": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_hold_rows": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_i2f": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_int_lane": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_lmul_legality": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_mask_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_mul_lane": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_ordered_add_equiv_harness": {
+      "bytes": 800000000,
+      "source": "measured"
+    },
+    "vec_page_reuse": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_red_unit": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_sha2_group": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_unit": {
+      "bytes": 2000000000,
+      "source": "measured"
+    },
+    "vec_vmt": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_vmu": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_vrf": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_vtype_tracker": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "vec_xbar": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "x3_ddr_init": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "x3_ecc_reader": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    }
   }
 }

@@ -8,6 +8,9 @@ mode bmc
 depth 1
 small: timeout 660
 four: timeout 2400
+home_twin_addr40: timeout 900
+home_twin_four: timeout 3000
+home_twin_small: timeout 900
 
 [engines]
 smtbmc boolector
