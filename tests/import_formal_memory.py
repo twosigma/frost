@@ -21,8 +21,9 @@ lines from a GitHub run (``--run ID``, downloaded with ``gh``) or from a
 directory or files of them, and writes ``memory_peak_bytes`` into the task's
 measurement file:
 
-* A task's value is its largest exact peak, else the smallest container
-  ``upper_bound_bytes``, times 1.10 (or ``--margin``) for run-to-run variation.
+* A task's value covers every run seen: for each run its exact peak, else its
+  container ``upper_bound_bytes`` (never below its own sample), the largest of
+  those, times 1.10 (or ``--margin``) for run-to-run variation.
   A record that is only a 0.2 s sample can miss a short spike, so it is not
   imported unless ``--accept-sampled`` is given (then 1.10 for cgroup and 1.20
   for RSS records). The container-measured records already in the fixtures are
@@ -92,9 +93,9 @@ def collect_peaks(
 ) -> tuple[dict[str, int], list[str]]:
     """Return (candidate peak per task, tasks with no certified peak).
 
-    Per task: the largest exact peak times the margin; else the smallest
-    ``upper_bound_bytes`` times the margin; else, only with ``accept_sampled``,
-    the largest sampled peak times its method's margin. Anything else is
+    Per task: the largest over runs of each run's exact peak or, failing that,
+    its ``upper_bound_bytes`` (never below its sample), times the margin;
+    runs with neither count only with ``accept_sampled`` (method margins). Anything else is
     uncertified and left out, because a sample can miss a short spike.
     ``margin`` replaces the margins in ``METHOD_MARGINS``.
     """
@@ -106,31 +107,33 @@ def collect_peaks(
             files.append(path)
     if not files:
         raise ValueError("no record files found")
-    exact: dict[str, int] = {}
-    bounds: dict[str, int] = {}
+    certified: dict[str, int] = {}
     sampled: dict[str, int] = {}
     for file in files:
         for record in load_records(file):
             task = record["task"]
-            factor = margin or METHOD_MARGINS.get(
-                record["method"], max(METHOD_MARGINS.values())
-            )
-            peak = _scaled(record["peak_bytes"], factor)
-            if record.get("exact") is True:
-                exact[task] = max(exact.get(task, 0), peak)
-            else:
-                sampled[task] = max(sampled.get(task, 0), peak)
+            sample = record["peak_bytes"]
             bound = _valid_peak_bytes(record.get("upper_bound_bytes"))
-            if bound is not None:
-                value = _scaled(bound, margin or 1.10)
-                bounds[task] = min(bounds.get(task, value), value)
+            if record.get("exact") is True:
+                # This run's own measured peak.
+                run = _scaled(sample, margin or 1.10)
+            elif bound is not None:
+                # This run's own bound, never below its own sample.
+                run = _scaled(max(bound, sample), margin or 1.10)
+            else:
+                factor = margin or METHOD_MARGINS.get(
+                    record["method"], max(METHOD_MARGINS.values())
+                )
+                sampled[task] = max(sampled.get(task, 0), _scaled(sample, factor))
+                continue
+            certified[task] = max(certified.get(task, 0), run)
     peaks: dict[str, int] = {}
     uncertified: list[str] = []
-    for task in sorted(set(exact) | set(bounds) | set(sampled)):
-        if task in exact:
-            peaks[task] = exact[task]
-        elif task in bounds:
-            peaks[task] = bounds[task]
+    for task in sorted(set(certified) | set(sampled)):
+        # Runs differ, so the value covers every run seen: the largest
+        # certified run value, and any sample that was larger still.
+        if task in certified:
+            peaks[task] = max(certified[task], sampled.get(task, 0))
         elif accept_sampled:
             peaks[task] = sampled[task]
         else:

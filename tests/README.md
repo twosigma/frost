@@ -2960,7 +2960,7 @@ records in `fixtures/ci_formal_budgets/`. Formal jobs run through
 `tests/ci_parallel.py formal`, scheduled by recorded `memory_peak_bytes` under
 a 12.0 GB concurrent peak budget (leaving 4 GB headroom on a 16 GB hosted
 runner; tasks with no recorded peak or with a recorded peak above 12.0 GB run
-alone, longest tasks dispatched first; the budget is
+alone, longest tasks dispatched first when more than one worker runs, collection order at one worker; the budget is
 `FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py`, the default of
 `ci_parallel.py formal`). A formal shard declares `workers > 1`
 only when every task in it has a recorded `memory_peak_bytes`; every other

@@ -178,15 +178,38 @@ def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
     add(path, _record(TASK_A, 1000))
     add(path, _record(TASK_A, 1200))
     add(path, _record(TASK_B, 300, exact=False, upper=900))
-    add(path, _record(TASK_B, 400, exact=False, upper=800))
     add(path, _record("t::sampled", 500, exact=False))
     peaks, uncertified = import_formal_memory.collect_peaks([path], margin=1.0)
-    assert peaks == {TASK_A: 1200, TASK_B: 800}
+    assert peaks == {TASK_A: 1200, TASK_B: 900}
     assert uncertified == ["t::sampled"]
     peaks, _ = import_formal_memory.collect_peaks([path])
-    assert peaks[TASK_A] == 1320 and peaks[TASK_B] == 880
+    assert peaks[TASK_A] == 1320 and peaks[TASK_B] == 990
     peaks, uncertified = import_formal_memory.collect_peaks([path], accept_sampled=True)
     assert peaks["t::sampled"] == 550 and uncertified == []
+
+
+def test_collect_peaks_never_drops_a_larger_run(tmp_path: Path) -> None:
+    """One run's bound does not bound another run; the result covers all runs."""
+    add = ci_formal_memory.append_record
+    mb = 1_000_000
+    two_bounds = tmp_path / "a.jsonl"
+    add(two_bounds, _record(TASK_A, 80 * mb, exact=False, upper=100 * mb))
+    add(two_bounds, _record(TASK_A, 800 * mb, exact=False, upper=1000 * mb))
+    exact_then_big = tmp_path / "b.jsonl"
+    add(exact_then_big, _record(TASK_A, 100 * mb))
+    add(exact_then_big, _record(TASK_A, 800 * mb, exact=False, upper=1000 * mb))
+    exact_and_sample = tmp_path / "c.jsonl"
+    add(exact_and_sample, _record(TASK_A, 100 * mb))
+    add(exact_and_sample, _record(TASK_A, 700 * mb, exact=False))
+    collect = import_formal_memory.collect_peaks
+    assert collect([two_bounds], margin=1.0)[0][TASK_A] == 1000 * mb
+    assert collect([exact_then_big], margin=1.0)[0][TASK_A] == 1000 * mb
+    # A larger plain sample beside an exact run is never dropped.
+    assert collect([exact_and_sample], margin=1.0)[0][TASK_A] == 700 * mb
+    # A bound is never below its own sample.
+    odd = tmp_path / "d.jsonl"
+    add(odd, _record(TASK_B, 900, exact=False, upper=500))
+    assert collect([odd], margin=1.0)[0][TASK_B] == 900
 
 
 def test_choose_peak_marks_only_a_rising_container_peak_exact() -> None:
