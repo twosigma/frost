@@ -60,13 +60,13 @@ bmc: opt -keepdc
 bmc: techmap
 bmc: opt -keepdc
 bmc: setundef -undriven -anyseq
-ctx_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
-ctx_grant_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
-v512_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
-ctx_cover: select -assert-count 34 t:$check r:FLAVOR=assert %i
-route: select -assert-count 34 t:$check r:FLAVOR=assert %i
-v512_cover: select -assert-count 34 t:$check r:FLAVOR=assert %i
-err: select -assert-count 33 t:$check r:FLAVOR=assert %i
+ctx_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
+ctx_grant_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
+v512_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
+ctx_cover: select -assert-count 36 t:$check r:FLAVOR=assert %i
+route: select -assert-count 36 t:$check r:FLAVOR=assert %i
+v512_cover: select -assert-count 36 t:$check r:FLAVOR=assert %i
+err: select -assert-count 35 t:$check r:FLAVOR=assert %i
 bmc: select -assert-none t:$check r:FLAVOR=cover %i
 ctx_cover: select -assert-count 28 t:$check r:FLAVOR=cover %i
 v512_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
