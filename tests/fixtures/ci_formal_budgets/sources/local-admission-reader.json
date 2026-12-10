@@ -1,0 +1,5 @@
+{
+  "local-admission-reader": {
+    "description": "Successful complete pinned-container reader invocation after the registered admission and load selection changes, including startup."
+  }
+}

@@ -5,45 +5,91 @@ store_walk_bmc store bmc
 store_walk_cover store cover
 arith_bmc arith bmc
 arith_cover arith cover
+admit_metadata_prove admit contract meta prove
+admit_shape_prove admit contract shape prove
+admit_queue_prove admit abstract queue prove
+admit_owner_prove admit abstract owner prove
+admit_cover admit full cover
 
 [options]
+prove: mode prove
+admit_metadata_prove: depth 1
+admit_shape_prove: depth 1
+admit_queue_prove: depth 1
+admit_owner_prove: depth 12
+admit_metadata_prove: timeout 180
+admit_shape_prove: timeout 360
+admit_queue_prove: timeout 900
+admit_owner_prove: timeout 180
 bmc: mode bmc
 write_port_bmc: depth 75
 store_walk_bmc: depth 75
 arith_bmc: depth 45
-write_port_bmc: timeout 6600
-store_walk_bmc: timeout 7200
-arith_bmc: timeout 2400
+write_port_bmc: timeout 8640
+store_walk_bmc: timeout 14400
+arith_bmc: timeout 2940
 bmc: aigsmt boolector
 cover: mode cover
 write_port_cover: depth 90
 store_walk_cover: depth 90
 arith_cover: depth 50
+admit_cover: depth 110
 write_port_cover: timeout 300
-store_walk_cover: timeout 300
-arith_cover: timeout 720
+store_walk_cover: timeout 360
+arith_cover: timeout 1020
+admit_cover: timeout 2700
 
 [engines]
 write_port_bmc: abc bmc3
 store_walk_bmc: smtbmc boolector
 arith_bmc: abc bmc3
+admit_metadata_prove: abc pdr
+admit_shape_prove: abc pdr
+admit_queue_prove: abc pdr
+admit_owner_prove: smtbmc boolector
 cover: smtbmc boolector
 
 [script]
 write: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+contract: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_CONTRACT_PROOF --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
+queue: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_CONTRACT_PROOF -DVEC_UNIT_ADMIT_ABSTRACT_PROOF -DVEC_UNIT_ADMIT_QUEUE_PROOF --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
+owner: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_CONTRACT_PROOF -DVEC_UNIT_ADMIT_ABSTRACT_PROOF -DVEC_UNIT_ADMIT_OWNER_PROOF --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
+full: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_COVER --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
 store: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
 arith: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_ARITH_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
-hierarchy -top vec_unit
+~admit: hierarchy -top vec_unit
+admit: hierarchy -top vec_unit_admit_formal
 script free_undefined.ys
 cutpoint -blackbox
 setundef -undriven -anyseq
-prep -top vec_unit -flatten
+~admit: prep -top vec_unit -flatten
+admit: prep -top vec_unit_admit_formal -flatten
 write: select -assert-count 5 t:$check r:FLAVOR=assert %i
 store: select -assert-count 6 t:$check r:FLAVOR=assert %i
 arith: select -assert-count 9 t:$check r:FLAVOR=assert %i
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+~admit: select -assert-count 2 t:$check r:FLAVOR=cover %i
+full: select -assert-count 14 t:$check r:FLAVOR=assert %i
+contract: select -assert-count 20 t:$check r:FLAVOR=assert %i
+queue: select -assert-count 23 t:$check r:FLAVOR=assert %i
+owner: select -assert-count 37 t:$check r:FLAVOR=assert %i
+meta: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_h_* %d
+meta: select -assert-count 5 t:$check r:FLAVOR=assert %i
+shape: chformal -assert2assume c:*p_h_alloc_limit c:*p_h_no_nonmem c:*p_h_idle_arithmetic c:*p_h_cdb_source c:*p_h_metadata
+shape: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_head_shape %d
+shape: select -assert-count 1 t:$check r:FLAVOR=assert %i
+abstract: chformal -assert -remove c:*p_h_* c:*p_head_shape
+queue: select -assert-count 17 t:$check r:FLAVOR=assert %i
+owner: select -assert-count 31 t:$check r:FLAVOR=assert %i
+abstract: script vec_mem_admit_bindings.ys
+queue: chformal -assert -remove c:*p_completion_once c:*p_completion_owned c:*p_selected_owner_clear
+queue: select -assert-count 14 t:$check r:FLAVOR=assert %i
+owner: chformal -assert2assume c:*p_queue_conservation c:*p_queue_prefix c:*p_reserved_credit c:*p_published_credit c:*p_queue_capacity c:*p_retired_enqueue c:*p_selected_identity c:*p_second_identity c:*p_selected_payload_stable c:*p_retired_limit c:*p_enqueued_limit c:*p_issued_limit c:*p_armed_flush_released c:*p_armed_flush_inert
+owner: select -assert-count 17 t:$check r:FLAVOR=assert %i
+admit: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
+vec_mem_admit_bindings.ys
+vec_unit_admit_formal.sv
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
@@ -72,7 +118,7 @@ select -assert-count 2 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
-../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv

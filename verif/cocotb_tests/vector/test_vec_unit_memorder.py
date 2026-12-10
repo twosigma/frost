@@ -231,6 +231,9 @@ class Harness:
         self.pending: list[dict[str, int]] = []
         self.events: dict[str, int] = {}
         self.cycle = 0
+        self.response_delay: int | None = None
+        self.flush_retired = False
+        self.flushed = False
 
     def note(self, name: str, hit: bool) -> None:
         """Count an overlap event."""
@@ -269,13 +272,27 @@ class Harness:
             bool(int(dut.vmu_accept.value)) and not int(dut.eng_idle.value),
         )
         self.note("two_memory_commands", int(dut.u_vmu.ctx_live_q.value) == 3)
+        self.note("two_queued_descriptors", bool(int(dut.vmem_tail_valid_q.value)))
+        self.note(
+            "enqueue_and_dequeue",
+            bool(int(dut.desc_launch_valid.value)) and bool(int(dut.vmu_accept.value)),
+        )
         live = int(dut.u_vmu.ctx_live_q.value) & int(dut.u_vmu.ctx_store_q.value)
         masks = int(dut.u_vmu.ctx_mask_q.value)
         wr = int(dut.e_wr_mask.value)
+        # A posted store waits in a context or in the posted-store record.
         self.note(
             "memory_beside_posted_store",
-            bool(int(dut.vmu_accept.value)) and live != 0,
+            bool(int(dut.vmu_accept.value))
+            and (live != 0 or bool(int(dut.u_vmu.rec_valid_q.value))),
         )
+        self.note(
+            "forwarded_store",
+            bool(int(dut.vmu_accept.value))
+            and bool(int(dut.vmem_desc_is_store_q.value))
+            and (int(dut.vmu_load_mask.value) & int(dut.vmem_desc_mask_q.value)) != 0,
+        )
+        self.note("store_in_record", bool(int(dut.u_vmu.rec_valid_q.value)))
         self.note(
             "arith_beside_captured_store",
             bool(int(dut.pop.value))
@@ -331,7 +348,7 @@ class Harness:
             payload = int.from_bytes(
                 bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
             )
-        delay = self.rng.choice([1, 2, 5, 9, 17, 23])
+        delay = self.response_delay or self.rng.choice([1, 2, 5, 9, 17, 23])
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
     async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
@@ -376,6 +393,16 @@ class Harness:
                 b.set_state(i_rf_read_data=rob[0]["op"].addr or BASE)
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
+            if (
+                self.flush_retired
+                and not self.flushed
+                and not rob
+                and not pulses
+                and int(self.dut.vmem_tail_valid_q.value)
+            ):
+                pulses.update(i_flush_all=1, i_flush_spec=1)
+                self.flushed = True
+                self.note("retired_queue_flush", True)
             pulses.update(self.respond())
             b.set_state(i_lc_req_ready=int(self.rng.random() < 0.8))
             s = await self.step(pulses)
@@ -466,6 +493,7 @@ async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
         Op("vmv", vd=1, scalar=3),
         Op("vmv", vd=2, scalar=5),
         Op("vmv", vd=6, scalar=7),
+        *(Op("vmv", vd=8 + k, scalar=0) for k in range(6)),
     ]
     for k in range(6):
         program += [
@@ -563,6 +591,8 @@ async def test_copy_posts_stores(dut: Any) -> None:
     events = await check_program(dut, 0x2C2 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("memory_beside_posted_store", 0) > 0, events
+    assert events.get("forwarded_store", 0) > 0, events
+    assert events.get("store_in_record", 0) > 0, events
 
 
 @cocotb.test()
@@ -607,6 +637,12 @@ class FpDivide(Op):
         )
 
 
+def two_memory_commands(dut: Any) -> bool:
+    """Both contexts live, or one context and a store in the posted-store record."""
+    live = int(dut.u_vmu.ctx_live_q.value)
+    return live == 3 or (live != 0 and bool(int(dut.u_vmu.rec_valid_q.value)))
+
+
 class CsrMemoryHarness(Harness):
     """Hold two memory contexts through FP completion and a full flush."""
 
@@ -631,7 +667,7 @@ class CsrMemoryHarness(Harness):
         if (
             self.bench.state["i_rob_empty"]
             and int(dut.non_grp_busy_q.value)
-            and int(dut.u_vmu.ctx_live_q.value) == 3
+            and two_memory_commands(dut)
             and not self.flushed
         ):
             pulses = {**pulses, "i_flush_all": 1, "i_flush_spec": 1}
@@ -653,7 +689,7 @@ class CsrMemoryHarness(Harness):
                 assert pending & 2, "flags published without FP CSR ownership"
                 assert int(dut.o_fp_flags.value) == 8, "expected divide-by-zero only"
                 self.flags_seen += 1
-                self.two_context_flags |= int(dut.u_vmu.ctx_live_q.value) == 3
+                self.two_context_flags |= two_memory_commands(dut)
             if self.flags_seen and not pending:
                 self.pending_released = True
 
@@ -759,3 +795,129 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
     assert total_events.get("fp_beside_memory", 0) > 0, total_events
     assert total_events.get("memory_beside_fp", 0) > 0, total_events
     assert total_events.get("vle_war_held_by_fp", 0) > 0, total_events
+
+
+@cocotb.test()
+async def test_full_retired_queue_survives_flush(dut: Any) -> None:
+    """Two queued stores retain their ownership and data across a younger flush."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(0xAD017)
+    mem = initial_memory(rng)
+    h = Harness(dut, rng, mem)
+    h.response_delay = 180
+    h.flush_retired = True
+    await h.bench.reset()
+    program = [
+        Op("vle", vd=8, addr=BASE),
+        Op("vle", vd=9, addr=BASE + 128),
+        Op("vse", vd=8, addr=BASE + 4096),
+        Op("vse", vd=9, addr=BASE + 4224),
+    ]
+    await h.run(program)
+    reference = Reference(h.vlen, mem)
+    for op in program:
+        reference.run(op)
+    assert h.mem == reference.mem
+    for event in (
+        "two_memory_commands",
+        "two_queued_descriptors",
+        "retired_queue_flush",
+    ):
+        assert h.events.get(event, 0) > 0, h.events
+    dut._log.info("Full retired queue events %s", h.events)
+
+
+class AcceptErrorHarness(Harness):
+    """Fail a waiting load's response on the edge the unit accepts another command."""
+
+    def __init__(self, dut: Any, mem: dict[int, int]) -> None:
+        """Hold every response, so the first load still waits at the acceptance."""
+        super().__init__(dut, random.Random(0xE44), mem)
+        self.response_delay = 1000
+        self.kind: dict[int, int] = {}
+        self.addr: dict[int, int] = {}
+        self.error_addr: int | None = None
+
+    def respond(self) -> dict[str, int]:
+        """Return nothing: the only response is the injected error."""
+        return {}
+
+    def accept(self, req: tuple[int, int, int, int, int] | None) -> None:
+        """Remember each identity's kind and sector."""
+        super().accept(req)
+        if req is not None:
+            self.kind[req[0]] = req[2]
+            self.addr[req[0]] = req[1]
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Drive the cycle; on the first acceptance beside a waiting load, fail it."""
+        dut = self.dut
+        b = self.bench
+        await FallingEdge(dut.i_clk)
+        values = {**b.state, **b.pulse_defaults, **pulses}
+        for name, value in values.items():
+            getattr(dut, name).value = value
+        await Timer(1, unit="ns")
+        waiting = [p for p in self.pending if not self.kind[p["id"]]]
+        if self.error_addr is None and int(dut.vmu_accept.value) and waiting:
+            pick = waiting[0]
+            self.pending.remove(pick)
+            self.error_addr = self.addr[pick["id"]]
+            dut.i_lc_resp_valid.value = 1
+            dut.i_lc_resp_id.value = pick["id"]
+            dut.i_lc_resp_error.value = 1
+            await Timer(1, unit="ns")
+            # The unit keeps its accept decision independent of the response.
+            assert int(dut.vmu_accept.value), "the error withdrew the acceptance"
+        s: dict[str, Any] = {
+            "comp": unpack_fu_complete(int(dut.o_vtox_complete.value)),
+            "idle": int(dut.o_idle.value),
+            "commit_hold": int(dut.o_commit_hold.value),
+            "done_mask": int(dut.o_vmt_done_mask.value),
+            "req": None,
+        }
+        if int(dut.o_lc_req_valid.value) and values["i_lc_req_ready"]:
+            s["req"] = (
+                int(dut.o_lc_req_id.value),
+                int(dut.o_lc_req_addr.value),
+                int(dut.o_lc_req_write.value),
+                int(dut.o_lc_req_data.value),
+                int(dut.o_lc_req_mask.value),
+            )
+        await RisingEdge(dut.i_clk)
+        self.cycle += 1
+        return s
+
+
+@cocotb.test()
+async def test_load_error_on_accept_edge(dut: Any) -> None:
+    """A load-response error on the edge another command is accepted stops the unit.
+
+    The accepted command is dropped into the fatal state; the simulation checks
+    on the predicted register reports and the registered overlap verdict must
+    not treat it as live.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    vlen = len(dut.u_engine.o_xr_data)
+    h = AcceptErrorHarness(dut, initial_memory(random.Random(0xE44)))
+    await h.bench.reset()
+    # The second load is accepted beside the first; the add reads only its
+    # register, so the registered verdict holds the add on the dropped load.
+    program = [
+        Op("vle", vd=1, addr=BASE),
+        Op("vle", vd=2, addr=BASE + 2 * stride(vlen)),
+        Op("vadd", vd=3, vs2=2, scalar=1),
+    ]
+    try:
+        await h.run(program, limit=300)
+    except AssertionError as err:
+        assert "program did not drain" in str(err), err
+    else:
+        raise AssertionError("the program drained after a fatal response error")
+    assert h.error_addr is not None, "no acceptance beside a waiting load"
+    assert int(dut.o_vmu_fatal.value) == 1
+    assert int(dut.o_vmu_fatal_addr.value) == h.error_addr
+    # The command accepted on the error edge was dropped: it never requested
+    # its sector.
+    second = (BASE + 2 * stride(vlen)) & ~31
+    assert second not in h.addr.values(), "the dropped load issued a request"

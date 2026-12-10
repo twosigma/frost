@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[issuing_clears_entering_l]": {
+    "seconds": 49.79,
+    "source": "local-vector-pipeline"
+  }
+}

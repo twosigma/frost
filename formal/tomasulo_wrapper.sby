@@ -1,7 +1,10 @@
 [tasks]
 bmc concrete
-cover concrete
-cover_alu_issue concrete
+cover concrete cover_common
+cover_b2b_reopen concrete cover_common
+cover_alu_granted concrete alu_issue
+cover_alu_held concrete alu_issue
+cover_alu_head concrete alu_issue
 fp_repair_bmc concrete
 bmc_depth6 depth6 depth6_bmc depth6_bmc_all
 bmc_wakeup_depth6 depth6 depth6_bmc depth6_wakeup
@@ -14,17 +17,24 @@ cover_fu_depth6 depth6 depth6_cover depth6_wakeup
 bmc: mode bmc
 bmc: depth 4
 cover: mode cover
-cover: depth 6
+cover: depth 24
+cover: timeout 5400
 cover: vcd off
-cover_alu_issue: mode cover
-cover_alu_issue: depth 6
-cover_alu_issue: vcd off
+cover_b2b_reopen: mode cover
+cover_b2b_reopen: depth 24
+cover_b2b_reopen: skip 20
+cover_b2b_reopen: timeout 5400
+cover_b2b_reopen: vcd off
+alu_issue: mode cover
+alu_issue: depth 6
+alu_issue: vcd off
 fp_repair_bmc: mode bmc
 fp_repair_bmc: depth 4
 depth6_bmc: mode bmc
 depth6_bmc: depth 6
 depth6_bmc: aigsmt boolector
-bmc_depth6: timeout 2500
+bmc_depth6: timeout 3540
+fp_repair_bmc_depth6: timeout 2800
 depth6_cover: mode cover
 depth6_cover: vcd off
 cover_depth6: depth 6
@@ -33,8 +43,8 @@ cover_fu_depth6: depth 8
 
 [engines]
 bmc: smtbmc boolector
-cover: smtbmc boolector
-cover_alu_issue: smtbmc boolector
+cover_common: smtbmc boolector
+alu_issue: smtbmc boolector
 # Skip presat for runtime. The bmc task checks satisfiability with the same
 # harness and assumptions; only the internal ENABLE_DISPATCH_DONE_REPAIR
 # logic differs. This retains a check against contradictory assumptions.
@@ -139,11 +149,11 @@ depth6_cover: chformal -assert -remove
 cover_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_env_* %d
 cover_wakeup_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_w_* %d
 cover_fu_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_fu_* %d
-bmc_depth6: select -assert-count 774 t:$check r:FLAVOR=assert %i
+bmc_depth6: select -assert-count 778 t:$check r:FLAVOR=assert %i
 bmc_depth6: select -assert-count 56 t:$check r:FLAVOR=assume %i
 bmc_wakeup_depth6: select -assert-count 44 t:$check r:FLAVOR=assert %i
 depth6_wakeup: select -assert-count 57 t:$check r:FLAVOR=assume %i
-fp_repair_bmc_depth6: select -assert-count 810 t:$check r:FLAVOR=assert %i
+fp_repair_bmc_depth6: select -assert-count 814 t:$check r:FLAVOR=assert %i
 fp_repair_bmc_depth6: select -assert-count 62 t:$check r:FLAVOR=assume %i
 cover_depth6: select -assert-count 56 t:$check r:FLAVOR=assume %i
 cover_depth6: select -assert-count 4 t:$check r:FLAVOR=cover %i
@@ -153,26 +163,59 @@ depth6_cover: select -assert-none t:$check r:FLAVOR=assert %i
 depth6: setattr -unset keep */w:* */c:*
 depth6: opt_clean -purge
 prep -top tomasulo_wrapper
+cover_common: memory_map -keepdc
+cover_common: opt -fast -keepdc
+alu_issue: memory_map -keepdc
+alu_issue: opt -fast -keepdc
+cover_fu_depth6: memory_map -keepdc
+cover_fu_depth6: opt -fast -keepdc
 depth6_bmc: memory_map -keepdc
 depth6_bmc: opt -fast -keepdc
 depth6_bmc: techmap
 depth6_bmc: opt -fast -keepdc
 depth6_bmc: setundef -anyseq
 depth6_bmc: opt_clean
-# cover_alu_issue keeps only the three ALU-issue covers and cover the others.
-# With 12 checkpoints the three took 50 to 60 minutes to reach at step 5 of a
-# single task; the others are reached by step 3.
-cover: select -assert-count 3 t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %i
-cover: chformal -cover -remove c:cover_port0_through_alu2_* c:cover_head_done_result_held %u
-cover: select -assert-count 15 t:$check r:FLAVOR=cover %i
-# Drop assertions before SBY formalff so cover_alu_issue converges on the concrete wrapper; the bmc tasks prove them.
-cover_alu_issue: chformal -assert -remove
-cover_alu_issue: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %d
-cover_alu_issue: select -assert-count 3 t:$check r:FLAVOR=cover %i
-bmc: select -assert-count 788 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 18 t:$check r:FLAVOR=cover %i
-fp_repair_bmc: select -assert-count 18 t:$check r:FLAVOR=cover %i
-fp_repair_bmc: select -assert-count 824 t:$check r:FLAVOR=assert %i
+# Keep all 21 concrete goals across five searches. Admission reopening
+# needs the full 16-cycle FP quiet interval. Its queries start at frame 20
+# while retaining every transition from reset and all original assumptions.
+# The alu_issue tasks keep one ALU-issue cover each so Boolector does not
+# stall on the remaining two after reaching the first at step 5.
+# Every search maps memory state while preserving undefined values.
+cover_common: select -assert-count 3 t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %i
+cover_common: chformal -cover -remove c:cover_port0_through_alu2_* c:cover_head_done_result_held %u
+cover_common: select -assert-count 18 t:$check r:FLAVOR=cover %i
+# Safety tasks retain every assertion; cover search needs only the goals.
+cover_common: chformal -assert -remove
+# Remove output roots so only the unchanged goals and assumptions retain logic.
+# Flattening lets cleanup remove unused cones across module boundaries.
+cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover_common: delete -output tomasulo_wrapper/w:o_*
+cover_common: setattr -mod -unset keep_hierarchy *
+cover_common: setattr -unset keep_hierarchy */c:*
+cover_common: flatten
+cover_common: hierarchy -top tomasulo_wrapper
+cover_common: setattr -unset keep */w:* */c:*
+cover_common: opt_clean -purge
+cover_common: select -assert-count 18 t:$check r:FLAVOR=cover %i
+cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover_common: select -assert-none t:$check r:FLAVOR=assert %i
+cover_common: select -assert-count 1 c:*c_b2b_admission_reopen
+cover: chformal -cover -remove c:*c_b2b_admission_reopen
+cover: select -assert-count 17 t:$check r:FLAVOR=cover %i
+cover_b2b_reopen: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_b2b_admission_reopen %d
+cover_b2b_reopen: select -assert-count 1 t:$check r:FLAVOR=cover %i
+cover_common: opt_clean -purge
+cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
+# Drop assertions before SBY formalff so the alu_issue tasks converge on the concrete wrapper; the bmc tasks prove them.
+alu_issue: chformal -assert -remove
+cover_alu_granted: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_granted %d
+cover_alu_held: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_held %d
+cover_alu_head: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_head_done_result_held %d
+alu_issue: select -assert-count 1 t:$check r:FLAVOR=cover %i
+bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
+fp_repair_bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
+fp_repair_bmc: select -assert-count 828 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

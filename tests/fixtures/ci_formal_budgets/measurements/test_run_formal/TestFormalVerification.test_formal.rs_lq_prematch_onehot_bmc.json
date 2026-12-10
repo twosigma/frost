@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_onehot_bmc]": {
+    "seconds": 73.3,
+    "source": "local-issue-repair"
+  }
+}

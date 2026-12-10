@@ -180,6 +180,14 @@ def _load_symbol_ranges(
     return symbol_ranges
 
 
+def program_elf_path(app_name: str) -> Path:
+    """Return sw.elf next to the linked sw.mem image, falling back to sw/apps."""
+    sw_mem_path = Path("sw.mem")
+    if sw_mem_path.is_symlink():
+        return sw_mem_path.resolve().with_name("sw.elf")
+    return Path(__file__).resolve().parents[2] / "sw" / "apps" / app_name / "sw.elf"
+
+
 def _load_symbol_address(symbol_name: str, app_name: str | None = None) -> int | None:
     """Return the byte address of symbol_name from sw.elf, or None if absent."""
     elf_path: Path | None = None
@@ -1365,7 +1373,7 @@ class FefuzzActivity:
             _packed_struct(dut, base + name, IF_TO_PD_FIELDS, "fefuzz ITT hit")
             for name in ("i_from_if_to_pd", "i_from_if_to_pd_2")
         ]
-        elf = Path(__file__).resolve().parents[2] / "sw/apps/fefuzz/sw.elf"
+        elf = program_elf_path("fefuzz")
         nm = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "nm"
         symbols = subprocess.check_output([nm, "-S", str(elf)], text=True, timeout=15)
         span = re.search(r"^([\da-f]+)\s+([\da-f]+)\s+T fe_run$", symbols, re.M)
@@ -1524,10 +1532,7 @@ class FastBtbContractCoverage:
             _packed_struct(dut, commit_base + name, COMMIT_FIELDS, "fast_btb_contract")
             for name in ("rob_commit_comb", "rob_commit_comb_2")
         ]
-        elf = (
-            Path(__file__).resolve().parents[2]
-            / "sw/apps/fast_btb_contract_test/sw.elf"
-        )
+        elf = program_elf_path("fast_btb_contract_test")
         nm = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "nm"
         symbols = subprocess.check_output([nm, str(elf)], text=True, timeout=15)
         self.sym: dict[str, int] = {}
@@ -6122,6 +6127,13 @@ async def test_real_program(dut: Any) -> None:
 
             rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
             cocotb.log.info("Vector/scalar ratchet checked %d pairs", len(rows))
+        elif app_name == "vec_perf_bench_shapes":
+            from vector_perf_shapes import check_shapes_output
+
+            rows = check_shapes_output(
+                uart_monitor.get_output(), int(os.environ["VLEN"])
+            )
+            cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
             await check_uart_line(dut, uart_monitor, line_monitor)
         if coverage is not None:

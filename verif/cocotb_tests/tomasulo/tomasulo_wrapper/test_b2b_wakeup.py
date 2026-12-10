@@ -442,3 +442,196 @@ async def test_partial_flush_blocks_and_removes_consumers(dut: Any) -> None:
             if "c" in survivors:
                 port = "int0" if last == "ADD" else "mem"
                 assert issues["c"] == [(6, port)], (last, point, issues)
+
+
+@cocotb.test()
+async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -> None:
+    """FP activity defers early wakeup without losing CDB delivery or later reuse."""
+    from .test_tomasulo_wrapper import RS_FP, make_fp_req
+
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_FP, True)
+    producer = await iface.dispatch(make_int_req(rd=1))
+    fp_tag = await iface.dispatch(make_fp_req(fd=2))
+    iface.drive_rs_dispatch(
+        RS_FP,
+        rob_tag=fp_tag,
+        op=OPS["FADD_D"],
+        src1_ready=False,
+        src1_tag=producer,
+        src2_ready=True,
+        src2_value=0x4000_0000_0000_0000,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    for _ in range(4):
+        await iface.step()
+    assert not int(dut.int_b2b_allow_q.value)
+
+    delayed = {
+        "a": Op("ADD", -1, 0x11),
+        "b": Op("XOR", "a", 0xF0F0),
+        "c": Op("ADDI", "b", 0, imm=0x7FF),
+        "store": Op("STORE", "a", 0xCAFE, imm=0),
+        "multiply": Op("MUL", "a", 3),
+    }
+    issues, results, _ = await run_program(iface, dut, delayed, releases={1: 1})
+    first = single_issues(issues)
+    assert first["b"][0] == first["a"][0] + 2
+    assert first["c"][0] == first["b"][0] + 2
+    for name in ("store", "multiply"):
+        assert first[name][0] >= first["a"][0] + 2
+    assert set(results) == computed(delayed)
+    assert not int(dut.int_b2b_allow_q.value)
+
+    iface.drive_fu_complete(FU_DIV, producer, value=0x3FF0_0000_0000_0000)
+    await iface.step()
+    iface.clear_all_fu_completes()
+    saw_pipeline = False
+    saw_empty_station_with_active_pipeline = False
+    quiet_cycles = 0
+    for _ in range(40):
+        await Timer(1, unit="ps")
+        idle_before_edge = bool(dut.fp_all_idle.value)
+        await iface.step()
+        quiet_cycles = quiet_cycles + 1 if idle_before_edge else 0
+        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= 16), quiet_cycles
+        active = bool(dut.fp_pipe_active.value)
+        saw_pipeline |= active
+        if active and bool(dut.o_fp_rs_empty.value):
+            saw_empty_station_with_active_pipeline = True
+            assert not int(dut.int_b2b_allow_q.value)
+    assert saw_pipeline and saw_empty_station_with_active_pipeline
+    assert int(dut.int_b2b_allow_q.value)
+    cocotb.log.info("Verified 16 idle cycles before early wakeup resumes")
+
+    resumed = {
+        "a": Op("ADD", -1, 0x11),
+        "b": Op("XOR", "a", 0xF0F0),
+        "c": Op("ADDI", "b", 0, imm=0x7FF),
+    }
+    issues, results, _ = await run_program(iface, dut, resumed, releases={1: 1})
+    first = single_issues(issues)
+    start = first["a"][0]
+    for offset, label in enumerate(resumed):
+        assert first[label] == (start + offset, "int0")
+    assert set(results) == computed(resumed)
+
+
+@cocotb.test()
+async def test_memory_issue_keeps_index_order_under_sq_pressure(dut: Any) -> None:
+    """MEM_RS stays in index order through SQ pressure, low-row reuse and a partial flush."""
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready(True)
+    first_source = await iface.dispatch(make_int_req(rd=1))
+    shared_source = await iface.dispatch(make_int_req(rd=2))
+    older_stores = [
+        await iface.dispatch(make_store_req(pc=0x2000 + 4 * i)) for i in range(8)
+    ]
+    loads = [await iface.dispatch(make_int_req(rd=4 + i)) for i in range(4)]
+    younger_stores = [
+        await iface.dispatch(make_store_req(pc=0x3000 + 4 * i)) for i in range(8)
+    ]
+    # SQ allocation occurs at MEM dispatch, separately from ROB allocation.
+    # Ready stores leave the station but remain in the SQ while commit is held.
+    for index, tag in enumerate(older_stores + younger_stores):
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=tag,
+            op=OPS["STORE"],
+            src1_ready=True,
+            src1_value=0x4000 + 8 * index,
+            src2_ready=True,
+            src2_value=index,
+            src3_ready=True,
+            use_imm=True,
+            imm=0,
+            mem_size=3,
+            mem_signed=False,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+    for _ in range(3):
+        await iface.step()
+    assert bool(iface.sq_full)
+    assert iface.rs_count_for(RS_MEM) == 0
+    # Keep loads in the LQ while checking station issue order. Fast-memory
+    # requests otherwise require a response on the cycle after their launch.
+    dut.i_slow_write_inflight.value = 1
+
+    async def insert_load(index: int, source_tag: int) -> None:
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=loads[index],
+            op=OPS["LOAD"],
+            src1_ready=False,
+            src1_tag=source_tag,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            imm=8 * index,
+            mem_size=3,
+            mem_signed=False,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+
+    await insert_load(0, first_source)
+    await insert_load(1, shared_source)
+    await insert_load(2, shared_source)
+    iface.drive_fu_complete(FU_DIV, first_source, value=0x2000)
+    await iface.step()
+    iface.clear_all_fu_completes()
+    first = []
+    for _ in range(12):
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_MEM)
+        if issue["valid"]:
+            first.append(issue)
+        assert not iface.read_lq_mem_request()["en"]
+        await iface.step()
+    assert [issue["rob_tag"] for issue in first] == [loads[0]], first
+    assert first[0]["src1_value"] == 0x2000
+    assert iface.rs_count_for(RS_MEM) == 2
+
+    # Entry zero is free again, while entries one and two retain older loads.
+    await insert_load(3, shared_source)
+    # Remove later SQ allocations, retaining these three ready candidates.
+    iface.drive_flush_en(loads[3])
+    await iface.step()
+    iface.clear_flush_en()
+    for _ in range(3):
+        await iface.step()
+    assert not bool(iface.sq_full)
+    assert not bool(iface.sq_empty)
+
+    iface.drive_fu_complete(FU_DIV, shared_source, value=0x2400)
+    await iface.step()
+    iface.clear_all_fu_completes()
+    observed = []
+    for _ in range(18):
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_MEM)
+        if issue["valid"]:
+            observed.append(issue)
+        assert not iface.read_lq_mem_request()["en"]
+        await iface.step()
+    expected = [3, 1, 2]
+    assert [issue["rob_tag"] for issue in observed] == [loads[i] for i in expected], (
+        observed
+    )
+    for issue, index in zip(observed, expected, strict=True):
+        assert issue["src1_value"] == 0x2400
+        assert issue["imm"] == 8 * index
+    assert iface.rs_count_for(RS_MEM) == 0
+
+    iface.drive_flush_all()
+    await iface.step()
+    iface.clear_flush_all()
+    dut.i_slow_write_inflight.value = 0
+    for _ in range(3):
+        await iface.step()
+    assert bool(iface.sq_empty)

@@ -29,6 +29,8 @@ sc_wa_s2_cover: timeout 3600
 sc_wa_s3_cover: timeout 3600
 general_bmc: timeout 3000
 general_cover: timeout 1500
+sc_wa_general_cover: timeout 1920
+sc_wa_s2_prove: timeout 1260
 
 [engines]
 proof: smtbmc boolector

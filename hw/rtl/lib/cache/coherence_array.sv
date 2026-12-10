@@ -84,6 +84,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
 `ifdef SNAPSHOT_OWNER_PROOF
     output logic [WAYS*Sets*(ADDR_WIDTH-SetBits-OffsetBits+3)-1:0] o_f_tags,
     output logic [3:0] o_f_arr_phase,
+    output logic o_f_count_valid,
     output logic [SetBits-1:0] o_f_init_set,
     output logic [SetBits-1:0] o_f_set,
     output logic [ADDR_WIDTH-SetBits-OffsetBits-1:0] o_f_tag,
@@ -446,6 +447,10 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
 `endif
 `ifdef SNAPSHOT_OWNER_PROOF
   assign o_f_arr_phase = phase_q;
+  assign o_f_count_valid =
+      (phase_q != Tags || (count_q >= 1 && count_q <= CountBits'(TAG_READ_LATENCY))) &&
+      (phase_q != Data || (count_q >= 1 && count_q <= CountBits'(DATA_READ_LATENCY))) &&
+      (phase_q != WriteWait || (count_q >= 1 && count_q <= CountBits'(DATA_WRITE_LATENCY + 1)));
   assign o_f_init_set = init_set_q;
   assign o_f_set = set_q;
   assign o_f_tag = tag_q;

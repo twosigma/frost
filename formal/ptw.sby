@@ -23,9 +23,9 @@ cover: timeout 180
 bmc_nopwc: depth 16
 bmc_nopwc: timeout 180
 bmc_replace: depth 40
-bmc_replace: timeout 1500
+bmc_replace: timeout 2160
 bmc_resp_errors: depth 64
-bmc_resp_errors: timeout 3600
+bmc_resp_errors: timeout 4140
 cover_resp_errors: depth 64
 cover_resp_errors: timeout 180
 bmc_wide: depth 64

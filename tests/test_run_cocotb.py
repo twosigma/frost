@@ -26,19 +26,23 @@
 The cocotb and pytest shortcuts clean tests/ before running.
 """
 
+import fcntl
+import json
 import os
 import random
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from xml.etree import ElementTree
 
 import pytest
@@ -48,10 +52,14 @@ from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
     MAKEFILE_BUILD_VARIABLES,
+    checksum as sim_checksum,
     ddr_timing_args,
+    group as sim_group,
+    scope as sim_scope,
     select_model,
     selective_visibility_enabled,
     settings,
+    source_digest as sim_source_digest,
 )
 from vector_string_shards import STRING_SHARDS, STRING_SIM_THREADS
 
@@ -68,6 +76,11 @@ try:
     )
 finally:
     sys.path.pop(0)
+
+# Full-core/platform toplevels whose clean Verilator builds with toggle coverage
+# peak at 5.0-8.7 GB and slow ~2.8x at -j1; parallel workers serialize their
+# local compiles on all runner cores rather than overlapping -j1 builds.
+HEAVY_LOCAL_BUILD_TOPLEVELS = frozenset({"frost", "platform_top", "cpu_top", "cpu_tb"})
 
 # =============================================================================
 # Test Configuration Registry
@@ -1732,10 +1745,40 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
             rerun_after_reset=False,
-            # VLEN 128 exercises interrupts between the two SHA-512 beats.
-            include_in_pytest=(vlen != 512),
+            # CI runs the two disjoint case halves below concurrently across 4 cores;
+            # keep the combined entry available for standalone local runs.
+            include_in_pytest=False,
         )
         for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_crypto_irq_test_v{vlen}_{part}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_crypto_irq_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Timer interrupts and younger ECALLs during vector crypto ({label}) "
+                f"at VLEN {vlen}"
+            ),
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "../verif/cocotb_tests/vector/crypto_irq.vlt",
+            ),
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "5000000"),
+                ("EXTRA_CFLAGS", f"-DCRYPTO_IRQ_CASE_MASK={mask}"),
+                ("FROST_CRYPTO_IRQ_CASE_MASK", mask),
+            ),
+            rerun_after_reset=False,
+            include_in_pytest=True,
+        )
+        for vlen in (128, 256)
+        for part, mask, label in (
+            ("sha512", "0x038", "SHA-512 e64/m2"),
+            ("aes_sha256", "0x1c7", "AES, CLMUL, and SHA-256 e32/m2"),
+        )
     },
     **{
         f"vec_device_shield_test_v{vlen}": CocotbRunConfig(
@@ -4504,8 +4547,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 128"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -4513,8 +4558,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 256"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -4522,8 +4569,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots and two-context programs "
-            "against in-order execution at VLEN 512"
+            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "copies whose stores read partly written registers or v0 windows below the "
+            "register file, against in-order "
+            "execution at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
@@ -4598,7 +4647,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
-                f"read-port ownership, prepared handoff, commit staging, nearly full VIQ and allocation-faulted crypto head completion at VLEN {vlen}"
+                f"read-port ownership, prepared handoff, commit staging, nearly full VIQ, allocation-faulted crypto head completion "
+                f"and an off-head read and a page walk held by queued memory at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -4611,8 +4661,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, and FP CSR ownership across posted stores "
-                f"and a full flush, at VLEN {vlen}"
+                f"reordered line-client responses, FP CSR ownership across posted stores "
+                f"and a full flush, a full retired queue across flush, and a load response "
+                f"error on the edge another load is accepted, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -5219,11 +5270,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative ownership, attached data and response fairness, store/probe races and grant deferral with 8 endpoints",
+        description="Speculative ownership, attached data, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
     ),
     "coherence_stream_dirty": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
+            "../verif/cocotb_tests/cache/coherence_l1d_eviction_stall.sv",
             "-GCACHE_BYTES=512",
             "-GWAYS=1",
             "-GMISSES=8",
@@ -5231,7 +5283,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_stream_dirty",
         hdl_toplevel_module="coherence_l1d",
-        description="Frozen dirty data excludes speculative acquisitions through writeback and probe absorption",
+        description="Dirty ownership, full-store victim overlap, snapshot refresh and injected array backpressure",
     ),
     "coherence_cluster_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=8", "-GL1D_STREAM_PREFETCH=1"),
@@ -5254,7 +5306,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, fast load bursts beside held store acquisitions and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description="Buffered stores, masked hits, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -7280,9 +7332,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="if_fetch_provider_tb",
         description=(
             "Coupled if_stage and cached fetch_provider word-1 certification across "
-            "page-crossing translation, victim eviction and collapsed-lead self-loops"
+            "page-crossing translation, victim eviction and collapsed-lead self-loops, "
+            "plus bare-mode above-PhysAddrBits access-fault no-fetch suppression"
         ),
         verilator_extra_args=("--assert",),
+    ),
+    "if_fetch_provider_direct": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_fetch_provider_direct",
+        hdl_toplevel_module="if_fetch_provider_tb",
+        description=(
+            "Coupled if_stage and direct cached fetch_provider xRET refill-priority "
+            "hint preservation across PD redirects, F1 resteers and collapsed-boundary retargets"
+        ),
+        verilator_extra_args=("--assert", "-GDIRECT_LOOKUP=1", "-GVICTIM_LINES=64"),
     ),
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
@@ -7350,7 +7412,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
-            "on INT_RS's two ALU stage-2 lanes, with held producers and partial flushes"
+            "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
+            "CDB fallback during FP activity, and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -7374,8 +7437,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_split_rs",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Tomasulo integration with split-RS dispatch and dispatch done repair "
-            "enabled"
+            "Tomasulo integration with split-RS dispatch, done repair, and "
+            "fence/store dispatch with serialized retirement"
         ),
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",
@@ -7711,6 +7774,20 @@ for _vlen in (128, 256, 512):
             ("FROST_RANDOM_START_SEED", ""),
             ("FROST_RANDOM_START", "0"),
             ("FROST_STARTUP_SWEEP", "0"),
+        ),
+    )
+
+for _vlen in (128, 256, 512):
+    _original = TEST_REGISTRY[f"vec_perf_bench_v{_vlen}"]
+    TEST_REGISTRY[f"vec_perf_bench_shapes_v{_vlen}"] = replace(
+        _original,
+        app_name="vec_perf_bench_shapes",
+        description=(
+            f"FP software shapes, strict scalar wins and numerical contracts at VLEN {_vlen}"
+        ),
+        extra_env=tuple(
+            (key, "12000000" if key == "COCOTB_MAX_CYCLES" else value)
+            for key, value in _original.extra_env
         ),
     )
 
@@ -8122,13 +8199,13 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
-#   - vec_perf_bench: all widths already force cached DDR; select them once.
+#   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith(("ddr_", "rvfi_memory"))
-    or name.startswith("vec_perf_bench_v")
+    or name.startswith("vec_perf_bench_")
     or name.startswith("vec_string_")
     or name
     in {
@@ -8245,6 +8322,7 @@ class CocotbRunner:
         # compiles once and removes links after all workers finish.
         self.skip_app_compile = False
         self.test_directory = Path(__file__).parent.resolve()
+        self._app_snapshot_dir: Path | None = None
         self.repository_root_directory = self.test_directory.parent
         # Memory tier for app builds; the ddr CI job selects cached DDR.
         self.mem_config = os.environ.get("FROST_COCOTB_MEM_CONFIG", "bram")
@@ -8252,6 +8330,12 @@ class CocotbRunner:
         self.coverage_label = app_name or hdl_toplevel_module
         # The registry test, when the runner was made for one.
         self.test_name: str | None = None
+
+    @property
+    def work_directory(self) -> Path:
+        """Return the isolated parallel worker directory when set, else test_directory."""
+        work_dir_env = os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+        return Path(work_dir_env).resolve() if work_dir_env else self.test_directory
 
     @classmethod
     def from_config(cls, config: CocotbRunConfig) -> "CocotbRunner":
@@ -8487,10 +8571,43 @@ class CocotbRunner:
             raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
         return int(bool(parameters["VECTOR_ADVERTISE"]))
 
+    def _compile_app_isolated(self) -> bool:
+        """Serialize app compilation per app directory and snapshot outputs into work_directory."""
+        if not self.app_name:
+            return True
+        app_dir_name = app_build_directory_name(self.app_name)
+        lock_root_env = os.environ.get("FROST_COCOTB_LOCK_DIR", "").strip()
+        lock_root = (
+            Path(lock_root_env).resolve()
+            if lock_root_env
+            else self.work_directory / ".locks"
+        )
+        lock_root.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_root / f"app-{app_dir_name}.lock"
+        with lock_path.open("a+") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                if not self._compile_app():
+                    return False
+                src_dir = self.repository_root_directory / "sw" / "apps" / app_dir_name
+                dst_dir = self.work_directory / "apps" / app_dir_name
+                if dst_dir.exists():
+                    shutil.rmtree(dst_dir)
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                for entry in src_dir.iterdir():
+                    if entry.is_file():
+                        shutil.copy2(entry, dst_dir / entry.name)
+                self._app_snapshot_dir = dst_dir
+                return True
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
     def _get_program_memory_file(self) -> str | None:
         """Return the sw.mem path for the current app, or None without an app."""
         if not self.app_name:
             return None
+        if self._app_snapshot_dir is not None:
+            return f"apps/{self._app_snapshot_dir.name}/sw.mem"
         app_dir_name = app_build_directory_name(self.app_name)
         return f"../sw/apps/{app_dir_name}/sw.mem"
 
@@ -8650,7 +8767,107 @@ class CocotbRunner:
         sim_build = env_map.get("SIM_BUILD", "")
         if sim_build:
             return Path(sim_build).expanduser().resolve()
-        return self.test_directory / "sim_build"
+        return self.work_directory / "sim_build"
+
+    def _make_argv(self) -> list[str]:
+        """Return the make command targeting tests/Makefile from work_directory."""
+        if self.work_directory != self.test_directory:
+            return ["make", "-f", str(self.test_directory / "Makefile")]
+        return ["make"]
+
+    @contextmanager
+    def _local_frost_build_lock(self, env: dict[str, str]) -> Iterator[None]:
+        """Serialize heavy local Verilator builds so each uses all runner cores.
+
+        Verilator packs generated C++ into ``-j`` unity wrappers; building one
+        heavy full-core/platform model at a time with full
+        ``NUMBER_OF_CPU_CORES`` avoids single-TU compile blowups and keeps
+        memory well below a 16 GB runner.
+        """
+        lock_dir_raw = env.get("FROST_COCOTB_LOCK_DIR", "").strip()
+        if (
+            not lock_dir_raw
+            or "FROST_SIM_IMPORT" in env
+            or self.hdl_toplevel_module not in HEAVY_LOCAL_BUILD_TOPLEVELS
+        ):
+            yield
+            return
+        lock_dir = Path(lock_dir_raw).resolve()
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_dir / "heavy-build.lock"
+        with lock_path.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _local_build_env(self, env: dict[str, str]) -> dict[str, str]:
+        """Use full runner cores while holding the serialized heavy build lock."""
+        build_cores = env.get("FROST_PARALLEL_BUILD_CORES", "").strip()
+        if build_cores and self.hdl_toplevel_module in HEAVY_LOCAL_BUILD_TOPLEVELS:
+            return {**env, "NUMBER_OF_CPU_CORES": build_cores}
+        return env
+
+    def _prepare_local_shared_model(
+        self, env: dict[str, str], sim_build_dir: Path
+    ) -> bool:
+        """Build a job-local model once across parallel workers and import it thereafter."""
+        local_cache_raw = env.get("FROST_COCOTB_LOCAL_CACHE", "").strip()
+        if not local_cache_raw or "FROST_SIM_IMPORT" in env:
+            return False
+        share_all = env.get("FROST_COCOTB_LOCAL_SHARE_ALL") == "1"
+        shared_keys = {
+            k for k in env.get("FROST_COCOTB_LOCAL_SHARED_KEYS", "").split(",") if k
+        }
+        if not share_all and not shared_keys:
+            return False
+        model_key = sim_group(settings(self.hdl_toplevel_module, env))
+        if not share_all and model_key not in shared_keys:
+            return False
+
+        cache_root = Path(local_cache_raw).resolve()
+        cache_root.mkdir(parents=True, exist_ok=True)
+        cache_dir = cache_root / model_key
+        lock_path = cache_root / f"{model_key}.lock"
+        with lock_path.open("a+") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                if (cache_dir / "ready").is_file():
+                    env["FROST_SIM_IMPORT"] = str(cache_dir)
+                    return False
+                if self._verilator_needs_rebuild(sim_build_dir):
+                    subprocess.run([*self._make_argv(), "clean"], check=False, env=env)
+                export_env = {**self._local_build_env(env), "FROST_SIM_EXPORT": "1"}
+                with self._local_frost_build_lock(env):
+                    subprocess.run(
+                        [
+                            *self._make_argv(),
+                            f"TOPLEVEL={self.hdl_toplevel_module}",
+                            str(sim_build_dir / "Vtop"),
+                        ],
+                        env=export_env,
+                        check=True,
+                    )
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                files: dict[str, str] = {}
+                for name in ("Vtop", "Vtop__verFiles.dat"):
+                    shutil.copyfile(sim_build_dir / name, cache_dir / name)
+                    files[name] = sim_checksum(cache_dir / name)
+                command = json.loads((sim_build_dir / "command.json").read_text())
+                manifest = {
+                    "scope": sim_scope(),
+                    "sources": sim_source_digest(
+                        cache_dir / "Vtop__verFiles.dat", command
+                    ),
+                    "command": command,
+                    "files": files,
+                }
+                (cache_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+                (cache_dir / "ready").write_text("ok\n")
+                return True
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def _verilator_needs_rebuild(self, sim_build_dir: Path) -> bool:
         """Return True if the existing Verilator build cannot be reused.
@@ -8754,19 +8971,32 @@ class CocotbRunner:
         self, check: bool = True, capture_output: bool = True
     ) -> subprocess.CompletedProcess[str]:
         """Run the cocotb simulation under the entry's environment overrides."""
-        if self.app_name and not self.skip_app_compile and not self._compile_app():
-            raise RuntimeError(f"Failed to compile application: {self.app_name}")
+        if self.app_name and not self.skip_app_compile:
+            compiled = (
+                self._compile_app_isolated()
+                if self.work_directory != self.test_directory
+                else self._compile_app()
+            )
+            if not compiled:
+                raise RuntimeError(f"Failed to compile application: {self.app_name}")
 
         original_dir = os.getcwd()
-        os.chdir(self.test_directory)
+        self.work_directory.mkdir(parents=True, exist_ok=True)
+        os.chdir(self.work_directory)
         env = self.setup_environment()
         sim_build_dir = self._get_sim_build_dir(env)
         env["SIM_BUILD"] = str(sim_build_dir)
 
         try:
+            prebuilt_local = self._prepare_local_shared_model(env, sim_build_dir)
+
             # Skip the clean so unchanged RTL builds incrementally; a changed
             # toplevel, cocotb libs, or build signature forces a full rebuild.
-            needs_clean = self._verilator_needs_rebuild(sim_build_dir)
+            needs_clean = (
+                False
+                if prebuilt_local
+                else self._verilator_needs_rebuild(sim_build_dir)
+            )
 
             if needs_clean and not self._verilator_build_dir_writable(sim_build_dir):
                 sim_build_dir = self._fallback_verilator_build_dir()
@@ -8775,7 +9005,27 @@ class CocotbRunner:
 
             if needs_clean:
                 # A failed clean (e.g. root-owned files) is not fatal.
-                subprocess.run(["make", "clean"], check=False)
+                subprocess.run([*self._make_argv(), "clean"], check=False)
+
+            # Build unshared local heavy models one at a time on all runner
+            # cores, then release the lock so every worker simulates in parallel.
+            if (
+                not prebuilt_local
+                and "FROST_SIM_IMPORT" not in env
+                and env.get("FROST_COCOTB_LOCK_DIR", "").strip()
+                and self.hdl_toplevel_module in HEAVY_LOCAL_BUILD_TOPLEVELS
+            ):
+                build_env = self._local_build_env(env)
+                with self._local_frost_build_lock(env):
+                    subprocess.run(
+                        [
+                            *self._make_argv(),
+                            f"TOPLEVEL={self.hdl_toplevel_module}",
+                            str(sim_build_dir / "Vtop"),
+                        ],
+                        env=build_env,
+                        check=True,
+                    )
 
             # Program memory symlinks: the low BRAM image, its 64-bit data-BRAM
             # form, and the cached-region image read by the behavioral DDR.
@@ -8789,7 +9039,8 @@ class CocotbRunner:
 
             # Export PYTHONPATH in the shell so the simulator child inherits it.
             pythonpath = env.get("PYTHONPATH", "")
-            cmd = f"export PYTHONPATH='{pythonpath}' && make COCOTB_TEST_MODULES='{self.python_test_module}' TOPLEVEL={self.hdl_toplevel_module}"
+            make_prefix = shlex.join(self._make_argv())
+            cmd = f"export PYTHONPATH='{pythonpath}' && {make_prefix} COCOTB_TEST_MODULES='{self.python_test_module}' TOPLEVEL={self.hdl_toplevel_module}"
 
             # Never accept a preceding run's report when make skips execution.
             # Sweep workers already assign distinct result paths.
@@ -8910,7 +9161,11 @@ class TestUnitTests:
     def test_unit(self, test_name: str, capsys: Any) -> None:
         """Run one unit bench through cocotb."""
         check_waveform = test_name == "cdc_reset_pair_waves"
-        trace_path = REPOSITORY_ROOT / "tests" / "dump.fst"
+        work_dir_env = os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
+        work_dir = (
+            Path(work_dir_env).resolve() if work_dir_env else REPOSITORY_ROOT / "tests"
+        )
+        trace_path = work_dir / "dump.fst"
         if check_waveform:
             trace_path.unlink(missing_ok=True)
         run_test(test_name, capsys)

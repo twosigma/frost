@@ -1675,3 +1675,197 @@ async def fast_hits_beside_full_resident_stores(dut: Any) -> None:
     for address in addresses:
         assert await collect_modified(b, address) == written[address]
     assert redundant == 0, f"full resident buffer caused {redundant} shadow lookups"
+
+
+@cocotb.test()
+async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) -> None:
+    """Decay confidence on store-miss-coincident misses, hold floor, reload on hit."""
+    b = Private(dut)
+    await b.reset()
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    await store(b, base, pattern & ((1 << 64) - 1))
+    await getm(b, base, pattern)
+    await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    assert b.get("path_hit_conf_q") == 63
+
+    async def complete_gets(cold: int, slots: int, tag_base: int) -> None:
+        received = {}
+
+        async def step() -> None:
+            if b.get("o_read_valid"):
+                assert not b.get("o_read_error")
+                received[b.get("o_read_id")] = b.get("o_read_data")
+            await b.tick()
+
+        async def wait_sig(name: str) -> None:
+            for _ in range(60):
+                if b.get(name):
+                    return
+                await step()
+            raise AssertionError(f"timed out waiting for {name} on {cold:#x}")
+
+        await wait_sig("o_d_valid")
+        demand_s = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        assert demand_s[0] == 0 and demand_s[2] == cold
+        await b.set(i_d_ready=1)
+        await step()
+        await b.set(
+            i_d_ready=0,
+            i_g_valid=1,
+            i_g=pack(
+                (3, 1),
+                (9, demand_s[1]),
+                (6, 0),
+                (b.p, cold),
+                (256, tag_base),
+                (1, 0),
+            ),
+        )
+        await wait_sig("o_g_ready")
+        await step()
+        await b.set(i_g_valid=0)
+        await wait_sig("o_c_valid")
+        await b.set(i_c_ready=1)
+        await step()
+        await b.set(
+            i_c_ready=0,
+            i_u_valid=1,
+            i_u=pack((9, demand_s[1]), (6, 0), (b.p, cold)),
+        )
+        await wait_sig("o_u_ready")
+        await step()
+        await b.set(i_u_valid=0)
+        for _ in range(120):
+            if b.get("o_read_valid"):
+                assert not b.get("o_read_error")
+                received[b.get("o_read_id")] = b.get("o_read_data")
+            if len(received) == slots and b.get("phase_q") == 0:
+                return
+            await b.tick()
+        raise AssertionError(
+            f"cold batch {cold:#x} retired {len(received)}/{slots} reads"
+        )
+
+    # A cold hit-path miss without a pending store miss leaves confidence at 63.
+    await b.set(i_read_valid=1, i_read_id=0, i_address=base + 96, i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await complete_gets(base + 96, 1, 0x1111222233334444)
+    assert b.get("path_hit_conf_q") == 63
+
+    # Ten batches of 3 plus one batch of 2 cold reads during held store misses
+    # decrement confidence 63 -> 32 (defer still on) -> 31 (defer drops).
+    # Keep base in set 0, missing_store in set 1, and cold reads in set 2.
+    missing_store = base + 32
+    expected = 63
+    for batch, count in [(i, 3) for i in range(10)] + [(10, 2)]:
+        cold = base + 64 + 128 * batch
+        store_val = 0xCAFE000000000000 + batch
+        await store(b, missing_store, store_val)
+        await b.wait("o_d_valid")
+        await b.wait("phase_q", 0)
+        assert b.get("pending_miss_q") and b.get("path_store_defer")
+        # Issue back-to-back while phase_q == Idle so no controller claim refuses an offer.
+        for cycle in range(count + 4):
+            if cycle < count:
+                await b.set(
+                    i_read_valid=1,
+                    i_read_id=cycle,
+                    i_address=cold + 8 * cycle,
+                    i_read_ready=1,
+                )
+            else:
+                await b.set(i_read_valid=0)
+            if b.get("s3_valid_q"):
+                assert not b.get("path_hit")
+                await b.tick()
+                expected -= 1
+                assert b.get("path_hit_conf_q") == expected
+                assert bool(b.get("path_store_defer")) == (expected >= 32)
+            else:
+                await b.tick()
+        await b.set(i_read_valid=0)
+        await getm(b, missing_store, 0)
+        await b.wait("o_pending_store", 0)
+        await complete_gets(cold, count, 0x2222333344445555 + batch)
+        assert await collect_modified(b, missing_store) == store_val
+        assert b.get("path_hit_conf_q") == expected
+
+    assert b.get("path_hit_conf_q") == 31
+
+    # Floor check: another store-miss-coincident hit-path miss holds at 31 (no wrap).
+    floor_cold = base + 64 + 128 * 11
+    await store(b, missing_store, 0xCAFE00000000000B)
+    await b.wait("o_d_valid")
+    await b.wait("phase_q", 0)
+    assert b.get("pending_miss_q") and not b.get("path_store_defer")
+    await b.set(i_read_valid=1, i_read_id=0, i_address=floor_cold, i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_valid=0)
+    for _ in range(12):
+        if b.get("s3_valid_q"):
+            assert not b.get("path_hit")
+            await b.tick()
+            break
+        await b.tick()
+    else:
+        raise AssertionError("floor check read did not reach hit-path stage 3")
+    assert b.get("path_hit_conf_q") == 31 and not b.get("path_store_defer")
+    await getm(b, missing_store, 0)
+    await b.wait("o_pending_store", 0)
+    await complete_gets(floor_cold, 1, 0x3333444455556666)
+    assert await collect_modified(b, missing_store) == 0xCAFE00000000000B
+    assert b.get("path_hit_conf_q") == 31
+
+    # Hold a store miss at floor 31; low confidence leaves early shadow lookups active.
+    await store(b, missing_store, 0xCAFEBABE12345678)
+    await b.wait("o_d_valid")
+    await b.wait("phase_q", 0)
+    demand = b.get("o_d")
+    assert b.get("pending_miss_q") and not b.get("path_store_defer")
+
+    # A resident read while at floor 31 overlaps an early shadow lookup, answers
+    # on the hit path, and reloads confidence straight back to 63.
+    saw_shadow = False
+    got_read = False
+    await b.set(i_read_valid=1, i_read_id=2, i_address=base, i_read_ready=1)
+    for cycle in range(12):
+        if cycle == 1:
+            await b.set(i_read_valid=0)
+        saw_shadow |= bool(b.get("first_lookup") and b.get("shadow_now"))
+        if b.get("o_read_valid"):
+            assert b.get("o_read_id") == 2
+            assert b.get("o_read_data") == (pattern & ((1 << 64) - 1))
+            got_read = True
+        assert b.get("o_d_valid") and b.get("o_d") == demand
+        await b.tick()
+    assert saw_shadow and got_read
+    assert b.get("path_hit_conf_q") == 63 and b.get("path_store_defer")
+
+    # Once confidence is restored, a hitting burst runs without controller lookups.
+    controller_lookups = 0
+    received = {}
+    for cycle in range(20):
+        await b.set(
+            i_read_valid=int(cycle < 4),
+            i_read_id=cycle % 8,
+            i_address=base + 8 * (cycle % 4),
+            i_read_ready=1,
+        )
+        controller_lookups += int(b.get("phase_q") == 1 and b.get("operation_q") == 0)
+        if b.get("o_read_valid"):
+            received[b.get("o_read_id")] = b.get("o_read_data")
+        assert b.get("o_d_valid") and b.get("o_d") == demand
+        await b.tick()
+    assert len(received) == 4
+    assert b.get("path_hit_conf_q") == 63
+    assert controller_lookups == 0, (
+        f"restored confidence still ran {controller_lookups} controller lookups"
+    )
+
+    await getm(b, missing_store, 0)
+    await b.wait("o_pending_store", 0)
+    assert await collect_modified(b, missing_store) == 0xCAFEBABE12345678

@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_fwd_idle_cover]": {
+    "seconds": 7.21,
+    "source": "local-vector-byte-range",
+    "previous_measurements": [
+      {
+        "seconds": 5.0,
+        "source": "local-vector-forwarding"
+      }
+    ]
+  }
+}

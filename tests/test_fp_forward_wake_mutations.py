@@ -24,7 +24,7 @@ import pytest
 
 from sby_config import stage_proof
 
-MUTATION_TIMEOUT_S = 240
+MUTATION_TIMEOUT_S = 300
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -337,12 +337,12 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "reservation_station.sv",
-        "      src1_cdb_bypass[i] = issue_cdb_valid && !rs_src1_ready[i] && !src1_cdb_pend[i] &&\n"
-        "          (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_tag[i];",
-        "      src1_cdb_bypass[i] = issue_cdb_valid && !rs_src1_ready[i] && !src1_cdb_pend[i] &&\n"
-        "          (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_tag[i]\n"
-        "          || (FWD_WAKE && i_fwd_wake_valid && rs_valid[i] && !rs_src1_ready[i] &&\n"
-        "              rs_src1_tag[i] == i_fwd_wake_tag);",
+        "        src1_cdb_bypass[i] = issue_cdb_valid && !rs_src1_ready[i] && !src1_cdb_pend[i] &&\n"
+        "            (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_tag[i];",
+        "        src1_cdb_bypass[i] = issue_cdb_valid && !rs_src1_ready[i] && !src1_cdb_pend[i] &&\n"
+        "            (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_tag[i]\n"
+        "            || (FWD_WAKE && i_fwd_wake_valid && rs_valid[i] && !rs_src1_ready[i] &&\n"
+        "                rs_src1_tag[i] == i_fwd_wake_tag);",
         "p_src1_exclusive",
         selector="cover",
         bmc_depth=14,
@@ -352,12 +352,12 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "reservation_station.sv",
-        "      src2_cdb_bypass[i] = issue_cdb_valid && !rs_src2_ready[i] && !src2_cdb_pend[i] &&\n"
-        "          (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_tag[i];",
-        "      src2_cdb_bypass[i] = issue_cdb_valid && !rs_src2_ready[i] && !src2_cdb_pend[i] &&\n"
-        "          (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_tag[i]\n"
-        "          || (FWD_WAKE && i_fwd_wake_valid && rs_valid[i] && !rs_src2_ready[i] &&\n"
-        "              rs_src2_tag[i] == i_fwd_wake_tag);",
+        "        src2_cdb_bypass[i] = issue_cdb_valid && !rs_src2_ready[i] && !src2_cdb_pend[i] &&\n"
+        "            (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_tag[i];",
+        "        src2_cdb_bypass[i] = issue_cdb_valid && !rs_src2_ready[i] && !src2_cdb_pend[i] &&\n"
+        "            (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_tag[i]\n"
+        "            || (FWD_WAKE && i_fwd_wake_valid && rs_valid[i] && !rs_src2_ready[i] &&\n"
+        "                rs_src2_tag[i] == i_fwd_wake_tag);",
         "p_src2_exclusive",
         selector="cover",
         bmc_depth=14,

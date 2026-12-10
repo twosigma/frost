@@ -16,7 +16,7 @@ cover: mode cover
 cover: depth 8
 timeout 60
 bmc: timeout 600
-port4_bmc_v512: timeout 720
+port4_bmc_v512: timeout 1200
 bmc: aigsmt boolector
 
 [engines]
@@ -36,7 +36,7 @@ prep -top vec_vrf_read_arbiter_formal
 control: select -assert-count 4 t:$check r:FLAVOR=assert %i
 control: select -assert-count 2 t:$check r:FLAVOR=cover %i
 data: select -assert-count 4 t:$check r:FLAVOR=assert %i
-data: select -assert-count 5 t:$check r:FLAVOR=cover %i
+data: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv

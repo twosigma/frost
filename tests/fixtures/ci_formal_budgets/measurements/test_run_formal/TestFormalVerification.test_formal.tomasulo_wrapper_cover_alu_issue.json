@@ -1,6 +1,0 @@
-{
-  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover_alu_issue]": {
-    "seconds": 215.3,
-    "source": "ci-46749865194"
-  }
-}

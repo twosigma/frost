@@ -50,16 +50,20 @@ module coherence_grant_history_formal #(
   localparam int unsigned LineBits = $clog2(LineCount);
   `FROST_COHERENCE_TYPES(AddrWidth)
   // Controller observation values follow phase_t and operation_t in the L1D.
-  localparam logic [3:0] PhaseLookupWait = 2, PhaseFreeze = 4, PhaseUpdate = 5;
+  localparam logic [3:0] PhaseLookupWait = 2, PhaseFreeze = 4;
   localparam logic [3:0] OpGrant = 2, OpLookahead = 8, OpTwin = 9;
+  // Check installations where the L1D's array takes its update (the array's
+  // update_fire): in Update, or on the Freeze edge when a full store's grant
+  // or twin replaces a dirty victim while no read is live.
+  wire array_write = cluster.hart.array.i_update_valid && cluster.hart.array.o_update_ready;
   // Under the one-way, 512-byte home's L2 set hash (bits 9, 10, 11 XOR into
   // 8, 7, 6; bits 9-12 into 8-5 for 32-byte lines), keep Warm's sets apart
   // from Head, Spacer and Pair, keep Pair at Head + 128 in one 4 KiB page, and
   // fold Spacer (Head ^ 0x480) onto Head's hashed set, apart from Pair's.
-  localparam logic [31:0] Warm = 32'h80000000;
-  localparam logic [31:0] Head = 32'h80002040;
+  localparam logic [31:0] Warm   = 32'h80000000;
+  localparam logic [31:0] Head   = 32'h80002040;
   localparam logic [31:0] Spacer = 32'h800024c0;
-  localparam logic [31:0] Pair = 32'h800020c0;
+  localparam logic [31:0] Pair   = 32'h800020c0;
   logic past_q = 0;
   wire  rst = !past_q;
   // Capture arbitrary primary inputs on reset so choices stay fixed in every frontend.
@@ -367,8 +371,7 @@ module coherence_grant_history_formal #(
             held_offer_pending_q[cluster.hart.wb_select_q] &&
             cluster.hart.wb_absorbed[cluster.hart.wb_select_q] && !cluster.hart.o_w_valid)
           withdrawn_q <= 1;
-        if (cluster.hart.active && cluster.hart.phase_q == PhaseUpdate &&
-            cluster.hart.update_ready && cluster.hart.update_addr_q == Pair) begin
+        if (array_write && cluster.hart.update_addr_q == Pair) begin
           if (cluster.hart.operation_q == OpGrant) begin
             p_history_sc_grant_bytes :
             assert (cluster.hart.update_mask_q == '1 &&
@@ -414,8 +417,7 @@ module coherence_grant_history_formal #(
           reads_sent_q <= 2;
           stage_q <= 2;
         end
-        if (cluster.hart.active && cluster.hart.phase_q == PhaseUpdate &&
-            cluster.hart.update_ready && cluster.hart.update_addr_q == Pair) begin
+        if (array_write && cluster.hart.update_addr_q == Pair) begin
           if (cluster.hart.operation_q == OpGrant) begin
             p_history_atomic_grant_state :
             assert (cluster.hart.state_q ==
@@ -752,8 +754,7 @@ module coherence_grant_history_formal #(
            (cluster.hart.operation_q == OpTwin && cluster.hart.twin_ep_q != 0) :
            cluster.hart.operation_q == OpGrant))
         upper_completed_q <= 1;
-      if (cluster.hart.active && cluster.hart.phase_q == PhaseUpdate &&
-          cluster.hart.update_ready && cluster.hart.update_addr_q[31:6] == Pair[31:6]) begin
+      if (array_write && cluster.hart.update_addr_q[31:6] == Pair[31:6]) begin
         if (HISTORY == 5 && cluster.hart.operation_q == OpGrant &&
             cluster.hart.update_addr_q == Pair + 32) begin
           p_history_writeback_install_state :

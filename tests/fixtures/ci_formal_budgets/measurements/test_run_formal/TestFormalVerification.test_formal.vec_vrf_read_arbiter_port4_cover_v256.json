@@ -6,6 +6,22 @@
       {
         "seconds": 3.5,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 4.0,
+        "source": "local-vector-admission"
+      }
+    ],
+    "parallel_workers": 4,
+    "observations": [
+      {
+        "seconds": 6.0,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 2.66,
+        "source": "local-parallel-4cpu",
+        "parallel_workers": 4
       }
     ]
   }

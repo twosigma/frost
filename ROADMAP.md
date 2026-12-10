@@ -106,7 +106,17 @@ sweep of the previous hierarchy.
 Alongside the hit-path and streaming-load work in Linux performance, items 8
 and 9, planned work would fill or install both 32-byte sectors of a 64-byte
 line at once, and let fills and store updates go ahead without holding up
-lookups.
+lookups. Three follow-ups remain open to recover kernel throughput:
+
+- Recover the slower `ddr_bench` copy and write kernels at low DDR latency,
+  and the slower L2-resident `store_fill_bench` `memcpy`, without undoing the
+  fix that ends a stream prefetch's decision on a same-cycle store push.
+- Recover the slower 48-byte partial-line store fills, the slower aliased and
+  plain stream reads, and the slower copy and stride reads that the latest L1D
+  read-path changes left, without losing their `memcpy` gains.
+- Recover the slower `ddr_bench` sequential reads and the slower scalar
+  reference kernels in `vec_perf_bench` at each vector length that the recent
+  cache, fetch and integer-issue changes left.
 
 Associativity changes remain an option for workloads that collide after
 hashing.
@@ -366,13 +376,14 @@ and arithmetic in Linux workloads.
 9. L1D read hits. Offering the hit port directly from the L1D input instead
    of its input registers would remove a cycle on hits, at the risk of
    crossing the core-to-cache boundary into the cache arrays in one cycle
-   at the target clock. The hit path refuses a load whose arrival meets a lookup that
-   reads data, a probe or a holder of its sector; retrying refused loads,
-   and refusing only for probes to the load's sector, would answer more of
-   them. The L1D controller still shadows a load that it selects while the hit
-   path holds it, which starting misses from the hit path's tag result
-   would avoid. Look-ahead stores and prefetch hints still reserve the data
-   banks during their tag lookups.
+   at the target clock. The hit path retries a bank refusal during a non-read
+   controller lookup when no new load arrives, while an offer refused during
+   a controller read lookup or same-set array update, or blocked by an active
+   probe or a holder of its sector, still falls back to the controller;
+   retrying those refused offers, and refusing only for probes to the load's
+   sector, would answer more of them. The L1D controller still shadows a load
+   that it selects while the hit path holds it, which starting misses from the
+   hit path's tag result would avoid.
 10. Compressed code. Improve fetch and dispatch width on mixed 16-bit and
     32-bit code: a 32-bit instruction starting at an odd halfword spans both
     words of the 64-bit fetch window, leaving only one 16-bit parcel for slot 2

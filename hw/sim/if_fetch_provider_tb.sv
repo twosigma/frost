@@ -39,8 +39,16 @@ module if_fetch_provider_tb #(
     input logic i_stall,
 
     // Redirects and flushes
+    input logic            i_trap_taken,
+    input logic            i_mret_taken,
+    input logic [XLEN-1:0] i_trap_target,
     input logic            i_branch_taken,
     input logic [XLEN-1:0] i_branch_target,
+    input logic            i_pd_redirect,
+    input logic            i_pd_redirect_taken,
+    input logic [XLEN-1:0] i_pd_redirect_target,
+    input logic            i_pd_redirect_ras_push,
+    input logic            i_pd_redirect_ras_pop,
     input logic            i_fence_i_flush,
     input logic [XLEN-1:0] i_fence_i_target,
     input logic            i_btb_invalidate,
@@ -92,6 +100,7 @@ module if_fetch_provider_tb #(
     output logic            o_fetch_need_word1,
     output logic            o_fetch_redirect,
     output logic            o_fetch_cached_retarget,
+    output logic            o_fetch_xret_retarget,
     output logic            o_instr_valid,
     output logic            o_instr_word1_ready,
     output logic            o_served_fault0,
@@ -128,6 +137,9 @@ module if_fetch_provider_tb #(
 
   always_comb begin
     trap_ctrl = '0;
+    trap_ctrl.trap_taken = i_trap_taken;
+    trap_ctrl.mret_taken = i_mret_taken;
+    trap_ctrl.trap_target = i_trap_target;
 
     from_ex_comb = '0;
     from_ex_comb.branch_taken = i_branch_taken;
@@ -143,7 +155,9 @@ module if_fetch_provider_tb #(
 
     pipeline_ctrl = '0;
     pipeline_ctrl.reset = i_rst;
-    pipeline_ctrl.flush = i_fence_i_flush || i_branch_taken;
+    pipeline_ctrl.flush = i_fence_i_flush || i_branch_taken || i_trap_taken || i_mret_taken;
+    pipeline_ctrl.trap_taken_registered = i_trap_taken;
+    pipeline_ctrl.mret_taken_registered = i_mret_taken;
     pipeline_ctrl.stall = i_stall && !i_rst && !pipeline_ctrl.flush;
     pipeline_ctrl.stall_registered = stall_q;
 
@@ -171,7 +185,7 @@ module if_fetch_provider_tb #(
   logic fetch_pa_valid;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok;
-  logic fetch_redirect, fetch_cached_retarget;
+  logic fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
 
   logic [63:0] fp_instr;
   logic [riscv_pkg::ImemFetchSidebandWidth-1:0] fp_sideband;
@@ -236,7 +250,7 @@ module if_fetch_provider_tb #(
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_trap_ctrl(trap_ctrl),
       .i_frontend_state_flush(pipeline_ctrl.flush),
-      .i_flush_all(i_fence_i_flush),
+      .i_flush_all(i_fence_i_flush || i_trap_taken || i_mret_taken),
       .i_fence_i_flush(i_fence_i_flush),
       .i_fence_i_target(i_fence_i_target),
       .i_btb_invalidate(i_btb_invalidate),
@@ -245,11 +259,11 @@ module if_fetch_provider_tb #(
       .i_dir_update_valid(1'b0),
       .i_dir_update_idx('0),
       .i_dir_update_taken(1'b0),
-      .i_pd_redirect(1'b0),
-      .i_pd_redirect_taken(1'b0),
-      .i_pd_redirect_target('0),
-      .i_pd_redirect_ras_push(1'b0),
-      .i_pd_redirect_ras_pop(1'b0),
+      .i_pd_redirect(i_pd_redirect),
+      .i_pd_redirect_taken(i_pd_redirect_taken),
+      .i_pd_redirect_target(i_pd_redirect_target),
+      .i_pd_redirect_ras_push(i_pd_redirect_ras_push),
+      .i_pd_redirect_ras_pop(i_pd_redirect_ras_pop),
       .i_pd_redirect_ras_link('0),
       .i_pd_backing_refresh(1'b0),
       .i_pd_backing_refresh_pc('0),
@@ -267,6 +281,7 @@ module if_fetch_provider_tb #(
       .o_fetch_line_after_ok(fetch_line_after_ok),
       .o_fetch_redirect(fetch_redirect),
       .o_fetch_cached_retarget(fetch_cached_retarget),
+      .o_fetch_xret_retarget(fetch_xret_retarget),
       .o_fetch_pa_hold(),
       .o_fetch_pa_hold_copy(),
       .i_fetch_translation_active(i_fetch_translation_active),
@@ -337,6 +352,7 @@ module if_fetch_provider_tb #(
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(fetch_line_after_ok),
       .i_retarget(fetch_cached_retarget),
+      .i_xret_retarget(fetch_xret_retarget),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(1'b0),
       .o_instr(fp_instr),
@@ -377,6 +393,7 @@ module if_fetch_provider_tb #(
   assign o_fetch_need_word1      = fetch_need_word1;
   assign o_fetch_redirect        = fetch_redirect;
   assign o_fetch_cached_retarget = fetch_cached_retarget;
+  assign o_fetch_xret_retarget   = fetch_xret_retarget;
   assign o_instr_valid           = fp_valid;
   assign o_instr_word1_ready     = fp_word1_ready;
   assign o_served_fault0         = fp_fault0;

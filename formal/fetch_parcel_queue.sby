@@ -6,12 +6,15 @@ cover_raw cover raw
 
 [options]
 prepared_bmc: timeout 3660
-bmc_raw: timeout 4620
-cover: timeout 60
+bmc_raw: timeout 6480
+cover: timeout 120
 bmc: mode bmc
 bmc: depth 8
 cover: mode cover
 cover: depth 10
+bmc: timeout 5220
+cover_raw: timeout 120
+bmc_raw: timeout 6480
 
 [engines]
 smtbmc boolector

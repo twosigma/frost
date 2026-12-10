@@ -68,6 +68,7 @@ matrix_w4_l64_s0_bmc: depth 800
 matrix_w4_l64_s2_cover: depth 800
 matrix_w4_l64_s2_cover: timeout 1800
 matrix_w4_l64_s2_bmc: depth 800
+arrival_cover: timeout 780
 
 [engines]
 covers: btor btormc

@@ -94,6 +94,7 @@ module rs_mem_broadcast_formal #(
         .o_full_for_2(),
         .o_issue(),
         .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
         .o_b2b_lane_tag(),
         .o_issue_writes_cdb_hint(),
         .o_branch_predicate_tag(),

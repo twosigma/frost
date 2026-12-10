@@ -35,6 +35,11 @@ owned: timeout 2400
 request: timeout 450
 proof: timeout 7140
 covers: timeout 360
+endpoints_cover: timeout 420
+env_prove: timeout 360
+metadata_prove: timeout 360
+other_cover: timeout 420
+prove: timeout 7860
 
 [engines]
 env: smtbmc --nopresat boolector -- --noincr

@@ -51,6 +51,10 @@
 #define CRYPTO_IRQ_GATES_ONLY 0
 #endif
 
+#ifndef CRYPTO_IRQ_CASE_MASK
+#define CRYPTO_IRQ_CASE_MASK 0x1ffu
+#endif
+
 /* Two-register images in the cached DDR scratch region. */
 #define IMAGES_BASE 0x83008400ul
 #define IMG_STATE (IMAGES_BASE + 0x000ul) /* v16-v17 */
@@ -257,7 +261,7 @@ static unsigned g_words;
 static uint64_t rdmtime(void);
 static void arm(uint64_t when);
 
-__attribute__((noinline)) static unsigned long gated_fault(unsigned c)
+__attribute__((noinline, used)) static unsigned long gated_fault(unsigned c)
 {
     unsigned long pc;
     /* Allow standalone execution; the bench requires an earlier software wake. */
@@ -631,10 +635,16 @@ int main(void)
         IMG(IMAGES_BASE)[w + (w / g_words) * (16 - g_words)] = vt_rand(&seed);
     MTIMECMP_HI = ~0u;
     __asm__ volatile("csrs mie, %0" ::"r"(1ul << 7));
-    for (unsigned c = 0; c < 9; c++)
+    unsigned expected_exceptions = 0;
+    for (unsigned c = 0; c < 9; c++) {
+        if (!((CRYPTO_IRQ_CASE_MASK) & (1u << c)))
+            continue;
         run_case(c);
+        if (c >= 3)
+            expected_exceptions += CRYPTO_IRQ_GATES_ONLY ? 1u : 26u;
+    }
     __asm__ volatile("csrc mie, %0" ::"r"(1ul << 7));
-    VT_EQ(g_exceptions, CRYPTO_IRQ_GATES_ONLY ? 6 : 156, "only the expected younger exceptions");
+    VT_EQ(g_exceptions, expected_exceptions, "only the expected younger exceptions");
     vt_puts("interrupts before ");
     vt_dec(g_before);
     vt_puts(", at ");

@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[l_alloc_ignores_slot_busy]": {
+    "seconds": 62.59,
+    "source": "local-vector-pipeline"
+  }
+}

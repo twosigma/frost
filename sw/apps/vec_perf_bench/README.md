@@ -49,18 +49,21 @@ measurements dropped `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
 512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
 `dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 moved into the losing set once
 cold scalar penalties were removed (`96` total: `36`, `31` and `29` at VLEN 128,
-256 and 512). `memset_256` beats scalar at all three widths once warmed on
-main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
+256 and 512). `memset_256` beats scalar at all three widths once warmed with the
+vector memory pipeline (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN
+512 on main; pipelined sector production with streaming store gather removes
+`memset_256` at VLEN 128 as well).
 
 The [baseline](baseline.json) retains the 53 original workloads and the
 24 short-string workloads admitted with strict wins under the warmed schema-3
 snapshot (`96` losses on main: `36`, `31` and `29` by VLEN). The
 [known-slower list](known_slower.json) can only shrink; recoveries leave in the
 same change.
-The current set contains 86 entries (31/28/27 by VLEN), having dropped
-`dot_i16_n64` and `memcpy_256` at VLEN 128, `add_i32_n64` at VLEN 128 and 256,
-and `memcpy_8` and `memcpy_m8_word_256` across all three widths while retaining
-main's string entries.
+With the vector floating-point datapath and the vector memory changes
+(overlapped admission, load-to-store forwarding, and pipelined sector
+production with streaming store gather), the current set retains 75 entries
+(`28/26/21` by VLEN), having additionally dropped `memset_256` at VLEN 128
+beyond the prior vector floating-point and integer recoveries.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
@@ -81,7 +84,10 @@ on its BRAM matrix axis with the program forced into cached DDR. The DDR
 axis skips the duplicate. Coverage collection and startup sweeps are disabled.
 DDR latency is 80 cycles, jitter and response reordering are zero, and the
 cocotb seed is 1. Default zero register initialization keeps the samples
-comparable. Per-width watchdogs and execution allowances are recorded in the
+comparable. Because each width shares its 4-thread simulator configuration with
+the corresponding `vec_perf_bench_shapes_v*` shard, CI builds (or restores) all
+three models once in `build-sim-models` and downloads them into the job.
+Per-width watchdogs and execution allowances are recorded in the
 registry and CI budget fixture.
 
 The instruction probes report four-element `vadd` at m1/m4/m8, independent
@@ -195,3 +201,50 @@ twice the row ID for scalar and twice the ID plus one for vector, and zero
 outside a sample. `FROST_VEC_PERF_TRACE_MARKERS` limits the capture to selected
 windows. Marker overhead is excluded from the printed counts. Occupancies
 can overlap and should not be added as disjoint latency.
+
+## Additional FP software methods
+
+Run `./scripts/frost.py cocotb vec_perf_bench_shapes_v128` (and `_v256`,
+`_v512`) for the two retained FP method `PAIR` rows (`gemm_f32_8x8x8_tile4`
+and `softmax_poly6_f32_n64_group16`) and their 1,025 rounding-mode and tail
+numerical checks. The companion executable builds from this directory's scalar
+functions and `bench.c`, with the same options, warmup, counter reads and
+completion fence. The same two vector kernels (`gemm_f32_tile4` and
+`softmax_f32_group16_n64`) also serve as the vector implementations (`gemm_v` and
+`softmax_v`) of `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` in `vec_perf_bench`
+via `.vstr_early.fp`, preserving the original scalar code and addresses.
+
+| Method suffix | Kernel | Numerical contract |
+| --- | --- | --- |
+| `_tile4` | `gemm_f32_8x8x8` | Bit-exact against scalar, including arbitrary inputs: retain k=0..7 FMA order for each output (`m2` at VLEN128, `m1` at VLEN256/512). |
+| `_group16` | `softmax_poly6_f32_n64` | Hoisted Horner with 16 logical elements: m4/m2/m1 at VLEN128/256/512. Relative-plus-absolute tolerance `1e-5 * (1 + abs(reference))` permits unordered-sum association changes. |
+
+GEMM reads each B slice once for four rows: 16 vector loads at all three widths
+(using `m2` at VLEN128 so all eight columns fit in one strip), with four
+consecutive independent FMAs and unchanged per-row recurrence order.
+The softmax polynomial uses aligned coefficient groups, x and y in 28 registers
+at m4, plus separate m1 reduction seeds. No second polynomial tile is live.
+
+The fixed-n64 softmax entry point keeps loop bounds constant; the general-length
+entry point checks empty inputs, short lengths and tails. After measuring, the
+companion checks cancellation, subnormals, signed zeros, rounding-sensitive
+data in all five rounding modes, and NaN/infinity cases. GEMM uses the existing
+scalar kernel bit-exactly; softmax checks scalar outputs and destination
+guards, including lengths 0/1/3/17/63/64/65. No exceptional-value throughput
+claim is made.
+
+[shapes.json](shapes.json) registers the two retained methods, their scalar
+reference kernels and measured counts at every VLEN. Every companion row must
+strictly beat its same-run scalar reference with no exceptions. The gate always
+compares the actual same-run integer counts.
+
+Check the companion policy with
+`./scripts/frost.py run python3 tests/vector_perf_shapes.py check-list --base-ref origin/main`,
+or a saved run with `check-log --vlen 128 <log>`.
+The companion widths run once on the BRAM matrix axis in the separate
+Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached DDR with the
+same fixed memory/start settings and coverage disabled, downloading their shared
+4-thread models from `build-sim-models`. The simulator limit
+includes the numerical checks. Method descriptions, numerical checks,
+`known_slower.json` entries, and CI allowances are recorded in
+[SHAPES.md](SHAPES.md).

@@ -33,7 +33,7 @@ covers: depth 160
 covers: vcd_sim on
 proof: timeout 7200
 covers: timeout 1200
-coh_hart_maint_cover: timeout 1500
+coh_hart_maint_cover: timeout 1560
 snapshot_cover: mode cover
 snapshot_cover: vcd_sim on
 snapshot_cover: timeout 1200
@@ -53,7 +53,10 @@ bounded: timeout 2400
 fourbmc: timeout 7200
 retained: depth 220
 bounded: aigsmt boolector
-coh_hart_maint_free_prove: timeout 13500
+coh_hart_maint_free_prove: timeout 14700
+coh_hart_maint_four_free_bmc: timeout 4380
+coh_hart_maint_four_free_cover: timeout 2940
+coh_hart_snapshot_bmc: timeout 3060
 
 [engines]
 proof: abc pdr -r

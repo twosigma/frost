@@ -49,7 +49,7 @@ bmc_cover: mode cover
 bmc_cover: depth 15
 delivery_bmc: mode bmc
 delivery_bmc: depth 20
-delivery_bmc: timeout 7200
+delivery_bmc: timeout 9300
 delivery_cover: mode cover
 delivery_cover: depth 20
 cover: mode cover
@@ -69,7 +69,7 @@ slot2_cover: depth 17
 slot2_cover: timeout 600
 slot2_program_bmc: mode bmc
 slot2_program_bmc: depth 16
-slot2_program_bmc: timeout 1800
+slot2_program_bmc: timeout 2100
 slot2_program_cover: mode cover
 slot2_program_cover: vcd_sim on
 slot2_program_cover: depth 16

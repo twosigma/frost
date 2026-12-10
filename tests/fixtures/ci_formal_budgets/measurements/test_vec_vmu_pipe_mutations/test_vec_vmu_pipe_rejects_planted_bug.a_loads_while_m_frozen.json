@@ -1,0 +1,6 @@
+{
+  "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[a_loads_while_m_frozen]": {
+    "seconds": 49.83,
+    "source": "local-vector-pipeline"
+  }
+}

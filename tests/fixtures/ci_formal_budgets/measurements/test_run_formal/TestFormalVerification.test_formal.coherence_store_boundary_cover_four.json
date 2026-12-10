@@ -1,6 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_cover_four]": {
     "seconds": 320.81,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "parallel_workers": 4,
+    "observations": [
+      {
+        "seconds": 320.81,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 314.02,
+        "source": "local-parallel-4cpu",
+        "parallel_workers": 4
+      }
+    ]
   }
 }

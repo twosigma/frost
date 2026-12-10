@@ -60,7 +60,7 @@ module cpu_tb
   logic [3:0] i_slot2_start_valid_lo_by_provider_parity;
   logic i_instr_pc_metadata_served_high;
   logic i_instr_bank_sel_r;  // Fetch-word parity (pc_reg[2]) for the window
-  logic i_instr_valid;  // Fetch window valid (tie 1: fixed 1-cycle provider)
+  logic i_instr_valid;  // Fetch window valid (driven when paired or holding)
   logic [riscv_pkg::XLEN-3:0] i_served_word_low;
   logic [riscv_pkg::XLEN-3:0] i_served_last_word_low;
   logic [riscv_pkg::XLEN-3:0] i_served_prev_word_low;
@@ -80,6 +80,7 @@ module cpu_tb
   // (matching if_stage's sequential realignment), and holds an unclaimed
   // window (driving i_instr_valid high until o_fetch_live_claim or a
   // redirect) without reading any internal if_stage backpressure signals.
+  // Must match if_stage::FETCH_LINE_BYTES.
   localparam int unsigned FetchLineBytes = 32;
   localparam int unsigned FetchLineOffsetBits = $clog2(FetchLineBytes);
   typedef enum logic [1:0] {
@@ -154,6 +155,7 @@ module cpu_tb
   logic o_fetch_line_after_ok;
   logic o_fetch_redirect;  // low-presenter stale-request retarget
   logic o_fetch_cached_retarget;  // cached-provider architectural/epoch retarget
+  logic o_fetch_xret_retarget;  // cached-provider xRET arm-1 retarget
   logic i_instr_fault0;
   logic i_instr_fault0_page;
   logic i_instr_fault1;

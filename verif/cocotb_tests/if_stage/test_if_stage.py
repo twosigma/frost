@@ -2201,6 +2201,7 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     await _reset_dut(dut, boot_addr=BASE_PC)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 1. Trap redirect
     _drive_trap_ctrl(dut, {"trap_taken": 1, "trap_target": TRAP_TARGET})
@@ -2211,11 +2212,13 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == TRAP_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
-    # 2. MRET redirect
+    # 2. MRET / SRET / DRET (xRET) redirect
     _drive_trap_ctrl(dut, {"mret_taken": 1, "trap_target": BASE_PC + 0x100})
     _drive_pipeline_ctrl(dut, {"flush": 1})
     await _step(dut)
@@ -2224,9 +2227,28 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == BASE_PC + 0x100
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 1
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
+
+    # 2b. Simultaneous trap + mret keeps trap priority (not an xRET retarget)
+    _drive_trap_ctrl(
+        dut, {"trap_taken": 1, "mret_taken": 1, "trap_target": TRAP_TARGET}
+    )
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    await _step(dut)
+    _drive_trap_ctrl(dut, {})
+    _drive_pipeline_ctrl(dut, {})
+    assert int(dut.o_pc.value) == TRAP_TARGET
+    assert int(dut.o_fetch_redirect.value) == 1
+    assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
+    await _step(dut)
+    assert int(dut.o_fetch_redirect.value) == 0
+    assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 3. FENCE.I redirect
     dut.i_fence_i_flush.value = 1
@@ -2238,9 +2260,11 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == FENCE_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 4. EX branch redirect
     _drive_from_ex(dut, {"branch_taken": 1, "branch_target_address": BRANCH_TARGET})
@@ -2251,9 +2275,11 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == BRANCH_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     # 5. Stalled PD redirect must NOT pulse; unstalled PD redirect MUST pulse.
     dut.i_pd_redirect.value = 1
@@ -2262,6 +2288,7 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
     _drive_pipeline_ctrl(dut, {"stall": 0})
     await _step(dut)
@@ -2269,9 +2296,11 @@ async def test_trap_mret_fence_ex_and_pd_redirect_pulse_both_retargets(
     assert int(dut.o_pc.value) == PD_TARGET
     assert int(dut.o_fetch_redirect.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
+    assert int(dut.o_fetch_xret_retarget.value) == 0
     await _step(dut)
     assert int(dut.o_fetch_redirect.value) == 0
     assert int(dut.o_fetch_cached_retarget.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
 
 @cocotb.test()
@@ -3431,6 +3460,7 @@ async def test_collapsed_boundary_self_loop_pulses_cached_retarget(dut: Any) -> 
     assert int(dut.o_fetch_need_word1.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
     assert int(dut.o_fetch_redirect.value) == 0
+    assert int(dut.o_fetch_xret_retarget.value) == 0
 
 
 @cocotb.test()
@@ -4519,10 +4549,8 @@ async def test_cached_stall_clears_miss_detector_and_holds_cooldown(dut: Any) ->
 
 @cocotb.test()
 @cocotb.parametrize(collapsed=(False, True))
-async def test_cached_weak_line_end_return_protection_policy(
-    dut: Any, collapsed: bool
-) -> None:
-    """Cached weak line-end returns protect while idle; interior, miss-active, and strong realign."""
+async def test_cached_weak_return_protection_policy(dut: Any, collapsed: bool) -> None:
+    """Cached weak returns protect while idle (line-end and interior); miss-active and strong realign."""
     region = 0x80000000
     call_end = region + 24
     entry_end = call_end + 4  # offset 28 (line-end)
@@ -4581,8 +4609,16 @@ async def test_cached_weak_line_end_return_protection_policy(
     assert int(dut.pc_realign_allowed.value) == 0
     assert int(dut.o_fetch_need_word1.value) == 1
 
-    # Weak interior cached return with no active fetch waits: realigns.
+    # Weak interior cached return with no active fetch waits: also protects.
     await _redirect_fence(dut, call_int)
+    await _run_call_ret(call_int, ret_int, entry_int)
+    assert int(dut.pc_realign_allowed.value) == 0
+
+    # Weak interior cached return while fetch_miss_active_q=1: realigns.
+    await _drive_fetch_wait_and_redirect(
+        dut, call_int, wait_cycles=3, wait_pc=region + 0x100
+    )
+    assert int(dut.fetch_miss_active_q.value) == 1
     await _run_call_ret(call_int, ret_int, entry_int)
     assert int(dut.pc_realign_allowed.value) == 1
 
@@ -4600,6 +4636,114 @@ async def test_cached_weak_line_end_return_protection_policy(
     assert int(dut.fetch_miss_active_q.value) == 0
     await _run_call_ret(call_end, ret_end, entry_end)
     assert int(dut.pc_realign_allowed.value) == 1
+
+
+@cocotb.test()
+async def test_cross_tier_pd_call_redirect_protection_policy(dut: Any) -> None:
+    """Uncached-to-cached PD pure calls protect; same-tier pure PD calls realign."""
+    cached_src = 0x80000000
+    cached_tgt = cached_src + 28
+    uncached_src = BASE_PC
+    uncached_tgt = uncached_src + 28
+
+    async def _pd_redirect(
+        src: int,
+        tgt: int,
+        *,
+        ras_push: bool,
+        ras_pop: bool,
+        translation_active: bool = False,
+    ) -> None:
+        await _reset_dut(dut, boot_addr=src, enable_bp=True)
+        dut.i_fetch_translation_active.value = int(translation_active)
+        dut.i_pd_redirect.value = 1
+        dut.i_pd_redirect_target.value = tgt
+        dut.i_pd_redirect_ras_push.value = int(ras_push)
+        dut.i_pd_redirect_ras_pop.value = int(ras_pop)
+        dut.i_pd_redirect_ras_link.value = src + 4
+        await _step(dut)
+        dut.i_pd_redirect.value = 0
+        dut.i_pd_redirect_target.value = 0
+        dut.i_pd_redirect_ras_push.value = 0
+        dut.i_pd_redirect_ras_pop.value = 0
+        dut.i_pd_redirect_ras_link.value = 0
+        await _settle()
+        assert int(dut.o_pc.value) == tgt
+
+    # Cross-tier uncached -> cached pure PD call in bare mode: protects.
+    await _pd_redirect(uncached_src, cached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    # Under virtual-address translation, pure PD calls realign even when the
+    # truncated low bits fall in the bare cached range.
+    await _pd_redirect(
+        uncached_src,
+        cached_tgt,
+        ras_push=True,
+        ras_pop=False,
+        translation_active=True,
+    )
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Same-tier uncached -> uncached pure PD call: realigns.
+    await _pd_redirect(uncached_src, uncached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Same-tier cached -> cached pure PD call: realigns.
+    await _pd_redirect(cached_src, cached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Cross-tier cached -> uncached pure PD call: realigns.
+    await _pd_redirect(cached_src, uncached_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 1
+    assert int(dut.o_fetch_need_word1.value) == 0
+
+    # Non-call and push+pop PD redirects continue to protect.
+    await _pd_redirect(cached_src, cached_tgt, ras_push=False, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+    await _pd_redirect(cached_src, cached_tgt, ras_push=True, ras_pop=True)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+
+    # Bare-mode PD call redirect above PhysAddrBits whose truncated low bits
+    # lie in cached DDR still raises bare access faults on words 0 and 1,
+    # suppresses BTB prediction (f0_pred_en=0), and forwards a provider fault
+    # packet cleanly (no-fetch suppression is checked in test_if_fetch_provider).
+    high_tgt = (1 << 32) | cached_tgt
+    await _pd_redirect(uncached_src, high_tgt, ras_push=True, ras_pop=False)
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
+    assert int(dut.o_fetch_fault0.value) == 1
+    assert int(dut.o_fetch_fault0_page.value) == 0
+    assert int(dut.o_fetch_fault1.value) == 1
+    assert int(dut.f0_pred_en.value) == 0
+    await _step(dut)
+    _drive_window(
+        dut,
+        word0=NOP_INSTR,
+        word1=NOP_INSTR,
+        served_pc=high_tgt,
+        valid=1,
+        word1_ready=0,
+        fault0=1,
+        fault0_page=0,
+        fault1=1,
+        fault1_page=0,
+    )
+    await _settle()
+    s1 = _read_packet(dut, slot2=False)
+    s2 = _read_packet(dut, slot2=True)
+    assert s1["sel_nop"] is False
+    assert s1["program_counter"] == high_tgt
+    assert s1["fetch_fault"] is True
+    assert s1["fetch_fault_page"] is False
+    assert s1["btb_predicted_taken"] is False
+    assert s2["sel_nop"] is True
 
 
 @cocotb.test()

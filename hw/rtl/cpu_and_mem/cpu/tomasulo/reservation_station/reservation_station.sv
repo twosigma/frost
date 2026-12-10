@@ -51,6 +51,10 @@ module reservation_station #(
     // With PREISSUE_VALID_COFACTOR, export candidate ready vectors and entry
     // ROB tags so the LQ can match tags before selecting the ready winner.
     parameter bit PREISSUE_READY_EXPORT = 1'b0,
+    // Produce a one-hot lowest-index ready winner for issue selection and
+    // pre-issue candidate exports (for a PREISSUE_READY_ONEHOT consumer).
+    // Requires the generic single-issue selector.
+    parameter bit ONEHOT_INDEX_ISSUE = 1'b0,
     parameter bit DISPATCH_REPAIR_BYPASS = 1'b1,
     parameter bit ISSUE_REPAIR_BYPASS = 1'b1,
     // Route repair channels 1-3 to slot 1's saved allocation index and
@@ -144,6 +148,9 @@ module reservation_station #(
     // CAPTURE_PRIMARY_EFFECTIVE_OPERANDS, DUAL_ISSUE and
     // TRACK_INT_WRITEBACK_HINT. Both forms require HAS_SRC3 and FWD_WAKE off.
     parameter bit B2B_WAKEUP = 1'b0,
+    // Register admission with the producer packet using next cycle's guard.
+    // External lanes receive the producer's already-qualified register copies.
+    parameter bit B2B_REGISTER_ADMISSION = 1'b0,
     // With B2B_WAKEUP: read INT_RS's lanes from i_b2b_lane_valid and
     // i_b2b_lane_tag, register copies INT_RS exports (MEM_RS and MUL_RS).
     // Requires DUAL_ISSUE off.
@@ -161,6 +168,8 @@ module reservation_station #(
 ) (
     input logic i_clk,
     input logic i_rst_n,
+    input logic i_b2b_allow = 1'b1,
+    input logic i_b2b_allow_next = 1'b1,
 
     // =========================================================================
     // Dispatch Interface (from Dispatch Unit)
@@ -245,9 +254,11 @@ module reservation_station #(
     input  logic                 [                 riscv_pkg::FLEN-1:0] i_b2b_value_2 = '0,
     // B2B_EXTERNAL_LANES only: INT_RS's lanes, lane k at index k.
     input  logic                 [                                 1:0] i_b2b_lane_valid = '0,
+    input logic [1:0] i_b2b_lane_admitted = '0,
     input  logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_b2b_lane_tag = '0,
     // B2B_LANE_EXPORTS: copy c of the lanes at index c, lane k at index k.
     output logic [(B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1)-1:0][1:0] o_b2b_lane_valid,
+    output logic [(B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1)-1:0][1:0] o_b2b_lane_admitted,
     output logic [(B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1)-1:0][1:0]
                  [riscv_pkg::ReorderBufferTagWidth-1:0] o_b2b_lane_tag,
     output logic                                                        o_issue_writes_cdb_hint,
@@ -879,8 +890,27 @@ module reservation_station #(
       ((repair_slot1_target_q & {DEPTH{i_repair_valid_3}}) |
        (repair_slot2_target_q & {DEPTH{i_repair_valid_6}})) : '0;
 
+  // Dispatch condition
+  (* max_fanout = 32 *) logic dispatch_fire;
+  // Slot-2 dispatch fire condition. Slot-2 needs room for itself, considering
+  // whether slot-1 is also consuming a slot this cycle.
+  (* max_fanout = 32 *) logic dispatch_fire_2;
+
   // Issue selection
   logic [DEPTH-1:0] entry_ready;
+  logic [DEPTH-1:0] entry_ready_unranked;
+  // When ONEHOT_INDEX_ISSUE is set, mask out rows that have a lower-index
+  // ready row so entry_ready and each pre-issue candidate are one-hot.
+  (* keep = "true" *) logic [DEPTH-1:0] issue_index_mask[DEPTH];
+  for (genvar row = 0; row < DEPTH; row++) begin : gen_issue_index_row
+    for (genvar other = 0; other < DEPTH; other++) begin : gen_issue_index_other
+      assign issue_index_mask[row][other] = ONEHOT_INDEX_ISSUE && (other < row);
+    end
+  end
+  function automatic logic [DEPTH-1:0] select_lowest_ready(input logic [DEPTH-1:0] ready);
+    for (int row = 0; row < DEPTH; row++)
+      select_lowest_ready[row] = ready[row] && !(|(ready & issue_index_mask[row]));
+  endfunction
   logic [$clog2(DEPTH)-1:0] issue_idx;
   logic any_ready;
   logic issue_fire;
@@ -896,15 +926,11 @@ module reservation_station #(
   // issues; and stage2b's accept and flush terms.
   logic [3:0] issue2_b2b_sel;
   logic stage2b_accept_any;
+  logic b2b_lane_1_next_hint;
+  logic primary_issue_use_imm, primary_issue_hint, primary_issue_divide;
   logic stage2b_flush_any;
   logic stage2b_head_query_match;
   logic [(2**$clog2(DEPTH))-1:0] issue_sel_2_ohread;
-
-  // Dispatch condition
-  (* max_fanout = 32 *) logic dispatch_fire;
-  // Slot-2 dispatch fire condition. Slot-2 needs room for itself, considering
-  // whether slot-1 is also consuming a slot this cycle.
-  (* max_fanout = 32 *) logic dispatch_fire_2;
 
   // ===========================================================================
   // Payload storage: dispatch-only fields, read at issue
@@ -1534,6 +1560,74 @@ module reservation_station #(
       end
 `endif
 `endif
+  // Split tag compares into parallel lower and upper halves when
+  // PREPARE_ISSUE_CONTROLS is set, keeping the per-entry match bits so
+  // readiness choices and bypass selectors share shallow logic cones.
+  localparam int unsigned IssueTagLoBits =
+      (ReorderBufferTagWidth > 3) ? 3 : ReorderBufferTagWidth;
+  (* keep = "true" *) logic [DEPTH-1:0] src1_cdb0_match, src1_cdb1_match, src1_cdb_both;
+  (* keep = "true" *) logic [DEPTH-1:0] src2_cdb0_match, src2_cdb1_match, src2_cdb_both;
+  if (PREPARE_ISSUE_CONTROLS) begin : gen_issue_cdb_match
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
+      wire [ReorderBufferTagWidth-1:0] src1_tag =
+          ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[entry] : rs_src1_tag[entry];
+      wire [ReorderBufferTagWidth-1:0] src2_tag =
+          ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[entry] : rs_src2_tag[entry];
+      (* keep = "true" *) logic s1_c0_lo, s1_c0_hi, s1_c1_lo, s1_c1_hi;
+      (* keep = "true" *) logic s2_c0_lo, s2_c0_hi, s2_c1_lo, s2_c1_hi;
+      assign s1_c0_lo = (src1_tag[IssueTagLoBits-1:0] ==
+                         entry_cdb_tag[entry][IssueTagLoBits-1:0]);
+      assign s2_c0_lo = (src2_tag[IssueTagLoBits-1:0] ==
+                         entry_cdb_tag[entry][IssueTagLoBits-1:0]);
+      if (ReorderBufferTagWidth > IssueTagLoBits) begin : gen_hi
+        assign s1_c0_hi = !rs_src1_ready[entry] && !src1_cdb_pend[entry] &&
+            (src1_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+             entry_cdb_tag[entry][ReorderBufferTagWidth-1:IssueTagLoBits]);
+        assign s2_c0_hi = !rs_src2_ready[entry] && !src2_cdb_pend[entry] &&
+            (src2_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+             entry_cdb_tag[entry][ReorderBufferTagWidth-1:IssueTagLoBits]);
+      end else begin : gen_no_hi
+        assign s1_c0_hi = !rs_src1_ready[entry] && !src1_cdb_pend[entry];
+        assign s2_c0_hi = !rs_src2_ready[entry] && !src2_cdb_pend[entry];
+      end
+      if (LANE1_ISSUE_BYPASS) begin : gen_l1
+        assign s1_c1_lo = (src1_tag[IssueTagLoBits-1:0] ==
+                           entry_cdb_2_tag[entry][IssueTagLoBits-1:0]);
+        assign s2_c1_lo = (src2_tag[IssueTagLoBits-1:0] ==
+                           entry_cdb_2_tag[entry][IssueTagLoBits-1:0]);
+        if (ReorderBufferTagWidth > IssueTagLoBits) begin : gen_hi
+          assign s1_c1_hi = !rs_src1_ready[entry] && !src1_cdb_pend[entry] &&
+              (src1_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+               entry_cdb_2_tag[entry][ReorderBufferTagWidth-1:IssueTagLoBits]);
+          assign s2_c1_hi = !rs_src2_ready[entry] && !src2_cdb_pend[entry] &&
+              (src2_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+               entry_cdb_2_tag[entry][ReorderBufferTagWidth-1:IssueTagLoBits]);
+        end else begin : gen_no_hi
+          assign s1_c1_hi = !rs_src1_ready[entry] && !src1_cdb_pend[entry];
+          assign s2_c1_hi = !rs_src2_ready[entry] && !src2_cdb_pend[entry];
+        end
+      end else begin : gen_no_l1
+        assign s1_c1_lo = 1'b0;
+        assign s1_c1_hi = 1'b0;
+        assign s2_c1_lo = 1'b0;
+        assign s2_c1_hi = 1'b0;
+      end
+      assign src1_cdb0_match[entry] = s1_c0_lo && s1_c0_hi;
+      assign src1_cdb1_match[entry] = s1_c1_lo && s1_c1_hi;
+      assign src1_cdb_both[entry]   = (s1_c0_lo && s1_c0_hi) || (s1_c1_lo && s1_c1_hi);
+      assign src2_cdb0_match[entry] = s2_c0_lo && s2_c0_hi;
+      assign src2_cdb1_match[entry] = s2_c1_lo && s2_c1_hi;
+      assign src2_cdb_both[entry]   = (s2_c0_lo && s2_c0_hi) || (s2_c1_lo && s2_c1_hi);
+    end
+  end else begin : gen_no_issue_cdb_match
+    assign src1_cdb0_match = '0;
+    assign src1_cdb1_match = '0;
+    assign src1_cdb_both   = '0;
+    assign src2_cdb0_match = '0;
+    assign src2_cdb1_match = '0;
+    assign src2_cdb_both   = '0;
+  end
+
   // 3-bit selector encodes 0=none, 1..6=repair channel index.
   logic [2:0] src1_repair_sel[DEPTH];
   logic [2:0] src2_repair_sel[DEPTH];
@@ -1545,16 +1639,23 @@ module reservation_station #(
   // window, but the pending bit enforces the rule directly.
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
-      src1_cdb_bypass[i] = issue_cdb_valid && !rs_src1_ready[i] && !src1_cdb_pend[i] &&
-          (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_tag[i];
-      src2_cdb_bypass[i] = issue_cdb_valid && !rs_src2_ready[i] && !src2_cdb_pend[i] &&
-          (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_tag[i];
-      src1_cdb_bypass_l1[i] = LANE1_ISSUE_BYPASS && issue_cdb_2_valid && !rs_src1_ready[i] &&
-          !src1_cdb_pend[i] &&
-          (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_2_tag[i];
-      src2_cdb_bypass_l1[i] = LANE1_ISSUE_BYPASS && issue_cdb_2_valid && !rs_src2_ready[i] &&
-          !src2_cdb_pend[i] &&
-          (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_2_tag[i];
+      if (PREPARE_ISSUE_CONTROLS) begin
+        src1_cdb_bypass[i]    = issue_cdb_valid && src1_cdb0_match[i];
+        src2_cdb_bypass[i]    = issue_cdb_valid && src2_cdb0_match[i];
+        src1_cdb_bypass_l1[i] = LANE1_ISSUE_BYPASS && issue_cdb_2_valid && src1_cdb1_match[i];
+        src2_cdb_bypass_l1[i] = LANE1_ISSUE_BYPASS && issue_cdb_2_valid && src2_cdb1_match[i];
+      end else begin
+        src1_cdb_bypass[i] = issue_cdb_valid && !rs_src1_ready[i] && !src1_cdb_pend[i] &&
+            (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_tag[i];
+        src2_cdb_bypass[i] = issue_cdb_valid && !rs_src2_ready[i] && !src2_cdb_pend[i] &&
+            (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_tag[i];
+        src1_cdb_bypass_l1[i] = LANE1_ISSUE_BYPASS && issue_cdb_2_valid && !rs_src1_ready[i] &&
+            !src1_cdb_pend[i] &&
+            (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[i] : rs_src1_tag[i]) == entry_cdb_2_tag[i];
+        src2_cdb_bypass_l1[i] = LANE1_ISSUE_BYPASS && issue_cdb_2_valid && !rs_src2_ready[i] &&
+            !src2_cdb_pend[i] &&
+            (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[i] : rs_src2_tag[i]) == entry_cdb_2_tag[i];
+      end
       src1_repair_sel[i] = 3'd0;
       src2_repair_sel[i] = 3'd0;
       if (ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR && !rs_src1_ready[i]) begin
@@ -1725,41 +1826,165 @@ module reservation_station #(
   // copy per issue-tag bank, then B2B_LANE_EXPORTS copies for the stations
   // that read its lanes; those stations read the copies (B2B_EXTERNAL_LANES).
   // Keep the copies apart for fanout.
+  // INT port 1 with tracked hints and internal lanes. int_rs_writes_cdb is
+  // false only for conditional branches, which are branch class, and port 1
+  // selects only valid nonbranch rows. Its selected hint is therefore its
+  // winner's presence, and each lane-1 copy equals stage2b_valid.
+  // rs_int_equiv proves the row relation from reset rather than assuming it.
+  localparam bit Port1HintIsPresence = PREPARE_ISSUE_CONTROLS && DUAL_ISSUE &&
+      TRACK_INT_WRITEBACK_HINT && B2B_WAKEUP && !B2B_EXTERNAL_LANES;
+
   localparam int unsigned B2bCopies = ISSUE_CDB_TAG_BANKS + B2B_LANE_EXPORTS;
   (* keep = "true", equivalent_register_removal = "no" *)
   logic [B2bCopies-1:0] b2b_valid_bank_0, b2b_valid_bank_1;
   (* keep = "true", equivalent_register_removal = "no" *)
   logic [B2bCopies-1:0][ReorderBufferTagWidth-1:0] b2b_tag_bank_0, b2b_tag_bank_1;
+  (* keep = "true", equivalent_register_removal = "no" *)
+  logic [B2bCopies-1:0] b2b_admitted_bank_0, b2b_admitted_bank_1;
   for (genvar c = 0; c < (B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1); c++) begin : gen_b2b_export
     if (c < B2B_LANE_EXPORTS) begin : gen_copy
       assign o_b2b_lane_valid[c] = {
         b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
+      };
+      assign o_b2b_lane_admitted[c] = {
+        b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
+        b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
       assign o_b2b_lane_tag[c] = {
         b2b_tag_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_tag_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
     end else begin : gen_none
       assign o_b2b_lane_valid[c] = '0;
+      assign o_b2b_lane_admitted[c] = '0;
       assign o_b2b_lane_tag[c] = '0;
     end
   end
-  logic [DEPTH-1:0] src1_b2b_0, src1_b2b_1, src2_b2b_0, src2_b2b_1;
+  // Admission is a separate copy of the producer validity. Qualifying its
+  // next value at the edge preserves the current guard's exact cycle while
+  // keeping that guard out of the consumer selection cone. Raw exports keep
+  // their original meaning for producer observation and operand capture.
+  if (B2B_WAKEUP && B2B_REGISTER_ADMISSION) begin : gen_b2b_registered_admission
+    if (B2B_EXTERNAL_LANES) begin : gen_external
+      assign b2b_admitted_bank_0 = {B2bCopies{i_b2b_lane_admitted[0]}};
+      assign b2b_admitted_bank_1 = {B2bCopies{i_b2b_lane_admitted[1]}};
+    end else begin : gen_internal
+      for (genvar bank = 0; bank < B2bCopies; bank++) begin : gen_bank
+        always_ff @(posedge i_clk) begin
+          if (!i_rst_n || stage2_should_flush) b2b_admitted_bank_0[bank] <= 1'b0;
+          else b2b_admitted_bank_0[bank] <= i_b2b_allow_next &&
+              (issue_fire ? (TRACK_INT_WRITEBACK_HINT && primary_issue_hint) :
+               (!stage2_accept && b2b_valid_bank_0[bank]));
+          if (Port1HintIsPresence) begin
+            if (!i_rst_n) b2b_admitted_bank_1[bank] <= 1'b0;
+            else b2b_admitted_bank_1[bank] <= i_b2b_allow_next && !stage2b_flush_any &&
+                ((i_fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
+                 (!i_fu_ready_2 && b2b_valid_bank_1[bank]));
+          end else begin
+            if (!i_rst_n || stage2b_flush_any) b2b_admitted_bank_1[bank] <= 1'b0;
+            else b2b_admitted_bank_1[bank] <= i_b2b_allow_next &&
+                (issue_fire_2 ? (TRACK_INT_WRITEBACK_HINT &&
+                 b2b_lane_1_next_hint) :
+                 (!stage2b_accept_any && b2b_valid_bank_1[bank]));
+          end
+        end
+      end
+`ifndef SYNTHESIS
+      logic allow_reference_q;
+      logic admission_initialized = 1'b0;
+      always_ff @(posedge i_clk) begin
+        allow_reference_q <= i_b2b_allow_next;
+        if (!i_rst_n) admission_initialized <= 1'b1;
+      end
+      always @(posedge i_clk) begin
+        if (admission_initialized && i_rst_n) begin
+          p_b2b_admission_0 : assert (b2b_admitted_bank_0 ==
+              (b2b_valid_bank_0 & {B2bCopies{allow_reference_q}}));
+          p_b2b_admission_1 : assert (b2b_admitted_bank_1 ==
+              (b2b_valid_bank_1 & {B2bCopies{allow_reference_q}}));
+`ifdef FORMAL
+          c_b2b_admission_closed : cover (|b2b_valid_bank_0 && !allow_reference_q);
+          c_b2b_admission_reopen : cover ($past(!allow_reference_q && |b2b_valid_bank_0) &&
+              allow_reference_q && |b2b_admitted_bank_0);
+          c_b2b_admission_lane1 : cover (|b2b_admitted_bank_1 && $past(issue_fire_2));
+`endif
+        end
+      end
+`endif
+    end
+  end else begin : gen_b2b_combinational_admission
+    assign b2b_admitted_bank_0 = b2b_valid_bank_0 & {B2bCopies{i_b2b_allow}};
+    assign b2b_admitted_bank_1 = b2b_valid_bank_1 & {B2bCopies{i_b2b_allow}};
+  end
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
+      b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0];
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
+      b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0];
+  (* keep = "true" *) logic [DEPTH-1:0] src1_b2b_0, src1_b2b_1, src2_b2b_0, src2_b2b_1;
+  (* keep = "true" *) logic [DEPTH-1:0] src1_b2b_or_ready, src2_b2b_or_ready;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_b2b_match
     localparam int unsigned Bank = entry * ISSUE_CDB_TAG_BANKS / DEPTH;
     wire [ReorderBufferTagWidth-1:0] src1_tag =
         ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[entry] : rs_src1_tag[entry];
     wire [ReorderBufferTagWidth-1:0] src2_tag =
         ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[entry] : rs_src2_tag[entry];
-    wire src1_open = B2B_WAKEUP && !rs_src1_ready[entry] && !src1_cdb_pend[entry];
-    wire src2_open = B2B_WAKEUP && !rs_src2_ready[entry] && !src2_cdb_pend[entry];
-    assign src1_b2b_0[entry] = src1_open && b2b_valid_bank_0[Bank] &&
-        src1_tag == b2b_tag_bank_0[Bank];
-    assign src1_b2b_1[entry] = src1_open && b2b_valid_bank_1[Bank] &&
-        src1_tag == b2b_tag_bank_1[Bank];
-    assign src2_b2b_0[entry] = src2_open && b2b_valid_bank_0[Bank] &&
-        src2_tag == b2b_tag_bank_0[Bank];
-    assign src2_b2b_1[entry] = src2_open && b2b_valid_bank_1[Bank] &&
-        src2_tag == b2b_tag_bank_1[Bank];
+    if (B2B_WAKEUP && PREPARE_ISSUE_CONTROLS) begin : gen_split_b2b
+      (* keep = "true" *) logic s1_b0_lo, s1_b0_hi, s1_b1_lo, s1_b1_hi;
+      (* keep = "true" *) logic s2_b0_lo, s2_b0_hi, s2_b1_lo, s2_b1_hi;
+      assign s1_b0_lo = (src1_tag[IssueTagLoBits-1:0] ==
+                         b2b_tag_bank_0[Bank][IssueTagLoBits-1:0]);
+      assign s1_b1_lo = (src1_tag[IssueTagLoBits-1:0] ==
+                         b2b_tag_bank_1[Bank][IssueTagLoBits-1:0]);
+      assign s2_b0_lo = (src2_tag[IssueTagLoBits-1:0] ==
+                         b2b_tag_bank_0[Bank][IssueTagLoBits-1:0]);
+      assign s2_b1_lo = (src2_tag[IssueTagLoBits-1:0] ==
+                         b2b_tag_bank_1[Bank][IssueTagLoBits-1:0]);
+      if (ReorderBufferTagWidth > IssueTagLoBits) begin : gen_hi
+        assign s1_b0_hi = b2b_match_valid_0[Bank] &&
+            (src1_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+             b2b_tag_bank_0[Bank][ReorderBufferTagWidth-1:IssueTagLoBits]);
+        assign s1_b1_hi = b2b_match_valid_1[Bank] &&
+            (src1_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+             b2b_tag_bank_1[Bank][ReorderBufferTagWidth-1:IssueTagLoBits]);
+        assign s2_b0_hi = b2b_match_valid_0[Bank] &&
+            (src2_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+             b2b_tag_bank_0[Bank][ReorderBufferTagWidth-1:IssueTagLoBits]);
+        assign s2_b1_hi = b2b_match_valid_1[Bank] &&
+            (src2_tag[ReorderBufferTagWidth-1:IssueTagLoBits] ==
+             b2b_tag_bank_1[Bank][ReorderBufferTagWidth-1:IssueTagLoBits]);
+      end else begin : gen_no_hi
+        assign s1_b0_hi = b2b_match_valid_0[Bank];
+        assign s1_b1_hi = b2b_match_valid_1[Bank];
+        assign s2_b0_hi = b2b_match_valid_0[Bank];
+        assign s2_b1_hi = b2b_match_valid_1[Bank];
+      end
+      assign src1_b2b_0[entry] = !rs_src1_ready[entry] && !src1_cdb_pend[entry] &&
+          s1_b0_lo && s1_b0_hi;
+      assign src1_b2b_1[entry] = !rs_src1_ready[entry] && !src1_cdb_pend[entry] &&
+          s1_b1_lo && s1_b1_hi;
+      assign src2_b2b_0[entry] = !rs_src2_ready[entry] && !src2_cdb_pend[entry] &&
+          s2_b0_lo && s2_b0_hi;
+      assign src2_b2b_1[entry] = !rs_src2_ready[entry] && !src2_cdb_pend[entry] &&
+          s2_b1_lo && s2_b1_hi;
+      assign src1_b2b_or_ready[entry] = rs_src1_ready[entry] ||
+          (!src1_cdb_pend[entry] && ((s1_b0_lo && s1_b0_hi) || (s1_b1_lo && s1_b1_hi)));
+      assign src2_b2b_or_ready[entry] = rs_src2_ready[entry] ||
+          (!src2_cdb_pend[entry] && ((s2_b0_lo && s2_b0_hi) || (s2_b1_lo && s2_b1_hi)));
+    end else begin : gen_direct_b2b
+      wire src1_open = B2B_WAKEUP && !rs_src1_ready[entry] && !src1_cdb_pend[entry];
+      wire src2_open = B2B_WAKEUP && !rs_src2_ready[entry] && !src2_cdb_pend[entry];
+      assign src1_b2b_0[entry] = src1_open && b2b_match_valid_0[Bank] &&
+          src1_tag == b2b_tag_bank_0[Bank];
+      assign src1_b2b_1[entry] = src1_open && b2b_match_valid_1[Bank] &&
+          src1_tag == b2b_tag_bank_1[Bank];
+      assign src2_b2b_0[entry] = src2_open && b2b_match_valid_0[Bank] &&
+          src2_tag == b2b_tag_bank_0[Bank];
+      assign src2_b2b_1[entry] = src2_open && b2b_match_valid_1[Bank] &&
+          src2_tag == b2b_tag_bank_1[Bank];
+      assign src1_b2b_or_ready[entry] = rs_src1_ready[entry] ||
+          src1_b2b_0[entry] || src1_b2b_1[entry];
+      assign src2_b2b_or_ready[entry] = rs_src2_ready[entry] ||
+          src2_b2b_0[entry] || src2_b2b_1[entry];
+    end
   end
 
   // --- Divide gate (DIVIDE_ISSUE_GATE) ---
@@ -1787,7 +2012,7 @@ module reservation_station #(
           src2_fwd_wake[i] || (src2_repair_sel[i] != 3'd0)) &&
           (rs_src3_ready[i] || src3_cdb_bypass[i] || src3_cdb_bypass_l1[i] ||
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
-      entry_ready[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
+      entry_ready_unranked[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
           (rs_src1_ready[i] || src1_cdb_bypass[i] || src1_cdb_bypass_l1[i] ||
            src1_fwd_wake[i] || src1_b2b_0[i] || src1_b2b_1[i] || (src1_repair_sel[i] != 3'd0))
       && (rs_src2_ready[i] || src2_cdb_bypass[i] || src2_cdb_bypass_l1[i] ||
@@ -1796,6 +2021,8 @@ module reservation_station #(
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
     end
   end
+
+  assign entry_ready = select_lowest_ready(entry_ready_unranked);
 
   // Prepare readiness for both CDB validity bits before choosing a payload:
   // issue_ready_choice for port 1, and issue_ready_choice_b2b, which also
@@ -1809,32 +2036,28 @@ module reservation_station #(
       localparam bit Valid1 = (valids & 2) != 0;
       for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_ready
         wire base = rs_valid[entry] && !(rs_is_divide[entry] && divide_blocked);
-        wire src1_ok = rs_src1_ready[entry] || (src1_repair_sel[entry] != 3'd0) ||
-            (Valid0 && !rs_src1_ready[entry] && !src1_cdb_pend[entry] &&
-             (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[entry] : rs_src1_tag[entry]) ==
-                 entry_cdb_tag[entry]) ||
-            (LANE1_ISSUE_BYPASS && Valid1 &&
-             !rs_src1_ready[entry] && !src1_cdb_pend[entry] &&
-             (ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[entry] : rs_src1_tag[entry]) ==
-                 entry_cdb_2_tag[entry]);
-        wire src2_ok = rs_src2_ready[entry] || (src2_repair_sel[entry] != 3'd0) ||
-            (Valid0 && !rs_src2_ready[entry] && !src2_cdb_pend[entry] &&
-             (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[entry] : rs_src2_tag[entry]) ==
-                 entry_cdb_tag[entry]) ||
-            (LANE1_ISSUE_BYPASS && Valid1 &&
-             !rs_src2_ready[entry] && !src2_cdb_pend[entry] &&
-             (ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[entry] : rs_src2_tag[entry]) ==
-                 entry_cdb_2_tag[entry]);
-        wire src3_ok = rs_src3_ready[entry] || (src3_repair_sel[entry] != 3'd0) ||
-            (HAS_SRC3 && Valid0 && !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
+        wire src1_cdb_v = (Valid0 && Valid1) ? src1_cdb_both[entry] :
+            Valid0 ? src1_cdb0_match[entry] :
+            Valid1 ? src1_cdb1_match[entry] : 1'b0;
+        wire src2_cdb_v = (Valid0 && Valid1) ? src2_cdb_both[entry] :
+            Valid0 ? src2_cdb0_match[entry] :
+            Valid1 ? src2_cdb1_match[entry] : 1'b0;
+        wire src1_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
+            (src1_repair_sel[entry] != 3'd0);
+        wire src2_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
+            (src2_repair_sel[entry] != 3'd0);
+        wire src3_ok = !HAS_SRC3 || rs_src3_ready[entry] || (src3_repair_sel[entry] != 3'd0) ||
+            (Valid0 && !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
              rs_src3_tag[entry] == entry_cdb_tag[entry]) ||
-            (HAS_SRC3 && LANE1_ISSUE_BYPASS && Valid1 &&
+            (LANE1_ISSUE_BYPASS && Valid1 &&
              !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
              rs_src3_tag[entry] == entry_cdb_2_tag[entry]);
-        assign issue_ready_choice[valids][entry] = base && src1_ok && src2_ok && src3_ok;
+        assign issue_ready_choice[valids][entry] = base &&
+            (rs_src1_ready[entry] || src1_rep || src1_cdb_v) &&
+            (rs_src2_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
         assign issue_ready_choice_b2b[valids][entry] = base &&
-            (src1_ok || src1_b2b_0[entry] || src1_b2b_1[entry]) &&
-            (src2_ok || src2_b2b_0[entry] || src2_b2b_1[entry]) && src3_ok;
+            (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
+            (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
       end
     end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
@@ -1870,13 +2093,17 @@ module reservation_station #(
   // With CAPTURE_PRIMARY_EFFECTIVE_OPERANDS, issue_idx comes from the grouped
   // select below, which equals this scan for every ready vector.
   logic [$clog2(DEPTH)-1:0] issue_idx_scan;
+  logic any_ready_scan;
   always_comb begin
     issue_idx_scan = '0;
-    any_ready = 1'b0;
+    any_ready_scan = 1'b0;
     for (int i = 0; i < DEPTH; i++) begin
-      if (entry_ready[i] && !any_ready) begin
+      if (ONEHOT_INDEX_ISSUE) begin
+        issue_idx_scan |= $clog2(DEPTH)'(i) & {$clog2(DEPTH){entry_ready[i]}};
+        any_ready_scan |= entry_ready[i];
+      end else if (entry_ready[i] && !any_ready_scan) begin
         issue_idx_scan = $clog2(DEPTH)'(i);
-        any_ready = 1'b1;
+        any_ready_scan = 1'b1;
       end
     end
   end
@@ -1889,8 +2116,8 @@ module reservation_station #(
   // B2B_WAKEUP: the primary winner's sources woken by lane 0 or lane 1.
   logic issue_src1_b2b_0, issue_src1_b2b_1, issue_src2_b2b_0, issue_src2_b2b_1;
   logic [ReorderBufferTagWidth-1:0] primary_issue_tag;
-  logic primary_issue_use_imm, primary_issue_hint, primary_issue_divide;
   logic [FLEN-1:0] issue_src1_resident, issue_src2_resident;
+  logic [FLEN-1:0] issue_src1_final, issue_src2_final;
   logic [FLEN-1:0] src1_resident[DEPTH];
   logic [FLEN-1:0] src2_resident[DEPTH];
   always_comb begin
@@ -1905,100 +2132,333 @@ module reservation_station #(
     localparam int unsigned NumGroups = (DEPTH + 3) / 4;
     localparam int unsigned GroupIdxWidth = (NumGroups > 1) ? $clog2(NumGroups) : 1;
     localparam int unsigned NumGroupSlots = 1 << GroupIdxWidth;
+    localparam int unsigned HalfFlen = FLEN / 2;
     logic [3:0] group_ready[NumGroupSlots];
-    // Keep group selection independent of the combined index for timing.
+    // Keep group selection independent of the combined index.
     (* keep = "true" *) logic [NumGroupSlots-1:0] group_any;
     (* keep = "true" *) logic [1:0] group_pick[NumGroupSlots];
     (* keep = "true" *) logic [GroupIdxWidth-1:0] group_idx;
     // Preserve per-group results for the second selection step.
     (* keep = "true" *) logic [FLEN-1:0] group_src1_resident[NumGroupSlots];
     (* keep = "true" *) logic [FLEN-1:0] group_src2_resident[NumGroupSlots];
-    (* keep = "true" *) logic [3:0] group_bypass[NumGroupSlots];
-    (* keep = "true" *) logic [3:0] group_b2b[NumGroupSlots];
     (* keep = "true" *) logic [ReorderBufferTagWidth+2:0] group_metadata[NumGroupSlots];
     assign payload_group_idx = PayloadGroupIdxWidth'(group_idx);
     for (genvar g = 0; g < int'(PayloadGroups); g++) begin : gen_payload_pick
       assign payload_group_pick[g] = group_pick[g];
     end
-    for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_pick
-      if (PREPARE_ISSUE_CONTROLS) begin : gen_valid_choices
-        (* keep = "true" *) logic [1:0] pick_choice[4];
-        for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
+    for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_ready
+      for (genvar j = 0; j < 4; j++) begin : gen_entry
+        if (4 * g + j < DEPTH) assign group_ready[g][j] = entry_ready[4*g+j];
+        else assign group_ready[g][j] = 1'b0;
+      end
+    end
+
+    if (PREPARE_ISSUE_CONTROLS) begin : gen_prepared_group_select
+      // Pre-select per-group picks, winning group index, and B2B/CDB source
+      // selects for each of the four CDB-valid combinations in parallel, then
+      // choose once on issue_valid_case. Separate select copies drive lower and
+      // upper operand halves so resident and payload muxes do not share fanout.
+      (* keep = "true" *) logic [NumGroupSlots*2-1:0] pick_choice[4];
+      (* keep = "true" *) logic [NumGroupSlots-1:0] group_any_choice[4];
+      (* keep = "true" *) logic [GroupIdxWidth-1:0] group_idx_choice[4];
+      (* keep = "true" *) logic [3:0] any_ready_choice;
+      (* keep = "true" *) logic [NumGroupSlots*4-1:0] group_b2b_choice[4];
+      (* keep = "true" *) logic [NumGroupSlots*4-1:0] group_bypass_choice[4];
+      (* keep = "true" *) logic [3:0] win_b2b_choice[4];
+      (* keep = "true" *) logic [3:0] win_bypass_choice[4];
+      (* keep = "true", dont_touch = "true" *) logic [1:0] group_pick_src1_lo[NumGroupSlots];
+      (* keep = "true", dont_touch = "true" *) logic [1:0] group_pick_src1_hi[NumGroupSlots];
+      (* keep = "true", dont_touch = "true" *) logic [1:0] group_pick_src2_lo[NumGroupSlots];
+      (* keep = "true", dont_touch = "true" *) logic [1:0] group_pick_src2_hi[NumGroupSlots];
+      (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src1_lo;
+      (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src1_hi;
+      (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_lo;
+      (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_hi;
+      (* keep = "true", dont_touch = "true" *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
+      (* keep = "true", dont_touch = "true" *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
+      (* keep = "true" *) logic [FLEN-1:0] issue_src1_non_b2b;
+      (* keep = "true" *) logic [FLEN-1:0] issue_src2_non_b2b;
+
+      for (genvar valids = 0; valids < 4; valids++) begin : gen_case
+        localparam bit Valid0 = (valids & 1) != 0;
+        localparam bit Valid1 = (valids & 2) != 0;
+        for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group
           logic [3:0] ready_bits;
-          for (genvar entry = 0; entry < 4; entry++) begin : gen_entry
-            if (4 * g + entry < DEPTH)
-              assign ready_bits[entry] = issue_ready_choice_b2b[valids][4*g+entry];
-            else assign ready_bits[entry] = 1'b0;
+          logic [3:0] g_s1_b0, g_s1_b1, g_s2_b0, g_s2_b1;
+          logic [3:0] g_s1_c0, g_s1_c1, g_s2_c0, g_s2_c1;
+          for (genvar j = 0; j < 4; j++) begin : gen_entry
+            if (4 * g + j < DEPTH) begin : gen_in_range
+              assign ready_bits[j] = issue_ready_choice_b2b[valids][4*g+j];
+              assign g_s1_b0[j] = src1_b2b_0[4*g+j];
+              assign g_s1_b1[j] = src1_b2b_1[4*g+j];
+              assign g_s2_b0[j] = src2_b2b_0[4*g+j];
+              assign g_s2_b1[j] = src2_b2b_1[4*g+j];
+              assign g_s1_c0[j] = Valid0 ? src1_cdb0_match[4*g+j] : 1'b0;
+              assign g_s1_c1[j] = (LANE1_ISSUE_BYPASS && Valid1) ? src1_cdb1_match[4*g+j] : 1'b0;
+              assign g_s2_c0[j] = Valid0 ? src2_cdb0_match[4*g+j] : 1'b0;
+              assign g_s2_c1[j] = (LANE1_ISSUE_BYPASS && Valid1) ? src2_cdb1_match[4*g+j] : 1'b0;
+            end else begin : gen_pad
+              assign ready_bits[j] = 1'b0;
+              assign g_s1_b0[j] = 1'b0;
+              assign g_s1_b1[j] = 1'b0;
+              assign g_s2_b0[j] = 1'b0;
+              assign g_s2_b1[j] = 1'b0;
+              assign g_s1_c0[j] = 1'b0;
+              assign g_s1_c1[j] = 1'b0;
+              assign g_s2_c0[j] = 1'b0;
+              assign g_s2_c1[j] = 1'b0;
+            end
           end
-          assign pick_choice[valids] = ready_bits[0] ? 2'd0 : ready_bits[1] ? 2'd1 :
+          wire [1:0] g_pick = ready_bits[0] ? 2'd0 : ready_bits[1] ? 2'd1 :
               ready_bits[2] ? 2'd2 : ready_bits[3] ? 2'd3 : 2'd0;
+          assign pick_choice[valids][2*g+:2] = g_pick;
+          assign group_any_choice[valids][g] = |ready_bits;
+          assign group_b2b_choice[valids][4*g+:4] = {
+            g_s2_b1[pick_choice[valids][2*g+:2]],
+            g_s2_b0[pick_choice[valids][2*g+:2]],
+            g_s1_b1[pick_choice[valids][2*g+:2]],
+            g_s1_b0[pick_choice[valids][2*g+:2]]
+          };
+          assign group_bypass_choice[valids][4*g+:4] = {
+            g_s2_c1[pick_choice[valids][2*g+:2]],
+            g_s2_c0[pick_choice[valids][2*g+:2]],
+            g_s1_c1[pick_choice[valids][2*g+:2]],
+            g_s1_c0[pick_choice[valids][2*g+:2]]
+          };
         end
-        assign group_pick[g] = pick_choice[issue_valid_case];
-      end else begin : gen_direct
+        assign any_ready_choice[valids] = |group_any_choice[valids];
+        always_comb begin
+          group_idx_choice[valids] = '0;
+          for (int g = int'(NumGroupSlots) - 1; g >= 0; g--) begin
+            if (group_any_choice[valids][g]) group_idx_choice[valids] = GroupIdxWidth'(g);
+          end
+          win_b2b_choice[valids] = '0;
+          win_bypass_choice[valids] = '0;
+          for (int g = 0; g < int'(NumGroupSlots); g++) begin
+            if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
+              win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
+              win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
+            end
+          end
+        end
+      end
+
+      assign group_any = issue_valid_case[1] ?
+          (issue_valid_case[0] ? group_any_choice[3] : group_any_choice[2]) :
+          (issue_valid_case[0] ? group_any_choice[1] : group_any_choice[0]);
+      assign group_idx = issue_valid_case[1] ?
+          (issue_valid_case[0] ? group_idx_choice[3] : group_idx_choice[2]) :
+          (issue_valid_case[0] ? group_idx_choice[1] : group_idx_choice[0]);
+      assign group_idx_src1_lo = issue_valid_case[1] ?
+          (issue_valid_case[0] ? group_idx_choice[3] : group_idx_choice[2]) :
+          (issue_valid_case[0] ? group_idx_choice[1] : group_idx_choice[0]);
+      assign group_idx_src1_hi = issue_valid_case[1] ?
+          (issue_valid_case[0] ? group_idx_choice[3] : group_idx_choice[2]) :
+          (issue_valid_case[0] ? group_idx_choice[1] : group_idx_choice[0]);
+      assign group_idx_src2_lo = issue_valid_case[1] ?
+          (issue_valid_case[0] ? group_idx_choice[3] : group_idx_choice[2]) :
+          (issue_valid_case[0] ? group_idx_choice[1] : group_idx_choice[0]);
+      assign group_idx_src2_hi = issue_valid_case[1] ?
+          (issue_valid_case[0] ? group_idx_choice[3] : group_idx_choice[2]) :
+          (issue_valid_case[0] ? group_idx_choice[1] : group_idx_choice[0]);
+      assign any_ready = any_ready_choice[issue_valid_case];
+      assign issue_b2b_lo = issue_valid_case[1] ?
+          (issue_valid_case[0] ? win_b2b_choice[3] : win_b2b_choice[2]) :
+          (issue_valid_case[0] ? win_b2b_choice[1] : win_b2b_choice[0]);
+      assign issue_b2b_hi = issue_valid_case[1] ?
+          (issue_valid_case[0] ? win_b2b_choice[3] : win_b2b_choice[2]) :
+          (issue_valid_case[0] ? win_b2b_choice[1] : win_b2b_choice[0]);
+      assign issue_bypass_lo = issue_valid_case[1] ?
+          (issue_valid_case[0] ? win_bypass_choice[3] : win_bypass_choice[2]) :
+          (issue_valid_case[0] ? win_bypass_choice[1] : win_bypass_choice[0]);
+      assign issue_bypass_hi = issue_valid_case[1] ?
+          (issue_valid_case[0] ? win_bypass_choice[3] : win_bypass_choice[2]) :
+          (issue_valid_case[0] ? win_bypass_choice[1] : win_bypass_choice[0]);
+
+      for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_pick
+        wire [1:0] pick_0 = pick_choice[0][2*g+:2];
+        wire [1:0] pick_1 = pick_choice[1][2*g+:2];
+        wire [1:0] pick_2 = pick_choice[2][2*g+:2];
+        wire [1:0] pick_3 = pick_choice[3][2*g+:2];
+        assign group_pick[g] = issue_valid_case[1] ?
+            (issue_valid_case[0] ? pick_3 : pick_2) :
+            (issue_valid_case[0] ? pick_1 : pick_0);
+        assign group_pick_src1_lo[g] = issue_valid_case[1] ?
+            (issue_valid_case[0] ? pick_3 : pick_2) :
+            (issue_valid_case[0] ? pick_1 : pick_0);
+        assign group_pick_src1_hi[g] = issue_valid_case[1] ?
+            (issue_valid_case[0] ? pick_3 : pick_2) :
+            (issue_valid_case[0] ? pick_1 : pick_0);
+        assign group_pick_src2_lo[g] = issue_valid_case[1] ?
+            (issue_valid_case[0] ? pick_3 : pick_2) :
+            (issue_valid_case[0] ? pick_1 : pick_0);
+        assign group_pick_src2_hi[g] = issue_valid_case[1] ?
+            (issue_valid_case[0] ? pick_3 : pick_2) :
+            (issue_valid_case[0] ? pick_1 : pick_0);
+`ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
+        always_comb begin
+          assert (group_pick[g] ==
+              (group_ready[g][0] ? 2'd0 : group_ready[g][1] ? 2'd1 :
+               group_ready[g][2] ? 2'd2 : group_ready[g][3] ? 2'd3 : 2'd0));
+        end
+`endif
+        always_comb begin
+          group_metadata[g] = '0;
+          group_src1_resident[g] = '0;
+          group_src2_resident[g] = '0;
+          for (int j = 0; j < 4; j++) begin
+            if (((4 * g + j) < int'(DEPTH)) && (group_pick[g] == 2'(j))) begin
+              group_metadata[g] = {
+                rs_rob_tag[4*g+j], rs_use_imm[4*g+j], rs_writes_cdb_hint[4*g+j],
+                rs_is_divide[4*g+j]
+              };
+            end
+            if (((4 * g + j) < int'(DEPTH)) && (group_pick_src1_lo[g] == 2'(j))) begin
+              group_src1_resident[g][HalfFlen-1:0] = src1_resident[4*g+j][HalfFlen-1:0];
+            end
+            if (((4 * g + j) < int'(DEPTH)) && (group_pick_src1_hi[g] == 2'(j))) begin
+              group_src1_resident[g][FLEN-1:HalfFlen] = src1_resident[4*g+j][FLEN-1:HalfFlen];
+            end
+            if (((4 * g + j) < int'(DEPTH)) && (group_pick_src2_lo[g] == 2'(j))) begin
+              group_src2_resident[g][HalfFlen-1:0] = src2_resident[4*g+j][HalfFlen-1:0];
+            end
+            if (((4 * g + j) < int'(DEPTH)) && (group_pick_src2_hi[g] == 2'(j))) begin
+              group_src2_resident[g][FLEN-1:HalfFlen] = src2_resident[4*g+j][FLEN-1:HalfFlen];
+            end
+          end
+        end
+      end
+
+      always_comb begin
+        issue_src1_resident = '0;
+        issue_src2_resident = '0;
+        for (int g = 0; g < int'(NumGroupSlots); g++) begin
+          if (group_idx_src1_lo == GroupIdxWidth'(g))
+            issue_src1_resident[HalfFlen-1:0] = group_src1_resident[g][HalfFlen-1:0];
+          if (group_idx_src1_hi == GroupIdxWidth'(g))
+            issue_src1_resident[FLEN-1:HalfFlen] = group_src1_resident[g][FLEN-1:HalfFlen];
+          if (group_idx_src2_lo == GroupIdxWidth'(g))
+            issue_src2_resident[HalfFlen-1:0] = group_src2_resident[g][HalfFlen-1:0];
+          if (group_idx_src2_hi == GroupIdxWidth'(g))
+            issue_src2_resident[FLEN-1:HalfFlen] = group_src2_resident[g][FLEN-1:HalfFlen];
+        end
+      end
+      assign {issue_src2_bypass_l1, issue_src2_bypass, issue_src1_bypass_l1, issue_src1_bypass} =
+          issue_bypass_lo;
+      assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} =
+          issue_b2b_lo;
+
+      // Resolve resident/CDB values first, then apply the back-to-back ALU
+      // result at the final mux stage.
+      assign issue_src1_non_b2b[HalfFlen-1:0] =
+          (issue_src1_resident[HalfFlen-1:0] &
+           {HalfFlen{!issue_bypass_lo[0] && !issue_bypass_lo[1]}}) |
+          (i_cdb.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[0]}}) |
+          (i_cdb_2.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[1]}});
+      assign issue_src1_non_b2b[FLEN-1:HalfFlen] =
+          (issue_src1_resident[FLEN-1:HalfFlen] &
+           {(FLEN - HalfFlen){!issue_bypass_hi[0] && !issue_bypass_hi[1]}}) |
+          (i_cdb.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[0]}}) |
+          (i_cdb_2.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[1]}});
+      assign issue_src2_non_b2b[HalfFlen-1:0] =
+          (issue_src2_resident[HalfFlen-1:0] &
+           {HalfFlen{!issue_bypass_lo[2] && !issue_bypass_lo[3]}}) |
+          (i_cdb.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[2]}}) |
+          (i_cdb_2.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[3]}});
+      assign issue_src2_non_b2b[FLEN-1:HalfFlen] =
+          (issue_src2_resident[FLEN-1:HalfFlen] &
+           {(FLEN - HalfFlen){!issue_bypass_hi[2] && !issue_bypass_hi[3]}}) |
+          (i_cdb.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[2]}}) |
+          (i_cdb_2.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[3]}});
+      assign issue_src1_final[HalfFlen-1:0] =
+          issue_b2b_lo[0] ? i_b2b_value[HalfFlen-1:0] :
+          issue_b2b_lo[1] ? i_b2b_value_2[HalfFlen-1:0] : issue_src1_non_b2b[HalfFlen-1:0];
+      assign issue_src1_final[FLEN-1:HalfFlen] =
+          issue_b2b_hi[0] ? i_b2b_value[FLEN-1:HalfFlen] :
+          issue_b2b_hi[1] ? i_b2b_value_2[FLEN-1:HalfFlen] : issue_src1_non_b2b[FLEN-1:HalfFlen];
+      assign issue_src2_final[HalfFlen-1:0] =
+          issue_b2b_lo[2] ? i_b2b_value[HalfFlen-1:0] :
+          issue_b2b_lo[3] ? i_b2b_value_2[HalfFlen-1:0] : issue_src2_non_b2b[HalfFlen-1:0];
+      assign issue_src2_final[FLEN-1:HalfFlen] =
+          issue_b2b_hi[2] ? i_b2b_value[FLEN-1:HalfFlen] :
+          issue_b2b_hi[3] ? i_b2b_value_2[FLEN-1:HalfFlen] : issue_src2_non_b2b[FLEN-1:HalfFlen];
+    end else begin : gen_direct_group_select
+      (* keep = "true" *) logic [3:0] group_bypass[NumGroupSlots];
+      (* keep = "true" *) logic [3:0] group_b2b[NumGroupSlots];
+      (* keep = "true" *) logic src1_bypass, src1_bypass_l1, src2_bypass, src2_bypass_l1;
+      assign any_ready = any_ready_scan;
+      for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_pick
         assign group_pick[g] = group_ready[g][0] ? 2'd0 : group_ready[g][1] ? 2'd1 :
             group_ready[g][2] ? 2'd2 : group_ready[g][3] ? 2'd3 : 2'd0;
-      end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
-      always_comb begin
-        assert (group_pick[g] ==
-            (group_ready[g][0] ? 2'd0 : group_ready[g][1] ? 2'd1 :
-             group_ready[g][2] ? 2'd2 : group_ready[g][3] ? 2'd3 : 2'd0));
-      end
-`endif
-    end
-    (* keep = "true" *) logic src1_bypass, src1_bypass_l1, src2_bypass, src2_bypass_l1;
-    always_comb begin
-      for (int g = 0; g < int'(NumGroupSlots); g++) begin
-        group_src1_resident[g] = '0;
-        group_src2_resident[g] = '0;
-        group_bypass[g] = '0;
-        group_b2b[g] = '0;
-        group_metadata[g] = '0;
-        for (int j = 0; j < 4; j++) begin
-          group_ready[g][j] = ((4 * g + j) < int'(DEPTH)) ? entry_ready[4*g+j] : 1'b0;
+        always_comb begin
+          assert (group_pick[g] ==
+              (group_ready[g][0] ? 2'd0 : group_ready[g][1] ? 2'd1 :
+               group_ready[g][2] ? 2'd2 : group_ready[g][3] ? 2'd3 : 2'd0));
         end
-        group_any[g] = |group_ready[g];
-        // Zero when the group has no ready entry, so the issue index below
-        // is zero with no entry ready, like the scan.
-        for (int j = 0; j < 4; j++) begin
-          if (((4 * g + j) < int'(DEPTH)) && (group_pick[g] == 2'(j))) begin
-            group_metadata[g] = {
-              rs_rob_tag[4*g+j], rs_use_imm[4*g+j], rs_writes_cdb_hint[4*g+j], rs_is_divide[4*g+j]
-            };
-            group_src1_resident[g] = src1_resident[4*g+j];
-            group_src2_resident[g] = src2_resident[4*g+j];
-            group_bypass[g] = {
-              src2_cdb_bypass_l1[4*g+j],
-              src2_cdb_bypass[4*g+j],
-              src1_cdb_bypass_l1[4*g+j],
-              src1_cdb_bypass[4*g+j]
-            };
-            group_b2b[g] = {
-              src2_b2b_1[4*g+j], src2_b2b_0[4*g+j], src1_b2b_1[4*g+j], src1_b2b_0[4*g+j]
-            };
+`endif
+      end
+      always_comb begin
+        for (int g = 0; g < int'(NumGroupSlots); g++) begin
+          group_src1_resident[g] = '0;
+          group_src2_resident[g] = '0;
+          group_bypass[g] = '0;
+          group_b2b[g] = '0;
+          group_metadata[g] = '0;
+          group_any[g] = |group_ready[g];
+          // Zero when the group has no ready entry, so the issue index below
+          // is zero with no entry ready, like the scan.
+          for (int j = 0; j < 4; j++) begin
+            if (((4 * g + j) < int'(DEPTH)) && (group_pick[g] == 2'(j))) begin
+              group_metadata[g] = {
+                rs_rob_tag[4*g+j], rs_use_imm[4*g+j], rs_writes_cdb_hint[4*g+j],
+                rs_is_divide[4*g+j]
+              };
+              group_src1_resident[g] = src1_resident[4*g+j];
+              group_src2_resident[g] = src2_resident[4*g+j];
+              group_bypass[g] = {
+                src2_cdb_bypass_l1[4*g+j],
+                src2_cdb_bypass[4*g+j],
+                src1_cdb_bypass_l1[4*g+j],
+                src1_cdb_bypass[4*g+j]
+              };
+              group_b2b[g] = {
+                src2_b2b_1[4*g+j], src2_b2b_0[4*g+j], src1_b2b_1[4*g+j], src1_b2b_0[4*g+j]
+              };
+            end
           end
         end
+        group_idx = '0;
+        for (int g = int'(NumGroupSlots) - 1; g >= 0; g--) begin
+          if (group_any[g]) group_idx = GroupIdxWidth'(g);
+        end
       end
-      group_idx = '0;
-      for (int g = int'(NumGroupSlots) - 1; g >= 0; g--) begin
-        if (group_any[g]) group_idx = GroupIdxWidth'(g);
-      end
+      assign issue_src1_resident = group_src1_resident[group_idx];
+      assign issue_src2_resident = group_src2_resident[group_idx];
+      assign {src2_bypass_l1, src2_bypass, src1_bypass_l1, src1_bypass} = group_bypass[group_idx];
+      assign issue_src1_bypass = src1_bypass;
+      assign issue_src1_bypass_l1 = src1_bypass_l1;
+      assign issue_src2_bypass = src2_bypass;
+      assign issue_src2_bypass_l1 = src2_bypass_l1;
+      assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} =
+          group_b2b[group_idx];
+      assign issue_src1_final = issue_src1_b2b_0 ? i_b2b_value : issue_src1_b2b_1 ? i_b2b_value_2 :
+          ((issue_src1_resident & {FLEN{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
+           (i_cdb.value & {FLEN{issue_src1_bypass}}) |
+           (i_cdb_2.value & {FLEN{issue_src1_bypass_l1}}));
+      assign issue_src2_final = issue_src2_b2b_0 ? i_b2b_value : issue_src2_b2b_1 ? i_b2b_value_2 :
+          ((issue_src2_resident & {FLEN{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
+           (i_cdb.value & {FLEN{issue_src2_bypass}}) |
+           (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
     end
+
     // Encode the index for indexed consumers. Payload, metadata and validity
     // use the direct group selections.
     assign issue_idx = $clog2(DEPTH)'({group_idx, group_pick[group_idx]});
     assign {primary_issue_tag, primary_issue_use_imm, primary_issue_hint, primary_issue_divide} =
         group_metadata[group_idx];
-    assign issue_src1_resident = group_src1_resident[group_idx];
-    assign issue_src2_resident = group_src2_resident[group_idx];
-    assign {src2_bypass_l1, src2_bypass, src1_bypass_l1, src1_bypass} = group_bypass[group_idx];
-    assign issue_src1_bypass = src1_bypass;
-    assign issue_src1_bypass_l1 = src1_bypass_l1;
-    assign issue_src2_bypass = src2_bypass;
-    assign issue_src2_bypass_l1 = src2_bypass_l1;
-    assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} =
-        group_b2b[group_idx];
   end else begin : gen_issue_bypass_indexed
+    assign any_ready = any_ready_scan;
     assign {primary_issue_tag, primary_issue_use_imm, primary_issue_hint, primary_issue_divide} = {
       rs_rob_tag[issue_idx],
       rs_use_imm[issue_idx],
@@ -2015,19 +2475,15 @@ module reservation_station #(
     assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} = {
       src2_b2b_1[issue_idx], src2_b2b_0[issue_idx], src1_b2b_1[issue_idx], src1_b2b_0[issue_idx]
     };
+    assign issue_src1_final = issue_src1_b2b_0 ? i_b2b_value : issue_src1_b2b_1 ? i_b2b_value_2 :
+        ((issue_src1_resident & {FLEN{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
+         (i_cdb.value & {FLEN{issue_src1_bypass}}) |
+         (i_cdb_2.value & {FLEN{issue_src1_bypass_l1}}));
+    assign issue_src2_final = issue_src2_b2b_0 ? i_b2b_value : issue_src2_b2b_1 ? i_b2b_value_2 :
+        ((issue_src2_resident & {FLEN{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
+         (i_cdb.value & {FLEN{issue_src2_bypass}}) |
+         (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
   end
-  // Port 0's final operands for effective operand capture: resident, repair or
-  // CDB values, or an ALU result for a back-to-back wake. Issue-only inputs
-  // supply valid and tag; full CDB packets supply data.
-  logic [FLEN-1:0] issue_src1_final, issue_src2_final;
-  assign issue_src1_final = issue_src1_b2b_0 ? i_b2b_value : issue_src1_b2b_1 ? i_b2b_value_2 :
-      ((issue_src1_resident & {FLEN{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
-       (i_cdb.value & {FLEN{issue_src1_bypass}}) |
-       (i_cdb_2.value & {FLEN{issue_src1_bypass_l1}}));
-  assign issue_src2_final = issue_src2_b2b_0 ? i_b2b_value : issue_src2_b2b_1 ? i_b2b_value_2 :
-      ((issue_src2_resident & {FLEN{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
-       (i_cdb.value & {FLEN{issue_src2_bypass}}) |
-       (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
 `ifndef SYNTHESIS
 `ifdef FORMAL
   always_comb begin
@@ -2084,7 +2540,7 @@ module reservation_station #(
     end
   end
   assign o_head_query_in_rs = |head_query_match;
-  assign o_head_query_rs_ready = |(head_query_match & entry_ready);
+  assign o_head_query_rs_ready = |(head_query_match & entry_ready_unranked);
   assign o_head_query_in_stage2 = (stage2_valid && (stage2_rob_tag == i_head_query_tag)) ||
       stage2b_head_query_match;
 
@@ -2313,7 +2769,8 @@ module reservation_station #(
     if (!i_rst_n) begin
       perf_two_ready_one_issued_q <= 1'b0;
     end else begin
-      perf_two_ready_one_issued_q <= issue_fire && |(entry_ready & (entry_ready - 1'b1));
+      perf_two_ready_one_issued_q <=
+          issue_fire && |(entry_ready_unranked & (entry_ready_unranked - 1'b1));
     end
   end
   assign o_perf_two_ready_one_issued = perf_two_ready_one_issued_q;
@@ -2393,10 +2850,14 @@ module reservation_station #(
                 !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
                 rs_src3_tag[entry] == tag1));
         end
+        ready = select_lowest_ready(ready);
         index = '0;
         found = 1'b0;
         for (int entry = 0; entry < DEPTH; entry++) begin
-          if (ready[entry] && !found) begin
+          if (ONEHOT_INDEX_ISSUE) begin
+            index |= $clog2(DEPTH)'(entry) & {$clog2(DEPTH){ready[entry]}};
+            found |= ready[entry];
+          end else if (ready[entry] && !found) begin
             index = $clog2(DEPTH)'(entry);
             found = 1'b1;
           end
@@ -2443,6 +2904,8 @@ module reservation_station #(
       end
       for (genvar c = 0; c < NumCandidates; c++) begin : gen_f_candidate
         always_comb begin
+          if (ONEHOT_INDEX_ISSUE)
+          assert ($onehot0(o_pre_issue_ready[c*DEPTH+:DEPTH]));
           assert (o_pre_issue_entry_tags[f_first[c]*ReorderBufferTagWidth +:
                                          ReorderBufferTagWidth] ==
                   o_pre_issue_rob_tags[c*ReorderBufferTagWidth +: ReorderBufferTagWidth]);
@@ -2501,7 +2964,7 @@ module reservation_station #(
     wire [PayloadDepth-1:0] select_load;
     wire needs_lq;
     for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_select
-      if (entry == 0) begin : gen_zero
+      if ((entry == 0) || (ONEHOT_INDEX_ISSUE && entry < DEPTH)) begin : gen_onehot
         assign select_load[entry] = entry_ready[entry];
       end else if (entry < int'(DEPTH)) begin : gen_entry
         assign select_load[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
@@ -2611,14 +3074,6 @@ module reservation_station #(
   assign o_issue.branch_op = stage2_branch_op;
 
   assign o_issue_writes_cdb_hint = stage2_writes_cdb_hint;
-
-  // INT port 1 with tracked hints and internal lanes. int_rs_writes_cdb is
-  // false only for conditional branches, which are branch class, and port 1
-  // selects only valid nonbranch rows. Its selected hint is therefore its
-  // winner's presence, and each lane-1 copy equals stage2b_valid.
-  // rs_int_equiv proves the row relation from reset rather than assuming it.
-  localparam bit Port1HintIsPresence = PREPARE_ISSUE_CONTROLS && DUAL_ISSUE &&
-      TRACK_INT_WRITEBACK_HINT && B2B_WAKEUP && !B2B_EXTERNAL_LANES;
 
   // ===========================================================================
   // Second Issue Port (DUAL_ISSUE): select, payload copy, stage2b, o_issue_2
@@ -3111,6 +3566,8 @@ module reservation_station #(
         |(src1_b2b_1 & issue_sel_2),
         |(src1_b2b_0 & issue_sel_2)
       };
+      assign b2b_lane_1_next_hint = PREPARE_ISSUE_CONTROLS ?
+          coherent_issue2_writes_cdb_hint : issue2_writes_cdb_hint_selected;
       assign stage2b_accept_any = stage2b_accept;
       assign stage2b_flush_any = stage2b_should_flush;
 
@@ -3564,6 +4021,7 @@ module reservation_station #(
         assign b2b_tag_bank_1 = '0;
       end
       assign issue2_b2b_sel = '0;
+      assign b2b_lane_1_next_hint = 1'b0;
       assign stage2b_accept_any = 1'b0;
       assign stage2b_flush_any = 1'b0;
       logic unused_fu_ready_2;
@@ -4675,12 +5133,38 @@ module reservation_station #(
   end
 
 
+`ifdef FORMAL
+`ifdef RS_ONEHOT_INDEX_PROOF
+  if (ONEHOT_INDEX_ISSUE) begin : gen_onehot_index_proof
+    localparam int IndexWidth = $clog2(DEPTH);
+    logic [IndexWidth-1:0] f_index_winner;
+    logic f_found;
+    always_comb begin
+      f_index_winner = '0;
+      f_found = 1'b0;
+      for (int row = DEPTH - 1; row >= 0; row--) begin
+        if (entry_ready_unranked[row]) begin
+          f_found = 1'b1;
+          f_index_winner = IndexWidth'(row);
+        end
+      end
+      p_onehot_index_ready : assert ($onehot0(entry_ready));
+      p_onehot_index_eligible : assert (any_ready == f_found);
+      p_onehot_index_winner : assert (!f_found || issue_idx == f_index_winner);
+    end
+  end
+`endif
+`endif
+
   // ===========================================================================
   // Simulation Assertions
   // ===========================================================================
 `ifndef SYNTHESIS
 `ifndef FORMAL
   initial begin
+    if (ONEHOT_INDEX_ISSUE && (DUAL_ISSUE || PREPARE_ISSUE_CONTROLS ||
+                               CAPTURE_PRIMARY_EFFECTIVE_OPERANDS))
+      $error("ONEHOT_INDEX_ISSUE requires the generic single-issue selector");
     if (ALLOC_INDEXED_REPAIR && (DISPATCH_REPAIR_BYPASS || ISSUE_REPAIR_BYPASS))
       $error("ALLOC_INDEXED_REPAIR requires both repair bypass parameters disabled");
     if (BROADCAST_FREE_SOURCE_VALUES && !SPECULATIVE_DATA_WRITES)
