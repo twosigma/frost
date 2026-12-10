@@ -2077,10 +2077,13 @@ module coherence_l1d #(
   // borrowing read registered flags rather than scanning endpoint state.
   // At most one younger (non-head, uninstalled) borrowed store may be live so
   // a two-fill home always has a fill for the head store. Once one borrowed
-  // store is live, waiting load misses come first: look-ahead does not start
-  // while a load miss waits for an endpoint, and a load miss does not yield
-  // its allocation to look-ahead. A loop that loads each sector before it
-  // stores to it then keeps its load misses ahead of its own store stream, as
+  // store is live, load misses come ahead of look-ahead: a load miss does not
+  // yield its allocation to look-ahead (borrowed_any_q), and look-ahead does
+  // not start while borrowed_load_wait_q is set. That flag follows the read
+  // slots a cycle late: it sets in the second cycle of a load miss's wait for
+  // an endpoint, so look-ahead can still start in the first, and it clears a
+  // cycle after the wait ends. Otherwise a loop that loads each sector before
+  // it stores to it keeps its load misses ahead of its own store stream, as
   // with a single lent endpoint; store streams without load misses still lend
   // up to MaxBorrowedStores endpoints.
   assign twin_install = active && phase_q == UpdateWait && update_ready && operation_q == TwinOp;
