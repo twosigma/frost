@@ -1968,16 +1968,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 225
             pytest_filter: '(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc))'
-          - shard: Coherence L1D 4a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 310
-            pytest_filter: '(coh_l1d_multi_data0 or coh_l1d_multi_data1)'
           - shard: Coherence grant line
             workers: 1
             budget_convention: measured
             timeout_minutes: 295
             pytest_filter: 'coherence_l1d_grant_line'
+          - shard: Coherence L1D 4a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 310
+            pytest_filter: '(coh_l1d_multi_data0 or coh_l1d_multi_data1)'
           - shard: Core blocks and equivalence 2
             workers: 1
             budget_convention: measured
