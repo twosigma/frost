@@ -1,0 +1,5 @@
+{
+  "local-grant-history-arrival-cover-remeasure": {
+    "description": "coherence_grant_history arrival_cover run alone in one 32 GB container through `./test_run_formal.py --target coherence_grant_history --task arrival_cover` after the covers were bit-blasted within DONT_CARE_SAFE. Seconds are the end-to-end wall time of the whole container invocation (container start, preprocessing, SBY and artifact checks), 89.69 s rounded up to 90; SBY alone took 82 to 87 s over three runs."
+  }
+}

@@ -337,7 +337,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_grant_history", "pair_bmc"): 1800,
     ("coherence_grant_history", "upper_zero_cover"): 600,
     ("coherence_grant_history", "upper_zero_bmc"): 1800,
-    ("coherence_grant_history", "arrival_cover"): 780,
+    ("coherence_grant_history", "arrival_cover"): 600,
     ("coherence_grant_history", "arrival_bmc"): 1800,
     ("coherence_grant_history", "attached_cover"): 600,
     ("coherence_grant_history", "attached_bmc"): 1800,
