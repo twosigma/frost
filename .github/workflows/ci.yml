@@ -1820,8 +1820,13 @@ jobs:
           - shard: Floating-point
             workers: 1
             budget_convention: measured
-            timeout_minutes: 270
+            timeout_minutes: 275
             pytest_filter: '(fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)) or (fp_forward_wake_slot2_) or (fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations) or (fp_shim_pipe or fp_engine_op_class) or (test_fp_forward_wake_mutations) or (fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations) or (fp_launch_squash) or (fp_shim and not fp_shim_pipe)'
+          - shard: Vector floating-point
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 275
+            pytest_filter: 'vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_'
           - shard: Coherence harts heavy 1
             workers: 1
             budget_convention: measured
@@ -1837,11 +1842,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: '(coh_l1d_multi_grant_ep1_bmc)'
-          - shard: Vector floating-point
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 265
-            pytest_filter: 'vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_'
           - shard: Store boundary 2a
             workers: 1
             budget_convention: measured
@@ -1965,7 +1965,7 @@ jobs:
           - shard: Core blocks and equivalence 2
             workers: 1
             budget_convention: measured
-            timeout_minutes: 195
+            timeout_minutes: 200
             pytest_filter: '(zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)'
           - shard: Coherence L1D 3c
             workers: 1

@@ -41,7 +41,7 @@ admit_cover: timeout 2700
 
 [engines]
 write_port_bmc: abc bmc3
-store_walk_bmc: smtbmc boolector
+store_walk_bmc: abc bmc3
 arith_bmc: abc bmc3
 admit_metadata_prove: abc pdr
 admit_shape_prove: abc pdr
