@@ -33,10 +33,15 @@ every cover point with its hits in all runs and in whole-SoC runs, and line,
 branch, and toggle coverage per module. Toggle totals use the union of the
 points collected, with a separate whole-SoC union for builds that collect a
 subset. ``--annotate`` also writes annotated copies of the sources with
-verilator_coverage and requires the files at the recorded source paths.
+verilator_coverage and requires the source files to exist. Recorded paths
+are made canonical on merge: a relative path is relative to tests/, and a
+generated source under a worker directory (.ci-cocotb-w*-*) is the file that
+``make -C tests coverage-sources`` writes under tests/.
 """
 
 import argparse
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -175,13 +180,47 @@ def toplevel(hierarchy: str) -> str:
     return hierarchy.partition(".")[0]
 
 
+# A parallel cocotb worker builds in a directory that stands in for tests/
+# (tests/ci_parallel.py: .ci-cocotb-w<index>-<run tag>, one level under the
+# repository root), so the sources it generates are recorded under it.
+WORKER_DIRECTORY = re.compile(r"(?:^|/)\.ci-cocotb-w\d+-[^/]+(?=/)")
+
+
+def canonical_source(path: str, root: Path = REPO_ROOT) -> str:
+    """Return the path of the file a recorded source path was built from.
+
+    A relative path was recorded by a build that ran in tests/. A path under a
+    worker directory names a generated file that ``make -C tests
+    coverage-sources`` regenerates under tests/. Other paths are unchanged.
+
+    >>> canonical_source("../verif/x.sv", Path("/workspace"))
+    '/workspace/verif/x.sv'
+    >>> canonical_source("/workspace/.ci-cocotb-w1-7_5/sim_build/p.sv")
+    '/workspace/tests/sim_build/p.sv'
+    >>> canonical_source("/workspace/hw/rtl/frost.sv", Path("/workspace"))
+    '/workspace/hw/rtl/frost.sv'
+    """
+    if not path:
+        return path
+    if not os.path.isabs(path):
+        return os.path.normpath(root / "tests" / path)
+    return WORKER_DIRECTORY.sub(
+        lambda match: "/tests" if match.group().startswith("/") else "tests",
+        path,
+        count=1,
+    )
+
+
 def merge_key(keys: dict[str, str]) -> str:
     """Return the identity a merge sums counts by.
 
     It is every key in key order, with the instance hierarchy cut to its
-    toplevel and the page naming the module without its parameter suffix.
+    toplevel, the page naming the module without its parameter suffix, and
+    the source path canonical.
     """
     merged = dict(keys)
+    if "f" in merged:
+        merged["f"] = canonical_source(merged["f"])
     if "h" in merged:
         merged["h"] = toplevel(merged["h"])
     if "page" in merged:
