@@ -2056,3 +2056,86 @@ async def test_directed_line_end_short_window(dut: Any) -> None:
                 f"target=0x{target:x} pc=0x{target + 4 * i:x}: "
                 f"x{reg_base + i}=0x{got:x}, expected 0x{want:x}"
             )
+
+
+@cocotb.test()
+async def test_directed_line_end_protected_entry(dut: Any) -> None:
+    """A protected taken-transfer entry at a 32-byte line end keeps a full window.
+
+    A JAL or taken BEQ landing on the last word of a fetch line (0x71c) is a
+    protected entry, so o_fetch_need_word1 is high there and cpu_tb must pair
+    0x71c with 0x720 instead of serving a single-word short window. The words
+    at 0x71c, 0x720 and 0x724 must each be fetched once, in order.
+    """
+    from encoders.op_tables import BRANCHES, JUMPS
+
+    bench = WfiBench(dut)
+    line_end = 0x71C
+    count = 3
+    reg_base = 5
+    cases = {
+        "jal": lambda off: JUMPS["jal"](0, off),
+        "beq": lambda off: BRANCHES["beq"](0, 0, off),
+    }
+    for name, encode in cases.items():
+        await bench.reset()
+        for reg in range(reg_base, reg_base + count):
+            bench.dut_if.write_register(reg, 0)
+
+        seen_pcs: list[int] = []
+        fed = 0
+        sent_transfer = False
+        line_end_need_word1: int | None = None
+        full_window_seen = False
+        for _ in range(80):
+            await FallingEdge(bench.clk)
+            if (
+                fed > 0
+                and int(dut.tb_req_pc_q.value) == line_end
+                and int(dut.i_instr_word1_ready.value) == 1
+                and int(dut.tb_state_q.value) != 0
+            ):
+                full_window_seen = True
+            await bench.dut_if.wait_ready()
+            pc = int(dut.o_pc.value)
+            if not sent_transfer:
+                bench.dut_if.instruction = encode(line_end - pc)
+                sent_transfer = True
+            elif fed == 0 and pc == line_end:
+                line_end_need_word1 = int(dut.o_fetch_need_word1.value)
+                bench.dut_if.instruction = bench.addi(reg_base, 0, 0x20)
+                seen_pcs.append(pc)
+                fed = 1
+            elif fed > 0:
+                bench.dut_if.instruction = bench.addi(reg_base + fed, 0, 0x20 + fed)
+                seen_pcs.append(pc)
+                fed += 1
+            else:
+                bench.dut_if.instruction = bench.nop
+            await RisingEdge(bench.clk)
+            if fed == count:
+                break
+
+        assert fed == count, f"{name} to 0x{line_end:x} never reached the target"
+        for _ in range(40):
+            await bench.feed(bench.nop)
+
+        expected_pcs = [line_end + 4 * i for i in range(count)]
+        assert seen_pcs == expected_pcs, (
+            f"{name}: fetched PCs {[hex(p) for p in seen_pcs]}, "
+            f"expected {[hex(p) for p in expected_pcs]}"
+        )
+        assert line_end_need_word1 == 1, (
+            f"{name}: o_fetch_need_word1={line_end_need_word1} at 0x{line_end:x}, "
+            f"expected 1 for a protected entry"
+        )
+        assert full_window_seen, (
+            f"{name}: cpu_tb did not serve a full window at 0x{line_end:x}"
+        )
+        for i in range(count):
+            got = bench.dut_if.read_register(reg_base + i)
+            want = 0x20 + i
+            assert got == want, (
+                f"{name} pc=0x{line_end + 4 * i:x}: x{reg_base + i}=0x{got:x}, "
+                f"expected 0x{want:x}"
+            )
