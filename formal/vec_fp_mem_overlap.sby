@@ -69,7 +69,7 @@ queue: select -assert-count 12 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
-hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv

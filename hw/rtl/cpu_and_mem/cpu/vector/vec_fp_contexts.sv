@@ -68,7 +68,10 @@ module vec_fp_contexts #(
   logic [31:0] rw_q[2], wr_q[2];
   logic [5:0] pending_q[2];
   logic [4:0] flags_q  [2];
-  logic hazard, exclusive, complete, retiring, remaining;
+  logic complete, retiring;
+  logic [1:0] owner_forward;
+  (* keep = "true" *)logic [1:0] owner_blocked;
+  (* keep = "true" *)logic [1:0] owner_retiring;
   // A request conflicts with an owner when either writes a register the other
   // reads or writes.
   function automatic logic conflicts(input logic [31:0] rw, input logic [31:0] wr,
@@ -76,10 +79,22 @@ module vec_fp_contexts #(
     conflicts = |((rw & owner_wr) | (wr & owner_rw));
   endfunction
   logic [1:0] conflict_q;
+  for (genvar k = 0; k < 2; k++) begin : g_owner_admission
+    assign owner_forward[k] = i_forward[k] && finished_q[k] && overlap_q[k];
+    // A live owner blocks slot reuse, exclusive work and unresolved conflicts.
+    // Keep that verdict separate from the owner's final write qualification.
+    assign owner_blocked[k] = valid_q[k] &&
+        (tail_q == 1'(k) || !(REGISTERED_HAZARD ? i_overlap : i_query_overlap) ||
+         !overlap_q[k] || (!owner_forward[k] &&
+         (REGISTERED_HAZARD ? conflict_q[k] :
+          conflicts(
+        i_query_rw_mask, i_query_wr_mask, rw_q[k], wr_q[k]
+    ))));
+    assign owner_retiring[k] = valid_q[k] && finished_q[k] && head_q == 1'(k) &&
+        pending_q[k][5:1] == '0 &&
+        (!pending_q[k][0] || (i_write && i_write_id == 1'(k)));
+  end
   always_comb begin
-    hazard = 1'b0;
-    exclusive = 1'b0;
-    remaining = 1'b0;
     o_wr_mask = '0;
     o_rw_mask = '0;
     o_forward_mask = '0;
@@ -88,16 +103,10 @@ module vec_fp_contexts #(
         o_wr_mask |= wr_q[k];
         o_rw_mask |= rw_q[k];
       end
-      if (valid_q[k] && !(retiring && head_q == 1'(k))) begin
-        remaining = 1'b1;
+      if (valid_q[k] && !owner_retiring[k]) begin
         // The producer has captured every source before releasing its owner.
         // A qualified consumer receives the older rounded destination beats.
-        if (i_forward[k] && finished_q[k] && overlap_q[k]) o_forward_mask |= wr_q[k];
-        else
-          hazard |= REGISTERED_HAZARD ? conflict_q[k] : conflicts(
-              i_query_rw_mask, i_query_wr_mask, rw_q[k], wr_q[k]
-          );
-        exclusive |= !overlap_q[k];
+        if (owner_forward[k]) o_forward_mask |= wr_q[k];
       end
     end
   end
@@ -129,15 +138,12 @@ module vec_fp_contexts #(
   end
   assign o_busy = |valid_q;
   assign o_allocate_id = tail_q;
-  assign o_ready = (!valid_q[tail_q] || (retiring && head_q == tail_q)) && !hazard &&
-      (!remaining || ((REGISTERED_HAZARD ? i_overlap : i_query_overlap) && !exclusive));
+  assign o_ready = &(~owner_blocked | owner_retiring);
   // A finished producer cannot reserve another beat. Admission therefore
   // uses its registered finish state and the actual final write directly.
   // An empty producer can still complete on its finish edge; its owner is
   // available to admission after that edge.
-  assign retiring = valid_q[head_q] && finished_q[head_q] &&
-      (pending_q[head_q] == 0 ||
-       (pending_q[head_q] == 1 && i_write && i_write_id == head_q));
+  assign retiring = |owner_retiring;
   assign complete = retiring || (valid_q[head_q] && i_finish && i_finish_id == head_q &&
       (pending_q[head_q] == 0 ||
        (pending_q[head_q] == 1 && i_write && i_write_id == head_q)) &&

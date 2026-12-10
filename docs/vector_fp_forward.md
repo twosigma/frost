@@ -1,9 +1,9 @@
 # Rounded vector FP operand forwarding
 
-This change builds on the two-lane instruction-overlap executor at
-`25d866d17` (parallel FP lanes, tagged contexts, ordered reduction adders, and
-registered context conflict tracking). It retains the arithmetic units,
-rounding sequence, two instruction owners, VRF ports and tagged return calendar.
+Rounded operand forwarding extends the two-lane instruction-overlap executor
+with tagged contexts, ordered reduction adders and registered context conflict
+tracking. It retains the arithmetic units, rounding sequence, two instruction
+owners, VRF ports and tagged return calendar.
 
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
@@ -48,6 +48,12 @@ reserve further beats, which both the runtime assertions and context proof
 enforce. An empty producer may complete on its finish edge, but admission sees
 its freed owner after that edge. Streaming producers enter idle after the final
 launch; prepared dependent operands still launch on the next rounded return.
+Each owner independently reports whether it blocks allocation and whether it
+retires on the current edge. Admission requires every blocking owner to retire;
+the forwarding mask and completion retain their existing final-write behavior.
+The executor's `i_valid` is an issue pulse already qualified by `o_ready`, as
+checked by its interface assertion. The FSM selects the prepared or normal
+entry state once for that pulse, including admission beside a final broadcast.
 
 The vector issue queue qualifies operand preparation with its VMU hazard mask,
 head validity and issue guard. Once the current single-register producer has
@@ -91,48 +97,19 @@ followed by a longer consumer, and two live producers supplying separate consume
 sources through the VRF refresh and forwarding paths. The complete instruction
 matrix continues to exercise all supported geometries at each VLEN and VRF read mode.
 
-## Matched executable measurements
+## Matched executable validation
 
-Compared against `25d866d17` on `vec_perf_bench` at VLEN 128, 256 and 512, both
-revisions execute identical loaded images at every width (`sw.bin` SHA-256
-`35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e`, `sw_ddr.bin`
-SHA-256 `07e6ada757b3e9c8ac2f4f690497d0b26776efeda0b14b87e8bf13904bc313af`),
-with cached DDR, latency 80 and zero jitter/reordering.
+Compare `vec_perf_bench` at VLEN 128, 256 and 512 using identical loaded images
+on the baseline, forwarding implementation and any subsequent control changes.
+Use the registered benchmark's cached DDR configuration with fixed latency and
+zero jitter or reordering. Record vector cycles, scalar cycles and their ratio
+for every FP pair and variant; retain each run's scalar denominator because
+preceding vector work can change the history within this mixed benchmark.
+Check both regressions against the forwarding implementation and any loss of a
+vector-over-scalar result. Preserve main's current `known_slower.json` entries
+unless the current executable measurements justify changing them.
 
-Across all 243 `PAIR` rows (81 per width), all 39 FP pairs improve, all 204
-other pairs retain their exact vector counts, and 0 pairs regress. Across all
-237 `VARIANT` rows (79 per width), 105 improve, 132 retain their exact vector
-counts, and 0 regress. The following entries are complete vector-call cycles,
-`25d866d17` to forwarding:
-
-| Workload | VLEN 128 | VLEN 256 | VLEN 512 |
-| --- | ---: | ---: | ---: |
-| dot_f32_ord_n64 | 1212 → 1111 | 674 → 617 | 528 → 496 |
-| dot_f32_fma_n64 | 1030 → 933 | 598 → 549 | 429 → 404 |
-| dot_f64_ord_n64 | 2308 → 2103 | 1216 → 1119 | 736 → 672 |
-| dot_f64_fma_n64 | 1920 → 1731 | 1034 → 937 | 653 → 604 |
-| saxpy_f32_n64 | 1396 → 1300 | 740 → 692 | 464 → 440 |
-| axpy_f64_n64 | 2709 → 2525 | 1397 → 1301 | 848 → 800 |
-| gemv_f32_8x64 | 8114 → 7323 | 4647 → 4267 | 3292 → 3098 |
-| gemm_f32_8x8x8 | 6687 → 5919 | 3503 → 3119 | 3503 → 3119 |
-| softmax_poly6_f32_n64 | 5922 → 4467 | 3438 → 2630 | 2355 → 1871 |
-| layernorm_f32_n64 | 4481 → 3569 | 2729 → 2225 | 1988 → 1688 |
-| dot_f16_fma_n64 | 819 → 770 | 731 → 706 | 958 → 945 |
-| dot_f16_fwma_n64 | 1174 → 1077 | 670 → 621 | 442 → 417 |
-| dot_f16_widen_n64 | 1281 → 1182 | 731 → 668 | 499 → 448 |
-
-`softmax_poly6_f32_n64` at VLEN 256 now beats its scalar count (2,630 vector
-versus 3,122 scalar; VLEN 512 already beat scalar on `25d866d17` and improves
-further from 2,355 to 1,871). Only `softmax_poly6_f32_n64` at VLEN 256 is
-removed from `sw/apps/vec_perf_bench/known_slower.json`, leaving 75 entries
-(29/25/21 by width).
-
-## Exact scalar controls
-
-All ten CoreMark and `csr_test` configurations (BRAM, DDR, and vector-enabled
-DDR at VLEN 128, 256 and 512) match `25d866d17` in loaded-image hashes,
-complete-run counts, hardware counters and all 1,875,072 recorded cycle events.
-CoreMark retains 189,872 ticks and 290,743 complete-run cycles in BRAM; DDR and
-all three vector-enabled DDR configurations retain 192,253 ticks and 296,240
-cycles. `csr_test` retains 49,550/49,303 cycles across its two BRAM reset runs
-and 49,855 cycles in DDR, including all three vector-enabled configurations.
+Run CoreMark and `csr_test` separately with identical loaded images and memory
+settings. Their ticks and complete-run cycle counts check that changes confined
+to vector admission leave scalar execution unchanged. Historical measurements
+from earlier software kernels are not comparable to the current executable.

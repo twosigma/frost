@@ -1679,6 +1679,9 @@ owner's rounded beats until reuse, and each consumer registers the selected
 values before arithmetic launch. Completion can coincide with the final VRF
 write, while flags remain registered and ordered. Admission uses registered
 producer finish state, and no further reservation may follow that finish.
+Each owner computes its allocation block independently; retirement removes that
+owner's block on the same edge as before. The caller qualifies the executor's
+issue pulse with readiness, and the FSM selects its entry state from that pulse.
 
 Ordinary streaming work captures its first source group alongside the mask.
 While those snapshots serve the current instruction, the free read addresses

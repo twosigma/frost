@@ -365,7 +365,9 @@ module vec_fp_exec #(
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready &&
       (REGISTERED_HAZARD || !context_busy || query_same);
-  assign accept_instruction = i_valid && o_ready;
+  // i_valid is an admitted issue pulse; callers qualify it with o_ready.
+  // The interface assertion below checks this contract on every issue.
+  assign accept_instruction = i_valid;
   // A reduction has one write. Its accumulated flags are complete in WRITE,
   // so the owner can finish with that write instead of visiting another element.
   assign reduction_finish = state == WRITE && reduce_op;
@@ -616,9 +618,11 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state <= IDLE;
+    end else if (accept_instruction) begin
+      state <= prefetch_ready ? EXTRACT : PRE;
     end else begin
       case (state)
-        IDLE: if (accept_instruction) state <= fast_accept ? EXTRACT : PRE;
+        IDLE: ;
         PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
         PRE2: state <= SNAP;
         SNAP: state <= broadcast_q ? BCAST_FORMAT : first_snapshot_q ? EXTRACT : ADDRESS;
@@ -649,7 +653,7 @@ module vec_fp_exec #(
           else if (!operands_ready) state <= EXTRACT;
         end
         BCAST_FORMAT: begin
-          if (producer_finish) state <= accept_instruction ? PRE : IDLE;
+          if (producer_finish) state <= IDLE;
         end
         default: state <= IDLE;
       endcase

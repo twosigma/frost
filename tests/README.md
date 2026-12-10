@@ -2885,7 +2885,8 @@ agreement, FIFO credit and payload tracking, CDB route retention and grant
 delivery, FP station engine gating, wrapper forward-word delivery on both
 lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
-a counterexample at its target assertion and a saved solver trace.
+a counterexample at its target assertion and a saved solver trace, with a
+360-second runner allowance.
 
 In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
