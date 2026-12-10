@@ -16,7 +16,6 @@ amo_cover: timeout 2100
 sc_bmc: timeout 3000
 sc_cover: timeout 2100
 bmc: aigsmt boolector
-amo_cover: timeout 1620
 
 [engines]
 bmc: abc bmc3 -c

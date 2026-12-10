@@ -9131,6 +9131,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_fp_mem_overlap_mutations.py::"):
             assert shard_name.startswith("Vector"), node
+        if node.startswith("tests/test_vec_mem_admit_mutations.py::"):
+            assert shard_name == "Other tasks", node
+        if node.startswith(
+            (
+                "tests/test_vec_vmu_fwd_mutations.py::",
+                "tests/test_vec_vmu_pipe_mutations.py::",
+            )
+        ):
+            assert shard_name == "Vector 1b", node
         selected_by_shard[shard_name].append(node)
     for task in ("prove", "cover"):
         assert any(
@@ -21034,6 +21043,13 @@ def test_fatal_frame_validation(
 @pytest.mark.parametrize(
     "target_name,task,expected_timeout",
     (
+        ("rs_payload_twin", "bmc", 3600),
+        ("tomasulo_wrapper", "fp_repair_bmc_depth6", 2800),
+        ("tomasulo_wrapper_commit_bus", "cover", 420),
+        ("coherent_rs_control", "coh_rs_control_int_prove", 150),
+        ("coherence_l1d", "coh_l1d_conf1_stores_bmc", 4800),
+        ("coherence_l1d", "coh_l1d_conf1_paths_bmc", 11460),
+        ("coherence_l1d", "coh_l1d_conf1_multi_store_bmc", 12600),
         ("rs_payload_twin", "bmc_cdb", 5520),
         ("rs_payload_twin", "bmc_cdb_2", 5280),
         ("rs_payload_twin", "bmc_commit_2", 11400),
