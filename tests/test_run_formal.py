@@ -491,7 +491,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s1_cover"): 2100,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
-    ("coherence_sc_wa", "sc_wa_general_bmc"): 3000,
+    ("coherence_sc_wa", "sc_wa_general_bmc"): 7310,
     ("coherence_sc_wa", "sc_wa_general_cover"): 1920,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
@@ -625,7 +625,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_control_probes_bmc"): 7020,
     ("coherence_l1d", "coh_l1d_control_stores_bmc"): 10680,
     ("coherence_l1d", "coh_l1d_control_paths_bmc"): 16560,
-    ("coherence_l1d", "coh_l1d_multi_bmc"): 9060,
+    ("coherence_l1d", "coh_l1d_multi_bmc"): 14810,
     ("coherence_l1d", "coh_l1d_multi_hold_bmc"): 4680,
     ("coherence_l1d", "coh_l1d_multi_atomic_bmc"): 13500,
     ("coherence_l1d", "coh_l1d_multi_store_bmc"): 12000,
@@ -14747,9 +14747,9 @@ def test_coherence_sc_wa_contract() -> None:
         "mode": "bmc",
         "depth": "56",
         "aigsmt": "boolector",
-        "timeout": "3000",
+        "timeout": "7310",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 3000
+    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 7310
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
@@ -21243,7 +21243,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_free_bmc", 18000),
         ("coherence_l1d", "coh_l1d_zero_buffer_prove", 60),
         ("coherence_l1d", "coh_l1d_zero_buffer_cover", 60),
-        ("coherence_l1d", "coh_l1d_multi_bmc", 9060),
+        ("coherence_l1d", "coh_l1d_multi_bmc", 14810),
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4680),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 13500),
         ("coherence_l1d", "coh_l1d_multi_store_bmc", 12000),

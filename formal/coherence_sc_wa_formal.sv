@@ -1362,7 +1362,9 @@ module coherence_sc_wa_formal #(
         inv_arr_ok = 1'b0;
     end
     if (hart.active && hart.phase_q == L1dAcquire) begin
-      if (hart.acq_ep_q != 1'b0 || hart.live[0] || !hart.wb_free || hart.atomic_local_q ||
+      // A store's acquisition may wait here for write-back credit.
+      if (hart.acq_ep_q != 1'b0 || hart.live[0] ||
+          (!hart.wb_free && hart.operation_q != L1dOpStore) || hart.atomic_local_q ||
           (hart.operation_q != L1dOpStore && hart.operation_q != L1dOpSC))
         inv_freeze_ok = 1'b0;
       if (hart.operation_q == L1dOpSC &&

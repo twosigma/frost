@@ -1743,11 +1743,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 310
             pytest_filter: '(coherence_l1d_link_s1 and not _cover) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)'
-          - shard: Coherence L1D 4a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 310
-            pytest_filter: '(coh_l1d_multi_bmc) or (coh_l1d_multi_data0 or coh_l1d_multi_data1)'
           - shard: Coherence L1D 7b
             workers: 1
             budget_convention: measured
@@ -1783,11 +1778,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 300
             pytest_filter: '(coherent_hart_cache or coherent_cpu or coherence_dma_ingress) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))'
-          - shard: Coherence store and links 1
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
           - shard: Tomasulo and ROB
             workers: 1
             budget_convention: measured
@@ -1833,6 +1823,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: '(coh_l1d_zero_cover) or (coh_l1d_stream_bmc) or (coh_l1d_withdraw_zero_payload_bmc)'
+          - shard: Coherence L1D 4c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 274
+            pytest_filter: '(coh_l1d_multi_bmc)'
           - shard: Coherence harts heavy 1
             workers: 1
             budget_convention: measured
@@ -1848,6 +1843,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: '(coh_l1d_multi_grant_ep1_bmc)'
+          - shard: Coherence store and links 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 270
+            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general)'
           - shard: Store boundary 2a
             workers: 1
             budget_convention: measured
@@ -1968,6 +1968,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 225
             pytest_filter: '(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc))'
+          - shard: Coherence L1D 4a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 310
+            pytest_filter: '(coh_l1d_multi_data0 or coh_l1d_multi_data1)'
           - shard: Coherence grant line
             workers: 1
             budget_convention: measured
@@ -1993,6 +1998,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 155
             pytest_filter: 'coherence_l1d_home'
+          - shard: Coherence store and links 3
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 145
+            pytest_filter: '(coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
           - shard: Coherence grant ownership
             workers: 1
             budget_convention: measured
