@@ -1224,7 +1224,7 @@ class CreditWatch(Stream):
 
 @cocotb.test()
 async def head_store_leaves_a_free_slot_to_a_waiting_load_grant(dut: Any) -> None:
-    """Return a head store to Idle when only a waiting load grant lacks a slot."""
+    """Return a head store to Idle while a waiting load grant holds the free slot."""
     b = CreditWatch(dut)
     await b.reset()
     # Five sectors in set 0: the fifth install evicts a dirty sector, so one
