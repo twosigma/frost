@@ -1063,11 +1063,17 @@ def main(argv: list[str] | None = None) -> int:
         names = list(args.names)
         if names and names[0] == "--":
             names = names[1:]
+        if not names:
+            print("cocotb-names: no test names were given", file=sys.stderr)
+            return 2
         return run_cocotb_names_parallel(args.workers, names, args.report_json)
     if args.mode == "commands":
         cmds = list(args.commands)
         if cmds and cmds[0] == "--":
             cmds = cmds[1:]
+        if not cmds:
+            print("commands: no commands were given", file=sys.stderr)
+            return 2
         return run_commands_parallel(args.workers, cmds, args.report_json)
     return 2
 
