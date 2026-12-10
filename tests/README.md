@@ -2377,8 +2377,8 @@ with both implementations configured for `--vlen` (128, 256 or 512) and
 advertising `misa.V=1`.
 `--vector-source-widths` includes the directed integer, FP and memory
 source-width traces. `--vector-directed` includes the `misa.V`, vector CSR,
-scalar-result, fractional LMUL, base FP, fused multiply-add, FP comparison,
-FP conversion, cached DDR probe, unit-stride memory, strided memory,
+scalar-result, fractional LMUL, base FP, `fli.h`, fused multiply-add, FP comparison,
+FP conversion, cached DDR load and store, misaligned DDR, unit-stride memory, strided memory,
 indexed memory, fault-only-first load, nonzero-`vstart` resumption, uncached memory,
 scalar NC/IO ordering behind cached vector stores, vector PTE publication before
 translated loads without a fence, page translation reuse, posted-store ordering,
@@ -2673,14 +2673,23 @@ a memory that is not abstracted is mapped with its own ports. Independent
 ports are aligned by shared address or clock names only when no priority,
 forwarding, collision or wide-port relationships would be reordered. An
 address bit without a shared name, such as another memory's read data, still
-separates its port from constant-address ports; ports that remain
-indistinguishable keep their order. Any order is sound, because each pair's
+separates its port from constant-address ports. Where names do not tell the
+ports apart or pair them, address bits that an `$add` holds constant for
+every value of its signal inputs take their place. No address bit of
+`fetch_provider`'s `direct_data_q` and `direct_sb_q` reads has a name in both
+readers: slang's unpacked layout puts each read's bank in constant bits, and
+native `read_verilog` adds the bank's offset to the line index, so the sum's
+high bits hold the bank. Ports that remain indistinguishable keep their
+order. Any order is sound, because each pair's
 addresses, enables and write data are compared, but the readers can list
 such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
 reads bank by bank, and native `read_verilog` statement by statement. When a
-counterexample breaks the comparisons of a memory whose port names did not
-align, the proof runs once more with that memory mapped to explicit state,
-within the time the first attempt left. Read
+counterexample breaks the comparisons of a memory whose ports did not align,
+the proof runs once more with that memory mapped to explicit state, within
+the time the first attempt left. Mapped, the 65,536-bit `direct_data_q`
+exceeds the 14,000,000,000-byte ceiling below, so its bank reads, which the
+readers list in different orders in the widest-aperture view, must align in
+the first attempt. Read
 and write route mutations verify this alignment. Different layouts use
 explicit memory mapping, including the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
@@ -2785,7 +2794,8 @@ pending executor, with its real child interfaces, corrected and reverted.
 Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
-slang packs, read ports the readers list in different orders, two-state
+slang packs, read ports the readers list in different orders, with and
+without an address name in both readers, two-state
 register initial values, both parts of the second stage, a gate that
 tests for an undefined value, x-producing cells outside
 `UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
@@ -3294,7 +3304,7 @@ Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by parallel planned wall time. The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by parallel planned wall time. The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
@@ -3302,9 +3312,9 @@ Lint and Fast Python Tests jobs locally.
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | BRAM, DDR, and paged DDR |
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |
-| TestRIG vector | Three jobs (`core`, `segment` and `ext`) at each of VLEN 128, 256, and 512 (nine jobs total) on main pushes and pull requests labelled `run-ci`. Across the three shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, fused multiply-add, FP comparison, FP conversion, cached DDR probe, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, scalar NC/IO ordering behind cached vector stores, vector PTE publication before translated loads without a fence, page translation reuse, posted-store ordering, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces), and all eight RVA23 vector extension traces against Sail, plus VLEN 128 result-control checks |
+| TestRIG vector | Three jobs (`core`, `segment` and `ext`) at each of VLEN 128, 256, and 512 (nine jobs total) on main pushes and pull requests labelled `run-ci`. Across the three shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, `fli.h`, fused multiply-add, FP comparison, FP conversion, cached DDR load and store, misaligned DDR, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, scalar NC/IO ordering behind cached vector stores, vector PTE publication before translated loads without a fence, page translation reuse, posted-store ordering, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces), and all eight RVA23 vector extension traces against Sail, plus VLEN 128 result-control checks |
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) ordered longest-first (VLEN 512, 256, 128) |
-| TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` in parallel |
+| TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
