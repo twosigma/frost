@@ -17441,7 +17441,7 @@ def test_l1d_grant_line_induction_contract() -> None:
         ("snapshot_prove", 868),
         ("prove", 340),
         ("owned_prove_32", 267),
-        ("snapshot_prove_32", 619),
+        ("snapshot_prove_32", 1870),
         ("prove_32", 219),
         ("cover", 349),
         ("zero_cover", 270),

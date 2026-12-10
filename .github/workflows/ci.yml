@@ -1968,6 +1968,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 225
             pytest_filter: '(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc))'
+          - shard: Coherence grant line
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 295
+            pytest_filter: 'coherence_l1d_grant_line'
           - shard: Line client links
             workers: 1
             budget_convention: measured
@@ -1983,11 +1988,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 310
             pytest_filter: '(coh_l1d_zero_multi_bmc)'
-          - shard: Coherence grant line
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: 'coherence_l1d_grant_line'
           - shard: Coherence L1D home premises
             workers: 2
             budget_convention: measured
