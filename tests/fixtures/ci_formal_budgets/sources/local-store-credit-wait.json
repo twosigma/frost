@@ -1,0 +1,5 @@
+{
+  "local-store-credit-wait": {
+    "description": "Successful pinned-container runner invocation of coherence_sc_wa sc_wa_general_bmc after the L1D head store began waiting in Acquire for write-back credit; whole-invocation seconds, with one other proof running on the shared host."
+  }
+}

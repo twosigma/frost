@@ -1,0 +1,5 @@
+{
+  "local-store-credit-wait-pair": {
+    "description": "Successful pinned-container sby invocation of coherence_l1d coh_l1d_multi_bmc after the L1D head store began waiting in Acquire for write-back credit; seconds of the whole sby run, beside the same task on the previous main in one container on a shared host."
+  }
+}

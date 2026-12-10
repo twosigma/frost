@@ -27,7 +27,7 @@ proof: timeout 1200
 covers: timeout 2100
 sc_wa_s2_cover: timeout 3600
 sc_wa_s3_cover: timeout 3600
-general_bmc: timeout 3000
+general_bmc: timeout 3910
 general_cover: timeout 1500
 sc_wa_general_cover: timeout 1920
 sc_wa_s2_prove: timeout 1260
