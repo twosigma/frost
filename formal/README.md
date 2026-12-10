@@ -1187,6 +1187,35 @@ even when an inner SBY timeout is shorter. The margin check uses the smaller of
 the runner and SBY limits. A timed-out measurement is a lower bound and cannot
 certify a completed plan.
 
+Every formal job records each task's peak memory: it passes
+`--memory-records formal-memory-records.jsonl` to `tests/ci_parallel.py formal`,
+which appends one JSON line (`task`, `peak_bytes`, `seconds`, `method`, plus the
+sample count and how many tasks overlapped) for each task that passed, and
+uploads the file as the `formal-memory-<job index>` artifact. Tasks skipped as
+reused write nothing. The job's container cannot create a cgroup of its own, so
+the number is sampled every 0.2 seconds. While a task runs alone the sample is
+the container's `memory.current`, the quantity the container `memory.peak`
+records in the fixtures measure, and the container's own `memory.peak`
+replaces it whenever that rose during the task (`cgroup-sampler`); while tasks
+overlap it is the summed resident memory of the task's worker and everything it
+started (`rss-tree-sampler`). Against the container `memory.peak` of the same
+task in a fresh container (twelve tasks from 0.1 to 8.3 GB), the container
+samples ranged from 0.97 to 1.00 of the peak and the resident sums from 0.90
+to 1.27, the high side from the worker's shared pages being counted twice.
+A shard run in one container reads higher for later tasks by the page cache
+earlier tasks left behind. A spike shorter than the sampling interval can be
+missed, so the importer records 1.10 times the largest `cgroup-sampler` peak
+and 1.20 times the largest `rss-tree-sampler` peak, inside the 4 GB headroom
+that the 12.0 GB budget leaves.
+
+`tests/import_formal_memory.py --run <run id>` (or a directory of the records)
+writes those peaks into the matching measurement files as `memory_peak_bytes`
+with a `memory_source` label, never lowers an existing value without
+`--allow-lower`, skips tasks with no measurement file, and prints how many
+tasks gained, raised or kept a record and how many of the fixtures now have
+one. Once every task of a shard has a record, the shard can declare
+`workers > 1`; no shard does yet.
+
 The recorded plans combine fresh CI call durations with successful local
 container receipts for new and updated proofs. The merged-source receipts
 from 2026-12-04 retain earlier observations beside each task and use the

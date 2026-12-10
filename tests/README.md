@@ -2960,10 +2960,22 @@ records in `fixtures/ci_formal_budgets/`. Formal jobs run through
 `tests/ci_parallel.py formal`, scheduled by recorded `memory_peak_bytes` under
 a 12.0 GB concurrent peak budget (leaving 4 GB headroom on a 16 GB hosted
 runner; tasks with no recorded peak or with a recorded peak above 12.0 GB run
-alone, longest tasks dispatched first). A formal shard declares `workers > 1`
+alone, longest tasks dispatched first; the budget is
+`FORMAL_MEMORY_BUDGET_BYTES` in `tests/ci_formal.py`, the default of
+`ci_parallel.py formal`). A formal shard declares `workers > 1`
 only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time under the
-360-minute cap. Every collected case needs a measurement record, including cases in jobs
+360-minute cap. Every formal job passes `--memory-records` so each task that
+passes appends its sampled peak memory to a JSON-lines file, uploaded as the
+`formal-memory-<job index>` artifact;
+`tests/import_formal_memory.py --run <run id>` merges those peaks (with a
+10% margin for the container samples and 20% for resident-set sums, never
+lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
+`fixtures/ci_formal_budgets/measurements/`, so shards can turn parallel as
+records arrive. The [formal guide](../formal/README.md) gives the method and
+its measured error. `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has
+waited that long for a slot fail instead of polling forever; the parallel-runner
+tests set it. Every collected case needs a measurement record, including cases in jobs
 that sum allowances, with at least a 2.2x per-task and per-job margin under
 parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
 serial-only records are scaled by the empirical 4-CPU contention factors in

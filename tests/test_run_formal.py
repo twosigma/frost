@@ -9069,7 +9069,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if step.get("name") == "Run formal verification"
     )
     assert "ci_parallel.py formal" in command
-    assert f"--memory-budget-bytes {FORMAL_MEMORY_BUDGET_BYTES}" in command
+    # The 12.0 GB budget is ci_formal.FORMAL_MEMORY_BUDGET_BYTES, which is the
+    # default of ci_parallel.py formal; the job must not set a second value.
+    assert "--memory-budget-bytes" not in command
+    assert "--memory-records formal-memory-records.jsonl" in command
     nodes = collect_nodes(command, "")
     assert nodes
     for target_name, names in required.items():
