@@ -2674,8 +2674,15 @@ ports are aligned by shared address or clock names only when no priority,
 forwarding, collision or wide-port relationships would be reordered. An
 address bit without a shared name, such as another memory's read data, still
 separates its port from constant-address ports. Where names do not tell the
-ports apart or pair them, address bits that an `$add` holds constant for
-every value of its signal inputs take their place. No address bit of
+ports apart or pair them, address bits that arithmetic holds constant for
+every value of its signal inputs take their place. Constant `$mul` bank
+offsets are folded and propagated through `$add` sums independently of cell
+order. A variable bank multiplied by a constant stride also retains its
+invariant bits; products with two variable operands remain unknown. Bank
+strides are not restricted to powers of two: the RV64 tiled multiplier's `pipe_terms` has
+six terms per stage, and the parcel queue's `candidates` has five entries
+per row. These hints only choose port pairs; the full transactions still
+have to prove equal. No address bit of
 `fetch_provider`'s `direct_data_q` and `direct_sb_q` reads has a name in both
 readers: slang's unpacked layout puts each read's bank in constant bits, and
 native `read_verilog` adds the bank's offset to the line index, so the sum's
@@ -2686,12 +2693,24 @@ such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
 reads bank by bank, and native `read_verilog` statement by statement. When a
 counterexample breaks the comparisons of a memory whose ports did not align,
 the proof runs once more with that memory mapped to explicit state, within
-the time the first attempt left. Mapped, the 65,536-bit `direct_data_q`
-exceeds the 14,000,000,000-byte ceiling below, so its bank reads, which the
-readers list in different orders in the widest-aperture view, must align in
-the first attempt. Read
-and write route mutations verify this alignment. Different layouts use
-explicit memory mapping, including the banked-scalar alias described above.
+the time the first attempt left. Before either reader maps any memory in
+the retry, the checker estimates each remaining memory's cost as
+`SIZE * (WIDTH + total read-data width + total write-data width)`, in
+state/mux bits. The sum per reader must be at most **262,144**. This includes
+other layouts already left for mapping, so several smaller arrays cannot
+bypass the budget. Exceeding it fails immediately with the memory's name,
+dimensions, port widths, estimate and limit; the first attempt's logs and
+counterexample remain in the `.abstracted` directory. Align the ports or
+split the memory before retrying. The mapped 65,536-bit `direct_data_q`
+with eight reads and eight writes costs 1,114,112 by this estimate and
+exhausted a 16 GiB runner. The limit permits less than a quarter of that
+expansion, leaving space for both readers, undefined-bit encoding and SAT;
+it is a conservative work budget, not a solver memory guarantee. The guard
+only applies to retries: large memories with aligned ports remain symbolic
+and keep the same proof model. Read and write route mutations verify this
+alignment. Different layouts use explicit memory mapping, including
+non-power-of-two packed inner dimensions that cannot use the element-port
+normalization above, and the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
 slang, preserving the bits within each element. An array assigned whole can
 be one vector in either reader, with element 0 in its most significant word:
@@ -2795,7 +2814,10 @@ Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, with and
-without an address name in both readers, two-state
+without an address name in both readers, non-power-of-two bank strides,
+signed and unknown stride products, a large symbolic memory above the retry
+budget, an oversized misaligned memory rejected before mapping, inclusive
+and aggregate retry budgets, two-state
 register initial values, both parts of the second stage, a gate that
 tests for an undefined value, x-producing cells outside
 `UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final

@@ -88,6 +88,13 @@ OBSERVATION_GROUP_THRESHOLD = 4096
 OBSERVATION_GROUP_BITS = 256
 OBSERVATION_FAMILY_MIN = 64
 MEMORY_LIMIT_BYTES = 14_000_000_000
+# Limit each reader's whole-memory retry to this many state/mux bit estimates:
+# SIZE * (WIDTH + total read-data width + total write-data width). The mapped
+# 65,536-bit direct_data_q, with eight reads and eight writes, costs 1,114,112
+# and exhausted a 16 GiB runner. A 262,144 budget is less than a quarter of
+# that expansion, leaving room for both readers, xprop and SAT. This is a
+# conservative work estimate, not a bound on the solver's memory consumption.
+RETRY_MEMORY_BIT_LIMIT = 262_144
 # These children load simulation images through file tasks or hierarchical writes.
 # Only their port declarations are needed at the proof boundary.
 IMAGE_MODULES = ("axi_behavioral_memory", "imem_predecode", "tdp_bram_dc_byte_en")
@@ -617,14 +624,20 @@ def memory_observations(module: Module, cell: dict[str, Any]) -> dict[str, list[
     return connections
 
 
-def constant_sum_bits(module: Module) -> dict[int, str]:
-    """Return the $add output bits that no value of the cell's signal inputs changes.
+def constant_arithmetic_bits(module: Module) -> dict[int, str]:
+    """Return constant bits of address sums, including constant stride products.
 
     Native read_verilog addresses an element of a two-dimensional array as the
     outer index's offset plus the inner index. With a constant outer index, as
     in each bank's read of fetch_provider's direct_data_q[w][index], the sum's
-    high bits are w, but opt_expr keeps the $add whole. Each output bit is
-    evaluated with the cell's constant inputs and every signal bit unknown.
+    high bits are w, but opt_expr keeps the $add whole. Fold constant $mul
+    offsets too, then propagate them through sums regardless of cell order.
+    Bank strides need not be powers of two: the RV64 tiled multiplier has
+    six pipe_terms per stage, and fetch_parcel_queue's candidates has five
+    entries per row. Evaluate sums and constant-stride products with every
+    signal bit unknown, retaining invariant bits even when the bank varies.
+    Products with two variable operands stay unknown.
+    These bits only choose port pairs; all paired transactions still prove.
     """
 
     def both(x: str | None, y: str | None) -> str | None:
@@ -636,27 +649,68 @@ def constant_sum_bits(module: Module) -> dict[int, str]:
     def differ(x: str | None, y: str | None) -> str | None:
         return None if x is None or y is None else "01"[x != y]
 
-    constants: dict[int, str] = {}
-    for cell in module["cells"].values():
-        if cell["type"] != "$add":
-            continue
-        params, connections = cell["parameters"], cell["connections"]
-        output = connections["Y"]
-        signed = all(int(params[key], 2) for key in ("A_SIGNED", "B_SIGNED"))
-        operands = []
-        for port in ("A", "B"):
-            values: list[str | None] = [
-                bit if isinstance(bit, str) and bit in ("0", "1") else None
-                for bit in connections[port]
-            ]
-            fill = values[-1] if signed and values else "0"
-            operands.append((values + [fill] * len(output))[: len(output)])
+    def add(lhs: list[str | None], rhs: list[str | None]) -> list[str | None]:
         carry: str | None = "0"
-        for bit, lhs, rhs in zip(output, *operands, strict=True):
-            total = differ(differ(lhs, rhs), carry)
-            carry = either(either(both(lhs, rhs), both(lhs, carry)), both(rhs, carry))
-            if isinstance(bit, int) and total is not None:
-                constants[bit] = total
+        result = []
+        for left, right in zip(lhs, rhs, strict=True):
+            result.append(differ(differ(left, right), carry))
+            carry = either(
+                either(both(left, right), both(left, carry)), both(right, carry)
+            )
+        return result
+
+    constants: dict[int, str] = {}
+    arithmetic = [
+        cell for cell in module["cells"].values() if cell["type"] in ("$add", "$mul")
+    ]
+    while True:
+        previous = len(constants)
+        for cell in arithmetic:
+            params, connections = cell["parameters"], cell["connections"]
+            output = connections["Y"]
+            signed = all(int(params[key], 2) for key in ("A_SIGNED", "B_SIGNED"))
+            operands = []
+            for port in ("A", "B"):
+                values: list[str | None] = [
+                    constants.get(bit)
+                    if isinstance(bit, int)
+                    else bit
+                    if bit in ("0", "1")
+                    else None
+                    for bit in connections[port]
+                ]
+                fill = values[-1] if signed and values else "0"
+                operands.append((values + [fill] * len(output))[: len(output)])
+            totals: list[str | None] = []
+            if cell["type"] == "$mul":
+                known = [
+                    all(value is not None for value in operand) for operand in operands
+                ]
+                if not any(known):
+                    continue
+                if all(known):
+                    left, right = (
+                        int("".join(value or "0" for value in reversed(operand)), 2)
+                        for operand in operands
+                    )
+                    totals = [
+                        str((left * right >> bit) & 1) for bit in range(len(output))
+                    ]
+                else:
+                    factor, value = operands if known[0] else operands[::-1]
+                    totals = ["0"] * len(output)
+                    for shift, coefficient in enumerate(factor):
+                        if coefficient == "1":
+                            partial: list[str | None] = ["0"] * shift
+                            partial.extend(value[: len(output) - shift])
+                            totals = add(totals, partial)
+            else:
+                totals = add(operands[0], operands[1])
+            for bit, total in zip(output, totals, strict=True):
+                if isinstance(bit, int) and total is not None:
+                    constants[bit] = total
+        if len(constants) == previous:
+            break
     return constants
 
 
@@ -665,11 +719,11 @@ def canonical_memory_ports(
 ) -> bool:
     """Align independent ports by shared address/clock names without changing logic.
 
-    Where names do not tell the ports apart or pair them, address bits that an
-    $add holds constant (constant_sum_bits) take their place: slang's unpacked
-    layout of fetch_provider's direct_data_q puts each read's bank in constant
-    bits, and native read_verilog in the high bits of a sum. Return whether
-    every direction with more than one port was aligned.
+    Where names do not tell the ports apart or pair them, address bits that
+    arithmetic holds constant (constant_arithmetic_bits) take their place:
+    slang's unpacked layout of fetch_provider's direct_data_q puts each read's
+    bank in constant bits, and native read_verilog in the high bits of a sum.
+    Return whether every direction with more than one port was aligned.
     """
     cells = (ref, impl)
     geometry = ("WIDTH", "ABITS", "SIZE", "OFFSET", "RD_PORTS", "WR_PORTS")
@@ -738,7 +792,7 @@ def canonical_memory_ports(
         )
         if len(set(lhs)) != len(lhs) or set(lhs) != set(rhs):
             if folded is None:
-                folded = [constant_sum_bits(model) for model in (gold, gate)]
+                folded = [constant_arithmetic_bits(model) for model in (gold, gate)]
             lhs, rhs = (
                 keys(cell, names, prefix, constants)
                 for cell, names, constants in zip(cells, aliases, folded, strict=True)
@@ -1208,6 +1262,39 @@ def lower_remaining_memories(
     for memory, banks in BANKED_SCALAR_MEMORIES.get(module_name, {}).items():
         alias_banked_memory(mapped, memory, banks, frontend)
     return mapped
+
+
+def check_retry_memory_budget(models: tuple[Module, Module], case: str) -> None:
+    """Reject an expensive retry before either reader maps any remaining memory.
+
+    Charge state bits and a full word-selection/write mux per data port and
+    word. Sum all remaining memories per reader: several individually small
+    arrays can otherwise create the same oversized transition miter. Include
+    layouts that were already left for mapping in the first attempt.
+    """
+    for frontend, model in zip(("slang", "native"), models, strict=True):
+        total = 0
+        memories = sorted(
+            (cell for cell in model["cells"].values() if cell["type"] == "$mem_v2"),
+            key=lambda cell: cell["parameters"]["MEMID"],
+        )
+        for cell in memories:
+            params = cell["parameters"]
+            size, width, reads, writes = (
+                int(params[key], 2) for key in ("SIZE", "WIDTH", "RD_PORTS", "WR_PORTS")
+            )
+            cost = size * width * (1 + reads + writes)
+            total += cost
+            if total > RETRY_MEMORY_BIT_LIMIT:
+                raise UnsupportedModelError(
+                    f"{case}: refusing whole-memory retry for {frontend} memory "
+                    f"{params['MEMID']}: unaligned ports require explicit state; "
+                    f"{size} words x {width} bits, {reads * width} read-data bits, "
+                    f"{writes * width} write-data bits estimate {cost} state/mux bits "
+                    f"({total} total > {RETRY_MEMORY_BIT_LIMIT} retry limit). "
+                    "Align the memory ports or split the memory before retrying "
+                    "on a 16 GiB runner."
+                )
 
 
 def alias_packed_memories(gold: Module, gate: Module) -> None:
@@ -1736,9 +1823,9 @@ def prove_partitioned(
     slang lists bank by bank and native read_verilog statement by statement.
     When a counterexample breaks such a memory's port comparisons, the proof
     runs once more with that memory mapped to explicit state, within the time
-    the first attempt left. A large array cannot take that path:
-    fetch_provider's direct_data_q holds 65,536 bits, and mapped it exceeded
-    the hosted memory ceiling, so its reads must align in the first attempt.
+    the first attempt left. Before either reader maps any memory on that
+    retry, check_retry_memory_budget rejects expansions above the documented
+    state/mux bit estimate; the original counterexample remains available.
     """
     global DEADLINE
     started = time.monotonic()
@@ -1778,6 +1865,8 @@ def prove_transition(
         for route in routes
     )
     abstracted.update(abstract_memories(gold, gate, mapped))
+    if mapped:
+        check_retry_memory_budget((gold, gate), case)
     gold, gate = (
         lower_remaining_memories(model, work, route, module_name or case)
         for model, route in zip((gold, gate), routes, strict=True)
