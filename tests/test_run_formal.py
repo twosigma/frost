@@ -7263,8 +7263,8 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
-    # Preserve the reset prefix and query after 16 cycles without FP/memory overlap.
-    ("tomasulo_wrapper", "cover_b2b_reopen"): 20,
+    # Preserve every transition from reset and query the final cover frame.
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
     ("coherence_l1d_link", "s1_line_cover"): 320,
     ("coherence_l1d_link", "s1_error_cover"): 400,
     ("coherence_l1d_link", "s2_line_cover"): 320,

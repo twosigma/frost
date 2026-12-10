@@ -1848,8 +1848,10 @@ its single goal, free inputs, assumptions and depth 6, reaching step 5 in 262,
 other searches extend to depth 24. Reopening needs admission to close, sixteen
 cycles without FP activity overlapping at least two resident memory rows to
 expire, and an integer producer to remain live.
-Its queries start at frame 20, with every transition from reset retained; no
-input or internal value is constrained to select a witness. Both depth-24 tasks
+Its query runs at frame 23, with every transition from reset retained; no
+input or internal value is constrained to select a witness. Querying the final
+frame avoids spending the search budget on earlier reachability queries while
+keeping the original cover goal and depth 24. Both depth-24 tasks
 have a 5,400-second process allowance. With the earlier FP-only guard, the
 reopening invocation completed in 1711.42 seconds, the measurement used to
 size this allowance.
