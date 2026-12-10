@@ -312,15 +312,24 @@ module vec_vmu #(
   logic [2:0] buf_reg_lo_q[NumSlots], buf_reg_hi_q[NumSlots];
   logic [PhysAddrBits-1:0] buf_pa_q[NumSlots];
   // The slot flags at every index value. An index from NumSlots up, which no
-  // slot or response uses, reads as occupied and as not a store. Read from
-  // the flags themselves it is x, and native Yosys and slang resolve the
-  // branches that test it differently.
+  // slot or response uses, reads as occupied with all other flags cleared.
+  // Read from the flags themselves it is x, and native Yosys and slang
+  // resolve the branches that test it differently.
   logic [2**SlotBits-1:0] buf_valid_any, buf_store_any;
+  logic [2**SlotBits-1:0] buf_sector_any, buf_ctx_any, buf_stride2_any, buf_odd_word_any;
   always_comb begin
     buf_valid_any = '1;
     buf_store_any = '0;
+    buf_sector_any = '0;
+    buf_ctx_any = '0;
+    buf_stride2_any = '0;
+    buf_odd_word_any = '0;
     buf_valid_any[NumSlots-1:0] = buf_valid_q;
     buf_store_any[NumSlots-1:0] = buf_store_q;
+    buf_sector_any[NumSlots-1:0] = buf_sector_q;
+    buf_ctx_any[NumSlots-1:0] = buf_ctx_q;
+    buf_stride2_any[NumSlots-1:0] = buf_stride2_q;
+    buf_odd_word_any[NumSlots-1:0] = buf_odd_word_q;
   end
 
   // Stage G: streaming store-gather & request staging registers
@@ -500,10 +509,10 @@ module vec_vmu #(
   logic [SectorBits-1:0] response_load_data;
   always_comb begin
     response_load_data = i_lc_resp_data;
-    if (buf_stride2_q[resp_slot]) begin
+    if (buf_stride2_any[resp_slot]) begin
       response_load_data = '0;
       for (int w = 0; w < 4; w++) begin
-        response_load_data[32*w+:32] = buf_odd_word_q[resp_slot] ?
+        response_load_data[32*w+:32] = buf_odd_word_any[resp_slot] ?
             i_lc_resp_data[64*w+32+:32] : i_lc_resp_data[64*w+:32];
       end
     end
@@ -835,9 +844,10 @@ module vec_vmu #(
         ctx_cancel_q <= ctx_cancel_now;
         // 1. The response data takes one indexed write, preserving RAM inference.
         if (i_lc_resp_valid) begin
-          if (buf_sector_q[resp_slot] && i_lc_resp_error) ctx_error_q[buf_ctx_q[resp_slot]] <= 1'b1;
-          if (buf_store_any[resp_slot] || ctx_cancel_now[buf_ctx_q[resp_slot]] ||
-              (buf_sector_q[resp_slot] && i_lc_resp_error)) begin
+          if (buf_sector_any[resp_slot] && i_lc_resp_error)
+            ctx_error_q[buf_ctx_any[resp_slot]] <= 1'b1;
+          if (buf_store_any[resp_slot] || ctx_cancel_now[buf_ctx_any[resp_slot]] ||
+              (buf_sector_any[resp_slot] && i_lc_resp_error)) begin
             buf_valid_q[resp_slot] <= 1'b0;
             buf_ready_q[resp_slot] <= 1'b0;
           end else begin

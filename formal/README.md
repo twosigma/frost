@@ -1980,8 +1980,8 @@ outputs, the FP ready flag included, were already fixed by the input
 contract. Each replaced register's disconnected driver is removed, and a
 netlist check rejects conflicting drivers. Metadata and shape tasks retain
 the concrete registers and compare them with the exact wires the later tasks
-use. None of their conclusions is assumed by its own proof. The Vector
-admission job runs all four tasks and the cover. The queue proof took
+use. None of their conclusions is assumed by its own proof. The Vector 1c
+job runs all four tasks and the cover. The queue proof took
 345 seconds in a loaded run; its 900-second allowance is more than 2.2 times
 that duration.
 
@@ -1995,7 +1995,7 @@ cycle, one while its completion is offered, and one behind two retired
 descriptors that have not finished. One more holds a store that the memory
 unit accepted beside its load in the posted-store record. It uses depth 110;
 a loaded run took
-1,144 seconds and the allowance is 2,700 seconds. Coverage fixes independent
+2,068.09 seconds and the allowance is 5,100 seconds. Coverage fixes independent
 registers, ready requests, zero response data and lowest-pending-identity
 response order. It cancels the fourth preparation once for configuration and
 once for a partial flush; response timing stays free. The safety tasks retain both register layouts, arbitrary response
