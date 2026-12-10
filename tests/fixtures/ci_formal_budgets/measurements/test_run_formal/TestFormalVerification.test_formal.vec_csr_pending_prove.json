@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_csr_pending_prove]": {
     "seconds": 51.88,
-    "source": "local-vector-byte-range",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 31,
@@ -18,6 +18,18 @@
       {
         "seconds": 50,
         "source": "local-vector-csr-pending"
+      },
+      {
+        "seconds": 51.88,
+        "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 46.29,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 51.88,
+        "source": "local-vector-sectors"
       }
     ]
   }

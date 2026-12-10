@@ -16,6 +16,7 @@
 
 from collections import deque
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -45,9 +46,13 @@ def test_vec_sector_rejects_response_class_mutation(tmp_path: Path) -> None:
     proof.write_text(source, encoding="utf-8")
     rtl = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
     source = rtl.read_text(encoding="utf-8")
-    old = "response_sector_q <= i_run_sector;"
-    assert source.count(old) == 1
-    rtl.write_text(source.replace(old, "response_sector_q <= 1'b0;"), encoding="utf-8")
+    source, count = re.subn(
+        r"\bresponse_sector_q\s*<=\s*i_run_sector;",
+        "response_sector_q <= 1'b0;",
+        source,
+    )
+    assert count == 1
+    rtl.write_text(source, encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(

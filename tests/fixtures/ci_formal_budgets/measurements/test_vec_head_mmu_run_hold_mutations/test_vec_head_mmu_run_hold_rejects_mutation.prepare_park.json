@@ -1,7 +1,7 @@
 {
   "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_park]": {
     "seconds": 10.54,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 6.0,
@@ -10,6 +10,18 @@
       {
         "seconds": 7.55,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 10.54,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 5.13,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 10.54,
+        "source": "local-vector-sectors"
       }
     ]
   }

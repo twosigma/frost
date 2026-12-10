@@ -633,8 +633,8 @@ module vec_unit #(
   assign vmem_head_q.last_elem   = vmem_head_data.last_elem;
   assign vmem_head_q.eew_log2    = vmem_head_data.eew_log2;
   assign vmem_head_q.active_mask = vmem_head_data.active_mask;
-  assign vmem_head_q.run_sector = vmem_head_ctrl_q.run_sector;
-  assign vmem_head_q.stride2 = vmem_head_ctrl_q.stride2;
+  assign vmem_head_q.run_sector  = vmem_head_ctrl_q.run_sector;
+  assign vmem_head_q.stride2     = vmem_head_ctrl_q.stride2;
   assign vmem_head_q.is_store    = vmem_head_ctrl_q.is_store;
   assign vmem_head_q.vd_vs3      = vmem_head_data.vd_vs3;
   assign vmem_head_q.vmt_idx     = vmem_head_data.vmt_idx;
@@ -649,8 +649,8 @@ module vec_unit #(
   assign vmem_tail_q.last_elem   = vmem_tail_data.last_elem;
   assign vmem_tail_q.eew_log2    = vmem_tail_data.eew_log2;
   assign vmem_tail_q.active_mask = vmem_tail_data.active_mask;
-  assign vmem_tail_q.run_sector = vmem_tail_ctrl_q.run_sector;
-  assign vmem_tail_q.stride2 = vmem_tail_ctrl_q.stride2;
+  assign vmem_tail_q.run_sector  = vmem_tail_ctrl_q.run_sector;
+  assign vmem_tail_q.stride2     = vmem_tail_ctrl_q.stride2;
   assign vmem_tail_q.is_store    = vmem_tail_ctrl_q.is_store;
   assign vmem_tail_q.vd_vs3      = vmem_tail_data.vd_vs3;
   assign vmem_tail_q.vmt_idx     = vmem_tail_data.vmt_idx;
@@ -665,8 +665,8 @@ module vec_unit #(
   assign vmem_desc_last_elem_q   = vmem_head_q.last_elem;
   assign vmem_desc_eew_log2_q    = vmem_head_q.eew_log2;
   assign vmem_desc_active_mask_q = vmem_head_q.active_mask;
-  assign vmem_desc_run_sector_q = vmem_head_q.run_sector;
-  assign vmem_desc_stride2_q = vmem_head_q.stride2;
+  assign vmem_desc_run_sector_q  = vmem_head_q.run_sector;
+  assign vmem_desc_stride2_q     = vmem_head_q.stride2;
   assign vmem_desc_is_store_q    = vmem_head_q.is_store;
   assign vmem_desc_vd_vs3_q      = vmem_head_q.vd_vs3;
   assign vmem_desc_vmt_idx_q     = vmem_head_q.vmt_idx;

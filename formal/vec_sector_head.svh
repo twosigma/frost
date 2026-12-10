@@ -109,7 +109,8 @@ always_ff @(posedge i_clk) begin
           (first_p0_elem_q == run_elem_q && first_p1_elem_q == run_elem_q &&
            va_first_q == run_address_ref &&
            va_last_end_q == run_address_ref + (FSecStride ? 64'd3 : 64'd0) &&
-           !has_p0_only_elems_q && field_q == 0));
+           !has_p0_only_elems_q && field_q == 0 && field_vd_q == 5'd8 &&
+           field_off_q == {1'b0, run_address_ref[11:0]}));
     p_run_page : assert (!run_split_checked || !has_p1_q);
   end
 end

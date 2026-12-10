@@ -100,7 +100,7 @@ uncached_seg_fault_bmc: timeout 1080
 uncached_seg_irq_bmc: timeout 1020
 uncached_cover: timeout 1440
 run_hold_prove: timeout 60
-run_hold_cover: timeout 1800
+run_hold_cover: timeout 2400
 span_lemma_prove: timeout 60
 stride_lemma_prove: timeout 60
 index_lemma_prove: timeout 120

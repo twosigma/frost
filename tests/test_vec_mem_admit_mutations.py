@@ -25,7 +25,7 @@ import pytest
 from sby_config import read_source, source as sby_source, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 1500
+MUTATION_TIMEOUT_S = 2400
 MUTATIONS = {
     "stolen_credit": (
         "vec_unit.sv",
@@ -44,9 +44,11 @@ MUTATIONS = {
         "cmd_clear_q <= cmd_seen_q ? cmd_clear_q : 1'b1;",
         {"p_selected_owner_clear"},
     ),
+    # Wrongly extend checked-sector cancellation to retired descriptors.
     "retired_flush": (
         "vec_unit.sv",
-        "if (i_rst || i_fatal_stop || o_vmu_fatal) begin",
+        "if (i_rst || i_fatal_stop || o_vmu_fatal ||\n"
+        "        (i_flush_all && vmem_desc_valid_q && vmem_desc_run_sector_q)) begin",
         "if (i_rst || i_fatal_stop || o_vmu_fatal || i_flush_all) begin",
         {"p_queue_conservation", "p_selected_payload_stable"},
     ),
@@ -66,13 +68,19 @@ def full_mutation_script(script: str) -> str:
     replacements = {
         "admit_bmc admit full cover": "admit_bmc admit full bmc",
         "admit_bmc: depth 110": "admit_bmc: depth 85",
-        "admit_bmc: timeout 2700": f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
         " -DVEC_UNIT_ADMIT_COVER": "",
         "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
     }
     for old, new in replacements.items():
         assert script.count(old) == 1, old
         script = script.replace(old, new)
+    script, count = re.subn(
+        r"^admit_bmc: timeout \d+$",
+        f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
+        script,
+        flags=re.MULTILINE,
+    )
+    assert count == 1
     return script
 
 

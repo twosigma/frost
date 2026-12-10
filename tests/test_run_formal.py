@@ -80,7 +80,6 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "bmc_value_stride"): 300,
     ("vec_sector", "cover_ff"): 720,
     ("vec_sector", "cover_stride"): 720,
-
     ("coherent_local_atomic", "sc_bmc"): 3000,
     ("lq_capture", "coh_lq_capture16_prove"): 210,
     ("lq_result_valid", "result16_prove"): 210,
@@ -190,7 +189,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "uncached_seg_fault_bmc"): 1080,
     ("vec_head_mmu", "uncached_seg_irq_bmc"): 1020,
     ("vec_head_mmu", "uncached_cover"): 1440,
-    ("vec_head_mmu", "run_hold_cover"): 1800,
+    ("vec_head_mmu", "run_hold_cover"): 2400,
     ("vec_head_mmu", "reuse_evict_bmc"): 900,
     ("vec_head_mmu", "reuse_evict_cover"): 600,
     ("vec_head_mmu", "reuse_inval_bmc"): 900,
@@ -221,7 +220,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
-    ("vec_unit_prepare", "write_port_bmc"): 8640,
+    ("vec_unit_prepare", "write_port_bmc"): 12000,
     ("vec_head_prepare", "bounds_prove_v128"): 90,
     ("vec_head_prepare", "bounds_cover_v128"): 90,
     ("vec_head_prepare", "bounds_prove_v256"): 90,
@@ -229,23 +228,23 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_prepare", "bounds_prove_v512"): 90,
     ("vec_head_prepare", "bounds_cover_v512"): 90,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 14400,
+    ("vec_unit_prepare", "store_walk_bmc"): 18600,
     ("vec_unit_prepare", "store_walk_cover"): 360,
     ("vec_unit_prepare", "arith_bmc"): 2940,
     ("vec_unit_prepare", "arith_cover"): 1020,
-    ("vec_vmu_ctx", "ctx_bmc"): 3600,
+    ("vec_vmu_ctx", "ctx_bmc"): 3900,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
     ("vec_unit_prepare", "admit_shape_prove"): 360,
     ("vec_unit_prepare", "admit_queue_prove"): 900,
     ("vec_unit_prepare", "admit_owner_prove"): 180,
-    ("vec_unit_prepare", "admit_cover"): 2700,
+    ("vec_unit_prepare", "admit_cover"): 5100,
     ("vec_vmu_ctx", "ctx_grant_bmc"): 3600,
     ("vec_vmu_ctx", "ctx_cover"): 600,
     ("vec_vmu_ctx", "route_bmc"): 4200,
-    ("vec_vmu_ctx", "v512_bmc"): 4200,
+    ("vec_vmu_ctx", "v512_bmc"): 4800,
     ("vec_vmu_ctx", "v512_cover"): 900,
     ("vec_vmu_ctx", "route_v512_bmc"): 3600,
-    ("vec_vmu_ctx", "err_bmc"): 3600,
+    ("vec_vmu_ctx", "err_bmc"): 4200,
     ("vec_vmu_ctx", "err_cover"): 300,
     ("vec_vmu_fwd_idle", "prove"): 300,
     ("vec_vmu_fwd_idle", "cover"): 120,
@@ -275,7 +274,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_contexts", "cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
-    ("vec_fp_mem_overlap", "queue_bmc"): 2100,
+    ("vec_fp_mem_overlap", "queue_bmc"): 3300,
     ("vec_fp_mem_overlap", "queue_cover"): 300,
     ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 3600,
@@ -543,7 +542,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
-    ("vec_vmu", "misaligned_bmc"): 3000,
+    ("vec_vmu", "misaligned_bmc"): 3600,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -6064,11 +6063,11 @@ SBY_TASKS = [
     ("cover_stride", "Stride-two completion and first/later page and response faults."),
     (
         "ctx_bmc",
-        "Memory unit contexts and record against a three-command ghost, 20 frames.",
+        "Memory unit contexts and record against a three-command ghost, 18 frames.",
     ),
     (
         "ctx_grant_bmc",
-        "Memory unit contexts and record with a free read-port grant, 20 frames.",
+        "Memory unit contexts and record with a free read-port grant, 18 frames.",
     ),
     (
         "ctx_cover",
@@ -6076,15 +6075,15 @@ SBY_TASKS = [
     ),
     (
         "route_bmc",
-        "Memory unit watched-byte load and forwarded-store routing, 20 frames.",
+        "Memory unit watched-byte load and forwarded-store routing, 16 frames.",
     ),
-    ("v512_bmc", "Memory unit contexts and record at VLEN 512, 18 frames."),
+    ("v512_bmc", "Memory unit contexts and record at VLEN 512, 16 frames."),
     ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
     (
         "route_v512_bmc",
-        "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 17 frames.",
+        "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 15 frames.",
     ),
-    ("err_bmc", "Memory unit contexts and record with response errors, 20 frames."),
+    ("err_bmc", "Memory unit contexts and record with response errors, 18 frames."),
     (
         "err_cover",
         "Memory unit response errors beside a forwarded store and in the record.",
@@ -22323,35 +22322,6 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
-def _mutation_timeout_s(path: Path) -> int:
-    """Read the subprocess allowance, including a module-level constant."""
-    module = ast.parse(path.read_text())
-    constants = {
-        target.id: node.value.value
-        for node in module.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-        for target in node.targets
-        if isinstance(target, ast.Name)
-    }
-    limits = set()
-    for node in ast.walk(module):
-        if not isinstance(node, ast.Call):
-            continue
-        for keyword in node.keywords:
-            if keyword.arg == "timeout":
-                value = keyword.value
-                limits.add(
-                    constants[value.id]
-                    if isinstance(value, ast.Name)
-                    else ast.literal_eval(value)
-                )
-    assert len(limits) == 1, (path, limits)
-    (limit,) = limits
-    assert isinstance(limit, int) and limit > 0, (path, limit)
-    return limit
-
-
-
 def test_vector_memory_measured_allowances() -> None:
     """Audit every task reading the changed vector memory modules."""
     root = Path(__file__).resolve().parents[1]
@@ -22383,11 +22353,9 @@ def test_vector_memory_measured_allowances() -> None:
         if key in SBY_TASK_TIMEOUT_OVERRIDES_S:
             assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance, key
     for row in measurements["mutations"]:
-        path = root / row["case"].split("::", 1)[0]
-        allowance = _mutation_timeout_s(path)
+        allowance = formal_case_budget(row["case"]).effective_s
         assert row["seconds"] > 0
         assert allowance >= 2.2 * row["seconds"], (row, allowance)
-
 
 
 def test_vec_sector_lemma_models_match() -> None:

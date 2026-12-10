@@ -63,8 +63,7 @@ always_ff @(posedge i_clk) begin
     assert (!l_valid_q || (l_byte_mask_q == f_mask_reference(
         !f_mem_first_page
     ) && l_reg_lo_q == f_mask_register));
-    p_mask_issue_nonzero :
-    assert (!l_valid_q || ((|l_byte_mask_q) && !l_empty_q));
+    p_mask_issue_nonzero : assert (!l_valid_q || ((|l_byte_mask_q) && !l_empty_q));
     p_mask_buffers : assert (f_mask_buffers);
     p_mask_writeback :
     assert (wb_state_q == WB_IDLE ||

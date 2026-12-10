@@ -74,10 +74,13 @@ always_ff @(posedge i_clk) begin
            last_vrf_byte_q >= first_vrf_byte_q && last_vrf_byte_q < 13'(2 * FMemHalf) &&
            page_offset_q == 0));
     p_memory_issue_states :
-    assert (issue_state_q == VMU_IDLE || issue_state_q == VMU_FATAL ||
-          (f_mem_sampled && ctx_live_q[iss_ctx_q] && ctx_issuing_q[iss_ctx_q] &&
-           (issue_state_q == VMU_ACTIVE && $onehot({a_valid_q, m_valid_q, l_valid_q}) &&
-            !g_valid_q && !g_rd_valid_q && !g_cap_valid_q)));
+    assert (!g_valid_q && !g_rd_valid_q && !g_cap_valid_q && !g_last_cap_q &&
+          ((issue_state_q == VMU_IDLE && !a_valid_q && !m_valid_q && !l_valid_q) ||
+           issue_state_q == VMU_FATAL ||
+           (f_mem_sampled && ctx_live_q[iss_ctx_q] && ctx_issuing_q[iss_ctx_q] &&
+            issue_state_q == VMU_ACTIVE && $onehot(
+        {a_valid_q, m_valid_q, l_valid_q}
+    ))));
     p_memory_one_sector :
     assert (!f_mem_sampled ||
           (end_sec_q == (f_mem_first_page ? 9'd127 : 9'd0) &&
@@ -89,7 +92,9 @@ always_ff @(posedge i_clk) begin
            m_pa_q == f_mem_address && m_last_q)) &&
           (!l_valid_q || (l_vrf_base_q == f_mem_base && l_reg_lo_q == l_reg_hi_q &&
            l_reg_hi_q <= (FMemStride ? 3'd0 : 3'd1) && l_pa_q == f_mem_address && l_last_q)));
-    p_memory_contexts : assert (f_mem_contexts);
+    p_memory_contexts :
+    assert (f_mem_contexts && !rec_valid_q && !rec_done_q && !rec_busy_q &&
+            !(|buf_rec_q) && !(|pay_rec_q));
     p_memory_buffers : assert (f_mem_buffers);
     p_memory_payloads : assert (f_mem_payloads);
     p_memory_writeback :
@@ -183,9 +188,11 @@ always_ff @(posedge i_clk) begin
     p_flow_write_data :
     assert (wb_state_q == WB_IDLE || wb_data_q == f_flow_pattern(wb_vrf_base_q == FMemUpper));
     p_flow_output_data : assert (!xw_en_q || f_flow_output_data);
-    p_flow_stride_mask :
-    assert (!FMemStride || !l_valid_q || l_byte_mask_q[31:16] == 0);
-    p_flow_slot_bound : assert (alloc_ptr_q < SlotBits'(NumSlots));
+    p_flow_stride_mask : assert (!FMemStride || !l_valid_q || l_byte_mask_q[31:16] == 0);
+    p_flow_slot_bound :
+    assert (alloc_ptr_q < SlotBits'(NumSlots) &&
+          alloc_ptr_next_q == ((alloc_ptr_q == SlotBits'(NumSlots - 1)) ?
+                               SlotBits'(0) : alloc_ptr_q + SlotBits'(1)));
     p_flow_queue_pointers : assert ((pay_wr_q == pay_rd_q) == !(|pay_valid_q));
   end
 end

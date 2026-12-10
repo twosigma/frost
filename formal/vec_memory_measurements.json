@@ -1,436 +1,1116 @@
 {
-  "reference_revision": "3f0dfa615012f6707b0ed498f272ed275b003af0",
-  "measurement_kind": "Maximum original or rerun SBY elapsed wall seconds; pytest call seconds for mutations",
+  "reference_revisions": [
+    "3f0dfa615012f6707b0ed498f272ed275b003af0",
+    "0d22c6a3965b447c3217a3fff92c5cd62aedf400"
+  ],
+  "measurement_kind": "Maximum historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations",
   "tasks": [
     {
-      "target": "vec_head_mmu",
+      "target": "vec_vmu",
       "task": "bmc",
-      "seconds": 47
+      "seconds": 1351,
+      "reference_seconds": 1351,
+      "rerun_seconds": 510.45
     },
     {
-      "target": "vec_head_mmu",
+      "target": "vec_vmu",
+      "task": "misaligned_bmc",
+      "seconds": 1559.83,
+      "reference_seconds": 1559.83,
+      "rerun_seconds": 1559.83
+    },
+    {
+      "target": "vec_vmu",
       "task": "cover",
-      "seconds": 72
+      "seconds": 131.771,
+      "reference_seconds": 131.771,
+      "rerun_seconds": 39.79
     },
     {
-      "target": "vec_head_mmu",
-      "task": "stride_bmc",
-      "seconds": 266
+      "target": "vec_vmu",
+      "task": "cover_bmc",
+      "seconds": 154.723,
+      "reference_seconds": 154.723,
+      "rerun_seconds": 52.57
     },
     {
-      "target": "vec_head_mmu",
-      "task": "stride_fault_e0_bmc",
-      "seconds": 198,
-      "reference_seconds": 178,
-      "rerun_seconds": 198
+      "target": "vec_fp_mem_overlap",
+      "task": "bmc",
+      "seconds": 684.0,
+      "reference_seconds": 684.0,
+      "rerun_seconds": 531.5
     },
     {
-      "target": "vec_head_mmu",
-      "task": "stride_fault_e2_bmc",
-      "seconds": 215
+      "target": "vec_fp_mem_overlap",
+      "task": "cover",
+      "seconds": 50.0,
+      "reference_seconds": 50.0,
+      "rerun_seconds": 42.03
     },
     {
-      "target": "vec_head_mmu",
-      "task": "stride_cover",
-      "seconds": 153
+      "target": "vec_fp_mem_overlap",
+      "task": "queue_bmc",
+      "seconds": 1402.1,
+      "reference_seconds": 1402.1,
+      "rerun_seconds": 1402.1
     },
     {
-      "target": "vec_head_mmu",
-      "task": "index_bmc",
-      "seconds": 204
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "index_fault_e0_bmc",
-      "seconds": 137,
-      "reference_seconds": 137,
-      "rerun_seconds": 108
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "index_fault_e2_bmc",
-      "seconds": 207
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "index_irq_bmc",
-      "seconds": 119
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "index_irq_resume_bmc",
-      "seconds": 220
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "index_cover",
-      "seconds": 336
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_bmc",
-      "seconds": 358,
-      "reference_seconds": 358,
-      "rerun_seconds": 306
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_fault_bmc",
-      "seconds": 384
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_irq_bmc",
-      "seconds": 374
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_seg_bmc",
-      "seconds": 243
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_seg_fault_bmc",
-      "seconds": 271
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_seg_irq_bmc",
-      "seconds": 232
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "uncached_cover",
-      "seconds": 383
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "run_hold_prove",
-      "seconds": 12
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "run_hold_cover",
-      "seconds": 637,
-      "reference_seconds": 637,
-      "rerun_seconds": 528
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "span_lemma_prove",
-      "seconds": 12
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "stride_lemma_prove",
-      "seconds": 14
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "index_lemma_prove",
-      "seconds": 17
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "page_reuse_prove",
-      "seconds": 4
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "page_reuse_cover",
-      "seconds": 4
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "reuse_evict_bmc",
-      "seconds": 367,
-      "reference_seconds": 367,
-      "rerun_seconds": 345
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "reuse_evict_cover",
-      "seconds": 35
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "reuse_inval_bmc",
-      "seconds": 202
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "reuse_inval_cover",
-      "seconds": 127
-    },
-    {
-      "target": "vec_head_mmu",
-      "task": "reuse_rules_prove",
-      "seconds": 9
-    },
-    {
-      "target": "vec_head_prepare",
-      "task": "prepare_bmc",
-      "seconds": 733,
-      "reference_seconds": 733,
-      "rerun_seconds": 565
-    },
-    {
-      "target": "vec_head_prepare",
-      "task": "prepare_cover",
-      "seconds": 147
+      "target": "vec_fp_mem_overlap",
+      "task": "queue_cover",
+      "seconds": 112.78,
+      "reference_seconds": 112.78,
+      "rerun_seconds": 112.78
     },
     {
       "target": "vec_sector",
       "task": "prove_lemmas_ff",
       "seconds": 35,
       "reference_seconds": 35,
-      "rerun_seconds": 29
+      "rerun_seconds": 30.08
     },
     {
       "target": "vec_sector",
       "task": "prove_lemmas_stride",
       "seconds": 29,
       "reference_seconds": 29,
-      "rerun_seconds": 27
+      "rerun_seconds": 26.74
     },
     {
       "target": "vec_sector",
       "task": "prove_masks_ff",
       "seconds": 42,
       "reference_seconds": 42,
-      "rerun_seconds": 38
+      "rerun_seconds": 40.51
     },
     {
       "target": "vec_sector",
       "task": "prove_masks_stride",
-      "seconds": 24,
-      "reference_seconds": 24,
-      "rerun_seconds": 23
+      "seconds": 25.04,
+      "reference_seconds": 25.04,
+      "rerun_seconds": 25.04
     },
     {
       "target": "vec_sector",
       "task": "prove_control_ff",
-      "seconds": 584,
-      "reference_seconds": 584,
-      "rerun_seconds": 359
+      "seconds": 878.52,
+      "reference_seconds": 878.52,
+      "rerun_seconds": 878.52
     },
     {
       "target": "vec_sector",
       "task": "prove_control_stride",
-      "seconds": 639,
-      "reference_seconds": 639,
-      "rerun_seconds": 370
+      "seconds": 871.59,
+      "reference_seconds": 871.59,
+      "rerun_seconds": 871.59
     },
     {
       "target": "vec_sector",
       "task": "bmc_value_ff",
-      "seconds": 58,
-      "reference_seconds": 58,
-      "rerun_seconds": 57
+      "seconds": 65.71,
+      "reference_seconds": 65.71,
+      "rerun_seconds": 65.71
     },
     {
       "target": "vec_sector",
       "task": "bmc_value_stride",
       "seconds": 83,
-      "reference_seconds": 54,
-      "rerun_seconds": 83
+      "reference_seconds": 83,
+      "rerun_seconds": 62.53
     },
     {
       "target": "vec_sector",
       "task": "cover_ff",
       "seconds": 307,
-      "reference_seconds": 304,
-      "rerun_seconds": 307
+      "reference_seconds": 307,
+      "rerun_seconds": 178.05
     },
     {
       "target": "vec_sector",
       "task": "cover_stride",
       "seconds": 286,
       "reference_seconds": 286,
-      "rerun_seconds": 245
-    },
-    {
-      "target": "vec_unit_prepare",
-      "task": "write_port_bmc",
-      "seconds": 2358,
-      "reference_seconds": 2302,
-      "rerun_seconds": 2358
-    },
-    {
-      "target": "vec_unit_prepare",
-      "task": "write_port_cover",
-      "seconds": 67
-    },
-    {
-      "target": "vec_unit_prepare",
-      "task": "store_walk_bmc",
-      "seconds": 3861,
-      "reference_seconds": 3861,
-      "rerun_seconds": 3617
-    },
-    {
-      "target": "vec_unit_prepare",
-      "task": "store_walk_cover",
-      "seconds": 95
-    },
-    {
-      "target": "vec_unit_prepare",
-      "task": "arith_bmc",
-      "seconds": 631
-    },
-    {
-      "target": "vec_unit_prepare",
-      "task": "arith_cover",
-      "seconds": 240
-    },
-    {
-      "target": "vec_vmu",
-      "task": "bmc",
-      "seconds": 1351,
-      "reference_seconds": 1351,
-      "rerun_seconds": 1182
-    },
-    {
-      "target": "vec_vmu",
-      "task": "cover",
-      "seconds": 24
-    },
-    {
-      "target": "vec_vmu_ctx",
-      "task": "ctx_bmc",
-      "seconds": 468
-    },
-    {
-      "target": "vec_vmu_ctx",
-      "task": "ctx_cover",
-      "seconds": 40
-    },
-    {
-      "target": "vec_vmu_ctx",
-      "task": "route_bmc",
-      "seconds": 995
+      "rerun_seconds": 144.57
     },
     {
       "target": "wfi_commit_guard",
       "task": "prove",
-      "seconds": 16
+      "seconds": 20.0,
+      "reference_seconds": 20.0,
+      "rerun_seconds": 9.54
     },
     {
       "target": "wfi_commit_guard",
       "task": "cover",
-      "seconds": 22
+      "seconds": 40.0,
+      "reference_seconds": 40.0,
+      "rerun_seconds": 31.56
     },
     {
       "target": "wfi_commit_guard",
       "task": "retirement_prove",
-      "seconds": 12
+      "seconds": 15.24,
+      "reference_seconds": 15.24,
+      "rerun_seconds": 10.21
     },
     {
       "target": "wfi_commit_guard",
       "task": "retirement_cover",
-      "seconds": 18
+      "seconds": 38.0,
+      "reference_seconds": 38.0,
+      "rerun_seconds": 15.55
+    },
+    {
+      "target": "vec_unit_csr_memory",
+      "task": "csr_memory_bmc",
+      "seconds": 388.0,
+      "reference_seconds": 388.0,
+      "rerun_seconds": 187.13
+    },
+    {
+      "target": "vec_unit_csr_memory",
+      "task": "csr_memory_cover",
+      "seconds": 112.0,
+      "reference_seconds": 112.0,
+      "rerun_seconds": 71.33
+    },
+    {
+      "target": "vec_vmu_fwd_idle",
+      "task": "prove",
+      "seconds": 48.75,
+      "reference_seconds": 48.75,
+      "rerun_seconds": 48.75
+    },
+    {
+      "target": "vec_vmu_fwd_idle",
+      "task": "cover",
+      "seconds": 7.58,
+      "reference_seconds": 7.58,
+      "rerun_seconds": 7.58
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "write_port_bmc",
+      "seconds": 5029.95,
+      "reference_seconds": 5029.95,
+      "rerun_seconds": 5029.95
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "write_port_cover",
+      "seconds": 104.0,
+      "reference_seconds": 104.0,
+      "rerun_seconds": 62.16
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_bmc",
+      "seconds": 7914.59,
+      "reference_seconds": 7914.59,
+      "rerun_seconds": 2429.64,
+      "interrupted_attempt_seconds": 7914.59
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_cover",
+      "seconds": 154.0,
+      "reference_seconds": 154.0,
+      "rerun_seconds": 86.15
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "arith_bmc",
+      "seconds": 1092.0,
+      "reference_seconds": 1092.0,
+      "rerun_seconds": 1080.44
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "arith_cover",
+      "seconds": 302.62,
+      "reference_seconds": 302.62,
+      "rerun_seconds": 168.73
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "admit_metadata_prove",
+      "seconds": 65.0,
+      "reference_seconds": 65.0,
+      "rerun_seconds": 34.18
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "admit_shape_prove",
+      "seconds": 116.83,
+      "reference_seconds": 116.83,
+      "rerun_seconds": 62.58
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "admit_queue_prove",
+      "seconds": 340.0,
+      "reference_seconds": 340.0,
+      "rerun_seconds": 295.35
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "admit_owner_prove",
+      "seconds": 39.0,
+      "reference_seconds": 39.0,
+      "rerun_seconds": 21.89
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "admit_cover",
+      "seconds": 2222.56,
+      "reference_seconds": 2222.56,
+      "rerun_seconds": 2222.56
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "ctx_bmc",
+      "seconds": 1646.09,
+      "reference_seconds": 1646.09,
+      "rerun_seconds": 1044.77,
+      "previous_rerun_seconds": 1646.09
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "ctx_grant_bmc",
+      "seconds": 1593.35,
+      "reference_seconds": 1593.35,
+      "rerun_seconds": 1044.15,
+      "previous_rerun_seconds": 1593.35
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "ctx_cover",
+      "seconds": 153.0,
+      "reference_seconds": 153.0,
+      "rerun_seconds": 100.87,
+      "previous_rerun_seconds": 117.79
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "route_bmc",
+      "seconds": 1653.53,
+      "reference_seconds": 1653.53,
+      "rerun_seconds": 830.33,
+      "previous_rerun_seconds": 1193.7
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "v512_bmc",
+      "seconds": 2007.11,
+      "reference_seconds": 2007.11,
+      "rerun_seconds": 1320.87,
+      "previous_rerun_seconds": 2007.11
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "v512_cover",
+      "seconds": 93.0,
+      "reference_seconds": 93.0,
+      "rerun_seconds": 74.41,
+      "previous_rerun_seconds": 87.28
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "route_v512_bmc",
+      "seconds": 1557.75,
+      "reference_seconds": 1557.75,
+      "rerun_seconds": 1005.84,
+      "previous_rerun_seconds": 1557.75
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "err_bmc",
+      "seconds": 1779.34,
+      "reference_seconds": 1779.34,
+      "rerun_seconds": 1038.68,
+      "previous_rerun_seconds": 1779.34
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "err_cover",
+      "seconds": 15.81,
+      "reference_seconds": 15.81,
+      "rerun_seconds": 15.81,
+      "previous_rerun_seconds": 10.67
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "bmc",
+      "seconds": 256.99,
+      "reference_seconds": 256.99,
+      "rerun_seconds": 60.72
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "cover",
+      "seconds": 88.0,
+      "reference_seconds": 88.0,
+      "rerun_seconds": 76.63
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_bmc",
+      "seconds": 379.0,
+      "reference_seconds": 379.0,
+      "rerun_seconds": 232.22
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_fault_e0_bmc",
+      "seconds": 268.0,
+      "reference_seconds": 268.0,
+      "rerun_seconds": 176.85
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_fault_e2_bmc",
+      "seconds": 347.54,
+      "reference_seconds": 347.54,
+      "rerun_seconds": 215.41
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_cover",
+      "seconds": 247.0,
+      "reference_seconds": 247.0,
+      "rerun_seconds": 167.27
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_bmc",
+      "seconds": 387.0,
+      "reference_seconds": 387.0,
+      "rerun_seconds": 213.83
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_fault_e0_bmc",
+      "seconds": 227.0,
+      "reference_seconds": 227.0,
+      "rerun_seconds": 114.95
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_fault_e2_bmc",
+      "seconds": 406.0,
+      "reference_seconds": 406.0,
+      "rerun_seconds": 237.62
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_irq_bmc",
+      "seconds": 282.26,
+      "reference_seconds": 282.26,
+      "rerun_seconds": 149.21
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_irq_resume_bmc",
+      "seconds": 331.0,
+      "reference_seconds": 331.0,
+      "rerun_seconds": 185.81
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_cover",
+      "seconds": 504.0,
+      "reference_seconds": 504.0,
+      "rerun_seconds": 424.79
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_bmc",
+      "seconds": 495.0,
+      "reference_seconds": 495.0,
+      "rerun_seconds": 303.68
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_fault_bmc",
+      "seconds": 616.0,
+      "reference_seconds": 616.0,
+      "rerun_seconds": 471.95
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_irq_bmc",
+      "seconds": 598.0,
+      "reference_seconds": 598.0,
+      "rerun_seconds": 458.74
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_seg_bmc",
+      "seconds": 337.0,
+      "reference_seconds": 337.0,
+      "rerun_seconds": 235.54
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_seg_fault_bmc",
+      "seconds": 433.0,
+      "reference_seconds": 433.0,
+      "rerun_seconds": 330.4
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_seg_irq_bmc",
+      "seconds": 396.0,
+      "reference_seconds": 396.0,
+      "rerun_seconds": 316.58
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_cover",
+      "seconds": 634.0,
+      "reference_seconds": 634.0,
+      "rerun_seconds": 559.76
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "run_hold_prove",
+      "seconds": 15.0,
+      "reference_seconds": 15.0,
+      "rerun_seconds": 7.76
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "run_hold_cover",
+      "seconds": 1003.63,
+      "reference_seconds": 1003.63,
+      "rerun_seconds": 1003.63
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "span_lemma_prove",
+      "seconds": 19.0,
+      "reference_seconds": 19.0,
+      "rerun_seconds": 9.1
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_lemma_prove",
+      "seconds": 18.0,
+      "reference_seconds": 18.0,
+      "rerun_seconds": 8.0
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_lemma_prove",
+      "seconds": 21.0,
+      "reference_seconds": 21.0,
+      "rerun_seconds": 9.65
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "page_reuse_prove",
+      "seconds": 4,
+      "reference_seconds": 4,
+      "rerun_seconds": 2.14
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "page_reuse_cover",
+      "seconds": 4,
+      "reference_seconds": 4,
+      "rerun_seconds": 1.68
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_evict_bmc",
+      "seconds": 380.0,
+      "reference_seconds": 380.0,
+      "rerun_seconds": 332.99
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_evict_cover",
+      "seconds": 44.0,
+      "reference_seconds": 44.0,
+      "rerun_seconds": 24.37
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_inval_bmc",
+      "seconds": 337.0,
+      "reference_seconds": 337.0,
+      "rerun_seconds": 181.41
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_inval_cover",
+      "seconds": 128.0,
+      "reference_seconds": 128.0,
+      "rerun_seconds": 94.44
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_rules_prove",
+      "seconds": 10.0,
+      "reference_seconds": 10.0,
+      "rerun_seconds": 6.49
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "prepare_bmc",
+      "seconds": 1560.0,
+      "reference_seconds": 1560.0,
+      "rerun_seconds": 1131.91
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "prepare_cover",
+      "seconds": 212.0,
+      "reference_seconds": 212.0,
+      "rerun_seconds": 86.94
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "bounds_prove_v128",
+      "seconds": 14.0,
+      "reference_seconds": 14.0,
+      "rerun_seconds": 5.57
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "bounds_cover_v128",
+      "seconds": 10.0,
+      "reference_seconds": 10.0,
+      "rerun_seconds": 6.12
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "bounds_prove_v256",
+      "seconds": 16.0,
+      "reference_seconds": 16.0,
+      "rerun_seconds": 8.94
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "bounds_cover_v256",
+      "seconds": 18.0,
+      "reference_seconds": 18.0,
+      "rerun_seconds": 7.99
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "bounds_prove_v512",
+      "seconds": 36.0,
+      "reference_seconds": 36.0,
+      "rerun_seconds": 15.12
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "bounds_cover_v512",
+      "seconds": 28.0,
+      "reference_seconds": 28.0,
+      "rerun_seconds": 15.7
+    },
+    {
+      "target": "vec_csr_pending",
+      "task": "prove",
+      "seconds": 51.88,
+      "reference_seconds": 51.88,
+      "rerun_seconds": 46.29
+    },
+    {
+      "target": "vec_csr_pending",
+      "task": "cover",
+      "seconds": 20,
+      "reference_seconds": 20,
+      "rerun_seconds": 16.12
     }
   ],
   "mutations": [
     {
-      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_park]",
-      "seconds": 8.71
+      "case": "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[newest_entry_checked]",
+      "seconds": 22.05,
+      "reference_seconds": 22.05,
+      "rerun_seconds": 17.97
     },
     {
-      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[launch_advance]",
-      "seconds": 8.61
+      "case": "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]",
+      "seconds": 93.64,
+      "reference_seconds": 93.64,
+      "rerun_seconds": 77.42
     },
     {
-      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_cancel]",
-      "seconds": 8.18
+      "case": "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[tail_load_summary]",
+      "seconds": 17.92,
+      "reference_seconds": 17.92,
+      "rerun_seconds": 11.66
     },
     {
-      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[index_recapture]",
-      "seconds": 7.96
+      "case": "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[tail_store_summary]",
+      "seconds": 18.17,
+      "reference_seconds": 18.17,
+      "rerun_seconds": 12.21
     },
     {
-      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[store_read]",
-      "seconds": 6.76
+      "case": "tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask",
+      "seconds": 530.38,
+      "reference_seconds": 530.38,
+      "rerun_seconds": 530.38
     },
     {
       "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_span_bmc_rejects_partial_boundary",
-      "seconds": 16.9
+      "seconds": 23.17,
+      "reference_seconds": 23.17,
+      "rerun_seconds": 13.3
     },
     {
       "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_stride_bmc_rejects_fault_vstart",
-      "seconds": 11.85
+      "seconds": 18.08,
+      "reference_seconds": 18.08,
+      "rerun_seconds": 9.19
     },
     {
       "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_stride_lemmas_reject_walk_before_drain",
-      "seconds": 9.92
+      "seconds": 15.57,
+      "reference_seconds": 15.57,
+      "rerun_seconds": 8.39
+    },
+    {
+      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]",
+      "seconds": 10.38,
+      "reference_seconds": 10.38,
+      "rerun_seconds": 4.73
+    },
+    {
+      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]",
+      "seconds": 9.61,
+      "reference_seconds": 9.61,
+      "rerun_seconds": 4.88
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[page1_slot_reference]",
       "seconds": 151.43,
       "reference_seconds": 151.43,
-      "rerun_seconds": 129.91
+      "rerun_seconds": 106.94
     },
     {
-      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]",
-      "seconds": 7.97,
-      "reference_seconds": 7.97,
-      "rerun_seconds": 5.28
+      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[stale_hold]",
+      "seconds": 8.47,
+      "reference_seconds": 8.47,
+      "rerun_seconds": 4.64
     },
     {
-      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]",
-      "seconds": 7.65,
-      "reference_seconds": 7.65,
-      "rerun_seconds": 5.83
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[index_recapture]",
+      "seconds": 12.08,
+      "reference_seconds": 12.08,
+      "rerun_seconds": 5.49
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[launch_advance]",
+      "seconds": 11.54,
+      "reference_seconds": 11.54,
+      "rerun_seconds": 5.08
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_cancel]",
+      "seconds": 10.76,
+      "reference_seconds": 10.76,
+      "rerun_seconds": 6.08
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_park]",
+      "seconds": 10.54,
+      "reference_seconds": 10.54,
+      "rerun_seconds": 5.13
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[store_read]",
+      "seconds": 10.07,
+      "reference_seconds": 10.07,
+      "rerun_seconds": 5.38
     },
     {
       "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[admission]",
-      "seconds": 32.37
-    },
-    {
-      "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[prepared_fault]",
-      "seconds": 30.36
+      "seconds": 32.37,
+      "reference_seconds": 32.37,
+      "rerun_seconds": 17.17
     },
     {
       "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[epoch]",
-      "seconds": 27.3
+      "seconds": 27.3,
+      "reference_seconds": 27.3,
+      "rerun_seconds": 12.65
+    },
+    {
+      "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[prepared_fault]",
+      "seconds": 33.09,
+      "reference_seconds": 33.09,
+      "rerun_seconds": 17.26
     },
     {
       "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[store_walk]",
-      "seconds": 15.69
+      "seconds": 17.24,
+      "reference_seconds": 17.24,
+      "rerun_seconds": 8.64
     },
     {
-      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[completion]",
-      "seconds": 71.74
+      "case": "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[armed_flush_kept]",
+      "seconds": 45.82,
+      "reference_seconds": 45.82,
+      "rerun_seconds": 24.69
     },
     {
-      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_war]",
-      "seconds": 38.27
+      "case": "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[retired_flush]",
+      "seconds": 1060.26,
+      "reference_seconds": 1060.26,
+      "rerun_seconds": 1060.26
     },
     {
-      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_raw]",
-      "seconds": 35.45
+      "case": "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stale_clear]",
+      "seconds": 52.42,
+      "reference_seconds": 52.42,
+      "rerun_seconds": 45.59
     },
     {
-      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[early_completion]",
-      "seconds": 29.54
-    },
-    {
-      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[register_order]",
-      "seconds": 29.25
-    },
-    {
-      "case": "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[group_sources]",
-      "seconds": 1913.58
-    },
-    {
-      "case": "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[aux_release]",
-      "seconds": 637.28
+      "case": "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stolen_credit]",
+      "seconds": 299.3,
+      "reference_seconds": 299.3,
+      "rerun_seconds": 161.88
     },
     {
       "case": "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation",
-      "rerun_seconds": 31.29,
       "seconds": 31.29,
-      "source_sha256": "04d975d46f7926b7e752ebc7a5638d798943c685aef6a23d3b95c5df985de1f4"
+      "reference_seconds": 31.29,
+      "rerun_seconds": 19.37
+    },
+    {
+      "case": "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership[flush_clears_retired]",
+      "seconds": 63.63,
+      "reference_seconds": 63.63,
+      "rerun_seconds": 44.27
+    },
+    {
+      "case": "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership[missing_capture]",
+      "seconds": 55.25,
+      "reference_seconds": 55.25,
+      "rerun_seconds": 36.67
+    },
+    {
+      "case": "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[aux_release]",
+      "seconds": 725.85,
+      "reference_seconds": 725.85,
+      "rerun_seconds": 313.11
+    },
+    {
+      "case": "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[group_sources]",
+      "seconds": 2243.12,
+      "reference_seconds": 2243.12,
+      "rerun_seconds": 2243.12
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[beat_window_ignored]",
+      "seconds": 163.95,
+      "reference_seconds": 163.95,
+      "rerun_seconds": 130.79
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[beat_window_of_other_identity]",
+      "seconds": 135.4,
+      "reference_seconds": 135.4,
+      "rerun_seconds": 118.65
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]",
+      "seconds": 214.71,
+      "reference_seconds": 214.71,
+      "rerun_seconds": 214.71
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[fatal_gather]",
+      "seconds": 97.12,
+      "reference_seconds": 97.12,
+      "rerun_seconds": 51.01
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[fatal_record_release]",
+      "seconds": 112.28,
+      "reference_seconds": 112.28,
+      "rerun_seconds": 73.59
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[idle_record_valid]",
+      "seconds": 119.6,
+      "reference_seconds": 119.6,
+      "rerun_seconds": 63.39
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[move_keeps_identity_owner]",
+      "seconds": 89.49,
+      "reference_seconds": 89.49,
+      "rerun_seconds": 41.25
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[move_keeps_request_owner]",
+      "seconds": 73.5,
+      "reference_seconds": 73.5,
+      "rerun_seconds": 42.95
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[move_pulses_done]",
+      "seconds": 61.98,
+      "reference_seconds": 61.98,
+      "rerun_seconds": 38.02
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[next_load_before_capture]",
+      "seconds": 113.16,
+      "reference_seconds": 113.16,
+      "rerun_seconds": 60.71
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[owner_without_record]",
+      "seconds": 39.5,
+      "reference_seconds": 39.5,
+      "rerun_seconds": 23.33
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[pending_after_response]",
+      "seconds": 93.82,
+      "reference_seconds": 93.82,
+      "rerun_seconds": 49.12
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[pending_until_response]",
+      "seconds": 73.72,
+      "reference_seconds": 73.72,
+      "rerun_seconds": 48.78
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_drops_completion]",
+      "seconds": 103.76,
+      "reference_seconds": 103.76,
+      "rerun_seconds": 69.4
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_first_ack]",
+      "seconds": 69.38,
+      "reference_seconds": 69.38,
+      "rerun_seconds": 41.43
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_not_busy]",
+      "seconds": 78.98,
+      "reference_seconds": 78.98,
+      "rerun_seconds": 40.49
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_not_in_empty]",
+      "seconds": 69.89,
+      "reference_seconds": 69.89,
+      "rerun_seconds": 39.77
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_not_in_idle]",
+      "seconds": 87.33,
+      "reference_seconds": 87.33,
+      "rerun_seconds": 39.19
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_overwrites_completion]",
+      "seconds": 146.85,
+      "reference_seconds": 146.85,
+      "rerun_seconds": 109.36
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_segments_ignored]",
+      "seconds": 101.88,
+      "reference_seconds": 101.88,
+      "rerun_seconds": 60.1
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[relative_range]",
+      "seconds": 78.94,
+      "reference_seconds": 78.94,
+      "rerun_seconds": 41.71
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[serial_producer_forwards]",
+      "seconds": 73.77,
+      "reference_seconds": 73.77,
+      "rerun_seconds": 45.61
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[serial_store_moves]",
+      "seconds": 68.78,
+      "reference_seconds": 68.78,
+      "rerun_seconds": 38.12
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg]",
+      "seconds": 163.45,
+      "reference_seconds": 163.45,
+      "rerun_seconds": 56.06
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg_route]",
+      "seconds": 147.89,
+      "reference_seconds": 147.89,
+      "rerun_seconds": 68.89
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[store_identity_pending]",
+      "seconds": 117.55,
+      "reference_seconds": 117.55,
+      "rerun_seconds": 70.07
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term]",
+      "seconds": 79.29,
+      "reference_seconds": 79.29,
+      "rerun_seconds": 41.02
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term_route]",
+      "seconds": 106.19,
+      "reference_seconds": 106.19,
+      "rerun_seconds": 72.89
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[window_ignored]",
+      "seconds": 61.06,
+      "reference_seconds": 61.06,
+      "rerun_seconds": 46.09
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[window_kept_across_sectors]",
+      "seconds": 56.19,
+      "reference_seconds": 56.19,
+      "rerun_seconds": 41.28
+    },
+    {
+      "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[window_one_sided]",
+      "seconds": 57.28,
+      "reference_seconds": 57.28,
+      "rerun_seconds": 46.85
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[completion]",
+      "seconds": 90.17,
+      "reference_seconds": 90.17,
+      "rerun_seconds": 90.17
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[early_completion]",
+      "seconds": 56.2,
+      "reference_seconds": 56.2,
+      "rerun_seconds": 46.96
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_raw]",
+      "seconds": 72.78,
+      "reference_seconds": 72.78,
+      "rerun_seconds": 59.35
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_war]",
+      "seconds": 83.88,
+      "reference_seconds": 83.88,
+      "rerun_seconds": 69.48
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[register_order]",
+      "seconds": 48.6,
+      "reference_seconds": 48.6,
+      "rerun_seconds": 43.79
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[a_loads_while_m_frozen]",
+      "seconds": 49.83,
+      "reference_seconds": 49.83,
+      "rerun_seconds": 36.11
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[empty_last_keeps_store_report]",
+      "seconds": 50.36,
+      "reference_seconds": 50.36,
+      "rerun_seconds": 36.73
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[handoff_keeps_gather_data]",
+      "seconds": 77.03,
+      "reference_seconds": 77.03,
+      "rerun_seconds": 61.24
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[handoff_keeps_prev_cover]",
+      "seconds": 62.45,
+      "reference_seconds": 62.45,
+      "rerun_seconds": 45.67
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[handoff_uses_g_verdict]",
+      "seconds": 117.9,
+      "reference_seconds": 117.9,
+      "rerun_seconds": 95.82
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[issuing_clears_entering_l]",
+      "seconds": 49.79,
+      "reference_seconds": 49.79,
+      "rerun_seconds": 34.05
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[l_alloc_ignores_slot_busy]",
+      "seconds": 62.59,
+      "reference_seconds": 62.59,
+      "rerun_seconds": 62.41
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[l_overwrites_valid_queue]",
+      "seconds": 40.71,
+      "reference_seconds": 40.71,
+      "rerun_seconds": 37.1
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[m_overwrites_held_l]",
+      "seconds": 81.37,
+      "reference_seconds": 81.37,
+      "rerun_seconds": 63.01
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[ready_with_stage_occupied]",
+      "seconds": 39.96,
+      "reference_seconds": 39.96,
+      "rerun_seconds": 29.14
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[req_pa_from_stage_a]",
+      "seconds": 49.2,
+      "reference_seconds": 49.2,
+      "rerun_seconds": 38.45
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[stages_advance_in_fatal]",
+      "seconds": 57.19,
+      "reference_seconds": 57.19,
+      "rerun_seconds": 41.43
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[stream_verdict_uses_current_reg]",
+      "seconds": 69.39,
+      "reference_seconds": 69.39,
+      "rerun_seconds": 52.72
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[empty_flag_never_set]",
+      "seconds": 39.96,
+      "reference_seconds": 39.96,
+      "rerun_seconds": 39.96
+    },
+    {
+      "case": "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[read_beat_never_last]",
+      "seconds": 41.48,
+      "reference_seconds": 41.48,
+      "rerun_seconds": 41.48
     }
   ]
 }

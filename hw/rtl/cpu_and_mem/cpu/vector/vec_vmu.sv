@@ -157,11 +157,11 @@ module vec_vmu #(
     output logic                 o_ready,
     output logic                 o_idle,
     // Idle after this edge unless a command is accepted on it
-    output logic               o_idle_next,
-    output logic               o_done,
-    output logic               o_run_error,
-    output logic               o_vmt_done_valid,
-    output logic [VmtIdxW-1:0] o_vmt_done_idx,
+    output logic                 o_idle_next,
+    output logic                 o_done,
+    output logic                 o_run_error,
+    output logic                 o_vmt_done_valid,
+    output logic [  VmtIdxW-1:0] o_vmt_done_idx,
     // Register ownership of live commands
     output logic [         31:0] o_load_mask,
     output logic [         31:0] o_store_mask,
@@ -688,11 +688,12 @@ module vec_vmu #(
   end
 
   logic alloc_ctx, cmd_accept, unit_empty, overlap_ok;
-  assign alloc_ctx = !ctx_free[0];
+  assign alloc_ctx  = !ctx_free[0];
   assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q) && !rec_busy_q;
   logic sector_busy;
   assign sector_busy = |(ctx_sector_q & ctx_live_q);
-  assign overlap_ok = CONCURRENT && i_free_vmt_on_done && (|ctx_free) && cmd_seen_q && cmd_clear_q && !sector_busy;
+  assign overlap_ok = CONCURRENT && i_free_vmt_on_done && (|ctx_free) && cmd_seen_q &&
+                      cmd_clear_q && !sector_busy;
   assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
   assign cmd_accept = i_cmd_valid && o_ready && !(i_run_sector && i_cancel_run);
 
@@ -703,18 +704,18 @@ module vec_vmu #(
   // A checked sector retains its coordinates until the next acceptance.
   always_ff @(posedge i_clk) begin
     if ((issue_state_q == VMU_IDLE) && (!response_sector_q || cmd_accept)) begin
-      ppn0_q           <= i_ppn0;
-      ppn1_q           <= i_ppn1;
+      ppn0_q <= i_ppn0;
+      ppn1_q <= i_ppn1;
       page_offset_q    <= i_stride2 ?
           {i_page_offset[11:5], 1'b0, i_page_offset[4:3], i_page_offset[1:0]} : i_page_offset;
-      stride2_q        <= i_stride2;
-      odd_word_q       <= i_page_offset[2];
+      stride2_q <= i_stride2;
+      odd_word_q <= i_page_offset[2];
       first_vrf_byte_q <= cmd_first_vrf_byte;
-      last_vrf_byte_q  <= cmd_last_vrf_byte;
-      eew_log2_q       <= i_eew_log2;
-      active_mask_q    <= i_active_mask;
-      is_store_q       <= i_is_store;
-      vd_vs3_q         <= i_vd_vs3;
+      last_vrf_byte_q <= cmd_last_vrf_byte;
+      eew_log2_q <= i_eew_log2;
+      active_mask_q <= i_active_mask;
+      is_store_q <= i_is_store;
+      vd_vs3_q <= i_vd_vs3;
     end
     for (int c = 0; c < NumCtx; c++) begin
       if (ctx_free[c]) begin
@@ -802,10 +803,10 @@ module vec_vmu #(
       rec_busy_q         <= 1'b0;
       buf_rec_q          <= '0;
       pay_rec_q          <= '0;
-      ctx_sector_q      <= '0;
-      ctx_error_q       <= '0;
-      ctx_cancel_q      <= '0;
-      response_sector_q <= 1'b0;
+      ctx_sector_q       <= '0;
+      ctx_error_q        <= '0;
+      ctx_cancel_q       <= '0;
+      response_sector_q  <= 1'b0;
     end else begin
       cmd_seen_q <= i_cmd_valid && !cmd_accept;
       cmd_clear_q <= !cmd_conflict;
@@ -924,10 +925,10 @@ module vec_vmu #(
           l_valid_q <= 1'b0;
         end else if (issue_state_q == VMU_IDLE) begin
           if (cmd_accept) begin
-            response_sector_q <= i_run_sector;
-            ctx_sector_q[alloc_ctx] <= i_run_sector;
-            ctx_error_q[alloc_ctx] <= 1'b0;
-            ctx_cancel_q[alloc_ctx] <= 1'b0;
+            response_sector_q             <= i_run_sector;
+            ctx_sector_q[alloc_ctx]       <= i_run_sector;
+            ctx_error_q[alloc_ctx]        <= 1'b0;
+            ctx_cancel_q[alloc_ctx]       <= 1'b0;
             iss_ctx_q                     <= alloc_ctx;
             ctx_live_q[alloc_ctx]         <= 1'b1;
             ctx_issuing_q[alloc_ctx]      <= 1'b1;
@@ -942,22 +943,22 @@ module vec_vmu #(
         end else if (issue_state_q == VMU_ACTIVE) begin
           // Stage G: streaming store gather & final allocation
           if (g_last_cap) begin
-            buf_valid_q[alloc_ptr_q] <= 1'b1;
-            buf_ready_q[alloc_ptr_q] <= 1'b0;
-            buf_ctx_q[alloc_ptr_q]   <= iss_ctx_q;
-            buf_store_q[alloc_ptr_q] <= 1'b1;
-            buf_sector_q[alloc_ptr_q] <= 1'b0;
+            buf_valid_q[alloc_ptr_q]   <= 1'b1;
+            buf_ready_q[alloc_ptr_q]   <= 1'b0;
+            buf_ctx_q[alloc_ptr_q]     <= iss_ctx_q;
+            buf_store_q[alloc_ptr_q]   <= 1'b1;
+            buf_sector_q[alloc_ptr_q]  <= 1'b0;
             buf_stride2_q[alloc_ptr_q] <= 1'b0;
-            buf_rec_q[alloc_ptr_q]   <= move_cap && !(|move_def);
-            buf_pa_q[alloc_ptr_q]    <= st_sec_pa_q;
-            pay_valid_q[pay_wr_q]    <= 1'b1;
-            pay_write_q[pay_wr_q]    <= 1'b1;
-            pay_ctx_q[pay_wr_q]      <= iss_ctx_q;
-            pay_rec_q[pay_wr_q]      <= move_cap && !(|move_def);
-            pay_slot_q[pay_wr_q]     <= alloc_ptr_q;
-            pay_wr_q                 <= !pay_wr_q;
-            alloc_ptr_q              <= alloc_ptr_next_q;
-            alloc_ptr_next_q         <= alloc_ptr_next2;
+            buf_rec_q[alloc_ptr_q]     <= move_cap && !(|move_def);
+            buf_pa_q[alloc_ptr_q]      <= st_sec_pa_q;
+            pay_valid_q[pay_wr_q]      <= 1'b1;
+            pay_write_q[pay_wr_q]      <= 1'b1;
+            pay_ctx_q[pay_wr_q]        <= iss_ctx_q;
+            pay_rec_q[pay_wr_q]        <= move_cap && !(|move_def);
+            pay_slot_q[pay_wr_q]       <= alloc_ptr_q;
+            pay_wr_q                   <= !pay_wr_q;
+            alloc_ptr_q                <= alloc_ptr_next_q;
+            alloc_ptr_next_q           <= alloc_ptr_next2;
             if (g_last_q) begin
               ctx_issuing_q[iss_ctx_q]      <= 1'b0;
               ctx_captured_q[iss_ctx_q]     <= 1'b1;

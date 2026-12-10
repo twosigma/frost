@@ -185,7 +185,12 @@ class Reference:
         if op.kind in ("vle", "vleff", "vlse"):
             for g in range(self.lmul):
                 base = op.addr + g * nbytes * (2 if op.kind == "vlse" else 1)
-                data = bytes(self.mem.get(base + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b), 0) for b in range(nbytes))
+                data = bytes(
+                    self.mem.get(
+                        base + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b), 0
+                    )
+                    for b in range(nbytes)
+                )
                 self.regs[op.vd + g] = int.from_bytes(data, "little")
         elif op.kind == "vse":
             for g in range(self.lmul):
@@ -408,8 +413,12 @@ class Harness:
             if rob:
                 b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
                 head_op = rob[0]["op"]
-                b.set_state(i_rf_read_data=8 if head_op.kind == "vlse" and
-                            int(self.dut.o_rf_read_addr.value) == 11 else head_op.addr or BASE)
+                b.set_state(
+                    i_rf_read_data=8
+                    if head_op.kind == "vlse"
+                    and int(self.dut.o_rf_read_addr.value) == 11
+                    else head_op.addr or BASE
+                )
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
             if (

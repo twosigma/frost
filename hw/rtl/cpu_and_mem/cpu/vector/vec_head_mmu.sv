@@ -1811,8 +1811,8 @@ module vec_head_mmu #(
               va_last_end_q <= run_va_last_d;
               first_p0_elem_q <= run_elem_q;
               first_p1_elem_q <= run_elem_q;
-              field_vd_q          <= vd_vs3_q;
-              field_off_q         <= {1'b0, run_va_d[11:0]};
+              field_vd_q <= vd_vs3_q;
+              field_off_q <= {1'b0, run_va_d[11:0]};
               has_p0_only_elems_q <= 1'b0;
               state_q <= HM_RUN_SPLIT;
             end

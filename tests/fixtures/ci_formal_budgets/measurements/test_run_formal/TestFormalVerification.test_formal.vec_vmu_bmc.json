@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_bmc]": {
-    "seconds": 355.62,
-    "source": "local-vector-pipeline",
+    "seconds": 510.45,
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 1840.53,
@@ -18,6 +18,14 @@
       {
         "seconds": 776.1,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 355.62,
+        "source": "local-vector-pipeline"
+      },
+      {
+        "seconds": 510.45,
+        "source": "local-vector-sectors"
       }
     ]
   }

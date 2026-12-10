@@ -1591,8 +1591,10 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 75 (28/26/21). The earlier single-warmup schema-2 counts
-are superseded while preserving full workload coverage. The
+the list now retains 58 (22/20/16). Checked cached-sector runs remove the
+255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
+earlier single-warmup schema-2 counts are superseded while preserving full
+workload coverage. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 against that baseline. No new workload may
 establish an ordinary exception. The separate added exception file is forbidden.
@@ -2885,7 +2887,7 @@ lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace.
 
-In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
+In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
 `vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
@@ -2899,17 +2901,17 @@ trace; assertions that report the same defect earlier are removed from that
 run, and two cases fix a copy loop or a two-register copy so their deeper
 witnesses stay fast.
 
-In the Vector memory pipeline mutations shard, `test_vec_vmu_pipe_mutations.py`
-plants thirteen pipeline and streaming-gather bugs in private staged copies of
-`vec_vmu.sv` and runs `vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `err_bmc`) to
-verify that each fails its named assertion with a saved solver trace: stage A
-or M advancing into a frozen downstream stage, stage L ignoring slot or queue
+In the Vector 1b job, `test_vec_vmu_pipe_mutations.py` plants fifteen pipeline
+and streaming-gather bugs in private staged copies of `vec_vmu.sv` and runs
+`vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `route_bmc`, `err_bmc`) to verify
+that each fails its named assertion with a saved solver trace: stage A or M
+advancing into a frozen downstream stage, stage L ignoring slot or queue
 occupancy, premature `ctx_issuing_q` release, stale cover bits or verdicts at
 store hand-off, unmasked gather data carried across sectors, request addresses
 taken from stage A, an empty final sector retaining its store report, occupied
 stages surviving a fatal stop, `o_ready` asserting while stages remain occupied,
-and a streaming hand-off verdict taken from the current register instead of the
-next register.
+a streaming hand-off verdict taken from the current register instead of the next
+register, and stage G's last-capture or stage L's empty flag never set.
 
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's
@@ -3613,11 +3615,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 427 benches (219 in A, 190 in B, 14 in C, 2 in D and 2 in
+The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
 E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
 three `coherence_stale_line*` cases and `directed_traps` in C, and the four
 expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 427 tests exactly once and leaving ample headroom below both the
+retaining all 428 tests exactly once and leaving ample headroom below both the
 288-minute ceiling and the 2.2-times margin in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs

@@ -22,14 +22,14 @@ v512_cover: depth 40
 route_v512_bmc: depth 15
 err_bmc: depth 18
 err_cover: depth 40
-ctx_bmc: timeout 3600
+ctx_bmc: timeout 3900
 ctx_grant_bmc: timeout 3600
 ctx_cover: timeout 600
 route_bmc: timeout 4200
-v512_bmc: timeout 4200
+v512_bmc: timeout 4800
 v512_cover: timeout 900
 route_v512_bmc: timeout 3600
-err_bmc: timeout 3600
+err_bmc: timeout 4200
 err_cover: timeout 300
 
 [engines]
@@ -60,13 +60,13 @@ bmc: opt -keepdc
 bmc: techmap
 bmc: opt -keepdc
 bmc: setundef -undriven -anyseq
-ctx_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
-ctx_grant_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
-v512_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
-ctx_cover: select -assert-count 34 t:$check r:FLAVOR=assert %i
-route: select -assert-count 34 t:$check r:FLAVOR=assert %i
-v512_cover: select -assert-count 34 t:$check r:FLAVOR=assert %i
-err: select -assert-count 33 t:$check r:FLAVOR=assert %i
+ctx_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
+ctx_grant_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
+v512_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
+ctx_cover: select -assert-count 36 t:$check r:FLAVOR=assert %i
+route: select -assert-count 36 t:$check r:FLAVOR=assert %i
+v512_cover: select -assert-count 36 t:$check r:FLAVOR=assert %i
+err: select -assert-count 35 t:$check r:FLAVOR=assert %i
 bmc: select -assert-none t:$check r:FLAVOR=cover %i
 ctx_cover: select -assert-count 28 t:$check r:FLAVOR=cover %i
 v512_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i

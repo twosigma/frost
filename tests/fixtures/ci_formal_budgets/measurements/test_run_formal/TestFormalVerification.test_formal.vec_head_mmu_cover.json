@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_cover]": {
     "seconds": 88.0,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 12.52,
@@ -10,6 +10,18 @@
       {
         "seconds": 84.61,
         "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 88.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 76.63,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 88.0,
+        "source": "local-vector-sectors"
       }
     ]
   }

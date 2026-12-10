@@ -1,7 +1,7 @@
 {
   "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[early_completion]": {
     "seconds": 56.2,
-    "source": "local-vector-pipeline",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 23.73,
@@ -18,6 +18,18 @@
       {
         "seconds": 47.91,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 56.2,
+        "source": "local-vector-pipeline"
+      },
+      {
+        "seconds": 46.96,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 56.2,
+        "source": "local-vector-sectors"
       }
     ]
   }

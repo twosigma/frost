@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_evict_cover]": {
     "seconds": 44.0,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 27.33,
@@ -10,6 +10,18 @@
       {
         "seconds": 35.0,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 44.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 24.37,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 44.0,
+        "source": "local-vector-sectors"
       }
     ]
   }
