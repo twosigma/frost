@@ -1697,11 +1697,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 335
             pytest_filter: '((vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker) or (test_vec_unit_prepare_mutations)'
-          - shard: Coherence store and links 1
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
           - shard: Coherence L1D 3b
             workers: 1
             budget_convention: measured
@@ -1837,6 +1832,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: '(coh_l1d_multi_grant_ep1_bmc)'
+          - shard: Coherence store and links 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 270
+            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general)'
           - shard: Vector floating-point
             workers: 1
             budget_convention: measured
@@ -1992,6 +1992,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 155
             pytest_filter: 'coherence_l1d_home'
+          - shard: Coherence store and links 3
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 145
+            pytest_filter: '(coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
           - shard: Coherence grant ownership
             workers: 1
             budget_convention: measured

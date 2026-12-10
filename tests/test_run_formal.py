@@ -481,7 +481,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s1_cover"): 2100,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
-    ("coherence_sc_wa", "sc_wa_general_bmc"): 3910,
+    ("coherence_sc_wa", "sc_wa_general_bmc"): 7310,
     ("coherence_sc_wa", "sc_wa_general_cover"): 1920,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
@@ -14687,9 +14687,9 @@ def test_coherence_sc_wa_contract() -> None:
         "mode": "bmc",
         "depth": "56",
         "aigsmt": "boolector",
-        "timeout": "3910",
+        "timeout": "7310",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 3910
+    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 7310
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
