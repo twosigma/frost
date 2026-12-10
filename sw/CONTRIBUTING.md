@@ -30,8 +30,8 @@ include ../../common/standalone_asm.mk
 Both backends produce the low-BRAM and DDR images listed under
 [build outputs](README.md#build-outputs). The standalone backend runs the
 assembler directly, so its `.S` files cannot use `#if` (use `.if`), and it has
-no `make size` target. Only the program the bitstream boots (`hello_world`)
-needs `GENERATE_IMEM_INIT=1`, which writes the split instruction-BRAM init
+no `make size` target. Only the initial BRAM program (`hello_world`; VCU118 boots
+`bootrom`) needs `GENERATE_IMEM_INIT=1`, which writes the split instruction-BRAM init
 files that Vivado reads.
 
 `build_all_apps.py` builds any directory with a Makefile. To run the app
