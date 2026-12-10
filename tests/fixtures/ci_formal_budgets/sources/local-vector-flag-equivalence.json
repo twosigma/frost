@@ -1,0 +1,5 @@
+{
+  "local-vector-flag-equivalence": {
+    "description": "Successful pinned-container SymbiYosys elapsed times and pytest mutation call durations for the vector memory unit's registered last-capture and empty-sector flag checks in the context harness, measured on a loaded host. Larger historical measurements remain in force."
+  }
+}
