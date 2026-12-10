@@ -439,7 +439,12 @@ no waiting load miss holds the allocation turn. Up to three nonzero
 endpoints are lent to stores when `MISSES >= 5` (two when `MISSES == 4`, one
 when `MISSES == 3`), leaving at least one load endpoint available and keeping
 at most one younger (non-head, uninstalled) borrowed store live alongside the
-head store. There are at most two uninstalled store acquisitions in flight
+head store. While a borrowed store is live, waiting load misses come first:
+lookahead does not start while a load miss waits for an endpoint, and a load
+miss does not yield its allocation to lookahead. A loop that loads each
+sector before storing to it keeps its load misses ahead of its own stores, as
+with one lent endpoint, and a store stream without load misses still lends
+every endpoint it may. There are at most two uninstalled store acquisitions in flight
 together, while installed store endpoints awaiting `U` can overlap with the
 next pair. A reader ordered behind a lookahead store can keep that store's
 home fill occupied until the store completes, so the head store's acquisition
@@ -529,7 +534,7 @@ installation, when the installed sector has been replaced, waits for release;
 each then looks up again. Load and lookahead acquisitions stop
 while an atomic is active or an AMO, SC or maintenance operation waits for
 admission. Contending eligible load misses and lookahead acquisitions alternate
-successful allocations. Permission lookups precede endpoint-allocation arbitration.
+successful allocations while no borrowed store is live. Permission lookups precede endpoint-allocation arbitration.
 A lookahead miss that yields its allocation remains eligible for another lookup.
 Read hits do not clear the allocation turn. They permit
 store borrowing when no eligible load miss waits. Miss demand qualifies ordinary

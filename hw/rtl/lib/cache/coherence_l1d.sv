@@ -322,6 +322,7 @@ module coherence_l1d #(
   // The selected record acquires with GetMZero, from the lookup's cycle.
   logic zero_acquire, zero_acquire_q;
   logic look_found, look_valid_q, look_available, look_ready, borrowed_live, look_read_turn_q;
+  logic look_yield_open;
   logic look_other_gathering;
   logic look_priority_q, read_yield_look, look_retry;
   logic [1:0] look_priority_index_q;
@@ -1464,7 +1465,7 @@ module coherence_l1d #(
   logic [EpSlots-1:0] ep_borrowed_next, ep_borrowed_done_next;
   logic [3:0] borrowed_count_next;
   logic borrowed_younger_next, borrowed_full_next;
-  logic borrowed_younger_q, borrowed_full_q;
+  logic borrowed_younger_q, borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
   logic ep0_store_conflict_q;
   logic rd_miss_waiting_next, rd_miss_waiting_q;
   logic head_store_borrow_ready, head_store_borrow;
@@ -2075,7 +2076,13 @@ module coherence_l1d #(
   // Track borrowed store endpoints from their events so look-ahead and head
   // borrowing read registered flags rather than scanning endpoint state.
   // At most one younger (non-head, uninstalled) borrowed store may be live so
-  // a two-fill home always has a fill for the head store.
+  // a two-fill home always has a fill for the head store. Once one borrowed
+  // store is live, waiting load misses come first: look-ahead does not start
+  // while a load miss waits for an endpoint, and a load miss does not yield
+  // its allocation to look-ahead. A loop that loads each sector before it
+  // stores to it then keeps its load misses ahead of its own store stream, as
+  // with a single lent endpoint; store streams without load misses still lend
+  // up to MaxBorrowedStores endpoints.
   assign twin_install = active && phase_q == UpdateWait && update_ready && operation_q == TwinOp;
   assign twin_fill_next = TwinLine &&
       ((twin_fill_q && !twin_install) || (grant_install && grant_twin));
@@ -2117,10 +2124,14 @@ module coherence_l1d #(
     if (i_rst) begin
       borrowed_younger_q <= 1'b0;
       borrowed_full_q <= (MaxBorrowedStores == 0);
+      borrowed_any_q <= 1'b0;
+      borrowed_load_wait_q <= 1'b0;
       rd_miss_waiting_q <= 1'b0;
     end else begin
       borrowed_younger_q <= borrowed_younger_next;
       borrowed_full_q <= borrowed_full_next;
+      borrowed_any_q <= MaxBorrowedStores >= 2 && borrowed_count_next != 4'd0;
+      borrowed_load_wait_q <= rd_miss_waiting_next && borrowed_count_next != 4'd0;
       rd_miss_waiting_q <= rd_miss_waiting_next;
     end
   end
@@ -2851,10 +2862,14 @@ module coherence_l1d #(
       look_index = 2'(store_head_index + 2'(age));
     end
   end
-  assign look_available = MISSES >= 3 && look_valid_q && !borrowed_live && load_ep_free &&
+  assign look_available = MISSES >= 3 && look_valid_q && !borrowed_live &&
+      !borrowed_load_wait_q && load_ep_free &&
       !load_block && !i_sc_valid && !i_maint_valid && !amo_waiting && !twin_owed &&
       store_valid[look_index_q] && !store_acquired[look_index_q] &&
       !store_checked_q[look_index_q] && look_index_q != store_head_index;
+  // A load miss yields its allocation to look-ahead only while no borrowed
+  // store is live.
+  assign look_yield_open = look_available && !borrowed_any_q;
 `ifdef ZERO_INDEX_PROOF
   // Compare the complete blocking decision, whose zero rule names a lower
   // zero record's twin by the next record's upper flag, with the same
@@ -2962,7 +2977,7 @@ module coherence_l1d #(
       (!array_hit || array_state != coherence_pkg::Modified);
   assign read_yield_look = active && phase_q == LookupWait && array_valid &&
       operation_q == ReadOp && selected_kind_q == ReadLoad && !(shadow_q && shadow_path_hit) &&
-      !array_hit && !same_line && look_available && !look_read_turn_q;
+      !array_hit && !same_line && look_yield_open && !look_read_turn_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       look_valid_q <= 1'b0;
@@ -3620,7 +3635,7 @@ module coherence_l1d #(
         !store_head_ready && look_ready) ||
         acq_lw_store_borrow ||
         (acq_lw_read_miss && (selected_kind_q != ReadLR) && load_ep_free && !load_block &&
-         !acquisition_block && !(look_available && !look_read_turn_q));
+         !acquisition_block && !(look_yield_open && !look_read_turn_q));
     wire acq_set_prefetch = active && (phase_q == LookupWait) && (operation_q == PrefetchOp) &&
         acq_prefetch_miss && prefetch_ep_free && !prefetch_cancel && lookup_in_window_q &&
         !lookup_conflict_q && !i_p_valid && !acquisition_block &&
@@ -4040,7 +4055,7 @@ module coherence_l1d #(
               else if (selected_kind_q == ReadLR)
                 phase_base = !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
               else if (load_ep_free && !load_block && !load_acquire_block &&
-                  !(look_available && !look_read_turn_q))
+                  !(look_yield_open && !look_read_turn_q))
                 phase_base = Acquire;
               else phase_base = Idle;
             end
@@ -4585,7 +4600,7 @@ module coherence_l1d #(
                   phase_q <= !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
 `endif
                 end else if (load_ep_free && !load_block && !load_acquire_block &&
-                    !(look_available && !look_read_turn_q)) begin
+                    !(look_yield_open && !look_read_turn_q)) begin
 `ifndef FROST_XILINX_PRIMS
                   phase_q <= Acquire;
 `endif
@@ -4978,7 +4993,11 @@ module coherence_l1d #(
           $countones(borrowed_younger_ref) <= 1 &&
           borrowed_younger_q == (|borrowed_younger_ref) &&
           borrowed_full_q == ((MaxBorrowedStores == 0) ||
-              ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= MaxBorrowedStores)));
+              ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= MaxBorrowedStores)) &&
+          borrowed_any_q == (MaxBorrowedStores >= 2 &&
+              |(live[EpSlots-1:1] & ep_store[EpSlots-1:1])) &&
+          borrowed_load_wait_q == (rd_miss_waiting_q &&
+              |(live[EpSlots-1:1] & ep_store[EpSlots-1:1])));
       if (store_pop || (active && array_update_phase &&
           (operation_q == StoreOp || (operation_q == GrantOp && selected_grant_store)))) begin
         p_store_head_valid : assert (store_valid[store_head_index] &&
@@ -7107,7 +7126,11 @@ module coherence_l1d #(
     end
     if (borrowed_younger_q != (|borrowed_younger_ref) ||
         borrowed_full_q != ((MaxBorrowedStores == 0) ||
-            ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= MaxBorrowedStores)))
+            ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= MaxBorrowedStores)) ||
+        borrowed_any_q != (MaxBorrowedStores >= 2 &&
+            |(live[EpSlots-1:1] & ep_store[EpSlots-1:1])) ||
+        borrowed_load_wait_q != (rd_miss_waiting_q &&
+            |(live[EpSlots-1:1] & ep_store[EpSlots-1:1])))
       f_inv_store_distinct[6] = 1'b0;
     if (active && phase_q != Idle && (operation_q == StoreOp || operation_q == LookaheadOp) &&
         atomic_q)
