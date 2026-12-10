@@ -242,7 +242,7 @@ MUTATIONS = {
         harness=((COPY_LOOP_ANCHOR, COPY_LOOP_ANCHOR + STREAM_HANDOFF_COPY),),
     ),
     # 14. A stage G read beat never sets the last-capture flag, so a store
-    #     sector that is not streamed at its hand-off never completes.
+    #     sector whose last register stage G reads never completes.
     "read_beat_never_last": Mutation(
         "vec_vmu_ctx",
         "ctx_bmc",
