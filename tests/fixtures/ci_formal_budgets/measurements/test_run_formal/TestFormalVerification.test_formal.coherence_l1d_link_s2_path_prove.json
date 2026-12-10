@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_path_prove]": {
+    "seconds": 246,
+    "source": "local-l1d-link-path-request",
+    "observations": [
+      {
+        "seconds": 162,
+        "source": "local-l1d-path-facts"
+      }
+    ]
+  }
+}

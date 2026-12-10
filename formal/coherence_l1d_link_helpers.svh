@@ -40,6 +40,23 @@ always_ff @(posedge i_clk)
       (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait || hart.phase_q == L1dAcquire))
     p_route_speculative_atomic_idle : assert (!hart.atomic_q);
 
+`include "coherence_l1d_path_facts.svh"
+// The s{1,2,3}_retain_cover tasks reach the case these facts are for, under
+// the CPU contracts alone: a load refused during a non-read LookupWait stays
+// requested and is then taken, or a fatal stop freezes the controller while
+// such a request is kept. path_kept_q marks a request kept by that rule.
+logic path_kept_q;
+always_ff @(posedge i_clk)
+  if (rst || i_read_valid) path_kept_q <= 1'b0;
+  else
+    path_kept_q <= hart.path_offer && !hart.path_ready && hart.phase_q == L1dLookupWait &&
+        hart.operation_q != L1dReadOp;
+always_ff @(posedge i_clk)
+  if (!rst) begin
+    c_retain_taken : cover (path_kept_q && hart.path_take);
+    c_retain_stopped : cover (path_kept_q && !hart.active);
+  end
+
 logic [1:0] fill_probe_owner;
 for (genvar fill = 0; fill < 2; fill++) begin : gen_route_fill_packet
   coh_p_t  probe;

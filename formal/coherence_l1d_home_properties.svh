@@ -469,6 +469,9 @@ always_ff @(posedge i_clk)
 for (genvar slot = 0; slot < 8; slot++) begin : gen_route_read_kind
   always_ff @(posedge i_clk) if (!rst) p_route_read_kind : assert (hart.rd_kind_q[slot] <= 2);
 end
+// path_prove proves the read-slot facts that keep p_route_path_request
+// inductive; the prove stage assumes them.
+`include "coherence_l1d_path_facts.svh"
 
 always_ff @(posedge i_clk)
   if (!rst && hart.probe_valid_q && hart.probe_q.opcode == coherence_pkg::CheckSC)

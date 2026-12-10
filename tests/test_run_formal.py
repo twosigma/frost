@@ -87,6 +87,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s1_routing_prove"): 3150,
     ("coherence_l1d_link", "s1_history_prove"): 450,
     ("coherence_l1d_link", "s1_probe_prove"): 1200,
+    ("coherence_l1d_link", "s1_path_prove"): 1200,
     ("coherence_l1d_link", "s1_controller_prove"): 1200,
     ("coherence_l1d_link", "s1_mirror_prove"): 600,
     ("coherence_l1d_link", "s1_writeback_prove"): 1620,
@@ -104,6 +105,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s1_amo_cover"): 600,
     ("coherence_l1d_link", "s1_endpoints_cover"): 660,
     ("coherence_l1d_link", "s1_hit_cover"): 600,
+    ("coherence_l1d_link", "s1_retain_cover"): 600,
     ("coherence_l1d_link", "s2_env_prove"): 450,
     ("coherence_l1d_link", "s2_metadata_prove"): 450,
     ("coherence_l1d_link", "s2_owned_prove"): 2400,
@@ -113,6 +115,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s2_routing_prove"): 3600,
     ("coherence_l1d_link", "s2_history_prove"): 450,
     ("coherence_l1d_link", "s2_probe_prove"): 1200,
+    ("coherence_l1d_link", "s2_path_prove"): 1200,
     ("coherence_l1d_link", "s2_controller_prove"): 1200,
     ("coherence_l1d_link", "s2_mirror_prove"): 600,
     ("coherence_l1d_link", "s2_writeback_prove"): 1980,
@@ -130,6 +133,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s2_amo_cover"): 600,
     ("coherence_l1d_link", "s2_endpoints_cover"): 600,
     ("coherence_l1d_link", "s2_hit_cover"): 600,
+    ("coherence_l1d_link", "s2_retain_cover"): 600,
     ("coherence_l1d_link", "s3_env_prove"): 480,
     ("coherence_l1d_link", "s3_metadata_prove"): 450,
     ("coherence_l1d_link", "s3_owned_prove"): 2460,
@@ -139,6 +143,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s3_routing_prove"): 4500,
     ("coherence_l1d_link", "s3_history_prove"): 450,
     ("coherence_l1d_link", "s3_probe_prove"): 1200,
+    ("coherence_l1d_link", "s3_path_prove"): 1200,
     ("coherence_l1d_link", "s3_controller_prove"): 1200,
     ("coherence_l1d_link", "s3_mirror_prove"): 600,
     ("coherence_l1d_link", "s3_wcontrol_prove"): 1920,
@@ -157,6 +162,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s3_amo_cover"): 600,
     ("coherence_l1d_link", "s3_endpoints_cover"): 720,
     ("coherence_l1d_link", "s3_hit_cover"): 600,
+    ("coherence_l1d_link", "s3_retain_cover"): 600,
     ("rob_empty_status", "prove"): 60,
     ("rob_empty_status", "cover"): 60,
     ("vec_vmu", "cover"): 360,
@@ -381,6 +387,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "metadata_prove"): 360,
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 450,
+    ("coherence_l1d_home", "path_prove"): 600,
     ("coherence_l1d_home", "prove"): 7860,
     ("coherence_l1d_home", "atomic_cover"): 360,
     ("coherence_l1d_home", "ordinary_cover"): 360,
@@ -1326,6 +1333,7 @@ FORMAL_TARGETS = [
             "s1_routing_prove",
             "s1_history_prove",
             "s1_probe_prove",
+            "s1_path_prove",
             "s1_controller_prove",
             "s1_mirror_prove",
             "s1_writeback_prove",
@@ -1343,6 +1351,7 @@ FORMAL_TARGETS = [
             "s1_amo_cover",
             "s1_endpoints_cover",
             "s1_hit_cover",
+            "s1_retain_cover",
             "s2_env_prove",
             "s2_metadata_prove",
             "s2_owned_prove",
@@ -1352,6 +1361,7 @@ FORMAL_TARGETS = [
             "s2_routing_prove",
             "s2_history_prove",
             "s2_probe_prove",
+            "s2_path_prove",
             "s2_controller_prove",
             "s2_mirror_prove",
             "s2_writeback_prove",
@@ -1369,6 +1379,7 @@ FORMAL_TARGETS = [
             "s2_amo_cover",
             "s2_endpoints_cover",
             "s2_hit_cover",
+            "s2_retain_cover",
             "s3_env_prove",
             "s3_metadata_prove",
             "s3_owned_prove",
@@ -1378,6 +1389,7 @@ FORMAL_TARGETS = [
             "s3_routing_prove",
             "s3_history_prove",
             "s3_probe_prove",
+            "s3_path_prove",
             "s3_controller_prove",
             "s3_mirror_prove",
             "s3_wcontrol_prove",
@@ -1396,6 +1408,7 @@ FORMAL_TARGETS = [
             "s3_amo_cover",
             "s3_endpoints_cover",
             "s3_hit_cover",
+            "s3_retain_cover",
         ),
     ),
     FormalTarget(
@@ -1406,6 +1419,7 @@ FORMAL_TARGETS = [
             "metadata_prove",
             "owned_prove",
             "request_prove",
+            "path_prove",
             "prove",
             "atomic_cover",
             "ordinary_cover",
@@ -3570,6 +3584,10 @@ SBY_TASKS = [
         "Prove probe identity through one link stage.",
     ),
     (
+        "s1_path_prove",
+        "Prove hit-path request read slots with one link stage.",
+    ),
+    (
         "s1_controller_prove",
         "Prove L1D controller state with one link stage.",
     ),
@@ -3638,6 +3656,10 @@ SBY_TASKS = [
         "Reach a non-store grant hitting its sector with one link stage.",
     ),
     (
+        "s1_retain_cover",
+        "Reach a kept hit-path request taken, or frozen by a fatal stop, with one link stage.",
+    ),
+    (
         "s2_env_prove",
         "Prove the connected home input contracts with two link stages.",
     ),
@@ -3672,6 +3694,10 @@ SBY_TASKS = [
     (
         "s2_probe_prove",
         "Prove probe identity through two link stages.",
+    ),
+    (
+        "s2_path_prove",
+        "Prove hit-path request read slots with two link stages.",
     ),
     (
         "s2_controller_prove",
@@ -3742,6 +3768,10 @@ SBY_TASKS = [
         "Reach a non-store grant hitting its sector with two link stages.",
     ),
     (
+        "s2_retain_cover",
+        "Reach a kept hit-path request taken, or frozen by a fatal stop, with two link stages.",
+    ),
+    (
         "s3_env_prove",
         "Prove the connected home input contracts with three link stages.",
     ),
@@ -3776,6 +3806,10 @@ SBY_TASKS = [
     (
         "s3_probe_prove",
         "Prove probe identity through three link stages.",
+    ),
+    (
+        "s3_path_prove",
+        "Prove hit-path request read slots with three link stages.",
     ),
     (
         "s3_controller_prove",
@@ -3848,6 +3882,10 @@ SBY_TASKS = [
     (
         "s3_hit_cover",
         "Reach a non-store grant hitting its sector with three link stages.",
+    ),
+    (
+        "s3_retain_cover",
+        "Reach a kept hit-path request taken, or frozen by a fatal stop, with three link stages.",
     ),
     (
         "csr_memory_bmc",
@@ -5657,6 +5695,7 @@ SBY_TASKS = [
         "Coherent channel layout and endpoint cover at 56 physical address bits",
     ),
     ("request_prove", "Unbounded coherent endpoint safety"),
+    ("path_prove", "Prove hit-path request read slots before the joint home proof."),
     ("request_cover", "Coherent endpoint completion reachability"),
     ("request_equiv32", "Request endpoint phase and payload equivalence at 32 bits"),
     ("request_equiv56", "Request endpoint phase and payload equivalence at 56 bits"),
@@ -9120,6 +9159,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
+        if node.startswith("tests/test_coherence_l1d_path_mutations.py::"):
+            assert shard_name == "Coherence L1D 3c", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_vmt_mutations.py::"):
@@ -9152,6 +9193,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
+    # GitHub stops a job at 360 minutes. A Coherence L1D job with several
+    # tasks keeps its timeout at or below 330 minutes, so a slower measurement
+    # can raise it without splitting the family again. A job with one task
+    # follows that task's own allowance.
+    for name, cases in selected_by_shard.items():
+        if name.startswith("Coherence L1D") and len(cases) > 1:
+            assert shard_timeouts_s[name] <= 330 * 60, name
     fixture = load_formal_budgets(root / "tests/fixtures/ci_formal_budgets")
     check_formal_shard_budgets(
         shards,
@@ -17908,6 +17956,7 @@ def test_l1d_home_composition_contract() -> None:
             "metadata_prove",
             "owned_prove",
             "request_prove",
+            "path_prove",
             "prove",
         )
     }
@@ -17938,8 +17987,28 @@ def test_l1d_home_composition_contract() -> None:
     assert len(conversions["owned_prove"]) == 1
     assert conversions["prove"][0:1] == conversions["owned_prove"]
     assert conversions["metadata_prove"] == conversions["owned_prove"]
-    assert len(conversions["prove"]) == 4
+    assert len(conversions["prove"]) == 5
     assert conversions["request_prove"] == conversions["prove"][:2]
+    # The hit-path request stage proves its read-slot facts from the joint
+    # stage's own premises; the joint stage assumes them before its targets.
+    assert conversions["path_prove"] == [conversions["prove"][i] for i in (0, 1, 3, 4)]
+    path_targets = {
+        token
+        for token in next(
+            line
+            for line in scripts["path_prove"]
+            if line.startswith("chformal -assert -remove")
+        ).split()
+        if token.startswith("c:")
+    }
+    assert set(conversions["prove"][2].split()[2:]) == path_targets - {
+        "c:p_route_path_request",
+        "c:gen_route_read_kind*",
+    }
+    assert (
+        "select -assert-count 1 c:p_route_path_request t:$check %i r:FLAVOR=assert %i"
+        in scripts["path_prove"]
+    )
     owned = next(
         line
         for line in scripts["owned_prove"]
@@ -17953,7 +18022,7 @@ def test_l1d_home_composition_contract() -> None:
         for line in scripts["metadata_prove"]
         if line.startswith("chformal -assert -remove")
     )
-    assert set(conversions["prove"][2].split()[2:]) == {
+    assert set(conversions["prove"][3].split()[2:]) == {
         token
         for token in metadata.split()
         if token.startswith("c:") and token != "c:p_route_probe_format"
@@ -17963,7 +18032,7 @@ def test_l1d_home_composition_contract() -> None:
         for line in scripts["request_prove"]
         if line.startswith("chformal -assert -remove")
     )
-    assert set(conversions["prove"][3].split()[2:]) == {
+    assert set(conversions["prove"][4].split()[2:]) == {
         token for token in requests.split() if token.startswith("c:")
     }
     for conversion in conversions["prove"]:
@@ -17992,6 +18061,7 @@ def test_l1d_home_composition_contract() -> None:
         ("metadata_prove", 18),
         ("owned_prove", 50),
         ("request_prove", 31),
+        ("path_prove", 32),
         ("prove", 313),
     ):
         assert (
@@ -18124,6 +18194,7 @@ def test_l1d_link_composition_contract() -> None:
                 "routing",
                 "history",
                 "probe",
+                "path",
                 "controller",
                 "mirror",
                 "writeback",
@@ -18230,7 +18301,21 @@ def test_l1d_link_composition_contract() -> None:
                 "select -assert-count 6 c:gen_write_control.* "
                 "t:$check %i r:FLAVOR=assert %i" in scripts["wcontrol"]
             )
-        assert conversions["controller"] == conversions[""][:7]
+        # The hit-path request stage proves its read-slot facts from the
+        # controller's premises; the controller assumes the ones it does not
+        # prove itself.
+        assert conversions["path"] == conversions[""][:7]
+        assert len(conversions["controller"]) == 8
+        assert conversions["controller"][:7] == conversions[""][:7]
+        path_targets = {
+            token
+            for token in next(
+                line
+                for line in scripts["path"]
+                if line.startswith("chformal -assert -remove")
+            ).split()
+            if token.startswith("c:")
+        }
         controller_targets = next(
             line
             for line in scripts["controller"]
@@ -18239,6 +18324,14 @@ def test_l1d_link_composition_contract() -> None:
         assert set(conversions[""][8].split()[2:]) == {
             token for token in controller_targets if token.startswith("c:")
         }
+        assert path_targets & set(controller_targets) == {
+            "c:p_route_path_request",
+            "c:gen_route_read_kind*",
+        }
+        assert set(conversions["controller"][7].split()[2:]) == path_targets - set(
+            controller_targets
+        )
+        assert "select -assert-count 32 t:$check r:FLAVOR=assert %i" in scripts["path"]
         assert (
             "select -assert-count 25 t:$check r:FLAVOR=assert %i"
             in scripts["controller"]
@@ -18461,6 +18554,7 @@ def test_l1d_link_composition_contract() -> None:
             ("amo", 2),
             ("endpoints", 2),
             ("hit", 1),
+            ("retain", 2),
         ):
             script = formal_task_config(
                 "coherence_l1d_link", f"s{depth}_{profile}_cover"
@@ -18470,6 +18564,10 @@ def test_l1d_link_composition_contract() -> None:
                 line.startswith("chformal -assert2assume") for line in script
             )
             assert f"select -assert-count {count} t:$check r:FLAVOR=cover %i" in script
+        # The retain covers run the proof harness itself under its CPU contracts.
+        retain = formal_task_config("coherence_l1d_link", f"s{depth}_retain_cover")
+        assert "prep -flatten -top coherence_l1d_link_formal" in retain["[script]"]
+        assert retain["[options]"].count("mode cover") == 1
 
 
 def test_l1d_grant_cases_complete() -> None:
