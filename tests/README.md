@@ -3454,7 +3454,11 @@ regenerates generated HDL sources into `tests/sim_build/` through
 benches. A parallel cocotb worker records its generated sources under its
 `.ci-cocotb-w*-*` directory, which stands in for `tests/`, and a build run in
 `tests/` records relative paths; the report maps both to the files under
-`tests/` and the repository root, and fails if one is missing.
+`tests/` and the repository root, and fails if one is missing. Only the
+default `sim_build/` layout is regenerated; a worker with another build
+directory fails the report. Annotated sources that share a file name (the
+generated `riscv_pkg.sv` and the original) are written to
+`annotated/duplicate-<n>/` instead of overwriting each other.
 
 The manual `toggle_coverage` input runs the shared image build, the five
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,

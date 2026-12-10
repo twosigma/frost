@@ -36,7 +36,9 @@ subset. ``--annotate`` also writes annotated copies of the sources with
 verilator_coverage and requires the source files to exist. Recorded paths
 are made canonical on merge: a relative path is relative to tests/, and a
 generated source under a worker directory (.ci-cocotb-w*-*) is the file that
-``make -C tests coverage-sources`` writes under tests/.
+``make -C tests coverage-sources`` writes under tests/ (only the default
+SIM_BUILD layout). Annotated sources that share a file name go to
+annotated/duplicate-<n>/.
 """
 
 import argparse
@@ -180,35 +182,37 @@ def toplevel(hierarchy: str) -> str:
     return hierarchy.partition(".")[0]
 
 
-# A parallel cocotb worker builds in a directory that stands in for tests/
-# (tests/ci_parallel.py: .ci-cocotb-w<index>-<run tag>, one level under the
-# repository root), so the sources it generates are recorded under it.
-WORKER_DIRECTORY = re.compile(r"(?:^|/)\.ci-cocotb-w\d+-[^/]+(?=/)")
-
-
 def canonical_source(path: str, root: Path = REPO_ROOT) -> str:
     """Return the path of the file a recorded source path was built from.
 
-    A relative path was recorded by a build that ran in tests/. A path under a
-    worker directory names a generated file that ``make -C tests
-    coverage-sources`` regenerates under tests/. Other paths are unchanged.
+    A relative path was recorded by a build that ran in tests/. A parallel
+    cocotb worker builds in a directory that stands in for tests/
+    (tests/ci_parallel.py: ``<root>/.ci-cocotb-w<index>-<run tag>``), so the
+    generated sources it records lie under that directory; they map to the files
+    that ``make -C tests coverage-sources`` writes under tests/. Only the default
+    SIM_BUILD layout (``sim_build/<file>``) is regenerated: a nested build
+    directory maps to a file that does not exist and fails the report. Other
+    paths, including worker-shaped paths outside the root, are unchanged.
 
     >>> canonical_source("../verif/x.sv", Path("/workspace"))
     '/workspace/verif/x.sv'
-    >>> canonical_source("/workspace/.ci-cocotb-w1-7_5/sim_build/p.sv")
+    >>> canonical_source("/workspace/.ci-cocotb-w1-7_5/sim_build/p.sv", Path("/workspace"))
+    '/workspace/tests/sim_build/p.sv'
+    >>> canonical_source("../.ci-cocotb-w1-7_5/sim_build/p.sv", Path("/workspace"))
     '/workspace/tests/sim_build/p.sv'
     >>> canonical_source("/workspace/hw/rtl/frost.sv", Path("/workspace"))
     '/workspace/hw/rtl/frost.sv'
+    >>> canonical_source("/other/.ci-cocotb-w1-7_5/a.sv", Path("/workspace"))
+    '/other/.ci-cocotb-w1-7_5/a.sv'
     """
     if not path:
         return path
     if not os.path.isabs(path):
-        return os.path.normpath(root / "tests" / path)
-    return WORKER_DIRECTORY.sub(
-        lambda match: "/tests" if match.group().startswith("/") else "tests",
-        path,
-        count=1,
+        path = os.path.normpath(root / "tests" / path)
+    match = re.fullmatch(
+        rf"{re.escape(str(root))}/\.ci-cocotb-w\d+-[^/]+/(.*)", path, re.DOTALL
     )
+    return f"{root}/tests/{match.group(1)}" if match else path
 
 
 def merge_key(keys: dict[str, str]) -> str:
@@ -512,6 +516,53 @@ def write_lcov(merged: Path, info: Path) -> set[str]:
     return sources
 
 
+def annotation_groups(sources: Iterable[str]) -> list[list[str]]:
+    """Split sources into groups that share no file name.
+
+    verilator_coverage names each annotated file by its base name, so two
+    sources with one name would overwrite each other in one run. Each group is
+    annotated by its own run; the first holds the first source of every name in
+    sorted order, the second holds the second, and so on.
+    """
+    groups: list[list[str]] = []
+    seen: Counter[str] = Counter()
+    for source in sorted(set(sources)):
+        name = Path(source).name
+        if seen[name] == len(groups):
+            groups.append([])
+        groups[seen[name]].append(source)
+        seen[name] += 1
+    return groups
+
+
+def annotate_sources(merged: Path, output_dir: Path) -> None:
+    """Write annotated sources of merged coverage under output_dir.
+
+    Sources that share a file name go to ``output_dir/duplicate-<n>/``, so no
+    annotation replaces another.
+    """
+    sources = {
+        point.file
+        for point in map(parse_point, merged.read_bytes().splitlines(True))
+        if point and point.file
+    }
+    for index, group in enumerate(annotation_groups(sources)):
+        wanted = set(group)
+        part = merged.with_name(f"{merged.stem}.annotate{index}.dat")
+        with merged.open("rb") as stream, part.open("wb") as copy:
+            for record in stream:
+                point = parse_point(record)
+                if point is None or point.file in wanted:
+                    copy.write(record)
+        destination = output_dir if index == 0 else output_dir / f"duplicate-{index}"
+        try:
+            verilator_coverage(
+                ["--annotate", str(destination), "--annotate-min", "1", str(part)]
+            )
+        finally:
+            part.unlink()
+
+
 def report(inputs: Sequence[Path], output_dir: Path, *, annotate: bool = False) -> int:
     """Merge inputs into output_dir and write the report; return an exit status."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -530,15 +581,7 @@ def report(inputs: Sequence[Path], output_dir: Path, *, annotate: bool = False) 
                 file=sys.stderr,
             )
             return 1
-        verilator_coverage(
-            [
-                "--annotate",
-                str(output_dir / "annotated"),
-                "--annotate-min",
-                "1",
-                str(merged),
-            ]
-        )
+        annotate_sources(merged, output_dir / "annotated")
     text = summary_markdown(read_points(merged), sorted(path.name for path in files))
     (output_dir / "summary.md").write_text(text, encoding="utf-8")
     print(text, end="")
