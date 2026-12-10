@@ -568,7 +568,7 @@ legal controls. The memory trace checks traps before an access.
 [Integer](vector_source_widths_integer.S) · [Floating point](vector_source_widths_fp.S)
 · [Memory](vector_source_widths_memory.S)
 
-The `--vector-directed` option replays 31 directed base-V and Zfa traces (the
+The `--vector-directed` option replays 32 directed base-V and Zfa traces (the
 directed segment trace `vector_segment.S` runs with `--vector-segments`):
 
 | Trace | Instruction family and coverage |
@@ -581,6 +581,7 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 | [`vector_fp_compare.S`](vector_fp_compare.S) | FP32/FP64 vector-vector and vector-scalar comparisons via mask readback, qNaN/sNaN flags, and masked NaN suppression |
 | [`vector_fp_convert.S`](vector_fp_convert.S) | FP/integer and widening/narrowing FP conversions, rounding modes including round-to-odd narrowing, overflow, and mask-undisturbed NaN handling |
 | [`vector_cached_load.S`](vector_cached_load.S), [`vector_cached_store.S`](vector_cached_store.S) | Aligned cached-DDR vector loads and stores with scalar initialization and readback |
+| [`vector_misaligned_ddr.S`](vector_misaligned_ddr.S) | An unaligned cached-DDR vector load and store across a sector boundary, with both results observed through integer reads |
 | [`vector_unit_stride.S`](vector_unit_stride.S) | Aligned cached-DDR unit-stride loads/stores (`e8..e64`, masked/unmasked) and mask transfers (`vlm.v`, `vsm.v`), fractional/multi-register EMUL, page crossings, and scalar store readbacks |
 | [`vector_strided.S`](vector_strided.S) | Aligned cached-DDR strided loads/stores (`e8..e64`) with positive, negative, and zero strides, masked/unmasked transfers, page crossings, and scalar store readbacks |
 | [`vector_indexed.S`](vector_indexed.S) | Aligned cached-DDR unordered and ordered indexed loads/stores (`8..64`-bit indices), cross-width EMUL, duplicate-index ordering, in-place gathers, page crossings, and scalar store readbacks |
