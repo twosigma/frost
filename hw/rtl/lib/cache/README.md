@@ -446,7 +446,13 @@ The flag follows the read slots a cycle late, so a lookahead can still start
 in the first cycle a load miss waits for an endpoint. Otherwise a loop that
 loads each sector before storing to it keeps its load misses ahead of its own
 stores, as with one lent endpoint, and a store stream without load misses
-still lends every endpoint it may.
+still lends every endpoint it may. If the rest of the system eventually
+serves every D, G, C and U message and every writeback, and arbitrates
+fairly, every waiting load miss acquires an endpoint and every borrowed store
+installs. Lookahead can wait for as long as load misses keep waiting while
+borrowed stores are live, but a store it does not reach acquires when it
+becomes the head. The formal tasks prove safety and bounded behavior, not this
+progress.
 There are at most two uninstalled store acquisitions in flight
 together, while installed store endpoints awaiting `U` can overlap with the
 next pair. A reader ordered behind a lookahead store can keep that store's
