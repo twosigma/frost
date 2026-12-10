@@ -907,16 +907,18 @@ async def completed_load_grant_supplies_the_read_turn(dut: Any) -> None:
         assert not b.get("o_fatal")
 
 
-@cocotb.test()
-async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
-    """Keep a head store's miss while it waits for endpoint 0's write-back credit."""
-    b = Stream(dut)
-    await b.reset()
-    base = 0x80000000
+CREDIT_BASE = 0x80000000
+# The credit-wait tests' head store misses in set 0; CREDIT_OTHER is in
+# another set and another home set.
+CREDIT_HEAD, CREDIT_OTHER = CREDIT_BASE + 6 * 128, CREDIT_BASE + 0x20
+
+
+async def fill_write_back_slots(b: Stream) -> list[tuple]:
+    """Leave both write-back slots live, unacknowledged, behind a full set 0."""
     # Six sectors compete for the four ways of set 0: the last two installs
     # evict dirty sectors, so both write-back slots are live until their acks.
     for index in range(6):
-        address = base + index * 128
+        address = CREDIT_BASE + index * 128
         await store(b, address, 0x1000 + index)
         await b.grant(address)
         await b.release(address)
@@ -928,9 +930,81 @@ async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
         await b.tick()
         await b.set(i_w_ready=0)
     assert b.get("wb_live") == 3
+    return puts
+
+
+def assert_unacquired(b: Stream, address: int, issued: int) -> None:
+    """Check that a waiting store has neither a request nor a reserved slot."""
+    assert not any(d[2] == address for _, d in b.demands[issued:]), b.demands[issued:]
+    assert not b.get("wb_reserved_q")
+
+
+async def enter_credit_wait(b: Stream, data: int) -> int:
+    """Queue the head store and wait until it holds in Acquire without credit."""
+    issued = len(b.demands)
+    await store(b, CREDIT_HEAD, data)
+    for _ in range(40):
+        if b.get("store_credit_wait"):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("the head store did not wait for write-back credit")
+    assert b.get("phase_q") == 3 and b.get("operation_q") == 1
+    # With nothing else to do, the wait holds without a request.
+    for _ in range(8):
+        assert b.get("store_credit_wait")
+        assert_unacquired(b, CREDIT_HEAD, issued)
+        await b.tick()
+    return issued
+
+
+async def acknowledge(b: Stream, put: tuple) -> None:
+    """Return one write-back acknowledgement."""
+    await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+    await b.wait("o_wa_ready")
+    await b.tick()
+    await b.set(i_wa_valid=0)
+
+
+async def complete_head(b: Stream, data: int) -> None:
+    """Grant the head store on endpoint 0 and check it installs its bytes."""
+    ep, demand = await b.issued(CREDIT_HEAD)
+    assert ep == 0 and demand[0] == 1
+    completed = len(b.completions)
+    await b.grant(CREDIT_HEAD)
+    # The installation evicts a sector of set 0; acknowledge its put.
+    for _ in range(200):
+        if b.get("o_w_valid"):
+            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+            await b.set(i_w_ready=1)
+            await b.tick()
+            await b.set(i_w_ready=0)
+            await acknowledge(b, put)
+            continue
+        if (
+            any(c[0] == demand[1] for _, c in b.completions[completed:])
+            and b.installs[-1] == CREDIT_HEAD
+            and not b.get("wb_live")
+        ):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("the head store did not complete")
+    await b.release(CREDIT_HEAD)
+    await b.wait("o_pending_store", 0)
+    assert await collect_modified(b, CREDIT_HEAD) == data
+    assert not b.get("wb_live") and not b.get("o_fatal")
+
+
+@cocotb.test()
+async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
+    """Keep a head store's miss while it waits for endpoint 0's write-back credit."""
+    b = Stream(dut)
+    await b.reset()
+    puts = await fill_write_back_slots(b)
     # The head misses in set 0 without credit. The younger store is in
     # another set and another home set, so lookahead could acquire it.
-    head, younger = base + 6 * 128, base + 0x20
+    head, younger = CREDIT_HEAD, CREDIT_OTHER
     await store(b, head, 0x66)
     await store(b, younger, 0x77)
     issued = len(b.demands)
@@ -938,10 +1012,7 @@ async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
     assert len(b.demands) == issued, b.demands[issued:]
     # One acknowledgement returns the credit: the head acquires at once, on
     # endpoint 0 and ahead of the younger store, without a second lookup.
-    await b.set(i_wa_valid=1, i_wa=put_ack(b, puts[0], False))
-    await b.wait("o_wa_ready")
-    await b.tick()
-    await b.set(i_wa_valid=0)
+    await acknowledge(b, puts[0])
     for _ in range(4):
         if len(b.demands) > issued:
             break
@@ -950,10 +1021,7 @@ async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
     assert b.demands[issued][0] == 0 and b.demands[issued][1][2] == head
     await b.issued(younger)
     assert b.demands[issued + 1][0] != 0
-    await b.set(i_wa_valid=1, i_wa=put_ack(b, puts[1], False))
-    await b.wait("o_wa_ready")
-    await b.tick()
-    await b.set(i_wa_valid=0)
+    await acknowledge(b, puts[1])
     await b.grant(head)
     await b.grant(younger)
     # The head's installation evicts a third dirty sector.
@@ -972,3 +1040,158 @@ async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
     assert await collect_modified(b, head) == 0x66
     assert await collect_modified(b, younger) == 0x77
     assert not b.get("wb_live") and not b.get("o_fatal")
+
+
+def probe_packet(b: Stream, address: int) -> int:
+    """Pack an ordinary downgrade probe."""
+    return pack(
+        (2, 0), (6, 1), (1, 0), (b.p, address), (2, 0), (2, 2), (9, 0), (5, 0), (3, 0)
+    )
+
+
+async def probe_during_credit_wait(dut: Any, coincident: bool) -> None:
+    """Offer a probe to a dirty sector while the head store waits for credit."""
+    b = Stream(dut)
+    await b.reset()
+    puts = await fill_write_back_slots(b)
+    issued = await enter_credit_wait(b, 0x66)
+    resident = CREDIT_BASE + 5 * 128
+    await b.set(
+        i_p_valid=1,
+        i_p=probe_packet(b, resident),
+        i_cut_admit_ready=1,
+        i_cut_admit_clean=1,
+    )
+    if coincident:
+        # The first acknowledgement returns the credit on the probe's first
+        # edge, while the head store still waits in Acquire.
+        await b.set(i_wa_valid=1, i_wa=put_ack(b, puts.pop(0), False))
+        assert b.get("store_credit_wait") and b.get("o_wa_ready")
+        await b.tick()
+        await b.set(i_wa_valid=0)
+    for _ in range(20):
+        if b.get("o_p_ready"):
+            break
+        assert_unacquired(b, CREDIT_HEAD, issued)
+        await b.tick()
+    else:
+        raise AssertionError("the probe was not taken during the credit wait")
+    # The probe is taken before the head store asks for anything.
+    assert_unacquired(b, CREDIT_HEAD, issued)
+    await b.tick()
+    await b.set(i_p_valid=0)
+    await b.wait("o_r_valid")
+    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    assert reply[4] == resident and reply[7] == 1 and reply[8] == 0x1005
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.set(i_r_ready=0)
+    if not coincident:
+        # Without credit the head store waits again.
+        await b.tick(8)
+        assert_unacquired(b, CREDIT_HEAD, issued)
+    for put in puts:
+        await acknowledge(b, put)
+    await complete_head(b, 0x66)
+
+
+@cocotb.test()
+async def credit_wait_ends_for_a_probe(dut: Any) -> None:
+    """Serve a probe that arrives during a head store's credit wait."""
+    await probe_during_credit_wait(dut, coincident=False)
+
+
+@cocotb.test()
+async def credit_wait_ends_for_a_probe_on_the_ack_edge(dut: Any) -> None:
+    """Serve a probe first when it arrives on the edge that returns credit."""
+    await probe_during_credit_wait(dut, coincident=True)
+
+
+@cocotb.test()
+async def credit_wait_ends_for_a_read_demand(dut: Any) -> None:
+    """Let a load miss acquire its endpoint during a head store's credit wait."""
+    b = Stream(dut)
+    await b.reset()
+    puts = await fill_write_back_slots(b)
+    issued = await enter_credit_wait(b, 0x66)
+    # With no probe or grant offered, only the registered read demand can
+    # end the wait.
+    await b.set(
+        i_read_valid=1,
+        i_read_id=2,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=CREDIT_OTHER,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    for _ in range(40):
+        if any(d[2] == CREDIT_OTHER for _, d in b.demands[issued:]):
+            break
+        assert_unacquired(b, CREDIT_HEAD, issued)
+        await b.tick()
+    else:
+        raise AssertionError("the load miss was not served during the credit wait")
+    ep, _ = await b.issued(CREDIT_OTHER)
+    assert ep != 0
+    await b.tick(8)
+    assert_unacquired(b, CREDIT_HEAD, issued)
+    # Both acknowledgements return before either grant, so the load grant
+    # never needs the slot the head store reserves.
+    for put in puts:
+        await acknowledge(b, put)
+    await b.issued(CREDIT_HEAD)
+    await b.grant(CREDIT_OTHER, 0xBEEF)
+    await b.release(CREDIT_OTHER)
+    assert b.read_results == [(2, 0xBEEF)]
+    await complete_head(b, 0x66)
+
+
+@cocotb.test()
+async def credit_wait_ends_for_a_load_grant_on_the_ack_edge(dut: Any) -> None:
+    """Install a waiting load grant first when an ack makes it selectable."""
+    b = Stream(dut)
+    await b.reset()
+    puts = await fill_write_back_slots(b)
+    await b.set(
+        i_read_valid=1,
+        i_read_id=2,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=CREDIT_OTHER,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    ep, _ = await b.issued(CREDIT_OTHER)
+    assert ep != 0
+    issued = await enter_credit_wait(b, 0x66)
+    # The load grant arrives during the wait. With both slots live it cannot
+    # be selected; while it waits, a freed slot goes to it, not endpoint 0.
+    await b.grant(CREDIT_OTHER, 0xBEEF)
+    for _ in range(8):
+        assert b.get("store_credit_wait") and not b.get("grant_valid")
+        assert_unacquired(b, CREDIT_HEAD, issued)
+        await b.tick()
+    assert not b.read_results
+    # One acknowledgement frees a slot on its edge: the grant becomes
+    # selectable while endpoint 0 still lacks credit, so the grant (not the
+    # registered read demand, one cycle later) ends the wait and installs
+    # before the head store asks for anything.
+    await acknowledge(b, puts[0])
+    assert b.get("store_credit_wait") and b.get("grant_valid")
+    assert not b.get("read_waiting_q")
+    for _ in range(40):
+        if not b.get("ep_grant_valid") & (1 << ep):
+            break
+        assert_unacquired(b, CREDIT_HEAD, issued)
+        await b.tick()
+    else:
+        raise AssertionError("the selectable load grant did not end the credit wait")
+    # The installation returns endpoint 0's credit; until then the head store
+    # asked for nothing.
+    assert_unacquired(b, CREDIT_HEAD, issued)
+    await b.issued(CREDIT_HEAD)
+    await b.release(CREDIT_OTHER)
+    assert b.read_results == [(2, 0xBEEF)]
+    await acknowledge(b, puts[1])
+    await complete_head(b, 0x66)
