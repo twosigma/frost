@@ -1097,3 +1097,13 @@ def test_program_elf_path_follows_sw_mem_symlink_and_no_shared_elf_reads(
         if "sw/apps/" in text and "sw.elf" in text:
             offenders.append(rel)
     assert not offenders, f"Direct shared sw/apps/.../sw.elf reads found: {offenders}"
+
+
+@pytest.mark.parametrize("mode", ("commands", "cocotb-names"))
+@pytest.mark.parametrize("separator", ([], ["--"]))
+def test_empty_selection_is_rejected(
+    mode: str, separator: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty command or test-name list fails instead of reporting success."""
+    assert ci_parallel.main([mode, "--workers", "2", *separator]) != 0
+    assert "no " in capsys.readouterr().err
