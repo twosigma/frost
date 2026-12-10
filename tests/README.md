@@ -2873,7 +2873,7 @@ lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace.
 
-In the Vector memory forwarding mutations shard, `test_vec_vmu_fwd_mutations.py`
+In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
 `vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
@@ -2887,17 +2887,17 @@ trace; assertions that report the same defect earlier are removed from that
 run, and two cases fix a copy loop or a two-register copy so their deeper
 witnesses stay fast.
 
-In the Vector memory pipeline mutations shard, `test_vec_vmu_pipe_mutations.py`
-plants thirteen pipeline and streaming-gather bugs in private staged copies of
-`vec_vmu.sv` and runs `vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `err_bmc`) to
-verify that each fails its named assertion with a saved solver trace: stage A
-or M advancing into a frozen downstream stage, stage L ignoring slot or queue
+In the Vector 1b job, `test_vec_vmu_pipe_mutations.py` plants fifteen pipeline
+and streaming-gather bugs in private staged copies of `vec_vmu.sv` and runs
+`vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `route_bmc`, `err_bmc`) to verify
+that each fails its named assertion with a saved solver trace: stage A or M
+advancing into a frozen downstream stage, stage L ignoring slot or queue
 occupancy, premature `ctx_issuing_q` release, stale cover bits or verdicts at
 store hand-off, unmasked gather data carried across sectors, request addresses
 taken from stage A, an empty final sector retaining its store report, occupied
 stages surviving a fatal stop, `o_ready` asserting while stages remain occupied,
-and a streaming hand-off verdict taken from the current register instead of the
-next register.
+a streaming hand-off verdict taken from the current register instead of the next
+register, and stage G's last-capture or stage L's empty flag never set.
 
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's
