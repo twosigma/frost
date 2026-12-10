@@ -508,7 +508,7 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 | `snapshot_prove` | 868 |
 | `prove` | 340 |
 | `owned_prove_32` | 267 |
-| `snapshot_prove_32` | 619 |
+| `snapshot_prove_32` | 1,870 |
 | `prove_32` | 219 |
 | `cover` | 349 |
 | `zero_cover` | 270 |
