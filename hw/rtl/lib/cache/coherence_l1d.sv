@@ -2130,8 +2130,8 @@ module coherence_l1d #(
     end else begin
       borrowed_younger_q <= borrowed_younger_next;
       borrowed_full_q <= borrowed_full_next;
-      borrowed_any_q <= MaxBorrowedStores >= 2 && borrowed_count_next != 4'd0;
-      borrowed_load_wait_q <= rd_miss_waiting_next && borrowed_count_next != 4'd0;
+      borrowed_any_q <= MaxBorrowedStores >= 2 && |ep_borrowed_next[EpSlots-1:1];
+      borrowed_load_wait_q <= rd_miss_waiting_next && |ep_borrowed_next[EpSlots-1:1];
       rd_miss_waiting_q <= rd_miss_waiting_next;
     end
   end
