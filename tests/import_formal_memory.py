@@ -21,12 +21,12 @@ lines from a GitHub run (``--run ID``, downloaded with ``gh``) or from a
 directory or files of them, and writes ``memory_peak_bytes`` into the task's
 measurement file:
 
-* The recorded value is the largest peak seen for the task times a margin: 1.10
-  for ``cgroup-sampler`` records and 1.20 for ``rss-tree-sampler`` records, or
-  ``--margin`` for both. The sampler can miss a spike shorter than its 0.2 s
-  interval (the paired comparison in formal/README.md found it at most 3% under
-  the container's own peak for cgroup records and 10% under for RSS records);
-  the container-measured records already in the fixtures are raw peaks.
+* A task's value is its largest exact peak, else the smallest container
+  ``upper_bound_bytes``, times 1.10 (or ``--margin``) for run-to-run variation.
+  A record that is only a 0.2 s sample can miss a short spike, so it is not
+  imported unless ``--accept-sampled`` is given (then 1.10 for cgroup and 1.20
+  for RSS records). The container-measured records already in the fixtures are
+  raw peaks.
 * An existing ``memory_peak_bytes`` is never lowered unless ``--allow-lower`` is
   given; a larger new value raises it.
 * A task with no measurement file is reported and skipped.
@@ -50,7 +50,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ci_formal import FORMAL_BUDGET_DIR  # noqa: E402
+from ci_formal import FORMAL_BUDGET_DIR, _valid_peak_bytes  # noqa: E402
 from ci_formal_memory import METHOD_CGROUP, METHOD_RSS, load_records  # noqa: E402
 
 # Allowance over the sampled peak per method, from the paired comparison of
@@ -80,10 +80,23 @@ def download_run(run_id: str, destination: Path, repo: str | None) -> Path:
     return destination
 
 
-def collect_peaks(paths: Sequence[Path], margin: float | None = None) -> dict[str, int]:
-    """Return each task's largest recorded peak, with its margin applied.
+def _scaled(value: float, factor: float) -> int:
+    """Round ``value * factor`` up to whole bytes, ignoring float noise."""
+    return int(math.ceil(round(value * factor, 6)))
 
-    ``margin`` replaces the per-method margins in ``METHOD_MARGINS``.
+
+def collect_peaks(
+    paths: Sequence[Path],
+    margin: float | None = None,
+    accept_sampled: bool = False,
+) -> tuple[dict[str, int], list[str]]:
+    """Return (candidate peak per task, tasks with no certified peak).
+
+    Per task: the largest exact peak times the margin; else the smallest
+    ``upper_bound_bytes`` times the margin; else, only with ``accept_sampled``,
+    the largest sampled peak times its method's margin. Anything else is
+    uncertified and left out, because a sample can miss a short spike.
+    ``margin`` replaces the margins in ``METHOD_MARGINS``.
     """
     files: list[Path] = []
     for path in paths:
@@ -93,16 +106,36 @@ def collect_peaks(paths: Sequence[Path], margin: float | None = None) -> dict[st
             files.append(path)
     if not files:
         raise ValueError("no record files found")
-    peaks: dict[str, int] = {}
+    exact: dict[str, int] = {}
+    bounds: dict[str, int] = {}
+    sampled: dict[str, int] = {}
     for file in files:
         for record in load_records(file):
+            task = record["task"]
             factor = margin or METHOD_MARGINS.get(
                 record["method"], max(METHOD_MARGINS.values())
             )
-            peak = int(math.ceil(record["peak_bytes"] * factor))
-            task = record["task"]
-            peaks[task] = max(peaks.get(task, 0), peak)
-    return peaks
+            peak = _scaled(record["peak_bytes"], factor)
+            if record.get("exact") is True:
+                exact[task] = max(exact.get(task, 0), peak)
+            else:
+                sampled[task] = max(sampled.get(task, 0), peak)
+            bound = _valid_peak_bytes(record.get("upper_bound_bytes"))
+            if bound is not None:
+                value = _scaled(bound, margin or 1.10)
+                bounds[task] = min(bounds.get(task, value), value)
+    peaks: dict[str, int] = {}
+    uncertified: list[str] = []
+    for task in sorted(set(exact) | set(bounds) | set(sampled)):
+        if task in exact:
+            peaks[task] = exact[task]
+        elif task in bounds:
+            peaks[task] = bounds[task]
+        elif accept_sampled:
+            peaks[task] = sampled[task]
+        else:
+            uncertified.append(task)
+    return peaks, uncertified
 
 
 def index_measurements(directory: Path) -> dict[str, Path]:
@@ -148,9 +181,8 @@ def merge(
             continue
         data = json.loads(path.read_text())
         record = data[task]
-        old = record.get("memory_peak_bytes")
-        old_valid = type(old) is int and old > 0
-        if not old_valid:
+        old = _valid_peak_bytes(record.get("memory_peak_bytes"))
+        if old is None:
             new, bucket = candidate, summary.added
         elif candidate > old:
             new, bucket = candidate, summary.raised
@@ -172,12 +204,16 @@ def coverage(directory: Path) -> tuple[int, int]:
     have = 0
     for task, path in index.items():
         peak = json.loads(path.read_text())[task].get("memory_peak_bytes")
-        have += type(peak) is int and peak > 0
+        have += _valid_peak_bytes(peak) is not None
     return have, len(index)
 
 
 def print_summary(
-    summary: Summary, peaks: dict[str, int], directory: Path, dry_run: bool
+    summary: Summary,
+    peaks: dict[str, int],
+    directory: Path,
+    dry_run: bool,
+    uncertified: Sequence[str] = (),
 ) -> None:
     """Print the counts and the first few names of every category."""
     verb = "would change" if dry_run else "changed"
@@ -188,6 +224,7 @@ def print_summary(
         ("lowered", summary.lowered),
         ("kept (existing value not lower)", summary.kept),
         ("not in the fixtures (skipped)", summary.unknown),
+        ("sampled only, not imported (see --accept-sampled)", list(uncertified)),
     ):
         print(f"  {label}: {len(names)}")
         for name in names[:5]:
@@ -215,6 +252,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--source", help="memory_source label (default ci-<run id>)")
     parser.add_argument("--allow-lower", action="store_true")
+    parser.add_argument(
+        "--accept-sampled",
+        action="store_true",
+        help="also import tasks whose only record is a sampled peak (can miss a spike)",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if bool(args.run) == bool(args.paths):
@@ -226,7 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = (
             [download_run(args.run, Path(tmp), args.repo)] if args.run else args.paths
         )
-        peaks = collect_peaks(paths, args.margin)
+        peaks, uncertified = collect_peaks(paths, args.margin, args.accept_sampled)
     summary = merge(
         peaks,
         args.fixtures,
@@ -234,7 +276,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         allow_lower=args.allow_lower,
         dry_run=args.dry_run,
     )
-    print_summary(summary, peaks, args.fixtures, args.dry_run)
+    print_summary(summary, peaks, args.fixtures, args.dry_run, uncertified)
     return 0
 
 

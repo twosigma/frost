@@ -2968,9 +2968,9 @@ formal shard runs at `workers: 1` with 2.2x planned wall time under the
 360-minute cap. Every formal job passes `--memory-records` so each task that
 passes appends its sampled peak memory to a JSON-lines file, uploaded as the
 `formal-memory-<job index>` artifact;
-`tests/import_formal_memory.py --run <run id>` merges those peaks (with a
-10% margin for the container samples and 20% for resident-set sums, never
-lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
+`tests/import_formal_memory.py --run <run id>` merges those peaks (exact peaks,
+else the container's memory bound, with a 10% margin; plain samples only with
+`--accept-sampled`; never lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
 `fixtures/ci_formal_budgets/measurements/`, so shards can turn parallel as
 records arrive. The [formal guide](../formal/README.md) gives the method and
 its measured error. `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has

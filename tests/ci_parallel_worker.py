@@ -481,11 +481,12 @@ class _ParallelWorkerPlugin:
                 if mem_sampler.rss_peak_bytes is not None:
                     record["rss_peak_bytes"] = mem_sampler.rss_peak_bytes
                 self._record_result(record)
+                peak_after = _read_cgroup_peak_bytes()
                 chosen = choose_peak(
                     mem_sampler.rss_peak_bytes,
                     mem_sampler.cgroup_peak_bytes,
                     peak_before,
-                    _read_cgroup_peak_bytes(),
+                    peak_after,
                     mem_sampler.max_overlap,
                 )
                 if (
@@ -502,6 +503,8 @@ class _ParallelWorkerPlugin:
                             chosen[1],
                             samples=mem_sampler.samples,
                             max_overlap=mem_sampler.max_overlap,
+                            exact=chosen[2],
+                            upper_bound_bytes=peak_after,
                         ),
                     )
                 mem_parts: list[str] = []

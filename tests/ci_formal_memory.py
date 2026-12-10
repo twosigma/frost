@@ -26,9 +26,18 @@ read-only), so the peak is sampled every ``SAMPLE_INTERVAL_S``:
 * ``cgroup-sampler``, used while no other task runs: the container's
   ``memory.current``, the quantity the fixtures' existing container
   ``memory.peak`` records measure. When the container's own ``memory.peak``
-  rose during the task, that exact value replaces the sample.
+  rose during the task, that exact value replaces the sample and the record
+  is marked ``exact``.
 * ``rss-tree-sampler``, used when tasks overlap: the summed resident memory of
   the task's worker and every process it started.
+
+A sample can miss an allocation that lives less than the interval, so only an
+``exact`` record is a measured peak. Every record also carries
+``upper_bound_bytes``: the container's ``memory.peak`` after the task. The
+container's lifetime peak is at least the task's own peak whatever the task did
+and however short its spikes were, so it is a sound (if pessimistic) bound. The
+importer uses exact peaks, else upper bounds, and takes plain samples only with
+``--accept-sampled``.
 """
 
 from __future__ import annotations
@@ -51,8 +60,8 @@ def choose_peak(
     cgroup_peak_before: int | None,
     cgroup_peak_after: int | None,
     max_overlap: int,
-) -> tuple[int, str] | None:
-    """Pick the task's peak and the method; None when nothing was measured.
+) -> tuple[int, str, bool] | None:
+    """Pick the task's peak, method and whether it is exact; None if unmeasured.
 
     The container-wide numbers are the task's own only while it runs alone
     (``max_overlap`` counts tasks running at once, itself included).
@@ -65,10 +74,10 @@ def choose_peak(
             and cgroup_peak_after > cgroup_peak_before
         ):
             # The task set a new container high-water mark: it is exact.
-            peak = max(peak, cgroup_peak_after)
-        return peak, METHOD_CGROUP
+            return max(peak, cgroup_peak_after), METHOD_CGROUP, True
+        return peak, METHOD_CGROUP, False
     if rss_peak is not None:
-        return rss_peak, METHOD_RSS
+        return rss_peak, METHOD_RSS, False
     return None
 
 
@@ -80,9 +89,11 @@ def make_record(
     *,
     samples: int,
     max_overlap: int,
+    exact: bool = False,
+    upper_bound_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Build one record."""
-    return {
+    record: dict[str, Any] = {
         "task": nodeid,
         "peak_bytes": int(peak_bytes),
         "seconds": round(float(seconds), 3),
@@ -90,7 +101,11 @@ def make_record(
         "interval_s": SAMPLE_INTERVAL_S,
         "samples": int(samples),
         "max_overlap": int(max_overlap),
+        "exact": bool(exact),
     }
+    if upper_bound_bytes is not None:
+        record["upper_bound_bytes"] = int(upper_bound_bytes)
+    return record
 
 
 def append_record(path: Path, record: dict[str, Any]) -> None:

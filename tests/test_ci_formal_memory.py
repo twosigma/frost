@@ -26,6 +26,7 @@ import pytest
 import ci_formal
 import ci_formal_memory
 import ci_parallel
+import ci_parallel_worker
 import import_formal_memory
 
 TASK_A = "tests/test_x.py::test_a[one]"
@@ -33,10 +34,21 @@ TASK_B = "tests/test_x.py::test_a[two]"
 
 
 def _record(
-    task: str, peak: int, method: str = ci_formal_memory.METHOD_CGROUP
+    task: str,
+    peak: int,
+    method: str = ci_formal_memory.METHOD_CGROUP,
+    exact: bool = True,
+    upper: int | None = None,
 ) -> dict[str, Any]:
     return ci_formal_memory.make_record(
-        task, peak, 1.5, method, samples=3, max_overlap=1
+        task,
+        peak,
+        1.5,
+        method,
+        samples=3,
+        max_overlap=1,
+        exact=exact,
+        upper_bound_bytes=upper,
     )
 
 
@@ -157,36 +169,119 @@ def test_import_adds_memory_and_source(tmp_path: Path) -> None:
     assert ci_formal.recorded_memory_peak_bytes(record) == 1500
 
 
-def test_collect_peaks_applies_method_margin_and_takes_the_maximum(
+def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
     tmp_path: Path,
 ) -> None:
-    """Each record is scaled by its method's margin; repeats keep the largest."""
+    """Exact peaks win; else the smallest container bound; samples need opt-in."""
     path = tmp_path / "r.jsonl"
-    ci_formal_memory.append_record(path, _record(TASK_A, 1000))
-    ci_formal_memory.append_record(
-        path,
-        _record(TASK_A, 1050, ci_formal_memory.METHOD_RSS),
-    )
-    ci_formal_memory.append_record(path, _record(TASK_B, 1000))
-    peaks = import_formal_memory.collect_peaks([path])
-    assert peaks[TASK_A] == 1260  # 1050 * 1.20 beats 1000 * 1.10
-    assert peaks[TASK_B] == 1100
-    assert import_formal_memory.collect_peaks([path], margin=1.0) == {
-        TASK_A: 1050,
-        TASK_B: 1000,
-    }
+    add = ci_formal_memory.append_record
+    add(path, _record(TASK_A, 1000))
+    add(path, _record(TASK_A, 1200))
+    add(path, _record(TASK_B, 300, exact=False, upper=900))
+    add(path, _record(TASK_B, 400, exact=False, upper=800))
+    add(path, _record("t::sampled", 500, exact=False))
+    peaks, uncertified = import_formal_memory.collect_peaks([path], margin=1.0)
+    assert peaks == {TASK_A: 1200, TASK_B: 800}
+    assert uncertified == ["t::sampled"]
+    peaks, _ = import_formal_memory.collect_peaks([path])
+    assert peaks[TASK_A] == 1320 and peaks[TASK_B] == 880
+    peaks, uncertified = import_formal_memory.collect_peaks([path], accept_sampled=True)
+    assert peaks["t::sampled"] == 550 and uncertified == []
 
 
-def test_choose_peak_uses_container_numbers_only_when_the_task_runs_alone() -> None:
-    """Serial tasks use the container sample (exact when its peak rose); overlap uses RSS."""
+def test_choose_peak_marks_only_a_rising_container_peak_exact() -> None:
+    """Serial tasks that raise the container peak are exact; everything else is sampled."""
     choose = ci_formal_memory.choose_peak
-    assert choose(500, 900, 800, 800, 1) == (900, ci_formal_memory.METHOD_CGROUP)
-    assert choose(500, 900, 800, 950, 1) == (950, ci_formal_memory.METHOD_CGROUP)
-    assert choose(500, 900, 1000, 1000, 1) == (900, ci_formal_memory.METHOD_CGROUP)
-    assert choose(500, 900, None, None, 1) == (900, ci_formal_memory.METHOD_CGROUP)
-    assert choose(500, 900, 800, 950, 2) == (500, ci_formal_memory.METHOD_RSS)
-    assert choose(500, None, None, None, 1) == (500, ci_formal_memory.METHOD_RSS)
+    cg, rss = ci_formal_memory.METHOD_CGROUP, ci_formal_memory.METHOD_RSS
+    assert choose(500, 900, 800, 800, 1) == (900, cg, False)
+    assert choose(500, 900, 800, 950, 1) == (950, cg, True)
+    assert choose(500, 900, 1000, 1000, 1) == (900, cg, False)
+    assert choose(500, 900, None, None, 1) == (900, cg, False)
+    assert choose(500, 900, 800, 950, 2) == (500, rss, False)
+    assert choose(500, None, None, None, 1) == (500, rss, False)
     assert choose(None, None, None, None, 1) is None
+
+
+def test_burst_after_a_larger_task_is_bounded_not_understated(
+    tmp_path: Path,
+) -> None:
+    """A short spike below an earlier high-water mark gets a sound container bound."""
+    if ci_parallel_worker._read_cgroup_peak_bytes() is None:
+        pytest.skip("no cgroup v2 memory.peak")
+    suite = tmp_path / "test_burst.py"
+    suite.write_text(
+        "import time\n\n"
+        "def test_a_warm():\n"
+        "    x = bytearray(384 << 20)\n"
+        "    x[::4096] = b'1' * len(x[::4096])\n"
+        "    time.sleep(0.6)\n\n"
+        "def test_b_burst():\n"
+        "    time.sleep(0.5)\n"
+        "    x = bytearray(128 << 20)\n"
+        "    x[::4096] = b'1' * len(x[::4096])\n"
+        "    del x\n"
+        "    time.sleep(0.5)\n"
+    )
+    records = tmp_path / "records.jsonl"
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "1",
+            "--memory-records",
+            str(records),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert rc == 0
+    by_name = {
+        r["task"].rsplit("::", 1)[1]: r for r in ci_formal_memory.load_records(records)
+    }
+    burst = by_name["test_b_burst"]
+    assert burst["exact"] is False  # the container peak did not rise
+    peaks, _ = import_formal_memory.collect_peaks([records], margin=1.0)
+    task = next(t for t in peaks if t.endswith("test_b_burst"))
+    assert peaks[task] >= 128 << 20  # never below the burst itself
+    assert peaks[task] >= burst["peak_bytes"]
+
+
+def test_formal_single_worker_recording_keeps_collection_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--memory-records at one worker dispatches in collection order, not by duration."""
+    suite = tmp_path / "test_order.py"
+    suite.write_text(
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('case', ['a', 'b', 'c', 'd'])\n"
+        "def test_case(case):\n"
+        "    pass\n"
+    )
+    _, collected, _ = ci_parallel._collect_pytest_nodes(
+        [str(suite)], dict(ci_parallel.os.environ)
+    )
+    monkeypatch.setattr(
+        ci_parallel,
+        "_formal_duration_estimates",
+        lambda: {n: float(i) for i, n in enumerate(collected)},  # reverses order
+    )
+    records = tmp_path / "records.jsonl"
+    rc = ci_parallel.main(
+        [
+            "formal",
+            "--workers",
+            "1",
+            "--memory-records",
+            str(records),
+            "--",
+            "pytest",
+            str(suite),
+        ]
+    )
+    assert rc == 0
+    got = [r["task"] for r in ci_formal_memory.load_records(records)]
+    assert got == collected
 
 
 def test_import_never_lowers_unless_asked(tmp_path: Path) -> None:
@@ -204,6 +299,16 @@ def test_import_never_lowers_unless_asked(tmp_path: Path) -> None:
     )
     assert lowered.lowered == [TASK_B]
     assert _read(directory, "t1.json")[TASK_B]["memory_peak_bytes"] == 1000
+
+
+def test_import_does_not_lower_a_float_valued_existing_peak(tmp_path: Path) -> None:
+    """A valid float peak (read upward by the scheduler) counts as existing."""
+    existing = {"seconds": 3.0, "source": "s", "memory_peak_bytes": 5000.0}
+    directory = _fixtures(tmp_path, {TASK_A: existing})
+    summary = import_formal_memory.merge({TASK_A: 1000}, directory, source="ci-1")
+    assert summary.kept == [TASK_A] and not summary.added
+    assert _read(directory, "t0.json")[TASK_A]["memory_peak_bytes"] == 5000.0
+    assert import_formal_memory.coverage(directory) == (1, 1)
 
 
 def test_import_reports_unknown_tasks_and_dry_run_writes_nothing(

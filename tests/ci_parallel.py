@@ -468,6 +468,10 @@ def run_pytest_parallel(
     if mode == "formal":
         estimates = _formal_duration_estimates()
         ordered = _order_longest_first(nodes, estimates, by_test_name=False)
+        if workers == 1 and not report_json:
+            # Only recording sent this single-worker run down the queue path:
+            # keep the collection order the plain pytest run would use.
+            ordered = list(nodes)
         if memory_budget_bytes is not None:
             peaks = _formal_memory_peaks()
             memory_by_node = {node: peaks.get(node) for node in ordered}
