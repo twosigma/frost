@@ -480,11 +480,14 @@ that carries a load. `coherence_miss_credit` computes this permission and the
 Load, LR and AMO retry credits from that indication, endpoint ownership,
 writeback occupancy and drain state. LR and AMO retries read their credits from
 a flop per read slot, and their lookups recheck the credit before acquiring. Frozen slots remain occupied through
-WA. A head store that misses without endpoint 0's permission waits for it in
-Acquire, so a lookahead lookup does not take the controller ahead of it and the
-head does not look up again; a probe, a selectable grant or a waiting read ends
-the wait, and the head then looks up again once the permission returns. A
-store error stops the hart without read completion or error disposal.
+WA. A head store that misses while every writeback slot is live or reserved
+waits in Acquire for endpoint 0's permission, which an acknowledgement returns,
+so a lookahead lookup does not take the controller ahead of it and the head
+does not look up again; a probe, a selectable grant or a waiting read ends the
+wait, and the head then looks up again once the permission returns. When a slot
+is free but a waiting load grant holds it, the head returns to Idle and the
+grant installs first. A store error stops the hart without read completion or
+error disposal.
 
 A successful ordinary-load grant on a nonzero endpoint can answer on its
 acceptance edge when every valid read slot already has an endpoint owner,
@@ -1367,7 +1370,10 @@ sector installs, and checks that neither completes until the owed twin has
 installed. A completed load grant supplies read service between resident stores
 while another read waits. A head store that misses while both write-back slots
 are live acquires on endpoint 0 as soon as one acknowledgement arrives, ahead of
-a younger store that lookahead could otherwise have acquired first.
+a younger store that lookahead could otherwise have acquired first. A probe, a
+read demand or a load grant that becomes selectable ends that wait, and a head
+store whose miss finds the free slot held for a waiting load grant returns to
+Idle without waiting.
 `coherence_store_pressure`
 holds both dirty victim slots and delays endpoint releases while ordinary loads
 and probing DMA requests use the production home.

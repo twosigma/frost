@@ -477,7 +477,7 @@ module coherence_l1d #(
   logic grant_valid, grant_ready, grant_accept, grant_read_failure, zero_grant_failed;
   logic grant_read_turn_q, grant_retry_q, grant_read_hold, grant_read_yield, load_acquire_block;
   logic atomic_sc_selected, read_selected, acquire_ready;
-  logic store_credit_wait, store_credit_yield;
+  logic store_credit_enter, store_credit_wait, store_credit_yield;
   logic [ADDR_WIDTH-1:0] lookup_prepared_addr;
   (* keep = "true" *) logic lookup_other_valid;
   logic grant_demand_waiter, grant_touch_q;
@@ -1626,13 +1626,15 @@ module coherence_l1d #(
   assign request_live = live[0];
   // Every acquisition is a legal request, so an idle endpoint accepts it.
   assign acquire_ready = !live[acq_ep_q];
-  // A head store that misses without endpoint 0's write-back credit enters
-  // Acquire and waits there for the credit, rather than returning to Idle,
-  // where a look-ahead lookup would take the controller and the head would
-  // look up again after it. With endpoint 0 idle, a missing credit means every
-  // write-back slot is live (its WA frees one without the controller) or a
-  // load grant waits. A probe, a selectable grant or a waiting read ends the
+  // A head store that misses while every write-back slot is live or reserved
+  // has no endpoint 0 credit until a WA frees a slot, which needs no
+  // controller: it enters Acquire and waits there, rather than returning to
+  // Idle, where a look-ahead lookup would take the controller and the head
+  // would look up again after it. When a slot is free but endpoint 0 leaves it
+  // to a waiting load grant, that grant can install at once, so the head
+  // returns to Idle. A probe, a selectable grant or a waiting read ends the
   // wait; the head then looks up again once the credit returns.
+  assign store_credit_enter = ep0_wb_ok || !wb_free;
   assign store_credit_wait = active && phase_q == Acquire && operation_q == StoreOp &&
       acq_ep_q == '0 && !ep0_wb_ok;
   assign store_credit_yield = i_p_valid || grant_valid || read_waiting_q;
@@ -3610,7 +3612,8 @@ module coherence_l1d #(
   wire acq_prefetch_miss = PrefetchPort ? !(array_valid && array_hit) : (array_valid && !array_hit);
   wire acq_lw_store_miss = active && (phase_q == LookupWait) && array_valid &&
       (operation_q == StoreOp) && !(array_hit && array_state == coherence_pkg::Modified);
-  wire acq_lw_store_zero = acq_lw_store_miss && !request_live && !store_same_line_q;
+  wire acq_lw_store_zero = acq_lw_store_miss && !request_live && !store_same_line_q &&
+      store_credit_enter;
   wire acq_lw_read_miss = active && (phase_q == LookupWait) && array_valid && acq_op_read &&
       !(shadow_q && shadow_path_hit) && (selected_kind_q != ReadAMO) && !array_hit &&
       Multi && !same_line;
@@ -4023,8 +4026,8 @@ module coherence_l1d #(
             StoreOp: begin
               if (array_hit && array_state == coherence_pkg::Modified) phase_base = Update;
               else
-                phase_base = ((!request_live && !store_same_line_q) || head_store_borrow) ?
-                    Acquire : Idle;
+                phase_base = ((!request_live && !store_same_line_q && store_credit_enter) ||
+                    head_store_borrow) ? Acquire : Idle;
             end
             LookaheadOp:
             phase_base = (!array_hit || array_state != coherence_pkg::Modified) &&
@@ -4485,8 +4488,8 @@ module coherence_l1d #(
                 end else begin
                   pending_miss_q <= 1'b1;
 `ifndef FROST_XILINX_PRIMS
-                  phase_q <= ((!request_live && !store_same_line_q) || head_store_borrow) ?
-                      Acquire : Idle;
+                  phase_q <= ((!request_live && !store_same_line_q && store_credit_enter) ||
+                      head_store_borrow) ? Acquire : Idle;
 `endif
                 end
               end

@@ -1195,3 +1195,79 @@ async def credit_wait_ends_for_a_load_grant_on_the_ack_edge(dut: Any) -> None:
     assert b.read_results == [(2, 0xBEEF)]
     await acknowledge(b, puts[1])
     await complete_head(b, 0x66)
+
+
+class CreditWatch(Stream):
+    """Count credit-wait cycles and head lookups a waiting load grant left without credit."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start both counts at zero."""
+        super().__init__(dut)
+        self.credit_waits = 0
+        self.held_for_grant = 0
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the wait and the head's lookup outcome before each edge."""
+        for _ in range(count):
+            self.credit_waits += self.get("store_credit_wait")
+            if (
+                self.get("phase_q") == 2
+                and self.get("operation_q") == 1
+                and self.get("array_valid")
+                and not self.get("ep0_wb_ok")
+                and self.get("wb_free")
+                and self.get("load_grant_waiting")
+            ):
+                self.held_for_grant += 1
+            await super().tick()
+
+
+@cocotb.test()
+async def head_store_leaves_a_free_slot_to_a_waiting_load_grant(dut: Any) -> None:
+    """Return a head store to Idle when only a waiting load grant lacks a slot."""
+    b = CreditWatch(dut)
+    await b.reset()
+    # Five sectors in set 0: the fifth install evicts a dirty sector, so one
+    # write-back slot is live and the other is free.
+    for index in range(5):
+        address = CREDIT_BASE + index * 128
+        await store(b, address, 0x1000 + index)
+        await b.grant(address)
+        await b.release(address)
+    await b.wait("o_w_valid")
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    await b.set(i_w_ready=1)
+    await b.tick()
+    await b.set(i_w_ready=0)
+    assert b.get("wb_live").bit_count() == 1 and b.get("wb_free")
+    await b.set(
+        i_read_valid=1,
+        i_read_id=2,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=CREDIT_OTHER,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    ep, _ = await b.issued(CREDIT_OTHER)
+    assert ep != 0
+    # The load grant arrives while the head store looks up, so the head's
+    # miss finds the free slot held for that grant and no credit for
+    # endpoint 0. The head returns to Idle instead of waiting in Acquire.
+    await store(b, CREDIT_HEAD, 0x66)
+    for _ in range(40):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 1:
+            break
+        await b.tick()
+    else:
+        raise AssertionError("the head store did not look up")
+    await b.grant(CREDIT_OTHER, 0xBEEF)
+    head_ep, _ = await b.issued(CREDIT_HEAD)
+    assert head_ep == 0
+    assert b.held_for_grant and not b.credit_waits
+    # The load grant installed first and answered its read.
+    assert b.read_results == [(2, 0xBEEF)]
+    await b.release(CREDIT_OTHER)
+    await acknowledge(b, put)
+    await complete_head(b, 0x66)
+    assert not b.credit_waits
