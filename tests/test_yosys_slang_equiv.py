@@ -1085,7 +1085,8 @@ def test_memory_ports_pair_on_constant_sum_bits(offset: int) -> None:
     with unnamed element bits and the bank in constant bits. Native
     read_verilog adds the bank's offset to the element index, and the readers
     list the reads in different orders. With an offset whose carry into the
-    bank bits depends on the index, no bit is constant and the order stays.
+    bank bits depends on the index, there are not enough constant bank bits to
+    align the ports, and the order stays.
     """
     banks = range(4)
     gold = {
