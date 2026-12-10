@@ -10,7 +10,8 @@ selected ready entry through a stage-2 register. The integer station has a
 second issue port for a second ALU. The integer, memory and multiply stations
 also wake operands from both of the integer station's stage-2 registers, so an
 operation can issue in the cycle after the ALU operation it depends on.
-The wrapper defers this early wakeup while FP work is active.
+The wrapper defers this early wakeup while FP work is active and at least
+two memory-station rows are occupied, with a 16-cycle reopening delay.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -286,12 +287,14 @@ amount; port 0's ALU derives its own.
 ## Back-to-back wakeup
 
 INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. The wrapper temporarily
-clears `i_b2b_allow` while FP work waits, executes, or holds a result. Those
-stations then use normal CDB wakeup, avoiding early integer-derived addresses
+clears `i_b2b_allow` while at least two MEM_RS rows are occupied and FP work
+waits, executes, or holds a result. The registered occupancy count excludes
+the memory stage-2 packet. Those stations then use normal CDB wakeup, avoiding early integer-derived addresses
 that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
-lanes. After FP activity, early wakeup resumes once the FP station, pipeline,
-engine, and result adapters have all been idle for 16 consecutive cycles.
+lanes. Early wakeup resumes after 16 consecutive cycles with either fewer
+than two MEM_RS rows occupied or the FP station, pipeline, engine, and result
+adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
 producer validity for that edge. Held packets are qualified again every
