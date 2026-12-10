@@ -3404,6 +3404,87 @@ async def multiple_borrowed_stores_and_head_borrow(dut: Any) -> None:
 
 
 @cocotb.test()
+async def waiting_load_miss_precedes_lookahead_beside_borrowed_store(dut: Any) -> None:
+    """Give a freed endpoint to a waiting load miss, not look-ahead, while a borrowed store is live."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    first = 0x80038000
+    borrowed = 0x800380A0
+    head = 0x80038140
+    younger = 0x800381E0
+    loads = [0x80039020, 0x8003A0C0, 0x8003B160, 0x8003C000, 0x8003D0A0, 0x8003E140]
+    loads = loads[: b.endpoints - 2]
+    waiting = 0x8003F0E0
+
+    # A head store on endpoint 0, then a look-ahead store on a borrowed endpoint.
+    await b.store(first, 0x0102030405060708)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 0
+    await b.store(borrowed, 0x1112131415161718)
+    await b.requests_at_least(2)
+    borrowed_ep = b.requests[1][0]
+    assert borrowed_ep > 0 and (b.get("ld_store_q") >> borrowed_ep) & 1
+
+    # Complete the first store. The borrowed store becomes the head, installs
+    # and holds its endpoint awaiting U: it stays live, but it no longer counts
+    # as an uninstalled borrowed store.
+    await b.send_grant(0)
+    await b.complete(0)
+    await b.send_grant(1)
+    for _ in range(200):
+        if (b.get("o_c_valid") >> borrowed_ep) & 1:
+            break
+        await b.tick()
+    await b.accept_completion(1)
+
+    # Load misses take every other nonzero endpoint and a new head store takes
+    # endpoint 0, so the next load miss waits for an endpoint.
+    for slot, address in enumerate(loads):
+        await b.issue(slot, address)
+        await b.requests_at_least(3 + slot)
+    await b.store(head, 0x2122232425262728)
+    await b.requests_at_least(len(loads) + 3)
+    assert b.requests[len(loads) + 2][0] == 0
+    assert b.get("live") == (1 << b.endpoints) - 1
+    await b.issue(len(loads), waiting)
+    await b.tick(20)
+    assert b.get("rd_miss_waiting_q")
+    await b.store(younger, 0x3132333435363738)
+    await b.tick(20)
+    assert len(b.requests) == len(loads) + 3
+
+    # Free one load endpoint. The waiting miss takes it ahead of the younger
+    # store's look-ahead acquisition.
+    await b.send_grant(2)
+    await b.complete(2)
+    await b.requests_at_least(len(loads) + 4)
+    ep, request = b.requests[len(loads) + 3]
+    assert request[2] == waiting & ~31, b.requests[len(loads) + 3 :]
+    assert not (b.get("ld_store_q") >> ep) & 1
+
+    # With no load miss waiting, look-ahead takes the next free endpoint.
+    await b.send_grant(3)
+    await b.complete(3)
+    await b.requests_at_least(len(loads) + 5)
+    ep, request = b.requests[len(loads) + 4]
+    assert request[2] == younger & ~31 and ep > 0
+    assert (b.get("ld_store_q") >> ep) & 1
+
+    # The released loads and the waiting load return their memory values.
+    await b.send_grant(len(loads) + 3)
+    await b.complete(len(loads) + 3)
+    await b.set(i_read_ready=1)
+    for _ in range(100):
+        if not {0, 1, len(loads)} & set(b.expected):
+            break
+        await b.tick()
+    assert not {0, 1, len(loads)} & set(b.expected), b.expected
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
 async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
     """Verify a promoted speculative grant consumes a pending read turn ahead of a store grant."""
     b = AttachedMemory(dut)
