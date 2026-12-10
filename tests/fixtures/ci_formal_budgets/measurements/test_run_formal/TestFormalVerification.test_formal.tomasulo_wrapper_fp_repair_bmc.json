@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_fp_repair_bmc]": {
-    "seconds": 127.03,
-    "source": "ci-46098319719"
+    "seconds": 151.618,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 127.03,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 151.618,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 128.61,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

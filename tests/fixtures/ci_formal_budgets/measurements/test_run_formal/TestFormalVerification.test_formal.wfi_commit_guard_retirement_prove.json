@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_retirement_prove]": {
-    "seconds": 15.24,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 17.42,
+    "source": "local-vector-fp-forwarding-retained",
     "memory_peak_bytes": 267046912,
     "observations": [
       {
@@ -40,6 +40,19 @@
       {
         "seconds": 9.0,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 15.24,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 267046912
+      },
+      {
+        "seconds": 11.936,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 17.42,
+        "source": "local-vector-fp-forwarding-retained"
       }
     ]
   }

@@ -3033,6 +3033,9 @@ file per job under `fixtures/ci_formal_budgets/job_measurements/`.
 When refreshing a task, keep its earlier observations in an `observations`
 array in that record. Set `seconds` and `source` to the largest retained
 completed measurement so the policy check preserves the earlier margin.
+Refresh every slower completed case before sizing its job. Compute the job
+cost from those per-case maxima plus the setup allowance; an older fixture
+sum does not cover slower measurements that have not yet been recorded.
 An observation measured before an optimization that made the task much faster
 may carry a `superseded` reason; it stays in the history but no longer sets
 `seconds`, which is the largest measurement that is not superseded.

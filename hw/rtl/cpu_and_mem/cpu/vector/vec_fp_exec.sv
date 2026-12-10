@@ -365,8 +365,9 @@ module vec_fp_exec #(
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready &&
       (REGISTERED_HAZARD || !context_busy || query_same);
-  // i_valid is an admitted issue pulse; callers qualify it with o_ready.
-  // The interface assertion below checks this contract on every issue.
+  // Acceptance relies on i_valid implying o_ready, including under SYNTHESIS.
+  // vec_unit.sv gates split FP issue with readiness; vec_engine.sv gates unified
+  // issue with idle. The assertion below checks the contract outside SYNTHESIS.
   assign accept_instruction = i_valid;
   // A reduction has one write. Its accumulated flags are complete in WRITE,
   // so the owner can finish with that write instead of visiting another element.

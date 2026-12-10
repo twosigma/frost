@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_launch_squash_off]": {
-    "seconds": 11.5,
-    "source": "ci-46098319719"
+    "seconds": 24.371,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 11.5,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 24.371,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 18.76,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide128_prove]": {
-    "seconds": 58.78,
-    "source": "local-vector-fp-forward",
+    "seconds": 73.41,
+    "source": "local-vector-fp-owner-admission",
     "previous_measurements": [
       {
         "seconds": 33.0,
@@ -10,6 +10,20 @@
       {
         "seconds": 29,
         "source": "recorded-local"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 58.78,
+        "source": "local-vector-fp-forward"
+      },
+      {
+        "seconds": 73.41,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 33.0,
+        "source": "local-vector-merged"
       }
     ]
   }

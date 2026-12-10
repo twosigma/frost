@@ -1,8 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide512_prove]": {
-    "seconds": 66.62,
-    "source": "local-vector-fp-forward",
+    "seconds": 73.054,
+    "source": "local-vector-fp-owner-admission",
     "previous_measurements": [
+      {
+        "seconds": 39,
+        "source": "recorded-local"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 66.62,
+        "source": "local-vector-fp-forward"
+      },
+      {
+        "seconds": 73.054,
+        "source": "local-vector-fp-owner-admission"
+      },
       {
         "seconds": 39,
         "source": "recorded-local"
