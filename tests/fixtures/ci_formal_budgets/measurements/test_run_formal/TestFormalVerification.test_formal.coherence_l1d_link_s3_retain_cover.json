@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_retain_cover]": {
+    "seconds": 61,
+    "source": "local-l1d-path-facts"
+  }
+}

@@ -2910,6 +2910,18 @@ removing the `push_prev_q` push-match term from `coherent_sector_hold`).
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified
 induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
+`test_coherence_l1d_path_mutations.py` plants two bugs in a private copy of
+`coherence_l1d.sv`. Each stage that proves the L1D hit-path read-slot facts,
+and each stage that assumes them, must fail `p_route_path_request` with a
+counterexample, so the assumed facts do not hide either bug. Both bugs fail
+`coherence_l1d_link:s1_path_prove` and `s1_controller_prove` and
+`coherence_l1d_home:path_prove` and `prove`. The first lets every read kind,
+not only loads, raise the hit-path request. The second lets the response port
+free the slot of a request kept through a non-read lookup, which nothing has
+answered. Where a stage's induction base case is too short to reach the bug
+(the home stages for the first bug, which fails at step 3; every stage for the
+second, which fails at step 8), the case runs that stage's own premises and
+targets as a bounded check deep enough to reach it.
 The standalone `aplic_msi_mutations.py` diagnostic
 checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the
@@ -2975,7 +2987,10 @@ alone, longest tasks dispatched first when more than one worker runs, collection
 `ci_parallel.py formal`). A formal shard declares `workers > 1`
 only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time under the
-360-minute cap. Every formal job passes `--memory-records` so each task that
+360-minute cap. Coherence L1D jobs with more than one task keep
+`timeout_minutes` at or below 330, so a slower measurement can raise one without
+another split; a single-task job follows its task's allowance.
+Every formal job passes `--memory-records` so each task that
 passes appends its sampled peak memory to a JSON-lines file, uploaded as the
 `formal-memory-<job index>` artifact;
 `tests/import_formal_memory.py --run <run id>` merges those peaks (exact peaks,
