@@ -3485,6 +3485,109 @@ async def waiting_load_miss_precedes_lookahead_beside_borrowed_store(dut: Any) -
 
 
 @cocotb.test()
+async def fresh_load_miss_keeps_allocation_beside_borrowed_store(dut: Any) -> None:
+    """Let a fresh load miss allocate, not yield to look-ahead, while a borrowed store is live."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    first = 0x80040000
+    borrowed = 0x800400A0
+    head = 0x80040140
+    younger = 0x800401E0
+    loads = [0x80041020, 0x800420C0, 0x80043160, 0x80044000, 0x800450A0, 0x80046140]
+    loads = loads[: b.endpoints - 2]
+    fresh = 0x800470E0
+
+    # As in the waiting-miss case, the borrowed store installs and holds its
+    # endpoint awaiting U, load misses take every other nonzero endpoint and a
+    # new head store takes endpoint 0.
+    await b.store(first, 0x0102030405060708)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 0
+    await b.store(borrowed, 0x1112131415161718)
+    await b.requests_at_least(2)
+    borrowed_ep = b.requests[1][0]
+    assert borrowed_ep > 0 and (b.get("ld_store_q") >> borrowed_ep) & 1
+    await b.send_grant(0)
+    await b.complete(0)
+    await b.send_grant(1)
+    for _ in range(200):
+        if (b.get("o_c_valid") >> borrowed_ep) & 1:
+            break
+        await b.tick()
+    await b.accept_completion(1)
+    for slot, address in enumerate(loads):
+        await b.issue(slot, address)
+        await b.requests_at_least(3 + slot)
+    await b.store(head, 0x2122232425262728)
+    await b.requests_at_least(len(loads) + 3)
+    assert b.requests[len(loads) + 2][0] == 0
+    assert b.get("live") == (1 << b.endpoints) - 1
+
+    # The first load installs and waits for U. The younger store waits for an
+    # endpoint to look ahead, no load miss waits, and the last allocation, a
+    # load's, left the allocation turn with look-ahead.
+    load_ep = b.requests[2][0]
+    await b.send_grant(2)
+    for _ in range(200):
+        if (b.get("o_c_valid") >> load_ep) & 1:
+            break
+        await b.tick()
+    await b.accept_completion(2)
+    await b.store(younger, 0x3132333435363738)
+    await b.tick(20)
+    assert len(b.requests) == len(loads) + 3
+    assert not b.get("rd_miss_waiting_q") and not b.get("look_read_turn_q")
+
+    # A fresh load starts its lookup, and U frees the first load's endpoint
+    # during it. At the miss the endpoint is free and look-ahead could take
+    # it: only the live borrowed store keeps the load from yielding.
+    await b.issue(len(loads), fresh)
+    for _ in range(50):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 0:  # Lookup, ReadOp
+            break
+        await b.tick()
+    else:
+        raise AssertionError("The fresh load did not look up")
+    await b.release(2)
+    for _ in range(50):
+        if (
+            b.get("phase_q") == 2  # LookupWait
+            and b.get("array_valid")
+            and b.get("operation_q") == 0
+        ):
+            break
+        await b.tick()
+    else:
+        raise AssertionError("No lookup response for the fresh load")
+    assert b.get("look_available") and b.get("borrowed_any_q")
+    assert not b.get("borrowed_load_wait_q") and not b.get("rd_miss_waiting_q")
+    assert not b.get("look_read_turn_q")
+    await b.requests_at_least(len(loads) + 4)
+    ep, request = b.requests[len(loads) + 3]
+    assert request[2] == fresh & ~31, b.requests[len(loads) + 3 :]
+    assert not (b.get("ld_store_q") >> ep) & 1
+
+    # Once the fresh load's endpoint frees, look-ahead takes it.
+    await b.send_grant(len(loads) + 3)
+    await b.complete(len(loads) + 3)
+    await b.requests_at_least(len(loads) + 5)
+    ep, request = b.requests[len(loads) + 4]
+    assert request[2] == younger & ~31 and ep > 0
+    assert (b.get("ld_store_q") >> ep) & 1
+
+    # The released load and the fresh load return their memory values.
+    await b.set(i_read_ready=1)
+    for _ in range(100):
+        if not {0, len(loads)} & set(b.expected):
+            break
+        await b.tick()
+    assert not {0, len(loads)} & set(b.expected), b.expected
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
 async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
     """Verify a promoted speculative grant consumes a pending read turn ahead of a store grant."""
     b = AttachedMemory(dut)
