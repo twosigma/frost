@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check frontend comparison coverage, local selection and workflow resource limits."""
+"""Check frontend comparison selection, coverage and workflow resource limits."""
 
 from copy import deepcopy
 import json
@@ -441,8 +441,88 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
     assert VIEWS["pa37"].defines == ("-DFROST_DDR_CAPACITY_LOG2_BYTES=37",)
 
 
+@pytest.mark.parametrize(
+    ("filename", "contents", "complete"),
+    [
+        ("README.md", "", False),
+        (".github/workflows/ci.yml", "", False),
+        ("hw/leaf.sv", "module leaf; endmodule", False),
+        ("hw/inputs.f", "", True),
+        ("hw/defs.svh", "", True),
+        ("hw/defs.vh", "", True),
+        ("hw/types_pkg.sv", "", True),
+        ("hw/shared.sv", "package shared; endpackage", True),
+        ("hw/bus.sv", "interface bus; endinterface", True),
+        ("asic/config.mk", "", True),
+        ("Dockerfile", "", True),
+        ("tests/yosys_slang_equiv.py", "", True),
+        ("tests/slang_frontend.py", "", True),
+        ("tests/test_yosys_equivalence.py", "", True),
+    ],
+)
+def test_changed_sources_keeps_shared_file_and_no_rtl_rules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    contents: str,
+    complete: bool,
+) -> None:
+    """Distinguish shared RTL/checker inputs from ordinary RTL and non-RTL edits."""
+    path = tmp_path / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    monkeypatch.setattr(frontend_equiv, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        frontend_equiv.subprocess,
+        "run",
+        lambda args, **kwargs: frontend_equiv.subprocess.CompletedProcess(
+            args, 0, stdout=filename + "\n"
+        ),
+    )
+    expected = None if complete else {filename} if filename.endswith(".sv") else set()
+    assert frontend_equiv.changed_sources("base") == expected
+
+
+def test_no_rtl_selection_skips_elaboration_and_stays_empty_when_replanned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unchanged RTL baseline must produce zero shards without invoking tools."""
+    monkeypatch.setattr(frontend_equiv, "changed_sources", lambda base: set())
+
+    def unexpected_runner() -> None:
+        pytest.fail("empty selection started elaboration")
+
+    monkeypatch.setattr(frontend_equiv, "YosysRunner", unexpected_runner)
+    frontend_equiv.prepare(tmp_path, list(VIEWS), "base", [])
+    assert json.loads((tmp_path / "matrix.json").read_text()) == {"include": []}
+    frontend_equiv.plan_existing(tmp_path)
+    assert json.loads((tmp_path / "matrix.json").read_text()) == {"include": []}
+
+
+def test_replanning_preserves_only_the_saved_selection(tmp_path: Path) -> None:
+    """Rebalancing a partial run must not turn it into a complete pass."""
+    view = tmp_path / "generic"
+    view.mkdir()
+    (view / "inventory.json").write_text(
+        json.dumps([{"id": "selected"}, {"id": "other"}])
+    )
+    target = tmp_path / "matrix.json"
+    target.write_text(
+        json.dumps({"include": [{"view": "generic", "cases": ["selected"]}]})
+    )
+    frontend_equiv.plan_existing(tmp_path)
+    rows = json.loads(target.read_text())["include"]
+    assert len(rows) == 1 and rows[0]["cases"] == ["selected"]
+    target.write_text(
+        json.dumps({"include": [{"view": "generic", "cases": ["absent"]}]})
+    )
+    with pytest.raises(ValueError, match="absent from inventory"):
+        frontend_equiv.plan_existing(tmp_path)
+
+
 def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
-    """Keep full coverage, one global runner cap, stage limits and artifact contracts."""
+    """Keep selection, baseline, queue policy, the per-run cap and artifact contracts."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     jobs = workflow["jobs"]
     reusable = yaml.safe_load(
@@ -466,7 +546,7 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     assert comparison["strategy"]["max-parallel"] == MAX_PARALLEL == 6
     assert comparison["strategy"]["fail-fast"] is False
     assert "strategy" not in proof
-    assert set(jobs) == {"image", "prepare", "compare"}
+    assert set(jobs) == {"image", "prepare", "compare", "record"}
     events = workflow.get("on", workflow.get(True))
     assert events["schedule"]
     assert events["workflow_run"] == {
@@ -477,12 +557,19 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     assert "push" not in events
     assert events["pull_request"]["types"] == ["labeled"]
     assert events["workflow_dispatch"] is None
-    assert workflow["concurrency"]["cancel-in-progress"] is False
-    assert workflow["concurrency"]["queue"] == "max"
-    group = workflow["concurrency"]["group"]
-    assert "github.ref" not in group and "pull_request.number" not in group
-    assert "-schedule" not in group
-    assert "format('-skip-{0}', github.run_id)" in group
+    assert workflow["concurrency"] == {
+        "group": (
+            "${{ github.workflow }}-${{ github.event.pull_request.number || "
+            "github.ref }}${{ github.event_name == 'pull_request' && "
+            "github.event.label.name != 'run-ci' && '-label' || '' }}"
+            "${{ github.event_name == 'schedule' && '-schedule' || '' }}"
+            "${{ github.event_name == 'workflow_run' && "
+            "(github.event.workflow_run.conclusion == 'cancelled' || "
+            "github.event.workflow_run.event == 'pull_request') && "
+            "format('-skip-{0}', github.run_id) || '' }}"
+        ),
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
     image_if = str(jobs["image"]["if"])
     assert "github.event_name != 'workflow_run'" in image_if
     assert "github.event.workflow_run.conclusion != 'cancelled'" in image_if
@@ -495,6 +582,8 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
         ]
         assert len(checkouts) == 1
         assert checkouts[0]["with"]["ref"] == expected_ref
+        if job_name == "prepare":
+            assert checkouts[0]["with"]["fetch-depth"] == 0
     reusable_events = reusable.get("on", reusable.get(True))
     assert reusable_events["workflow_call"]["inputs"]["ref"] == {
         "type": "string",
@@ -508,14 +597,51 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     assert len(prove_checkouts) == 1
     assert prove_checkouts[0]["with"]["ref"] == "${{ inputs.ref }}"
     preparation_script = "\n".join(s.get("run", "") for s in jobs["prepare"]["steps"])
-    assert "--base" not in preparation_script
-    assert ".yfe-last-commit" not in preparation_script
+    assert 'args=(--base "$(git merge-base "$BASE" HEAD)")' in preparation_script
+    assert 'git merge-base --is-ancestor "$BEFORE" HEAD' in preparation_script
+    assert 'args=(--base "$BEFORE")' in preparation_script
+    assert ".yfe-last-commit/sha" in preparation_script
     assert "--only" not in preparation_script
     proof_script = "\n".join(s.get("run", "") for s in proof["steps"])
     assert "--memory 14000000000 --memory-swap 14000000000 --cpus 4" in proof_script
     assert "yosys_slang_equiv.py shard" in proof_script
     assert "--shard" in proof_script
     assert any(s.get("if") == "always()" for s in proof["steps"])
+    restore = next(
+        s
+        for s in jobs["prepare"]["steps"]
+        if s.get("name") == "Restore last passing commit"
+    )
+    assert restore["if"] == "github.event_name == 'workflow_run'"
+    assert restore["with"]["restore-keys"] == "yfe-last-passed-"
+    for view in VIEWS:
+        upload = next(
+            s
+            for s in jobs["prepare"]["steps"]
+            if s.get("with", {}).get("name") == f"frontend-designs-{view}"
+        )
+        assert upload["if"] == f"steps.matrix.outputs.{view}_selected == 'true'"
+    record = jobs["record"]
+    assert record["needs"] == ["prepare", "compare"]
+    assert "!cancelled()" in record["if"]
+    assert "needs.prepare.result == 'success'" in record["if"]
+    assert (
+        "(needs.compare.result == 'success' || needs.compare.result == 'skipped')"
+        in record["if"]
+    )
+    assert "github.event_name == 'workflow_run'" in record["if"]
+    assert (
+        "github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
+        in record["if"]
+    )
+    assert (
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+        in record["if"]
+    )
+    assert (
+        record["steps"][1]["with"]["key"]
+        == "yfe-last-passed-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
 
 
 def test_frontend_process_limits_have_measured_margin() -> None:

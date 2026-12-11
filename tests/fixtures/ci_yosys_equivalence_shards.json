@@ -87,16 +87,19 @@
   },
   "setup_median_seconds": 99.0,
   "setup_seconds": 113.841,
+  "source_commit_note": "commit identifies the checked-out CI commit; workflow_head_sha is the workflow run API metadata and can name a later main commit.",
   "sources": [
     {
-      "commit": "c62e8730f10047ad3164dd25f26d40aa5c102981",
+      "commit": "25d866d1789b4daa400111606fdda7e7d8eac7a2",
       "run_id": 48473471898,
-      "url": "https://github.com/twosigma/frost/actions/runs/48473471898"
+      "url": "https://github.com/twosigma/frost/actions/runs/48473471898",
+      "workflow_head_sha": "c62e8730f10047ad3164dd25f26d40aa5c102981"
     },
     {
-      "commit": "b2147ad5ae64821cffd245314296075f89370038",
+      "commit": "c62e8730f10047ad3164dd25f26d40aa5c102981",
       "run_id": 48620883036,
-      "url": "https://github.com/twosigma/frost/actions/runs/48620883036"
+      "url": "https://github.com/twosigma/frost/actions/runs/48620883036",
+      "workflow_head_sha": "b2147ad5ae64821cffd245314296075f89370038"
     }
   ]
 }

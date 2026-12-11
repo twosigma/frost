@@ -383,11 +383,12 @@ runners).
 The [test guide](tests/README.md#ci-integration) has the details and the commands
 for each suite.
 A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
-compares the native Yosys and slang netlists for every synthesis module and
-parameter variant in the generic, PA-width, Xilinx, ASIC and vector inventories.
-It runs on `main` after `CI` finishes, follows the `run-ci` label on pull requests,
-and also runs weekly and on manual dispatch. Comparisons share 128 measured
-shards with up to four workers each and a six-runner workflow cap. See the
+compares the native Yosys and slang netlists for changed synthesis modules
+and their parameter variants. It runs on `main` after `CI` finishes, follows
+the `run-ci` label on pull requests, and checks the complete generic, PA-width,
+Xilinx, ASIC and vector inventories weekly and on manual dispatch. Selected
+comparisons share up to 128 measured shards with up to four workers each and
+a six-runner cap per run; a selection without RTL changes creates no shards. See the
 [comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
 model and resource limits.
 

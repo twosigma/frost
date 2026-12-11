@@ -32,19 +32,21 @@ on:
 permissions:
   contents: read
 
-# All eligible events share one queue, including the weekly complete pass.
-# This keeps the six-runner cap effective across overlapping main, scheduled,
-# manual and pull-request runs. Active and waiting runs are preserved up to
-# GitHub's 100-pending-run ceiling. Skipped events use separate groups.
+# On main, CI-triggered and manual runs share one queue: a started run
+# finishes and at most one waiting run stays queued behind it. Scheduled runs
+# keep their own queue so a weekly complete pass is not displaced by a
+# CI-triggered run. Cancelled CI runs use a separate group so they skip without
+# displacing a waiting main run. Pull requests keep one run per label and
+# cancel earlier runs on the same label.
 concurrency:
   group: >-
-    ${{ github.workflow }}${{
-    ((github.event_name == 'pull_request' && github.event.label.name != 'run-ci') ||
-    (github.event_name == 'workflow_run' &&
-    (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.event == 'pull_request'))) &&
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
+    github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && '-label' || '' }}${{
+    github.event_name == 'schedule' && '-schedule' || '' }}${{
+    github.event_name == 'workflow_run' &&
+    (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.event == 'pull_request') &&
     format('-skip-{0}', github.run_id) || '' }}
-  cancel-in-progress: false
-  queue: max
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image:
@@ -87,9 +89,15 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       selected: ${{ steps.matrix.outputs.selected }}
+      vector_selected: ${{ steps.matrix.outputs.vector_selected }}
+      pa37_selected: ${{ steps.matrix.outputs.pa37_selected }}
+      asic_selected: ${{ steps.matrix.outputs.asic_selected }}
+      xilinx_selected: ${{ steps.matrix.outputs.xilinx_selected }}
+      generic_selected: ${{ steps.matrix.outputs.generic_selected }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -99,13 +107,33 @@ jobs:
         run: |
           docker load --input /tmp/frost-dev.tar
           rm -f /tmp/frost-dev.tar
-      - name: Prepare every module in all five views
+      - name: Restore last passing commit
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .yfe-last-commit
+          key: yfe-last-passed-${{ github.run_id }}
+          restore-keys: yfe-last-passed-
+      - name: Select changed RTL or the complete pass
         env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           FROST_SKIP_SUBMODULE_INIT: "1"
         run: |
+          args=()
+          if [ "$EVENT" = pull_request ]; then
+            args=(--base "$(git merge-base "$BASE" HEAD)")
+          elif [ "$EVENT" = workflow_run ]; then
+            BEFORE=$(tr -d '[:space:]' < .yfe-last-commit/sha 2>/dev/null || true)
+            rm -rf .yfe-last-commit
+            if [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+              args=(--base "$BEFORE")
+            fi
+          fi
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/yosys_slang_equiv.py prepare \
-              --directory tests/sim_build/frontend-equivalence
+              --directory tests/sim_build/frontend-equivalence "${args[@]}"
       - name: Export proof matrix
         id: matrix
         run: |
@@ -120,32 +148,40 @@ jobs:
                   for row in matrix["include"]
               ]}), file=output)
               print("selected=" + str(bool(matrix["include"])).lower(), file=output)
+              for view in ("generic", "pa37", "xilinx", "asic", "vector"):
+                  selected = any(row["view"] == view for row in matrix["include"])
+                  print(view + "_selected=" + str(selected).lower(), file=output)
           PY
       - name: Upload generic elaboration
+        if: steps.matrix.outputs.generic_selected == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-generic
           path: tests/sim_build/frontend-equivalence/generic/
           retention-days: 7
       - name: Upload xilinx elaboration
+        if: steps.matrix.outputs.xilinx_selected == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-xilinx
           path: tests/sim_build/frontend-equivalence/xilinx/
           retention-days: 7
       - name: Upload asic elaboration
+        if: steps.matrix.outputs.asic_selected == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-asic
           path: tests/sim_build/frontend-equivalence/asic/
           retention-days: 7
       - name: Upload pa37 elaboration
+        if: steps.matrix.outputs.pa37_selected == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-pa37
           path: tests/sim_build/frontend-equivalence/pa37/
           retention-days: 7
       - name: Upload vector elaboration
+        if: steps.matrix.outputs.vector_selected == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-vector
@@ -171,8 +207,8 @@ jobs:
     if: needs.prepare.outputs.selected == 'true'
     strategy:
       fail-fast: false
-      # Six of twenty standard runners leave fourteen for other workflows,
-      # including at least thirteen for CI while the ASIC job is active.
+      # Cap this run at six runners across all views. Separate main, weekly
+      # and pull-request queues retain their existing overlap behavior.
       max-parallel: 6
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     uses: ./.github/workflows/yosys-equivalence-prove.yml
@@ -180,3 +216,29 @@ jobs:
       view: ${{ matrix.view }}
       shard: ${{ matrix.shard }}
       ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+
+  record:
+    name: Record passing frontend commit
+    needs: [prepare, compare]
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name == 'workflow_run' ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
+      needs.prepare.result == 'success' &&
+      (needs.compare.result == 'success' || needs.compare.result == 'skipped') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Write passing commit marker
+        env:
+          PASSED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          mkdir -p .yfe-last-commit
+          echo "$PASSED_SHA" > .yfe-last-commit/sha
+      - name: Save last passing commit
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .yfe-last-commit
+          key: yfe-last-passed-${{ github.run_id }}-${{ github.run_attempt }}

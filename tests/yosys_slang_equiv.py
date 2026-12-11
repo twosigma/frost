@@ -451,14 +451,7 @@ def changed_sources(base: str | None) -> set[str] | None:
     paths = set(result.stdout.splitlines())
     if any(
         path.endswith((".f", ".svh", ".vh"))
-        or path.startswith(
-            (
-                "asic/",
-                "tests/yosys_slang_equiv",
-                "tests/yosys_equivalence_shards",
-                "tests/slang_frontend",
-            )
-        )
+        or path.startswith(("asic/", "tests/yosys_slang_equiv", "tests/slang_frontend"))
         or path in ("Dockerfile", "tests/test_yosys_equivalence.py")
         or path.endswith("_pkg.sv")
         or (
@@ -576,16 +569,24 @@ def prepare(
 
 
 def plan_existing(directory: Path) -> None:
-    """Repack every entry of an existing inventory without repeating elaboration."""
-    selections = {
+    """Repack the saved selection, or complete inventories without a saved matrix."""
+    inventories = {
         path.parent.name: [case["id"] for case in json.loads(path.read_text())]
         for path in sorted(directory.glob("*/inventory.json"))
     }
-    if not selections:
+    matrix_path = directory / "matrix.json"
+    if matrix_path.exists():
+        selections: dict[str, list[str]] = {}
+        for row in json.loads(matrix_path.read_text())["include"]:
+            view = row["view"]
+            if set(row["cases"]) - set(inventories.get(view, [])):
+                raise ValueError(f"{view}: selected comparison absent from inventory")
+            selections.setdefault(view, []).extend(row["cases"])
+    else:
+        selections = inventories
+    if not selections and not matrix_path.exists():
         raise ValueError("no elaborated inventories found")
-    (directory / "matrix.json").write_text(
-        json.dumps(proof_matrix(selections, CASE_SECONDS)) + "\n"
-    )
+    matrix_path.write_text(json.dumps(proof_matrix(selections, CASE_SECONDS)) + "\n")
 
 
 def extract(directory: Path, case: dict[str, Any], frontend: str) -> None:
@@ -737,7 +738,7 @@ def main() -> None:
         "--cases", required=True, help="JSON array from the prepared matrix"
     )
     proof.add_argument("--result-file", type=Path, help="isolated worker receipt")
-    existing = subparsers.add_parser("plan", help="repack complete saved inventories")
+    existing = subparsers.add_parser("plan", help="repack a saved module selection")
     existing.add_argument("--directory", type=Path, required=True)
     shard = subparsers.add_parser("shard", help="run one prepared comparison shard")
     shard.add_argument("--directory", type=Path, required=True)

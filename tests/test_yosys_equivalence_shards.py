@@ -90,6 +90,50 @@ def test_longest_first_packing_balances_worker_lanes() -> None:
     assert all(len(row["cases"]) == 44 for row in plan)
 
 
+def test_small_selection_shares_one_shard_without_adding_unselected_modules() -> None:
+    """Scale runner starts by selected work, with exact coverage of the subset."""
+    samples = {
+        str(i): {"seconds": 10, "peak_bytes": 100_000_000, "memory_complete": True}
+        for i in range(2000)
+    }
+    profile = {"cases": {"generic": samples}, "inventory": {"generic": list(samples)}}
+    selected = ["4", "17", "29", "53", "91"]
+    plan = proof_matrix({"generic": selected}, CASE_SECONDS, profile=profile)["include"]
+    assert len(plan) == 1
+    assert Counter(plan[0]["cases"]) == Counter(selected)
+    assert plan[0]["workers"] == 4
+    assert plan[0]["memory_bytes"] <= CONTAINER_MEMORY_BYTES
+    assert proof_matrix({"generic": []}, CASE_SECONDS, profile=profile) == {
+        "include": []
+    }
+
+
+def test_recent_partial_and_empty_selections_preserve_exact_coverage() -> None:
+    """Replan actual selections without expanding them to the complete inventory."""
+    evidence = json.loads(
+        (
+            shards.ROOT / "tests/fixtures/ci_yosys_equivalence_selections.json"
+        ).read_text()
+    )
+    for sample in evidence["samples"]:
+        if sample["complete"]:
+            continue
+        selection = sample.get("selection", {})
+        rows = proof_matrix(selection, CASE_SECONDS)["include"]
+        assert len(rows) < TARGET_SHARDS
+        assert Counter(
+            (row["view"], ident) for row in rows for ident in row["cases"]
+        ) == Counter(
+            (view, ident)
+            for view, identifiers in selection.items()
+            for ident in identifiers
+        )
+        assert sum(len(row["cases"]) for row in rows) == sample["total"]
+        assert all(row["memory_bytes"] <= CONTAINER_MEMORY_BYTES for row in rows)
+        if not sample["total"]:
+            assert rows == []
+
+
 def test_unknown_variants_are_kept_and_run_alone() -> None:
     """A missing receipt changes scheduling, never coverage or proof semantics."""
     plan = proof_matrix({"generic": ["new"]}, CASE_SECONDS, profile={})["include"]

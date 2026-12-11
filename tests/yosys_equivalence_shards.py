@@ -79,10 +79,10 @@ def proof_matrix(
     case_seconds: int,
     *,
     profile: dict[str, Any] | None = None,
-    target: int = TARGET_SHARDS,
+    target: int | None = None,
 ) -> dict[str, Any]:
     """Balance longest-first lanes within view and memory classes, without sampling."""
-    if not 1 <= target <= 256:
+    if target is not None and not 1 <= target <= 256:
         raise ValueError("shard target must be between 1 and 256")
     if profile is None:
         profile = load_profile()
@@ -95,6 +95,23 @@ def proof_matrix(
             groups[view, workers].append((ident, seconds, memory))
     if not groups:
         return {"include": []}
+    if target is None:
+        # Preserve the complete-pass budget while reducing runner starts for
+        # changed-module selections. Each view/memory class needs at least one.
+        reference_work = 0.0
+        for view, identifiers in profile.get("inventory", {}).items():
+            for ident in identifiers:
+                seconds, _, workers = case_budget(view, ident, profile, case_seconds)
+                reference_work += seconds / workers
+        selected_work = sum(
+            sum(item[1] for item in items) / workers
+            for (_, workers), items in groups.items()
+        )
+        reference_work = reference_work or TARGET_SHARDS * 900
+        target = min(
+            TARGET_SHARDS,
+            max(len(groups), math.ceil(TARGET_SHARDS * selected_work / reference_work)),
+        )
     counts = {key: 1 for key in groups}
     target = min(target, sum(map(len, groups.values())))
     if len(groups) > target:

@@ -23,7 +23,7 @@ regression run [natively](../fpga/README.md#hardware-regression) instead.
 | [`test_testrig.py`](#test_testrigpy) | Random instruction sequences against the Sail RISC-V model, one instruction at a time (TestRIG) |
 | [`test_run_yosys.py`](#test_run_yosyspy) | Portable and Xilinx synthesis |
 | [`test_yosys_equivalence.py`](#test_yosys_equivalencepy) | Portable and yosys-slang equivalence |
-| [`yosys_slang_equiv.py`](#automatic-frontend-equivalence) | Complete synthesis frontend comparison in measured, memory-bounded shards |
+| [`yosys_slang_equiv.py`](#automatic-frontend-equivalence) | Changed-module and weekly complete frontend comparison in measured, memory-bounded shards |
 | [`test_run_formal.py`](#test_run_formalpy) | Formal proofs |
 | [`net10g/`](net10g/README.md) | Standalone Ethernet MAC/PCS simulation and synthesis |
 
@@ -2587,16 +2587,28 @@ The separate [frontend equivalence workflow](../.github/workflows/yosys-equivale
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
 runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
 but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
-dispatches, and every Sunday at 04:23 UTC. Every eligible run compares the
-complete inventory, including every elaborated parameter variant, even when
-no RTL changed. Main runs triggered after `CI` check out that `CI` run's commit.
-All eligible main, manual, scheduled and pull-request events share one queue:
-an active run finishes, and `queue: max` preserves waiting runs up to GitHub's
-100-pending-run ceiling. GitHub cancels new arrivals only if that queue is full;
-see its [concurrency documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-Skipped events use separate groups and cannot displace eligible work.
-The shared comparison matrix has `max-parallel: 6`, leaving fourteen of the
-twenty standard runners for other workflows (thirteen while the ASIC job runs).
+dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+triggered after `CI` check out the `CI` run's commit and compare against the
+last passing `main` commit cached by the workflow (or select the complete
+inventory if no passing ancestor is cached); pull requests compare against their
+base's merge ancestor. The checker selects touched modules, their descendants
+and integration ancestors, including every elaborated parameter variant.
+Package, interface, include, filelist, ASIC configuration, Dockerfile and checker
+changes select everything; RTL sources absent from a view also select that
+view's complete inventory. With a valid baseline, documentation and workflow
+edits outside those shared inputs select no comparisons and skip elaboration.
+Manual and scheduled runs always
+select the complete inventory. A successful run, including an empty selection,
+updates the passing baseline; failed or cancelled proofs cannot advance it.
+
+On `main`, CI-triggered and manual runs share one queue: a started run finishes
+and at most one waiting run stays queued behind it. A newer pending run replaces
+the older pending run. Weekly runs keep their own queue. Cancelled CI events
+skip in separate groups without displacing waiting main work. Pull requests
+keep one run per label and cancel earlier runs on the same label.
+The shared comparison matrix has `max-parallel: 6` across all views in one run.
+Separate main, weekly and pull-request runs can overlap, so this is a per-run
+cap, not a global six-runner reservation.
 
 `tests/yosys_slang_equiv.py` elaborates `platform_top` twice for each view:
 
@@ -2782,9 +2794,12 @@ mismatched initialization, tool errors and timeouts fail the job.
 
 The [shard planner](yosys_equivalence_shards.py) uses the
 [recorded job and memory measurements](fixtures/ci_yosys_equivalence_shards.json)
-to pack the current 4,827 comparisons into 128 jobs. It groups comparisons by
+to pack the current complete pass of 4,827 comparisons into 128 jobs. It groups comparisons by
 source view and safe worker count, allocates shards by measured work, and
 places the longest comparisons first on the least-loaded worker lanes.
+Partial selections scale the shard count by their estimated work relative to
+that complete pass, retaining at least one shard per selected view/memory class.
+A small selection in one class shares one shard; an empty selection creates none.
 All views share one matrix; the reusable proof workflow creates one job per
 shard. Module lists travel in the selection artifact, keeping matrix outputs
 small. The fixture records per-view inventories, per-module elapsed times,
@@ -2849,21 +2864,25 @@ For a representative local run, use a new output directory:
 ./scripts/frost.py run pytest tests/test_yosys_slang_equiv.py -m synthesis -v
 ```
 
-The `plan` command repacks every entry in the saved inventories, including
-entries omitted by a local preparation's `--base` or `--only` selection:
+The `plan` command repacks the saved matrix's selection, including an empty
+selection, without adding unselected modules. If there is no saved matrix,
+it uses every entry in the saved inventories:
 
 ```bash
-# Repack all saved inventories, then run a shard with reduced local parallelism.
+# Repack the saved selection, then run a shard with reduced local parallelism.
 ./scripts/frost.py run python3 tests/yosys_slang_equiv.py plan \
   --directory tests/sim_build/frontend-sample
 ./scripts/frost.py run python3 tests/yosys_slang_equiv.py shard \
   --directory tests/sim_build/frontend-sample --shard 0 --workers 1
 ```
 
-Local `prepare --base <commit>` still selects touched modules, descendants and
-integration ancestors for targeted investigation; the workflow never uses it.
-The fast planner tests require exact inventory coverage and balanced worker
-lanes. Supervisor tests inject nonzero exits, kills, timeouts, missing or stale
+`prepare --base <commit>` supplies the workflow's baseline and also supports
+targeted local investigation. The fast planner tests require exact coverage of
+the selected modules, balanced worker lanes for a complete pass, and no tools
+or shards for a no-RTL selection. The [selection fixture](fixtures/ci_yosys_equivalence_selections.json)
+records recent empty, partial and complete runs with their setup costs; missing
+passing baselines made the recent CI-triggered selections complete passes.
+Supervisor tests inject nonzero exits, kills, timeouts, missing or stale
 receipts and exhausted shard deadlines, including an orphaned tool process.
 
 The regression tests restore the original signed FMA clamp, both vector
@@ -3415,12 +3434,13 @@ selection; adding a label again cancels that workflow's run in progress on the
 pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
 on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
-also follows `run-ci` and checks every module on every run, including the weekly
-schedule. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
+also follows `run-ci`, selects changed modules against its baseline, and checks
+the complete inventory weekly. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
 cancelled), both the ASIC flow and frontend equivalence run on that `CI` commit.
 They can overlap the next CI run. Frontend equivalence limits its combined
-view matrix to six runners and shares one queue across all eligible events;
-an active run is never cancelled by a later event. Main CI and ASIC also retain
+view matrix to six runners per run. Its main queue preserves an active run and
+the latest waiting run; the weekly queue is separate, and pull requests cancel
+earlier runs on the same label. Main CI and ASIC also retain
 one running and one waiting main run. `./scripts/frost.py check` runs the Lint
 and Fast Python Tests jobs locally.
 
@@ -3438,7 +3458,7 @@ and Fast Python Tests jobs locally.
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) ordered longest-first (VLEN 512, 256, 128) |
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
-| Frontend equivalence | Both Yosys readers on every synthesis module variant in the generic, PA-width, Xilinx, ASIC SRAM and vector views on every run; 128 measured shards with one to four workers each share a six-runner cap |
+| Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards with one to four workers each and a six-runner cap per run |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time under 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |

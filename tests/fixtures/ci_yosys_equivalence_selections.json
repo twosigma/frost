@@ -1,0 +1,345 @@
+{
+  "description": "Recent completed main-branch selections from read-only workflow job and artifact queries; skipped/cancelled runs are excluded. Older push-triggered runs retain their original event and selection.",
+  "samples": [
+    {
+      "run_id": 47491030801,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
+      "checked_out_sha": "a789b229cf88a6813662ede8b55e1a21d25cf64b",
+      "created_at": "2026-12-05T06:50:48Z",
+      "selected": {
+        "generic": 928,
+        "pa37": 928,
+        "xilinx": 936,
+        "asic": 985,
+        "vector": 1004
+      },
+      "total": 4781,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 94.0,
+        "Elaborate synthesis hierarchies": 741.0
+      }
+    },
+    {
+      "run_id": 47533968050,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "a912c96dd13e2cdb902743b41561060bc502a273",
+      "checked_out_sha": "a912c96dd13e2cdb902743b41561060bc502a273",
+      "created_at": "2026-12-05T15:03:23Z",
+      "selected": {
+        "generic": 928,
+        "pa37": 928,
+        "xilinx": 936,
+        "asic": 985,
+        "vector": 1004
+      },
+      "total": 4781,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 96.0,
+        "Elaborate synthesis hierarchies": 559.0
+      }
+    },
+    {
+      "run_id": 47582409899,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "719b24b24b6d7474af2c442d6d76497db787e9a6",
+      "checked_out_sha": "719b24b24b6d7474af2c442d6d76497db787e9a6",
+      "created_at": "2026-12-05T23:26:10Z",
+      "selected": {
+        "generic": 928,
+        "pa37": 928,
+        "xilinx": 936,
+        "asic": 985,
+        "vector": 1004
+      },
+      "total": 4781,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 119.0,
+        "Elaborate synthesis hierarchies": 625.0
+      }
+    },
+    {
+      "run_id": 47599389533,
+      "event": "push",
+      "conclusion": "success",
+      "workflow_head_sha": "e145dc8777ed8448838e5d050e26093b9551ca6b",
+      "checked_out_sha": "e145dc8777ed8448838e5d050e26093b9551ca6b",
+      "created_at": "2026-12-06T02:40:02Z",
+      "selected": {},
+      "total": 0,
+      "complete": false,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 86.0,
+        "Elaborate synthesis hierarchies": 143.0
+      }
+    },
+    {
+      "run_id": 47608385592,
+      "event": "schedule",
+      "conclusion": "failure",
+      "workflow_head_sha": "e145dc8777ed8448838e5d050e26093b9551ca6b",
+      "checked_out_sha": "e145dc8777ed8448838e5d050e26093b9551ca6b",
+      "created_at": "2026-12-06T04:28:28Z",
+      "selected": {
+        "generic": 928,
+        "pa37": 928,
+        "xilinx": 936,
+        "asic": 985,
+        "vector": 1004
+      },
+      "total": 4781,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 75.0,
+        "Elaborate synthesis hierarchies": 692.0
+      }
+    },
+    {
+      "run_id": 47694799327,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "e217f3c0adc722e199693af3066a2ad23d304e86",
+      "checked_out_sha": "e217f3c0adc722e199693af3066a2ad23d304e86",
+      "created_at": "2026-12-06T19:59:44Z",
+      "selected": {
+        "generic": 927,
+        "pa37": 927,
+        "xilinx": 935,
+        "asic": 984,
+        "vector": 1003
+      },
+      "total": 4776,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 111.0,
+        "Elaborate synthesis hierarchies": 681.0
+      }
+    },
+    {
+      "run_id": 47734868941,
+      "event": "push",
+      "conclusion": "success",
+      "workflow_head_sha": "429c3fb3b51064a44fd7ce93681fdb4e86b11820",
+      "checked_out_sha": "429c3fb3b51064a44fd7ce93681fdb4e86b11820",
+      "created_at": "2026-12-07T02:19:57Z",
+      "selected": {},
+      "total": 0,
+      "complete": false,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 82.0,
+        "Elaborate synthesis hierarchies": 121.0
+      }
+    },
+    {
+      "run_id": 47739696713,
+      "event": "push",
+      "conclusion": "success",
+      "workflow_head_sha": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+      "checked_out_sha": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
+      "created_at": "2026-12-07T03:03:18Z",
+      "selected": {},
+      "total": 0,
+      "complete": false,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 87.0,
+        "Elaborate synthesis hierarchies": 127.0
+      }
+    },
+    {
+      "run_id": 47779645135,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "38c5994942b861b1dc78181d931e2d53c4437d47",
+      "checked_out_sha": "38c5994942b861b1dc78181d931e2d53c4437d47",
+      "created_at": "2026-12-07T08:21:47Z",
+      "selected": {
+        "generic": 927,
+        "pa37": 927,
+        "xilinx": 935,
+        "asic": 984,
+        "vector": 1003
+      },
+      "total": 4776,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 102.0,
+        "Elaborate synthesis hierarchies": 787.0
+      }
+    },
+    {
+      "run_id": 47913722116,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "205812b01fdba2bed45994fef51b90c1b31fafb6",
+      "checked_out_sha": "205812b01fdba2bed45994fef51b90c1b31fafb6",
+      "created_at": "2026-12-07T20:38:25Z",
+      "selected": {
+        "generic": 927,
+        "pa37": 927,
+        "xilinx": 935,
+        "asic": 984,
+        "vector": 1003
+      },
+      "total": 4776,
+      "complete": true,
+      "baseline_cache_missed": false,
+      "setup_seconds": {
+        "Build frontend comparison image": 106.0,
+        "Elaborate synthesis hierarchies": 590.0
+      }
+    },
+    {
+      "run_id": 47957584484,
+      "event": "push",
+      "conclusion": "failure",
+      "workflow_head_sha": "62a948cfe460c85269958021660c9474b5e0e150",
+      "checked_out_sha": "62a948cfe460c85269958021660c9474b5e0e150",
+      "created_at": "2026-12-08T00:51:57Z",
+      "selected": {
+        "generic": 7,
+        "pa37": 7,
+        "xilinx": 7,
+        "asic": 7,
+        "vector": 7
+      },
+      "total": 35,
+      "complete": false,
+      "baseline_cache_missed": false,
+      "selection": {
+        "generic": [
+          "platform_top-517b8ca1d29e0a1f",
+          "cpu_top-61b2c8c14378ca8a",
+          "frost_hart-1063990d159491bd",
+          "fetch_provider-065a0bfa1e5c6ea9",
+          "imem_predecode_line-377348a70dc1000a",
+          "fetch_provider-4af5c131b44637dc",
+          "imem_predecode_line-969d6f34e496fec5"
+        ],
+        "pa37": [
+          "platform_top-517b8ca1d29e0a1f",
+          "cpu_top-61b2c8c14378ca8a",
+          "frost_hart-1063990d159491bd",
+          "fetch_provider-065a0bfa1e5c6ea9",
+          "imem_predecode_line-377348a70dc1000a",
+          "fetch_provider-4af5c131b44637dc",
+          "imem_predecode_line-969d6f34e496fec5"
+        ],
+        "xilinx": [
+          "platform_top-517b8ca1d29e0a1f",
+          "cpu_top-61b2c8c14378ca8a",
+          "frost_hart-1063990d159491bd",
+          "fetch_provider-065a0bfa1e5c6ea9",
+          "imem_predecode_line-377348a70dc1000a",
+          "fetch_provider-4af5c131b44637dc",
+          "imem_predecode_line-969d6f34e496fec5"
+        ],
+        "asic": [
+          "platform_top-517b8ca1d29e0a1f",
+          "cpu_top-d1928e39d828eb29",
+          "frost_hart-fa5d6e457547eec3",
+          "fetch_provider-065a0bfa1e5c6ea9",
+          "imem_predecode_line-377348a70dc1000a",
+          "fetch_provider-4af5c131b44637dc",
+          "imem_predecode_line-969d6f34e496fec5"
+        ],
+        "vector": [
+          "platform_top-517b8ca1d29e0a1f",
+          "cpu_top-53c4f8730bcea820",
+          "frost_hart-2b9c8def26cf9218",
+          "fetch_provider-065a0bfa1e5c6ea9",
+          "imem_predecode_line-377348a70dc1000a",
+          "fetch_provider-4af5c131b44637dc",
+          "imem_predecode_line-969d6f34e496fec5"
+        ]
+      },
+      "setup_seconds": {
+        "Build frontend comparison image": 85.0,
+        "Elaborate synthesis hierarchies": 804.0
+      }
+    },
+    {
+      "run_id": 48177617587,
+      "event": "workflow_run",
+      "conclusion": "failure",
+      "workflow_head_sha": "05eecb69cfa71f66251682fbb64d4580a21ca5fe",
+      "checked_out_sha": "696836a9b4d8fbd240eb5015668451347376c168",
+      "created_at": "2026-12-08T22:33:21Z",
+      "selected": {
+        "generic": 927,
+        "pa37": 927,
+        "xilinx": 935,
+        "asic": 984,
+        "vector": 1003
+      },
+      "total": 4776,
+      "complete": true,
+      "baseline_cache_missed": true,
+      "setup_seconds": {
+        "Build frontend comparison image": 105.0,
+        "Elaborate synthesis hierarchies": 771.0
+      }
+    },
+    {
+      "run_id": 48473471898,
+      "event": "workflow_run",
+      "conclusion": "failure",
+      "workflow_head_sha": "c62e8730f10047ad3164dd25f26d40aa5c102981",
+      "checked_out_sha": "25d866d1789b4daa400111606fdda7e7d8eac7a2",
+      "created_at": "2026-12-10T04:38:30Z",
+      "selected": {
+        "generic": 927,
+        "pa37": 927,
+        "xilinx": 935,
+        "asic": 984,
+        "vector": 1054
+      },
+      "total": 4827,
+      "complete": true,
+      "baseline_cache_missed": true,
+      "setup_seconds": {
+        "Build frontend comparison image": 84.0,
+        "Elaborate synthesis hierarchies": 777.0
+      }
+    },
+    {
+      "run_id": 48620883036,
+      "event": "workflow_run",
+      "conclusion": "failure",
+      "workflow_head_sha": "b2147ad5ae64821cffd245314296075f89370038",
+      "checked_out_sha": "c62e8730f10047ad3164dd25f26d40aa5c102981",
+      "created_at": "2026-12-10T18:50:03Z",
+      "selected": {
+        "generic": 927,
+        "pa37": 927,
+        "xilinx": 935,
+        "asic": 984,
+        "vector": 1054
+      },
+      "total": 4827,
+      "complete": true,
+      "baseline_cache_missed": true,
+      "setup_seconds": {
+        "Build frontend comparison image": 83.0,
+        "Elaborate synthesis hierarchies": 584.0
+      }
+    }
+  ],
+  "record_seconds_allowance": 10,
+  "record_seconds_note": "The restored passing-marker job has no completed sample in the recent CI-triggered runs; allow ten seconds for its two short steps.",
+  "empty_setup_seconds": 215.33333333333334
+}

@@ -78,10 +78,12 @@ lengths 128, 256, and 512, and formal source views. Declarations must
 precede every use, including references in vector-only branches.
 The [frontend equivalence workflow](../tests/README.md#automatic-frontend-equivalence)
 also checks the functions and state transitions produced by the native and
-slang readers on every synthesis module variant in all five views on every run.
-It packs measured comparison times and memory peaks into 128 shards, with
-one to four isolated workers per shard and at most six runner jobs across
-all views. All trigger types share a queue so overlapping runs retain that cap.
+slang readers on the synthesis module variants. Its scheduled pass checks
+the complete inventory; ordinary changes select touched modules, their
+descendants and integration ancestors. Measured times and memory peaks pack
+the selection into up to 128 shards, with one to four isolated workers each
+and at most six runner jobs per run across all views. Main, scheduled and
+pull-request runs retain separate queues and can overlap.
 Memory port pairing folds only invariant
 bits of bank-stride products and address sums; it does not infer array bounds
 or general address relations. For example, stride 5 with a three-bit inner
