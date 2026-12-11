@@ -1131,7 +1131,7 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
 
 @cocotb.test()
 async def test_ordinary_span_control_interval(dut: Any) -> None:
-    """Measure cold and repeated single-page spans through the retirement handoff."""
+    """Bound a ready single-page span through its retirement handoff."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
     await b.reset(insn=0x0200E407, vl=4, vtype=0x10)
@@ -1161,12 +1161,16 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
             if sample["o_desc_valid"]:
                 assert seen_wait is not None and seen_span is not None
                 assert seen_addresses is not None
+                address_cycles = seen_addresses - seen_wait
+                control_cycles = cycle - seen_wait + 1
+                assert address_cycles <= (4 if tag == 4 else 2), states
+                assert control_cycles <= (11 if tag == 4 else 8), states
                 dut._log.info(
                     "Ordinary span tag=%d admission=%d addresses=%d control=%d states=%s",
                     tag,
                     seen_span - seen_wait,
-                    seen_addresses - seen_wait,
-                    cycle - seen_wait + 1,
+                    address_cycles,
+                    control_cycles,
                     states,
                 )
                 break

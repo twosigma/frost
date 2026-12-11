@@ -4744,6 +4744,24 @@ module vec_head_mmu #(
 `endif
 
 `ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+  // Track a repeated Bare span from its first operand read. All readiness
+  // inputs are observed. A cancelled or stalled interval creates no deadline.
+  logic [6:0] f_ready_span_q;
+  logic f_span_ready;
+  assign f_span_ready = !f_translated && !f_fault && !f_uncached &&
+      (!preparing_q || (i_sq_committed_empty && (i_vec_idle || i_span_admit))) &&
+      i_grant && !i_flush_en && !i_vcfg_commit_valid && !i_vl_trim_pending &&
+      !i_csr_wb_pending && !i_tlb_invalidate && !i_int_take_armed &&
+      !cancel_outputs && !prepare_cancel;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || !f_span_ready) f_ready_span_q <= '0;
+    else f_ready_span_q <= {f_ready_span_q[5:0], read_regs_now && cached_decode_q};
+    if (!i_rst && f_span_ready && f_ready_span_q[6]) begin
+      p_checked_retire_progress : assert (o_desc_valid && i_commit_valid);
+      c_checked_retire_overlap : cover (!i_vec_idle && o_desc_valid);
+    end
+  end
+
   logic f_cached_read_q, f_cached_decode_q, f_cached_cancel_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin

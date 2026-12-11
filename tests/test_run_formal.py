@@ -6068,7 +6068,7 @@ SBY_TASKS = [
     ("decode_cover", "Reach both retained ordinary descriptor entries."),
     (
         "overlap_bmc",
-        "Cached head admission safety and bounded progress beside older work.",
+        "Cached head admission safety and progress through retirement beside older work.",
     ),
     (
         "overlap_cover",
