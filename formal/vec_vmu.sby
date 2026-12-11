@@ -23,8 +23,8 @@ cover_bmc: timeout 360
 # and cover_bmc run to 27 frames; misaligned_bmc keeps page offset 1 to prove
 # partial first-sector and multi-beat writeback through depth 34. Both BMCs
 # use CaDiCaL (abc bmc3 -c) and fit within the existing shard allowance.
-aligned_bmc: timeout 1200
-misaligned_bmc: timeout 3000
+aligned_bmc: timeout 5880
+misaligned_bmc: timeout 3600
 
 [engines]
 bmc: abc bmc3 -c

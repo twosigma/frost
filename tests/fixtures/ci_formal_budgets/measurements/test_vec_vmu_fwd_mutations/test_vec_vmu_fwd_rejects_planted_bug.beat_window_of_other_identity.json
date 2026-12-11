@@ -1,6 +1,20 @@
 {
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[beat_window_of_other_identity]": {
-    "seconds": 133.58,
-    "source": "local-vector-byte-range"
+    "seconds": 135.4,
+    "source": "local-vector-sectors",
+    "previous_measurements": [
+      {
+        "seconds": 133.58,
+        "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 135.4,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 118.65,
+        "source": "local-vector-sectors"
+      }
+    ]
   }
 }

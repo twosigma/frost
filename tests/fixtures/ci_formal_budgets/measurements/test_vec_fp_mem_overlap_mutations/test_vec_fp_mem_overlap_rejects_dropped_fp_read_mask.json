@@ -1,7 +1,17 @@
 {
   "tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask": {
-    "seconds": 324.93,
-    "source": "local-vector-fp-forwarding-retained",
+    "seconds": 530.38,
+    "source": "local-vector-sectors",
+    "previous_measurements": [
+      {
+        "seconds": 249.97,
+        "source": "local-vector-fp-mem-overlap-mutations"
+      },
+      {
+        "seconds": 530.38,
+        "source": "local-vector-sectors"
+      }
+    ],
     "observations": [
       {
         "seconds": 249.97,

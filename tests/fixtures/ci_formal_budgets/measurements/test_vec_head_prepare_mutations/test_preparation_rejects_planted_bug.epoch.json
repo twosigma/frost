@@ -1,11 +1,23 @@
 {
   "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[epoch]": {
     "seconds": 22.44,
-    "source": "local-vector-reservations",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 18.9,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 22.44,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 12.65,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 22.44,
+        "source": "local-vector-sectors"
       }
     ]
   }

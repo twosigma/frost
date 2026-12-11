@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_index_lemma_prove]": {
     "seconds": 21.0,
-    "source": "local-vector-merged",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 11.65,
@@ -10,6 +10,18 @@
       {
         "seconds": 21.0,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 21.0,
+        "source": "local-vector-merged"
+      },
+      {
+        "seconds": 9.65,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 21.0,
+        "source": "local-vector-sectors"
       }
     ]
   }

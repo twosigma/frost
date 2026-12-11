@@ -1,11 +1,27 @@
 {
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg_route]": {
     "seconds": 147.89,
-    "source": "local-vector-forwarding",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 103.03,
         "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 147.89,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 96.56,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 147.89,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 68.89,
+        "source": "local-vector-sectors"
       }
     ]
   }
