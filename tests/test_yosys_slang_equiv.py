@@ -465,6 +465,9 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
         ("tests/yosys_slang_equiv.py", "", True),
         ("tests/slang_frontend.py", "", True),
         ("tests/test_yosys_equivalence.py", "", True),
+        ("tests/yosys_equivalence_shards.py", "", True),
+        ("tests/fixtures/ci_yosys_equivalence_shards.json", "", True),
+        ("tests/fixtures/ci_yosys_equivalence_shards/generic.json", "", True),
     ],
 )
 def test_changed_sources_keeps_shared_file_and_no_rtl_rules(
@@ -554,7 +557,14 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     assert comparison["strategy"]["max-parallel"] == "${{ inputs.parallel_jobs }}"
     assert comparison["strategy"]["fail-fast"] is False
     assert "strategy" not in proof
-    assert set(jobs) == {"image", "prepare", "compare", "record", "cleanup"}
+    assert set(jobs) == {
+        "supported",
+        "image",
+        "prepare",
+        "compare",
+        "record",
+        "cleanup",
+    }
     events = workflow.get("on", workflow.get(True))
     assert "schedule" not in events
     assert events["workflow_run"] == {
@@ -577,8 +587,11 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
         ),
         "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
     }
-    image_if = str(jobs["image"]["if"])
-    assert workflow["jobs"]["run"]["if"] == jobs["image"]["if"]
+    image_if = str(jobs["supported"]["if"])
+    assert workflow["jobs"]["run"]["if"] == jobs["supported"]["if"]
+    assert jobs["image"]["if"].startswith(
+        "${{ needs.supported.outputs.supported == 'true' &&"
+    )
     assert "github.event_name != 'workflow_run'" in image_if
     assert "github.event.workflow_run.conclusion != 'cancelled'" in image_if
     assert "github.event.workflow_run.event != 'pull_request'" in image_if
@@ -696,9 +709,17 @@ def test_frontend_execution_groups_bound_all_overlapping_runners() -> None:
         "parallel_jobs": {"type": "number", "required": True}
     }
     jobs = execution["jobs"]
-    assert set(jobs) == {"image", "prepare", "compare", "record", "cleanup"}
+    assert set(jobs) == {
+        "supported",
+        "image",
+        "prepare",
+        "compare",
+        "record",
+        "cleanup",
+    }
     assert all("concurrency" not in job for job in jobs.values())
-    assert "needs" not in jobs["image"]
+    assert "needs" not in jobs["supported"]
+    assert jobs["image"]["needs"] == "supported"
     assert jobs["prepare"]["needs"] == "image"
     assert jobs["compare"]["needs"] == "prepare"
     assert jobs["record"]["needs"] == ["prepare", "compare", "cleanup"]
