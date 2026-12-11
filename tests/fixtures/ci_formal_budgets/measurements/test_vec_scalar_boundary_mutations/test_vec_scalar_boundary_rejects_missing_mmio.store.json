@@ -2,6 +2,8 @@
   "tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[store]": {
     "seconds": 24.44,
     "source": "local-vector-admission",
+    "memory_peak_bytes": 3329584333,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 18.41,

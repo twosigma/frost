@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_pressure]": {
     "seconds": 199.46,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 4333423002,
+    "memory_source": "ci-48579603996"
   }
 }

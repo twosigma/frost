@@ -1272,10 +1272,16 @@ samplers miss, is bounded by 384 MiB plus the container baseline instead of
 being recorded as 22 MB).
 
 `tests/import_formal_memory.py --run <run id>` (or a directory of the records)
-writes, per task, 1.10 times its largest exact peak, else 1.10 times its
-smallest `upper_bound_bytes`, into the matching measurement file as
+writes, per task, 1.10 times the largest over its runs of each run's exact
+peak, else its `upper_bound_bytes`, into the matching measurement file as
 `memory_peak_bytes` with a `memory_source` label. Tasks that only have plain
-samples are listed and left out unless `--accept-sampled` is given. It never
+samples are listed and left out unless `--accept-sampled` is given. One records
+file is one job container, and `memory.peak` is a lifetime figure, so a task that
+ran alone after overlapping ones inherits their combined peak. When any record
+of a file has `max_overlap` above 1, none of its records is imported (they are
+listed as overlapped) unless `--accept-overlapped` is given. `max_overlap` is the
+highest running count the 0.2 s samples saw, so a short sibling between two
+samples is not counted. It never
 lowers an existing value (integer or float) without `--allow-lower`, skips
 tasks with no measurement file, and prints how many tasks gained, raised or
 kept a record and how many of the fixtures now have one. A shard can declare

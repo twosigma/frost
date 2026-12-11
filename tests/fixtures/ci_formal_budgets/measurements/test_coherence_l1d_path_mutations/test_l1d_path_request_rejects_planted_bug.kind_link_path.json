@@ -2,6 +2,8 @@
   "tests/test_coherence_l1d_path_mutations.py::test_l1d_path_request_rejects_planted_bug[kind_link_path]": {
     "seconds": 94,
     "source": "local-l1d-link-path-request",
+    "memory_peak_bytes": 925242983,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 61,

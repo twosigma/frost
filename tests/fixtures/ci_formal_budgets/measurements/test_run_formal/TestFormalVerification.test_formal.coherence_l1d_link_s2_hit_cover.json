@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_hit_cover]": {
     "seconds": 148,
-    "source": "local-l1d-links-hit-cover"
+    "source": "local-l1d-links-hit-cover",
+    "memory_peak_bytes": 3593310618,
+    "memory_source": "ci-48579603996"
   }
 }

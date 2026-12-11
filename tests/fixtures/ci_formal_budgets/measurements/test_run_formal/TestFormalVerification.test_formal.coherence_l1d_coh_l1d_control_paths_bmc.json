@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_control_paths_bmc]": {
     "seconds": 5187.76,
     "source": "local-control-partitions",
+    "memory_peak_bytes": 595243828,
+    "memory_source": "ci-48579603996",
     "queue_paused_seconds": 444.457
   }
 }

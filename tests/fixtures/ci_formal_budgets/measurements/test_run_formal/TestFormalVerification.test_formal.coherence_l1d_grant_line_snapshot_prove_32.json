@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove_32]": {
     "seconds": 1870,
-    "source": "local-grant-line-32-borrowed-store-flags"
+    "source": "local-grant-line-32-borrowed-store-flags",
+    "memory_peak_bytes": 746028237,
+    "memory_source": "ci-48579603996"
   }
 }
