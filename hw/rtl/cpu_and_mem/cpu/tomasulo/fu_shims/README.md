@@ -33,8 +33,8 @@ while the ALU adapter is pending, port 0 presents only when its result can pass
 through the idle ALU2 adapter (tomasulo_wrapper README). Each shim's result
 also goes to INT_RS, MEM_RS and MUL_RS. While early wakeup is admitted, an
 operation can issue on that result in the same cycle (reservation station
-README, back-to-back wakeup). The result remains exported during FP activity,
-when the stations defer consuming these lanes.
+README, back-to-back wakeup). The result remains exported while the wrapper defers consuming these lanes
+for overlapping FP activity and memory-station occupancy.
 
 The RS sends conditional branches and JALR only to port 0, so only
 `u_alu_shim` sees them. Conditional branches do not write the CDB:
@@ -126,7 +126,8 @@ one of three units:
   on slot 6 (`FU_FP_DIV`), which outranks slot 5 and the engine's slot 4.
   `o_pipe_active` reports any operation in the tracker or FIFO, including a
   squashed operation still draining through the tracker. The wrapper uses it
-  to keep early integer wakeup deferred until FP activity drains.
+  to detect FP activity for the early-integer-wakeup guard when at least two
+  MEM_RS rows are occupied.
   `o_pipe_busy` limits the tracker and FIFO to 16 entries combined, so the
   tail always finds room. The adapter can hold one more completed result.
 - [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.S and FDIV.D, radix 16

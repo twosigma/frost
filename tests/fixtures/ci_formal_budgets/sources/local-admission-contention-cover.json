@@ -1,0 +1,6 @@
+{
+  "local-admission-contention-cover": {
+    "description": "Successful admission-reopening cover runs in the pinned frost image with the memory-contention guard and frame-23 query at depth 24. The retained SymbiYosys elapsed clock time is 2737 seconds; a later complete registered pytest invocation, including startup and artifact qualification, took 2419.084 seconds. The larger completed observation controls.",
+    "commit": "906a4481fa5a59ffb1aa9a98710cd3bf37392e36"
+  }
+}

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_evict_bmc]": {
     "seconds": 380.0,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 162.41,
@@ -10,6 +10,18 @@
       {
         "seconds": 196.0,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 380.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 332.99,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 380.0,
+        "source": "local-vector-sectors"
       }
     ]
   }
