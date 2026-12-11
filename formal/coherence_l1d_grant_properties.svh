@@ -25,6 +25,7 @@ logic [FArrEntryBits-1:0] f_go_entry;
 logic [ADDR_WIDTH-6:0] f_go_resident;
 logic f_go_modified, f_go_release_modified;
 logic f_go_acquire_owners, f_go_compared_owners;
+logic f_go_store_acquire_owners;
 logic f_go_hint_ok, f_go_hint_reply, f_go_hint_read;
 logic f_go_prefetch_absent, f_go_sc_absent, f_go_local_absent;
 logic   f_go_copies;
@@ -51,6 +52,7 @@ always_comb begin
   f_go_modified = 1'b0;
   f_go_release_modified = 1'b0;
   f_go_acquire_owners = 1'b1;
+  f_go_store_acquire_owners = 1'b1;
   f_go_compared_owners = 1'b1;
   f_go_hint_ok = 1'b1;
   f_go_hint_reply = 1'b1;
@@ -64,6 +66,8 @@ always_comb begin
   for (int slot = 0; slot < 8; slot++)
   if (rd_valid_q[slot] && rd_kind_q[slot] > ReadAMO) f_go_read_kinds = 1'b0;
   for (int ep = 0; ep < MISSES; ep++) begin
+    if (live[ep] && f_go_sector[ep] == pending_addr_q[ADDR_WIDTH-1:5])
+      f_go_store_acquire_owners = 1'b0;
     if (ep == 0 && live[ep] && operation_q == StoreOp &&
         (phase_q == LookupWait || phase_q == Acquire) &&
         f_go_sector[ep] == pending_addr_q[ADDR_WIDTH-1:5] && !ep0_store_conflict_q)
@@ -126,6 +130,13 @@ always_ff @(posedge i_clk)
     p_go_pending : assert (&f_go_pending_ok);
     p_go_acquire : assert (&f_go_acquire_ok);
     p_go_acquire_owners : assert (f_go_acquire_owners);
+    // #747 lets a head store wait in Acquire without write-back credit.
+    // Its lookup address and sector exclusion must hold through that wait,
+    // even without an acquisition handshake.
+    if (phase_q == Acquire && operation_q == StoreOp)
+      p_go_store_acquire_owners :
+      assert (f_go_store_acquire_owners &&
+          lookup_addr_q[ADDR_WIDTH-1:5] == pending_addr_q[ADDR_WIDTH-1:5]);
     p_go_compared_owners : assert (f_go_compared_owners);
     p_go_copies : assert (f_go_copies);
     p_go_array_init : assert (!f_go_init_done || f_arr_phase != 4'd0);

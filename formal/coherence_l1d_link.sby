@@ -439,7 +439,9 @@ theorem: chformal -assert2assume c:hart.p_snapshot_absorbed_clean c:hart.p_snaps
 theorem: chformal -assert2assume c:*p_sc_grant_wb c:p_sc_atomic_probe c:p_sc_checked_identity c:p_route_probe_format c:*p_route_l1d_*
 theorem: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_go_* c:*p_go_* c:hart.p_grant_keeps_modified c:hart.p_acquire_read_role c:hart.p_prefetch_owner_conflict c:hart.p_request_payload %u %u %u %u %u %d
 theorem: select -assert-count 168 t:$check r:FLAVOR=assume %i
-theorem: select -assert-count 26 t:$check r:FLAVOR=assert %i
+theorem: select -assert-count 28 t:$check r:FLAVOR=assert %i
+theorem: select -assert-count 1 c:p_go_store_acquire_owners t:$check %i r:FLAVOR=assert %i
+theorem: select -assert-count 1 c:hart.p_go_store_acquire_owners t:$check %i r:FLAVOR=assert %i
 theorem: select -assert-count 1 c:hart.p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
 covers: chformal -assert -remove
 profile0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_history_2 c:c_history_7 %u %u %d

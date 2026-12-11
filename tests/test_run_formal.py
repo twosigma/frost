@@ -17450,6 +17450,11 @@ def test_l1d_grant_induction_contract() -> None:
     assert (
         "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
     ) in script
+    assert "select -assert-count 27 t:$check r:FLAVOR=assert %i" in script
+    assert (
+        "select -assert-count 1 c:p_go_store_acquire_owners "
+        "t:$check %i r:FLAVOR=assert %i"
+    ) in script
     assumed = [line for line in script if line.startswith("chformal -assert2assume")]
     assert len(assumed) == 2
     assert all(
@@ -17599,10 +17604,10 @@ def test_l1d_grant_line_induction_contract() -> None:
     stages = {
         "owned_prove": ("8", 57, []),
         "snapshot_prove": ("3", 78, ["owned"]),
-        "prove": ("2", 26, ["owned", "snapshot"]),
+        "prove": ("2", 27, ["owned", "snapshot"]),
         "owned_prove_32": ("8", 57, []),
         "snapshot_prove_32": ("3", 78, ["owned"]),
-        "prove_32": ("2", 26, ["owned", "snapshot"]),
+        "prove_32": ("2", 27, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
         config = configs[task]
@@ -17632,6 +17637,10 @@ def test_l1d_grant_line_induction_contract() -> None:
                 "c:p_block_zero_exact",
             ]
     for task in ("prove", "prove_32"):
+        assert (
+            "select -assert-count 1 c:p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i"
+        ) in configs[task]["[script]"]
         assert (
             "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
         ) in configs[task]["[script]"]
@@ -18756,7 +18765,15 @@ def test_l1d_link_composition_contract() -> None:
             "c:p_sc_checked_identity c:p_route_probe_format c:*p_route_l1d_*"
         )
         assert "select -assert-count 168 t:$check r:FLAVOR=assume %i" in grant
-        assert "select -assert-count 26 t:$check r:FLAVOR=assert %i" in grant
+        assert "select -assert-count 28 t:$check r:FLAVOR=assert %i" in grant
+        assert (
+            "select -assert-count 1 c:p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i" in grant
+        )
+        assert (
+            "select -assert-count 1 c:hart.p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i" in grant
+        )
         assert (
             "select -assert-count 1 c:hart.p_grant_keeps_modified "
             "t:$check %i r:FLAVOR=assert %i" in grant
