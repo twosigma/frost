@@ -3222,9 +3222,9 @@ tests set it. Every collected case needs a measurement record, including cases i
 that sum allowances, with at least a 2.2x per-task and per-job margin under
 parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
 serial-only records are scaled by the empirical 4-CPU contention factors in
-`tests/ci_formal.py`). The former oversized L1D control
-and other-sector probe proofs use independent assertion groups at their
-original depths. `test_formal_control_partitions.py`
+`tests/ci_formal.py`). The load-queue core-configuration BMCs, L1D control
+proofs and other-sector probe proofs use independent assertion groups at
+their original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
 per-group measurements and budgets.
