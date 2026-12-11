@@ -39,10 +39,11 @@ prep -flatten -top coherence_l1d
 prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snap_* c:p_owned_* c:p_go_* c:*p_go_* c:p_grant_keeps_modified c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_read_array_* c:p_read_path_* c:p_snap_active_sticky c:p_acquire_read_role c:p_prefetch_owner_conflict c:p_request_payload %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 # These dependencies are proved on the identical scalar stream model.
 prove: select -assert-count 51 c:p_snap_* t:$check %i r:FLAVOR=assert %i
-prove: select -assert-count 22 c:p_go_* t:$check %i r:FLAVOR=assert %i
+prove: select -assert-count 23 c:p_go_* t:$check %i r:FLAVOR=assert %i
 prove: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_read_array_* c:p_read_path_* c:p_snap_active_sticky
 prove: chformal -assert2assume c:p_snap_*
-prove: select -assert-count 26 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 27 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 1 c:p_go_store_acquire_owners t:$check %i r:FLAVOR=assert %i
 prove: select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
 install_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_go_schedule_* c:p_grant_keeps_modified %u %d
 install_bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
