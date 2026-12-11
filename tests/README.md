@@ -2611,12 +2611,13 @@ keep one run per label and cancel earlier runs on the same label.
 All ordinary runs then share one repository-wide execution group, independent
 of branch, pull-request number, label or manual ref. A runner-free calling job
 holds that group for the entire [reusable pipeline](../.github/workflows/yosys-equivalence-run.yml):
-image build, preparation, proof matrix and baseline recording. Only one ordinary
-pipeline executes at a time, with `max-parallel: 6` across its proof views.
+image build, preparation, proof matrix, image cleanup and baseline recording.
+Only one ordinary pipeline executes at a time, with `max-parallel: 6` across
+its proof views.
 The weekly workflow holds a separate execution group and uses
 `max-parallel: 2`. Its scheduled passes cannot be displaced by ordinary traffic.
-Setup and recording are serial before and after each matrix. Total frontend
-usage is therefore at most six plus two runners in every combination of phases,
+Setup, cleanup and recording are serial before and after each matrix. Total
+frontend usage is at most six plus two runners in every combination of phases,
 leaving twelve of the twenty standard runners available for other workflows.
 Additional pull requests and manual runs wait without occupying runners.
 
@@ -2629,13 +2630,35 @@ above still apply outside the ordinary execution group.
 
 Two weekly slots preserve six for ordinary work while keeping the combined
 limit at eight. The current complete pass is forecast at 34.4 runner-hours:
-17.36 hours on the weekly queue or 6.04 hours on the ordinary queue, including
-image/preparation, per-shard handling and baseline recording. These forecasts
-start when a pipeline enters its execution group and assume its runner slots
+17.36 hours on the weekly queue or 6.05 hours on the ordinary queue, including
+image/preparation, per-shard handling, cleanup and baseline recording. These
+forecasts start when a pipeline enters its execution group and assume its runner slots
 are available; prior queued work and contention from other workflows add wait
 time. Nine of thirteen sampled main commit runs selected the complete pass;
 the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
-with a valid baseline costs about 0.063 runner-hours and 3.8 minutes after admission.
+with a valid baseline costs about 0.065 runner-hours and 3.9 minutes after admission.
+The marker and cleanup jobs each have an unmeasured ten-second forecast allowance.
+
+The 1.7 GB `frontend-frost-image` has 35-day retention, covering GitHub's
+[maximum workflow lifetime, including waits](https://docs.github.com/en/actions/reference/limits).
+An image-job preflight rejects a repository retention limit below 35 days;
+otherwise the upload action would shorten the requested retention. The
+`cleanup` job depends on image build, preparation and the entire proof matrix,
+with `always()` conditions for failures and cancellations. The passing-commit
+marker requires successful cleanup. Cleanup removes the image after the last
+consumer, while still holding the execution gate. Normal storage therefore
+contains at most the two active pipelines'
+images (about 3.4 GB), without accumulating images from completed daily runs.
+
+Cleanup uses a [pinned deletion action](https://github.com/GeekyEggo/delete-artifact/blob/176a747ab7e287e3ff4787bf8a148716375ca118/src/index.ts)
+with `permissions: {}` and an empty repository token. Its artifact client uses
+the current run's runtime credentials; `useGlob: false` selects only the literal
+`frontend-frost-image` name. It cannot select another run or delete the selection,
+elaborations or proof evidence. Deletion errors fail cleanup. If a forced stop
+or service failure prevents cleanup, the 35-day expiry is the fallback.
+After cleanup, use **Re-run all jobs** to build a new image; rerunning only failed
+shards cannot restore a deleted image. The smaller design/selection artifacts
+and proof evidence retain their existing seven-day policy.
 
 `tests/yosys_slang_equiv.py` elaborates `platform_top` twice for each view:
 
@@ -3465,8 +3488,8 @@ also follows `run-ci`, selects changed modules against its baseline, and checks
 the complete inventory weekly. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
 cancelled), both the ASIC flow and frontend equivalence run on that `CI` commit.
 They can overlap the next CI run. Frontend equivalence serializes all ordinary
-runs behind a six-runner gate, with a separate two-runner weekly queue; setup
-and recording also fit inside those gates, bounding total usage at eight.
+runs behind a six-runner gate, with a separate two-runner weekly queue; setup,
+image cleanup and recording also fit inside those gates, bounding total usage at eight.
 Its outer main queue preserves an active run and the latest waiting run, and
 pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
 one running and one waiting main run. `./scripts/frost.py check` runs the Lint

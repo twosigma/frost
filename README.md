@@ -390,8 +390,9 @@ Xilinx, ASIC and vector inventories weekly and on manual dispatch. Selected
 comparisons share up to 128 measured shards with up to four workers each.
 Ordinary runs share one execution queue capped at six runners; the separate
 weekly queue has two, bounding total frontend usage at eight runners even when
-main, pull requests and weekly work overlap. A selection without RTL changes
-creates no shards. See the
+main, pull requests and weekly work overlap. Each run retains its image through
+the workflow lifetime and removes it after its consumers finish. A selection
+without RTL changes creates no shards. See the
 [comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
 model and resource limits.
 

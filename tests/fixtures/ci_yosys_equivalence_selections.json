@@ -341,5 +341,7 @@
   ],
   "record_seconds_allowance": 10,
   "record_seconds_note": "The restored passing-marker job has no completed sample in the recent CI-triggered runs; allow ten seconds for its two short steps.",
+  "cleanup_seconds_allowance": 10,
+  "cleanup_seconds_note": "The final image cleanup job has no hosted sample yet; allow ten seconds without checkout or image download.",
   "empty_setup_seconds": 215.33333333333334
 }

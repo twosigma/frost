@@ -554,7 +554,7 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     assert comparison["strategy"]["max-parallel"] == "${{ inputs.parallel_jobs }}"
     assert comparison["strategy"]["fail-fast"] is False
     assert "strategy" not in proof
-    assert set(jobs) == {"image", "prepare", "compare", "record"}
+    assert set(jobs) == {"image", "prepare", "compare", "record", "cleanup"}
     events = workflow.get("on", workflow.get(True))
     assert "schedule" not in events
     assert events["workflow_run"] == {
@@ -630,9 +630,10 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
         )
         assert upload["if"] == f"steps.matrix.outputs.{view}_selected == 'true'"
     record = jobs["record"]
-    assert record["needs"] == ["prepare", "compare"]
+    assert record["needs"] == ["prepare", "compare", "cleanup"]
     assert "!cancelled()" in record["if"]
     assert "needs.prepare.result == 'success'" in record["if"]
+    assert "needs.cleanup.result == 'success'" in record["if"]
     assert (
         "(needs.compare.result == 'success' || needs.compare.result == 'skipped')"
         in record["if"]
@@ -695,13 +696,14 @@ def test_frontend_execution_groups_bound_all_overlapping_runners() -> None:
         "parallel_jobs": {"type": "number", "required": True}
     }
     jobs = execution["jobs"]
-    assert set(jobs) == {"image", "prepare", "compare", "record"}
+    assert set(jobs) == {"image", "prepare", "compare", "record", "cleanup"}
     assert all("concurrency" not in job for job in jobs.values())
     assert "needs" not in jobs["image"]
     assert jobs["prepare"]["needs"] == "image"
     assert jobs["compare"]["needs"] == "prepare"
-    assert jobs["record"]["needs"] == ["prepare", "compare"]
-    for name in ("image", "prepare", "record"):
+    assert jobs["record"]["needs"] == ["prepare", "compare", "cleanup"]
+    assert jobs["cleanup"]["needs"] == ["image", "prepare", "compare"]
+    for name in ("image", "prepare", "record", "cleanup"):
         assert "strategy" not in jobs[name]
         assert jobs[name]["runs-on"] == "ubuntu-26.04"
     assert jobs["compare"]["uses"] == "./.github/workflows/yosys-equivalence-prove.yml"
@@ -710,8 +712,8 @@ def test_frontend_execution_groups_bound_all_overlapping_runners() -> None:
     weekly_limit = weekly["jobs"]["run"]["with"]["parallel_jobs"]
     assert ordinary_limit == MAX_PARALLEL == 6
     assert weekly_limit == WEEKLY_MAX_PARALLEL == 2
-    # Setup and marker jobs are serial before/after each matrix, never beside
-    # its proofs. Check every pair of phases, including ordinary/weekly overlap.
+    # Setup, marker and cleanup jobs are serial before/after each matrix, never
+    # beside its proofs. Check every pair of phases, including weekly overlap.
     overlaps = [a + b for a in (0, 1, ordinary_limit) for b in (0, 1, weekly_limit)]
     assert max(overlaps) == 8
     # New callers must not bypass the two execution groups.

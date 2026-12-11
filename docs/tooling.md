@@ -84,8 +84,11 @@ descendants and integration ancestors. Measured times and memory peaks pack
 the selection into up to 128 shards, with one to four isolated workers each.
 All main, manual and pull-request runs share one execution queue with six
 runner slots; weekly complete passes have their own queue with two slots.
-Both gates cover image setup, preparation, proofs and baseline recording, so
-frontend work holds at most eight runners across overlapping runs.
+Both gates cover image setup, preparation, proofs, cleanup and baseline
+recording, so frontend work holds at most eight runners across overlapping runs.
+The image's retention covers the 35-day workflow limit, including runner waits;
+cleanup deletes only that run's image after its consumers finish, before the
+passing-commit marker is saved.
 Memory port pairing folds only invariant
 bits of bank-stride products and address sums; it does not infer array bounds
 or general address relations. For example, stride 5 with a three-bit inner

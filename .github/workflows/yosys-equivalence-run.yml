@@ -35,6 +35,16 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 360
     steps:
+      - name: Check image retention limit
+        # The upload action would silently clamp retention to a shorter
+        # repository limit. Refuse that before building the image.
+        run: |
+          python3 - <<'PY'
+          import os
+          limit = os.environ.get("GITHUB_RETENTION_DAYS", "")
+          if not limit.isdecimal() or int(limit) < 35:
+              raise SystemExit("Frontend image retention must permit at least 35 days")
+          PY
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
@@ -52,7 +62,9 @@ jobs:
         with:
           name: frontend-frost-image
           path: /tmp/frost-dev.tar
-          retention-days: 1
+          # Cover GitHub's 35-day workflow lifetime, including runner waits.
+          # Cleanup removes this large artifact after its last consumer.
+          retention-days: 35
 
   prepare:
     name: Elaborate synthesis hierarchies
@@ -184,7 +196,7 @@ jobs:
     strategy:
       fail-fast: false
       # The caller holds its repository-wide execution group until this
-      # entire workflow finishes, including setup and baseline recording.
+      # entire workflow finishes, including setup, cleanup and recording.
       max-parallel: ${{ inputs.parallel_jobs }}
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     uses: ./.github/workflows/yosys-equivalence-prove.yml
@@ -195,13 +207,14 @@ jobs:
 
   record:
     name: Record passing frontend commit
-    needs: [prepare, compare]
+    needs: [prepare, compare, cleanup]
     if: >-
       ${{ !cancelled() &&
       (github.event_name == 'workflow_run' ||
       (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
       needs.prepare.result == 'success' &&
+      needs.cleanup.result == 'success' &&
       (needs.compare.result == 'success' || needs.compare.result == 'skipped') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -218,3 +231,22 @@ jobs:
         with:
           path: .yfe-last-commit
           key: yfe-last-passed-${{ github.run_id }}-${{ github.run_attempt }}
+
+  cleanup:
+    name: Remove frontend comparison image
+    needs: [image, prepare, compare]
+    if: ${{ always() && needs.image.result != 'skipped' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # Artifact runtime credentials are scoped to this run. No repository
+    # token permissions or checkout are needed, including on fork PRs.
+    permissions: {}
+    steps:
+      - name: Delete only this run's image
+        if: always()
+        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118 # v6.0.0
+        with:
+          name: frontend-frost-image
+          useGlob: false
+          failOnError: true
+          token: ""
