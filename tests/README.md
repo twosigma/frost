@@ -2688,8 +2688,19 @@ ports are aligned by shared address or clock names only when no priority,
 forwarding, collision or wide-port relationships would be reordered. An
 address bit without a shared name, such as another memory's read data, still
 separates its port from constant-address ports. Where names do not tell the
-ports apart or pair them, address bits that an `$add` holds constant for
-every value of its signal inputs take their place. No address bit of
+ports apart or pair them, address bits that arithmetic holds constant for
+every value of its signal inputs take their place. Constant `$mul` bank
+offsets are folded and propagated through `$add` sums independently of cell
+order. A variable bank multiplied by a constant stride also retains its
+invariant bits; products with two variable operands remain unknown. This
+only matches invariant bit patterns, without inferring array bounds or
+general address relations. Non-power-of-two strides pair only when enough
+bits distinguish ports: stride 5 plus a three-bit inner index leaves no
+constant bits for banks 2 and 3 in a five-bit address. An odd stride times
+a full-width variable bank can likewise leave no constant bits. Without
+unique matching shared names or bit signatures, ports retain their original
+order. These hints only choose port pairs; the full transactions still
+have to prove equal. No address bit of
 `fetch_provider`'s `direct_data_q` and `direct_sb_q` reads has a name in both
 readers: slang's unpacked layout puts each read's bank in constant bits, and
 native `read_verilog` adds the bank's offset to the line index, so the sum's
@@ -2700,12 +2711,27 @@ such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
 reads bank by bank, and native `read_verilog` statement by statement. When a
 counterexample breaks the comparisons of a memory whose ports did not align,
 the proof runs once more with that memory mapped to explicit state, within
-the time the first attempt left. Mapped, the 65,536-bit `direct_data_q`
-exceeds the 14,000,000,000-byte ceiling below, so its bank reads, which the
-readers list in different orders in the widest-aperture view, must align in
-the first attempt. Read
-and write route mutations verify this alignment. Different layouts use
-explicit memory mapping, including the banked-scalar alias described above.
+the time the first attempt left. Before either reader maps any memory in
+the retry, the checker estimates each remaining memory's cost as
+`SIZE * (WIDTH + total read-data width + total write-data width)`, in
+state/mux bits. The sum per reader must be at most **262,144**. This includes
+other layouts already left for mapping, so several smaller arrays cannot
+bypass the budget. Exceeding it fails immediately, reporting every reader
+over budget and its full total. Each reader's diagnostic names the memory
+that crosses the limit, its dimensions, port widths, estimate and mapping
+reason: unaligned ports selected for retry, a differing memory layout, or
+differing port semantics. The first attempt's logs and
+counterexample remain in the `.abstracted` directory. Align the ports or
+split the memory before retrying. The mapped 65,536-bit `direct_data_q`
+with eight reads and eight writes costs 1,114,112 by this estimate and
+exhausted a 16 GiB runner. The limit permits less than a quarter of that
+expansion, leaving space for both readers, undefined-bit encoding and SAT;
+it is a conservative work budget, not a solver memory guarantee. The guard
+only applies to retries: large memories with aligned ports remain symbolic
+and keep the same proof model. Read and write route mutations verify this
+alignment. Different layouts use explicit memory mapping, including
+non-power-of-two packed inner dimensions that cannot use the element-port
+normalization above, and the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
 slang, preserving the bits within each element. An array assigned whole can
 be one vector in either reader, with element 0 in its most significant word:
@@ -2809,7 +2835,12 @@ Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, with and
-without an address name in both readers, two-state
+without an address name in both readers, non-power-of-two bank strides that
+retain distinguishing bits and odd strides that fall back to port order,
+signed and unknown stride products, a large symbolic memory above the retry
+budget, an oversized misaligned memory rejected before mapping, inclusive
+and aggregate retry budgets (including duplicate memory names), mapping
+reasons and all readers over budget, two-state
 register initial values, both parts of the second stage, a gate that
 tests for an undefined value, x-producing cells outside
 `UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
@@ -3469,7 +3500,14 @@ merges them into the `coverage-report` artifact (the [report](#coverage) with
 annotated sources) and shows the summary on the job's page. The report job
 regenerates generated HDL sources into `tests/sim_build/` through
 `make -C tests coverage-sources` using the same Makefile rules used by the unit
-benches.
+benches. A parallel cocotb worker records its generated sources under its
+`.ci-cocotb-w*-*` directory, which stands in for `tests/`, and a build run in
+`tests/` records relative paths; the report maps both to the files under
+`tests/` and the repository root, and fails if one is missing. Only the
+default `sim_build/` layout is regenerated; a worker with another build
+directory fails the report. Annotated sources that share a file name (the
+generated `riscv_pkg.sv` and the original) are written to
+`annotated/duplicate-<n>/` instead of overwriting each other.
 
 The manual `toggle_coverage` input runs the shared image build, the five
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,

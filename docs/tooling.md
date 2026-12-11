@@ -80,10 +80,23 @@ The [frontend equivalence workflow](../tests/README.md#automatic-frontend-equiva
 also checks the functions and state transitions produced by the native and
 slang readers on the synthesis module variants. Its scheduled pass checks
 the complete inventory; ordinary changes select touched modules, their
-descendants and integration ancestors. A register of a two-state type
-(`bit`, `int`, or an enum based on them) states its initial value: IEEE 1800
-starts it at zero, which slang and Verilator apply and native Yosys, sv2v and
-Vivado do not. Connect a parameterized primitive's output to a packed vector,
+descendants and integration ancestors. Memory port pairing folds only invariant
+bits of bank-stride products and address sums; it does not infer array bounds
+or general address relations. For example, stride 5 with a three-bit inner
+index leaves no constant bits for banks 2 and 3 in a five-bit address.
+If shared names and invariant bits cannot uniquely match ports, their order
+is retained. Non-power-of-two strides therefore need not pair.
+A retry that needs whole-memory mapping
+first checks a 262,144 state/mux-bit budget per reader, summed across the remaining arrays;
+oversized retries name every reader over budget, the memory that crosses its
+limit and that memory's mapping reason, and retain their original
+counterexample. The [comparison guide](../tests/README.md#automatic-frontend-equivalence)
+defines the estimate and its scope.
+
+A register of a two-state type (`bit`, `int`, or an enum based on them) states
+its initial value: IEEE 1800 starts it at zero, which slang and Verilator
+apply and native Yosys, sv2v and Vivado do not.
+Connect a parameterized primitive's output to a packed vector,
 not to an element of an unpacked array: native Yosys drops that connection
 and reads the array as undefined. Native Yosys also drops the array dimension
 of a variable declared with a packed struct type, so an array of records
