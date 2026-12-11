@@ -401,6 +401,7 @@ async def floating_point_families(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     dut.i_rst.value = 1
     dut.i_valid.value = 0
+    dut.i_prepare.value = 0
     dut.i_rw_mask.value = 0xFFFFFFFF
     dut.i_wr_mask.value = 0xFFFFFFFF
     dut.i_insn.value = 0

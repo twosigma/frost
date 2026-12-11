@@ -2160,12 +2160,26 @@ and each launches at both source widths and every rounding mode.
 The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
 FP32/64 FMA tests exercise separate reference cores.
 `vec_fp_contexts`
-checks register hazards, pending writes and ordered per-instruction completion
-against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
-RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
-competing broadcast and arithmetic writes, precise flags and reset. FP32/FP64
-ordered and unordered sums, including widening forms, admit only after older FP
-work completes and hold younger independent work until their own write. The
+checks register hazards, qualified forwarding, pending writes, owner reuse on
+the final write, and ordered per-instruction completion against a queue model.
+The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
+owners, RAW/WAW/WAR stalls,
+masked and widened register groups, mixed return latencies, competing broadcast
+and arithmetic writes, precise flags and reset. FP32/FP64 ordered and unordered
+sums, including widening forms, admit only after older FP work completes and
+hold younger independent work until their own write. Rounded dependent chains
+sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
+exceptional values, scalar NaN boxing, source aliases and repeated destination
+reuse. Prepared candidates check first-beat recurrence, rounded return-to-launch
+distance, replacement, changed geometry, withdrawal and intervening writes.
+Incomplete producers, mismatched element widths, and longer, masked or restarted
+consumers check the dependency fallback. Directed multi-producer cases check
+shrinking writers to one register followed by an intermediate-length consumer,
+and a consumer reading two live destinations through a VRF refresh and rounded
+forwarding. The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
+the CPU's `REGISTERED_HAZARD=1` and `PREDECODED_OVERLAP=1` mode, drive the
+`i_next_a`/`i_next_b` queue-head interface, and assert both fast and forwarded
+admissions. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
@@ -3032,7 +3046,8 @@ agreement, FIFO credit and payload tracking, CDB route retention and grant
 delivery, FP station engine gating, wrapper forward-word delivery on both
 lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
-a counterexample at its target assertion and a saved solver trace.
+a counterexample at its target assertion and a saved solver trace, with a
+360-second runner allowance.
 
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
@@ -3194,6 +3209,9 @@ file per job under `fixtures/ci_formal_budgets/job_measurements/`.
 When refreshing a task, keep its earlier observations in an `observations`
 array in that record. Set `seconds` and `source` to the largest retained
 completed measurement so the policy check preserves the earlier margin.
+Refresh every slower completed case before sizing its job. Compute the job
+cost from those per-case maxima plus the setup allowance; an older fixture
+sum does not cover slower measurements that have not yet been recorded.
 An observation measured before an optimization that made the task much faster
 may carry a `superseded` reason; it stays in the history but no longer sets
 `seconds`, which is the largest measurement that is not superseded.

@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_real_bmc]": {
-    "seconds": 9.86,
-    "source": "local-sby-additions"
+    "seconds": 20.007,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 9.86,
+        "source": "local-sby-additions"
+      },
+      {
+        "seconds": 20.007,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 13.99,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

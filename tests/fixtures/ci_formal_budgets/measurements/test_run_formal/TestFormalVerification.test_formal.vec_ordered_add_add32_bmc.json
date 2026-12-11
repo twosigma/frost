@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ordered_add_add32_bmc]": {
-    "seconds": 205.512,
-    "source": "local-vector-fp"
+    "seconds": 205.74,
+    "source": "local-vector-fp-forwarding-retained",
+    "observations": [
+      {
+        "seconds": 205.512,
+        "source": "local-vector-fp"
+      },
+      {
+        "seconds": 164.85,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 205.74,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

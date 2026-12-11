@@ -968,7 +968,7 @@ def test_vector_fp_coverage_allowances_and_assertions() -> None:
         "vec_fp_contexts",
         *(
             f"{prefix}_v{width}"
-            for prefix in ("vec_fp_overlap", "vec_fp_vmu")
+            for prefix in ("vec_fp_overlap", "vec_fp_overlap_reg", "vec_fp_vmu")
             for width in (128, 256, 512)
         ),
     }

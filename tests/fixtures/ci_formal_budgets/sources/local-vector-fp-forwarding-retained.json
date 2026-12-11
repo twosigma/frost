@@ -1,0 +1,5 @@
+{
+  "local-vector-fp-forwarding-retained": {
+    "description": "Completed proof runner and mutation durations retained from earlier vector FP forwarding validation. Each task keeps the largest completed measurement and its earlier observations."
+  }
+}

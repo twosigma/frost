@@ -791,6 +791,7 @@ module vec_unit #(
   // while independent FP instructions can overlap via eng_fp_ready; each
   // executor receives its own pre-decoded issue pulse.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
+  logic fp_candidate;
   assign push = cpush_valid_q;
   // Issue reads the hazard verdict from a register: it is computed a cycle
   // ahead for the instruction that will be at the head (this one, the next
@@ -803,8 +804,9 @@ module vec_unit #(
   assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && eng_idle;
   assign pop_int_exec = pop_non_grp_base && e_is_extra;
-  assign pop_fp_exec = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
-      !issued_non_grp_q && eng_fp_ready && e_is_fp;
+  assign fp_candidate = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+      !issued_non_grp_q && e_is_fp;
+  assign pop_fp_exec = fp_candidate && eng_fp_ready;
   assign pop_crypto_exec = pop_non_grp_base && e_is_crypto;
   assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
@@ -914,6 +916,7 @@ module vec_unit #(
       .i_valid            (pop_grp),
       .i_int_valid        (pop_int_exec),
       .i_fp_valid         (pop_fp_exec),
+      .i_fp_prepare       (fp_candidate),
       .i_fp_overlap       (viq_fp_overlap_q[head_q]),
       .i_crypto_valid     (pop_crypto_exec),
       .o_idle             (eng_idle),

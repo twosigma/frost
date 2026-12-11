@@ -106,7 +106,7 @@ sweep of the previous hierarchy.
 Alongside the hit-path and streaming-load work in Linux performance, items 8
 and 9, planned work would fill or install both 32-byte sectors of a 64-byte
 line at once, and let fills and store updates go ahead without holding up
-lookups. Three follow-ups remain open to recover kernel throughput:
+lookups. Four follow-ups remain open to recover kernel throughput:
 
 - Recover the slower `ddr_bench` copy and write kernels at low DDR latency,
   and the slower L2-resident `store_fill_bench` `memcpy`, without undoing the
@@ -117,6 +117,11 @@ lookups. Three follow-ups remain open to recover kernel throughput:
 - Recover the slower `ddr_bench` sequential reads and the slower scalar
   reference kernels in `vec_perf_bench` at each vector length that the recent
   cache, fetch and integer-issue changes left.
+- Recover the slower `ddr_bench` copy and write kernels at some DDR latencies
+  and the slower `store_fill_bench` points left by keeping load misses ahead of
+  look-ahead beside borrowed stores and by the head store's write-back credit
+  wait, without losing their FFT and partial-line store gains, and the two
+  slower integer scalar stride kernels in `vec_perf_bench` at VLEN 512.
 
 Associativity changes remain an option for workloads that collide after
 hashing.

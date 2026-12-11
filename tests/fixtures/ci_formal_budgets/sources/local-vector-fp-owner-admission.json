@@ -1,0 +1,5 @@
+{
+  "local-vector-fp-owner-admission": {
+    "description": "Complete proof runner and mutation test durations measured using the repository container while checking vector FP owner admission. Larger existing measurements remain in force."
+  }
+}

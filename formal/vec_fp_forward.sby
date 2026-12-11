@@ -1,0 +1,30 @@
+[tasks]
+bmc
+prove
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 12
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 12
+timeout 300
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top vec_fp_forward --single-unit -DSYNTHESIS vec_fp_forward.sv vec_fp_forward_formal.sv
+hierarchy -top vec_fp_forward
+script free_undefined.ys
+prep -top vec_fp_forward -flatten
+select -assert-count 5 t:$check r:FLAVOR=assert %i
+select -assert-count 4 t:$check r:FLAVOR=assume %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+vec_fp_forward_formal.sv
+free_undefined.ys
