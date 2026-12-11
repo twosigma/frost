@@ -186,19 +186,22 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     )
 
 
-def test_frontend_run_skips_heads_that_predate_the_shard_planner() -> None:
-    """Only a head commit without the planner skips; everything else still runs."""
+def _planner_probe() -> tuple[dict[str, Any], dict[str, Any]]:
     execution = yaml.safe_load(
         (ROOT / ".github/workflows/yosys-equivalence-run.yml").read_text()
     )
     jobs = execution["jobs"]
+    return jobs, next(s for s in jobs["supported"]["steps"] if s.get("id") == "planner")
+
+
+def test_frontend_run_skips_only_after_checking_job_dependencies() -> None:
+    """The probe gates the image, and every later job needs the image."""
+    jobs, step = _planner_probe()
     probe = jobs["supported"]
     checkout = next(s for s in probe["steps"] if "checkout" in s.get("uses", ""))
     assert "head_sha" in checkout["with"]["ref"]
     assert checkout["with"]["sparse-checkout"] == "tests/yosys_equivalence_shards.py"
-    script = next(s for s in probe["steps"] if s.get("id") == "planner")["run"]
-    assert "tests/yosys_equivalence_shards.py" in script
-    assert "supported=false" in script and "exit 1" not in script
+    assert checkout["with"]["fetch-depth"] == 0
     assert probe["outputs"]["supported"] == "${{ steps.planner.outputs.supported }}"
     assert jobs["image"]["needs"] == "supported"
     assert "needs.supported.outputs.supported == 'true'" in jobs["image"]["if"]
@@ -206,6 +209,88 @@ def test_frontend_run_skips_heads_that_predate_the_shard_planner() -> None:
     # the passing-commit marker is not written for the unproven commit.
     assert jobs["prepare"]["needs"] == "image"
     assert "needs.prepare.result == 'success'" in jobs["record"]["if"]
+    assert len(step["env"]["PLANNER_MERGE"]) == 40
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _run_probe(
+    repo: Path, tmp_path: Path, head: str, event: str, merge: str
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    _, step = _planner_probe()
+    _git(repo, "checkout", "-q", "--detach", head)
+    output = tmp_path / "output"
+    output.write_text("")
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output),
+        "EVENT": event,
+        "SHA_UNDER_TEST": head,
+        "PLANNER_MERGE": merge,
+    }
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return result, output.read_text()
+
+
+def test_planner_probe_skips_only_heads_that_predate_the_planner(
+    tmp_path: Path,
+) -> None:
+    """An old workflow_run head skips; later heads without the planner fail."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    planner = Path("tests/yosys_equivalence_shards.py")
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README").write_text("old\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "old")
+    old = _git(repo, "rev-parse", "HEAD")
+    (repo / planner).parent.mkdir(parents=True)
+    (repo / planner).write_text("# planner\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "add planner")
+    merge = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "rm", "-q", str(planner))
+    _git(repo, "commit", "-q", "-m", "delete planner")
+    deleted = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "--detach", merge)
+    _git(repo, "mv", str(planner), str(planner.with_name("renamed.py")))
+    _git(repo, "commit", "-q", "-m", "rename planner")
+    renamed = _git(repo, "rev-parse", "HEAD")
+
+    skipped, output = _run_probe(repo, tmp_path, old, "workflow_run", merge)
+    assert skipped.returncode == 0 and output == "supported=false\n"
+    assert "::notice::" in skipped.stdout and "predates" in skipped.stdout
+
+    present, output = _run_probe(repo, tmp_path, merge, "workflow_run", merge)
+    assert present.returncode == 0 and output == "supported=true\n"
+
+    for head in (deleted, renamed):
+        failed, output = _run_probe(repo, tmp_path, head, "workflow_run", merge)
+        assert failed.returncode == 1 and output == ""
+        assert "::error::" in failed.stdout
+
+    # An old head is only a transition case on workflow_run, never elsewhere.
+    for event in ("pull_request", "workflow_dispatch", "schedule"):
+        failed, output = _run_probe(repo, tmp_path, old, event, merge)
+        assert failed.returncode == 1 and output == ""
+
+    # An unknown ancestry check must not authorize a skip.
+    failed, output = _run_probe(repo, tmp_path, old, "workflow_run", "1" * 40)
+    assert failed.returncode == 1 and output == ""
 
 
 def _ci_job(name: str) -> dict[str, Any]:
