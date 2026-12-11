@@ -2,7 +2,7 @@
 # Copyright (c) 2026 John Goodacre.
 # Licensed under the Apache License, Version 2.0; see rvy_entry.sail.
 #
-# Generate the SystemVerilog reference from the CHERI Alliance Sail model.
+# Generate the SystemVerilog reference from the sail-riscv model with RVY.
 #   gen_sailref.sh SAIL_BIN MODEL_DIR CONFIG_JSON OUT_DIR [variant ...]
 # One sail run per entry function of rvy_entry.sail (SAIL_GROUPS names them:
 # g1 ... g5 for the groups, c_<clause> for one clause, e.g. c_ybndswi); the

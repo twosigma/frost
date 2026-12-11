@@ -169,7 +169,7 @@ repos:
             verif/cocotb_tests/mmu/test_(ptw_walk_cache|l2tlb)\.py|
             verif/cocotb_tests/ex_stage/test_fp_fma_pipe\.py|
             fpga/flash/(make_flash_image|program_flash)\.py|
-            formal/sailref/(extract_clauses|fix_globals)\.py|
+            formal/sailref/(extract_clauses|fix_globals|prune_sailref)\.py|
             hw/sim/native/(flash_boot|uboot_boot)\.py|
             sw/apps/rvy_directed/compare_console\.py|
             verif/cocotb_tests/axi/test_soc_bram_tags\.py|
