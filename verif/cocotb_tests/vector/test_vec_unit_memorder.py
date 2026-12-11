@@ -118,7 +118,7 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
 
 @dataclass(frozen=True)
 class Op:
-    """One instruction: kind in {vle, vse, vadd, vmv, vmacc, vfadd, vfmacc, vfmv}."""
+    """One instruction: kind in {vle, vleff, vlse, vse, vadd, vmv, vmacc, vfadd, vfmacc, vfmv}."""
 
     kind: str
     vd: int = 0
@@ -131,6 +131,10 @@ class Op:
         """Return the instruction word."""
         if self.kind == "vle":
             return enc_vle32(self.vd)
+        if self.kind == "vleff":
+            return enc_vle32(self.vd) | (16 << 20)
+        if self.kind == "vlse":
+            return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
         if self.kind == "vse":
             return enc_vse32(self.vd)
         if self.kind == "vadd":
@@ -178,10 +182,15 @@ class Reference:
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
         nbytes = self.vlen // 8
-        if op.kind == "vle":
+        if op.kind in ("vle", "vleff", "vlse"):
             for g in range(self.lmul):
-                base = op.addr + g * nbytes
-                data = bytes(self.mem.get(base + b, 0) for b in range(nbytes))
+                base = op.addr + g * nbytes * (2 if op.kind == "vlse" else 1)
+                data = bytes(
+                    self.mem.get(
+                        base + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b), 0
+                    )
+                    for b in range(nbytes)
+                )
                 self.regs[op.vd + g] = int.from_bytes(data, "little")
         elif op.kind == "vse":
             for g in range(self.lmul):
@@ -254,6 +263,18 @@ class Harness:
             "idle": int(dut.o_idle.value),
             "commit_hold": int(dut.o_commit_hold.value),
             "done_mask": int(dut.o_vmt_done_mask.value),
+            "desc_launch": int(dut.desc_launch_valid.value),
+            "req_valid": int(dut.o_lc_req_valid.value),
+            "xw": int(dut.vmu_xw_en.value),
+            "xw_addr": int(dut.vmu_xw_addr.value),
+            "xw_data": int(dut.vmu_xw_data.value),
+            "xw_be": int(dut.vmu_xw_be.value),
+            "cmd_valid": int(dut.vmu_cmd_valid.value),
+            "cmd_ready": int(dut.vmu_ready.value),
+            "cmd_accept": int(dut.vmu_accept.value),
+            "cmd_sector": int(dut.vmem_desc_run_sector_q.value),
+            "cmd_free_vmt": int(dut.vmem_desc_free_vmt_q.value),
+            "sector_busy": int(dut.u_vmu.sector_busy.value),
             "req": None,
         }
         if int(dut.o_lc_req_valid.value) and values["i_lc_req_ready"]:
@@ -345,6 +366,7 @@ class Harness:
                     self.mem[addr + b] = (data >> (8 * b)) & 255
             payload = 0
         else:
+            self.note("read_requests", True)
             payload = int.from_bytes(
                 bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
             )
@@ -372,7 +394,7 @@ class Harness:
             commit = {}
             if next_op < len(program) and len(rob) < 8:
                 op = program[next_op]
-                vmem = op.kind in ("vle", "vse")
+                vmem = op.kind in ("vle", "vleff", "vlse", "vse")
                 if not vmem or self.free_vmt:
                     vmt = self.free_vmt.pop(0) if vmem else 0
                     pulses.update(
@@ -380,7 +402,7 @@ class Harness:
                         i_alloc_tag=next_tag,
                         i_alloc_is_varith=int(not vmem),
                         i_alloc_is_vmem=int(vmem),
-                        i_alloc_is_vload=int(op.kind == "vle"),
+                        i_alloc_is_vload=int(op.kind in ("vle", "vleff", "vlse")),
                         i_alloc_vtype=vtype,
                         i_alloc_vmt_idx=vmt,
                         i_alloc_insn=op.insn(),
@@ -390,7 +412,13 @@ class Harness:
                     next_op += 1
             if rob:
                 b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
-                b.set_state(i_rf_read_data=rob[0]["op"].addr or BASE)
+                head_op = rob[0]["op"]
+                b.set_state(
+                    i_rf_read_data=8
+                    if head_op.kind == "vlse"
+                    and int(self.dut.o_rf_read_addr.value) == 11
+                    else head_op.addr or BASE
+                )
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
             if (
@@ -421,7 +449,7 @@ class Harness:
             # memory one cycle after its completion entered the reorder buffer.
             if rob:
                 head = rob[0]
-                if head["op"].kind in ("vle", "vse"):
+                if head["op"].kind in ("vle", "vleff", "vlse", "vse"):
                     ok = head["tag"] in cdb_at and self.cycle - cdb_at[head["tag"]] >= 1
                 else:
                     ok = self.cycle - head["alloc"] >= 2 and not s["commit_hold"]
@@ -605,7 +633,7 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
     for k in range(40):
         kind = rng.choice(["vle", "vse", "vadd", "vmacc", "vmv"])
         vd = rng.randrange(1, 6)
-        if kind in ("vle", "vse"):
+        if kind in ("vle", "vleff", "vlse", "vse"):
             program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(8) * r))
         elif kind == "vmacc":
             program.append(
@@ -773,7 +801,7 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
         for _ in range(45):
             kind = rng.choice(["vle", "vse", "vfadd", "vfmacc", "vfmacc", "vfmv"])
             vd = rng.choice(regs)
-            if kind in ("vle", "vse"):
+            if kind in ("vle", "vleff", "vlse", "vse"):
                 program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(6) * span))
             elif kind == "vfmv":
                 val = 0xFFFF_FFFF_0000_0000 | f32_to_u32(rng.choice(palette))
@@ -921,3 +949,241 @@ async def test_load_error_on_accept_edge(dut: Any) -> None:
     # its sector.
     second = (BASE + 2 * stride(vlen)) & ~31
     assert second not in h.addr.values(), "the dropped load issued a request"
+
+
+@cocotb.test()
+async def test_checked_sector_handoff(dut: Any) -> None:
+    """Fault-only-first and stride-two commands preserve data and request bounds."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = []
+    reads = 0
+    for k, offset in enumerate((0, 4, 12, 28)):
+        for j, kind in enumerate(("vleff", "vlse")):
+            start = BASE + k * 256 + offset
+            span = r if kind == "vleff" else 2 * r - 4
+            reads += (start + span - 1) // 32 - start // 32 + 1
+            program += [
+                Op(kind, vd=4, addr=start),
+                Op("vadd", vd=4, vs2=4, scalar=k + 1),
+                Op("vse", vd=4, addr=BASE + 4096 + (2 * k + j) * r),
+            ]
+    events = await check_program(dut, 0x3A1 + vlen, program)
+    assert events.get("read_requests", 0) == reads, events
+
+
+@cocotb.test()
+async def test_checked_sector_cancellation(dut: Any) -> None:
+    """Flush pending descriptors, stalled requests, responses and partial writes."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for kind in ("vleff", "vlse"):
+        for phase in ("handoff", "request", "response", "writeback"):
+            rng = random.Random(0x3A2)
+            h = Harness(dut, rng, initial_memory(rng))
+            b = h.bench
+            await b.reset()
+            vtype = make_vtype(32) | 3  # m8 spans several checked sectors.
+            b.set_state(
+                i_vl=h.vlen // 4,
+                i_vtype=vtype,
+                i_grant=1,
+                i_rob_empty=0,
+                i_head_tag=0,
+                i_rf_read_data=BASE,
+                i_lc_req_ready=int(phase != "request"),
+            )
+            await h.step(
+                dict(
+                    i_alloc=1,
+                    i_alloc_tag=0,
+                    i_alloc_is_vmem=1,
+                    i_alloc_is_vload=1,
+                    i_alloc_vmt_idx=0,
+                    i_alloc_vtype=vtype,
+                    i_alloc_insn=Op(kind, vd=8).insn(),
+                )
+            )
+            cancel_next = False
+            cancelled = False
+            quiet = 0
+            for _ in range(300):
+                b.set_state(
+                    i_rf_read_data=8
+                    if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
+                    else BASE
+                )
+                pulses: dict[str, int] = {}
+                if cancel_next:
+                    pulses.update(i_flush_all=1, i_flush_spec=1)
+                    b.set_state(i_rob_empty=1, i_head_tag=1, i_lc_req_ready=1)
+                    cancelled = True
+                    cancel_next = False
+                if cancelled or phase == "writeback":
+                    pulses.update(h.respond())
+                s = await h.step(pulses)
+                h.accept(s["req"])
+                assert not s["comp"]["valid"] and s["done_mask"] == 0
+                assert not int(dut.o_vmu_fatal.value)
+                if cancelled:
+                    assert not s["req_valid"] and not s["xw"]
+                    quiet = quiet + 1 if s["idle"] and not h.pending else 0
+                    if quiet == 5:
+                        break
+                else:
+                    cancel_next = bool(
+                        (phase == "handoff" and s["desc_launch"])
+                        or (phase == "request" and s["req_valid"])
+                        or (phase == "response" and s["req"] is not None)
+                        or (phase == "writeback" and s["xw"])
+                    )
+            else:
+                raise AssertionError(f"cancel did not drain: {kind=} {phase=}")
+
+
+@cocotb.test()
+async def test_retired_span_after_sector_cancel(dut: Any) -> None:
+    """A retired span waits for a cancelled sector's response before entering the VMU."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for kind in ("vleff", "vlse"):
+        for old_error in (0, 1):
+            rng = random.Random(0x3A3)
+            h = Harness(dut, rng, initial_memory(rng))
+            b = h.bench
+            await b.reset()
+            vtype = make_vtype(32)
+            b.set_state(
+                i_vl=h.vlen // 32,
+                i_vtype=vtype,
+                i_grant=1,
+                i_rob_empty=0,
+                i_head_tag=0,
+                i_rf_read_data=BASE,
+                i_lc_req_ready=1,
+            )
+            await h.step(
+                dict(
+                    i_alloc=1,
+                    i_alloc_tag=0,
+                    i_alloc_is_vmem=1,
+                    i_alloc_is_vload=1,
+                    i_alloc_vmt_idx=0,
+                    i_alloc_vtype=vtype,
+                    i_alloc_insn=Op(kind, vd=8).insn(),
+                )
+            )
+            for _ in range(200):
+                b.set_state(
+                    i_rf_read_data=8
+                    if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
+                    else BASE
+                )
+                s = await h.step({})
+                h.accept(s["req"])
+                assert not s["comp"]["valid"] and not s["done_mask"]
+                if h.pending:
+                    break
+            else:
+                raise AssertionError(f"checked sector never issued: {kind=}")
+            assert len(h.pending) == 1
+            b.set_state(i_rob_empty=1, i_head_tag=1)
+            s = await h.step(dict(i_flush_all=1, i_flush_spec=1))
+            assert not s["req_valid"] and not s["xw"]
+            for _ in range(3):
+                s = await h.step({})
+                assert not s["comp"]["valid"] and not s["done_mask"]
+                assert not s["req_valid"] and not s["xw"]
+
+            # Distinct registers and sectors leave only the checked-sector
+            # isolation rule holding this otherwise independent retired load.
+            address = BASE + 0x404
+            b.set_state(i_rob_empty=0, i_head_tag=1, i_rf_read_data=address)
+            await h.step(
+                dict(
+                    i_alloc=1,
+                    i_alloc_tag=1,
+                    i_alloc_is_vmem=1,
+                    i_alloc_is_vload=1,
+                    i_alloc_vmt_idx=1,
+                    i_alloc_vtype=vtype,
+                    i_alloc_insn=Op("vle", vd=4).insn(),
+                )
+            )
+            completed_at: int | None = None
+            retired = False
+            held = 0
+            for cycle in range(250):
+                pulses: dict[str, int] = {}
+                if completed_at is not None and cycle == completed_at + 2:
+                    pulses.update(i_commit_valid=1, i_commit_tag=1)
+                    b.set_state(i_rob_empty=1, i_head_tag=2)
+                    retired = True
+                s = await h.step(pulses)
+                assert len(h.pending) == 1
+                assert not s["req_valid"] and not s["xw"] and not s["done_mask"]
+                assert not s["cmd_accept"] and not s["cmd_ready"]
+                assert s["sector_busy"] and not int(dut.o_vmu_fatal.value)
+                if s["comp"]["valid"]:
+                    assert completed_at is None and s["comp"]["tag"] == 1
+                    assert not s["comp"]["exception"]
+                    completed_at = cycle
+                if s["cmd_valid"]:
+                    assert retired and s["cmd_free_vmt"] and not s["cmd_sector"]
+                    held += 1
+                    if held == 8:
+                        break
+            else:
+                raise AssertionError(
+                    "ordinary span did not retire behind cancelled sector"
+                )
+
+            old = h.pending.pop()
+            accepted = 0
+            released = 0
+            written: dict[int, int] = {}
+            quiet = 0
+            for cycle in range(400):
+                pulses = (
+                    dict(
+                        i_lc_resp_valid=1,
+                        i_lc_resp_id=old["id"],
+                        i_lc_resp_data=old["data"],
+                        i_lc_resp_error=old_error,
+                    )
+                    if cycle == 0
+                    else h.respond()
+                )
+                s = await h.step(pulses)
+                h.accept(s["req"])
+                assert not s["comp"]["valid"] and not int(dut.o_vmu_fatal.value)
+                if s["sector_busy"]:
+                    assert not s["cmd_accept"] and not s["req_valid"] and not s["xw"]
+                accepted += s["cmd_accept"]
+                assert s["done_mask"] in (0, 2), "cancelled VMT entry was released"
+                released += int(s["done_mask"] == 2)
+                if s["req"] is not None:
+                    _, addr, write, _, _ = s["req"]
+                    assert (
+                        not write
+                        and address // 32
+                        <= addr // 32
+                        <= (address + h.vlen // 8 - 1) // 32
+                    )
+                if s["xw"]:
+                    assert s["xw_addr"] == 4, "cancelled load wrote its destination"
+                    for byte in range(h.vlen // 8):
+                        if s["xw_be"] >> byte & 1:
+                            assert byte not in written, "destination byte written twice"
+                            written[byte] = (s["xw_data"] >> (8 * byte)) & 255
+                quiet = quiet + 1 if s["idle"] and not h.pending else 0
+                if quiet == 5:
+                    break
+            else:
+                raise AssertionError(
+                    "retired span did not drain after cancelled response"
+                )
+            assert accepted == released == 1
+            assert written == {
+                byte: h.mem[address + byte] for byte in range(h.vlen // 8)
+            }
+            span_requests = (address + h.vlen // 8 - 1) // 32 - address // 32 + 1
+            assert h.events["read_requests"] == 1 + span_requests

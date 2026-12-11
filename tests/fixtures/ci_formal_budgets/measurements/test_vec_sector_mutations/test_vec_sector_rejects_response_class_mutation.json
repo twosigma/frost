@@ -1,0 +1,16 @@
+{
+  "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation": {
+    "seconds": 31.29,
+    "source": "local-vector-sectors",
+    "previous_measurements": [
+      {
+        "seconds": 31.29,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 19.37,
+        "source": "local-vector-sectors"
+      }
+    ]
+  }
+}

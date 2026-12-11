@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_write_port_bmc]": {
-    "seconds": 3097.0,
-    "source": "local-vector-admission",
+    "seconds": 5029.95,
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 1764.03,
@@ -22,6 +22,14 @@
       {
         "seconds": 2596.0,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 3097.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 5029.95,
+        "source": "local-vector-sectors"
       }
     ]
   }

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_retirement_cover]": {
     "seconds": 38.0,
-    "source": "local-vector-merged",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 11.63,
@@ -18,6 +18,54 @@
       {
         "seconds": 17.0,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 38.0,
+        "source": "local-vector-merged",
+        "observations": [
+          {
+            "seconds": 31.0,
+            "source": "recorded-fetch-pc-validation",
+            "memory_peak_bytes": 264863744,
+            "as_run_allowance_seconds": 120,
+            "run": "v1-formal-005"
+          },
+          {
+            "seconds": 11.63,
+            "source": "ci-46098319719"
+          },
+          {
+            "seconds": 24.21,
+            "source": "recorded-merged-fetch-cache",
+            "memory_peak_bytes": 268869632
+          }
+        ]
+      },
+      {
+        "seconds": 15.55,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 38.0,
+        "source": "local-vector-sectors",
+        "observations": [
+          {
+            "seconds": 31.0,
+            "source": "recorded-fetch-pc-validation",
+            "memory_peak_bytes": 264863744,
+            "as_run_allowance_seconds": 120,
+            "run": "v1-formal-005"
+          },
+          {
+            "seconds": 11.63,
+            "source": "ci-46098319719"
+          },
+          {
+            "seconds": 24.21,
+            "source": "recorded-merged-fetch-cache",
+            "memory_peak_bytes": 268869632
+          }
+        ]
       }
     ],
     "observations": [

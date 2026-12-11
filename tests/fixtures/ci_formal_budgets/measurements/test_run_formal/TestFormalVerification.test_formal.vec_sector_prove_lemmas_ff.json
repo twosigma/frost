@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sector_prove_lemmas_ff]": {
+    "seconds": 35,
+    "source": "local-vector-sectors",
+    "previous_measurements": [
+      {
+        "seconds": 35,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 30.08,
+        "source": "local-vector-sectors"
+      }
+    ]
+  }
+}

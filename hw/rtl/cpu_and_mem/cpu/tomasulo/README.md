@@ -21,8 +21,8 @@ idle lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
 wake entries from the ALU operations in INT_RS's two stage-2 registers and
 take the ALU results, so an operation that depends on a single-cycle integer
 result can issue in the cycle after its producer. This early wakeup is deferred
-while FP work or results remain active, and resumes after 16 consecutive idle
-cycles. Reset starts with early wakeup enabled.
+while FP work or results remain active and at least two MEM_RS rows are
+occupied. It resumes after 16 consecutive cycles without that overlap. Reset starts with early wakeup enabled.
 
 ![FROST Tomasulo back-end showing parallel allocation, independent arithmetic and translated-memory execution, two-lane completion, and precise retirement](../../../../../docs/diagrams/tomasulo-backend.svg)
 
@@ -224,7 +224,8 @@ FENCE and FENCE.I retain the memory dispatch class and consume a MEM_RS entry
 and issue slot, but no LQ or SQ entry. They are complete at ROB allocation;
 the ROB serializer performs their store drain and instruction synchronization.
 SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
-FP activity uses normal CDB wakeup. Stations select the lowest-index ready
+FP activity overlapping at least two resident MEM_RS entries uses normal CDB
+wakeup, including the 16-cycle reopening delay. Stations select the lowest-index ready
 entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot pre-issue
 candidates to the LQ (see the wrapper's
 [memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).

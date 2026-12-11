@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_arith_bmc]": {
     "seconds": 1092.0,
-    "source": "local-vector-forwarding",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 713.36,
@@ -18,6 +18,18 @@
       {
         "seconds": 965.0,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 1092.0,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 1080.44,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 1092.0,
+        "source": "local-vector-sectors"
       }
     ]
   }

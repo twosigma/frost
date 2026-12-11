@@ -20,11 +20,7 @@
     "memcpy_m1_word_256",
     "popcount_u64_n64",
     "saxpy_f32_n64",
-    "strchr_last_255",
-    "strchr_miss_255",
-    "strcpy_255",
     "stride2_i32_n64",
-    "strlen_255",
     "sum_i32_n64"
   ],
   "256": [
@@ -46,11 +42,7 @@
     "memcpy_m1_word_256",
     "popcount_u64_n64",
     "saxpy_f32_n64",
-    "strchr_last_255",
-    "strchr_miss_255",
-    "strcpy_255",
     "stride2_i32_n64",
-    "strlen_255",
     "sum_i32_n64"
   ],
   "512": [
@@ -68,11 +60,7 @@
     "memcpy_m1_word_256",
     "popcount_u64_n64",
     "saxpy_f32_n64",
-    "strchr_last_255",
-    "strchr_miss_255",
-    "strcpy_255",
     "stride2_i32_n64",
-    "strlen_255",
     "sum_i32_n64"
   ]
 }

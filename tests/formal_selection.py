@@ -45,6 +45,9 @@ FIXTURE_PROOFS = {
         )
         for case in L1D_PROGRESS_MUTATIONS
     },
+    "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation": (
+        ROOT / "formal/vec_sector.sby"
+    ),
     "tests/test_vec_store_walk_mutations.py::test_store_walk_rejects_planted_bug": (
         ROOT / "formal/vec_unit_prepare.sby"
     ),

@@ -1,13 +1,25 @@
 {
   "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stale_clear]": {
     "seconds": 52.42,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
     "memory_peak_bytes": 2848980992,
     "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 52.39,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 52.42,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 45.59,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 52.42,
+        "source": "local-vector-sectors"
       }
     ]
   }

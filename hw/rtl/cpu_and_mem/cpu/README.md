@@ -1457,8 +1457,8 @@ port after `rs1` and forms element `i`'s address as `rs1 + i * rs2` by a running
 sum; an indexed form reads element `i` of the index group `vs2` through the VRF
 read port and adds it, zero-extended, to `rs1`. For each element the unit
 applies pointer masking, translates the one or two pages of the element's
-bytes, and then either gives `vec_vmu` a descriptor for that element alone (for
-cached DDR) or issues a single-beat request on the head uncached data port (for
+bytes, and then either gives `vec_vmu` a descriptor for the element or its eligible
+sector group (for cached DDR) or issues a single-beat request on the head uncached data port (for
 low BRAM, device windows, and Svpbmt NC/IO pages), waiting for its completion
 before the next element, so the ordered and unordered indexed forms both run in
 element order. Within a translated run, `vec_page_reuse` keeps the two most
@@ -1500,9 +1500,9 @@ field's address in `xtval`, or trims `vl` to the segment on a fault-only-first
 load). NF * EMUL may not exceed 8, the
 last field group may not pass `v31`, and an indexed segment load's field groups
 may not overlap the index group. The first access waits for older committed
-scalar stores to drain. Before launching each element (or segment), the unit
-raises the interrupt shield, keeping it up across all fields of a segment and
-dropping it once the element completes (holding it through retirement on the
+scalar stores to drain. Before launching each element, segment, or sector group, the unit
+raises the interrupt shield, keeping it up across all fields or grouped elements and
+dropping it once the group completes (holding it through retirement on the
 final active element). While the shield is down between elements, the head unit
 advertises the next element index on the `vstart` sideband so a pending,
 enabled interrupt or a debug halt stops the instruction precisely at that
@@ -1519,6 +1519,21 @@ last element. A load whose head-executed part (an element of a run, or the
 first-page run ahead of a second-page fault) writes the VRF reports it to the
 CSR file, which sets VS Dirty then, so a fault that re-parks the hart in Debug
 Mode leaves VS Dirty.
+
+Aligned, non-segmented fault-only-first loads and stride-8 word loads group
+active elements from one cached 32-byte sector per command. The page permission
+and PMA/PBMT verdict must authorize cached access before publication; the group
+never crosses a page or sector. Its mask and element bounds preserve prestart,
+masked and tail bytes. Four fixed word selectors compact stride-8 responses
+before the existing byte writeback. Other strides, unaligned elements, segment
+fields and uncached accesses retain their element path. The next sector starts
+only after every write from the previous group completes. A failed checked
+sector writes no bytes and reports its first active element as the access fault
+or FF trim index. A pending interrupt waits for the group to complete and
+restarts at the next element. Cancellation drops an unpublished checked sector,
+drains an issued response, and prevents further writes from that group. It
+does not cancel retired spans. The run's VMT entry is still released only by
+head retirement or the existing flush path.
 
 A fault-only-first load (`vle<eew>ff.v`, `vlseg<nf>e<eew>ff.v`) runs as a
 unit-stride (segment) form. A fault on element 0 traps like any load's; a fault

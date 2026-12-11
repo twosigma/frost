@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover_b2b_reopen]": {
-    "seconds": 1711.42,
-    "source": "local-admission-cover-partitions"
+    "seconds": 2737,
+    "source": "local-admission-contention-cover",
+    "observations": [
+      {
+        "seconds": 1711.42,
+        "source": "local-admission-cover-partitions"
+      },
+      {
+        "seconds": 2419.084,
+        "source": "local-admission-contention-cover"
+      }
+    ]
   }
 }

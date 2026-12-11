@@ -14,7 +14,7 @@ cover: depth 24
 cover: timeout 300
 queue_bmc: mode bmc
 queue_bmc: depth 20
-queue_bmc: timeout 2100
+queue_bmc: timeout 3300
 queue_bmc: aigsmt boolector
 queue_cover: mode cover
 queue_cover: depth 28

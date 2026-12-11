@@ -37,6 +37,9 @@ def put(dut: Any, **values: int) -> None:
             if name not in values and hasattr(dut, "i_" + name):
                 getattr(dut, "i_" + name).value = 1
         for name in (
+            "run_sector",
+            "stride2",
+            "cancel_run",
             "prepare_enable",
             "older_vec_store_busy",
             "vcfg_commit_valid",
@@ -1055,3 +1058,228 @@ async def test_store_gathers_v0_windows_below_the_register_file(dut: Any) -> Non
             totals[k] += v
     cocotb.log.info("windows below v0 %s", totals)
     assert totals["forwarded"] > 0 and totals["negative_window"] > 0, totals
+
+
+@cocotb.test()
+async def test_checked_sector_loads(dut: Any) -> None:
+    """One checked sector gathers words, reports errors and drains cancellation."""
+    vlen = len(dut.i_active_mask)
+    rb = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    for stride2 in (0, 1):
+        for case in range(64):
+            eew = 2 if stride2 else case % 4
+            step = 8 if stride2 else 1 << eew
+            offset = ((case // 4) * (1 << eew)) % 32
+            count = (31 - offset) // step + 1
+            first = (case % 7) * 2
+            last = first + count - 1
+            active = sum(
+                1 << e
+                for e in range(first, last + 1)
+                if e == first or case % 3 == 0 or e % 3 != 1
+            )
+            error = case % 8 == 6
+            cancel_at = {1: 1, 2: 5, 3: 14, 4: 21}.get(case % 8)
+            regs = [bytearray([0xA5] * rb) for _ in range(32)]
+            want = [bytearray(r) for r in regs]
+            wanted_bytes = set()
+            data = bytes((b * 13 + 7) & 255 for b in range(32))
+            for e in range(first, last + 1):
+                if (active >> e) & 1:
+                    for b in range(1 << eew):
+                        vb = (e << eew) + b
+                        wanted_bytes.add((8 + vb // rb, vb % rb))
+                        want[8 + vb // rb][vb % rb] = data[
+                            offset + (e - first) * step + b
+                        ]
+            seg = (1 << (ppnbits + 14)) | (0x83000 << 14)
+            put(
+                dut,
+                clk=0,
+                rst=1,
+                fatal_stop=0,
+                cmd_valid=0,
+                ppn0=0x83000,
+                ppn1=0x83100,
+                page_offset=offset,
+                first_elem=first,
+                last_elem=last,
+                eew_log2=eew,
+                run_sector=1,
+                stride2=stride2,
+                cancel_run=0,
+                row_stride=0,
+                row_count=1,
+                active_mask=active,
+                is_store=0,
+                vd_vs3=8,
+                vmt_idx=2,
+                free_vmt_on_done=0,
+                seg0=seg,
+                seg1=0,
+                xr_data=0,
+                lc_req_ready=0,
+                lc_resp_valid=0,
+                lc_resp_id=2,
+                lc_resp_data=0,
+                lc_resp_error=0,
+            )
+            await edge(dut)
+            await edge(dut)
+            put(dut, rst=0, cmd_valid=1)
+            await edge(dut)
+            put(dut, cmd_valid=0)
+            pending = None
+            issued = 0
+            writes = 0
+            done = 0
+            done_at = None
+            for cycle in range(100):
+                cancelled = cancel_at is not None and cycle >= cancel_at
+                put(
+                    dut,
+                    cancel_run=int(cycle == cancel_at),
+                    lc_req_ready=int(cycle >= 10),
+                    lc_resp_valid=0,
+                    lc_resp_error=0,
+                )
+                if pending is not None and cycle == pending[0]:
+                    put(
+                        dut,
+                        lc_resp_valid=1,
+                        lc_resp_id=pending[1],
+                        lc_resp_data=int.from_bytes(data, "little"),
+                        lc_resp_error=int(error),
+                    )
+                    pending = None
+                await Timer(1, unit="ns")
+                if int(dut.o_lc_req_valid.value) and int(dut.i_lc_req_ready.value):
+                    assert not cancelled and issued == 0
+                    assert int(dut.o_lc_req_addr.value) == 0x83000000
+                    assert not int(dut.o_lc_req_write.value)
+                    pending = (cycle + 8, int(dut.o_lc_req_id.value))
+                    issued += 1
+                if int(dut.o_xw_en.value):
+                    assert not cancelled and not error
+                    writes += 1
+                    addr = int(dut.o_xw_addr.value)
+                    beat = int(dut.o_xw_data.value).to_bytes(rb, "little")
+                    be = int(dut.o_xw_be.value)
+                    for b in range(rb):
+                        if (be >> b) & 1:
+                            assert (addr, b) in wanted_bytes
+                            wanted_bytes.remove((addr, b))
+                            regs[addr][b] = beat[b]
+                assert not int(dut.o_fatal.value)
+                assert not int(dut.o_vmt_done_valid.value)
+                if int(dut.o_done.value):
+                    done += 1
+                    done_at = cycle
+                    assert int(dut.o_run_error.value) == (error and not cancelled)
+                if done_at is not None and cycle >= done_at + 5:
+                    assert done == 1 and int(dut.o_idle.value)
+                    if cancel_at is None:
+                        assert issued == 1
+                        assert regs == (
+                            [bytearray([0xA5] * rb) for _ in range(32)]
+                            if error
+                            else want
+                        )
+                        assert error or writes > 0
+                    break
+                await edge(dut)
+            else:
+                raise AssertionError(f"sector did not drain: {stride2=} {case=}")
+
+
+@cocotb.test()
+async def test_response_class_handoff(dut: Any) -> None:
+    """A waiting command cannot change the outstanding response's error class."""
+    # Alternate retired spans and checked loads without resetting. The final
+    # ordinary response faults while another checked command waits to enter.
+    commands = [(0, 0), (1, 0), (0, 0), (1, 1), (0, 1), (1, 0)]
+    ppnbits = len(dut.i_seg0) - 15
+    put(
+        dut,
+        clk=0,
+        rst=1,
+        fatal_stop=0,
+        cmd_valid=0,
+        ppn0=0x83000,
+        ppn1=0x83100,
+        page_offset=0,
+        first_elem=0,
+        last_elem=3,
+        eew_log2=0,
+        row_stride=0,
+        row_count=1,
+        active_mask=15,
+        is_store=0,
+        vd_vs3=8,
+        vmt_idx=2,
+        free_vmt_on_done=1,
+        seg0=(1 << (ppnbits + 14)) | (0x83000 << 14),
+        seg1=0,
+        xr_data=0,
+        lc_req_ready=1,
+        lc_resp_valid=0,
+        lc_resp_id=2,
+        lc_resp_data=int.from_bytes(bytes(range(32)), "little"),
+        lc_resp_error=0,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+    accepted = issued = completed = releases = writes = 0
+    pending = None
+    held_classes: set[int] = set()
+    for cycle in range(200):
+        checked, _ = commands[accepted]
+        put(
+            dut,
+            cmd_valid=1,
+            run_sector=checked,
+            free_vmt_on_done=1 - checked,
+            lc_resp_valid=0,
+            lc_resp_error=0,
+        )
+        if pending is not None and cycle == pending[0]:
+            _, rid, index = pending
+            put(dut, lc_resp_valid=1, lc_resp_id=rid, lc_resp_error=commands[index][1])
+            pending = None
+        await Timer(1, unit="ns")
+        if int(dut.o_fatal.value):
+            assert (accepted, issued, completed, releases, writes) == (5, 5, 4, 2, 3)
+            assert held_classes == {0, 1}
+            assert int(dut.o_fatal_addr.value) == 0x83000000
+            assert not int(dut.o_xw_en.value)
+            assert not int(dut.o_done.value)
+            assert not int(dut.o_vmt_done_valid.value)
+            break
+        if pending is not None:
+            held_classes.add(checked)
+            assert not int(dut.o_ready.value)
+        if int(dut.o_ready.value):
+            accepted += 1
+        if int(dut.o_lc_req_valid.value):
+            assert pending is None and issued < accepted
+            assert int(dut.o_lc_req_addr.value) == 0x83000000
+            pending = (cycle + 9, int(dut.o_lc_req_id.value), issued)
+            issued += 1
+        if int(dut.o_xw_en.value):
+            assert int(dut.o_xw_addr.value) == 8
+            assert int(dut.o_xw_be.value) == 15
+            assert int(dut.o_xw_data.value) & 0xFFFFFFFF == 0x03020100
+            writes += 1
+        if int(dut.o_done.value):
+            checked_done, error = commands[completed]
+            assert int(dut.o_run_error.value) == error
+            assert int(dut.o_vmt_done_valid.value) == 1 - checked_done
+            releases += int(dut.o_vmt_done_valid.value)
+            completed += 1
+        await edge(dut)
+    else:
+        raise AssertionError(
+            "alternating response classes did not reach the final fault"
+        )

@@ -445,8 +445,10 @@ async def test_partial_flush_blocks_and_removes_consumers(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -> None:
-    """FP activity defers early wakeup without losing CDB delivery or later reuse."""
+async def test_fp_memory_overlap_keeps_cdb_wakeup_and_restores_early_issue(
+    dut: Any,
+) -> None:
+    """FP activity with two resident memory rows defers lanes but retains CDB delivery."""
     from .test_tomasulo_wrapper import RS_FP, make_fp_req
 
     iface, _ = await setup_test(dut)
@@ -466,6 +468,23 @@ async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -
     )
     await iface.step()
     iface.clear_rs_dispatch()
+    memory_source = await iface.dispatch(make_int_req(rd=3))
+    for _ in range(2):
+        tag = await iface.dispatch(make_int_req(rd=4))
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=tag,
+            op=OPS["LOAD"],
+            src1_ready=False,
+            src1_tag=memory_source,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
     for _ in range(4):
         await iface.step()
     assert not int(dut.int_b2b_allow_q.value)
@@ -518,6 +537,65 @@ async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -
     for offset, label in enumerate(resumed):
         assert first[label] == (start + offset, "int0")
     assert set(results) == computed(resumed)
+
+
+@cocotb.test()
+async def test_fp_guard_reopens_below_two_memory_rows(dut: Any) -> None:
+    """FP stays queued through zero, one, two and one resident memory rows."""
+    from .test_tomasulo_wrapper import RS_FP, make_fp_req
+
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    producer = await iface.dispatch(make_int_req(rd=1))
+    fp_tag = await iface.dispatch(make_fp_req(fd=2))
+    iface.drive_rs_dispatch(
+        RS_FP,
+        rob_tag=fp_tag,
+        op=OPS["FADD_D"],
+        src1_ready=False,
+        src1_tag=producer,
+        src2_ready=True,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    for _ in range(20):
+        await iface.step()
+        assert not bool(dut.o_fp_rs_empty.value)
+        assert bool(dut.int_b2b_allow_q.value)
+
+    memory_tags = []
+    for count in (1, 2):
+        tag = await iface.dispatch(make_int_req(rd=3 + count))
+        memory_tags.append(tag)
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=tag,
+            op=OPS["LOAD"],
+            src1_ready=False,
+            src1_tag=producer,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+        for _ in range(20):
+            await iface.step()
+            assert iface.rs_count_for(RS_MEM) == count
+            assert bool(dut.int_b2b_allow_q.value) == (count < 2)
+
+    iface.drive_flush_en(memory_tags[0])
+    await iface.step()
+    iface.clear_flush_en()
+    assert iface.rs_count_for(RS_MEM) == 1
+    for quiet_cycles in range(1, 18):
+        await iface.step()
+        assert not bool(dut.o_fp_rs_empty.value)
+        assert iface.rs_count_for(RS_MEM) == 1
+        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= 16)
 
 
 @cocotb.test()

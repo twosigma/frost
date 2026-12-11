@@ -284,6 +284,7 @@ async def _strided_case(
     irq_withdraw_cycles: int | None = None,
     leaf_of: Any = None,
     invalidate_when: Any = None,
+    bus_error_elem: int | None = None,
 ) -> None:
     """Run one strided or indexed instruction; check every descriptor, fault and pulse.
 
@@ -377,6 +378,9 @@ async def _strided_case(
             if ((fva + eew - 1) >> 12) != (fva >> 12):
                 fpages.append((fva + eew - 1) >> 12)
             expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
+        if i == bus_error_elem:
+            fault = (i, va)
+            break
     trim = None
     if ff and fault is not None and fault[0] > 0:
         trim, fault = fault[0], None
@@ -425,6 +429,13 @@ async def _strided_case(
     await edge(dut)
     put(dut, rst=0)
     launches: list[int] = []
+    consumed = 0
+    pending_error = False
+    errors = 0
+    active_last = max(
+        (i for i in range(vstart, vl) if mask is None or (mask >> i) & 1),
+        default=0,
+    )
     # Pages answered without a fault since the last invalidation: every page
     # of a launched field must be among them. And every walk, in order.
     translated: set[int] = set()
@@ -473,6 +484,7 @@ async def _strided_case(
             grant=0,
             commit_valid=0,
             vmu_done=0,
+            vmu_run_error=0,
             int_take_armed=armed,
             flush_all=int(do_flush),
             head_safe=0 if (do_flush or irq_flushed) else 1,
@@ -511,7 +523,8 @@ async def _strided_case(
                 translated.add(vpn)
             response = None
         if done_at == cycle:
-            put(dut, vmu_done=1)
+            put(dut, vmu_done=1, vmu_run_error=int(pending_error))
+            errors += int(pending_error)
             done_at = None
             completed_fields += 1
         if commit_at == cycle:
@@ -525,14 +538,15 @@ async def _strided_case(
             walks.append(int(dut.o_walk_vpn.value))
         if int(dut.o_vmem_vs_dirty.value):
             dirty += 1
-        assert not int(dut.o_vmt_range_valid.value), "a strided run wrote a VMT range"
+        if expected or fault is not None or trim is not None:
+            assert not int(dut.o_vmt_range_valid.value), "a run wrote a VMT range"
         if int(dut.o_desc_valid.value):
             assert int(dut.o_vmem_head_shield.value), (
                 "element launched without the shield"
             )
             assert cycle >= 25, "element access before older stores drained"
             assert done_at is None, "a second element before the first completed"
-            k = len(launches)
+            k = consumed
             assert k < len(expected), "launch past the expected elements"
             elem, va, pages, vd = expected[k]
             assert int(dut.o_desc_vd_vs3.value) == vd, (
@@ -540,10 +554,28 @@ async def _strided_case(
                 vd,
             )
             first = int(dut.o_desc_first_elem.value)
-            assert first == elem and int(dut.o_desc_last_elem.value) == elem, (
+            stride2 = (
+                indices is None and not unit and not ff and eew == 4 and stride == 8
+            )
+            sector = not store and nf == 1 and (ff or stride2) and va % eew == 0
+            last = (
+                min(active_last, elem + (31 - (va & 31)) // stride) if sector else elem
+            )
+            assert first == elem and int(dut.o_desc_last_elem.value) == last, (
                 first,
                 elem,
+                int(dut.o_desc_last_elem.value),
+                last,
             )
+            assert int(dut.o_desc_run_sector.value) == sector
+            assert int(dut.o_desc_stride2.value) == (sector and stride2)
+            consumed += 1
+            if sector:
+                while consumed < len(expected) and expected[consumed][0] <= last:
+                    _, later_va, later_pages, later_vd = expected[consumed]
+                    assert later_va // 32 == va // 32 and later_vd == vd
+                    assert later_pages == pages
+                    consumed += 1
             assert int(dut.o_desc_page_offset.value) == va & 0xFFF
             # Each page was translated in this instruction since the last
             # invalidation: by this element's walk or a copy of an earlier one.
@@ -557,12 +589,13 @@ async def _strided_case(
                 assert int(dut.o_desc_ppn1.value) == frame(pages[1] & ((1 << 27) - 1))
             assert int(dut.o_desc_is_store.value) == store
             assert not int(dut.o_desc_free_vmt_on_done.value)
-            launches.append(elem)
+            launches.append(last)
+            pending_error = elem == bus_error_elem
             done_at = cycle + 6
         valid = int(dut.o_vhead_complete.value) >> (len(dut.o_vhead_complete) - 1)
         if valid and completion is None:
             completion = cycle
-            assert [e for e, _, _, _ in expected] == launches, (expected, launches)
+            assert consumed == len(expected), (expected, launches, consumed)
             if fault is None:
                 assert not int(dut.o_vmem_fault_vstart_valid.value)
             else:
@@ -625,17 +658,17 @@ async def _strided_case(
     if irq_at_launch is not None and irq_withdraw_cycles is None:
         assert irq_flushed and irq_boundary_seen is not None
         assert not freed
-        assert dirty == (0 if store else len(launches)), (dirty, launches)
+        assert dirty == (0 if store else len(launches) - errors), (dirty, launches)
         return
     if irq_at_launch is not None and irq_withdraw_cycles is not None:
         assert irq_boundary_seen is not None
     assert freed == (fault is None), "the VMT entry is freed exactly at retirement"
-    assert dirty == (0 if store else len(launches)), (dirty, launches)
+    assert dirty == (0 if store else len(launches) - errors), (dirty, launches)
 
 
 @cocotb.test()
 async def test_strided_runs(dut: Any) -> None:
-    """Strided elements run in order, one descriptor each, with precise faults."""
+    """Strided elements run in order, grouped when eligible, with precise faults."""
     vlen = len(dut.i_vrf_read_data)
     for store in (0, 1):
         # Positive stride with elements straddling pages, then a fault on the
@@ -819,6 +852,102 @@ async def test_fault_only_first_runs(dut: Any) -> None:
     await _strided_case(
         dut, store=0, eew_log2=1, base=0x401FF4, vl=5, nf=2, fault_vpn=0x402, ff=True
     )
+
+
+@cocotb.test()
+async def test_cached_sector_runs(dut: Any) -> None:
+    """Checked sectors preserve masks, restart indices, page faults and bus faults."""
+    vlen = len(dut.i_vrf_read_data)
+    # Every restart point across the largest byte group, including no work.
+    for start in range(vlen + 1):
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=0,
+            base=0x400FE0,
+            vl=vlen,
+            vstart=start,
+            vlmul=3,
+            ff=True,
+        )
+    # Exhaust all masks of an eight-element span; masked holes cannot turn
+    # into reads of a second page or writes to a masked destination byte.
+    for mask in range(256):
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=0,
+            base=0x400FFC,
+            vl=8,
+            mask=mask,
+            fault_vpn=0x401,
+            ff=True,
+        )
+    for eew in range(4):
+        for offset in range(0, 32, 1 << eew):
+            await _strided_case(
+                dut,
+                store=0,
+                eew_log2=eew,
+                base=0x400FE0 + offset,
+                vl=min(16, vlen // (1 << eew)),
+                vlmul=3,
+                ff=True,
+            )
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=eew,
+            base=0x401000 - (1 << eew),
+            vl=4,
+            ff=True,
+            fault_vpn=0x401,
+        )
+    # Both word parities, masked holes and prestart words in stride-8 reads.
+    for offset in range(0, 32, 4):
+        for start in range(9):
+            await _strided_case(
+                dut,
+                store=0,
+                eew_log2=2,
+                base=0x400FE0 + offset,
+                stride=8,
+                vl=8,
+                vstart=start,
+                mask=0xED,
+                vlmul=2,
+            )
+    for ff, eew, stride in ((True, 0, 1), (False, 2, 8)):
+        for base, bad, start in (
+            (0x400000, 0, 0),
+            (0x40001F if ff else 0x40001C, 1, 0),
+            (0x400000, 3, 3),
+        ):
+            await _strided_case(
+                dut,
+                store=0,
+                eew_log2=eew,
+                base=base,
+                stride=stride,
+                vl=8,
+                vstart=start,
+                ff=ff,
+                vlmul=2,
+                bus_error_elem=bad,
+            )
+    # An interrupt arriving during a group takes at its completed boundary.
+    for withdraw in (None, 7):
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=0,
+            base=0x400000,
+            vl=64,
+            vlmul=3,
+            ff=True,
+            irq_at_launch=1,
+            irq_withdraw_cycles=withdraw,
+        )
 
 
 @cocotb.test()
@@ -1465,6 +1594,43 @@ async def test_uncached_all_forms_and_widths(dut: Any) -> None:
     assert [d["vd"] for d in res_seg["cached_descs"]] == [8, 9]
     assert [b["addr"] for b in res_seg["unc_beats"]] == [0x19000, 0x19004]
     assert [w["addr"] for w in res_seg["vrf_writes"]] == [10, 11]
+
+
+@cocotb.test()
+async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
+    """Eligible FF and stride-two forms keep exact accesses on device/NC/IO pages."""
+    common = (10 << 15) | (6 << 12) | (8 << 7) | 0x07
+    for insn, step in ((common | (16 << 20), 4), (common | (2 << 26) | (11 << 20), 8)):
+        for base, translate, pbmt, pa in (
+            (0x18000, 0, 0, 0x18000),
+            (0x40000008, 0, 0, 0x40000008),
+            (0x400000, 1, 1, 0xC0010000),
+            (0x400000, 1, 2, 0xC0010000),
+        ):
+            for vstart in range(5):
+                for mask in (0, 1, 5, 15):
+                    res = await _uncached_case(
+                        dut,
+                        insn=insn,
+                        base=base,
+                        stride=step,
+                        vl=4,
+                        eew_log2=2,
+                        store=0,
+                        vstart=vstart,
+                        mask=mask,
+                        translate=translate,
+                        page_map={0x400: {"ppn": 0xC0010, "pbmt": pbmt}},
+                        port_ready_mod=3,
+                    )
+                    elements = [e for e in range(vstart, 4) if mask >> e & 1]
+                    assert res["exc"] is None and res["freed"]
+                    assert res["cached_descs"] == []
+                    assert [b["addr"] for b in res["unc_beats"]] == [
+                        pa + e * step for e in elements
+                    ]
+                    assert all(b["size"] == 2 for b in res["unc_beats"])
+                    assert len(res["vrf_writes"]) == len(elements)
 
 
 @cocotb.test()
