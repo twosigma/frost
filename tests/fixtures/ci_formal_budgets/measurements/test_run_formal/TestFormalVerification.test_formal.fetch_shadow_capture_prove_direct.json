@@ -14,6 +14,14 @@
       {
         "seconds": 77.772,
         "source": "local-complete-fetch-windows"
+      },
+      {
+        "seconds": 125.58,
+        "source": "local-fetch-direct-capture-depth7"
+      },
+      {
+        "seconds": 115.0,
+        "source": "local-eight-record-budget-refresh"
       }
     ]
   }

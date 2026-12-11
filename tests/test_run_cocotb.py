@@ -5373,6 +5373,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for fills in (4, 2)
     },
+    "coherence_cluster_fill_cycle_8": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=8",
+            "-GHOME_FILLS=4",
+            "-GHOME_CACHE_BYTES=2048",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_cluster_fill_cycle",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Store and three seated DMA readers with eight L1D endpoints and four home fills",
+    ),
     "coherence_cluster_stress_direct_mapped": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",

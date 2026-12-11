@@ -1,6 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {
-    "seconds": 171,
-    "source": "local-grant-line-path-lemmas"
+    "seconds": 523,
+    "source": "local-store-stream-main-merge",
+    "observations": [
+      {
+        "seconds": 300.0,
+        "source": "local-eight-record-budget-refresh"
+      },
+      {
+        "seconds": 272.0,
+        "source": "local-eight-record-grant-port",
+        "peak_bytes": 918884352
+      },
+      {
+        "seconds": 171,
+        "source": "local-grant-line-path-lemmas"
+      }
+    ]
   }
 }

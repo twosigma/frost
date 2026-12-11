@@ -118,6 +118,15 @@ class StreamPrivate(Private):
             await self.tick()
         raise AssertionError(f"Only {len(self.requests)} requests, expected {count}")
 
+    async def request_for(self, address: int, *, start: int = 0) -> int:
+        """Wait for an accepted D message matching a sector address."""
+        for _ in range(400):
+            for idx in range(start, len(self.requests)):
+                if self.requests[idx][1][2] == address:
+                    return idx
+            await self.tick()
+        raise AssertionError(f"No request for {address:#x} from index {start}")
+
     @staticmethod
     def word(address: int) -> int:
         """Give each dword a distinct deterministic value."""
@@ -737,7 +746,9 @@ async def lookahead_and_occupied_read_ids(dut: Any) -> None:
     await b.seed_before(base)
     for slot in range(8):
         await b.issue(slot, base + slot * 8)
-    speculative = 2 if b.endpoints >= 4 else int(b.endpoints == 3)
+    speculative = (
+        4 if b.endpoints >= 6 else (2 if b.endpoints >= 4 else int(b.endpoints == 3))
+    )
     await b.requests_at_least(2 if b.endpoints > 2 else 1)
     if b.endpoints in (3, 4):
         await b.grant(1)
@@ -747,7 +758,9 @@ async def lookahead_and_occupied_read_ids(dut: Any) -> None:
     assert b.get("ld_prefetch_q").bit_count() == speculative
     assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == speculative
     if b.endpoints >= 4:
-        assert {r[2] for _, r in b.requests} == {base, base + 32, base + 64, base + 96}
+        assert {r[2] for _, r in b.requests} == {
+            base + 32 * k for k in range(2 + speculative)
+        }
         assert all(r[0] == 0 and r[4] == 3 and r[5] == 0 for _, r in b.requests)
         demand = [i for i, (_, r) in enumerate(b.requests) if r[2] < base + 64]
         hints = [i for i, (_, r) in enumerate(b.requests) if r[2] >= base + 64]
@@ -1083,13 +1096,14 @@ async def accepted_hints_drain_for_exclusive_work(dut: Any) -> None:
     b = StreamPrivate(dut)
     if b.endpoints < 8:
         return
+    speculative = 4 if b.endpoints >= 6 else 2
     for waiting in ("amo", "sc", "maintenance", "lr"):
         await b.reset()
         await b.seed_before(0x80001020)
         await b.issue(0, 0x80001020)
         await b.issue(1, 0x80001040)
-        await b.requests_at_least(4)
-        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == 2
+        await b.requests_at_least(2 + speculative)
+        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == speculative
         assert b.get("stream_confirmed")
         if waiting == "amo":
             await b.issue(2, 0x80001080, kind=2)
@@ -1107,37 +1121,44 @@ async def accepted_hints_drain_for_exclusive_work(dut: Any) -> None:
             await b.set(i_maint_valid=1, i_maint_line=1, i_maint_address=0x80001000)
         await b.tick(10)
         assert not b.get("hint_valid_q") and not b.get("stream_confirmed")
-        for index in range(4):
+        for index in range(2 + speculative):
             await b.grant(index)
-        for index in (2, 3):
+        for index in range(2, 2 + speculative):
             await b.accept_completion(index)
         for index in range(2):
             await b.release(index)
         await b.set(i_read_ready=1)
         await b.tick(50)
-        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == 2
+        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == speculative
         assert not b.get("o_c_valid") & b.get("ld_prefetch_q")
-        assert len(b.requests) == 4 and not b.get("o_maint_done")
+        assert len(b.requests) == 2 + speculative and not b.get("o_maint_done")
         if waiting == "lr":
             assert (2, b.word(0x80001060), 0) in b.responses
-        await b.release(2)
-        await b.tick(20)
-        assert len(b.requests) == 4 and not b.get("o_maint_done")
-        await b.release(3)
+        for index in range(2, 2 + speculative - 1):
+            await b.release(index)
+            await b.tick(20)
+            assert len(b.requests) == 2 + speculative and not b.get("o_maint_done")
+        await b.release(2 + speculative - 1)
         if waiting == "amo":
-            await b.requests_at_least(5)
-            assert b.requests[4][0] == 0 and b.requests[4][1][0] == 3
+            await b.requests_at_least(3 + speculative)
+            assert (
+                b.requests[2 + speculative][0] == 0
+                and b.requests[2 + speculative][1][0] == 3
+            )
             await b.set(i_read_ready=0)
-            await b.finish_atomic(4)
+            await b.finish_atomic(2 + speculative)
         elif waiting == "sc":
-            await b.requests_at_least(5)
-            assert b.requests[4][0] == 0 and b.requests[4][1][0] == 4
-            await b.finish_atomic(4, sc=True)
+            await b.requests_at_least(3 + speculative)
+            assert (
+                b.requests[2 + speculative][0] == 0
+                and b.requests[2 + speculative][1][0] == 4
+            )
+            await b.finish_atomic(2 + speculative, sc=True)
         elif waiting == "maintenance":
             await b.wait("o_maint_done")
         else:
             await b.tick(20)
-            assert not b.get("live") and len(b.requests) == 4
+            assert not b.get("live") and len(b.requests) == 2 + speculative
 
 
 @cocotb.test()
@@ -2323,6 +2344,91 @@ async def invalidation_preserves_held_attached_answers(dut: Any) -> None:
 
 
 @cocotb.test()
+async def eight_records_and_three_borrowed_store_endpoints(dut: Any) -> None:
+    """Fill all eight store records and issue four concurrent store acquisitions."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 6:
+        return
+    await b.reset()
+    await b.set(i_read_ready=1)
+    base = 0x80010000
+    stores = [base + 0x60 * idx for idx in range(8)]
+    for idx, address in enumerate(stores):
+        await b.store(address, 0xCAFE000000000000 | (idx + 1))
+    assert b.get("store_count") == 8
+    assert b.get("o_block_valid") == 0xFF
+    assert not b.get("o_store_ready")
+    await b.requests_at_least(4)
+    await b.tick(24)
+    assert len(b.requests) == 4, (
+        f"Expected 1 head + 3 borrowed store requests, got {b.requests}"
+    )
+    assert bin(b.get("live") & b.get("ep_store") & ~1).count("1") == 3
+    assert b.requests[0][0] == 0
+    assert all(ep != 0 for ep, _ in b.requests[1:4])
+    assert len({ep for ep, _ in b.requests[:4]}) == 4
+    assert [req[2] for _, req in b.requests[:4]] == stores[:4]
+    assert all(req[0] == 1 for _, req in b.requests[:4])
+
+    # Four non-store endpoints remain free for concurrent load misses.
+    loads = [base + 0x400, base + 0x460]
+    for slot, address in enumerate(loads):
+        await b.issue(slot, address)
+    await b.requests_at_least(6)
+    load_reqs = b.requests[4:6]
+    assert all(ep != 0 and req[0] == 0 for ep, req in load_reqs)
+    assert {req[2] for _, req in load_reqs} == set(loads)
+
+    # Return the three borrowed store grants out of order before the head grant.
+    for idx in (3, 2, 1):
+        await b.send_grant(idx)
+    for idx in (4, 5):
+        await b.send_grant(idx)
+        await b.complete(idx)
+    await b.checked()
+    assert len(b.responses) == 2
+    assert not (b.get("o_c_valid") & sum(1 << ep for ep, _ in b.requests[:4]))
+    assert b.get("store_count") == 8
+
+    # Granting the head drains records 0..3 in order and launches 4..7 together.
+    await b.send_grant(0)
+    for idx in range(4):
+        ep = b.requests[idx][0]
+        for _ in range(200):
+            if b.get("o_c_valid") >> ep & 1:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"Store request {idx} on ep {ep} did not complete")
+        await b.release(idx)
+    await b.requests_at_least(10)
+    assert [req[2] for _, req in b.requests[6:10]] == stores[4:8]
+    assert b.requests[6][0] == 0
+    assert all(ep != 0 and req[0] == 1 for ep, req in b.requests[7:10])
+    assert len({ep for ep, _ in b.requests[6:10]}) == 4
+    for idx in (9, 8, 7, 6):
+        await b.send_grant(idx)
+    for idx in range(6, 10):
+        ep = b.requests[idx][0]
+        for _ in range(200):
+            if b.get("o_c_valid") >> ep & 1:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"Store request {idx} on ep {ep} did not complete")
+        await b.release(idx)
+    await b.wait("o_pending_store", 0)
+    await b.wait("live", 0)
+    assert not b.get("o_block_valid")
+    for idx, address in enumerate(stores):
+        await b.issue(idx, address)
+    await b.checked()
+    assert len(b.responses) == 10
+    assert len(b.requests) == 10
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
 async def acquire_and_stage1_attach_avoid_second_lookup(dut: Any) -> None:
     """Attach same-sector loads on Acquire and stage 1 without extra lookups."""
     b = AttachedMemory(dut)
@@ -2957,8 +3063,12 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
 
     # Issue a store and, while the controller is busy with StoreOp, issue a second
     # demand load to the same sector so hit-path stage 1 attaches directly to pf_ep.
-    store_req_idx = len(b.requests)
     await b.store(store_addr, 0x135724689ABCDEF0)
+    for _ in range(20):
+        if b.get("phase_q") != 0 and b.get("operation_q") == 1:
+            break
+        await b.tick()
+    assert b.get("phase_q") != 0 and b.get("operation_q") == 1
     await b.issue(3, base + 64 + 8)
     saw_path_attach = False
     for _ in range(15):
@@ -2973,14 +3083,31 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
             break
         await b.tick()
     assert saw_path_attach and (b.get("rd_wait_q") & (1 << 3))
-    await b.requests_at_least(store_req_idx + 1)
+    store_req_idx = None
+    for _ in range(40):
+        store_req_idx = next(
+            (i for i, (_, req) in enumerate(b.requests) if req[2] == store_addr),
+            None,
+        )
+        if store_req_idx is not None:
+            break
+        await b.tick()
+    assert store_req_idx is not None
     store_ep = b.requests[store_req_idx][0]
     assert store_ep == 0
 
     # Issue one more unrelated demand load (also clears store_read_turn_q to 0).
-    other_req_idx = len(b.requests)
     await b.issue(4, other_load)
-    await b.requests_at_least(other_req_idx + 1)
+    other_req_idx = None
+    for _ in range(40):
+        other_req_idx = next(
+            (i for i, (_, req) in enumerate(b.requests) if req[2] == other_load),
+            None,
+        )
+        if other_req_idx is not None:
+            break
+        await b.tick()
+    assert other_req_idx is not None
     other_ep = b.requests[other_req_idx][0]
     assert other_ep not in (0, pf_ep)
     assert not b.get("store_read_turn_q")
@@ -3617,13 +3744,13 @@ async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
 
     # Allocate the other load before the store so the store lookup leaves
     # store_read_turn_q set without forcing internal state.
-    other_idx = len(b.requests)
+    other_start = len(b.requests)
     await b.issue(4, 0x80054000)
-    await b.requests_at_least(other_idx + 1)
+    other_idx = await b.request_for(0x80054000, start=other_start)
     other_ep = b.requests[other_idx][0]
-    store_idx = len(b.requests)
+    store_start = len(b.requests)
     await b.store(0x80050000, 0x135724689ABCDEF0)
-    await b.requests_at_least(store_idx + 1)
+    store_idx = await b.request_for(0x80050000, start=store_start)
     store_ep = b.requests[store_idx][0]
     assert len({pf_ep, other_ep, store_ep}) == 3
     if b.endpoints == 4:
@@ -3947,9 +4074,9 @@ async def promoted_grant_preserves_queued_read_without_competing_load_grant(
     await b.attached(1 << 2, pf_ep, merged=False)
     assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
 
-    store_idx = len(b.requests)
+    store_start = len(b.requests)
     await b.store(0x80050000, 0x135724689ABCDEF0)
-    await b.requests_at_least(store_idx + 1)
+    store_idx = await b.request_for(0x80050000, start=store_start)
     store_ep = b.requests[store_idx][0]
     assert b.get("store_read_turn_q")
 
@@ -4046,13 +4173,13 @@ async def promoted_grant_releases_store_grant_ahead_of_competing_load_with_queue
     await b.attached(1 << 2, pf_ep, merged=False)
     assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
 
-    other_idx = len(b.requests)
+    other_start = len(b.requests)
     await b.issue(4, 0x80054000)
-    await b.requests_at_least(other_idx + 1)
+    other_idx = await b.request_for(0x80054000, start=other_start)
     other_ep = b.requests[other_idx][0]
-    store_idx = len(b.requests)
+    store_start = len(b.requests)
     await b.store(0x80050000, 0x135724689ABCDEF0)
-    await b.requests_at_least(store_idx + 1)
+    store_idx = await b.request_for(0x80050000, start=store_start)
     store_ep = b.requests[store_idx][0]
     assert b.get("store_read_turn_q")
 

@@ -37,6 +37,7 @@
         "seconds": 11.0,
         "source": "local-vector-admission"
       }
-    ]
+    ],
+    "peak_bytes": 278507520
   }
 }

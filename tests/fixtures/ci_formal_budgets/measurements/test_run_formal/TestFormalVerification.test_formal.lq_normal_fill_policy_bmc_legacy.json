@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_normal_fill_policy_bmc_legacy]": {
-    "seconds": 10.73,
-    "source": "ci-46098319719"
+    "seconds": 19.52,
+    "peak_bytes": 456417280,
+    "source": "local-eight-record-peak-refresh"
   }
 }

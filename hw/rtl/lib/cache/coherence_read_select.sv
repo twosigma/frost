@@ -23,6 +23,7 @@
 // verilog_format: on
 module coherence_read_select #(
     parameter int unsigned ADDR_WIDTH = 32,
+    parameter int unsigned BLOCK_HOLDERS = 1,
     // A standalone proof assumes i_addr is the forwarded address; the L1D
     // asserts it.
     parameter bit FORMAL_STANDALONE_ENV = 1'b1
@@ -37,10 +38,12 @@ module coherence_read_select #(
     input logic [ADDR_WIDTH-1:0] i_write_addr,
     input logic [7:0] i_write_mask,
     input logic [2:0] i_round_robin,
-    input logic [3:0] i_block_valid,
-    input logic [4*ADDR_WIDTH-1:0] i_block_addr,
+    input logic [BLOCK_HOLDERS-1:0] i_block_valid,
+    input logic [BLOCK_HOLDERS*ADDR_WIDTH-1:0] i_block_addr,
     input logic [1:0] i_wb_live,
     input logic [2*ADDR_WIDTH-1:0] i_wb_addr,
+    // Per-slot pre-matched store-buffer block flags (registered match & valid).
+    input logic [7:0] i_store_blocked = '0,
     input logic i_atomic_protected,
     // Slots an acquisition owns, slots waiting for another slot's acquisition
     // of their line, and, per slot, whether a missed slot may look up again.
@@ -54,7 +57,12 @@ module coherence_read_select #(
 );
   // Blocking compares 18 sector index bits. An alias with a held sector waits
   // for the holder like a match, and the holders do not wait for reads.
+  // With BLOCK_HOLDERS == 1 (atomic holder) plus two writeback slots,
+  // TotalHolders == 3 fits in one LUT6 per read entry, and i_store_blocked
+  // joins directly in the candidate LUT6 with no extra LUT level.
   localparam int unsigned BlockBits = 18;
+  localparam int unsigned TotalHolders = BLOCK_HOLDERS + 2;
+  localparam int unsigned HolderGroups = (TotalHolders + 2) / 3;
   logic [7:0] reference_eligible;
   (* keep = "true" *) wire [7:0] slot_ready;
   localparam logic [63:0] Dot3Init = 64'hfefcfaf0eeccaa00;
@@ -71,20 +79,21 @@ module coherence_read_select #(
   (* keep = "true" *) logic write_found;
   (* keep = "true" *) logic [2:0] stored_found, stored_load_miss;
   (* keep = "true" *) logic write_load_miss;
-  // Six holders: four acquisitions and the two live writeback slots.
-  wire [5:0] holder_valid = {i_wb_live, i_block_valid};
-  wire [6*ADDR_WIDTH-1:0] holder_address = {i_wb_addr, i_block_addr};
-  (* keep = "true" *) wire [1:0] blocked_parts[9];
+  // Holders: atomic/block holders plus the two live writeback slots.
+  wire [TotalHolders-1:0] holder_valid = {i_wb_live, i_block_valid};
+  wire [TotalHolders*ADDR_WIDTH-1:0] holder_address = {i_wb_addr, i_block_addr};
+  (* keep = "true" *) wire [HolderGroups-1:0] blocked_parts[9];
+  wire [8:0] blocked_hw;
   logic write_blocked;
   // Compare stored and buffered addresses separately. Each equality has six
   // three-bit chunks, followed by two halves. The valid half and the other
-  // half meet only in a bounded reduction of three holders.
+  // half meet only in a bounded reduction of up to three holders per group.
   for (genvar entry_index = 0; entry_index < 9; entry_index++) begin : gen_blocking
     wire [ADDR_WIDTH-1:0] address;
     if (entry_index == 8) assign address = i_write_addr;
     else assign address = i_stored_addr[entry_index*ADDR_WIDTH+:ADDR_WIDTH];
-    (* keep = "true" *) wire [5:0] match_low, match_high;
-    for (genvar holder = 0; holder < 6; holder++) begin : gen_holder
+    (* keep = "true" *) wire [TotalHolders-1:0] match_low, match_high;
+    for (genvar holder = 0; holder < TotalHolders; holder++) begin : gen_holder
       (* keep = "true" *) wire [5:0] equal_chunk;
       for (genvar chunk = 0; chunk < 6; chunk++) begin : gen_chunk
 `ifdef FROST_XILINX_PRIMS
@@ -113,25 +122,54 @@ module coherence_read_select #(
       assign match_high[holder] = &equal_chunk[5:3];
 `endif
     end
-    for (genvar group_index = 0; group_index < 2; group_index++) begin : gen_group
+    for (genvar group_index = 0; group_index < HolderGroups; group_index++) begin : gen_group
+      localparam int unsigned Base = 3 * group_index;
+      wire [2:0] group_low, group_high;
+      for (genvar offset = 0; offset < 3; offset++) begin : gen_lane
+        if (Base + offset < TotalHolders) begin : gen_live
+          assign group_low[offset] = match_low[Base+offset];
+          assign group_high[offset] = match_high[Base+offset];
+        end else begin : gen_unused
+          assign group_low[offset] = 1'b0;
+          assign group_high[offset] = 1'b0;
+        end
+      end
 `ifdef FROST_XILINX_PRIMS
-      (* dont_touch = "true" *) LUT6 #(.INIT(64'hfffff888f888f888)) u_blocked (
-          .I0(match_low[3*group_index]), .I1(match_high[3*group_index]),
-          .I2(match_low[3*group_index+1]), .I3(match_high[3*group_index+1]),
-          .I4(match_low[3*group_index+2]), .I5(match_high[3*group_index+2]),
-          .O(blocked_parts[entry_index][group_index])
-      );
+      if (Base + 2 < TotalHolders) begin : gen_lut6
+        (* dont_touch = "true" *) LUT6 #(.INIT(64'hfffff888f888f888)) u_blocked (
+            .I0(group_low[0]), .I1(group_high[0]),
+            .I2(group_low[1]), .I3(group_high[1]),
+            .I4(group_low[2]), .I5(group_high[2]),
+            .O(blocked_parts[entry_index][group_index])
+        );
+      end else if (Base + 1 < TotalHolders) begin : gen_lut4
+        (* dont_touch = "true" *) LUT4 #(.INIT(16'hf888)) u_blocked (
+            .I0(group_low[0]), .I1(group_high[0]),
+            .I2(group_low[1]), .I3(group_high[1]),
+            .O(blocked_parts[entry_index][group_index])
+        );
+      end else begin : gen_lut2
+        (* dont_touch = "true" *) LUT2 #(.INIT(4'h8)) u_blocked (
+            .I0(group_low[0]), .I1(group_high[0]),
+            .O(blocked_parts[entry_index][group_index])
+        );
+      end
 `else
-      assign blocked_parts[entry_index][group_index] =
-          |(match_low[3*group_index+:3] & match_high[3*group_index+:3]);
+      assign blocked_parts[entry_index][group_index] = |(group_low & group_high);
 `endif
     end
+    if (HolderGroups == 1) begin : gen_blocked_hw1
+      assign blocked_hw[entry_index] = blocked_parts[entry_index][0];
+    end else begin : gen_blocked_hw_many
+      assign blocked_hw[entry_index] = |blocked_parts[entry_index];
+    end
   end
-  assign write_blocked = |blocked_parts[8];
+  assign write_blocked = blocked_hw[8];
   for (genvar index = 0; index < 8; index++) begin : gen_entry
     wire [ADDR_WIDTH-1:0] address = i_stored_addr[index*ADDR_WIDTH+:ADDR_WIDTH];
-    wire stored_blocked = |blocked_parts[index];
-    wire reference_blocked = i_write_mask[index] ? write_blocked : stored_blocked;
+    wire stored_blocked = blocked_hw[index] || i_store_blocked[index];
+    wire reference_blocked = i_store_blocked[index] ||
+        (i_write_mask[index] ? write_blocked : blocked_hw[index]);
     wire qualified = i_valid[index] && !i_ready[index] &&
         (i_kind[2*index+:2] != 2'd2 || i_atomic_protected) &&
         !i_owned[index] && !i_waiting[index] && (!i_miss[index] || i_miss_retry[index]);
@@ -146,31 +184,33 @@ module coherence_read_select #(
 `ifdef FROST_XILINX_PRIMS
     (* dont_touch = "true" *) LUT6 #(.INIT(64'h0000000000000002)) u_stored_candidate (
         .I0(slot_ready[index]), .I1(i_write_mask[index]), .I2(i_waiting[index]),
-        .I3(blocked_parts[index][0]), .I4(blocked_parts[index][1]), .I5(i_owned[index]),
+        .I3(blocked_hw[index]), .I4(i_store_blocked[index]), .I5(i_owned[index]),
         .O(stored_candidate[index])
     );
-    (* dont_touch = "true" *) LUT4 #(.INIT(16'h0008)) u_write_candidate (
+    (* dont_touch = "true" *) LUT5 #(.INIT(32'h00000008)) u_write_candidate (
         .I0(slot_ready[index]), .I1(i_write_mask[index]),
-        .I2(i_waiting[index]), .I3(i_owned[index]), .O(write_candidate[index])
+        .I2(i_waiting[index]), .I3(i_store_blocked[index]), .I4(i_owned[index]),
+        .O(write_candidate[index])
     );
     (* dont_touch = "true" *) LUT6 #(.INIT(64'h0000000000000002)) u_stored_miss (
         .I0(load_miss_ready), .I1(i_write_mask[index]), .I2(i_waiting[index]),
-        .I3(blocked_parts[index][0]), .I4(blocked_parts[index][1]), .I5(i_owned[index]),
+        .I3(blocked_hw[index]), .I4(i_store_blocked[index]), .I5(i_owned[index]),
         .O(stored_miss_candidate[index])
     );
-    (* dont_touch = "true" *) LUT4 #(.INIT(16'h0008)) u_write_miss (
+    (* dont_touch = "true" *) LUT5 #(.INIT(32'h00000008)) u_write_miss (
         .I0(load_miss_ready), .I1(i_write_mask[index]),
-        .I2(i_waiting[index]), .I3(i_owned[index]), .O(write_miss_candidate[index])
+        .I2(i_waiting[index]), .I3(i_store_blocked[index]), .I4(i_owned[index]),
+        .O(write_miss_candidate[index])
     );
 `else
     assign stored_candidate[index] = slot_ready[index] && !i_owned[index] &&
-        !i_waiting[index] && !i_write_mask[index] && !(|blocked_parts[index]);
+        !i_waiting[index] && !i_write_mask[index] && !stored_blocked;
     assign write_candidate[index] = slot_ready[index] && !i_owned[index] &&
-        !i_waiting[index] && i_write_mask[index];
+        !i_waiting[index] && i_write_mask[index] && !i_store_blocked[index];
     assign stored_miss_candidate[index] = load_miss_ready && !i_owned[index] &&
-        !i_waiting[index] && !i_write_mask[index] && !(|blocked_parts[index]);
+        !i_waiting[index] && !i_write_mask[index] && !stored_blocked;
     assign write_miss_candidate[index] = load_miss_ready && !i_owned[index] &&
-        !i_waiting[index] && i_write_mask[index];
+        !i_waiting[index] && i_write_mask[index] && !i_store_blocked[index];
 `endif
   end
   // Status and retry qualification precede the address decision. Each stored
@@ -219,19 +259,19 @@ module coherence_read_select #(
   for (genvar choice = 0; choice < 2; choice++) begin : gen_priority_choice
     localparam bit WriteBlocked = choice != 0;
     localparam logic [63:0] CandidateInit =
-        WriteBlocked ? 64'h0000000000000002 : 64'h000000000808080a;
+        WriteBlocked ? 64'h0000000000000002 : 64'h000000000000080a;
     (* keep = "true" *) wire [7:0] choice_eligible, first;
     for (genvar index = 0; index < 8; index++) begin : gen_eligible
 `ifdef FROST_XILINX_PRIMS
       (* dont_touch = "true" *) LUT6 #(.INIT(CandidateInit)) u_candidate (
           .I0(slot_ready[index]), .I1(i_write_mask[index]), .I2(i_waiting[index]),
-          .I3(blocked_parts[index][0]), .I4(blocked_parts[index][1]),
-          .I5(i_owned[index]), .O(choice_eligible[index])
+          .I3(blocked_hw[index]), .I4(i_store_blocked[index]), .I5(i_owned[index]),
+          .O(choice_eligible[index])
       );
 `else
       assign choice_eligible[index] = slot_ready[index] && !i_owned[index] &&
-          !i_waiting[index] && (i_write_mask[index] ? !WriteBlocked :
-          !(|blocked_parts[index]));
+          !i_waiting[index] && !i_store_blocked[index] &&
+          (i_write_mask[index] ? !WriteBlocked : !blocked_hw[index]);
 `endif
     end
     for (genvar index = 0; index < 8; index++) begin : gen_ranked_winner
@@ -349,25 +389,27 @@ module coherence_read_select #(
   end
 `ifndef SYNTHESIS
   logic ref_found, ref_blocked, ref_load_miss;
+  logic [7:0] ref_slot_blocked;
   logic [2:0] ref_index, ref_scan;
-  logic [ADDR_WIDTH-1:0] ref_address, ref_selected_address;
+  logic [ADDR_WIDTH-1:0] ref_selected_address;
   always_comb begin
+    for (int s = 0; s < 8; s++) begin
+      ref_slot_blocked[s] = i_store_blocked[s];
+      for (int holder = 0; holder < BLOCK_HOLDERS; holder++)
+        ref_slot_blocked[s] |= i_block_valid[holder] &&
+            i_addr[s*ADDR_WIDTH+5+:BlockBits] == i_block_addr[holder*ADDR_WIDTH+5+:BlockBits];
+      for (int slot = 0; slot < 2; slot++)
+        ref_slot_blocked[s] |= i_wb_live[slot] &&
+            i_wb_addr[slot*ADDR_WIDTH+5+:BlockBits] == i_addr[s*ADDR_WIDTH+5+:BlockBits];
+    end
     ref_found = 1'b0;
     ref_load_miss = 1'b0;
     ref_index = '0;
     ref_scan = '0;
-    ref_address = '0;
     ref_blocked = 1'b0;
     for (int index = 7; index >= 0; index--) begin
       ref_scan = 3'(i_round_robin + 3'(index));
-      ref_address = i_addr[ref_scan*ADDR_WIDTH+:ADDR_WIDTH];
-      ref_blocked = 1'b0;
-      for (int holder = 0; holder < 4; holder++)
-        ref_blocked |= i_block_valid[holder] && ref_address[5+:BlockBits] ==
-            i_block_addr[holder*ADDR_WIDTH+5+:BlockBits];
-      for (int slot = 0; slot < 2; slot++)
-        ref_blocked |= i_wb_live[slot] && i_wb_addr[slot*ADDR_WIDTH+5+:BlockBits] ==
-            ref_address[5+:BlockBits];
+      ref_blocked = ref_slot_blocked[ref_scan];
       if (i_valid[ref_scan] && !i_ready[ref_scan] && !ref_blocked &&
           (i_kind[ref_scan*2+:2] != 2'd2 || i_atomic_protected) &&
           !i_owned[ref_scan] && !i_waiting[ref_scan] &&
@@ -377,7 +419,9 @@ module coherence_read_select #(
         if (i_miss[ref_scan] && i_kind[ref_scan*2+:2] == 2'd0) ref_load_miss = 1'b1;
       end
     end
-    ref_selected_address = i_addr[ref_index*ADDR_WIDTH+:ADDR_WIDTH];
+    ref_selected_address = '0;
+    for (int s = 0; s < 8; s++)
+      if (ref_index == 3'(s)) ref_selected_address = i_addr[s*ADDR_WIDTH+:ADDR_WIDTH];
   end
 `ifdef FORMAL
   always_comb

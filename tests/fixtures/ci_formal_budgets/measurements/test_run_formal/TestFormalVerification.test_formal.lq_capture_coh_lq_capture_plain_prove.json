@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_plain_prove]": {
-    "seconds": 9.17,
-    "source": "ci-46098319719"
+    "seconds": 18.01,
+    "peak_bytes": 453038080,
+    "source": "local-eight-record-peak-refresh"
   }
 }

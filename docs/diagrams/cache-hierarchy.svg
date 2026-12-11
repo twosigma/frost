@@ -4,8 +4,8 @@
     Two views of the FROST cache library. Section 01 shows the coherent CPU
     cache hierarchy composed by frost_hart and frost_cluster_memory for the
     RV64GCBV X3 configuration: a 128 KiB four-way MSI L1D (coherence_l1d) with
-    a read-hit pipeline, eight CPU read slots, four ordered combining store
-    records, eight request endpoints (two supporting stream prefetch), cbo.zero
+    a read-hit pipeline, eight CPU read slots, eight ordered combining store
+    records, eight request endpoints (four supporting stream prefetch), cbo.zero
     and Zicbom CMO support, a 64-line direct-mapped fetch_provider feeding
     the 16 KiB four-way read-only L1I with two miss slots and one-cycle flash
     invalidation, a shared 2,048-entry four-way L2 TLB with a 32-entry superpage
@@ -44,8 +44,8 @@
         private L1D, read-only L1I (2 miss slots, flash invalidate), IF/PTW
         bridges and Zicbom CMO requester.
       hw/rtl/lib/cache/coherence_l1d.sv:
-        MSI L1D with read-hit pipeline, 8 read slots, 4 ordered store records,
-        8 request endpoints (2 stream prefetch), cbo.zero and 1-bit NRU array.
+        MSI L1D with read-hit pipeline, 8 read slots, 8 ordered store records,
+        8 request endpoints (4 stream prefetch), cbo.zero and 1-bit NRU array.
       hw/rtl/lib/cache/coherence_cmo_agent.sv:
         Zicbom CleanBlock / FlushBlock / InvalBlock requester.
       hw/rtl/lib/cache/coherence_home.sv + coherence_home_engine.sv:
@@ -140,7 +140,7 @@
     <text x="189" y="238" class="heading">L1D · 128 KiB</text>
     <text x="189" y="263" class="xs">4-way MSI BRAM · 1-bit NRU</text>
     <text x="189" y="284" class="xs">Read-hit pipe · 8 read slots</text>
-    <text x="189" y="305" class="xs">4 stores · 8 endpoints (2 pf)</text>
+    <text x="189" y="305" class="xs">8 stores · 8 endpoints (4 pf)</text>
     <text x="189" y="326" class="xs">cbo.zero · Zicbom CMO agent</text>
     <text x="189" y="348" class="xs accent-mint">32 B sectors · LQ cuts</text>
 

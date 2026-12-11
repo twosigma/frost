@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_store_bmc]": {
-    "seconds": 4403.27,
-    "source": "local-b79-pmiss32-r4"
+    "seconds": 4872.0,
+    "source": "local-ci-formal-splits",
+    "observations": [
+      {
+        "seconds": 4403.27,
+        "source": "local-b79-pmiss32-r4"
+      }
+    ]
   }
 }

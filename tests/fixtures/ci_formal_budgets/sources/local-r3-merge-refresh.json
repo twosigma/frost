@@ -1,0 +1,5 @@
+{
+  "local-r3-merge-refresh": {
+    "description": "Successful pinned-container runner invocations on 2026-12-05, one container at a time, for the merge of current main into the eight-record branch: on the merge commit, or on branch head 5112810534 where main changed only neutral inputs of the task (an unused package function, constant perf fields and the L1D_HOME_PROOF guard). Each measurement is the maximum of whole-invocation wall, SBY elapsed clock and SBY process seconds. peak_bytes is the measured container memory.peak value; no proof reuse was enabled. Runs that could exceed their old limits used raised limits so that each completed."
+  }
+}

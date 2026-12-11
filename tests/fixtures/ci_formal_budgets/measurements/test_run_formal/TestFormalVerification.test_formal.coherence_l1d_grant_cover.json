@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_cover]": {
-    "seconds": 266,
-    "source": "recorded-local-grant"
+    "seconds": 231.0,
+    "peak_bytes": 2371289088,
+    "source": "local-eight-record-grant-refresh"
   }
 }

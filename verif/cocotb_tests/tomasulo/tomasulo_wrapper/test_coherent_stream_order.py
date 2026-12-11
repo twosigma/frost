@@ -202,11 +202,14 @@ async def younger_old_and_older_new_replay(dut: Any) -> None:
         assert reply[5] == 0
         await issue(b, older, OP_LW, address)
         dut.i_cache_read_hold.value = 0
+        seed0 = await b.wait_request(0x80004000)
+        await b.complete(seed0, 3)
+        await b.wait_value(seeds[0], 3)
         demand = await b.wait_request(address, after=hint)
         await b.complete(demand, 1)
         await b.wait_value(older, 1)
         assert int(dut.core.u_rob.rob_replay.value) & (1 << younger)
-        for index, tag in enumerate(seeds):
+        for index, tag in enumerate(seeds[1:], start=1):
             seed = await b.wait_request(0x80004000 + 32 * index)
             await b.complete(seed, index + 3)
             await b.wait_value(tag, index + 3)

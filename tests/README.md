@@ -421,11 +421,15 @@ release. The profiles also require combined stores, held younger grants
 and store installs from borrowed endpoints. The direct-mapped and wide
 profiles require two simultaneously live write-backs. The wide profile
 also requires AMOs and non-allocating DMA reads.
+DMA reads sample up to eight queued scalar writes near the install frontier,
+so their acceptance-to-grant windows overlap stores draining from an eight-record
+buffer. Cold and random-sector reads remain in the mix. The direct-mapped
+profile retains 4000 writes and its floor of seven same-sector DMA windows.
 
 | Registry entry | Seed | Scalar writes | Configuration |
 | --- | ---: | ---: | --- |
-| `coherence_cluster_stress` | 1 | 1200 | Three L1D endpoints and four home fills |
-| `coherence_cluster_stress_direct_mapped` | 11 | 1500 | Three L1D endpoints and direct-mapped caches |
+| `coherence_cluster_stress` | 1 | 3000 | Three L1D endpoints and four home fills |
+| `coherence_cluster_stress_direct_mapped` | 11 | 4000 | Three L1D endpoints and direct-mapped caches |
 | `coherence_cluster_stress_wide` | 41 | 1500 | Eight L1D endpoints, a larger address range, AMOs and non-allocating DMA |
 
 ```sh
@@ -433,6 +437,7 @@ also requires AMOs and non-allocating DMA reads.
 FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stress
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_2
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_4
+./scripts/frost.py cocotb coherence_cluster_fill_cycle_8
 ./scripts/frost.py cocotb coherence_cluster --testcase stores_combine_behind_a_held_grant
 ```
 
@@ -445,9 +450,11 @@ a path inside the container. Relative paths start in `tests/`. The
 the seed-1 sequence in which an installed load grant must discharge the
 read debt before the next store lookup.
 
-The directed fill cases hold a younger store grant and seat a DMA reader
-in its fill. The head store takes a second fill, both stores drain, and the
-reader observes the younger store's data. The cluster combining case holds
+The directed fill cases hold younger store grants and seat DMA readers in their
+fills: one younger fill with three L1D endpoints (two or four home fills) and
+three borrowed fills with eight L1D endpoints and four home fills. The head
+store takes the remaining fill, every store drains, and the seated readers
+observe the younger stores' data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
 
@@ -2968,6 +2975,15 @@ answered. Where a stage's induction base case is too short to reach the bug
 (the home stages for the first bug, which fails at step 3; every stage for the
 second, which fails at step 8), the case runs that stage's own premises and
 targets as a bounded check deep enough to reach it.
+
+`test_coherence_l1d_lemma_mutations.py` plants bugs in the store buffer
+against the helper lemmas that the one-endpoint zero-line, full-line and
+withdrawn-put control BMCs and the zero stream line BMC assume: a twin
+allocation that leaves its sector unrecorded must fail
+`coherence_l1d:coh_l1d_buffer_lemma_prove` (run as an 8-frame bounded search
+from reset), and an upper-sector flag set across blocks, which keeps every
+lemma, must still fail `coherence_l1d:coh_l1d_zero_bmc` and
+`coherence_l1d:coh_l1d_zero_stream_line_bmc` with the lemmas assumed.
 The standalone `aplic_msi_mutations.py` diagnostic
 checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the
@@ -3008,6 +3024,10 @@ free-input stream control BMC with stores keeps depth 32, and the free-input
 no-store stream model uses the same split at depth 24
 (`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
+
+The free-input stream control BMC with stores keeps depth 32. The endpoint,
+store and data partitions of that same depth-32 stream model, together with the
+control partition, check every non-payload assertion.
 
 The four-record store-boundary BMC runs to depth 114 as eight independent
 tasks; its depth-120 cover task reaches handoff at frame 57 and drain at frame
@@ -3737,6 +3757,18 @@ and simulation-dominated `vec_fp_exec_*` hosted estimates by
 scheduling (`memory_parallel_plan_seconds`); heavy tasks that cannot pair with
 any remaining task run solo on all cores at their serial budget. Each job's
 360-minute timeout retains more than 2.2 times its parallel planned wall time.
+
+The three cluster stress entries use paired clean builds against `e9bd53603`,
+with a four-CPU quota, four compiler jobs, one simulation thread, and CI's line,
+branch, user and full toggle coverage. The 3000-, 4000- and 1500-store runs took
+188.83, 219.87 and 159.52 seconds; main's 1200-, 1500- and 1500-store runs took
+144.29, 162.04 and 145.60 seconds. Scaling the earlier CI maxima by those paired
+ratios gives 168.82, 177.75 and 158.86 seconds. The fixture takes the larger of
+the local duration, scaled CI estimate and prior CI maximum, adds 10%, then
+rounds up to ten seconds: 210, 250 and 180 seconds. These are conservative
+plans pending fresh CI measurements. The fixture records all inputs.
+The merged seeds 1, 11 and 41 reached 59, 72 and 26 same-sector DMA windows,
+respectively, against unchanged floors of 6, 7 and 6.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces both the

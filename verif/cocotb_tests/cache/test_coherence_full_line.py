@@ -434,13 +434,14 @@ class HoldCluster(FullCluster):
     def terms(self) -> dict[str, int]:
         """Return the hold and claim terms of this cycle, before its edge."""
         l1d = self.dut.hart
+        records = len(l1d.store_valid)
         count = int(l1d.store_count.value)
         head = int(l1d.store_head_index.value)
         grow = int(l1d.gather_grow.value)
         wait = int(l1d.gather_pair_wait.value)
         push = int(l1d.store_push.value)
-        youngest = (head + count - 1) % 4
-        lower = (head + count - 2) % 4
+        youngest = (head + count - 1) % records
+        lower = (head + count - 2) % records
         # A look-ahead candidate (never the head) held by the gather window
         # or by a pair wait.
         look_held = (
@@ -452,7 +453,7 @@ class HoldCluster(FullCluster):
             "pair_wait": int(wait != 0 and int(l1d.pair_open.value)),
             "look_held": int(bool(look_held)),
             "claim_gap": int(int(l1d.merge_claim.value) and not push),
-            "merge_four": int(push and count == 4),
+            "merge_four": int(push and count == records),
             "claim_three": int(l1d.store_buffer.claim_ready.value),
             "pair_acquire": int(l1d.store_acquire.value)
             & int(l1d.pair_acquire_q.value),

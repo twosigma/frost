@@ -24,6 +24,8 @@ module coherence_cluster_test_harness #(
     parameter int unsigned L1D_MISSES = 1,
     parameter int unsigned L1D_CACHE_BYTES = 1024,
     parameter int unsigned L1D_WAYS = 4,
+    // Ordered store records in the L1D: eight in the core, at most eight here.
+    parameter int unsigned L1D_STORE_RECORDS = 8,
     parameter int unsigned HOME_CACHE_BYTES = 512,
     parameter int unsigned HOME_WAYS = 4,
     parameter int unsigned HOME_COMPLETIONS = coherence_pkg::completion_count(1),
@@ -69,8 +71,8 @@ module coherence_cluster_test_harness #(
     output logic o_pending_store,
     output logic o_sc_write_pending,
     output logic o_atomic_live,
-    output logic [3:0] o_block_valid,
-    output logic [3:0][ADDR_WIDTH-1:0] o_block_addr,
+    output logic [7:0] o_block_valid,
+    output logic [7:0][ADDR_WIDTH-1:0] o_block_addr,
     input logic i_atomic_protected,
     input logic i_sc_valid,
     output logic o_sc_ready,
@@ -222,10 +224,25 @@ module coherence_cluster_test_harness #(
   logic [ADDR_WIDTH-1:0] hart_fatal_addr, home_fatal_addr;
   assign o_fatal = hart_fatal || home_fatal;
   assign o_fatal_addr = hart_fatal ? hart_fatal_addr : home_fatal_addr;
-  // A reader ordered behind a lookahead store can hold that store's fill,
-  // so the head store's acquisition needs a second fill.
-  if (L1D_MISSES >= 3 && HOME_FILLS < 2) begin : gen_invalid_fills
-    initial $fatal(1, "coherence_cluster_test_harness: three or more L1D endpoints need two fills");
+  // Each borrowed lookahead store can have a reader seated in its home fill
+  // until the head store completes, so the home needs one fill per borrowed
+  // store plus one for the head store.
+  if (HOME_FILLS < 1 + coherence_pkg::borrowed_store_limit(L1D_MISSES)) begin : gen_invalid_fills
+    initial
+      $fatal(
+          1, "coherence_cluster_test_harness: home fills must exceed the L1D borrowed store limit"
+      );
+  end
+  // A borrowed store's granted acquisition also keeps its home completion
+  // until the head store completes, so the home needs as many completions.
+  if (HOME_COMPLETIONS < 1 + coherence_pkg::borrowed_store_limit(
+          L1D_MISSES
+      )) begin : gen_invalid_completions
+    initial
+      $fatal(
+          1,
+          "coherence_cluster_test_harness: home completions must exceed the L1D borrowed store limit"
+      );
   end
 `ifdef COHERENCE_SNAPSHOT_PROOF
   assign o_probe_taken = p_valid && p_ready;
@@ -259,12 +276,21 @@ module coherence_cluster_test_harness #(
       end
     end
   end
+  // Records beyond the L1D's own count read as idle.
+  logic [L1D_STORE_RECORDS-1:0] hart_block_valid;
+  logic [L1D_STORE_RECORDS-1:0][ADDR_WIDTH-1:0] hart_block_addr;
+  assign o_block_valid = 8'(hart_block_valid);
+  assign o_block_addr  = (8 * ADDR_WIDTH)'(hart_block_addr);
+  if (L1D_STORE_RECORDS < 1 || L1D_STORE_RECORDS > 8) begin : gen_invalid_records
+    initial $fatal(1, "coherence_cluster_test_harness: L1D_STORE_RECORDS must be 1 to 8");
+  end
   coherence_l1d #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .CACHE_BYTES(L1D_CACHE_BYTES),
       .WAYS(L1D_WAYS),
       .TAG_BITS(TAG_BITS),
       .MISSES(L1D_MISSES),
+      .STORE_RECORDS(L1D_STORE_RECORDS),
       .HOME_CACHE_BYTES(HOME_CACHE_BYTES),
       .HOME_WAYS(HOME_WAYS),
       .HOME_LINE_BYTES(LINE_BYTES),
@@ -302,8 +328,8 @@ module coherence_cluster_test_harness #(
       .o_pending_store(o_pending_store),
       .o_sc_write_pending(o_sc_write_pending),
       .o_atomic_live(o_atomic_live),
-      .o_block_valid(o_block_valid),
-      .o_block_addr(o_block_addr),
+      .o_block_valid(hart_block_valid),
+      .o_block_addr(hart_block_addr),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(o_sc_ready),

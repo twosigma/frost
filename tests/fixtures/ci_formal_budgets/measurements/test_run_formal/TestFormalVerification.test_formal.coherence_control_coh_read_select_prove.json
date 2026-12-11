@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_read_select_prove]": {
-    "seconds": 21.07,
-    "source": "ci-46098319719"
+    "seconds": 10.18,
+    "peak_bytes": 263790592,
+    "source": "local-eight-record-peak-refresh"
   }
 }

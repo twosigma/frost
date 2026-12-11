@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_bmc]": {
-    "seconds": 334.63,
-    "source": "recorded-local-main"
+    "seconds": 384.0,
+    "peak_bytes": 6978334720,
+    "source": "local-eight-record-peak-refresh"
   }
 }

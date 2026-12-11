@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_no_l0_prove]": {
-    "seconds": 7.98,
-    "source": "ci-46098319719"
+    "seconds": 17.49,
+    "peak_bytes": 448143360,
+    "source": "local-eight-record-peak-refresh"
   }
 }

@@ -27,6 +27,7 @@
         "as_run_allowance_seconds": 120,
         "run": "v1-formal-010"
       }
-    ]
+    ],
+    "peak_bytes": 298192896
   }
 }

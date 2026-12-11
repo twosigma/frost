@@ -178,10 +178,20 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
         )
         await b.issue(3, target, kind=kind)
         await b.issue(4, target + 512)
-        await b.requests_at_least(6)
-        other = next(
-            i for i, (_, fields) in enumerate(b.requests) if fields[2] == target + 512
-        )
+        for _ in range(400):
+            other = next(
+                (
+                    i
+                    for i, (_, fields) in enumerate(b.requests)
+                    if fields[2] == target + 512
+                ),
+                None,
+            )
+            if other is not None:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"Missing request for {target + 512:#x}")
         assert b.get("rd_wait_q") & 8
 
         async def offer_grant(index: int, data: int) -> None:

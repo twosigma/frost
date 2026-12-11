@@ -162,10 +162,10 @@ select a `cbo.zero` twin using stale conflict bits behind a live write-back).
 It is fixed for 32-byte home lines while leaving 64-byte builds unchanged,
 covered by the `cbo_zero_twin_waits_for_live_writeback` regression in
 `verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
-32-byte unbounded induction chain (`owned_prove_32`, `snapshot_prove_32`,
-`prove_32`) in `formal/coherence_l1d_grant_line.sby` (the same eight-endpoint,
-one-way standalone geometry without four-way replacement, delayed links or
-home composition).
+32-byte unbounded induction chain (`owned_prove_32`, `match_prove_32`,
+`snapshot_prove_32`, `prove_32`) in `formal/coherence_l1d_grant_line.sby` (the
+same eight-endpoint, one-way standalone geometry with eight store records,
+without four-way replacement, delayed links or home composition).
 
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition

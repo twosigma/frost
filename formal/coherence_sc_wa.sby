@@ -32,6 +32,7 @@ general_cover: timeout 1500
 sc_wa_general_cover: timeout 1920
 sc_wa_s2_prove: timeout 1260
 
+sc_wa_s1_cover: timeout 2220
 [engines]
 proof: smtbmc boolector
 covers: btor btormc
@@ -65,7 +66,7 @@ memory_map -keepdc
 opt -keepdc
 covers: techmap
 covers: opt -fast -keepdc
-covers: abc
+covers: abc -exe "stdbuf -o0 yosys-abc"
 covers: opt -keepdc -mux_bool -fine
 covers: setundef -undriven -anyseq
 general_cover: techmap

@@ -26,6 +26,7 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
     """Exercise partial masks, contributor limits, sealing and circular reuse."""
     rng = random.Random(7316)
     records: list[dict[str, Any]] = []
+    capacity = len(dut.o_valid)
     accepted = retired = 0
     launch_credit = False
     head = 0
@@ -51,9 +52,13 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
     for cycle in range(3000):
         assert get("o_count") == len(records)
         assert get("o_head") == head
-        assert sum(len(r["writes"]) for r in records) == accepted - retired <= 128
+        assert (
+            sum(len(r["writes"]) for r in records)
+            == accepted - retired
+            <= capacity * 32
+        )
         for age, record in enumerate(records):
-            slot = (head + age) % 4
+            slot = (head + age) % capacity
             assert (get("o_valid") >> slot) & 1
             assert (get("o_sealed") >> slot) & 1 == record["sealed"]
             assert (get("o_acquired") >> slot) & 1 == record["acquired"]
@@ -63,17 +68,22 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
                 for byte in range(8):
                     if mask & (1 << byte):
                         expected[(address & 24) + byte] = (data >> (8 * byte)) & 255
-            assert (get("o_mask") >> (32 * slot)) & 0xFFFFFFFF == sum(
-                1 << b for b in expected
-            )
-            for byte, value in expected.items():
-                assert (get("o_data") >> (256 * slot + 8 * byte)) & 255 == value
+            expected_mask = sum(1 << b for b in expected)
+            dut.i_read_index.value = slot
+            await Timer(1, unit="ns")
+            assert get("o_read_mask") == expected_mask
+            if age == 0:
+                assert get("o_head_mask") == expected_mask
+                assert get("o_head_tag") == record["tag"]
+                head_data = get("o_head_data")
+                for byte, value in expected.items():
+                    assert (head_data >> (8 * byte)) & 255 == value
             assert (get("o_contributors") >> (6 * slot)) & 63 == len(record["writes"])
         # The initial burst reaches the 32-contributor limit without a seal.
         push = launch_credit and (cycle < 100 or rng.randrange(4) != 0)
         addr = (
             0x80000000
-            + (0 if cycle < 100 else rng.randrange(5) * 32)
+            + (0 if cycle < 100 else rng.randrange(capacity + 1) * 32)
             + rng.randrange(4) * 8
         )
         data = rng.getrandbits(64)
@@ -101,7 +111,9 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
             and records[-1]["addr"] == (addr & ~31)
         )
         # Credit samples the arriving pulse and never borrows a simultaneous pop.
-        expect_ready = len(records) < 4 and not (len(records) == 3 and push)
+        expect_ready = len(records) < capacity and not (
+            len(records) == capacity - 1 and push
+        )
         values = dict(
             i_push=int(push),
             i_addr=addr,
@@ -110,9 +122,9 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
             i_tag=cycle % 128,
             i_pop=int(pop),
             i_seal=int(seal),
-            i_seal_index=(head + (seal_age or 0)) % 4,
+            i_seal_index=(head + (seal_age or 0)) % capacity,
             i_acquire=int(acquire),
-            i_acquire_index=(head + (acquire_age or 0)) % 4,
+            i_acquire_index=(head + (acquire_age or 0)) % capacity,
             i_acquire_ep=cycle % 8,
         )
         for name, value in values.items():
@@ -133,7 +145,13 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
             accepted += 1
             if not merge:
                 records.append(
-                    dict(addr=addr & ~31, writes=[], sealed=False, acquired=False)
+                    dict(
+                        addr=addr & ~31,
+                        writes=[],
+                        sealed=False,
+                        acquired=False,
+                        tag=cycle % 128,
+                    )
                 )
             records[-1]["writes"].append((addr, data, mask))
             if len(records[-1]["writes"]) == 32:
@@ -144,7 +162,7 @@ async def records_preserve_scalar_bytes_and_credit(dut: Any) -> None:
             acquired_record["acquired"] = True
         if pop:
             retired += len(records.pop(0)["writes"])
-            head = (head + 1) % 4
+            head = (head + 1) % capacity
         await step()
         assert get("o_done") == push
     assert accepted > 500 and retired > 400

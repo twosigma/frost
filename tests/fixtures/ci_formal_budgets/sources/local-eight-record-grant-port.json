@@ -1,0 +1,5 @@
+{
+  "local-eight-record-grant-port": {
+    "description": "Successful pinned-container runner invocations on 2026-12-03 and 2026-12-04 for the grant-line proof port with eight store records, the actual record masks and asserted cached-record consistency. Each measurement is the maximum of whole-invocation wall, SBY elapsed clock and SBY process seconds. peak_bytes is the measured container memory.peak value; no proof reuse was enabled."
+  }
+}

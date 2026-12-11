@@ -17,18 +17,22 @@
 `include "coherence_types.svh"
 `include "coherence_l2_index.svh"
 
-// Eight CPU read slots and four ordered store records share request endpoints.
+// Eight CPU read slots and ordered store records share request endpoints.
 // Endpoint 0 serves the head store, LR, SC and AMOs. Nonzero endpoints serve
-// ordinary load misses and optional speculative GetS requests. At most one is
-// lent to a younger store; every store installs at the head.
+// ordinary load misses and optional speculative GetS requests. Up to
+// MaxBorrowedStores nonzero endpoints are lent to stores; every store installs
+// at the head.
 module coherence_l1d #(
     parameter int unsigned ADDR_WIDTH = 32,
     parameter int unsigned CACHE_BYTES = 128 * 1024,
     parameter int unsigned WAYS = 4,
     parameter int unsigned TAG_BITS = 7,
     // Request endpoints. With one endpoint, endpoint 0 serves every acquisition.
-    // Ordinary loads use endpoints 1 to MISSES-1; stores can borrow one when MISSES >= 3.
+    // Ordinary loads use endpoints 1 to MISSES-1; stores can borrow up to
+    // MaxBorrowedStores of them when MISSES >= 3.
     parameter int unsigned MISSES = 1,
+    parameter int unsigned STORE_RECORDS = 8,
+    parameter int unsigned STREAM_COUNT = 4,
     parameter int unsigned HOME_CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned HOME_WAYS = 4,
     parameter int unsigned HOME_LINE_BYTES = 64,
@@ -57,6 +61,8 @@ module coherence_l1d #(
     // and the response register is free. Other loads answer during lookup.
     parameter bit GRANT_LAUNCH = 1'b1,
     parameter int unsigned PATH_CONF_BITS = 6,
+    localparam int unsigned StoreIdxBits = $clog2(STORE_RECORDS),
+    localparam int unsigned StoreCountBits = $clog2(STORE_RECORDS + 1),
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned Sets = CACHE_BYTES / (32 * WAYS),
     localparam int unsigned SetBits = $clog2(Sets)
@@ -101,8 +107,8 @@ module coherence_l1d #(
     output logic o_pending_store,
     output logic o_sc_write_pending,
     output logic o_atomic_live,
-    output logic [3:0] o_block_valid,
-    output logic [3:0][ADDR_WIDTH-1:0] o_block_addr,
+    output logic [STORE_RECORDS-1:0] o_block_valid,
+    output logic [STORE_RECORDS-1:0][ADDR_WIDTH-1:0] o_block_addr,
     // Protection covers request presentation as well as acceptance.
     input logic i_atomic_protected,
     input logic i_sc_valid,
@@ -270,19 +276,19 @@ module coherence_l1d #(
   localparam int unsigned HomeSets = HOME_CACHE_BYTES / (HOME_LINE_BYTES * HOME_WAYS);
   localparam int unsigned HomeSetBits = HomeSets > 1 ? $clog2(HomeSets) : 1;
   `FROST_COHERENCE_L2_INDEX(ADDR_WIDTH, HomeOffset, HomeSetBits, $clog2(HOME_WAYS))
-  logic [2:0] store_count;
-  logic [1:0] store_head_index, store_next_index, store_selected_q;
-  logic [3:0] store_valid, store_sealed, store_acquired, store_checked_q;
-  logic [3:0][ADDR_WIDTH-1:0] store_addr;
-  logic [3:0][255:0] store_data;
-  logic [3:0][31:0] store_mask;
-  logic [3:0][TAG_BITS-1:0] store_tag;
-  logic [3:0][5:0] store_contributors;
-  logic [3:0][EpBits-1:0] store_ep;
+  logic [StoreCountBits-1:0] store_count;
+  logic [StoreIdxBits-1:0] store_head_index, store_next_index, store_next_alloc, store_selected_q;
+  logic [STORE_RECORDS-1:0] store_valid, store_sealed, store_acquired, store_checked_q;
+  logic [STORE_RECORDS-1:0][ADDR_WIDTH-1:0] store_addr;
+  logic [255:0] store_head_data;
+  logic [31:0] store_head_mask, store_read_mask;
+  logic [TAG_BITS-1:0] store_head_tag;
+  logic [STORE_RECORDS-1:0][5:0] store_contributors;
+  logic [STORE_RECORDS-1:0][EpBits-1:0] store_ep;
   logic store_seal, store_acquire, store_head_ready;
   // cbo.zero records (see the cache README, Line-scope cbo.zero): zero
   // records, the upper twins, and the twin waiting for a record.
-  logic [3:0] store_zero, store_twin;
+  logic [STORE_RECORDS-1:0] store_zero, store_twin;
   logic store_twin_pending, store_twin_alloc;
   // A GrantMZero grants both sectors of its block: the lower record installs
   // from the grant, then the twin installs as Modified zeros (TwinOp) before
@@ -299,7 +305,7 @@ module coherence_l1d #(
   // masked, so the block acquires with GetMZero and installs without a fill.
   // store_full marks a fully masked record and store_upper the upper record
   // of the block whose lower sector the record before it holds.
-  logic [3:0] store_full, store_upper;
+  logic [STORE_RECORDS-1:0] store_full, store_upper;
   // The gather window: the last write carried i_write_more and fewer than
   // three cycles have passed, the store queue's cadence for cached writes.
   // The pair window: fewer than twelve cycles have passed since the last
@@ -311,25 +317,25 @@ module coherence_l1d #(
   // Holds that keep a record open while its block may still fill: the head
   // in Idle, the next record for a continuation, and look-ahead candidates.
   logic gather_hold_head, gather_hold_next;
-  logic [3:0] gather_grow, gather_pair_wait;
+  logic [STORE_RECORDS-1:0] gather_grow, gather_pair_wait;
   // The selected record and the next one are a full pair, from the lookup.
   logic pair_acquire, pair_acquire_q;
-  logic [1:0] store_twin_index;
+  logic [StoreIdxBits-1:0] store_twin_index;
   logic [ADDR_WIDTH-1:0] store_twin_addr;
   // A record's upper sector is held by a live endpoint, a frozen PutM or an
   // older record, so its block cannot acquire with GetMZero. Registered.
-  logic [3:0] zero_sibling_conflict, zero_sibling_conflict_q;
+  logic [STORE_RECORDS-1:0] zero_sibling_conflict, zero_sibling_conflict_q;
   // The selected record acquires with GetMZero, from the lookup's cycle.
   logic zero_acquire, zero_acquire_q;
   logic look_found, look_valid_q, look_available, look_ready, borrowed_live, look_read_turn_q;
   logic look_other_gathering, look_yield_open;
   logic look_priority_q, read_yield_look, look_retry;
-  logic [1:0] look_priority_index_q;
-  logic [1:0] look_index, look_index_q;
+  logic [StoreIdxBits-1:0] look_priority_index_q;
+  logic [StoreIdxBits-1:0] look_index, look_index_q;
   logic [ADDR_WIDTH-1:0] look_addr_q;
-  logic [3:0] look_blocked;
-  logic [3:0][3:0] look_pair_conflict_q;
-  logic [3:0] look_owner_conflict, look_owner_conflict_q, look_other_row_q;
+  logic [STORE_RECORDS-1:0] look_blocked;
+  logic [STORE_RECORDS-1:0][STORE_RECORDS-1:0] look_pair_conflict_q;
+  logic [STORE_RECORDS-1:0] look_owner_conflict, look_owner_conflict_q, look_other_row_q;
   logic look_snapshot_valid_q;
   logic [TAG_BITS-1:0] pending_tag;
   logic [ADDR_WIDTH-1:0] tail_addr;
@@ -442,7 +448,7 @@ module coherence_l1d #(
   logic any_live;
   logic [EpSlots-1:0] ep_store, ld_store_q, grant_offer;
   logic [EpSlots-1:0] store_grant_head_q;
-  logic [1:0] store_grant_index;
+  logic [StoreIdxBits-1:0] store_grant_index;
   logic grant_is_store, selected_grant_store;
   logic [EpSlots-1:1] grant_other_first;
   (* keep = "true" *) logic grant_failure, grant_error;
@@ -454,7 +460,7 @@ module coherence_l1d #(
   logic [ADDR_WIDTH-6:0] ld_line_q[EpSlots];
   logic [2:0] ld_read_q[EpSlots];
   logic [EpSlots-1:0] ld_done_q, installed_q, same_line_q, ld_prefetch_q;
-  logic grant_prefetch_q;
+  logic grant_prefetch_q, grant_store_q;
   logic [1:0] ld_status_q[EpSlots];
   logic same_line, store_same_line_q, load_ep_free, load_block, amo_waiting, wait_attach;
   logic load_grant_waiting, ep0_wb_ok, drain_q;
@@ -533,15 +539,13 @@ module coherence_l1d #(
     assign grant_answer_slots[slot] = (grant_service && grant_attached[slot]) ||
         (grant_answer && ld_read_q[grant_ep_q] == 3'(slot));
   end
-  // Attached-load grant service answers at least one waiting ordinary load.
-  assign grant_attached_service = grant_service && (|grant_attached);
   // A grant on endpoint zero answers its read when the array returns to Idle
   // after the update. Record the owner on the update handshake.
   always_ff @(posedge i_clk) begin
     if (i_rst) install_read_q <= 1'b0;
     else if (active && update_ready)
       install_read_q <= array_update_phase && operation_q == GrantOp &&
-          grant_ep_q == '0 && !acquisition_store_q && !acquisition_sc_q;
+          grant_ep_q == '0 && !selected_grant_store && !acquisition_sc_q;
   end
   assign install_read = active && update_ready && install_read_q;
   assign read_fill = grant_answer || install_read;
@@ -614,7 +618,7 @@ module coherence_l1d #(
   ) read_payload (
       .i_clk,
       .i_rst,
-      .i_allocate(i_read_valid),
+      .i_allocate(i_read_valid && !rd_valid_q[i_read_id]),
       .i_allocate_id(i_read_id),
       .i_payload({i_address, i_read_kind, i_read_size, i_read_tag}),
       .o_payload(rd_payload_flat),
@@ -627,10 +631,10 @@ module coherence_l1d #(
     // (READ_KIND_PROOF), which compares rd_kind_q with it.
     assign {rd_addr_q[slot], rd_buffered_kind[slot], rd_size_q[slot], rd_tag_q[slot]} =
         rd_payload_flat[slot*ReadPayloadWidth+:ReadPayloadWidth];
-    // Selection reads the kind directly from its slot's allocation edge.
     always_ff @(posedge i_clk) begin
       if (i_rst) rd_kind_q[slot] <= ReadLoad;
-      else if (i_read_valid && i_read_id == 3'(slot)) rd_kind_q[slot] <= i_read_kind;
+      else if (i_read_valid && !rd_valid_q[slot] && i_read_id == 3'(slot))
+        rd_kind_q[slot] <= i_read_kind;
     end
   end
 `ifdef READ_KIND_PROOF
@@ -660,7 +664,7 @@ module coherence_l1d #(
   // combined scalar contributes a buffer hit, including during a tag event.
   // Retries, probes and maintenance do not contribute demand events.
   logic [7:0] perf_read_seen_q, perf_read_miss_q;
-  logic [3:0] perf_store_seen_q;
+  logic [STORE_RECORDS-1:0] perf_store_seen_q;
   logic perf_lookup, perf_access, perf_hit, perf_sc, store_combined;
   logic [cache_perf_pkg::MissOutstandingBits-1:0] perf_outstanding;
   assign perf_lookup = (active && phase_q == LookupWait && array_valid &&
@@ -678,7 +682,7 @@ module coherence_l1d #(
   always_comb begin
     perf_outstanding = cache_perf_pkg::MissOutstandingBits'(
         pending_q && pending_miss_q && !store_acquired[store_head_index]);
-    for (int record = 0; record < 4; record++)
+    for (int record = 0; record < STORE_RECORDS; record++)
       perf_outstanding += cache_perf_pkg::MissOutstandingBits'(
           store_valid[record] && store_acquired[record]);
     for (int slot = 0; slot < 8; slot++)
@@ -796,8 +800,8 @@ module coherence_l1d #(
       perf_store_seen_q <= '0;
       perf_sample_q <= '0;
     end else begin
-      for (int slot = 0; slot < 4; slot++)
-        if (!store_valid[slot] || (store_pop && store_head_index == 2'(slot)))
+      for (int slot = 0; slot < STORE_RECORDS; slot++)
+        if (!store_valid[slot] || (store_pop && store_head_index == StoreIdxBits'(slot)))
           perf_store_seen_q[slot] <= 1'b0;
       if (perf_lookup && (operation_q == StoreOp || operation_q == LookaheadOp))
         perf_store_seen_q[store_selected_q] <= 1'b1;
@@ -873,7 +877,9 @@ module coherence_l1d #(
     if (f_past_valid) begin
       assert (o_perf_events.access == (o_perf_events.hit || o_perf_events.miss));
       assert (!(o_perf_events.hit && o_perf_events.miss));
-      p_bounded_miss_outstanding : assert (o_perf_events.miss_outstanding <= 12);
+      p_bounded_miss_outstanding :
+      assert (o_perf_events.miss_outstanding <=
+          cache_perf_pkg::MissOutstandingBits'(8 + STORE_RECORDS));
       if ($past(i_rst)) assert (o_perf_events == '0);
       if (o_perf_events.hit_under_miss) begin
         assert (o_perf_events.hit);
@@ -909,16 +915,23 @@ module coherence_l1d #(
 
   // Speculative ownership is confined to the highest load endpoints and
   // lasts through U. At least one load endpoint remains demand-only.
-  localparam int unsigned PrefetchCount = MISSES >= 4 ? 2 : MISSES == 3 ? 1 : 0;
+  localparam int unsigned PrefetchCount =
+      MISSES >= 6 ? 4 : MISSES >= 4 ? 2 : MISSES == 3 ? 1 : 0;
+  localparam int unsigned StreamCount = STREAM_COUNT;
+  localparam int unsigned StreamBits = StreamCount > 1 ? $clog2(StreamCount) : 1;
   localparam bit StreamEnabled = STREAM_PREFETCH && PrefetchCount != 0;
-  logic stream_valid, stream_confirmed, stream_replace, stream_consume, stream_hit_step;
+  logic stream_valid, stream_confirmed, stream_replace, stream_consume;
+  logic [StreamCount-1:0] stream_confirmed_vec, stream_hit_step_vec;
+  logic [StreamBits-1:0] stream_id, stream_replace_id, hint_stream_q, lookup_stream_q;
   logic [ADDR_WIDTH-1:0] stream_addr, stream_frontier;
+  logic [StreamCount-1:0][ADDR_WIDTH-1:0] stream_frontier_vec;
+  logic [ADDR_WIDTH-1:0] hint_frontier, lookup_frontier;
   logic hint_valid_q, hint_checked_q, hint_eligible_q;
   logic [ADDR_WIDTH-1:0] hint_addr_q, prefetch_check_addr;
   logic prefetch_cancel, atomic_read_waiting, prefetch_busy;
   logic prefetch_conflict, hint_conflict, lookup_conflict, lookup_conflict_q;
   logic prefetch_accept, prefetch_acquire_ok, prefetch_ep_free;
-  logic [MISSES+10:0] hint_conflicts, lookup_conflicts;
+  logic [MISSES+6+STORE_RECORDS:0] hint_conflicts, lookup_conflicts;
   logic hint_in_window, lookup_in_window_q;
 `ifndef SYNTHESIS
   logic lookup_in_window;
@@ -1012,7 +1025,8 @@ module coherence_l1d #(
   assign prefetch_cancel = !StreamEnabled || !active || atomic_q || atomic_read_waiting ||
       i_sc_valid || maint_q || i_maint_valid;
   coherence_read_stream #(
-      .ADDR_WIDTH(ADDR_WIDTH)
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .STREAMS(StreamCount)
   ) read_stream (
       .i_clk,
       .i_rst,
@@ -1025,33 +1039,53 @@ module coherence_l1d #(
       .i_consume(stream_consume),
       .o_valid(stream_valid),
       .o_addr(stream_addr),
+      .o_stream_id(stream_id),
       .o_confirmed(stream_confirmed),
+      .o_confirmed_vec(stream_confirmed_vec),
       .o_frontier(stream_frontier),
+      .o_frontier_vec(stream_frontier_vec),
       .o_replace(stream_replace),
-      .o_hit_step(stream_hit_step)
+      .o_replace_id(stream_replace_id),
+      .o_hit_step_vec(stream_hit_step_vec),
+      .o_hit_step()
   );
-  assign hint_in_window = stream_confirmed &&
-      hint_addr_q[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12] &&
-      hint_addr_q[11:5] > stream_frontier[11:5] &&
-      {1'b0, hint_addr_q[11:5]} <= {1'b0, stream_frontier[11:5]} + 8'd8;
+  assign hint_frontier = StreamCount == 1 ? stream_frontier_vec[0] :
+      stream_frontier_vec[hint_stream_q];
+  assign lookup_frontier = StreamCount == 1 ? stream_frontier_vec[0] :
+      stream_frontier_vec[lookup_stream_q];
+  assign hint_in_window =
+      (StreamCount == 1 ? stream_confirmed_vec[0] : stream_confirmed_vec[hint_stream_q]) &&
+      hint_addr_q[ADDR_WIDTH-1:12] == hint_frontier[ADDR_WIDTH-1:12] &&
+      hint_addr_q[11:5] > hint_frontier[11:5] &&
+      {1'b0, hint_addr_q[11:5]} <= {1'b0, hint_frontier[11:5]} + 8'd8;
 `ifndef SYNTHESIS
-  assign lookup_in_window = stream_confirmed &&
-      lookup_addr_q[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12] &&
-      lookup_addr_q[11:5] > stream_frontier[11:5] &&
-      {1'b0, lookup_addr_q[11:5]} <= {1'b0, stream_frontier[11:5]} + 8'd8;
+  assign lookup_in_window =
+      (StreamCount == 1 ? stream_confirmed_vec[0] : stream_confirmed_vec[lookup_stream_q]) &&
+      lookup_addr_q[ADDR_WIDTH-1:12] == lookup_frontier[ADDR_WIDTH-1:12] &&
+      lookup_addr_q[11:5] > lookup_frontier[11:5] &&
+      {1'b0, lookup_addr_q[11:5]} <= {1'b0, lookup_frontier[11:5]} + 8'd8;
 `endif
   // Precompute the next-cycle window predicate for the active prefetch address
   // (hint_addr_q in Idle, lookup_addr_q thereafter) across both hit-advance
-  // outcomes. Neither Idle nor PrefetchOp asserts demand_report, so the stream
-  // frontier advances only on stream_hit_step (by +1 sector, without wrap) and
-  // lookup_in_window_q is exact in each PrefetchOp Lookup/LookupWait/Acquire.
+  // outcomes. Neither Idle nor PrefetchOp asserts demand_report, so the active
+  // stream frontier advances only on its hit-step bit (by +1 sector, without
+  // wrap) and lookup_in_window_q is exact in each PrefetchOp Lookup/LookupWait/Acquire.
+  logic [StreamBits-1:0] win_stream;
   logic [ADDR_WIDTH-1:5] win_addr;
+  logic [ADDR_WIDTH-1:0] win_frontier;
   logic [7:0] win_diff;
-  logic win_page_ok, win_same, win_step;
+  logic win_confirmed, win_hit_step, win_page_ok, win_same, win_step;
+  assign win_stream = (phase_q == Idle) ? hint_stream_q : lookup_stream_q;
   assign win_addr = (phase_q == Idle) ? hint_addr_q[ADDR_WIDTH-1:5] : lookup_addr_q[ADDR_WIDTH-1:5];
-  assign win_page_ok = stream_confirmed &&
-      win_addr[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12];
-  assign win_diff = {1'b0, win_addr[11:5]} - {1'b0, stream_frontier[11:5]};
+  assign win_frontier = StreamCount == 1 ? stream_frontier_vec[0] :
+      stream_frontier_vec[win_stream];
+  assign win_confirmed = StreamCount == 1 ? stream_confirmed_vec[0] :
+      stream_confirmed_vec[win_stream];
+  assign win_hit_step = StreamCount == 1 ? stream_hit_step_vec[0] :
+      stream_hit_step_vec[win_stream];
+  assign win_page_ok = win_confirmed &&
+      win_addr[ADDR_WIDTH-1:12] == win_frontier[ADDR_WIDTH-1:12];
+  assign win_diff = {1'b0, win_addr[11:5]} - {1'b0, win_frontier[11:5]};
   assign win_same = win_page_ok && win_diff >= 8'd1 && win_diff <= 8'd8;
   assign win_step = win_page_ok && win_diff >= 8'd2 && win_diff <= 8'd9;
   assign prefetch_busy = operation_q == PrefetchOp && phase_q != Idle;
@@ -1090,15 +1124,15 @@ module coherence_l1d #(
   // twin) lies beyond the head and tail records: a prefetch GetS of that sector
   // would be ordered after the GetMZero's U, and its GrantS would install the
   // L2's image over the stores that hit the Modified sector meanwhile.
-  for (genvar slot = 0; slot < 4; slot++) begin : gen_prefetch_record_conflict
+  for (genvar slot = 0; slot < STORE_RECORDS; slot++) begin : gen_prefetch_record_conflict
     assign hint_conflicts[MISSES+6+slot] = store_valid[slot] &&
         store_addr[slot][ADDR_WIDTH-1:5] == hint_addr_q[ADDR_WIDTH-1:5];
     assign lookup_conflicts[MISSES+6+slot] = store_valid[slot] &&
         store_addr[slot][ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5];
   end
-  assign hint_conflicts[MISSES+10] = store_twin_pending &&
+  assign hint_conflicts[MISSES+6+STORE_RECORDS] = store_twin_pending &&
       store_twin_addr[ADDR_WIDTH-1:5] == hint_addr_q[ADDR_WIDTH-1:5];
-  assign lookup_conflicts[MISSES+10] = store_twin_pending &&
+  assign lookup_conflicts[MISSES+6+STORE_RECORDS] = store_twin_pending &&
       store_twin_addr[ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5];
   assign hint_conflict = |hint_conflicts;
   assign lookup_conflict = |lookup_conflicts;
@@ -1113,7 +1147,7 @@ module coherence_l1d #(
   always_ff @(posedge i_clk) begin
     lookup_conflict_q <= PrefetchPort && phase_q == Idle ? hint_conflict : lookup_conflict;
     if (i_rst || prefetch_cancel) lookup_in_window_q <= 1'b0;
-    else lookup_in_window_q <= stream_hit_step ? win_step : win_same;
+    else lookup_in_window_q <= win_hit_step ? win_step : win_same;
   end
   // The detector replaces its stream only on a load lookup's report, which
   // arrives late from the array; the prefetch lookup, the hint's consumption
@@ -1126,15 +1160,21 @@ module coherence_l1d #(
       !load_acquire_block;
   assign stream_consume = !hint_valid_q && stream_valid && !prefetch_cancel;
   always_ff @(posedge i_clk) begin
-    if (i_rst || prefetch_cancel || stream_replace) begin
+    if (i_rst || prefetch_cancel ||
+        (stream_replace &&
+         (StreamCount == 1 ||
+          (hint_valid_q ? stream_replace_id == hint_stream_q :
+                          stream_replace_id == stream_id)))) begin
       hint_valid_q <= 1'b0;
       hint_checked_q <= 1'b0;
       hint_eligible_q <= 1'b0;
       hint_addr_q <= '0;
+      hint_stream_q <= '0;
     end else begin
       if (stream_consume) begin
         hint_valid_q <= 1'b1;
         hint_addr_q <= stream_addr;
+        hint_stream_q <= stream_id;
         hint_checked_q <= 1'b0;
       end
       if (hint_valid_q && !hint_checked_q && !prefetch_busy) begin
@@ -1195,7 +1235,7 @@ module coherence_l1d #(
         tail_addr[ADDR_WIDTH-1:5] == prefetch_check_addr[ADDR_WIDTH-1:5];
     prefetch_conflict_ref |= i_p_valid && probe_in.addr[ADDR_WIDTH-1:5] ==
         prefetch_check_addr[ADDR_WIDTH-1:5];
-    for (int slot = 0; slot < 4; slot++)
+    for (int slot = 0; slot < STORE_RECORDS; slot++)
       prefetch_conflict_ref |= store_valid[slot] &&
           store_addr[slot][ADDR_WIDTH-1:5] == prefetch_check_addr[ADDR_WIDTH-1:5];
     prefetch_conflict_ref |= store_twin_pending &&
@@ -1203,9 +1243,9 @@ module coherence_l1d #(
   end
   // The records that hold the prefetch lookup's sector and are a twin or
   // acquired.
-  logic [3:0] f_prefetch_record;
+  logic [STORE_RECORDS-1:0] f_prefetch_record;
   always_comb
-    for (int slot = 0; slot < 4; slot++)
+    for (int slot = 0; slot < STORE_RECORDS; slot++)
       f_prefetch_record[slot] = store_valid[slot] && (store_twin[slot] || store_acquired[slot]) &&
           store_addr[slot][ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5];
   always_ff @(posedge i_clk)
@@ -1289,7 +1329,7 @@ module coherence_l1d #(
   end
 
   assign maint_eligible = maint_q && !pending_q && !atomic_q && !any_live && wb_free;
-  assign store_push = |i_write_mask && !i_write_atomic;
+  assign store_push = |i_write_mask && !atomic_q;
   assign store_pop = active && phase_q == UpdateWait && update_ready &&
       (operation_q == StoreOp || operation_q == TwinOp ||
        (operation_q == GrantOp && selected_grant_store));
@@ -1307,9 +1347,14 @@ module coherence_l1d #(
       (operation_q == StoreOp || operation_q == LookaheadOp) && acquire_ready &&
       !store_credit_wait;
 `ifdef SNAPSHOT_OWNER_PROOF
-  logic [1:0] f_store_next;
+  logic [StoreIdxBits-1:0] f_store_next;
+`endif
+`ifdef GRANT_LINE_PROOF
+  logic [STORE_RECORDS-1:0][31:0] f_gl_mask;
+  logic f_gl_youngest_match;
 `endif
   coherence_store_buffer #(
+      .RECORDS(STORE_RECORDS),
       .ADDR_WIDTH(ADDR_WIDTH),
       .TAG_BITS(TAG_BITS),
       .EP_BITS(EpBits),
@@ -1333,17 +1378,20 @@ module coherence_l1d #(
       .i_acquire_ep(acq_ep_q),
       .i_acquire_pair(pair_acquire_q),
       .i_merge_claim(merge_claim),
+      .i_read_index(store_selected_q),
       .o_ready(store_credit),
       .o_done(store_ack),
       .o_count(store_count),
       .o_head(store_head_index),
+      .o_next(store_next_alloc),
       .o_valid(store_valid),
       .o_sealed(store_sealed),
       .o_acquired(store_acquired),
       .o_addr(store_addr),
-      .o_data(store_data),
-      .o_mask(store_mask),
-      .o_tag(store_tag),
+      .o_head_data(store_head_data),
+      .o_head_mask(store_head_mask),
+      .o_read_mask(store_read_mask),
+      .o_head_tag(store_head_tag),
       .o_contributors(store_contributors),
       .o_ep(store_ep),
       .o_zero(store_zero),
@@ -1355,6 +1403,10 @@ module coherence_l1d #(
       .o_twin_index(store_twin_index),
 `ifdef SNAPSHOT_OWNER_PROOF
       .o_f_next(f_store_next),
+`endif
+`ifdef GRANT_LINE_PROOF
+      .o_f_mask(f_gl_mask),
+      .o_f_youngest_match(f_gl_youngest_match),
 `endif
       .o_twin_addr(store_twin_addr)
   );
@@ -1372,7 +1424,7 @@ module coherence_l1d #(
   end
   assign twin_ready = twin_owed && twin_wb_ok && !pending_blocked;
   assign tail_q = store_count > 1;
-  assign store_next_index = store_head_index + 2'd1;
+  assign store_next_index = store_head_index + StoreIdxBits'(1);
   // Head promotion and empty insertion capture the sector address directly.
   always_ff @(posedge i_clk) begin
     if (i_rst) pending_addr_q <= '0;
@@ -1385,9 +1437,9 @@ module coherence_l1d #(
     if (sim_reset_seen_q && !i_rst && pending_q)
       p_store_head_address : assert (pending_addr_q == store_addr[store_head_index]);
 `endif
-  assign pending_data_q = store_data[store_head_index];
-  assign pending_mask_q = store_mask[store_head_index];
-  assign pending_tag = store_tag[store_head_index];
+  assign pending_data_q = store_head_data;
+  assign pending_mask_q = store_head_mask;
+  assign pending_tag = store_head_tag;
   assign tail_addr = store_addr[store_next_index];
   assign o_pending_store = pending_q;
   assign o_atomic_live = atomic_q;
@@ -1400,15 +1452,13 @@ module coherence_l1d #(
   assign o_twin_push_addr = store_twin_addr;
   assign o_write_inflight = store_ack || atomic_write_q;
   assign o_write_done = store_ack || atomic_done_q;
-  assign o_block_valid = atomic_q ? 4'b0001 : store_valid;
-  // Holder zero captures its address on each store or atomic ownership change.
-  // Record 0 allocates when it is next and the store does not combine with
-  // record 3, the youngest then. Combining into record 0 keeps its address.
-  // A cbo.zero write never combines.
-  assign store_zero_alloc = 2'(store_head_index + 2'(store_count)) == 2'd0 &&
-      (i_write_zero || !(store_count != 0 && !store_sealed[3] &&
-        store_addr[3][ADDR_WIDTH-1:5] == i_address[ADDR_WIDTH-1:5]));
-  assign o_block_addr = {store_addr[3:1], block_zero_addr_q};
+  assign o_block_valid = atomic_q ? {{(STORE_RECORDS - 1) {1'b0}}, 1'b1} : store_valid;
+  // Holder zero tracks store_addr[0] whenever no atomic owns it. Updating on
+  // any push while record 0 is next and free matches coherence_store_buffer's
+  // decoupled sector_q[0] write-enable without comparing the youngest sector.
+  assign store_zero_alloc =
+      store_next_alloc == '0 && store_count < StoreCountBits'(STORE_RECORDS);
+  assign o_block_addr = {store_addr[STORE_RECORDS-1:1], block_zero_addr_q};
   // The cycles on which a record-0 allocation sets holder zero's address: no
   // atomic owns holder zero and no twin allocates record 0, or an atomic's
   // release (its U or LocalRelease) hands holder zero back to the buffer. An
@@ -1417,7 +1467,7 @@ module coherence_l1d #(
   assign block_zero_late = !(local_decision && operation_q != SCOp) &&
       ((active && phase_q == LocalRelease) || (!(i_sc_valid && o_sc_ready) &&
        ((i_u_valid && ep_u_ready[0] && atomic_q && !atomic_local_q) ||
-        (!atomic_q && !(store_twin_alloc && store_twin_index == 2'd0)))));
+        (!atomic_q && !(store_twin_alloc && store_twin_index == '0)))));
   // Gather window: open from a write that carries i_write_more until the next
   // write, or for three cycles without one.
   always_ff @(posedge i_clk) begin
@@ -1438,21 +1488,22 @@ module coherence_l1d #(
   // while its upper record is the youngest and may still grow. Each hold
   // needs the window, so it lasts only while the store queue keeps writing.
   always_comb
-    for (int slot = 0; slot < 4; slot++) begin
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
       gather_grow[slot] = store_valid[slot] && !store_sealed[slot] && !store_zero[slot] &&
           !store_twin[slot] &&
           !(store_full[slot] && (HOME_LINE_BYTES == 32 || store_addr[slot][5]));
       gather_pair_wait[slot] = HOME_LINE_BYTES == 64 && store_valid[slot] && store_full[slot] &&
           !store_zero[slot] && !store_twin[slot] && !store_addr[slot][5] &&
-          store_upper[2'(2'(slot) + 2'd1)] && !store_full[2'(2'(slot) + 2'd1)] &&
-          !store_sealed[2'(2'(slot) + 2'd1)];
+          store_upper[(slot + 1) % STORE_RECORDS] &&
+          !store_full[(slot + 1) % STORE_RECORDS] &&
+          !store_sealed[(slot + 1) % STORE_RECORDS];
     end
   assign gather_hold_head =
-      (gather_open && store_count == 3'd1 && gather_grow[store_head_index]) ||
-      (pair_open && store_count == 3'd2 && gather_pair_wait[store_head_index]);
+      (gather_open && store_count == StoreCountBits'(1) && gather_grow[store_head_index]) ||
+      (pair_open && store_count == StoreCountBits'(2) && gather_pair_wait[store_head_index]);
   assign gather_hold_next =
-      (gather_open && store_count == 3'd2 && gather_grow[store_next_index]) ||
-      (pair_open && store_count == 3'd3 && gather_pair_wait[store_next_index]);
+      (gather_open && store_count == StoreCountBits'(2) && gather_grow[store_next_index]) ||
+      (pair_open && store_count == StoreCountBits'(3) && gather_pair_wait[store_next_index]);
   // A lower zero record that is the only record waits for its twin, which
   // allocates on the next cycle. A gathering head waits for its block. The
   // terms read directly from registers combine first; the gather hold,
@@ -1461,12 +1512,10 @@ module coherence_l1d #(
   localparam int unsigned MaxBorrowedStores =
       MISSES >= 5 ? 3 : MISSES == 4 ? 2 : MISSES == 3 ? 1 : 0;
   logic [EpSlots-1:0] store_grant_head_next;
-  logic twin_install, twin_fill_next;
-  logic [EpBits-1:0] twin_ep_next;
-  logic [EpSlots-1:0] ep_borrowed_next, ep_borrowed_done_next;
+  logic [EpSlots-1:0] ep_borrowed_next;
   logic [3:0] borrowed_count_next;
-  logic borrowed_younger_next, borrowed_full_next;
-  logic borrowed_younger_q, borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
+  logic borrowed_full_next;
+  logic borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
   logic ep0_store_conflict_q;
   logic rd_miss_waiting_next, rd_miss_waiting_q;
   logic head_store_borrow_ready, head_store_borrow;
@@ -1480,7 +1529,7 @@ module coherence_l1d #(
       !load_acquire_block && !same_line;
   assign store_head_ready_early = pending_q && !look_priority_q &&
       !store_acquired[store_head_index] && !(store_read_turn_q && read_waiting_q) &&
-      !(store_twin_pending && store_count == 3'd1) && !twin_owed;
+      !(store_twin_pending && store_count == StoreCountBits'(1)) && !twin_owed;
   assign store_head_miss_free = !request_live && !store_same_line_q;
   assign store_head_ready = store_head_ready_early && !gather_hold_head &&
       (!pending_miss_q || ((store_head_miss_free || head_store_borrow_ready) && ep0_wb_ok)) &&
@@ -1931,7 +1980,7 @@ module coherence_l1d #(
   assign grant_bypass_cand = grant_bypass_ctx && grant_bypass_ep_any;
   assign grant_bypass = rd_out_free && grant_bypass_cand;
   assign grant_bypass_clear = grant_bypass ? (8'd1 << bypass_slot) : 8'd0;
-  assign selected_grant_store = ep_store[grant_ep_q];
+  assign selected_grant_store = grant_store_q;
 `ifndef SYNTHESIS
   // A load, LR, atomic or prefetch grant never installs over a Modified
   // sector: its data would replace bytes that only this L1D holds.
@@ -1940,6 +1989,9 @@ module coherence_l1d #(
         operation_q == GrantOp && !selected_grant_store && array_hit)
 `ifdef GRANT_CHECK_EP
       if (grant_ep_q == EpBits'(`GRANT_CHECK_EP))
+`endif
+`ifdef GRANT_CHECK_PENDING
+      if (pending_q == 1'(`GRANT_CHECK_PENDING))
 `endif
       p_grant_keeps_modified : assert (array_state != coherence_pkg::Modified);
 `ifndef FORMAL
@@ -2089,41 +2141,25 @@ module coherence_l1d #(
   end
   // Track borrowed store endpoints from their events so look-ahead and head
   // borrowing read registered flags rather than scanning endpoint state.
-  // At most one younger (non-head, uninstalled) borrowed store may be live so
-  // a two-fill home always has a fill for the head store. Once one borrowed
-  // store is live, load misses come ahead of look-ahead: a load miss does not
-  // yield its allocation to look-ahead (borrowed_any_q), and look-ahead does
-  // not start while borrowed_load_wait_q is set. That flag follows the read
-  // slots a cycle late: it sets in the second cycle of a load miss's wait for
-  // an endpoint, so look-ahead can still start in the first, and it clears a
-  // cycle after the wait ends. Otherwise a loop that loads each sector before
-  // it stores to it keeps its load misses ahead of its own store stream, as
-  // with a single lent endpoint; store streams without load misses still lend
-  // up to MaxBorrowedStores endpoints.
-  assign twin_install = active && phase_q == UpdateWait && update_ready && operation_q == TwinOp;
-  assign twin_fill_next = TwinLine &&
-      ((twin_fill_q && !twin_install) || (grant_install && grant_twin));
-  assign twin_ep_next = (grant_install && grant_twin) ? grant_ep_q : twin_ep_q;
+  // Every lent endpoint may hold an uninstalled store acquisition; cpu_top and
+  // the cluster test harness give the home a fill for the head store and one
+  // for each endpoint that can be lent. Once one borrowed store is live, load
+  // misses come ahead of look-ahead: a load miss does not yield its allocation
+  // to look-ahead (borrowed_any_q), and look-ahead does not start while
+  // borrowed_load_wait_q is set. That flag follows the read slots a cycle late:
+  // it sets in the second cycle of a load miss's wait for an endpoint, so
+  // look-ahead can still start in the first, and it clears a cycle after the
+  // wait ends. Otherwise a loop that loads each sector before it stores to it
+  // keeps its load misses ahead of its own store stream, as with a single lent
+  // endpoint; store streams without load misses still lend up to
+  // MaxBorrowedStores endpoints.
   always_comb begin
     ep_borrowed_next = '0;
-    ep_borrowed_done_next = '0;
-    borrowed_younger_next = 1'b0;
     borrowed_count_next = '0;
     if (Multi) begin
       for (int ep = 1; ep < MISSES; ep++) begin
         ep_borrowed_next[ep] = (live[ep] && ld_store_q[ep] && !ep_release[ep]) ||
             (ep_accept[ep] && (operation_q == LookaheadOp || operation_q == StoreOp));
-        ep_borrowed_done_next[ep] = ld_done_q[ep];
-        if (ep_accept[ep]) ep_borrowed_done_next[ep] = 1'b0;
-        if (ep_failed[ep]) ep_borrowed_done_next[ep] = 1'b1;
-        if (grant_install && grant_ep_q == EpBits'(ep) && !grant_twin)
-          ep_borrowed_done_next[ep] = 1'b1;
-        if (twin_install && twin_ep_q == EpBits'(ep))
-          ep_borrowed_done_next[ep] = 1'b1;
-        if (ep_borrowed_next[ep] && !ep_borrowed_done_next[ep] &&
-            !store_grant_head_next[ep] &&
-            !(twin_fill_next && twin_ep_next == EpBits'(ep)))
-          borrowed_younger_next = 1'b1;
         borrowed_count_next = borrowed_count_next + 4'(ep_borrowed_next[ep]);
       end
     end
@@ -2139,13 +2175,11 @@ module coherence_l1d #(
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      borrowed_younger_q <= 1'b0;
       borrowed_full_q <= (MaxBorrowedStores == 0);
       borrowed_any_q <= 1'b0;
       borrowed_load_wait_q <= 1'b0;
       rd_miss_waiting_q <= 1'b0;
     end else begin
-      borrowed_younger_q <= borrowed_younger_next;
       borrowed_full_q <= borrowed_full_next;
       borrowed_any_q <= MaxBorrowedStores >= 2 && |ep_borrowed_next[EpSlots-1:1];
       borrowed_load_wait_q <= rd_miss_waiting_next && |ep_borrowed_next[EpSlots-1:1];
@@ -2367,7 +2401,7 @@ module coherence_l1d #(
           p_grant_answer_slot : assert (!(ld_prefetch_q[grant_ep_q] && !grant_attached[slot]) &&
               grant_q.addr[ADDR_WIDTH-1:5] == ld_line_q[grant_ep_q]);
     end
-    // Read selection and the hit path's block check see only the four valid
+    // Read selection and the hit path's block check see only the valid
     // store records, not a cbo.zero twin still waiting for a record. While a
     // twin waits, no load or LR of either sector of its 64-byte block arrives
     // on the request port or enters the hit path: the store queue holds
@@ -2391,13 +2425,21 @@ module coherence_l1d #(
   // service through installation. The unbounded stream proof defines
   // STREAM_UNBOUNDED_PROOF to leave out the checks it does not close; the
   // stream BMCs check them to their depth.
+`ifndef STREAM_UNBOUNDED_PROOF
+  logic f_ep_distinct_ok;
+  always_comb begin
+    f_ep_distinct_ok = 1'b1;
+    for (int ep = 0; ep < MISSES; ep++)
+    for (int other = 0; other < MISSES; other++)
+    if (ep < other && live[ep] && live[other])
+      f_ep_distinct_ok &=
+          ((ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) != ld_line_q[other]);
+  end
+`endif
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst && Multi) begin
 `ifndef STREAM_UNBOUNDED_PROOF
-      for (int ep = 0; ep < MISSES; ep++)
-      for (int other = 0; other < MISSES; other++)
-      if (ep < other && live[ep] && live[other])
-        assert ((ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) != ld_line_q[other]);
+      p_bounded_ep_distinct : assert (f_ep_distinct_ok);
 `endif
       for (int ep = 0; ep < MISSES; ep++) begin
         if (live[ep] && ld_prefetch_q[ep]) begin
@@ -2555,6 +2597,93 @@ module coherence_l1d #(
 `endif
 `endif
 
+  // Track per-(read slot, store record) 18-bit sector matches in flip-flops
+  // updated at read allocation and store-record allocation, so store-buffer
+  // blocking reduces to a 2-LUT-level AND-OR over store_valid and leaves
+  // coherence_read_select with only the atomic holder and two write-back slots.
+  localparam int unsigned RdBlockBits = 18;
+  localparam int unsigned SbBlockGroups = (STORE_RECORDS + 2) / 3;
+  logic rd_store_alloc_en;
+  logic [ADDR_WIDTH-6:0] rd_store_alloc_sector;
+  logic [7:0][STORE_RECORDS-1:0] rd_store_match_q;
+  logic [7:0] rd_store_blocked;
+  assign rd_store_alloc_en =
+      (store_push && store_count < StoreCountBits'(STORE_RECORDS)) || store_twin_alloc;
+  assign rd_store_alloc_sector = store_twin_alloc ? store_twin_addr[ADDR_WIDTH-1:5] :
+      {i_address[ADDR_WIDTH-1:6], i_address[5] && !(ZERO_LINE && i_write_zero)};
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      rd_store_match_q <= '0;
+    end else begin
+      for (int r = 0; r < 8; r++) begin
+        for (int s = 0; s < STORE_RECORDS; s++) begin
+          if (!rd_valid_q[r]) begin
+            if (rd_store_alloc_en && store_next_alloc == StoreIdxBits'(s))
+              rd_store_match_q[r][s] <=
+                  i_address[5+:RdBlockBits] == rd_store_alloc_sector[0+:RdBlockBits];
+            else
+              rd_store_match_q[r][s] <=
+                  i_address[5+:RdBlockBits] == store_addr[s][5+:RdBlockBits];
+          end else if (rd_store_alloc_en && store_next_alloc == StoreIdxBits'(s)) begin
+            rd_store_match_q[r][s] <=
+                rd_addr_q[r][5+:RdBlockBits] == rd_store_alloc_sector[0+:RdBlockBits];
+          end
+        end
+      end
+    end
+  end
+  for (genvar read_slot = 0; read_slot < 8; read_slot++) begin : gen_rd_store_blocked
+    (* keep = "true" *) wire [SbBlockGroups-1:0] sb_parts;
+    for (genvar grp = 0; grp < SbBlockGroups; grp++) begin : gen_sb_grp
+      localparam int unsigned Base = 3 * grp;
+      wire [2:0] gm, gv;
+      for (genvar lane = 0; lane < 3; lane++) begin : gen_lane
+        if (Base + lane < STORE_RECORDS) begin : gen_live
+          assign gm[lane] = rd_store_match_q[read_slot][Base+lane];
+          assign gv[lane] = store_valid[Base+lane];
+        end else begin : gen_unused
+          assign gm[lane] = 1'b0;
+          assign gv[lane] = 1'b0;
+        end
+      end
+`ifdef FROST_XILINX_PRIMS
+      if (Base + 2 < STORE_RECORDS) begin : gen_lut6
+        (* dont_touch = "true" *) LUT6 #(.INIT(64'hfffff888f888f888)) u_sb_group (
+            .I0(gm[0]), .I1(gv[0]), .I2(gm[1]), .I3(gv[1]), .I4(gm[2]), .I5(gv[2]),
+            .O(sb_parts[grp])
+        );
+      end else if (Base + 1 < STORE_RECORDS) begin : gen_lut4
+        (* dont_touch = "true" *) LUT4 #(.INIT(16'hf888)) u_sb_group (
+            .I0(gm[0]), .I1(gv[0]), .I2(gm[1]), .I3(gv[1]), .O(sb_parts[grp])
+        );
+      end else begin : gen_lut2
+        (* dont_touch = "true" *) LUT2 #(.INIT(4'h8)) u_sb_group (
+            .I0(gm[0]), .I1(gv[0]), .O(sb_parts[grp])
+        );
+      end
+`else
+      assign sb_parts[grp] = |(gm & gv);
+`endif
+    end
+`ifdef FROST_XILINX_PRIMS
+    if (SbBlockGroups == 1) begin : gen_sb_or1
+      assign rd_store_blocked[read_slot] = sb_parts[0];
+    end else if (SbBlockGroups == 2) begin : gen_sb_or2
+      (* dont_touch = "true" *) LUT2 #(.INIT(4'he)) u_sb_any (
+          .I0(sb_parts[0]), .I1(sb_parts[1]), .O(rd_store_blocked[read_slot])
+      );
+    end else if (SbBlockGroups == 3) begin : gen_sb_or3
+      (* dont_touch = "true" *) LUT3 #(.INIT(8'hfe)) u_sb_any (
+          .I0(sb_parts[0]), .I1(sb_parts[1]), .I2(sb_parts[2]), .O(rd_store_blocked[read_slot])
+      );
+    end else begin : gen_sb_ormany
+      assign rd_store_blocked[read_slot] = |sb_parts;
+    end
+`else
+    assign rd_store_blocked[read_slot] = |sb_parts;
+`endif
+  end
+
   logic [8*ADDR_WIDTH-1:0] rd_addr_flat, rd_stored_addr_flat;
   logic [15:0] rd_kind_flat;
   logic [ADDR_WIDTH-1:0] rd_selected_addr;
@@ -2566,6 +2695,7 @@ module coherence_l1d #(
   end
   coherence_read_select #(
       .ADDR_WIDTH(ADDR_WIDTH),
+      .BLOCK_HOLDERS(1),
       .FORMAL_STANDALONE_ENV(1'b0)
   ) read_select (
       .i_clk(i_clk),
@@ -2578,10 +2708,11 @@ module coherence_l1d #(
       .i_write_addr(rd_write_payload[ReadPayloadWidth-ADDR_WIDTH+:ADDR_WIDTH]),
       .i_write_mask(rd_write_mask),
       .i_round_robin(rd_rr_q),
-      .i_block_valid(o_block_valid),
-      .i_block_addr(o_block_addr),
+      .i_block_valid(atomic_q),
+      .i_block_addr(atomic_addr_q),
       .i_wb_live(wb_live),
       .i_wb_addr(wb_addr),
+      .i_store_blocked(rd_store_blocked),
       .i_atomic_protected(i_atomic_protected),
       .i_owned(rd_owned | path_select_owned),
       .i_waiting(rd_waiting),
@@ -2612,7 +2743,7 @@ module coherence_l1d #(
   logic [7:0] merge_path_next;
   always_comb begin
     merge_blocked = 1'b0;
-    for (int holder = 0; holder < 4; holder++)
+    for (int holder = 0; holder < STORE_RECORDS; holder++)
       merge_blocked |= o_block_valid[holder] && lookup_addr_q[5+:MergeBlockBits] ==
           o_block_addr[holder][5+:MergeBlockBits];
     for (int slot = 0; slot < 2; slot++)
@@ -2691,7 +2822,7 @@ module coherence_l1d #(
     if (operation_q == StoreOp || operation_q == LookaheadOp) begin
       acquisition.opcode = (TwinLine && zero_acquire_q) ? coherence_pkg::GetMZero :
           coherence_pkg::GetM;
-      acquisition.mask   = store_mask[store_selected_q];
+      acquisition.mask   = store_read_mask;
     end else if (StreamEnabled && operation_q == PrefetchOp) begin
       acquisition.offset = '0;
     end else if (atomic_q && atomic_sc_q) begin
@@ -2709,7 +2840,7 @@ module coherence_l1d #(
   // A resident lookahead is only a scheduling hint; the head rechecks tags.
   always_comb begin
     look_owner_conflict = '0;
-    for (int slot = 0; slot < 4; slot++) begin
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
       for (int ep = 0; ep < MISSES; ep++)
       if (live[ep] &&
           (store_addr[slot][ADDR_WIDTH-1:5] ==
@@ -2731,7 +2862,7 @@ module coherence_l1d #(
   // the record's own lookup and acquisition; releases only clear it.
   always_comb begin
     zero_sibling_conflict = '0;
-    for (int slot = 0; slot < 4; slot++) begin
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
       for (int ep = 0; ep < MISSES; ep++)
       if (live[ep] && {store_addr[slot][ADDR_WIDTH-1:6], 1'b1} ==
           (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]))
@@ -2740,9 +2871,9 @@ module coherence_l1d #(
       if (wb_live[wb_slot] && wb_addr[wb_slot][ADDR_WIDTH-1:5] ==
           {store_addr[slot][ADDR_WIDTH-1:6], 1'b1})
         zero_sibling_conflict[slot] = 1'b1;
-      for (int older = 0; older < 4; older++)
-      if (store_valid[older] && 2'(2'(older) - store_head_index) <
-          2'(2'(slot) - store_head_index) &&
+      for (int older = 0; older < STORE_RECORDS; older++)
+      if (store_valid[older] && StoreIdxBits'(StoreIdxBits'(older) - store_head_index) <
+          StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) &&
           store_addr[older][ADDR_WIDTH-1:5] == {store_addr[slot][ADDR_WIDTH-1:6], 1'b1})
         zero_sibling_conflict[slot] = 1'b1;
     end
@@ -2758,20 +2889,23 @@ module coherence_l1d #(
   // record is the fully masked, unacquired upper record of its block, with the
   // upper sector free. With 32-byte lines, every fully masked record does.
   // The next record's upper flag names the selected record as the lower
-  // sector of the same block, and the head's flag is always clear: with four
-  // records, a youngest lower record whose twin still waits never pairs with
-  // an older head twin across the buffer, whatever that twin's block.
+  // sector of the same block, and the head's flag is always clear: when the
+  // buffer is full, a youngest lower record whose twin still waits never pairs
+  // with an older head twin across the buffer, whatever that twin's block.
   assign pair_acquire = FULL_LINE && HOME_LINE_BYTES == 64 &&
       !store_zero[store_selected_q] && !store_twin[store_selected_q] &&
       store_full[store_selected_q] && !store_addr[store_selected_q][5] &&
-      store_upper[2'(store_selected_q + 2'd1)] && store_full[2'(store_selected_q + 2'd1)] &&
-      !store_acquired[2'(store_selected_q + 2'd1)] && !store_zero[2'(store_selected_q + 2'd1)] &&
+      store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+      store_full[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+      !store_acquired[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+      !store_zero[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
       !zero_sibling_conflict_q[store_selected_q];
   assign zero_acquire = (store_zero[store_selected_q] &&
       (HOME_LINE_BYTES == 32 ||
        (HOME_LINE_BYTES == 64 && !store_twin[store_selected_q] &&
-        store_valid[2'(store_selected_q + 2'd1)] && store_twin[2'(store_selected_q + 2'd1)] &&
-        store_upper[2'(store_selected_q + 2'd1)] &&
+        store_valid[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+        store_twin[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+        store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
         !zero_sibling_conflict_q[store_selected_q]))) || pair_acquire ||
       (FULL_LINE && HOME_LINE_BYTES == 32 && store_full[store_selected_q]);
   always_ff @(posedge i_clk) begin
@@ -2801,10 +2935,10 @@ module coherence_l1d #(
       look_snapshot_valid_q <= !store_pop && !(active && eviction_update && update_ready) &&
           !(store_push && !(FULL_LINE && store_combined)) &&
           !(HOME_LINE_BYTES != 64 && store_twin_alloc);
-      for (int slot = 0; slot < 4; slot++) begin
+      for (int slot = 0; slot < STORE_RECORDS; slot++) begin
         look_other_row_q[slot] <= store_addr[slot][ADDR_WIDTH-1:HomeOffset] !=
             pending_addr_q[ADDR_WIDTH-1:HomeOffset];
-        for (int older = 0; older < 4; older++)
+        for (int older = 0; older < STORE_RECORDS; older++)
           look_pair_conflict_q[slot][older] <=
               store_addr[slot][ADDR_WIDTH-1:5] == store_addr[older][ADDR_WIDTH-1:5] ||
               ((HomeSets == 1 || l2_set(store_addr[slot]) == l2_set(store_addr[older])) &&
@@ -2814,69 +2948,76 @@ module coherence_l1d #(
     end
   end
   always_comb begin
-    borrowed_live = borrowed_younger_q || borrowed_full_q;
+    borrowed_live = borrowed_full_q;
     look_blocked = store_acquired | store_checked_q | ~store_valid | look_owner_conflict_q;
     // With 64-byte home lines, a twin installs at the head, and a
     // lower zero record looks ahead only with GetMZero: with its own twin and
     // its upper sector free. Its twin is the next record and that record's
-    // upper flag names it as its lower record: with four records, the next
-    // index after a youngest lower record whose twin still waits is the head,
-    // whose flag is clear.
+    // upper flag names it as its lower record: when the buffer is full, the
+    // next index after a youngest lower record whose twin still waits is the
+    // head, whose flag is clear.
     if (HOME_LINE_BYTES == 64)
-      for (int slot = 0; slot < 4; slot++)
+      for (int slot = 0; slot < STORE_RECORDS; slot++)
       if (store_twin[slot] || (store_zero[slot] && (zero_sibling_conflict_q[slot] ||
-          !(store_valid[2'(2'(slot) + 2'd1)] && store_twin[2'(2'(slot) + 2'd1)] &&
-            store_upper[2'(2'(slot) + 2'd1)]))))
+          !(store_valid[(slot + 1) % STORE_RECORDS] &&
+            store_twin[(slot + 1) % STORE_RECORDS] &&
+            store_upper[(slot + 1) % STORE_RECORDS]))))
         look_blocked[slot] = 1'b1;
     // A gathering record, and a full lower record whose upper record is still
     // gathering, wait; so does the upper record of an unacquired full lower
     // record, which may acquire both sectors.
     if (FULL_LINE)
-      for (int slot = 0; slot < 4; slot++) begin
-        if (gather_open && 2'(2'(slot) - store_head_index) == 2'(store_count - 3'd1) &&
+      for (int slot = 0; slot < STORE_RECORDS; slot++) begin
+        if (gather_open &&
+            StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) ==
+            StoreIdxBits'(store_count - StoreCountBits'(1)) &&
             gather_grow[slot]) look_blocked[slot] = 1'b1;
         // The upper record can still take combining writes while the pair window
-        // is open, even between back-to-back store claims at four records.
+        // is open, even between back-to-back store claims at full occupancy.
         if (pair_open &&
-            2'(2'(slot) - store_head_index) == 2'(store_count - 3'd2) &&
+            StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) ==
+            StoreIdxBits'(store_count - StoreCountBits'(2)) &&
             gather_pair_wait[slot]) look_blocked[slot] = 1'b1;
         if (HOME_LINE_BYTES == 64 && store_upper[slot] &&
-            store_full[2'(2'(slot) - 2'd1)] && !store_zero[2'(2'(slot) - 2'd1)] &&
-            !store_acquired[2'(2'(slot) - 2'd1)]) look_blocked[slot] = 1'b1;
+            store_full[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+            !store_zero[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+            !store_acquired[(slot + STORE_RECORDS - 1) % STORE_RECORDS])
+          look_blocked[slot] = 1'b1;
       end
     if (!look_snapshot_valid_q) look_blocked = '1;
-    for (int slot = 0; slot < 4; slot++) begin
-      for (int older = 0; older < 4; older++)
-      if (store_valid[older] && 2'(2'(older) - store_head_index) <
-          2'(2'(slot) - store_head_index) && look_pair_conflict_q[slot][older])
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
+      for (int older = 0; older < STORE_RECORDS; older++)
+      if (store_valid[older] && StoreIdxBits'(StoreIdxBits'(older) - store_head_index) <
+          StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) &&
+          look_pair_conflict_q[slot][older])
         look_blocked[slot] = 1'b1;
     end
     look_found = 1'b0;
     look_index = '0;
-    // Give a gathering independent block a chance to use the borrowed
-    // endpoint before lending it to another sector of the head's block.
+    // Let a gathering independent block borrow before a head-block sibling.
     look_other_gathering = 1'b0;
-    for (int age = 3; age >= 1; age--)
-    if (store_valid[2'(store_head_index+2'(age))] &&
-        look_other_row_q[2'(store_head_index+2'(age))] &&
-        !store_acquired[2'(store_head_index+2'(age))] &&
-        !store_checked_q[2'(store_head_index+2'(age))] &&
-        !look_owner_conflict_q[2'(store_head_index+2'(age))] &&
+    for (int age = STORE_RECORDS - 1; age >= 1; age--)
+    if (store_valid[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
+        look_other_row_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
+        !store_acquired[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
+        !store_checked_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
+        !look_owner_conflict_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
         ((gather_open && age == int'(store_count) - 1 &&
-          gather_grow[2'(store_head_index+2'(age))]) ||
+          gather_grow[StoreIdxBits'(store_head_index+StoreIdxBits'(age))]) ||
          (pair_open && age == int'(store_count) - 2 &&
-          gather_pair_wait[2'(store_head_index+2'(age))])))
+          gather_pair_wait[StoreIdxBits'(store_head_index+StoreIdxBits'(age))])))
       look_other_gathering = 1'b1;
-    for (int age = 3; age >= 1; age--)
-    if (!look_other_gathering && !look_blocked[2'(store_head_index+2'(age))]) begin
+    for (int age = STORE_RECORDS - 1; age >= 1; age--)
+    if (!look_other_gathering &&
+        !look_blocked[StoreIdxBits'(store_head_index+StoreIdxBits'(age))]) begin
       look_found = 1'b1;
-      look_index = 2'(store_head_index + 2'(age));
+      look_index = StoreIdxBits'(store_head_index + StoreIdxBits'(age));
     end
-    for (int age = 3; age >= 1; age--)
-    if (!look_blocked[2'(store_head_index+2'(age))] &&
-        look_other_row_q[2'(store_head_index+2'(age))]) begin
+    for (int age = STORE_RECORDS - 1; age >= 1; age--)
+    if (!look_blocked[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
+        look_other_row_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))]) begin
       look_found = 1'b1;
-      look_index = 2'(store_head_index + 2'(age));
+      look_index = StoreIdxBits'(store_head_index + StoreIdxBits'(age));
     end
   end
   assign look_available = MISSES >= 3 && look_valid_q && !borrowed_live &&
@@ -2893,32 +3034,38 @@ module coherence_l1d #(
   // decision naming it by the twin's block address and by its index (the
   // next record is not the head). The same-block head case also needs the
   // registered sibling conflict. The full-line rules are copied unchanged.
-  logic [3:0] f_index_blocked, f_address_blocked;
+  logic [STORE_RECORDS-1:0] f_index_blocked, f_address_blocked;
   always_comb begin
     f_index_blocked = store_acquired | store_checked_q | ~store_valid | look_owner_conflict_q;
     f_address_blocked = f_index_blocked;
     if (HOME_LINE_BYTES == 64)
-      for (int slot = 0; slot < 4; slot++) begin
+      for (int slot = 0; slot < STORE_RECORDS; slot++) begin
         if (store_twin[slot] || (store_zero[slot] && (zero_sibling_conflict_q[slot] ||
-            !(store_valid[2'(2'(slot) + 2'd1)] && store_twin[2'(2'(slot) + 2'd1)] &&
-              2'(2'(slot) + 2'd1) != store_head_index))))
+            !(store_valid[(slot + 1) % STORE_RECORDS] &&
+              store_twin[(slot + 1) % STORE_RECORDS] &&
+              StoreIdxBits'((slot + 1) % STORE_RECORDS) != store_head_index))))
           f_index_blocked[slot] = 1'b1;
         if (store_twin[slot] || (store_zero[slot] && (zero_sibling_conflict_q[slot] ||
-            !(store_valid[2'(2'(slot) + 2'd1)] && store_twin[2'(2'(slot) + 2'd1)] &&
-              store_addr[2'(2'(slot) + 2'd1)][ADDR_WIDTH-1:6] ==
+            !(store_valid[(slot + 1) % STORE_RECORDS] &&
+              store_twin[(slot + 1) % STORE_RECORDS] &&
+              store_addr[(slot + 1) % STORE_RECORDS][ADDR_WIDTH-1:6] ==
                   store_addr[slot][ADDR_WIDTH-1:6]))))
           f_address_blocked[slot] = 1'b1;
       end
     if (FULL_LINE)
-      for (int slot = 0; slot < 4; slot++)
-      if ((gather_open && 2'(2'(slot) - store_head_index) == 2'(store_count - 3'd1) &&
+      for (int slot = 0; slot < STORE_RECORDS; slot++)
+      if ((gather_open &&
+           StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) ==
+           StoreIdxBits'(store_count - StoreCountBits'(1)) &&
            gather_grow[slot]) ||
           (pair_open &&
-           2'(2'(slot) - store_head_index) == 2'(store_count - 3'd2) &&
+           StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) ==
+           StoreIdxBits'(store_count - StoreCountBits'(2)) &&
            gather_pair_wait[slot]) ||
           (HOME_LINE_BYTES == 64 && store_upper[slot] &&
-           store_full[2'(2'(slot) - 2'd1)] && !store_zero[2'(2'(slot) - 2'd1)] &&
-           !store_acquired[2'(2'(slot) - 2'd1)])) begin
+           store_full[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+           !store_zero[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+           !store_acquired[(slot + STORE_RECORDS - 1) % STORE_RECORDS])) begin
         f_index_blocked[slot] = 1'b1;
         f_address_blocked[slot] = 1'b1;
       end
@@ -2926,10 +3073,11 @@ module coherence_l1d #(
       f_index_blocked = '1;
       f_address_blocked = '1;
     end
-    for (int slot = 0; slot < 4; slot++)
-      for (int older = 0; older < 4; older++)
-      if (store_valid[older] && 2'(2'(older) - store_head_index) <
-          2'(2'(slot) - store_head_index) && look_pair_conflict_q[slot][older]) begin
+    for (int slot = 0; slot < STORE_RECORDS; slot++)
+      for (int older = 0; older < STORE_RECORDS; older++)
+      if (store_valid[older] && StoreIdxBits'(StoreIdxBits'(older) - store_head_index) <
+          StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) &&
+          look_pair_conflict_q[slot][older]) begin
         f_index_blocked[slot] = 1'b1;
         f_address_blocked[slot] = 1'b1;
       end
@@ -2940,15 +3088,17 @@ module coherence_l1d #(
   assign f_index_acquire = (store_zero[store_selected_q] &&
       (HOME_LINE_BYTES == 32 ||
        (HOME_LINE_BYTES == 64 && !store_twin[store_selected_q] &&
-        store_valid[2'(store_selected_q + 2'd1)] && store_twin[2'(store_selected_q + 2'd1)] &&
-        2'(store_selected_q + 2'd1) != store_head_index &&
+        store_valid[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+        store_twin[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+        StoreIdxBits'(store_selected_q + StoreIdxBits'(1)) != store_head_index &&
         !zero_sibling_conflict_q[store_selected_q]))) || pair_acquire ||
       (FULL_LINE && HOME_LINE_BYTES == 32 && store_full[store_selected_q]);
   assign f_address_acquire = (store_zero[store_selected_q] &&
       (HOME_LINE_BYTES == 32 ||
        (HOME_LINE_BYTES == 64 && !store_twin[store_selected_q] &&
-        store_valid[2'(store_selected_q + 2'd1)] && store_twin[2'(store_selected_q + 2'd1)] &&
-        store_addr[2'(store_selected_q + 2'd1)][ADDR_WIDTH-1:6] ==
+        store_valid[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+        store_twin[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+        store_addr[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))][ADDR_WIDTH-1:6] ==
             store_addr[store_selected_q][ADDR_WIDTH-1:6] &&
         !zero_sibling_conflict_q[store_selected_q]))) || pair_acquire ||
       (FULL_LINE && HOME_LINE_BYTES == 32 && store_full[store_selected_q]);
@@ -2956,24 +3106,30 @@ module coherence_l1d #(
   // under its interface contract (f_upper_ok, f_twin_ok and the sampled
   // older-record conflict). A twin's predecessor is a lower zero record for a
   // zero twin and an acquired full record for a data twin.
-  logic [3:0] f_index_upper_line, f_index_twin_pair, f_index_head_conflict;
+  logic [STORE_RECORDS-1:0] f_index_upper_line, f_index_twin_pair, f_index_head_conflict;
   always_comb
-    for (int slot = 0; slot < 4; slot++) begin
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
       f_index_upper_line[slot] = !store_upper[slot] ||
-          (store_valid[slot] && 2'(slot) != store_head_index &&
-           store_valid[2'(2'(slot) - 2'd1)] && !store_addr[2'(2'(slot) - 2'd1)][5] &&
+          (store_valid[slot] && StoreIdxBits'(slot) != store_head_index &&
+           store_valid[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+           !store_addr[(slot + STORE_RECORDS - 1) % STORE_RECORDS][5] &&
            store_addr[slot][5] &&
-           store_addr[2'(2'(slot) - 2'd1)][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
+           store_addr[(slot + STORE_RECORDS - 1) % STORE_RECORDS][ADDR_WIDTH-1:6] ==
+               store_addr[slot][ADDR_WIDTH-1:6]);
       f_index_twin_pair[slot] = !(store_valid[slot] && store_twin[slot] &&
-          2'(slot) != store_head_index) ||
-          (store_valid[2'(2'(slot) - 2'd1)] && !store_twin[2'(2'(slot) - 2'd1)] &&
+          StoreIdxBits'(slot) != store_head_index) ||
+          (store_valid[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+           !store_twin[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
            store_upper[slot] &&
-           store_addr[2'(2'(slot) - 2'd1)][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6] &&
-           (store_zero[slot] ? store_zero[2'(2'(slot) - 2'd1)] :
-            !store_zero[2'(2'(slot) - 2'd1)] && store_full[2'(2'(slot) - 2'd1)] &&
-            store_acquired[2'(2'(slot) - 2'd1)]));
+           store_addr[(slot + STORE_RECORDS - 1) % STORE_RECORDS][ADDR_WIDTH-1:6] ==
+               store_addr[slot][ADDR_WIDTH-1:6] &&
+           (store_zero[slot] ? store_zero[(slot + STORE_RECORDS - 1) % STORE_RECORDS] :
+            !store_zero[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+            store_full[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
+            store_acquired[(slot + STORE_RECORDS - 1) % STORE_RECORDS]));
       f_index_head_conflict[slot] = !(look_snapshot_valid_q && store_valid[slot] &&
-          store_zero[slot] && !store_twin[slot] && 2'(2'(slot) + 2'd1) == store_head_index &&
+          store_zero[slot] && !store_twin[slot] &&
+          StoreIdxBits'((slot + 1) % STORE_RECORDS) == store_head_index &&
           store_valid[store_head_index] && store_twin[store_head_index] &&
           store_addr[store_head_index][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]) ||
           zero_sibling_conflict_q[slot];
@@ -2989,7 +3145,10 @@ module coherence_l1d #(
       p_zero_index_head_conflict : assert (&f_index_head_conflict);
     end
 `endif
-  assign look_ready = look_available && !(read_waiting_q && store_read_turn_q);
+  // While a borrowed store is live, a waiting demand read also keeps further
+  // look-ahead off the controller.
+  assign look_ready = look_available &&
+      !(read_waiting_q && (store_read_turn_q || borrowed_any_q));
   assign look_retry = look_read_turn_q && rd_load_miss &&
       (!array_hit || array_state != coherence_pkg::Modified);
   assign read_yield_look = active && phase_q == LookupWait && array_valid &&
@@ -3014,8 +3173,8 @@ module coherence_l1d #(
           look_priority_index_q == store_head_index || store_acquired[look_priority_index_q] ||
           store_checked_q[look_priority_index_q] || i_sc_valid || i_maint_valid ||
           amo_waiting || load_block)) look_priority_q <= 1'b0;
-      for (int slot = 0; slot < 4; slot++)
-        if (!store_valid[slot] || (store_pop && store_head_index == 2'(slot)))
+      for (int slot = 0; slot < STORE_RECORDS; slot++)
+        if (!store_valid[slot] || (store_pop && store_head_index == StoreIdxBits'(slot)))
           store_checked_q[slot] <= 1'b0;
       if (active && phase_q == LookupWait && array_valid && operation_q == LookaheadOp) begin
         if (!look_retry) store_checked_q[store_selected_q] <= 1'b1;
@@ -3039,6 +3198,8 @@ module coherence_l1d #(
   // Read demand is registered before store selection and continuation.
   // A continuation uses a resident tail and a comparison from the preceding
   // cycle. Freeze and probe service cannot run beside a StoreOp update.
+  // Attached-load grant service answers at least one waiting ordinary load.
+  assign grant_attached_service = grant_service && (|grant_attached);
   assign store_grant_head_waiting = |(ep_grant_valid & ep_store & store_grant_head_q);
   always_comb begin
     grant_store_turn_next = grant_store_turn_q;
@@ -3078,7 +3239,8 @@ module coherence_l1d #(
     end
   end
   assign store_continue = tail_q && tail_checked_q && !tail_wb_blocked_q &&
-      !(store_read_turn_q && read_waiting_q) && !(store_twin_pending && store_count == 3'd2) &&
+      !(store_read_turn_q && read_waiting_q) &&
+      !(store_twin_pending && store_count == StoreCountBits'(2)) &&
       !i_p_valid && !probe_valid_q && !o_r_valid && !grant_valid &&
       !store_acquired[store_next_index] && !gather_hold_next;
   assign array_skip_data = active && phase_q == Lookup &&
@@ -3274,31 +3436,30 @@ module coherence_l1d #(
       default: capture_array_read = 1'b1;
     endcase
   end
+  wire capture_array_base = active && phase_q == LookupWait && array_valid &&
+      capture_array_read && !shadow_q && selected_kind_q != ReadAMO && array_hit;
   for (genvar slot = 0; slot < 8; slot++) begin : gen_read_capture
-    logic grant_capture, array_capture, local_capture, path_capture, fail_capture;
-    logic controller_capture, capture_valid;
-    (* keep = "true" *) logic [3:0] capture_select;
-    logic [63:0] capture_data, capture_next;
-    // UpdateWait cannot offer an update. The array's idle output then
-    // gives the same answer as lookup readiness for this read capture.
+    logic grant_capture, array_capture, local_capture, path_capture, fail_capture, early_valid;
+    (* keep = "true" *) logic [1:0] array_capture_half;
+    logic [63:0] early_data, array_word, capture_next;
     assign grant_capture = grant_answer_slots[slot] ||
         (install_read && acquisition_read_q == 3'(slot));
-    assign array_capture = active && phase_q == LookupWait && array_valid &&
-        capture_array_read && !(shadow_q && shadow_path_hit) && selected_kind_q != ReadAMO &&
-        array_hit && ((selected_read_q == 3'(slot) && !shadow_q) || merge_hit_slots[slot]);
+    assign array_capture = capture_array_base && (selected_read_q == 3'(slot) ||
+        (operation_q == ReadOp && selected_kind_q == ReadLoad && !merge_blocked_q &&
+         merge_slot[slot]));
+    assign array_capture_half = {2{array_capture}};
     assign local_capture = active && phase_q == LocalReadReady && atomic_read_q == 3'(slot);
-    assign controller_capture = grant_capture || array_capture || local_capture;
     assign path_capture = s4_valid_q && s4_slot_q == 3'(slot);
     assign fail_capture = fail_clear_q && fail_clear_slot_q == 3'(slot);
-    assign capture_valid = controller_capture || path_capture || fail_capture;
-    assign capture_select = {local_capture, array_capture, grant_capture,
-        path_capture && !controller_capture};
-    assign capture_data =
-        ({64{capture_select[0]}} & path_data) |
-        ({64{capture_select[1]}} & grant_q.data[64*rd_addr_q[slot][4:3]+:64]) |
-        ({64{capture_select[2]}} & array_data[64*rd_addr_q[slot][4:3]+:64]) |
-        ({64{capture_select[3]}} & image_q[64*atomic_addr_q[4:3]+:64]);
-    assign capture_next = capture_valid ? capture_data : rd_data_q[slot];
+    assign early_valid = grant_capture || local_capture || path_capture || fail_capture;
+    assign early_data = local_capture ? image_q[64*atomic_addr_q[4:3]+:64] :
+        grant_capture ? grant_q.data[64*rd_addr_q[slot][4:3]+:64] :
+        path_capture ? path_data : 64'd0;
+    assign array_word = array_data[64*rd_addr_q[slot][4:3]+:64];
+    assign capture_next[31:0] = array_capture_half[0] ? array_word[31:0] :
+        (early_valid ? early_data[31:0] : rd_data_q[slot][31:0]);
+    assign capture_next[63:32] = array_capture_half[1] ? array_word[63:32] :
+        (early_valid ? early_data[63:32] : rd_data_q[slot][63:32]);
 `ifdef STORE_BANK_PROOF
     assign f_array_capture[slot] = array_capture;
     assign f_local_capture[slot] = local_capture;
@@ -3384,10 +3545,9 @@ module coherence_l1d #(
   always_comb begin
     // A retained offer can outlive the lower zero write. Its upper sector
     // is excluded before the store buffer allocates the twin's record.
-    path_blocked = store_twin_pending && path_addr_q[5+:18] == store_twin_addr[5+:18];
-    for (int holder = 0; holder < 4; holder++)
-      path_blocked |= o_block_valid[holder] &&
-          path_addr_q[5+:18] == o_block_addr[holder][5+:18];
+    path_blocked = (store_twin_pending && path_addr_q[5+:18] == store_twin_addr[5+:18]) ||
+        rd_store_blocked[path_id_q] ||
+        (atomic_q && path_addr_q[5+:18] == atomic_addr_q[5+:18]);
     for (int slot = 0; slot < 2; slot++)
       path_blocked |= wb_live[slot] && path_addr_q[5+:18] == wb_addr[slot][5+:18];
   end
@@ -3449,33 +3609,35 @@ module coherence_l1d #(
   assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
   // Defer early shadow lookups for an offered load and its stage-2 tag check
-  // when all four store records are occupied, a store-miss stream is active
-  // (registered in store_stream_q), or a buffered store is known to miss while
-  // hit-path confidence is high; dropped offers and hit-port misses stay
-  // queued for ordinary selection. Otherwise, selection can overlap an early
-  // shadow lookup. Mirror store-count occupancy into dedicated 1-bit flops so
-  // read selection stays off store_buffer's high-fanout counter net and
-  // endpoint cones.
-  logic [2:0] path_store_count_next;
+  // when at least four store records are occupied, a store-miss stream is
+  // active (registered in store_stream_q), or a buffered store is known to
+  // miss while hit-path confidence is high; dropped offers and hit-port misses
+  // stay queued for ordinary selection. Otherwise, selection can overlap an
+  // early shadow lookup. Mirror store-count occupancy into dedicated 1-bit
+  // flops so read selection stays off store_buffer's high-fanout counter net
+  // and endpoint cones.
+  logic [StoreCountBits-1:0] path_store_count_next;
   (* keep = "true" *) logic path_store_nonzero_q;
   (* keep = "true" *) logic path_store_four_q;
   (* keep = "true" *) logic path_store_defer;
-  assign path_store_count_next =
-      store_count + 3'((store_push && !store_combined) || store_twin_alloc) - 3'(store_pop);
+  assign path_store_count_next = store_count +
+      StoreCountBits'((store_push && !store_combined) || store_twin_alloc) -
+      StoreCountBits'(store_pop);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       path_store_nonzero_q <= 1'b0;
       path_store_four_q    <= 1'b0;
     end else begin
-      path_store_nonzero_q <= path_store_count_next != 3'd0;
-      path_store_four_q    <= path_store_count_next == 3'd4;
+      path_store_nonzero_q <= path_store_count_next != '0;
+      path_store_four_q    <= path_store_count_next >= StoreCountBits'(4);
     end
   end
 `ifdef FROST_SIM_ASSERTIONS
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst)
       p_path_store_occ_mirror :
-      assert (path_store_nonzero_q == pending_q && path_store_four_q == (store_count == 3'd4));
+      assert (path_store_nonzero_q == pending_q &&
+          path_store_four_q == (store_count >= StoreCountBits'(4)));
 `endif
   // Track recent hit-path misses during pending store misses so deferral
   // pauses early shadow lookups while hits continue and releases them after
@@ -3944,9 +4106,10 @@ module coherence_l1d #(
   always_ff @(posedge i_clk) begin
     if (phase_q == Idle) begin
       lookup_addr_q <= store_head_ready ? lookup_head_addr : lookup_other_addr;
+      lookup_stream_q <= hint_stream_q;
       selected_read_q <= rd_pick;
       grant_q <= grant;
-      grant_ep_q <= grant_pick;
+      grant_ep_q <= grant_pick; grant_store_q <= grant_is_store;
       grant_prefetch_q <= StreamEnabled && ld_prefetch_q[grant_pick];
     end else if (phase_q == UpdateWait && operation_q == StoreOp) lookup_addr_q <= tail_addr;
   end
@@ -3969,7 +4132,7 @@ module coherence_l1d #(
   always_comb begin
     f_lookup_head_ready = pending_q && !look_priority_q && !store_acquired[store_head_index] &&
         !gather_hold_head && !pending_blocked && !(store_read_turn_q && read_waiting_q) &&
-        !(store_twin_pending && store_count == 3'd1) && !twin_owed &&
+        !(store_twin_pending && store_count == StoreCountBits'(1)) && !twin_owed &&
         (!pending_miss_q || ((!request_live || (MaxBorrowedStores >= 2 && done_q &&
           load_ep_free && !borrowed_full_q && !load_block &&
           !(look_read_turn_q && rd_miss_waiting_q) && !ep0_store_conflict_q)) &&
@@ -4244,7 +4407,7 @@ module coherence_l1d #(
       o_cut_release <= 1'b0;
       if (i_sc_commit) sc_committed_q <= 1'b1;
       // A cbo.zero twin allocates on a cycle without a write.
-      if (!atomic_q && store_twin_alloc && store_twin_index == 2'd0)
+      if (!atomic_q && store_twin_alloc && store_twin_index == '0)
         block_zero_addr_q <= store_twin_addr;
       if (active && phase_q == UpdateWait && update_ready &&
           ((operation_q == GrantOp && grant_ep_q == '0 && !grant_twin) ||
@@ -4860,7 +5023,9 @@ module coherence_l1d #(
       // applied last so the late push and combining terms select only the
       // final value (see block_zero_late).
       if (block_zero_late && store_push && store_zero_alloc)
-        block_zero_addr_q <= {i_address[ADDR_WIDTH-1:5], 5'b0};
+        block_zero_addr_q <= {
+            i_address[ADDR_WIDTH-1:6], i_address[5] && !(ZERO_LINE && i_write_zero), 5'b0
+        };
     end
   end
 `undef FROST_L1D_PHASE_NEXT
@@ -4978,8 +5143,44 @@ module coherence_l1d #(
              rd_miss_next, rd_ready_next, rd_error_next} ==
         {reference_valid_next, reference_miss_next, reference_ready_next, reference_error_next});
   end
-  logic f_path_slots_ok, f_path_other;
+  logic f_path_slots_ok, f_path_other, f_rd_store_match_ok;
+`ifndef STREAM_UNBOUNDED_PROOF
+  logic f_store_ep_ok, f_store_acquire_ep_ok, f_store_acquire_older_ok;
   always_comb begin
+    f_store_ep_ok = 1'b1;
+    for (int slot = 0; slot < STORE_RECORDS; slot++)
+    if (store_valid[slot] && store_acquired[slot]) begin
+      f_store_ep_ok &= (live[store_ep[slot]] && ep_store[store_ep[slot]]);
+      f_store_ep_ok &= (store_addr[slot][ADDR_WIDTH-1:5] ==
+          (store_ep[slot] == '0 ? acquisition_q.addr[ADDR_WIDTH-1:5] :
+           ld_line_q[store_ep[slot]]));
+    end
+    f_store_acquire_ep_ok = 1'b1;
+    for (int ep = 0; ep < MISSES; ep++)
+    if (live[ep])
+      f_store_acquire_ep_ok &= (lookup_addr_q[ADDR_WIDTH-1:5] !=
+          (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]));
+    f_store_acquire_older_ok = 1'b1;
+    for (int age = 0; age < STORE_RECORDS; age++)
+    if (StoreIdxBits'(store_head_index + StoreIdxBits'(age)) == store_selected_q)
+      for (int older = 0; older < age; older++) begin
+        f_store_acquire_older_ok &= (lookup_addr_q[ADDR_WIDTH-1:5] !=
+            store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))][ADDR_WIDTH-1:5]);
+        f_store_acquire_older_ok &= (lookup_addr_q[ADDR_WIDTH-1:HomeOffset] ==
+            store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))]
+            [ADDR_WIDTH-1:HomeOffset] ||
+            (HomeSets > 1 && l2_set(lookup_addr_q) !=
+             l2_set(store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))])));
+      end
+  end
+`endif
+  always_comb begin
+    f_rd_store_match_ok = 1'b1;
+    for (int r = 0; r < 8; r++)
+      if (rd_valid_q[r])
+        for (int s = 0; s < STORE_RECORDS; s++)
+          f_rd_store_match_ok &= (rd_store_match_q[r][s] ==
+              (rd_addr_q[r][5+:RdBlockBits] == store_addr[s][5+:RdBlockBits]));
     f_path_slots_ok = 1'b1;
     if (s2_valid_q && !(rd_valid_q[s2_slot_q] && !rd_ready_q[s2_slot_q] &&
         rd_kind_q[s2_slot_q] == ReadLoad)) f_path_slots_ok = 1'b0;
@@ -4998,23 +5199,11 @@ module coherence_l1d #(
         grant_answer_slots[s4_slot_q] || merge_hit_slots[s4_slot_q] ||
         merge_attach_slots[s4_slot_q];
   end
-`ifndef SYNTHESIS
-  logic [EpSlots-1:0] borrowed_younger_ref;
-  always_comb begin
-    borrowed_younger_ref = '0;
-    for (int ep = 1; ep < MISSES; ep++)
-      borrowed_younger_ref[ep] = live[ep] && ep_store[ep] && !ld_done_q[ep] &&
-          !store_grant_head_q[ep] && !(twin_owed && twin_ep_q == EpBits'(ep));
-  end
-`endif
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
-      p_store_endpoint_limit : assert ($countones(live & ep_store) <= (1 + MaxBorrowedStores) &&
-          $countones(live & ep_store & ~{ld_done_q[EpSlots-1:1], done_q}) <= 2);
+      p_store_endpoint_limit : assert ($countones(live & ep_store) <= (1 + MaxBorrowedStores));
       p_borrowed_store_limit : assert (
           $countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) <= MaxBorrowedStores &&
-          $countones(borrowed_younger_ref) <= 1 &&
-          borrowed_younger_q == (|borrowed_younger_ref) &&
           borrowed_full_q == ((MaxBorrowedStores == 0) ||
               ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= MaxBorrowedStores)) &&
           borrowed_any_q == (MaxBorrowedStores >= 2 &&
@@ -5032,30 +5221,13 @@ module coherence_l1d #(
         p_store_grant_head : assert (store_acquired[store_head_index] &&
             store_ep[store_head_index] == grant_pick && grant.addr == pending_addr_q);
 `ifndef STREAM_UNBOUNDED_PROOF
-      for (int slot = 0; slot < 4; slot++)
-      if (store_valid[slot] && store_acquired[slot]) begin
-        assert (live[store_ep[slot]] && ep_store[store_ep[slot]]);
-        assert (store_addr[slot][ADDR_WIDTH-1:5] ==
-            (store_ep[slot] == '0 ? acquisition_q.addr[ADDR_WIDTH-1:5] :
-             ld_line_q[store_ep[slot]]));
-      end
+      p_bounded_store_ep : assert (f_store_ep_ok);
 `endif
       if (store_acquire) begin
         p_store_acquire_once : assert (!store_acquired[store_selected_q]);
 `ifndef STREAM_UNBOUNDED_PROOF
-        for (int ep = 0; ep < MISSES; ep++)
-        if (live[ep]) assert (lookup_addr_q[ADDR_WIDTH-1:5] !=
-            (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]));
-        for (int age = 0; age < 4; age++)
-        if (2'(store_head_index+2'(age)) == store_selected_q)
-          for (int older = 0; older < age; older++) begin
-            assert (lookup_addr_q[ADDR_WIDTH-1:5] !=
-                store_addr[2'(store_head_index+2'(older))][ADDR_WIDTH-1:5]);
-            assert (lookup_addr_q[ADDR_WIDTH-1:HomeOffset] ==
-                store_addr[2'(store_head_index+2'(older))][ADDR_WIDTH-1:HomeOffset] ||
-                (HomeSets > 1 && l2_set(lookup_addr_q) !=
-                 l2_set(store_addr[2'(store_head_index+2'(older))])));
-          end
+        p_bounded_store_acquire_ep : assert (f_store_acquire_ep_ok);
+        p_bounded_store_acquire_older : assert (f_store_acquire_older_ok);
 `endif
       end
     end
@@ -5201,6 +5373,7 @@ module coherence_l1d #(
       if (store_pop) p_bounded_store_pop_pending : assert (pending_q && !probe_valid_q);
       if (tail_q) assert (pending_q);
       p_bounded_pending_atomic : assert (!(pending_q && atomic_q));
+      p_bounded_rd_store_match : assert (f_rd_store_match_ok);
       if ((i_sc_valid && o_sc_ready) || phase_q == LocalCheck)
         p_atomic_store_exclusive : assert (!store_push);
       if (atomic_q && atomic_local_q) begin
@@ -5218,10 +5391,10 @@ module coherence_l1d #(
           assert (i_write_tag == atomic_tag_q);
           if (i_write_sc) assert (sc_committed_q);
         end else begin
-          // A write at four records combines into the youngest one, under the
+          // A write at capacity combines into the youngest record, under the
           // store queue's same-sector claim.
           p_bounded_store_launch : assert (active && !atomic_q &&
-              (store_count < 4 || (FULL_LINE && store_combined)));
+              (store_count < StoreCountBits'(STORE_RECORDS) || (FULL_LINE && store_combined)));
           assert (o_store_ready || store_launch_ready_q);
         end
       end
@@ -5303,35 +5476,38 @@ module coherence_l1d #(
   // 64-byte block: both are valid and the flagged record is not the head. The
   // GetMZero and look-ahead twin tests rely on it in place of an address
   // comparison; the store buffer's own proof shows it under its interface.
-  logic [3:0] f_upper_record_ok;
+  logic [STORE_RECORDS-1:0] f_upper_record_ok;
   always_comb
-    for (int holder = 0; holder < 4; holder++)
+    for (int holder = 0; holder < STORE_RECORDS; holder++)
       f_upper_record_ok[holder] = !store_upper[holder] ||
-          (store_valid[holder] && 2'(holder) != store_head_index &&
-           store_valid[2'(2'(holder) - 2'd1)] && !store_addr[2'(2'(holder) - 2'd1)][5] &&
-           store_addr[holder][5] && store_addr[2'(2'(holder) - 2'd1)][ADDR_WIDTH-1:6] ==
+          (store_valid[holder] && StoreIdxBits'(holder) != store_head_index &&
+           store_valid[(holder + STORE_RECORDS - 1) % STORE_RECORDS] &&
+           !store_addr[(holder + STORE_RECORDS - 1) % STORE_RECORDS][5] &&
+           store_addr[holder][5] &&
+           store_addr[(holder + STORE_RECORDS - 1) % STORE_RECORDS][ADDR_WIDTH-1:6] ==
                store_addr[holder][ADDR_WIDTH-1:6]);
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst) p_zero_upper_record : assert (f_upper_record_ok == '1);
 `endif
   // A sector that a cbo.zero record holds, the lower record or its twin, or
   // that a full pair holds once its lower record acquired both sectors.
-  logic [3:0] f_zero_path_sector;
+  logic [STORE_RECORDS-1:0] f_zero_path_sector;
   always_comb
-    for (int holder = 0; holder < 4; holder++)
+    for (int holder = 0; holder < STORE_RECORDS; holder++)
       f_zero_path_sector[holder] = store_valid[holder] &&
           (store_zero[holder] || store_twin[holder] ||
-           (store_valid[2'(2'(holder) + 2'd1)] && store_twin[2'(2'(holder) + 2'd1)] &&
-            2'(2'(holder) + 2'd1) != store_head_index)) &&
+           (store_valid[(holder + 1) % STORE_RECORDS] &&
+            store_twin[(holder + 1) % STORE_RECORDS] &&
+            StoreIdxBits'((holder + 1) % STORE_RECORDS) != store_head_index)) &&
           path_addr_q[ADDR_WIDTH-1:5] == store_addr[holder][ADDR_WIDTH-1:5];
   // Every twin, zero or data, is a sealed, fully masked upper record that
   // follows its lower record, or the head once that record has installed.
-  logic [3:0] f_twin_record_ok;
+  logic [STORE_RECORDS-1:0] f_twin_record_ok;
   always_comb
-    for (int holder = 0; holder < 4; holder++)
+    for (int holder = 0; holder < STORE_RECORDS; holder++)
       f_twin_record_ok[holder] = !(store_valid[holder] && store_twin[holder]) ||
-          (store_sealed[holder] && store_mask[holder] == '1 &&
-           (store_upper[holder] || 2'(holder) == store_head_index));
+          (store_sealed[holder] && store_full[holder] &&
+           (store_upper[holder] || StoreIdxBits'(holder) == store_head_index));
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst) begin
       // The hit path takes no load to a sector whose zeros a cbo.zero record or
@@ -5349,20 +5525,23 @@ module coherence_l1d #(
         p_zero_acquire_record : assert ((operation_q == StoreOp || operation_q == LookaheadOp) &&
             store_valid[store_selected_q] &&
             (store_zero[store_selected_q] || (FULL_LINE && store_full[store_selected_q])));
-        p_full_acquire_mask : assert (store_mask[store_selected_q] == '1 &&
+        p_full_acquire_mask : assert (store_read_mask == '1 &&
             acquisition.mask == '1);
         if (HOME_LINE_BYTES == 64) begin
           p_zero_acquire_line : assert (!store_twin[store_selected_q] &&
               !store_addr[store_selected_q][5] &&
-              2'(store_selected_q + 2'd1) != store_head_index &&
-              store_valid[2'(store_selected_q + 2'd1)] &&
-              store_upper[2'(store_selected_q + 2'd1)] &&
-              store_addr[2'(store_selected_q + 2'd1)][ADDR_WIDTH-1:6] ==
+              StoreIdxBits'(store_selected_q + StoreIdxBits'(1)) != store_head_index &&
+              store_valid[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+              store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+              store_addr[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))][ADDR_WIDTH-1:6] ==
                   store_addr[store_selected_q][ADDR_WIDTH-1:6] &&
-              (store_zero[store_selected_q] ? store_twin[2'(store_selected_q + 2'd1)] :
-               pair_acquire_q && !store_acquired[2'(store_selected_q + 2'd1)]) &&
+              (store_zero[store_selected_q] ?
+               store_twin[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] :
+               pair_acquire_q &&
+               !store_acquired[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))]) &&
               !zero_sibling_conflict[store_selected_q]);
-          p_full_acquire_twin_mask : assert (store_mask[2'(store_selected_q + 2'd1)] == '1);
+          p_full_acquire_twin_mask :
+          assert (store_full[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))]);
         end
       end
       // A full pair's upper record becomes its twin as the lower record
@@ -5370,8 +5549,8 @@ module coherence_l1d #(
       if (store_acquire && pair_acquire_q)
         p_full_pair_acquire : assert (FULL_LINE && HOME_LINE_BYTES == 64 && zero_acquire_q &&
             !store_zero[store_selected_q] && store_full[store_selected_q] &&
-            store_upper[2'(store_selected_q + 2'd1)] &&
-            store_full[2'(store_selected_q + 2'd1)]);
+            store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] &&
+            store_full[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))]);
       p_full_twin_record : assert (f_twin_record_ok == '1);
       // A store installed from a GrantMZero, the lower record of a zero block
       // or a full pair, has every byte of its sector masked: no grant byte,
@@ -5435,11 +5614,11 @@ module coherence_l1d #(
 `endif
 `ifdef L1D_ZERO_SCHEDULE
   // A scalar store makes the first zero's lower sector a Modified hit. Hold
-  // its twin's grant until four records contain that twin, two scalar stores
-  // and a lower zero awaiting its twin.
+  // its twin's grant until the buffer is full with that twin, conflicting
+  // scalar stores and a lower zero awaiting its twin.
   // Only public inputs are constrained; the controller and arrays run from reset.
   (* anyconst *) logic f_wrap_same;
-  logic [2:0] f_wrap_writes_q;
+  logic [StoreCountBits-1:0] f_wrap_writes_q;
   logic f_wrap_first_grant_q, f_wrap_full_q, f_wrap_target_q, f_wrap_done_q;
   logic [1:0] f_wrap_installed_q;
   logic [EpBits-1:0] f_wrap_ep_q;
@@ -5465,8 +5644,8 @@ module coherence_l1d #(
   logic f_wrap_retry_q;
   logic f_wrap_read;
   logic [ADDR_WIDTH-1:0] f_wrap_read_addr;
-  assign f_wrap_read = active && f_wrap_writes_q == 2 &&
-      store_count == 1 && store_twin[store_head_index] &&
+  assign f_wrap_read = active && f_wrap_writes_q == StoreCountBits'(2) &&
+      store_count == StoreCountBits'(1) && store_twin[store_head_index] &&
       (f_wrap_reads_q == 0 || (f_wrap_reads_q == 1 && live[1]) ||
        (f_wrap_reads_q == 2 && &live[MISSES-1:0]));
   assign f_wrap_read_addr = f_wrap_reads_q == 0 ? ADDR_WIDTH'(32'h80000200) :
@@ -5482,9 +5661,9 @@ module coherence_l1d #(
       if (|(ep_request_valid & ep_request_ready) && acquisition.opcode == coherence_pkg::GetS &&
           acquisition.addr == f_wrap_target + ADDR_WIDTH'(32) && store_twin_pending)
         f_wrap_retry_q <= 1'b1;
-      if (f_wrap_cycle_q == 158)
+      if (f_wrap_cycle_q == 240)
         p_zero_request_complete : assert (f_wrap_full_q && f_wrap_retry_q && f_wrap_done_q);
-      p_zero_request_drained : cover (f_wrap_cycle_q == 158 && f_wrap_full_q &&
+      p_zero_request_drained : cover (f_wrap_cycle_q == 240 && f_wrap_full_q &&
           f_wrap_retry_q && f_wrap_done_q);
     end
     assume (!f_wrap_same);
@@ -5506,14 +5685,18 @@ module coherence_l1d #(
   end
   assign f_wrap_target = ADDR_WIDTH'(f_wrap_same ? 32'h80000000 : 32'h800000c0);
   always_comb begin
-    f_wrap_address = f_wrap_writes_q <= 1 ? ADDR_WIDTH'(32'h80000000) :
-        f_wrap_writes_q == 2 ? ADDR_WIDTH'(32'h80080000) :
-        f_wrap_writes_q == 3 ? ADDR_WIDTH'(32'h80100000) : f_wrap_target;
-    f_wrap_write = active && store_launch_ready_q && f_wrap_writes_q < 5 &&
-        (f_wrap_writes_q != 1 || (!pending_q && !any_live)) &&
-        (f_wrap_writes_q != 2 || (store_count == 1 && store_twin[store_head_index]));
+    f_wrap_address = f_wrap_writes_q <= StoreCountBits'(1) ? ADDR_WIDTH'(32'h80000000) :
+        f_wrap_writes_q < StoreCountBits'(STORE_RECORDS) ?
+        ADDR_WIDTH'(32'h80000000) + (ADDR_WIDTH'(f_wrap_writes_q - StoreCountBits'(1)) << 19) :
+        f_wrap_target;
+    f_wrap_write = active && store_launch_ready_q &&
+        f_wrap_writes_q < StoreCountBits'(STORE_RECORDS + 1) &&
+        (f_wrap_writes_q != StoreCountBits'(1) || (!pending_q && !any_live)) &&
+        (f_wrap_writes_q != StoreCountBits'(2) ||
+         (store_count == StoreCountBits'(1) && store_twin[store_head_index]));
 `ifdef ZERO_REQUEST_PROOF
-    if (f_wrap_writes_q == 2 && !(f_wrap_reads_q == 3 && rd_miss_q[2] && !rd_owned[2]))
+    if (f_wrap_writes_q == StoreCountBits'(2) &&
+        !(f_wrap_reads_q == 3 && rd_miss_q[2] && !rd_owned[2]))
       f_wrap_write = 1'b0;
     if (f_wrap_read) f_wrap_address = f_wrap_read_addr;
 `endif
@@ -5563,9 +5746,10 @@ module coherence_l1d #(
           f_wrap_w.addr, 1'b0, 6'b0, 1'b0};
       if (store_push) f_wrap_writes_q <= f_wrap_writes_q + 1'b1;
       if (i_g_valid && o_g_ready) f_wrap_first_grant_q <= 1'b1;
-      if (store_count == 4 && store_twin_pending && store_twin[store_head_index] &&
-          store_zero[2'(store_head_index + 2'd3)] &&
-          !store_twin[2'(store_head_index + 2'd3)] &&
+      if (store_count == StoreCountBits'(STORE_RECORDS) && store_twin_pending &&
+          store_twin[store_head_index] &&
+          store_zero[StoreIdxBits'(store_head_index + StoreIdxBits'(STORE_RECORDS - 1))] &&
+          !store_twin[StoreIdxBits'(store_head_index + StoreIdxBits'(STORE_RECORDS - 1))] &&
           store_twin_addr == f_wrap_target + ADDR_WIDTH'(32) &&
           store_addr[store_head_index] == ADDR_WIDTH'(32'h80000020)) f_wrap_full_q <= 1'b1;
       for (int ep = 0; ep < MISSES; ep++) begin
@@ -5597,13 +5781,15 @@ module coherence_l1d #(
 `endif
     assume (!i_write_atomic && !i_write_sc && !i_p_valid);
     // The schedule presents no store-queue hint or claim, so no gather window
-    // or four-record claim stretches it; its scalar writes fill no sector, so
+    // or full-buffer claim stretches it; its scalar writes fill no sector, so
     // no full pair forms or holds either.
     assume (!i_write_more && !i_next_same);
     assume (i_wa_valid == f_wrap_wa_valid_q && i_wa == f_wrap_wa_q);
     assume (i_address == f_wrap_address && i_write_data == 0 && i_write_tag == 0);
     assume (i_write_mask == (f_wrap_write ? 8'hff : 0));
-    assume (i_write_zero == (f_wrap_write && (f_wrap_writes_q == 1 || f_wrap_writes_q == 4)));
+    assume (i_write_zero == (f_wrap_write &&
+        (f_wrap_writes_q == StoreCountBits'(1) ||
+         f_wrap_writes_q == StoreCountBits'(STORE_RECORDS))));
     assume (i_d_ready == '1 && i_c_ready == '1 && i_read_ready && i_r_ready && i_w_ready);
     assume (i_sc_result_ready && i_cut_admit_ready && i_cut_admit_clean && i_cut_inval_done);
     assume (i_g_valid == f_wrap_g_valid && i_g == f_wrap_g);
@@ -5619,7 +5805,8 @@ module coherence_l1d #(
       p_zero_cover_twin_victim : cover (active && phase_q == Freeze && operation_q == TwinOp);
       p_zero_cover_lookahead : cover (store_acquire && operation_q == LookaheadOp &&
           zero_acquire_q);
-      p_zero_cover_twin_wait : cover (store_twin_pending && store_count == 3'd4);
+      p_zero_cover_twin_wait :
+      cover (store_twin_pending && store_count == StoreCountBits'(STORE_RECORDS));
       p_zero_cover_fallback : cover (store_acquire && operation_q == StoreOp &&
           store_zero[store_selected_q] && !store_twin[store_selected_q] && !zero_acquire_q);
 `ifdef FULL_WRITES
@@ -5633,7 +5820,7 @@ module coherence_l1d #(
           !store_zero[store_head_index]);
       p_full_cover_fallback : cover (store_acquire && store_full[store_selected_q] &&
           !store_addr[store_selected_q][5] && !store_zero[store_selected_q] &&
-          store_upper[2'(store_selected_q + 2'd1)] && !zero_acquire_q);
+          store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1))] && !zero_acquire_q);
       p_withdraw_full_cover : cover (WITHDRAW_ABSORBED_W && active && wb_selected_q &&
           wb_valid[wb_select_q] && wb_absorbed[wb_select_q] && !o_w_valid &&
           store_pop && operation_q == TwinOp && !store_zero[store_head_index]);
@@ -5641,18 +5828,19 @@ module coherence_l1d #(
       // head, or a full lower head whose upper record grows; a store pop
       // stops its continuation before such a next record.
       p_full_hold_cover_gather_head : cover (active && phase_q == Idle && gather_open &&
-          store_count == 3'd1 && gather_grow[store_head_index]);
+          store_count == StoreCountBits'(1) && gather_grow[store_head_index]);
       p_full_hold_cover_pair_head : cover (active && phase_q == Idle && pair_open &&
-          store_count == 3'd2 && gather_pair_wait[store_head_index]);
+          store_count == StoreCountBits'(2) && gather_pair_wait[store_head_index]);
       p_full_hold_cover_gather_next : cover (store_pop && operation_q == StoreOp && tail_q &&
-          gather_open && store_count == 3'd2 && gather_grow[store_next_index]);
+          gather_open && store_count == StoreCountBits'(2) && gather_grow[store_next_index]);
       p_full_hold_cover_pair_next : cover (store_pop && operation_q == StoreOp && tail_q &&
-          pair_open && store_count == 3'd3 && gather_pair_wait[store_next_index]);
-      // The claim grants credit beside an allocating push at three records,
-      // and a claimed write combines into the youngest of four records.
+          pair_open && store_count == StoreCountBits'(3) && gather_pair_wait[store_next_index]);
+      // The claim grants credit beside an allocating push at one below capacity,
+      // and a claimed write combines into the youngest record at capacity.
       p_full_credit_cover_three : cover (store_push && !store_combined && merge_claim &&
-          store_count == 3'd3 && store_credit);
-      p_full_credit_cover_four : cover (store_push && store_combined && store_count == 3'd4);
+          store_count == StoreCountBits'(STORE_RECORDS - 1) && store_credit);
+      p_full_credit_cover_four :
+      cover (store_push && store_combined && store_count == StoreCountBits'(STORE_RECORDS));
 `endif
     end
 `endif
@@ -5684,7 +5872,7 @@ module coherence_l1d #(
     f_answer_hold_at_alloc = '0;
     f_answer_hold_now = '0;
     for (int slot = 0; slot < 8; slot++) begin
-      for (int holder = 0; holder < 4; holder++) begin
+      for (int holder = 0; holder < STORE_RECORDS; holder++) begin
         f_answer_hold_at_alloc[slot] |= o_block_valid[holder] &&
             i_address[5+:MergeBlockBits] == o_block_addr[holder][5+:MergeBlockBits];
         f_answer_hold_now[slot] |= o_block_valid[holder] &&
@@ -6071,7 +6259,7 @@ module coherence_l1d #(
           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
            phase_q == Update || phase_q == UpdateWait))
         p_owned_install : assert (int'(grant_ep_q) < MISSES && f_ep_phase[grant_ep_q][4] &&
-            !installed_q[grant_ep_q]);
+            !installed_q[grant_ep_q] && grant_store_q == ep_store[grant_ep_q]);
 `ifdef LOCAL_ATOMIC_PROOF
       // A remote atomic's grant leaves endpoint 0 in its Done phase until the
       // write completes, and endpoint 0 waits there while its grant installs.
@@ -6082,7 +6270,8 @@ module coherence_l1d #(
       if (operation_q == GrantOp && grant_ep_q == '0 &&
           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
            phase_q == Update || phase_q == UpdateWait))
-        p_owned_install0 : assert (f_ep_phase[0][4] && !done_q && !atomic_granted_q);
+        p_owned_install0 : assert (f_ep_phase[0][4] && !done_q && !atomic_granted_q &&
+            grant_store_q == ep_store[0]);
       // An acquisition clears endpoint 0's done flag, so its request phases
       // find it clear.
       if (|f_ep_phase[0][3:1]) p_owned_done0 : assert (!done_q);
@@ -6522,6 +6711,79 @@ module coherence_l1d #(
         grant_valid && grant_ready && f_turn_reply_age_q == 12);
   end
 `endif
+`ifdef WIDE_COVER
+  // Cover-only public-input scenarios exercising three borrowed store
+  // endpoints, four prefetch endpoints, registered store-match read holds,
+  // and a read captured on a cbo.zero twin-allocation cycle.
+  (* anyconst *) logic [1:0] f_wide_scenario;
+  logic [6:0] f_wide_cycle_q = 0;
+  logic [2:0] f_wide_stores_q = 0;
+  logic f_wide_store_offer_q = 0, f_wide_zero_offer_q = 0, f_wide_zero_sent_q = 0;
+  logic f_wide_zero_just_sent_q = 0, f_wide_match_read_q = 0;
+  wire f_wide_store_push_next = (f_wide_scenario == 2'd0) && o_store_ready &&
+      (f_wide_stores_q + (f_wide_store_offer_q ? 3'd1 : 3'd0) < 3'd4);
+  wire f_wide_zero_push_next = (f_wide_scenario == 2'd2) && o_store_ready &&
+      !f_wide_zero_sent_q && !f_wide_zero_offer_q;
+  wire f_wide_read_match = (f_wide_scenario == 2'd0) && f_wide_stores_q == 3'd4 &&
+      !f_wide_store_offer_q && !f_wide_match_read_q;
+  wire f_wide_read_prefetch = (f_wide_scenario == 2'd1) &&
+      (f_wide_cycle_q == 7'd8 || f_wide_cycle_q == 7'd9 || f_wide_cycle_q == 7'd10);
+  wire f_wide_read_twin = (f_wide_scenario == 2'd2) && f_wide_zero_just_sent_q;
+  always_ff @(posedge i_clk) begin
+    assume (i_rst == !f_past_valid);
+    assume (f_wide_scenario <= 2'd2);
+    assume (!i_fatal_stop && !i_maint_valid && !i_sc_valid && !i_sc_commit);
+    assume (!i_p_valid && !i_wa_valid && !i_g_valid && !i_u_valid);
+    assume (i_d_ready == '1 && i_c_ready == '1 && i_read_ready && i_r_ready && i_w_ready);
+    assume (i_sc_result_ready && i_cut_admit_ready && i_cut_admit_clean && i_cut_inval_done);
+    assume (!i_write_atomic && !i_write_sc && !i_write_more && !i_next_same);
+    assume (i_write_data == '0 && i_write_tag == '0);
+    assume (i_read_kind == ReadLoad && i_read_size == 3'd3 && i_read_tag == '0);
+    assume (i_write_mask == ((f_wide_store_offer_q || f_wide_zero_offer_q) ? 8'hff : 8'h00));
+    assume (i_write_zero == f_wide_zero_offer_q);
+    assume (i_read_valid == (f_wide_read_match || f_wide_read_prefetch || f_wide_read_twin));
+    assume (i_read_id == (f_wide_read_prefetch ?
+        (f_wide_cycle_q == 7'd8 ? 3'd0 : f_wide_cycle_q == 7'd9 ? 3'd1 : 3'd2) : 3'd0));
+    assume (i_address == ADDR_WIDTH'(
+        f_wide_store_offer_q ? (32'h80000000 + (32'(f_wide_stores_q) << 6)) :
+        f_wide_zero_offer_q ? 32'h80000000 :
+        f_wide_read_match ? 32'h80000000 :
+        f_wide_read_twin ? 32'h80000080 :
+        (32'h80000000 + (f_wide_cycle_q == 7'd8 ? 32'd0 :
+            f_wide_cycle_q == 7'd9 ? 32'd32 : 32'd64))));
+    if (i_rst) begin
+      f_wide_cycle_q <= 7'd0;
+      f_wide_stores_q <= 3'd0;
+      f_wide_store_offer_q <= 1'b0;
+      f_wide_zero_offer_q <= 1'b0;
+      f_wide_zero_sent_q <= 1'b0;
+      f_wide_zero_just_sent_q <= 1'b0;
+      f_wide_match_read_q <= 1'b0;
+    end else begin
+      if (f_wide_cycle_q != 7'd127) f_wide_cycle_q <= f_wide_cycle_q + 1'b1;
+      f_wide_store_offer_q <= f_wide_store_push_next;
+      f_wide_zero_offer_q <= f_wide_zero_push_next;
+      f_wide_zero_just_sent_q <= f_wide_zero_offer_q;
+      if (f_wide_store_offer_q) f_wide_stores_q <= f_wide_stores_q + 1'b1;
+      if (f_wide_zero_offer_q) f_wide_zero_sent_q <= 1'b1;
+      if (f_wide_read_match) f_wide_match_read_q <= 1'b1;
+    end
+    if (f_past_valid && !i_rst) begin
+      p_wide_cover_borrowed2 :
+      cover ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) == 2);
+      p_wide_cover_borrowed3 :
+      cover ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) == 3);
+      p_wide_cover_prefetch3 :
+      cover ($countones(live & ld_prefetch_q) == 3);
+      p_wide_cover_prefetch4 :
+      cover ($countones(live & ld_prefetch_q) == 4);
+      p_wide_cover_rd_store_blocked :
+      cover (|(rd_valid_q & ~rd_ready_q & rd_store_blocked));
+      p_wide_cover_rd_twin_alloc :
+      cover (i_read_valid && store_twin_alloc);
+    end
+  end
+`endif
   // The covers skip the first sample, taken before the reset has acted.
   if (StreamEnabled) begin : gen_stream_covers
     always_ff @(posedge i_clk) begin
@@ -6533,7 +6795,7 @@ module coherence_l1d #(
       p_stream_amo_admit : cover (f_past_valid && !i_rst && i_read_valid &&
           i_read_kind == ReadAMO && phase_q == Acquire && operation_q == PrefetchOp &&
           |(ep_request_valid & ep_request_ready));
-      if (PrefetchCount == 2)
+      if (PrefetchCount >= 2)
         p_stream_two : cover (f_past_valid && !i_rst && live[MISSES-1] &&
             ld_prefetch_q[MISSES-1] && live[MISSES-2] && ld_prefetch_q[MISSES-2]);
       c_stream_head_borrow : cover (f_past_valid && !i_rst && active && phase_q == Acquire &&
@@ -6677,9 +6939,18 @@ module coherence_l1d #(
     reply_q.state, reply_q.sc_valid, reply_q.data_valid, reply_q.data[7:0],
     reply_q.absorbed, reply_q.put_id, reply_q.put_epoch, reply_q.clear, reply_q.error
   };
+`ifndef STREAM_UNBOUNDED_PROOF
+  logic f_store_block_addr_ok;
+  always_comb begin
+    f_store_block_addr_ok = 1'b1;
+    for (int holder = 0; holder < STORE_RECORDS; holder++)
+      if (store_valid[holder])
+        f_store_block_addr_ok &= (o_block_addr[holder] == store_addr[holder]);
+  end
+`endif
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
-    if (!f_past_valid) assume (i_rst);
+    if (!f_past_valid) p_formal_reset : assume (i_rst);
     // The hart's stop input stays set until reset, as cpu_top forms it.
     if (f_past_valid && !i_rst && $past(i_fatal_stop && !i_rst)) assume (i_fatal_stop);
     if (!active || !probe_valid_q || o_r_valid) f_probe_age <= '0;
@@ -6850,10 +7121,9 @@ module coherence_l1d #(
           p_local_image_stable: assert (image_q == $past(image_q));
       end
       if (o_sc_write_pending) assert (atomic_q && atomic_sc_q && !atomic_written_q);
-      assert (o_block_valid == (atomic_q ? 4'b0001 : store_valid));
+      assert (o_block_valid == (atomic_q ? {{(STORE_RECORDS - 1) {1'b0}}, 1'b1} : store_valid));
 `ifndef STREAM_UNBOUNDED_PROOF
-      for (int holder = 0; holder < 4; holder++)
-        if (store_valid[holder]) assert (o_block_addr[holder] == store_addr[holder]);
+      p_bounded_store_block_addr : assert (f_store_block_addr_ok);
 `endif
       if (atomic_q) assert (o_block_addr[0] == atomic_addr_q);
       if ($past(store_pop && tail_q)) assert (o_pending_store);
@@ -6908,14 +7178,15 @@ module coherence_l1d #(
   coh_g_t f_g_ep;
   assign f_d0 = o_d[0];
   // With full-line stores (64-byte home lines), a write that the store queue
-  // claims for the youngest record's sector takes credit at four records. The
+  // claims for the youngest record's sector takes credit at a full buffer. The
   // launch flag then follows the claim, and the youngest record still accepts
   // the write. Without full pairs this term is constant false.
   localparam bit FPairLine = FULL_LINE && HOME_LINE_BYTES == 64;
-  logic [1:0] f_youngest;
+  logic [StoreIdxBits-1:0] f_youngest;
   logic f_claim_credit;
-  assign f_youngest = f_store_next - 2'd1;
-  assign f_claim_credit = FPairLine && store_count == 3'd4 && f_merge_claim_q &&
+  assign f_youngest = f_store_next - StoreIdxBits'(1);
+  assign f_claim_credit = FPairLine && store_count == StoreCountBits'(STORE_RECORDS) &&
+      f_merge_claim_q &&
       f_last_scalar_q && !store_twin_pending && !store_sealed[f_youngest] &&
       !store_zero[f_youngest] && !store_twin[f_youngest] &&
       store_contributors[f_youngest] < 6'd31;
@@ -6952,11 +7223,15 @@ module coherence_l1d #(
     f_g_ep = '0;
 
     // Store buffer occupancy and active store-endpoint bijection.
-    if (store_count > 3'd4) f_inv_store_buf[0] = 1'b0;
-    if (store_launch_ready_q && store_count >= 3'd4 && !f_claim_credit) f_inv_store_buf[0] = 1'b0;
-    if (f_store_next != 2'(store_head_index + store_count[1:0])) f_inv_store_buf[0] = 1'b0;
-    for (int i = 0; i < 4; i++) begin
-      if (store_valid[2'(store_head_index + 2'(i))] != (3'(i) < store_count))
+    if (store_count > StoreCountBits'(STORE_RECORDS)) f_inv_store_buf[0] = 1'b0;
+    if (store_launch_ready_q && store_count >= StoreCountBits'(STORE_RECORDS) &&
+        !f_claim_credit)
+      f_inv_store_buf[0] = 1'b0;
+    if (f_store_next != StoreIdxBits'(store_head_index + store_count[StoreIdxBits-1:0]))
+      f_inv_store_buf[0] = 1'b0;
+    for (int i = 0; i < STORE_RECORDS; i++) begin
+      if (store_valid[StoreIdxBits'(store_head_index + StoreIdxBits'(i))] !=
+          (StoreCountBits'(i) < store_count))
         f_inv_store_buf[0] = 1'b0;
     end
     if (store_grant_head_q !=
@@ -6968,7 +7243,7 @@ module coherence_l1d #(
           (|f_ep_phase[ep][3:1] || (f_ep_phase[ep][4] && !ep_done_valid[ep]));
       if (f_ep_store_active[ep]) begin
         f_ep_has_slot = 1'b0;
-        for (int sl = 0; sl < 4; sl++)
+        for (int sl = 0; sl < STORE_RECORDS; sl++)
           if (store_valid[sl] && store_acquired[sl] && store_ep[sl] == EpBits'(ep))
             f_ep_has_slot = 1'b1;
         // An installed GrantMZero's lower record has popped; its endpoint
@@ -6976,10 +7251,10 @@ module coherence_l1d #(
         if (!f_ep_has_slot && !(twin_owed && twin_ep_q == EpBits'(ep))) f_inv_store_buf[3] = 1'b0;
       end
     end
-    for (int sl = 0; sl < 4; sl++) begin
+    for (int sl = 0; sl < STORE_RECORDS; sl++) begin
       if (store_valid[sl] && store_acquired[sl]) begin
         if (!f_ep_store_active[store_ep[sl]]) f_inv_store_buf[4] = 1'b0;
-        for (int sl2 = sl + 1; sl2 < 4; sl2++)
+        for (int sl2 = sl + 1; sl2 < STORE_RECORDS; sl2++)
           if (store_valid[sl2] && store_acquired[sl2] && store_ep[sl2] == store_ep[sl])
             f_inv_store_buf[4] = 1'b0;
       end
@@ -7135,6 +7410,8 @@ module coherence_l1d #(
       if (!atomic_q || !atomic_sc_q || atomic_local_q || sc_home_q || live[0])
         f_inv_store_distinct[5] = 1'b0;
     end
+    if ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) > MaxBorrowedStores)
+      f_inv_store_distinct[6] = 1'b0;
     for (int ep = 1; ep < MISSES; ep++) begin
       if (live[ep] && ep_store[ep]) begin
         for (int other = ep + 1; other < MISSES; other++)
@@ -7147,8 +7424,7 @@ module coherence_l1d #(
         end
       end
     end
-    if (borrowed_younger_q != (|borrowed_younger_ref) ||
-        borrowed_full_q != ((MaxBorrowedStores == 0) ||
+    if (borrowed_full_q != ((MaxBorrowedStores == 0) ||
             ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) >= MaxBorrowedStores)) ||
         borrowed_any_q != (MaxBorrowedStores >= 2 &&
             |(live[EpSlots-1:1] & ep_store[EpSlots-1:1])) ||
@@ -7482,7 +7758,7 @@ module coherence_l1d #(
         // sample because look-ahead never selects a twin; with 32-byte home
         // lines twin allocation invalidates the sample, so twins are covered.
         if (phase_q != Update && look_snapshot_valid_q) begin
-          for (int sl = 0; sl < 4; sl++)
+          for (int sl = 0; sl < STORE_RECORDS; sl++)
             if (store_valid[sl] && !(HOME_LINE_BYTES == 64 && store_twin[sl]) &&
                 store_addr[sl][ADDR_WIDTH-1:5] == wb_addr[s][ADDR_WIDTH-1:5] &&
                 !look_owner_conflict_q[sl])
@@ -7663,6 +7939,78 @@ module coherence_l1d #(
 `endif
 `ifdef GRANT_LINE_PROOF
 `include "coherence_l1d_line_properties.svh"
+`endif
+`ifdef PATH_SLOTS_PROOF
+  // Inductive invariants closing p_bounded_path_slots and
+  // p_bounded_path_answer_once for all cycles over the array cutpoint,
+  // assuming only the 31 lemmas proved by coh_l1d_local_multi_owned_prove.
+  logic [7:0] f_ps_stages;
+  logic f_ps_ep_valid;
+  assign f_ps_stages = (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0) |
+      (s3_valid_q ? 8'd1 << s3_slot_q : 8'd0) |
+      (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
+  always_comb begin
+    f_ps_ep_valid = 1'b1;
+    if (f_owner[0] && !done_q && !atomic_granted_q && (|f_ep_phase[0][4:1]) &&
+        !(rd_valid_q[acquisition_read_q] && !rd_ready_q[acquisition_read_q]))
+      f_ps_ep_valid = 1'b0;
+    for (int ep = 1; ep < MISSES; ep++) begin
+      if (f_owner[ep] && (|f_ep_phase[ep][3:1]) &&
+          !(rd_valid_q[ld_read_q[ep]] && !rd_ready_q[ld_read_q[ep]]))
+        f_ps_ep_valid = 1'b0;
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (sim_reset_seen_q && !i_rst) begin
+      if (!active) p_ps_active_sticky : assert (i_fatal_stop || o_fatal);
+      if (atomic_granted_q) p_ps_ag_atomic : assert (atomic_q);
+      if (atomic_local_q) p_ps_local_excl : assert (!request_live && !ep_request_valid[0]);
+      p_ps_ep_valid : assert (f_ps_ep_valid);
+      if (fail_clear_q)
+        p_ps_fail_owned : assert (rd_owned_q[fail_clear_slot_q] &&
+            rd_valid_q[fail_clear_slot_q] && !rd_ready_q[fail_clear_slot_q]);
+      if (path_req_q && !rd_owned_q[path_id_q]) begin
+        p_ps_req_valid : assert (rd_valid_q[path_id_q] && !rd_ready_q[path_id_q] &&
+            rd_kind_q[path_id_q] == ReadLoad && !rd_wait_q[path_id_q]);
+        p_ps_req_distinct : assert (!f_ps_stages[path_id_q]);
+        p_ps_req_merge : assert (!merge_sector_q[path_id_q]);
+      end
+      p_ps_not_owned : assert ((f_ps_stages & rd_owned_q) == '0);
+      p_ps_not_wait : assert ((f_ps_stages & rd_wait_q) == '0);
+      p_ps_not_merge : assert ((f_ps_stages & merge_sector_q) == '0);
+      if (active && operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait)) begin
+        if (!(shadow_q && path_hit_q))
+          p_ps_lu_not_req : assert (!(path_req_q && path_id_q == selected_read_q));
+        if (phase_q == LookupWait && !(shadow_q && path_hit_q))
+          p_ps_lw_not_s2 : assert (!(s2_valid_q && s2_slot_q == selected_read_q));
+        if ((s2_valid_q && s2_slot_q == selected_read_q) || path_owned[selected_read_q])
+          p_ps_shadow : assert (first_lookup ? shadow_now : shadow_q);
+        if (s4_valid_q && s4_slot_q == selected_read_q)
+          p_ps_s4_hit : assert (first_lookup ? shadow_now : (shadow_q && path_hit_q));
+      end
+      if (active && operation_q == ReadOp && (phase_q == LocalCheck || phase_q == Acquire)) begin
+        p_ps_not_acq : assert (!f_ps_stages[selected_read_q] &&
+            !(path_req_q && path_id_q == selected_read_q));
+      end
+      if (active && phase_q == LocalCheck && operation_q == ReadOp) begin
+        p_ps_lcheck_kind : assert (selected_kind_q == ReadAMO &&
+            !rd_owned_q[selected_read_q] && rd_kind_q[selected_read_q] == ReadAMO &&
+            rd_valid_q[selected_read_q] && !rd_ready_q[selected_read_q]);
+      end
+      if (active && phase_q == LocalReadReady) begin
+        p_ps_local_kind : assert (atomic_q && atomic_local_q && !atomic_sc_q &&
+            !rd_owned_q[atomic_read_q] && rd_kind_q[atomic_read_q] == ReadAMO &&
+            rd_valid_q[atomic_read_q] && !rd_ready_q[atomic_read_q]);
+      end
+      if (active && phase_q == LookupWait && operation_q == ReadOp &&
+          !(shadow_q && path_hit_q)) begin
+        p_ps_sel_kind : assert (selected_kind_q == rd_kind_q[selected_read_q]);
+      end
+      if (active && operation_q == GrantOp && phase_q != Idle) begin
+        p_ps_grant_store : assert (grant_store_q == ep_store[grant_ep_q]);
+      end
+    end
+  end
 `endif
 `endif
 endmodule

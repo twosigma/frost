@@ -362,7 +362,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 8684,
+      "observed_seconds": 8772,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -372,7 +372,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 9648,
+      "observed_seconds": 9812,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,

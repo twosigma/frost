@@ -1,0 +1,5 @@
+{
+  "local-zero-stores-cadical": {
+    "description": "Successful pinned-container zero-store BMC on 2026-12-03 with ABC dc2 and BMC3 using CaDiCaL. The model, 42 assertions and 40-frame depth match the runner task. Seconds are the maximum of elapsed clock, process and whole invocation; peak_bytes is the container memory.peak value."
+  }
+}

@@ -13,7 +13,7 @@
     "Explicit CpuTopModel + SocTopModel separation across the 6-bit-ID, 512-bit AXI4 boundary so downstream projects can replace SocTopModel or DdrController independently.",
     "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
     "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
-    "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
+    "Coherent L1D model with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four modeled ordered store records with one lent endpoint (RTL uses eight records and up to three lent endpoints), and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
     "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with reversible tag-folded set-index hashing, L1D store-ordering L2-set checks, and the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
     "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
     "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters."
@@ -70,8 +70,8 @@
       "source": "hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv:913-924, 964-976; hw/rtl/lib/cache/coherence_store_buffer.sv:59-75 (ade0de67)"
     },
     {
-      "fact": "The coherent L1D buffers committed stores in four ordered 32-byte records; only the youngest unsealed record combines, a record seals at 32 contributors or when the head is selected, and every record installs at the head. Endpoint 0 carries the head's GetM and at most one load endpoint is lent to a younger record's GetM.",
-      "source": "hw/rtl/lib/cache/coherence_store_buffer.sv:17-117; hw/rtl/lib/cache/coherence_l1d.sv:803-811, 1733-1761, 2202-2210 (ade0de67)"
+      "fact": "The coherent L1D buffers committed stores in eight ordered 32-byte records; only the youngest unsealed record combines, a record seals at 32 contributors or when the head is selected, and every record installs at the head. Endpoint 0 carries the head's GetM and up to three load endpoints (one with three to five endpoints) are lent to younger records' GetM.",
+      "source": "hw/rtl/lib/cache/coherence_store_buffer.sv; hw/rtl/lib/cache/coherence_l1d.sv; hw/rtl/lib/cache/README.md"
     },
     {
       "fact": "One L1D controller serves one operation at a time in Idle priority order (probe, grant, SC, atomic write, head store, lookahead store, read, maintenance, stream hint). A lookup passes Idle, Lookup, the array's tag read (1 cycle) and its reply; a hit adds the 2-cycle data read, an acquisition its Acquire cycle, and an installation or store update its Update, 1-cycle array write and UpdateWait.",
@@ -86,8 +86,8 @@
       "source": "hw/rtl/lib/cache/coherence_l1d.sv:1218-1231, 1297-1315, 2233-2238, 2339-2351; hw/rtl/lib/cache/README.md:316, 350-355, 369-372 (ade0de67)"
     },
     {
-      "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; hints, off by default in the model because the RTL issues few, use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection.",
-      "source": "hw/rtl/lib/cache/coherence_read_stream.sv:17-82; hw/rtl/lib/cache/coherence_l1d.sv:550-553, 611-638, 692-713, 2227-2231, 2304-2309 (ade0de67)"
+      "fact": "Stream look-ahead: tracks up to four ascending streams; three adjacent demand sector misses on one confirm it; each cursor stays within eight sectors past its frontier and within a 4 KiB page; hints, off by default in the model because the RTL issues few, use the highest PrefetchCount load endpoints (4 with six or more endpoints, 2 with four or five, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection.",
+      "source": "hw/rtl/lib/cache/coherence_read_stream.sv; hw/rtl/lib/cache/coherence_l1d.sv"
     },
     {
       "fact": "The home's prefetch agent trains a four-stream table on accepted hart GetS and GetM, L2 hits included; it confirms on two consecutive lines, requests up to eight lines ahead within the page, loads a request only while more than FILLS/4 fills are free, holds each of three identities from D through U, and the home fills only with two available ways and, for a valid victim, two free writeback slots.",

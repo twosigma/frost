@@ -1,6 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc_commit_2]": {
     "seconds": 4938.63,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "observations": [
+      {
+        "seconds": 2490.0,
+        "source": "local-r3-merge-refresh",
+        "peak_bytes": 4513390592
+      },
+      {
+        "seconds": 2185.0,
+        "source": "local-eight-record-budget-refresh"
+      }
+    ]
   }
 }

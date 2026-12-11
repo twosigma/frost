@@ -137,7 +137,7 @@ class StressProfile:
 PROFILES = {
     "three_endpoints": StressProfile(
         seed=1,
-        traffic=Traffic(),
+        traffic=Traffic(stores=3000),
         coverage_floors={
             "dma_stream_reads": 31,
             "dma_same_sector_windows": 6,
@@ -149,7 +149,7 @@ PROFILES = {
     ),
     "direct_mapped": StressProfile(
         seed=11,
-        traffic=Traffic(stores=1500),
+        traffic=Traffic(stores=4000),
         coverage_floors={
             "dma_stream_reads": 48,
             "dma_same_sector_windows": 7,
@@ -343,7 +343,8 @@ class ClusterStress:
             cov["held_younger_grant_cycles"] += 1
         if self.hget("probe_capture"):
             cov["probes"] += 1
-        if self.hget("store_count") == 4:
+        records = len(self.dut.hart.store_valid)
+        if self.hget("store_count") == records:
             cov["full_queue_cycles"] += 1
         in_reset = self.get("i_rst")
         if not in_reset:
@@ -368,7 +369,7 @@ class ClusterStress:
             contributors = self.hget("store_contributors")
             total = sum(
                 (contributors >> (6 * slot)) & 63
-                for slot in range(4)
+                for slot in range(records)
                 if (valid >> slot) & 1
             )
             queued = self.pushed - self.installed - int(self.atomic_store_pending)
@@ -733,9 +734,11 @@ class ClusterStress:
                 if self.rng.random() < 0.3:
                     sector = BASE + 0x10000 + 32 * self.rng.randrange(256)
                 elif self.stores and self.rng.random() < 0.7:
-                    sector = self.stores[
-                        -1 - self.rng.randrange(min(8, len(self.stores)))
-                    ][0]
+                    # Aim near the install frontier so a DMA read can overlap
+                    # a same-sector pop even with eight queued store records.
+                    first = min(self.installed, len(self.stores) - 1)
+                    index = first + self.rng.randrange(min(8, len(self.stores) - first))
+                    sector = self.stores[index][0]
                 else:
                     sector = BASE + 32 * self.rng.randrange(self.traffic.cpu_sectors)
                 dma = DmaRequest(sector)

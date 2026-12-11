@@ -206,7 +206,7 @@ Each cached write carries `o_coherent_write_more` when another unsent store
 record open to collect a 64-byte block. Every cycle the SQ also registers
 `o_coherent_next_same`: its next write is a committed cached plain store to the
 32-byte sector of its last write, also a cached plain store, so the L1D may
-give it credit as a combining write when all four sector records are in use
+give it credit as a combining write when all eight sector records are in use
 (see the [cache library](../../../../lib/cache/README.md#full-line-stores)).
 The sector match runs per entry in parallel with the cursor scan and, for an
 aligned power-of-two cached region, compares only the sector offset bits within
@@ -214,11 +214,11 @@ the cached region. The room-qualified allocation targets and sent marks split
 each entry's claim before the cursor choices select one entry per launch
 outcome, dispatch valids apply next, and the write launch selects last.
 
-Cached ordinary stores complete when captured in one of the L1D's four ordered
+Cached ordinary stores complete when captured in one of the L1D's eight ordered
 sector records. Each scalar receives an acknowledgement, including scalars
 that combine with the youngest unsealed record. Available launch credit permits
 another cached ordinary store while accepted bytes await installation.
-Aggregate pending covers all four records in
+Aggregate pending covers all eight records in
 committed-empty and fence, Device, trap and serializer drains. Normal/MMIO
 writes and SC wait for every buffered ordinary store to install. Cached SC
 writes carry their selected ROB tag and complete only after the conditional

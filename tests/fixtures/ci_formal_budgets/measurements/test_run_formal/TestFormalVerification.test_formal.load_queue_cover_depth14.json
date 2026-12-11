@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_depth14]": {
-    "seconds": 284,
-    "source": "local-proof-additions"
+    "seconds": 315.0,
+    "peak_bytes": 746479616,
+    "source": "local-eight-record-peak-refresh"
   }
 }

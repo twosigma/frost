@@ -1,0 +1,5 @@
+{
+  "local-eight-record-grant-refresh": {
+    "description": "Successful pinned-container runner invocations on 2026-12-03 for the eight-record store-buffer merge, with four home fills and completions in the directed grant models. Each measurement is the maximum of whole-invocation wall, SBY elapsed clock and SBY process seconds. peak_bytes is the measured container memory.peak value; no proof reuse was enabled."
+  }
+}
