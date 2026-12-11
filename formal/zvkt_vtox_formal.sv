@@ -107,15 +107,23 @@ module zvkt_vtox_formal #(
       if (captured && gen_copy[0].in_out && i_flush_en && i_grant) flush_wait_seen <= 1'b1;
     end
     if (started && !i_rst) begin
-      if ($past(!i_rst && !flush_spec_d1_q && !gen_copy[0].ov_partial_killed &&
-          gen_copy[0].ov_done && gen_copy[0].ov_accept)) begin
-        p_result_handoff : assert (gen_copy[0].in_check &&
-            gen_copy[0].ov_tag_q == $past(gen_copy[0].ov_pick_tag));
+      if ($past(
+              !i_rst && !flush_spec_d1_q && !gen_copy[0].ov_partial_killed &&
+          gen_copy[0].ov_done && gen_copy[0].ov_accept
+          )) begin
+        p_result_handoff :
+        assert (gen_copy[0].in_check && gen_copy[0].ov_tag_q == $past(gen_copy[0].ov_pick_tag));
       end
-      if ($past(!i_rst && !flush_spec_d1_q && !gen_copy[0].ov_partial_killed &&
-          gen_copy[0].in_out && !gen_copy[0].ov_done)) begin
-        p_result_retained : assert (gen_copy[0].in_out &&
-            $stable(gen_copy[0].ov_tag_q) && $stable(gen_copy[0].ov_res_q));
+      if ($past(
+              !i_rst && !flush_spec_d1_q && !gen_copy[0].ov_partial_killed &&
+          gen_copy[0].in_out && !gen_copy[0].ov_done
+          )) begin
+        p_result_retained :
+        assert (gen_copy[0].in_out && $stable(
+            gen_copy[0].ov_tag_q
+        ) && $stable(
+            gen_copy[0].ov_res_q
+        ));
       end
       c_result_handoff : cover (gen_copy[0].ov_accept && gen_copy[0].ov_done);
       c_result_handoff_done : cover (handoff_seen && gen_copy[0].ov_done);

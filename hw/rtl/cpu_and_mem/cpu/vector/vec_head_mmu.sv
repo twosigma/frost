@@ -32,7 +32,9 @@
   an element run and every other form wait for the backend to drain.
   The last legal ordinary load and store decode descriptors are retained by
   instruction word and vtype. A matching head uses its first wait cycle for
-  operand capture preparation, then decodes on the next cycle. The tag check
+  operand capture preparation, then registers its addresses on the next cycle.
+  A single-page Bare cached span takes its PMA verdict with the page split.
+  Other page checks and fallbacks keep their service sequence. The tag check
   is registered against the candidate before acceptance. Configuration is
   sampled again, and translation and epoch checks run anew on every strip.
 
@@ -515,6 +517,7 @@ module vec_head_mmu #(
   logic [8:0] decode_vtype_q[2];
   logic [3:0] decode_desc_q[2];
   logic cached_head, cached_decode_q, use_cached_decode;
+  logic checked_span_q;
   logic [3:0] cached_desc;
   assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] &&
       (decode_insn_q[head_insn_q[5]] == head_insn_q) &&
@@ -687,6 +690,18 @@ module vec_head_mmu #(
   };
   assign span_va_first = rs1_q + (64'(first_p0_elem_q) << eew_log2_q);
   assign span_va_last_end = rs1_q + ((64'(last_active_elem_q) << eew_log2_q) | eew_last_byte_mask);
+  // A retained ordinary descriptor already supplies EEW and zero prestart.
+  // Its base-read response can form the registered address pair on the decode
+  // edge. Bounds and PMA still consume only that registered pair afterwards.
+  logic [XLEN-1:0] cached_base, cached_last_end, cached_last_byte;
+  logic [12:0] cached_bytes_rem;
+  assign cached_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+  assign cached_last_byte = {
+    61'd0, (cached_desc[3:2] == 2'd3), (cached_desc[3:2] >= 2'd2), (cached_desc[3:2] >= 2'd1)
+  };
+  assign cached_last_end = cached_base +
+      ((64'(dec_span_last) << cached_desc[3:2]) | cached_last_byte);
+  assign cached_bytes_rem = 13'd4096 - {1'b0, cached_base[11:0]};
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
   // untransformed first address: pointer masking changes no bit below 12.
@@ -1345,13 +1360,22 @@ module vec_head_mmu #(
               zero_active_q      <= (vl_q == 16'd0);
               first_p0_elem_q    <= 16'd0;
               last_active_elem_q <= dec_span_last;
+              checked_span_q     <= use_cached_decode && (vl_q != 16'd0);
               if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
               end else if (dec_ordinary_span) begin
-                // Bounds come directly from vl; the next two states still
-                // register the address sums and the page-boundary checks.
-                state_q <= (vl_q == 16'd0) ? HM_COMMIT_ARM : HM_SPAN1_ADD;
+                if (vl_q == 16'd0) begin
+                  state_q <= HM_COMMIT_ARM;
+                end else if (use_cached_decode) begin
+                  va_first_q <= riscv_pkg::pm_tval(cached_base, pm_mode_q, translate_q);
+                  va_last_end_q <= riscv_pkg::pm_tval(cached_last_end, pm_mode_q, translate_q);
+                  run_addr_q <= cached_base;
+                  cand_p1_q <= 16'(cached_bytes_rem >> cached_desc[3:2]);
+                  state_q <= HM_SPAN2;
+                end else begin
+                  state_q <= HM_SPAN1_ADD;
+                end
               end else begin
                 state_q <= dec_strided ? HM_STRIDE_RD : HM_SPAN0;
               end
@@ -1407,7 +1431,18 @@ module vec_head_mmu #(
             p0_only_mask_q <= p0_only_mask_d;
             if (!span_has_p1) begin
               has_p0_only_elems_q <= 1'b0;
-              state_q             <= HM_CHECK_P0;
+              // A checked ordinary Bare span in one cached page can take
+              // its PMA verdict alongside the registered-address split check.
+              // Translation, uncached regions and page splits keep their
+              // existing checks and fault/fallback transitions.
+              if (checked_span_q && !run_q && !translate_q && bare_cached_ok[0]) begin
+                ppn0_q <= check_va[0][12+:riscv_pkg::VmtPpnBits];
+                p0_cached_q <= 1'b1;
+                fault_vstart_q <= first_p0_elem_q;
+                state_q <= HM_COMMIT_ARM;
+              end else begin
+                state_q <= HM_CHECK_P0;
+              end
             end else begin
               span_p1_q <= 1'b1;
               state_q   <= HM_P1_SPAN0;
@@ -4655,19 +4690,33 @@ module vec_head_mmu #(
     f_decode_reference = {legal, eew, (emul > 0) ? emul[1:0] : 2'd0};
   endfunction
   logic f_decode_past = 1'b0;
+  logic f_fast_span_q;
   always_ff @(posedge i_clk) begin
     f_decode_past <= 1'b1;
     assume (i_rst == !f_decode_past);
+    f_fast_span_q <= !i_rst && state_q == HM_DECODE && use_cached_decode && vl_q != 0 &&
+        head_matches_q && !i_int_take_armed && !cancel_outputs && !prepare_cancel;
     if (f_decode_past) begin
-      p_load_decode : assert (!decode_valid_q[0] ||
-          f_decode_reference(decode_insn_q[0], decode_vtype_q[0]) ==
-              {1'b1, decode_desc_q[0]});
-      p_store_decode : assert (!decode_valid_q[1] ||
-          f_decode_reference(decode_insn_q[1], decode_vtype_q[1]) ==
-              {1'b1, decode_desc_q[1]});
+      p_load_decode :
+      assert (!decode_valid_q[0] || f_decode_reference(
+          decode_insn_q[0], decode_vtype_q[0]
+      ) == {1'b1, decode_desc_q[0]});
+      p_store_decode :
+      assert (!decode_valid_q[1] || f_decode_reference(
+          decode_insn_q[1], decode_vtype_q[1]
+      ) == {1'b1, decode_desc_q[1]});
       p_hit_decode :
       assert (!use_cached_decode || (!dec_illegal &&
           cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
+      if (f_fast_span_q) begin
+        p_cached_first :
+        assert (va_first_q == riscv_pkg::pm_tval(span_va_first, pm_mode_q, translate_q));
+        p_cached_last :
+        assert (va_last_end_q == riscv_pkg::pm_tval(span_va_last_end, pm_mode_q, translate_q));
+        p_cached_run_base : assert (run_addr_q == span_va_first);
+        p_cached_page_split :
+        assert (cand_p1_q == first_p0_elem_q + 16'(bytes_rem_p0 >> eew_log2_q));
+      end
       c_load_decode : cover (state_q == HM_DECODE && use_cached_decode && !dec_is_store);
       c_store_decode : cover (state_q == HM_DECODE && use_cached_decode && dec_is_store);
     end
@@ -4693,7 +4742,7 @@ module vec_head_mmu #(
       assert (!(read_regs_now && cached_decode_q) ||
           (head_matches_q && preparing_q && !walk_owner_pending_q));
       p_cached_read_progress : assert (!f_cached_read_q || state_q == HM_DECODE);
-      p_cached_decode_progress : assert (!f_cached_decode_q || state_q == HM_SPAN1_ADD);
+      p_cached_decode_progress : assert (!f_cached_decode_q || state_q == HM_SPAN2);
       if (f_past_valid && !$past(
               i_rst
           ) && $past(

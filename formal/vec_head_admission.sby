@@ -8,7 +8,8 @@ overlap_cover overlap cover
 prove: mode prove
 bmc: mode bmc
 cover: mode cover
-decode: depth 25
+decode_prove: depth 5
+decode_cover: depth 25
 decode: timeout 180
 overlap_bmc: depth 40
 overlap_bmc: timeout 3600
@@ -17,7 +18,7 @@ overlap_cover: depth 55
 overlap_cover: timeout 720
 
 [engines]
-decode_prove: abc pdr
+decode_prove: smtbmc boolector
 decode_cover: smtbmc boolector
 overlap_bmc: abc bmc3
 overlap_cover: smtbmc boolector
@@ -30,7 +31,7 @@ chparam -set VLEN 128 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu -flatten
-decode: select -assert-count 3 t:$check r:FLAVOR=assert %i
+decode: select -assert-count 7 t:$check r:FLAVOR=assert %i
 decode: select -assert-count 2 t:$check r:FLAVOR=cover %i
 overlap: select -assert-count 22 t:$check r:FLAVOR=assert %i
 overlap: select -assert-count 13 t:$check r:FLAVOR=cover %i

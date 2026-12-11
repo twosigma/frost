@@ -1114,7 +1114,7 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
             assert int(dut.state_q.value) == DECODE
             assert int(dut.use_cached_decode.value)
             sample = await b.tick()
-            assert int(dut.state_q.value) == 5  # HM_SPAN1_ADD
+            assert int(dut.state_q.value) == 6  # HM_SPAN2: addresses already registered
             no_prepared_effect(sample, dut)
             for _ in range(20):
                 sample = await b.tick()
@@ -1146,7 +1146,9 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
             state = int(dut.state_q.value)
             if state == WAIT and seen_wait is None:
                 seen_wait = cycle
-            if state == 5 and seen_span is None:  # HM_SPAN1_ADD
+            if (
+                state in (5, 6) and seen_span is None
+            ):  # address formation or its registered result
                 seen_span = cycle
             if seen_wait is not None:
                 states.append(state)
