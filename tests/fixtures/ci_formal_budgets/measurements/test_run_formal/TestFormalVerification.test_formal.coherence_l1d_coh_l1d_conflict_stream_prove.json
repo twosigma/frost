@@ -14,6 +14,11 @@
         "memory_peak_bytes": 292999168,
         "as_run_allowance_seconds": 600,
         "run": "closure-formal-157"
+      },
+      {
+        "seconds": 35.35,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 294244352
       }
     ]
   }

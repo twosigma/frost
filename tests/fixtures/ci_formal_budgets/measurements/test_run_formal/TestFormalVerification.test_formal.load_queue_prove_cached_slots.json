@@ -1,7 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_cached_slots]": {
-    "seconds": 96.0,
-    "peak_bytes": 447000576,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 123,
+    "source": "local-proof-additions",
+    "observations": [
+      {
+        "seconds": 96.0,
+        "source": "local-eight-record-peak-refresh",
+        "peak_bytes": 447000576
+      }
+    ]
   }
 }
