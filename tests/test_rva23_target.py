@@ -76,7 +76,7 @@ def test_profile_programs_use_the_ci_jobs_ddr_seed(
         for step in jobs["test-verilator"]["steps"]
         if "PYTEST_MARK" in step.get("env", {})
     )
-    assert "strategy.job-index" in job_env["FROST_DDR_MODEL_SEED"]
+    assert "matrix.shard.name" in job_env["FROST_DDR_MODEL_SEED"]
     monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "ddr")
     monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
     for key in (

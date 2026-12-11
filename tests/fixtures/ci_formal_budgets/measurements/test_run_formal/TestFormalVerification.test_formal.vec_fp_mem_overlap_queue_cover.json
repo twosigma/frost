@@ -6,6 +6,14 @@
       {
         "seconds": 89.0,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 92.0,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 112.78,
+        "source": "local-vector-sectors"
       }
     ],
     "observations": [

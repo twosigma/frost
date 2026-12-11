@@ -1464,7 +1464,8 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
         for s in steps
     )
     assert any(
-        "docker load --input /tmp/frost-dev.tar" in str(s.get("run", "")) for s in steps
+        "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
+        for s in steps
     )
     restore = next(
         s for s in steps if s.get("uses", "").startswith("actions/cache/restore@")

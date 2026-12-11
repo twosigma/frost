@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_serial_cover]": {
-    "seconds": 168.419,
-    "source": "local-store-walk-triggers",
+    "seconds": 173.736,
+    "source": "local-store-walk-triggers-merge",
     "memory_peak_bytes": 2027150541,
-    "memory_source": "local-store-walk-triggers"
+    "memory_source": "local-store-walk-triggers",
+    "previous_measurements": [
+      {
+        "seconds": 168.419,
+        "source": "local-store-walk-triggers",
+        "memory_peak_bytes": 2027150541,
+        "memory_source": "local-store-walk-triggers"
+      }
+    ]
   }
 }

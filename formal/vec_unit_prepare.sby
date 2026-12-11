@@ -33,9 +33,9 @@ bmc: mode bmc
 write_port_bmc: depth 75
 bound: depth 75
 arith_bmc: depth 45
-write_port_bmc: timeout 8640
+write_port_bmc: timeout 12000
 store_walk_bmc: timeout 900
-store_walk_uncached_bmc: timeout 900
+store_walk_uncached_bmc: timeout 1020
 store_walk_serial_bmc: timeout 1200
 store_inputs: depth 1
 store_inputs: timeout 300
@@ -53,7 +53,7 @@ store_walk_assert_cover: timeout 300
 store_walk_uncached_cover: timeout 300
 store_walk_serial_cover: timeout 420
 arith_cover: timeout 1020
-admit_cover: timeout 2700
+admit_cover: timeout 5100
 
 [engines]
 write_port_bmc: abc bmc3

@@ -25,6 +25,7 @@ import yaml  # type: ignore[import-untyped]
 import ci_reuse
 import sby_config
 from test_coherence_l1d_path_mutations import MUTATIONS as L1D_PATH_MUTATIONS
+from test_coherence_l1d_progress_mutations import MUTATIONS as L1D_PROGRESS_MUTATIONS
 from test_fp_forward_wake_mutations import MUTATIONS as FP_FORWARD_WAKE_MUTATIONS
 from test_lq_port1_amo_mutations import LQ_PROOF as PORT1_AMO_LQ_PROOF
 from test_lq_port1_amo_mutations import MUTATIONS as LQ_PORT1_AMO_MUTATIONS
@@ -38,6 +39,15 @@ from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
+    **{
+        f"tests/test_coherence_l1d_progress_mutations.py::test_l1d_progress_rejects_planted_bug[{case}]": (
+            ROOT / "formal/coherence_l1d_progress.sby"
+        )
+        for case in L1D_PROGRESS_MUTATIONS
+    },
+    "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation": (
+        ROOT / "formal/vec_sector.sby"
+    ),
     "tests/test_vec_store_walk_mutations.py::test_store_walk_rejects_planted_bug": (
         ROOT / "formal/vec_unit_prepare.sby"
     ),
