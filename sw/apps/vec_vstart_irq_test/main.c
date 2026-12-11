@@ -242,13 +242,16 @@ static void map_sv39_page(unsigned page, unsigned long flags)
 /* ========================================================================== */
 
 /* Dynamic trampoline in cached DDR:
- *   g_code[0]: csrs mstatus, a2   (or nop in S-mode)
+ *   g_code[0]: csrs mstatus, a2   (sstatus in S-mode)
  *   g_code[1]: <vector load/store>
- *   g_code[2]: nop                (distinct post-insn PC)
- *   g_code[3]: csrc mstatus, a2   (or nop in S-mode)
- *   g_code[4]: ret                (or ecall in S-mode)
+ *   g_code[2]: rdtime t0          (distinct post-insn PC)
+ *   g_code[3]: csrc mstatus, a2   (sstatus in S-mode)
+ *   g_code[4]: sd t0, 0(a3)       (MPRV is clear before this store)
+ *   g_code[5]: ret                (or ecall in S-mode)
  */
 __attribute__((section(".ddr_data"), aligned(64))) static volatile uint32_t g_code[8];
+static volatile uint64_t g_vector_done_time;
+static uint64_t g_vector_done_delay;
 
 enum addr_mode_e {
     ADDR_STRIDED = 0,
@@ -690,9 +693,10 @@ static uint64_t exec_m_trampoline(
 {
     g_code[0] = 0x30062073u; /* csrrs x0, mstatus, a2 */
     g_code[1] = insn;
-    g_code[2] = 0x00000013u; /* nop */
+    g_code[2] = 0xC01022F3u; /* rdtime t0 */
     g_code[3] = 0x30063073u; /* csrrc x0, mstatus, a2 */
-    g_code[4] = 0x00008067u; /* ret */
+    g_code[4] = 0x0056B023u; /* sd t0, 0(a3) */
+    g_code[5] = 0x00008067u; /* ret */
     __asm__ volatile("fence rw, rw\n fence.i" ::: "memory");
 
     /* When MPRV is requested, select MPP = U so loads/stores translate via
@@ -712,24 +716,27 @@ static uint64_t exec_m_trampoline(
     register unsigned long a0 __asm__("a0") = base;
     register long a1 __asm__("a1") = stride;
     register unsigned long a2 __asm__("a2") = mstatus_mask;
-    __asm__ volatile("jalr ra, 0(%3)"
-                     : "+r"(a0), "+r"(a1), "+r"(a2)
+    register unsigned long a3 __asm__("a3") = (unsigned long) &g_vector_done_time;
+    __asm__ volatile("jalr ra, 0(%4)"
+                     : "+r"(a0), "+r"(a1), "+r"(a2), "+r"(a3)
                      : "r"((uintptr_t) g_code)
                      : "ra", "t0", "t1", "memory");
     MTIMECMP_HI = 0xFFFFFFFFu;
     uint64_t t1 = rdtime64();
+    g_vector_done_delay = g_vector_done_time - t0;
     return t1 - t0;
 }
 
 static uint64_t
 exec_s_trampoline(uint32_t insn, unsigned long base, long stride, uint64_t irq_delay)
 {
-    /* S-mode trampoline: enable SIE, run vector insn, nop, disable SIE, ecall to M. */
+    /* Capture the vector completion time before the S-mode return through M. */
     g_code[0] = 0x10062073u; /* csrrs x0, sstatus, a2 (SIE) */
     g_code[1] = insn;
-    g_code[2] = 0x00000013u; /* nop */
+    g_code[2] = 0xC01022F3u; /* rdtime t0 */
     g_code[3] = 0x10063073u; /* csrrc x0, sstatus, a2 (SIE) */
-    g_code[4] = 0x00000073u; /* ecall */
+    g_code[4] = 0x0056B023u; /* sd t0, 0(a3) */
+    g_code[5] = 0x00000073u; /* ecall */
     __asm__ volatile("fence rw, rw\n fence.i" ::: "memory");
 
     uint64_t t0 = rdtime64();
@@ -750,16 +757,18 @@ exec_s_trampoline(uint32_t insn, unsigned long base, long stride, uint64_t irq_d
     register unsigned long a0 __asm__("a0") = base;
     register long a1 __asm__("a1") = stride;
     register unsigned long a2 __asm__("a2") = MSTATUS_SIE;
+    register unsigned long a3 __asm__("a3") = (unsigned long) &g_vector_done_time;
     __asm__ volatile("la   t0, 1f\n"
                      "la   t1, g_s_return_pc\n"
                      "sd   t0, 0(t1)\n"
                      "mret\n"
                      "1:\n"
-                     : "+r"(a0), "+r"(a1), "+r"(a2)
+                     : "+r"(a0), "+r"(a1), "+r"(a2), "+r"(a3)
                      :
                      : "t0", "t1", "memory");
     csr_write_imm(0x14D, ~0ul);
     uint64_t t1 = rdtime64();
+    g_vector_done_delay = g_vector_done_time - t0;
     return t1 - t0;
 }
 
@@ -824,7 +833,7 @@ static void run_irq_case(struct case_ctx *c,
                          int cold_flush,
                          unsigned expect_final_vl)
 {
-    /* Step 1: uninterrupted baseline run to calibrate delay = T_full / 4. */
+    /* Step 1: measure the uninterrupted operation. */
     c->irq_count = 0;
     c->fault_count = 0;
     c->poisoned_upto = 0;
@@ -840,7 +849,28 @@ static void run_irq_case(struct case_ctx *c,
     else
         t_full = exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 0ull);
 
-    /* Step 2: interrupted run armed at ~25% of uninterrupted duration. */
+    /* Short FF runs need the fixed trampoline and timer-arming work separated
+     * from the vector work. Otherwise a quarter of the total can expire before
+     * the first element, which does not exercise partial restart. An empty run
+     * of the same instruction measures that work without a memory access.
+     * Capture completion before the return path, especially the S-mode ECALL. */
+    uint64_t operation_cycles = t_full;
+    uint64_t empty_cycles = 0;
+    if (c->is_fof && c->nf == 1u) {
+        operation_cycles = g_vector_done_delay;
+        wr_vstart(0);
+        unsigned long empty_vl = setvl(0, vtype);
+        check(empty_vl == 0ul, c->name, 0x101, empty_vl, 0ul);
+        if (c->is_smode)
+            (void) exec_s_trampoline(insn, va_base, c->stride, 1ull << 32);
+        else
+            (void) exec_m_trampoline(insn, va_base, c->stride, mprv_bit, 1ull << 32);
+        empty_cycles = g_vector_done_delay;
+        check(empty_cycles < operation_cycles, c->name, 0x102, empty_cycles, operation_cycles);
+    }
+
+    /* Step 2: interrupt after the setup work and part of the vector operation.
+     * FF uses half of its short body so mask setup can finish before expiry. */
     c->irq_count = 0;
     c->fault_count = 0;
     c->poisoned_upto = 0;
@@ -858,14 +888,16 @@ static void run_irq_case(struct case_ctx *c,
     setvl(c->vl, vtype);
     set_vs(VS_CLEAN);
 
-    uint64_t delay = t_full / 4ull;
+    uint64_t body_cycles = operation_cycles > empty_cycles ? operation_cycles - empty_cycles : 0ull;
+    uint64_t body_fraction = (c->is_fof && c->nf == 1u) ? 2ull : 4ull;
+    uint64_t delay = empty_cycles + body_cycles / body_fraction;
     if (delay < 40ull)
         delay = 40ull;
     if (c->multi_irq_target > 1) {
-        delay = t_full / 6ull;
+        delay = empty_cycles + body_cycles / 6ull;
         if (delay < 40ull)
             delay = 40ull;
-        c->multi_irq_step = t_full / 6ull;
+        c->multi_irq_step = body_cycles / 6ull;
         if (c->multi_irq_step < 60ull)
             c->multi_irq_step = 60ull;
     }
@@ -880,13 +912,15 @@ static void run_irq_case(struct case_ctx *c,
     unsigned long want_cause = c->is_smode ? CAUSE_STI : CAUSE_MTI;
     unsigned long insn_pc = (unsigned long) (uintptr_t) &g_code[1];
 
-    uart_printf("LAT %s full=%lu irq=%u lat=%lu vstart=%lu/%u\n",
+    uart_printf("LAT %s full=%lu irq=%u lat=%lu vstart=%lu/%u body=%lu empty=%lu\n",
                 c->name,
                 (unsigned long) t_full,
                 c->irq_count,
                 (unsigned long) c->irq_lat[0],
                 c->irq_vstart[0],
-                c->vl);
+                c->vl,
+                (unsigned long) operation_cycles,
+                (unsigned long) empty_cycles);
 
     /* Verify interrupt stopped cleanly mid-instruction. */
     check(c->irq_count >= 1u, c->name, 0x200, c->irq_count, 1u);
@@ -900,8 +934,8 @@ static void run_irq_case(struct case_ctx *c,
     check(c->irq_vl[0] == c->vl, c->name, 0x204, c->irq_vl[0], c->vl);
     check(c->irq_vs[0] == 3ul, c->name, 0x205, c->irq_vs[0], 3ul);
 
-    /* Verify interrupt latency is bounded by one element, not the full instruction.
-     * t_full covers vl elements; irq_lat must stay well below half of t_full. */
+    /* An element or cached sector group must yield well before the full run.
+     * Keep the original bound below half of the uninterrupted duration. */
     uint64_t lat_limit = t_full / 2ull;
     check(c->irq_lat[0] < lat_limit,
           c->name,
@@ -1306,8 +1340,9 @@ static void test_fof_and_fault_agreement(void)
 
     /* 2. vle16ff.v (vl=64) across page boundary at elem 48:
      *    base = VA_BASE + 4096 - 48*2 (page 0 mapped, page 1 unmapped).
-     *    Mid-run IRQ arrives around elem ~12 (vl still 64 in handler!), resumes
-     *    from vstart, hits unmapped page 1 at elem 48 -> trims vl = 48 without trap! */
+     *    Mid-run IRQ stops at a completed element or sector group (vl is still 64
+     *    in the handler), resumes from vstart, then hits unmapped page 1 at
+     *    elem 48 and trims vl = 48 without a trap. */
     map_sv39_page(1u, 0ul);
     zero_ctx(&g_ctx);
     g_ctx.name = "fof_e16_irq_trim";

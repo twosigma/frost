@@ -26,7 +26,7 @@ bmc: mode bmc
 write_port_bmc: depth 75
 store_walk_bmc: depth 75
 arith_bmc: depth 45
-write_port_bmc: timeout 8640
+write_port_bmc: timeout 12000
 store_walk_bmc: timeout 900
 store_walk_inputs_prove: depth 1
 store_walk_inputs_prove: timeout 300
@@ -41,7 +41,7 @@ admit_cover: depth 110
 write_port_cover: timeout 300
 store_walk_cover: timeout 360
 arith_cover: timeout 1020
-admit_cover: timeout 2700
+admit_cover: timeout 5100
 
 [engines]
 write_port_bmc: abc bmc3

@@ -1419,6 +1419,15 @@ and checks that both queued stores retain their ownership and loaded source
 bytes through completion. A fatal case fails a waiting load's response on the
 edge another load is accepted, and checks that the unit stops with the failed
 sector's address and never requests the dropped load's sector.
+Checked fault-only-first and stride-two loads traverse the descriptor queue
+and feed arithmetic and stores; the memory-order test checks exact sector
+request counts at four offsets. Cancellation covers descriptor handoff,
+queued requests, pending responses and the first write. A retired span after
+cancellation waits for the checked response to drain, including an error on
+that discarded response, then publishes every expected byte and one VMT
+release. The VMU and head benches cover sector mapping, masks, restart,
+odd-word gathers, permission boundaries and uncached fallbacks at every VLEN.
+
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
@@ -1582,8 +1591,10 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 75 (28/26/21). The earlier single-warmup schema-2 counts
-are superseded while preserving full workload coverage. The
+the list now retains 58 (22/20/16). Checked cached-sector runs remove the
+255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
+earlier single-warmup schema-2 counts are superseded while preserving full
+workload coverage. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 against that baseline. No new workload may
 establish an ordinary exception. The separate added exception file is forbidden.
@@ -1701,10 +1712,13 @@ The `vec_vstart_irq_test_v128`, `vec_vstart_irq_test_v256`, and
 `vec_vstart_irq_test_v512` programs take machine and delegated supervisor timer
 interrupts mid-run during long strided, indexed, segment, and fault-only-first
 loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
-`mstatus.VS` Dirty, single-element latency bounds, completion of elements below
+`mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
-faults on the same instruction. `vec_debug_partial` also asserts JTAG `haltreq`
+faults on the same instruction. The interrupt program measures an empty FF
+instruction to separate trampoline and timer-arming work from the shorter
+cached run, recording completion before the return from S-mode.
+`vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
