@@ -1658,6 +1658,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 340
             pytest_filter: '(load_queue_ and (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or ((load_queue_amo or lq_) and not (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)) or ((load_queue_ and not (load_queue_amo or bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations)'
+          - shard: Tomasulo and ROB
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: '(tomasulo_wrapper)'
           - shard: Vector 2b
             workers: 1
             budget_convention: measured
@@ -1783,11 +1788,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 300
             pytest_filter: '(coherent_hart_cache or coherent_cpu or coherence_dma_ingress) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))'
-          - shard: Tomasulo and ROB
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: '(tomasulo_wrapper)'
           - shard: Coherence store and links 2
             workers: 1
             budget_convention: measured

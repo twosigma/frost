@@ -2995,21 +2995,24 @@ module tomasulo_wrapper #(
   // readers (the registered issue packets and checks).
   localparam int unsigned IntRsTagBanks = (INT_RS_DEPTH >= 4) ? 4 : INT_RS_DEPTH;
   // Earlier integer operands can reorder memory issues around FP stores.
-  // Use CDB wakeup while FP work waits or executes, including results still
-  // in an adapter. Early lane exports stay live; only their admission changes.
+  // Use CDB wakeup when FP work or results overlap at least two resident
+  // memory operations. The registered station count excludes stage 2.
+  // Early lane exports stay live; only their admission changes. Reopen
+  // after sixteen consecutive cycles without this overlap.
   (* max_fanout = 32 *) logic int_b2b_allow_q;
-  logic [3:0] fp_idle_count_q;
+  logic [3:0] b2b_quiet_count_q;
   wire fp_all_idle = o_fp_rs_empty && !fp_rs_issue_raw.valid &&
       !fp_busy && !fp_pipe_active &&
       !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
-  wire int_b2b_allow_next = fp_all_idle && (&fp_idle_count_q);
+  wire fp_mem_contention = !fp_all_idle && (o_mem_rs_count >= 2);
+  wire int_b2b_allow_next = !fp_mem_contention && (&b2b_quiet_count_q);
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
-      fp_idle_count_q <= '1;
+      b2b_quiet_count_q <= '1;
       int_b2b_allow_q <= 1'b1;
     end else begin
-      if (!fp_all_idle) fp_idle_count_q <= '0;
-      else if (!(&fp_idle_count_q)) fp_idle_count_q <= fp_idle_count_q + 1'b1;
+      if (fp_mem_contention) b2b_quiet_count_q <= '0;
+      else if (!(&b2b_quiet_count_q)) b2b_quiet_count_q <= b2b_quiet_count_q + 1'b1;
       int_b2b_allow_q <= int_b2b_allow_next;
     end
   end

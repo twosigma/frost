@@ -583,7 +583,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc_commit_2"): 11400,
     ("rs_payload_twin", "bmc_operands"): 7200,
     ("tomasulo_wrapper", "cover"): 5400,
-    ("tomasulo_wrapper", "cover_b2b_reopen"): 5400,
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 6300,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2800,
     ("coherent_rs_control", "coh_rs_control_int_prove"): 150,
     ("rs_mem_onehot", "select_prove"): 1800,
@@ -6570,7 +6570,7 @@ SBY_TASKS = [
     ),
     (
         "cover_b2b_reopen",
-        "Cover admission reopening after the complete FP quiet interval with an integer producer live",
+        "Cover admission reopening after the FP/memory overlap clears, with an integer producer live",
     ),
     # INT reservation-station features at eight-entry component capacity;
     # the wrapper target checks the production sixteen-entry station.
@@ -7324,8 +7324,8 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
-    # Preserve the reset prefix and query after the 16-cycle FP quiet interval.
-    ("tomasulo_wrapper", "cover_b2b_reopen"): 20,
+    # Preserve every transition from reset and query the final cover frame.
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
     ("coherence_l1d_link", "s1_line_cover"): 320,
     ("coherence_l1d_link", "s1_error_cover"): 400,
     ("coherence_l1d_link", "s2_line_cover"): 320,
