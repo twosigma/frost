@@ -4646,7 +4646,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_unit_offhead",
             hdl_toplevel_module="vec_unit",
             description=(
-                f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
+                f"Vector unit off-head completion, consecutive result admission, full/partial flushes, ROB wrap, "
                 f"read-port ownership, prepared handoff, commit staging, nearly full VIQ, allocation-faulted crypto head completion "
                 f"and an off-head read and a page walk held by queued memory at VLEN {vlen}"
             ),

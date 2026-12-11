@@ -32,7 +32,11 @@ Vector configuration updates architectural state on registered retirement.
 Each queued instruction captures `vl`, `vtype`, `vstart`, `vxrm` and `frm`
 before a younger CSR or configuration instruction can change them.
 Vector-to-scalar operations complete through CDB after their register and
-configuration hazards clear. Vector memory uses the VMT and head MMU,
+configuration hazards clear. A granted scalar result can admit the next
+pending scalar-result tag on the same edge. Its operand check and synchronous
+VRF read still precede completion; CDB backpressure retains the current tag
+and value, and a partial flush pauses both completion and new admission.
+Vector memory uses the VMT and head MMU,
 not the VIQ. The head MMU's backend-idle and committed-store checks remain;
 scalar load/store hazards still use VMT ranges, and fences, SC and the
 misaligned engine still wait for retired vector memory. The queue hold is
