@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_launch_squash_rs_cover]": {
     "seconds": 21.57,
     "source": "local-vector-fp-forwarding-retained",
+    "memory_peak_bytes": 458224026,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 9.92,

@@ -1,0 +1,16 @@
+{
+  "tests/test_vec_store_walk_mutations.py::test_store_walk_rejects_planted_bug[walk_guard]": {
+    "seconds": 59.388,
+    "source": "local-store-walk-bindings",
+    "observations": [
+      {
+        "seconds": 59.388,
+        "source": "local-store-walk-bindings"
+      },
+      {
+        "seconds": 46.08,
+        "source": "local-store-walk-bindings"
+      }
+    ]
+  }
+}

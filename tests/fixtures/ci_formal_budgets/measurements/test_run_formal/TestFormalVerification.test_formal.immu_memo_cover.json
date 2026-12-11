@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_memo_cover]": {
     "seconds": 9.08,
-    "source": "local-sby-additions"
+    "source": "local-sby-additions",
+    "memory_peak_bytes": 353144423,
+    "memory_source": "ci-48579603996"
   }
 }

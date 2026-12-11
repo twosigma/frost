@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_empty_status_cover]": {
     "seconds": 9,
-    "source": "local-rob-empty-status"
+    "source": "local-rob-empty-status",
+    "memory_peak_bytes": 349382247,
+    "memory_source": "ci-48579603996"
   }
 }

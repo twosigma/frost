@@ -3,6 +3,8 @@
     "seconds": 5187.76,
     "source": "local-control-partitions",
     "queue_paused_seconds": 444.457,
-    "peak_bytes": 568508416
+    "peak_bytes": 568508416,
+    "memory_peak_bytes": 595243828,
+    "memory_source": "ci-48579603996"
   }
 }

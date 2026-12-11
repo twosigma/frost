@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_twin_immu_twin_hold]": {
     "seconds": 39.8,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 11153243341,
+    "memory_source": "ci-48579603996"
   }
 }

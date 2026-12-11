@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_lane_lane_prove]": {
     "seconds": 4.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 340321485,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 3,

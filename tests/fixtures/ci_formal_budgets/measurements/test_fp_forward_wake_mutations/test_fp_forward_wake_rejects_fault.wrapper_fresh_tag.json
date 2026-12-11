@@ -2,7 +2,8 @@
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[wrapper_fresh_tag]": {
     "seconds": 77.267,
     "source": "local-vector-fp-owner-admission",
-    "memory_peak_bytes": 911740928,
+    "memory_peak_bytes": 1468086682,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 31.32,

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_v512_bmc]": {
     "seconds": 1811.69,
     "source": "local-vector-pipeline",
+    "memory_peak_bytes": 2041726157,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 585.0,

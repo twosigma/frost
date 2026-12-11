@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_amo_cover]": {
     "seconds": 161,
-    "source": "local-l1d-links"
+    "source": "local-l1d-links",
+    "memory_peak_bytes": 4551985152,
+    "memory_source": "ci-48579603996"
   }
 }

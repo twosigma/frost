@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_slot1_sources]": {
     "seconds": 193.3,
     "source": "recorded-local",
+    "memory_peak_bytes": 500964148,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 26.0,

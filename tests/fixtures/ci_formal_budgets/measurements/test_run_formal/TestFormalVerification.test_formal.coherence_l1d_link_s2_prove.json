@@ -7,6 +7,8 @@
         "seconds": 1411,
         "source": "local-l1d-links"
       }
-    ]
+    ],
+    "memory_peak_bytes": 1653420032,
+    "memory_source": "ci-48579603996"
   }
 }

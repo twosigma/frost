@@ -28,6 +28,7 @@ import json
 import re
 import resource
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -46,12 +47,13 @@ from test_yosys_equivalence import (
     prove,
     run_yosys,
 )
+from yosys_equivalence_shards import (
+    proof_matrix,
+    run_shard,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TOP = "platform_top"
-CASES_PER_SHARD = 5
-JOB_MINUTES = 360
-SETUP_SECONDS = 600
 # Extraction for each frontend, then the proof: collection and optional state
 # mapping for each frontend, ordinary equivalence and, when needed, the two SAT
 # stages of the direct transition miter. A retry runs within the same time.
@@ -495,21 +497,6 @@ def select_cases(cases: list[dict[str, Any]], changed: set[str] | None) -> list[
     return [case["id"] for case in cases if case["id"] in touched]
 
 
-def proof_matrix(selected: list[str]) -> dict[str, Any]:
-    """Page bounded proof jobs without dropping variants at the matrix ceiling."""
-    shards = [
-        {"cases": selected[start : start + CASES_PER_SHARD]}
-        for start in range(0, len(selected), CASES_PER_SHARD)
-    ]
-    pages = [
-        {"page": start // 256, "proofs": {"include": shards[start : start + 256]}}
-        for start in range(0, len(shards), 256)
-    ]
-    if len(pages) > 256:
-        raise ValueError("proof selection exceeds the paged hosted matrix limit")
-    return {"include": pages}
-
-
 def prepare(
     directory: Path, views: list[str], base: str | None, only: list[str]
 ) -> None:
@@ -517,10 +504,10 @@ def prepare(
     changed = changed_sources(base)
     directory.mkdir(parents=True, exist_ok=True)
     if changed == set() and not only:
-        (directory / "matrix.json").write_text("{}\n")
+        (directory / "matrix.json").write_text('{"include": []}\n')
         return
     runner = YosysRunner()
-    matrices = {}
+    selections = {}
     for view in views:
         work = directory / view
         work.mkdir(parents=True)
@@ -571,12 +558,35 @@ def prepare(
             if missing:
                 raise ValueError(f"{view}: requested modules absent: {sorted(missing)}")
         (work / "inventory.json").write_text(json.dumps(cases, indent=2) + "\n")
-        matrices[view] = proof_matrix(selected)
+        selections[view] = selected
         print(
             f"{view}: {len(cases)} module variants, {len(selected)} selected",
             flush=True,
         )
-    (directory / "matrix.json").write_text(json.dumps(matrices) + "\n")
+    (directory / "matrix.json").write_text(
+        json.dumps(proof_matrix(selections, CASE_SECONDS)) + "\n"
+    )
+
+
+def plan_existing(directory: Path) -> None:
+    """Repack the saved selection, or complete inventories without a saved matrix."""
+    inventories = {
+        path.parent.name: [case["id"] for case in json.loads(path.read_text())]
+        for path in sorted(directory.glob("*/inventory.json"))
+    }
+    matrix_path = directory / "matrix.json"
+    if matrix_path.exists():
+        selections: dict[str, list[str]] = {}
+        for row in json.loads(matrix_path.read_text())["include"]:
+            view = row["view"]
+            if set(row["cases"]) - set(inventories.get(view, [])):
+                raise ValueError(f"{view}: selected comparison absent from inventory")
+            selections.setdefault(view, []).extend(row["cases"])
+    else:
+        selections = inventories
+    if not selections and not matrix_path.exists():
+        raise ValueError("no elaborated inventories found")
+    matrix_path.write_text(json.dumps(proof_matrix(selections, CASE_SECONDS)) + "\n")
 
 
 def extract(directory: Path, case: dict[str, Any], frontend: str) -> None:
@@ -627,9 +637,12 @@ def extract(directory: Path, case: dict[str, Any], frontend: str) -> None:
     )
 
 
-def prove_cases(directory: Path, view: str, selected: list[str]) -> None:
+def prove_cases(
+    directory: Path, view: str, selected: list[str], result_file: Path | None = None
+) -> None:
     """Fail the job on a disagreement, timeout, unsupported model or tool error."""
     work = directory / view
+    result_file = result_file or work / "results.json"
     inventory = json.loads((work / "inventory.json").read_text())
     lookup = {case["id"]: case for case in inventory}
     if (
@@ -683,8 +696,17 @@ def prove_cases(directory: Path, view: str, selected: list[str]) -> None:
             failed = True
             print(f"{ident}: FAIL: {message}", file=sys.stderr, flush=True)
         record["seconds"] = round(time.monotonic() - started, 3)
+        # Linux keeps the high-water RSS even when Yosys times out before its
+        # footer. Shard workers handle one comparison per interpreter, so these
+        # include exactly that comparison's Python process and waited tools.
+        record["worker_peak_rss_bytes"] = (
+            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        )
+        record["tool_peak_rss_bytes"] = (
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024
+        )
         results.append(record)
-        (work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+        result_file.write_text(json.dumps(results, indent=2) + "\n")
         print(json.dumps(record), flush=True)
     if failed:
         raise RuntimeError(
@@ -694,6 +716,11 @@ def prove_cases(directory: Path, view: str, selected: list[str]) -> None:
 
 def main() -> None:
     """Provide artifact preparation and independently bounded proof commands."""
+
+    def terminated(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminated)
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -710,13 +737,40 @@ def main() -> None:
     proof.add_argument(
         "--cases", required=True, help="JSON array from the prepared matrix"
     )
+    proof.add_argument("--result-file", type=Path, help="isolated worker receipt")
+    existing = subparsers.add_parser("plan", help="repack a saved module selection")
+    existing.add_argument("--directory", type=Path, required=True)
+    shard = subparsers.add_parser("shard", help="run one prepared comparison shard")
+    shard.add_argument("--directory", type=Path, required=True)
+    shard.add_argument("--shard", type=int, required=True)
+    shard.add_argument("--workers", type=int, help="reduce parallelism for local runs")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(
             args.directory.resolve(), args.view or list(VIEWS), args.base, args.only
         )
+    elif args.command == "plan":
+        plan_existing(args.directory.resolve())
+    elif args.command == "shard":
+        matrix = json.loads((args.directory / "matrix.json").read_text())
+        selected_shard = next(
+            row for row in matrix["include"] if row["shard"] == args.shard
+        )
+        if args.workers is not None:
+            if not 1 <= args.workers <= selected_shard["workers"]:
+                parser.error(
+                    "--workers must be positive and may only reduce parallelism"
+                )
+            selected_shard["workers"] = args.workers
+        # Retain all stage allowances and allow time for Python's bookkeeping.
+        run_shard(args.directory.resolve(), selected_shard, CASE_SECONDS + 60)
     else:
-        prove_cases(args.directory.resolve(), args.view, json.loads(args.cases))
+        prove_cases(
+            args.directory.resolve(),
+            args.view,
+            json.loads(args.cases),
+            args.result_file,
+        )
 
 
 if __name__ == "__main__":

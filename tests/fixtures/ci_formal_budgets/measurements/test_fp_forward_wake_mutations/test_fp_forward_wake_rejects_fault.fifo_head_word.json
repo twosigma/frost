@@ -2,7 +2,8 @@
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[fifo_head_word]": {
     "seconds": 1.7,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 81473536,
+    "memory_peak_bytes": 458224026,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 0.57,

@@ -2,6 +2,8 @@
   "tests/test_vec_vrf_read_arbiter_mutations.py::test_port4_rejects_capture_grant_theft": {
     "seconds": 0.91,
     "source": "local-vector-reservations",
+    "memory_peak_bytes": 922963149,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 0.73,

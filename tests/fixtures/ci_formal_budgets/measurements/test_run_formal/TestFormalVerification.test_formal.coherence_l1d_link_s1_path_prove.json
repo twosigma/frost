@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_path_prove]": {
     "seconds": 211,
     "source": "local-l1d-link-path-request",
+    "memory_peak_bytes": 1654005760,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 136,

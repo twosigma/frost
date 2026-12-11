@@ -42,6 +42,7 @@ from typing import Any
 
 import pytest
 
+import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
 # Directory layout
@@ -836,6 +837,11 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
             parser.error("--shard applies to --extensions and --all, not --test")
         shard = (int(match.group(1)), int(match.group(2)))
 
+    error = suite_guard.missing_checkout("riscv-arch-test", SUITE_ROOT)
+    if error:
+        print(error)
+        return 1
+
     # Single test mode
     if args.test:
         test_path = SUITE_ROOT / args.test
@@ -904,6 +910,10 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
                 for line in r.message.split("\n"):
                     print(f"    {line}")
 
+    error = suite_guard.no_tests_ran("riscv-arch-test", n_pass, n_fail)
+    if error:
+        print(error)
+        return 1
     return 1 if n_fail > 0 else 0
 
 

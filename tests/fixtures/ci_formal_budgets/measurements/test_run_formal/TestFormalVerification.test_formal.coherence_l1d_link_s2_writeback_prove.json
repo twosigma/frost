@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_writeback_prove]": {
     "seconds": 604,
-    "source": "local-l1d-links-merge"
+    "source": "local-l1d-links-merge",
+    "memory_peak_bytes": 1653420032,
+    "memory_source": "ci-48579603996"
   }
 }

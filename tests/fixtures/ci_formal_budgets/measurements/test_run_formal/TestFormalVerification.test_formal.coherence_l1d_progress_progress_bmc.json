@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_progress_progress_bmc]": {
+    "seconds": 919,
+    "source": "local-l1d-progress"
+  }
+}

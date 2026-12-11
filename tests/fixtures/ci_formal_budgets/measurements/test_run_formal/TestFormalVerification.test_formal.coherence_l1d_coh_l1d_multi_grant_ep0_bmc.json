@@ -8,6 +8,8 @@
         "source": "local-eight-record-peak-refresh",
         "peak_bytes": 731791360
       }
-    ]
+    ],
+    "memory_peak_bytes": 4806542541,
+    "memory_source": "ci-48579603996"
   }
 }

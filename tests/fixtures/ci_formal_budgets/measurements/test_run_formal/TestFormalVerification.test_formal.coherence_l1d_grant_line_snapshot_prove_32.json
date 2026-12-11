@@ -12,6 +12,8 @@
         "seconds": 1257.0,
         "source": "local-eight-record-budget-refresh"
       }
-    ]
+    ],
+    "memory_peak_bytes": 746028237,
+    "memory_source": "ci-48579603996"
   }
 }

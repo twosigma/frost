@@ -1,0 +1,5 @@
+{
+  "local-l1d-progress": {
+    "description": "Successful complete pinned-container formal runner invocations and pytest mutation calls, including preparation, solving and witness validation; seconds are rounded up with invocation headroom."
+  }
+}

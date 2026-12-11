@@ -16,9 +16,12 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,43 +35,87 @@ def _assert_no_package_permissions(workflow: dict[str, Any], label: str) -> None
             assert "packages" not in perms, f"{label}:{name} has packages permission"
 
 
-def _assert_tar_producer(job: dict[str, Any], artifact_name: str, label: str) -> None:
+def _assert_tar_producer(
+    job: dict[str, Any], artifact_name: str, label: str, *, compressed: bool = False
+) -> None:
+    """Check the build, the identity, the compression and the upload, in order.
+
+    ci.yml uploads a zstd file stored as is. The steps that make and upload the
+    archive must run under the same condition.
+    """
     steps = job.get("steps", [])
-    assert any(
-        s.get("uses", "").startswith("docker/build-push-action@")
+    builds = [
+        s
+        for s in steps
+        if s.get("uses", "").startswith("docker/build-push-action@")
         and s.get("with", {}).get("outputs") == "type=docker,dest=/tmp/frost-dev.tar"
+    ]
+    assert len(builds) == 1, label
+    uploaded = "/tmp/frost-dev.tar.zst" if compressed else "/tmp/frost-dev.tar"
+    uploads = [
+        s
         for s in steps
-    ), label
-    assert any(
-        s.get("uses", "").startswith("actions/upload-artifact@")
+        if s.get("uses", "").startswith("actions/upload-artifact@")
         and s.get("with", {}).get("name") == artifact_name
-        and s.get("with", {}).get("path") == "/tmp/frost-dev.tar"
-        for s in steps
-    ), label
+        and s.get("with", {}).get("path") == uploaded
+    ]
+    assert len(uploads) == 1, label
+    build, upload = builds[0], uploads[0]
+    assert steps.index(build) < steps.index(upload), label
+    assert build.get("if") == upload.get("if"), label
+    if compressed:
+        # The artifact must not be deflated again: the download would unzip
+        # it for nothing.
+        assert upload["with"]["compression-level"] == 0, label
+        compress = [s for s in steps if "zstd" in str(s.get("run", ""))]
+        assert len(compress) == 1, label
+        assert "/tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst" in compress[0]["run"]
+        identity = next(i for i, s in enumerate(steps) if s.get("id") == "identity")
+        assert steps.index(build) < identity < steps.index(compress[0]), label
+        assert steps.index(compress[0]) < steps.index(upload), label
+        assert compress[0].get("if") == build.get("if"), label
+        assert steps[identity].get("if") == build.get("if"), label
 
 
-def _assert_tar_consumer(job: dict[str, Any], artifact_name: str, label: str) -> None:
+def _assert_tar_consumer(
+    job: dict[str, Any], artifact_name: str, label: str, *, compressed: bool = False
+) -> None:
+    """Check that the download comes first and runs whenever the load does."""
     steps = job.get("steps", [])
-    assert any(
-        s.get("uses", "").startswith("actions/download-artifact@")
+    downloads = [
+        s
+        for s in steps
+        if s.get("uses", "").startswith("actions/download-artifact@")
         and s.get("with") == {"name": artifact_name, "path": "/tmp"}
-        for s in steps
-    ), label
-    assert any(
-        "docker load --input /tmp/frost-dev.tar" in str(s.get("run", ""))
-        and "rm -f /tmp/frost-dev.tar" in str(s.get("run", ""))
-        for s in steps
-    ), label
+    ]
+    assert len(downloads) == 1, label
+    loads = [s for s in steps if "docker load" in str(s.get("run", ""))]
+    assert len(loads) == 1, label
+    download, load = downloads[0], loads[0]
+    assert steps.index(download) < steps.index(load), label
+    # The load needs the archive, so both must run under one condition.
+    assert download.get("if") == load.get("if"), label
+    run = str(load["run"])
+    if compressed:
+        # A failing zstd must fail the step, not leave docker load an empty input.
+        assert "set -o pipefail" in run, label
+        assert "zstd -dc /tmp/frost-dev.tar.zst | docker load" in run, label
+        assert "rm -f /tmp/frost-dev.tar.zst" in run, label
+        return
+    assert "docker load --input /tmp/frost-dev.tar" in run, label
+    assert "rm -f /tmp/frost-dev.tar" in run, label
 
 
 def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
-    """Every workflow builds, uploads, downloads, and loads frost-dev.tar with no package permissions."""
+    """Every workflow delivers its image as an archive artifact (a tar; a zstd file in ci.yml) with no package permissions."""
     workflows = {
         rel: (ROOT / rel).read_text()
         for rel in (
             ".github/workflows/ci.yml",
             ".github/workflows/asic.yml",
             ".github/workflows/yosys-equivalence.yml",
+            ".github/workflows/yosys-equivalence-weekly.yml",
+            ".github/workflows/yosys-equivalence-run.yml",
             ".github/workflows/yosys-equivalence-prove.yml",
         )
     }
@@ -84,7 +131,9 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     # ci.yml
     ci = yaml.safe_load(workflows[".github/workflows/ci.yml"])
     _assert_no_package_permissions(ci, "ci.yml")
-    _assert_tar_producer(ci["jobs"]["build-docker"], "frost-docker-image", "ci.yml")
+    _assert_tar_producer(
+        ci["jobs"]["build-docker"], "frost-docker-image", "ci.yml", compressed=True
+    )
     assert (
         ci["jobs"]["build-docker"]["outputs"]["tools_id"]
         == "${{ steps.identity.outputs.tools_id }}"
@@ -92,7 +141,9 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     for name, job in ci["jobs"].items():
         if name in ("gate", "build-docker"):
             continue
-        _assert_tar_consumer(job, "frost-docker-image", f"ci.yml:{name}")
+        _assert_tar_consumer(
+            job, "frost-docker-image", f"ci.yml:{name}", compressed=True
+        )
     for name in ("test-synthesis", "test-pa-synthesis-width", "test-formal"):
         runs = "\n".join(str(s.get("run", "")) for s in ci["jobs"][name]["steps"])
         assert "tests/ci_reuse.py image-id --image frost-dev:latest" in runs, name
@@ -107,23 +158,147 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
         asic["jobs"]["asic-flow-synth"], "frost-docker-image", "asic.yml"
     )
 
-    # yosys-equivalence.yml and reusable prove workflow
+    # Ordinary and weekly callers share the reusable image/preparation pipeline.
     equiv = yaml.safe_load(workflows[".github/workflows/yosys-equivalence.yml"])
+    weekly = yaml.safe_load(workflows[".github/workflows/yosys-equivalence-weekly.yml"])
+    execution = yaml.safe_load(workflows[".github/workflows/yosys-equivalence-run.yml"])
     prove_wf = yaml.safe_load(
         workflows[".github/workflows/yosys-equivalence-prove.yml"]
     )
     _assert_no_package_permissions(equiv, "yosys-equivalence.yml")
+    _assert_no_package_permissions(weekly, "yosys-equivalence-weekly.yml")
+    _assert_no_package_permissions(execution, "yosys-equivalence-run.yml")
     _assert_no_package_permissions(prove_wf, "yosys-equivalence-prove.yml")
-    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["image"]["if"]
-    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["image"]["if"]
+    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["run"]["if"]
+    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["run"]["if"]
     _assert_tar_producer(
-        equiv["jobs"]["image"], "frontend-frost-image", "yosys-equivalence.yml"
+        execution["jobs"]["image"], "frontend-frost-image", "yosys-equivalence-run.yml"
     )
     _assert_tar_consumer(
-        equiv["jobs"]["prepare"], "frontend-frost-image", "yosys-equivalence.yml"
+        execution["jobs"]["prepare"],
+        "frontend-frost-image",
+        "yosys-equivalence-run.yml",
     )
     _assert_tar_consumer(
         prove_wf["jobs"]["prove"],
         "frontend-frost-image",
         "yosys-equivalence-prove.yml",
     )
+
+
+def _ci_job(name: str) -> dict[str, Any]:
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    job: dict[str, Any] = ci["jobs"][name]
+    return job
+
+
+def _step(job: dict[str, Any], needle: str) -> dict[str, Any]:
+    found: dict[str, Any] = next(
+        s
+        for s in job["steps"]
+        if needle in str(s.get("name", "")) + str(s.get("uses", ""))
+    )
+    return found
+
+
+def test_image_guard_rejects_a_load_without_its_download() -> None:
+    """A download that is skipped while its load runs is caught."""
+    job = _ci_job("test-formal")
+    _assert_tar_consumer(job, "frost-docker-image", "formal", compressed=True)
+    _step(job, "Download Docker image")["if"] = "false"
+    with pytest.raises(AssertionError):
+        _assert_tar_consumer(job, "frost-docker-image", "formal", compressed=True)
+
+
+def test_image_guard_rejects_a_load_before_its_download() -> None:
+    """A consumer that loads the archive before it downloads it is caught."""
+    job = _ci_job("test-verilator")
+    steps = job["steps"]
+    download, load = _step(job, "Download Docker image"), _step(job, "Load Docker")
+    first, second = steps.index(download), steps.index(load)
+    steps[first], steps[second] = load, download
+    with pytest.raises(AssertionError):
+        _assert_tar_consumer(job, "frost-docker-image", "verilator", compressed=True)
+
+
+def test_image_guard_rejects_a_compression_before_the_build() -> None:
+    """A producer that compresses the tar before it exists is caught."""
+    job = _ci_job("build-docker")
+    _assert_tar_producer(job, "frost-docker-image", "build", compressed=True)
+    steps = job["steps"]
+    compress = next(s for s in steps if "zstd" in str(s.get("run", "")))
+    steps.remove(compress)
+    steps.insert(0, compress)
+    with pytest.raises(AssertionError):
+        _assert_tar_producer(job, "frost-docker-image", "build", compressed=True)
+
+
+def test_frontend_image_survives_the_workflow_and_is_deleted_after_consumers() -> None:
+    """Keep the image through all queue waits, then remove only this run's image."""
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/yosys-equivalence-run.yml").read_text()
+    )
+    jobs = workflow["jobs"]
+    upload = next(
+        step
+        for step in jobs["image"]["steps"]
+        if step.get("with", {}).get("name") == "frontend-frost-image"
+    )
+    # GitHub cancels a workflow at 35 days, including time spent waiting.
+    assert upload["with"]["retention-days"] == 35
+    assert jobs["image"]["steps"][0]["name"] == "Check image retention limit"
+    cleanup = jobs["cleanup"]
+    assert cleanup["needs"] == ["image", "prepare", "compare"]
+    assert "cleanup" in jobs["record"]["needs"]
+    assert "needs.cleanup.result == 'success'" in jobs["record"]["if"]
+    assert cleanup["if"] == "${{ always() && needs.image.result != 'skipped' }}"
+    assert cleanup["permissions"] == {}
+    assert cleanup["timeout-minutes"] == 5
+    assert len(cleanup["steps"]) == 1
+    delete = cleanup["steps"][0]
+    assert delete["if"] == "always()"
+    # This pinned action lists/deletes through the run-scoped artifact client.
+    # No checkout, token input, glob, repository or run selector is passed.
+    assert delete["uses"] == (
+        "geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118"
+    )
+    assert delete["with"] == {
+        "name": upload["with"]["name"],
+        "useGlob": False,
+        "failOnError": True,
+    }
+    assert "token" not in delete["with"]
+    assert "env" not in workflow and "env" not in cleanup and "env" not in delete
+    assert "continue-on-error" not in cleanup and "continue-on-error" not in delete
+
+
+@pytest.mark.parametrize(
+    ("limit", "allowed"),
+    [
+        ("90", True),
+        ("35", True),
+        ("34", False),
+        ("1", False),
+        ("", False),
+        ("bad", False),
+    ],
+)
+def test_frontend_image_rejects_a_shorter_repository_retention(
+    limit: str,
+    allowed: bool,
+) -> None:
+    """Execute the preflight to catch the upload action's retention clamping."""
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/yosys-equivalence-run.yml").read_text()
+    )
+    preflight = workflow["jobs"]["image"]["steps"][0]
+    result = subprocess.run(
+        ["bash", "-e", "-c", preflight["run"]],
+        env={**os.environ, "GITHUB_RETENTION_DAYS": limit},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is allowed, result.stderr
+    if not allowed:
+        assert "retention must permit at least 35 days" in result.stderr

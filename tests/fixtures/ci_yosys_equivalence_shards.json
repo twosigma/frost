@@ -1,0 +1,105 @@
+{
+  "base": "031f7b69883582cfe860b608914e8b7cdcf2c377",
+  "description": "Per-module elapsed times and Yosys peaks from complete proof artifacts, weighted by the mean proof-step time of two hosted runs when module selections match; changed selections retain their own measurements. Local measurements include the worker process tree and container page cache.",
+  "local_image": "frost:toolchain-linux",
+  "local_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "local_measurements": [
+    {
+      "cgroup_peak_bytes": 4897402880,
+      "id": "coherence_home_completions-cd8d472126341588",
+      "returncode": 0,
+      "seconds": 998.845,
+      "tree_peak_bytes": 4576129024,
+      "view": "generic"
+    },
+    {
+      "cgroup_peak_bytes": 813559808,
+      "id": "coherence_home_engine-f041c0d8d96d906a",
+      "returncode": 0,
+      "seconds": 159.802,
+      "tree_peak_bytes": 842153984,
+      "view": "generic"
+    },
+    {
+      "cgroup_peak_bytes": 1231536128,
+      "id": "coherence_l1d-13447f6a6cf14d09",
+      "returncode": 0,
+      "seconds": 935.309,
+      "tree_peak_bytes": 1122611200,
+      "view": "generic"
+    },
+    {
+      "cgroup_peak_bytes": 822591488,
+      "id": "coherence_home_engine-8244e2e67b1571c4",
+      "returncode": 0,
+      "seconds": 162.154,
+      "tree_peak_bytes": 852041728,
+      "view": "pa37"
+    },
+    {
+      "cgroup_peak_bytes": 1341358080,
+      "id": "fetch_provider-4af5c131b44637dc",
+      "returncode": 0,
+      "seconds": 73.319,
+      "tree_peak_bytes": 905818112,
+      "view": "pa37"
+    },
+    {
+      "cgroup_peak_bytes": 3881541632,
+      "id": "nic_byte_pack-1ed472e49696d358",
+      "returncode": 0,
+      "seconds": 949.244,
+      "tree_peak_bytes": 3869028352,
+      "view": "pa37"
+    },
+    {
+      "cgroup_peak_bytes": 4077510656,
+      "id": "sdp_ram_byte_en-9a6e86946749f4c5",
+      "returncode": 0,
+      "seconds": 864.815,
+      "tree_peak_bytes": 3770867712,
+      "view": "vector"
+    },
+    {
+      "cgroup_peak_bytes": 5631705088,
+      "id": "vec_vrf-8219a6344296d4a8",
+      "returncode": 0,
+      "seconds": 1034.354,
+      "tree_peak_bytes": 4664807424,
+      "view": "vector"
+    },
+    {
+      "cgroup_peak_bytes": 3781275648,
+      "id": "frost_hart-1063990d159491bd",
+      "returncode": 0,
+      "seconds": 255.653,
+      "tree_peak_bytes": 3792900096,
+      "view": "xilinx"
+    }
+  ],
+  "memory_method": "Local samples: 50 ms sum of /proc/*/statm RSS in a fresh single-comparison container, plus cgroup v2 memory.peak including page cache; historical Yosys MEM peak in MiB. A sample is complete only if every logged tool exit includes a peak; incomplete samples run alone with the entire container budget. Packing reserves max(measured peaks) * 1.5 + 512 MiB per worker and 256 MiB for the supervisor.",
+  "profiles": {
+    "asic": "ci_yosys_equivalence_shards/asic.json",
+    "generic": "ci_yosys_equivalence_shards/generic.json",
+    "pa37": "ci_yosys_equivalence_shards/pa37.json",
+    "vector": "ci_yosys_equivalence_shards/vector.json",
+    "xilinx": "ci_yosys_equivalence_shards/xilinx.json"
+  },
+  "setup_median_seconds": 99.0,
+  "setup_seconds": 113.841,
+  "source_commit_note": "commit identifies the checked-out CI commit; workflow_head_sha is the workflow run API metadata and can name a later main commit.",
+  "sources": [
+    {
+      "commit": "25d866d1789b4daa400111606fdda7e7d8eac7a2",
+      "run_id": 48473471898,
+      "url": "https://github.com/twosigma/frost/actions/runs/48473471898",
+      "workflow_head_sha": "c62e8730f10047ad3164dd25f26d40aa5c102981"
+    },
+    {
+      "commit": "c62e8730f10047ad3164dd25f26d40aa5c102981",
+      "run_id": 48620883036,
+      "url": "https://github.com/twosigma/frost/actions/runs/48620883036",
+      "workflow_head_sha": "b2147ad5ae64821cffd245314296075f89370038"
+    }
+  ]
+}

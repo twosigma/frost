@@ -1,0 +1,477 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Contract tests for the order of the CI jobs and the setup each job does."""
+
+from __future__ import annotations
+
+import configparser
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml  # type: ignore[import-untyped]
+
+from ci_matrix import workflow_jobs
+import ci_startup_plan
+from ci_verilator import HOSTED_SECONDS_FILE
+
+ROOT = Path(__file__).resolve().parents[1]
+SUBMODULE_ACTION = "./.github/actions/submodules"
+# The standard hosted-runner limit of the account that runs the workflow.
+RUNNER_LIMIT = 20
+# Jobs that fetch every submodule: the Linux image build needs Buildroot.
+FULL_SUBMODULE_JOBS = {"build-frost-linux-mmu"}
+
+
+def _submodules() -> set[str]:
+    parser = configparser.ConfigParser()
+    parser.read(ROOT / ".gitmodules")
+    return {parser[section]["path"] for section in parser.sections()}
+
+
+def _fetch_step(job: dict[str, Any]) -> dict[str, Any] | None:
+    for step in job.get("steps", []):
+        if step.get("uses") == SUBMODULE_ACTION:
+            found: dict[str, Any] = step
+            return found
+    return None
+
+
+def _fetched(step: dict[str, Any]) -> set[str]:
+    with_ = step.get("with", {})
+    return set(with_.get("paths", "").split()) | set(with_.get("recursive", "").split())
+
+
+def test_big_matrices_cap_their_concurrency_at_the_runner_limit() -> None:
+    """Cap the matrices of the two longest families at the runner limit.
+
+    The intent is that GitHub creates the jobs in matrix order, which lists the
+    longest first, and holds back those beyond the cap. GitHub does not promise
+    that order at dispatch, so this checks the setting; only a run shows the
+    start order.
+    """
+    jobs = workflow_jobs()
+    for name in ("test-verilator", "test-formal"):
+        assert jobs[name]["strategy"]["max-parallel"] == RUNNER_LIMIT, name
+
+
+def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
+    """List the formal shards by how long their jobs took on a hosted runner."""
+    shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
+    hosted = json.loads(HOSTED_SECONDS_FILE.read_text())
+    names = [shard["shard"] for shard in shards]
+    missing = [name for name in names if name not in hosted["formal"]]
+    assert not missing, (
+        "add these shards to tests/fixtures/ci_hosted_job_seconds.json "
+        f"(an estimate goes under 'estimated' as well): {missing}"
+    )
+    assert set(hosted["formal"]) == set(names)
+    assert set(hosted["estimated"]) <= set(names)
+    seconds = [hosted["formal"][name] for name in names]
+    assert seconds == sorted(seconds, reverse=True), [
+        (name, second) for name, second in zip(names, seconds, strict=True)
+    ]
+
+
+def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
+    """Check every job that fetches fewer submodules than the checkout action."""
+    known = _submodules()
+    jobs = workflow_jobs()
+    for name, job in jobs.items():
+        steps = job.get("steps", [])
+        uses_checkout_submodules = any(
+            step.get("uses", "").startswith("actions/checkout@")
+            and step.get("with", {}).get("submodules")
+            for step in steps
+        )
+        fetch = _fetch_step(job)
+        if uses_checkout_submodules:
+            # The slow, complete form is for the Linux image build only.
+            assert name in FULL_SUBMODULE_JOBS, name
+        if fetch is None:
+            continue
+        assert not uses_checkout_submodules, name
+        assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)
+        # The entrypoint of the image fetches every missing submodule unless
+        # told not to, so each container the job starts must carry the switch.
+        assert job["env"]["FROST_SKIP_SUBMODULE_INIT"] == "1", name
+        for step in steps:
+            for line in str(step.get("run", "")).splitlines():
+                if "docker run" in line:
+                    assert "-e FROST_SKIP_SUBMODULE_INIT" in line, (name, line)
+
+
+SUBMODULE_NEEDLES = {
+    "linux/buildroot": re.compile(r"linux/buildroot(?!-)"),
+    "sw/apps/arch_test/riscv-arch-test": re.compile(r"riscv-arch-test"),
+}
+
+
+def submodule_users(apps: set[str], path: str) -> list[str]:
+    """Name the apps whose build files, or the shared makefiles, use a submodule."""
+    needle = SUBMODULE_NEEDLES[path]
+    shared = "\n".join(p.read_text() for p in sorted((ROOT / "sw/common").glob("*.mk")))
+    users = []
+    for app in sorted(apps):
+        directory = ROOT / "sw/apps" / app
+        if not directory.is_dir():
+            continue
+        text = shared
+        for found in sorted(directory.iterdir()):
+            if found.is_file() and (
+                found.name.startswith("Makefile")
+                or found.suffix in (".mk", ".py", ".sh")
+            ):
+                text += "\n" + found.read_text()
+        if needle.search(text):
+            users.append(app)
+    return users
+
+
+def test_submodule_guard_finds_a_program_that_needs_buildroot() -> None:
+    """The guard flags linux_boot, whose makefile names Buildroot without a slash."""
+    assert submodule_users({"linux_boot"}, "linux/buildroot") == ["linux_boot"]
+    assert submodule_users({"hello_world"}, "linux/buildroot") == []
+
+
+def test_program_jobs_fetch_the_submodules_their_programs_use() -> None:
+    """Tie the fetched set of the program jobs to the programs they run."""
+    from test_run_cocotb import REAL_PROGRAM_TESTS, TEST_REGISTRY
+
+    jobs = workflow_jobs()
+    fetched = {name: _fetched(_fetch_step(jobs[name]) or {}) for name in jobs}
+    program_jobs = ("test-verilator", "test-pa-width")
+    for name in program_jobs:
+        assert fetched[name] == {
+            "sw/FreeRTOS-Kernel",
+            "sw/apps/coremark/coremark",
+            "sw/apps/coremark_pro/coremark-pro",
+            "linux/opensbi",
+            "sw/apps/riscv_tests/riscv-tests",
+        }, name
+    apps = {app for name in REAL_PROGRAM_TESTS if (app := TEST_REGISTRY[name].app_name)}
+    for path in SUBMODULE_NEEDLES:
+        assert path not in fetched["test-verilator"], path
+        assert not submodule_users(apps, path), path
+    assert fetched["test-arch-compliance"] == {"sw/apps/arch_test/riscv-arch-test"}
+    for name in ("test-riscv-tests", "test-riscv-benchmarks", "test-riscv-torture"):
+        assert fetched[name] == {"sw/apps/riscv_tests/riscv-tests"}, name
+
+
+def test_riscv_tests_are_fetched_with_their_nested_environment() -> None:
+    """The riscv-tests headers are in its env submodule, so fetch it recursively."""
+    riscv_tests = "sw/apps/riscv_tests/riscv-tests"
+    for name, job in workflow_jobs().items():
+        step = _fetch_step(job)
+        if step and riscv_tests in _fetched(step):
+            assert riscv_tests in step["with"].get("recursive", "").split(), name
+            assert riscv_tests not in step["with"].get("paths", "").split(), name
+
+
+def test_submodule_action_fetches_shallow_and_in_parallel() -> None:
+    """Keep the action from fetching history or one submodule at a time."""
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/submodules/action.yml").read_text()
+    )
+    script = action["runs"]["steps"][0]["run"]
+    assert "--depth 1" in script
+    assert "--jobs 8" in script
+    assert "--recursive" in script
+
+
+def test_job_seeds_come_from_the_job_identity_not_its_position() -> None:
+    """Reordering the Cocotb matrix must not change any job's seed bases."""
+    step = next(
+        s
+        for s in workflow_jobs()["test-verilator"]["steps"]
+        if s.get("name", "").startswith("Run Cocotb")
+    )
+    for name in (
+        "FROST_DDR_MODEL_SEED",
+        "FROST_STARTUP_SEED_BASE",
+        "FROST_RANDOM_START_SEED",
+    ):
+        seed = step["env"][name]
+        assert "job-index" not in seed, name
+        assert "matrix.mem_config" in seed and "matrix.shard.name" in seed, name
+    from ci_verilator import job_matrix
+
+    for coverage_only in (False, True):
+        rows = job_matrix(coverage_only=coverage_only)["include"]
+        identities = [(row["mem_config"], row["shard"]["name"]) for row in rows]
+        assert len(identities) == len(set(identities)), coverage_only
+
+
+STARTUP_FLOOR_FILE = Path(__file__).with_name("fixtures") / "ci_startup_samples.json"
+# The floors are the startup plan of main at this commit, before the jobs were
+# reordered or merged.
+BASELINE_COMMIT = "031f7b698"
+
+
+def _load_workflow() -> dict[str, Any]:
+    from ci_matrix import WORKFLOW
+
+    workflow: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text())
+    return workflow
+
+
+def _plans(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: dict[str, Any] | None = None,
+    modes: tuple[str, ...] = ci_startup_plan.MODES,
+) -> dict[str, dict[str, dict[str, int]]]:
+    return ci_startup_plan.current_plans(
+        workflow or _load_workflow(), tmp_path, monkeypatch, modes
+    )
+
+
+def _fixture() -> dict[str, Any]:
+    fixture: dict[str, Any] = json.loads(STARTUP_FLOOR_FILE.read_text())
+    return fixture
+
+
+def test_no_job_plans_fewer_startup_samples_than_its_programs_had(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep each program's random-start samples per build at main's.
+
+    A job runs one startup sweep with a fixed time allocation, shared by the
+    build configurations of its programs, so merging jobs or changing the CI
+    settings of the startup sweep can cut the samples a program gets. The
+    fixture lists, for every program and tier of the ordinary and the toggle
+    coverage matrix, the samples per build that main planned, and the programs
+    that intentionally have no sweep. Every program in the matrix must be in
+    one list, and none may plan fewer samples than its floor, including by
+    losing its sweep.
+    """
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert not problems, problems
+
+
+def test_startup_floors_name_their_baseline_commit() -> None:
+    """The floors are main's plan, so the fixture says which commit it is."""
+    fixture = _fixture()
+    assert fixture["baseline"]["commit"].startswith(BASELINE_COMMIT)
+    assert len(fixture["baseline"]["commit"]) == 40
+    assert (
+        set(fixture["floors"]) == set(fixture["no_sweep"]) == set(ci_startup_plan.MODES)
+    )
+    assert all(
+        seeds > 0
+        for per_tier in fixture["floors"].values()
+        for programs in per_tier.values()
+        for seeds in programs.values()
+    )
+
+
+def test_startup_guard_sees_a_program_that_loses_its_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program that sets FROST_STARTUP_SWEEP=0 is a shortfall, not a skipped job."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["opensbi_smoke"]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "opensbi_smoke",
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SWEEP", "0"))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert any("opensbi_smoke: plans 0 samples" in problem for problem in problems), (
+        problems
+    )
+
+
+@pytest.mark.parametrize("value", ["", "false", "2"])
+@pytest.mark.parametrize("program", ["opensbi_smoke", "hello_world"])
+def test_startup_guard_sees_a_registry_sweep_value_the_runtime_ignores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str, value: str
+) -> None:
+    """Only FROST_STARTUP_SWEEP=1 runs the sweep; any other value loses its samples."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY[program]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        program,
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SWEEP", value))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert any(f"/{program}: plans 0 samples" in problem for problem in problems), (
+        problems
+    )
+
+
+def test_startup_guard_reads_a_blank_seed_count_as_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runtime strips FROST_STARTUP_SEEDS, so a blank one changes nothing."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["opensbi_smoke"]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "opensbi_smoke",
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SEEDS", "  "))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert not problems, problems
+
+
+def test_startup_guard_sees_a_registry_seed_count_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program that asks for fewer seeds than the job's plan runs with fewer."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["opensbi_smoke"]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "opensbi_smoke",
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SEEDS", "1"))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert any(
+        "ordinary/bram/opensbi_smoke: plans 1 samples" in problem
+        for problem in problems
+    ), problems
+
+
+def test_startup_guard_uses_the_settings_the_workflow_gives_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FROST_STARTUP_SEEDS in the simulation step lowers the planned samples."""
+    workflow = _load_workflow()
+    step = next(
+        s
+        for s in workflow["jobs"]["test-verilator"]["steps"]
+        if s.get("name", "").startswith("Run Cocotb")
+    )
+    step["env"]["FROST_STARTUP_SEEDS"] = "1"
+    plans = _plans(tmp_path, monkeypatch, workflow)
+    problems = ci_startup_plan.shortfalls(plans, _fixture())
+    assert any("opensbi_smoke: plans 1 samples" in p for p in problems), problems
+    # The same setting in the process of the test run changes nothing.
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "1")
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert not problems, problems
+
+
+def test_startup_guard_rejects_an_empty_fixture_and_a_smaller_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither an emptied fixture nor a 150 s allocation passes unnoticed."""
+    import random_start_sweep
+
+    monkeypatch.setattr(random_start_sweep, "STARTUP_BUDGET_SECONDS", 150)
+    plans = _plans(tmp_path, monkeypatch)
+    empty: dict[str, Any] = {"floors": {}, "no_sweep": {}}
+    problems = ci_startup_plan.shortfalls(plans, empty)
+    assert any(
+        "opensbi_smoke: in the matrix, not in the fixture" in p for p in problems
+    )
+    problems = ci_startup_plan.shortfalls(plans, _fixture())
+    assert any("opensbi_smoke: plans" in p and "baseline 39" in p for p in problems)
+
+
+def test_startup_guard_requires_each_program_in_the_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropping one program's floor, or listing one that left the matrix, fails."""
+    plans = _plans(tmp_path, monkeypatch, modes=("ordinary",))
+    fixture = _fixture()
+    del fixture["floors"]["ordinary"]["bram"]["opensbi_smoke"]
+    fixture["floors"]["ordinary"]["bram"]["gone_program"] = 5
+    problems = ci_startup_plan.shortfalls(plans, fixture)
+    assert "ordinary/bram/opensbi_smoke: in the matrix, not in the fixture" in problems
+    assert "ordinary/bram/gone_program: in the fixture, not in the matrix" in problems
+
+
+def test_startup_model_rejects_a_workflow_expression_it_does_not_know() -> None:
+    """A changed startup expression fails until the model is updated."""
+    settings = ci_startup_plan.workflow_environment(_load_workflow())
+    row = {
+        "mem_config": "bram",
+        "shard": {"name": "Real Programs (x)", "coverage": ["bram"]},
+    }
+    changed = {**settings, "FROST_STARTUP_SWEEP": "${{ matrix.shard.sweep }}"}
+    with pytest.raises(AssertionError, match="FROST_STARTUP_SWEEP"):
+        ci_startup_plan.effective_environment(changed, row, "ordinary")
+    added = {**settings, "FROST_STARTUP_EXTRA": "${{ matrix.shard.extra }}"}
+    with pytest.raises(AssertionError, match="FROST_STARTUP_EXTRA"):
+        ci_startup_plan.effective_environment(added, row, "ordinary")
+    toggle = ci_startup_plan.effective_environment(settings, row, "toggle")
+    assert toggle["FROST_COVERAGE"] == toggle["FROST_COVERAGE_TOGGLE"] == "1"
+    assert toggle["FROST_STARTUP_TIMEOUT_SEC"] == "2400"
+    ordinary = ci_startup_plan.effective_environment(settings, row, "ordinary")
+    assert ordinary["FROST_COVERAGE_TOGGLE"] == "0"
+    assert "FROST_STARTUP_TIMEOUT_SEC" not in ordinary
+
+
+def test_startup_fixture_writer_cannot_lower_a_floor() -> None:
+    """Rewriting the fixture from a plan with fewer samples needs a flag."""
+    fixture = _fixture()
+    plans = json.loads(json.dumps(fixture["floors"]))
+    plans["ordinary"]["bram"]["opensbi_smoke"] = 1
+    for mode in plans:
+        for tier in plans[mode]:
+            plans[mode][tier].update({n: 0 for n in fixture["no_sweep"][mode][tier]})
+    with pytest.raises(SystemExit, match="allow-reduction"):
+        ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=False)
+    lowered = ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=True)
+    assert lowered["floors"]["ordinary"]["bram"]["opensbi_smoke"] == 39
+    # The floor stays main's when the plan is unchanged or higher.
+    plans["ordinary"]["bram"]["opensbi_smoke"] = 50
+    kept = ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=False)
+    assert kept["floors"]["ordinary"]["bram"]["opensbi_smoke"] == 39
+    assert kept == fixture
+
+
+if __name__ == "__main__":
+    # Add new programs to the fixture: python3 tests/test_ci_job_order.py
+    # A program that plans fewer samples than its floor is refused unless
+    # --allow-reduction is given.
+    import argparse
+    import tempfile
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--allow-reduction", action="store_true")
+    arguments = parser.parse_args()
+    with pytest.MonkeyPatch.context() as patch, tempfile.TemporaryDirectory() as tmp:
+        written = ci_startup_plan.merged_fixture(
+            _fixture(),
+            _plans(Path(tmp), patch),
+            allow_reduction=arguments.allow_reduction,
+        )
+    STARTUP_FLOOR_FILE.write_text(json.dumps(written, indent=1, sort_keys=True) + "\n")

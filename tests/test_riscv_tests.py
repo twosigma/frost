@@ -39,6 +39,7 @@ from typing import Any
 
 import pytest
 
+import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
 # Directory layout
@@ -660,6 +661,13 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
             print(f"  {name:20s} {desc}{fp_str}")
         return 0
 
+    error = suite_guard.missing_checkout(
+        "riscv-tests", ISA_DIR, BENCH_DIR, RISCV_TESTS_DIR / "env" / "encoding.h"
+    )
+    if error:
+        print(error)
+        return 1
+
     # Single test mode
     if args.test:
         parts = args.test.split("/")
@@ -710,6 +718,10 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         print("=" * 60)
         print(f"Summary: {n_pass} PASS, {n_fail} FAIL, {n_skip} SKIP")
         print("=" * 60)
+        error = suite_guard.no_tests_ran("riscv-tests benchmark", n_pass, n_fail)
+        if error:
+            print(error)
+            return 1
         return 1 if n_fail > 0 else 0
 
     # ISA test suite mode
@@ -755,6 +767,10 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
                 for line in r.message.split("\n"):
                     print(f"    {line}")
 
+    error = suite_guard.no_tests_ran("riscv-tests", n_pass, n_fail)
+    if error:
+        print(error)
+        return 1
     return 1 if n_fail > 0 else 0
 
 

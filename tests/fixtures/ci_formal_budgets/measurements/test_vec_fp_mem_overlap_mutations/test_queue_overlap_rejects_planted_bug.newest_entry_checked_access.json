@@ -2,6 +2,8 @@
   "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]": {
     "seconds": 93.64,
     "source": "local-vector-forwarding",
+    "memory_peak_bytes": 720368845,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 62.05,

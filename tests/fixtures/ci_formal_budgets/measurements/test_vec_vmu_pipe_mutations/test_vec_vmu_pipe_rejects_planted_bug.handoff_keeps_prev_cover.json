@@ -1,6 +1,8 @@
 {
   "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[handoff_keeps_prev_cover]": {
     "seconds": 60.16,
-    "source": "local-vector-pipeline"
+    "source": "local-vector-pipeline",
+    "memory_peak_bytes": 4323956736,
+    "memory_source": "ci-48579603996"
   }
 }

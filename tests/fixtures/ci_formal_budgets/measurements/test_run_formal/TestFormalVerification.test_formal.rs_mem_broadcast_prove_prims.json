@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_broadcast_prove_prims]": {
     "seconds": 35.84,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "memory_peak_bytes": 408576820,
+    "memory_source": "ci-48579603996"
   }
 }

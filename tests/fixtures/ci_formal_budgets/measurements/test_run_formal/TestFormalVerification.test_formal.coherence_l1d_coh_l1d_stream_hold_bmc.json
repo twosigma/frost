@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_hold_bmc]": {
     "seconds": 906.0,
     "peak_bytes": 2998771712,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 4806542541,
+    "memory_source": "ci-48579603996"
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_production_bmc_bits3]": {
     "seconds": 612.0,
     "peak_bytes": 2671509504,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 1203689063,
+    "memory_source": "ci-48579603996"
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_coherence_l1d_path_mutations.py::test_l1d_path_request_rejects_planted_bug[kind_home_prove]": {
     "seconds": 61,
-    "source": "local-l1d-path-facts"
+    "source": "local-l1d-path-facts",
+    "memory_peak_bytes": 1016539956,
+    "memory_source": "ci-48579603996"
   }
 }

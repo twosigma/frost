@@ -37,6 +37,7 @@ from typing import Any
 
 import pytest
 
+import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
 # Directory layout
@@ -47,6 +48,8 @@ TORTURE_APP_DIR = REPO_ROOT / "sw" / "apps" / "riscv_torture"
 # generate_tests.py.
 TORTURE_TESTS_DIR = TORTURE_APP_DIR / "tests_rv64"
 TORTURE_REFERENCES_DIR = TORTURE_APP_DIR / "references_rv64"
+# The torture Makefile includes this header from the riscv-tests submodule.
+ENV_HEADER = REPO_ROOT / "sw/apps/riscv_tests/riscv-tests/env/encoding.h"
 
 
 # Memory configurations, passed to the torture Makefile as MEM_CONFIG, which
@@ -462,6 +465,14 @@ Examples:
             print(f"  {t.stem:40s} [{ref_status}]")
         return 0
 
+    error = suite_guard.missing_checkout(
+        "riscv-tests (torture includes its env headers)",
+        ENV_HEADER,
+    )
+    if error:
+        print(error)
+        return 1
+
     if args.test:
         test_path = tests_dir / f"{args.test}.S"
         if not test_path.exists():
@@ -509,6 +520,10 @@ Examples:
                 for line in r.message.split("\n"):
                     print(f"    {line}")
 
+    error = suite_guard.no_tests_ran("riscv-torture", n_pass, n_fail)
+    if error:
+        print(error)
+        return 1
     return 1 if n_fail > 0 else 0
 
 

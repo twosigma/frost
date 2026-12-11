@@ -1,0 +1,115 @@
+[tasks]
+progress_bmc bmc
+progress_cover cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 160
+bmc: timeout 2400
+cover: timeout 180
+cover: skip 112
+cover: vcd_sim on
+bmc: aigsmt boolector
+
+[engines]
+bmc: abc dc2; bmc3 -c
+cover: btor btormc
+
+[script]
+read -sv -D SYNTHESIS cache_perf_pkg.sv coherence_pkg.sv
+read -sv -D SYNTHESIS coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv
+read -sv -D SYNTHESIS coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
+read -sv -D SYNTHESIS coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv
+read -sv -D SYNTHESIS coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_l1d.sv
+read -formal -sv coherence_l1d_progress_formal.sv
+cover: chparam -set COVER_PROFILE 1 coherence_l1d_progress_formal
+hierarchy -top coherence_l1d_progress_formal
+script free_undefined.ys
+prep -flatten -top coherence_l1d_progress_formal
+select -assert-count 1 w:dut.rd_valid_q
+delete -input w:watch_valid
+connect -set watch_valid dut.rd_valid_q
+select -assert-count 1 w:dut.rd_miss_q
+delete -input w:watch_miss
+connect -set watch_miss dut.rd_miss_q
+select -assert-count 1 w:dut.live
+delete -input w:watch_live
+connect -set watch_live dut.live
+select -assert-count 1 w:dut.ld_store_q
+delete -input w:watch_store
+connect -set watch_store dut.ld_store_q
+select -assert-count 1 w:dut.ld_done_q
+delete -input w:watch_done
+connect -set watch_done dut.ld_done_q
+select -assert-count 1 w:dut.borrowed_any_q
+delete -input w:watch_borrowed
+connect -set watch_borrowed dut.borrowed_any_q
+select -assert-count 1 w:dut.rd_miss_waiting_q
+delete -input w:watch_waiting
+connect -set watch_waiting dut.rd_miss_waiting_q
+select -assert-count 1 w:dut.look_available
+delete -input w:watch_look_available
+connect -set watch_look_available dut.look_available
+select -assert-count 1 w:dut.phase_q
+delete -input w:watch_phase
+connect -set watch_phase dut.phase_q
+select -assert-count 1 w:dut.operation_q
+delete -input w:watch_operation
+connect -set watch_operation dut.operation_q
+select -assert-count 1 w:dut.read_waiting_q
+delete -input w:watch_read_waiting
+connect -set watch_read_waiting dut.read_waiting_q
+select -assert-count 1 w:dut.store_read_turn_q
+delete -input w:watch_store_turn
+connect -set watch_store_turn dut.store_read_turn_q
+select -assert-count 1 w:dut.grant_read_hold
+delete -input w:watch_grant_hold
+connect -set watch_grant_hold dut.grant_read_hold
+select -assert-count 1 w:dut.grant_valid
+delete -input w:watch_grant_valid
+connect -set watch_grant_valid dut.grant_valid
+select -assert-count 1 w:dut.store_head_ready
+delete -input w:watch_head_ready
+connect -set watch_head_ready dut.store_head_ready
+select -assert-count 1 w:dut.borrowed_load_wait_q
+delete -input w:watch_priority_block
+connect -set watch_priority_block dut.borrowed_load_wait_q
+setattr -unset keep w:* t:*
+opt_clean
+select -assert-count 7 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+bmc: select -assert-count 14 t:$check r:FLAVOR=assume %i
+cover: select -assert-count 14 t:$check r:FLAVOR=assume %i
+cover: chformal -assert -remove
+bmc: chformal -cover -remove
+memory_map -keepdc
+opt -keepdc
+bmc: techmap
+bmc: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
+coherence_l1d_progress_formal.sv

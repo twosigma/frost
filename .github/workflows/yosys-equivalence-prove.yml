@@ -20,12 +20,9 @@ on:
       view:
         type: string
         required: true
-      matrix:
-        type: string
-        required: true
-      page:
+      shard:
         type: number
-        default: 0
+        required: true
       ref:
         type: string
         default: ""
@@ -35,16 +32,12 @@ permissions:
 
 jobs:
   prove:
-    name: Compare modules (${{ inputs.view }}, ${{ inputs.page }}, ${{ strategy.job-index }})
+    name: Compare modules (${{ inputs.view }}, shard ${{ inputs.shard }})
     runs-on: ubuntu-26.04
     timeout-minutes: 360
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(inputs.matrix) }}
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
-      VIEW: ${{ inputs.view }}
-      CASES: ${{ toJSON(matrix.cases) }}
+      SHARD: ${{ inputs.shard }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -61,22 +54,31 @@ jobs:
         with:
           name: frontend-designs-${{ inputs.view }}
           path: tests/sim_build/frontend-equivalence/${{ inputs.view }}/
-      - name: Prove selected module transitions
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: frontend-selection
+          path: tests/sim_build/frontend-equivalence/
+      - name: Prove every module in the shard
         run: |
-          ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/yosys_slang_equiv.py prove \
-              --directory tests/sim_build/frontend-equivalence \
-              --view "$VIEW" --cases "$CASES"
+          docker run --rm --init --pull=never \
+            --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --env FROST_SKIP_SUBMODULE_INIT=1 \
+            --memory 14000000000 --memory-swap 14000000000 --cpus 4 \
+            --volume "${{ github.workspace }}:/workspace" --workdir /workspace \
+            frost-dev:latest python3 tests/yosys_slang_equiv.py shard \
+              --directory tests/sim_build/frontend-equivalence --shard "$SHARD"
       - name: Upload proof evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: frontend-proof-${{ inputs.view }}-${{ inputs.page }}-${{ strategy.job-index }}
+          name: frontend-proof-${{ inputs.view }}-${{ inputs.shard }}
           retention-days: 7
           if-no-files-found: error
           path: |
             tests/sim_build/frontend-equivalence/${{ inputs.view }}/inventory.json
             tests/sim_build/frontend-equivalence/${{ inputs.view }}/results.json
+            tests/sim_build/frontend-equivalence/${{ inputs.view }}/resources.json
+            tests/sim_build/frontend-equivalence/${{ inputs.view }}/receipts/
             tests/sim_build/frontend-equivalence/${{ inputs.view }}/**/*.log
             tests/sim_build/frontend-equivalence/${{ inputs.view }}/**/*.ys
             tests/sim_build/frontend-equivalence/${{ inputs.view }}/**/*.module

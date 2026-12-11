@@ -458,8 +458,10 @@ serves every D, G, C and U message and every writeback, and arbitrates
 fairly, every waiting load miss acquires an endpoint and every borrowed store
 installs. Lookahead can wait for as long as load misses keep waiting while
 borrowed stores are live, but a store it does not reach acquires when it
-becomes the head. The formal tasks prove safety and bounded behavior, not this
-progress.
+becomes the head. `coherence_l1d_progress` checks bounded progress for a finite
+scalar burst under channel deadlines, including a lookahead turn after load
+priority clears. Arbitrary traffic under eventual service remains outside
+that bounded check.
 There are at most four live store acquisitions with five or more endpoints
 (three with four, two with three), including installed requests awaiting `U`.
 A reader ordered behind a lookahead store can keep that store's

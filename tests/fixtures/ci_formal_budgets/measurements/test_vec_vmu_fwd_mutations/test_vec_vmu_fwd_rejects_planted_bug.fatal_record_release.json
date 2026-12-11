@@ -2,6 +2,8 @@
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[fatal_record_release]": {
     "seconds": 112.28,
     "source": "local-vector-pipeline",
+    "memory_peak_bytes": 3596369920,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 84.77,

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rat_checkpoint_restore_prove_fp_ckpt_lo]": {
     "seconds": 37.52,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "memory_peak_bytes": 11153243341,
+    "memory_source": "ci-48579603996"
   }
 }

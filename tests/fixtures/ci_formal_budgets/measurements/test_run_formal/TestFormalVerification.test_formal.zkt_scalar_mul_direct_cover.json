@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_direct_cover]": {
     "seconds": 8,
-    "source": "recorded-local"
+    "source": "recorded-local",
+    "memory_peak_bytes": 340321485,
+    "memory_source": "ci-48579603996"
   }
 }

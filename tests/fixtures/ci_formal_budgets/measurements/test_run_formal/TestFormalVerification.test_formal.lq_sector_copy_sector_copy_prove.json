@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sector_copy_sector_copy_prove]": {
     "seconds": 25.38,
     "peak_bytes": 470769664,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 575175885,
+    "memory_source": "ci-48579603996"
   }
 }

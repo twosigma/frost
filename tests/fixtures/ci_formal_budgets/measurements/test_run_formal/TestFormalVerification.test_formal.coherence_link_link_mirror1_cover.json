@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_link_link_mirror1_cover]": {
     "seconds": 0.94,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "memory_peak_bytes": 360033485,
+    "memory_source": "ci-48579603996"
   }
 }
