@@ -62,7 +62,10 @@ same change.
 With the vector floating-point datapath and the vector memory changes
 (overlapped admission, load-to-store forwarding, and pipelined sector
 production with streaming store gather), plus checked cached-sector runs,
-the current set retains 58 entries (`22/20/16` by VLEN). Sector runs recover
+the set retained 58 entries (`22/20/16` by VLEN). Reusing an ordinary
+descriptor across aligned operand registers recovers `dot_i8_n64` at VLEN
+128, which takes 267 vector cycles and 286 scalar cycles. The list now has
+57 entries (`21/20/16` by VLEN). Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
 prior vector floating-point and integer recoveries.

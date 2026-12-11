@@ -1137,12 +1137,25 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
     await b.reset(insn=0x0200E407, vl=4, vtype=0x10)
     await b.tick(i_rst=1, i_head_is_vmem=0)
     await b.tick(i_rst=0, i_prepare_enable=1, i_span_admit=1, i_grant=1, i_vec_idle=0)
-    for tag in (4, 5):
+    for tag in (4, 5, 6):
         seen_wait = None
         seen_span = None
         seen_addresses = None
         states: list[int] = []
-        await b.tick(i_head_is_vmem=1, i_head_tag=tag, i_head_vmt_idx=tag - 4)
+        # The third span uses a different scalar base and vector destination.
+        insn = (
+            0x0200E407
+            if tag != 6
+            else (1 << 25) | (7 << 15) | (6 << 12) | (12 << 7) | 0x07
+        )
+        base = 0x80000100 if tag != 6 else 0x80000380
+        await b.tick(
+            i_head_is_vmem=1,
+            i_head_tag=tag,
+            i_head_vmt_idx=tag - 4,
+            i_head_insn=insn,
+            i_rf_read_data=base,
+        )
         for cycle in range(60):
             state = int(dut.state_q.value)
             if state == WAIT and seen_wait is None:
@@ -1151,7 +1164,11 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
                 state in (5, 6) and seen_span is None
             ):  # address formation or its registered result
                 seen_span = cycle
+            if state == DECODE and tag == 6:
+                assert int(dut.use_cached_decode.value)
+                assert int(dut.o_rf_read_addr.value) == 7
             if state == 6 and seen_addresses is None:
+                assert int(dut.va_first_q.value) == base
                 seen_addresses = cycle
             if seen_wait is not None:
                 states.append(state)

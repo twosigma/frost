@@ -1399,7 +1399,8 @@ changes. It delays obsolete replies across cancellation, checks store drain
 before translation and holds prepared faults and uncached/partial fallbacks
 until the older backend drains, while an admitted fault-free cached span arms
 beside it. Repeated ordinary spans exercise retained decode, configuration
-changes and cancellation. With the grant and admission credit ready, a cold
+changes and cancellation. Changing the base and vector registers checks that
+the warm path reads the new operands and registers the new addresses. With the grant and admission credit ready, a cold
 span has four cycles to register its addresses and eleven through retirement.
 A repeated span has two and seven cycles respectively, measured from its
 first operand wait.
@@ -1600,7 +1601,8 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 58 (22/20/16). Checked cached-sector runs remove the
+the list now retains 57 (21/20/16). Reusing the ordinary descriptor for
+aligned operands recovers `dot_i8_n64` at VLEN 128. Checked cached-sector runs remove the
 255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
 earlier single-warmup schema-2 counts are superseded while preserving full
 workload coverage. The

@@ -6075,7 +6075,10 @@ SBY_TASKS = [
         "decode_prove",
         "Retained ordinary load/store descriptors and scalar operand addresses.",
     ),
-    ("decode_cover", "Reach both retained ordinary descriptor entries."),
+    (
+        "decode_cover",
+        "Reach ordinary decode hits with changed operands and a misaligned group miss.",
+    ),
     (
         "overlap_bmc",
         "Cached head admission safety and progress through retirement beside older work.",

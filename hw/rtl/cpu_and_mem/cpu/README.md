@@ -1265,8 +1265,9 @@ and page checks. Empty spans still perform no memory access.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. The head retains the last
-legal ordinary load and store decode descriptors, keyed by instruction and
-`vtype`. The head registers the scalar base register number with the candidate,
+legal ordinary load and store decode descriptors. Their keys include the
+operation, encoding modifiers and `vtype`. A different scalar base or vector
+register group can reuse the decode when the new group is aligned for EMUL. The head registers the scalar base register number with the candidate,
 then selects the stride register at decode for a strided instruction. A match
 uses the first wait cycle to settle the scalar base read.
 The following decode cycle rechecks the sampled configuration and registers

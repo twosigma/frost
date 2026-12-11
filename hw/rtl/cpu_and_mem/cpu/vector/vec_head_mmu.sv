@@ -519,11 +519,20 @@ module vec_head_mmu #(
   logic cached_head, cached_decode_q, use_cached_decode;
   logic checked_span_q;
   logic [3:0] cached_desc;
+  // Base and data register numbers are operands. The data group must be
+  // aligned for the retained EMUL, and every other encoding bit must match.
+  function automatic logic same_ordinary_decode(input logic [31:0] insn, input logic [31:0] saved,
+                                                input logic [1:0] group_log2);
+    logic [2:0] align_mask;
+    align_mask = {group_log2 == 2'd3, group_log2 >= 2'd2, group_log2 != 0};
+    same_ordinary_decode = {insn[31:20], insn[14:12], insn[6:0]} ==
+        {saved[31:20], saved[14:12], saved[6:0]} && (insn[9:7] & align_mask) == 0;
+  endfunction
   // Recheck the sampled configuration after the operand-read cycle. A CSR
   // change may discard preparation; it can never select an obsolete decode.
-  assign use_cached_decode = cached_decode_q && decode_valid_q[insn_q[5]] &&
-      (decode_insn_q[insn_q[5]] == insn_q) &&
-      (decode_vtype_q[insn_q[5]] == vtype_q) && dec_ordinary_span;
+  assign use_cached_decode = cached_decode_q && decode_valid_q[insn_q[5]] && same_ordinary_decode(
+      insn_q, decode_insn_q[insn_q[5]], cached_desc[1:0]
+  ) && (decode_vtype_q[insn_q[5]] == vtype_q) && dec_ordinary_span;
   assign cached_desc = decode_desc_q[insn_q[5]];
   always_ff @(posedge i_clk) begin
     if (i_rst) decode_valid_q <= '0;
@@ -993,9 +1002,9 @@ module vec_head_mmu #(
   logic [VmtIdxW-1:0] head_vmt_idx_q;
   logic cancel_outputs;
 
-  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] &&
-      (decode_insn_q[head_insn_q[5]] == head_insn_q) &&
-      (decode_vtype_q[head_insn_q[5]] == i_vtype);
+  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] && same_ordinary_decode(
+      head_insn_q, decode_insn_q[head_insn_q[5]], decode_desc_q[head_insn_q[5]][1:0]
+  ) && (decode_vtype_q[head_insn_q[5]] == i_vtype);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -4752,6 +4761,15 @@ module vec_head_mmu #(
       end
       c_load_decode : cover (state_q == HM_DECODE && use_cached_decode && !dec_is_store);
       c_store_decode : cover (state_q == HM_DECODE && use_cached_decode && dec_is_store);
+      c_changed_operands :
+      cover (state_q == HM_DECODE && use_cached_decode &&
+          insn_q[19:15] != decode_insn_q[insn_q[5]][19:15] &&
+          insn_q[11:7] != decode_insn_q[insn_q[5]][11:7]);
+      c_misaligned_operand :
+      cover (state_q == HM_DECODE && !use_cached_decode &&
+          decode_valid_q[insn_q[5]] && dec_ordinary_span && dec_illegal &&
+          vtype_q == decode_vtype_q[insn_q[5]] &&
+          (insn_q ^ decode_insn_q[insn_q[5]]) == 32'h0000_0080);
     end
   end
 `endif
