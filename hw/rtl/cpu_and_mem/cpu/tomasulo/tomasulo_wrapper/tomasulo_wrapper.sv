@@ -5466,7 +5466,11 @@ module tomasulo_wrapper #(
     assign l0_inv_valid = wbuf_drain_write ||
         (sq_cache_invalidate_valid &&
          !(sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio));
-    assign l0_inv_addr = wbuf_drain_write ? o_sq_mem_write_addr : sq_cache_invalidate_addr;
+    // The port's address: a drain's, or the SQ's write address, which is
+    // also its invalidation address (store_queue o_cache_invalidate_addr).
+    // A second select on wbuf_drain_write would choose between equal values
+    // and cost a LUT level on the drain's path into the L0 lookup.
+    assign l0_inv_addr = o_sq_mem_write_addr;
     assign l0_inv_index_lo = wbuf_drain_write ? wbuf_drain_index_lo :
         sq_cache_invalidate_index_lo;
     assign l0_inv_block = wbuf_drain_write ? o_coherent_write_zero : sq_cache_invalidate_block;
