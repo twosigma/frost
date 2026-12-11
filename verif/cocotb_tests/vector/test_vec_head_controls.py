@@ -1140,6 +1140,7 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
     for tag in (4, 5):
         seen_wait = None
         seen_span = None
+        seen_addresses = None
         states: list[int] = []
         await b.tick(i_head_is_vmem=1, i_head_tag=tag, i_head_vmt_idx=tag - 4)
         for cycle in range(60):
@@ -1150,6 +1151,8 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
                 state in (5, 6) and seen_span is None
             ):  # address formation or its registered result
                 seen_span = cycle
+            if state == 6 and seen_addresses is None:
+                seen_addresses = cycle
             if seen_wait is not None:
                 states.append(state)
             sample = await b.tick(
@@ -1157,10 +1160,12 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
             )
             if sample["o_desc_valid"]:
                 assert seen_wait is not None and seen_span is not None
+                assert seen_addresses is not None
                 dut._log.info(
-                    "Ordinary span tag=%d admission=%d control=%d states=%s",
+                    "Ordinary span tag=%d admission=%d addresses=%d control=%d states=%s",
                     tag,
                     seen_span - seen_wait,
+                    seen_addresses - seen_wait,
                     cycle - seen_wait + 1,
                     states,
                 )
