@@ -28,6 +28,10 @@ REAL_PROGRAM_BUDGET_FILE = (
 )
 UNIT_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_unit_budgets.json"
 TOGGLE_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_toggle_budgets.json"
+# Durations of the jobs in a hosted run, used to list the longest jobs first.
+HOSTED_SECONDS_FILE = (
+    Path(__file__).with_name("fixtures") / "ci_hosted_job_seconds.json"
+)
 # Empirical 4-vCPU parallel contention factors from 4-CPU container runs:
 # - Pure cocotb simulation measured 0.86x (zero contention); keep 1.15x margin.
 # - Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
@@ -803,14 +807,21 @@ def _ordinary_sort_key(
     row: dict[str, Any],
     rp_planned: dict[str, dict[str, int]],
     unit_planned: dict[str, int],
+    hosted: dict[str, dict[str, int]],
 ) -> tuple[int, str, str]:
-    """Order ordinary test-verilator jobs longest-first by parallel planned wall time."""
+    """Order ordinary test-verilator jobs longest-first.
+
+    The key is the job's duration in a hosted run, or the planned wall time for
+    a job that has not run yet.
+    """
     tier = row["mem_config"]
     name = row["shard"]["name"]
-    if name.startswith("Unit Tests"):
+    short = name.removeprefix("Real Programs (").removesuffix(")")
+    if short in hosted.get(tier, {}):
+        wall = hosted[tier][short]
+    elif name.startswith("Unit Tests"):
         wall = unit_planned.get(name, 0)
     else:
-        short = name.removeprefix("Real Programs (").removesuffix(")")
         wall = rp_planned.get(tier, {}).get(short, 0)
     return (-wall, tier, name)
 
@@ -829,7 +840,10 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
         rp_planned = rp_data.get("shard_planned_seconds", {})
         unit_data = json.loads(UNIT_BUDGET_FILE.read_text())
         unit_planned = unit_data.get("shard_planned_seconds", {})
-        rows.sort(key=lambda row: _ordinary_sort_key(row, rp_planned, unit_planned))
+        hosted = json.loads(HOSTED_SECONDS_FILE.read_text())["cocotb"]
+        rows.sort(
+            key=lambda row: _ordinary_sort_key(row, rp_planned, unit_planned, hosted)
+        )
     return {"include": rows}
 
 

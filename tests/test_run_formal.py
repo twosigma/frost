@@ -46,8 +46,6 @@ from ci_formal import (
     TaskBudget,
     check_formal_shard_budgets,
     load_formal_budgets,
-    memory_parallel_plan_seconds,
-    recorded_memory_peak_bytes,
 )
 import l0_store_boundary
 import sby_config
@@ -9251,36 +9249,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         fixture,
         memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
     )
-    # Matrix entries must be ordered longest-first by parallel planned wall time.
-    from decimal import Decimal
-    from ci_formal import (
-        PARALLEL_CONTENTION_FACTOR,
-        SETUP_SECONDS,
-    )
-
-    planned_walls: list[Decimal] = []
-    for shard in shards:
-        w = shard.get("workers", 1)
-        mem_tasks = []
-        for node in selected_by_shard[shard["shard"]]:
-            rec = fixture["measurements"][node]
-            raw = Decimal(str(rec["seconds"]))
-            rec_w = int(rec.get("parallel_workers", 1))
-            peak = recorded_memory_peak_bytes(rec)
-            alone = w <= 1 or peak is None or peak > FORMAL_MEMORY_BUDGET_BYTES
-            factor = (
-                Decimal("1.00")
-                if alone or rec_w >= w
-                else PARALLEL_CONTENTION_FACTOR[w]
-            )
-            mem_tasks.append((raw, raw * factor, peak, node))
-        planned_walls.append(
-            Decimal(SETUP_SECONDS)
-            + memory_parallel_plan_seconds(mem_tasks, w, FORMAL_MEMORY_BUDGET_BYTES)
-        )
-    assert planned_walls == sorted(planned_walls, reverse=True), [
-        (s["shard"], float(p)) for s, p in zip(shards, planned_walls, strict=True)
-    ]
+    # tests/test_ci_job_order.py checks the order of the matrix entries.
 
 
 def test_runner_limits_cover_sby_limits() -> None:
