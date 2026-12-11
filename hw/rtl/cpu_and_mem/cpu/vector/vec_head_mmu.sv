@@ -519,9 +519,6 @@ module vec_head_mmu #(
   logic cached_head, cached_decode_q, use_cached_decode;
   logic checked_span_q;
   logic [3:0] cached_desc;
-  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] &&
-      (decode_insn_q[head_insn_q[5]] == head_insn_q) &&
-      (decode_vtype_q[head_insn_q[5]] == i_vtype);
   // Recheck the sampled configuration after the operand-read cycle. A CSR
   // change may discard preparation; it can never select an obsolete decode.
   assign use_cached_decode = cached_decode_q && decode_valid_q[insn_q[5]] &&
@@ -995,6 +992,10 @@ module vec_head_mmu #(
   logic [31:0] head_insn_q;
   logic [VmtIdxW-1:0] head_vmt_idx_q;
   logic cancel_outputs;
+
+  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] &&
+      (decode_insn_q[head_insn_q[5]] == head_insn_q) &&
+      (decode_vtype_q[head_insn_q[5]] == i_vtype);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
