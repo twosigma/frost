@@ -1266,8 +1266,10 @@ and page checks. Empty spans still perform no memory access.
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. The head retains the last
 legal ordinary load and store decode descriptors, keyed by instruction and
-`vtype`. A match uses the first wait cycle to settle the scalar base read;
-the following decode cycle rechecks the sampled configuration and registers
+`vtype`. The head registers the scalar base register number with the candidate,
+then selects the stride register at decode for a strided instruction. A match
+uses the first wait cycle to settle the scalar base read.
+The following decode cycle rechecks the sampled configuration and registers
 both span addresses from the read response. A single-page Bare cached span
 checks PMA alongside the page split before the usual arm and settle states.
 Translated spans, faults and uncached fallbacks retain their page checks. Cold

@@ -2204,12 +2204,19 @@ module vec_head_mmu #(
                          !i_csr_wb_pending &&
                          (!dec_needs_mask || i_vrf_read_grant);
 
+  // Register the selected scalar operand address before its read interval.
+  // This keeps the state decoder out of the register-file-to-span sum.
+  logic [4:0] rf_read_addr_q;
+  always_ff @(posedge i_clk) begin
+    if (state_q == HM_IDLE) rf_read_addr_q <= head_insn_q[19:15];
+    else if (state_q == HM_DECODE && dec_strided) rf_read_addr_q <= dec_umop;
+  end
+
   logic read_stride_now;
   assign read_stride_now = !cancel_outputs &&
                            ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP));
   assign o_rf_read_en = read_regs_now || read_stride_now;
-  assign o_rf_read_addr = ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ?
-      dec_umop : dec_rs1;
+  assign o_rf_read_addr = rf_read_addr_q;
   logic read_index_now, read_store_vrf_now;
   assign read_index_now = !cancel_outputs && !midrun_mismatch_hold &&
       (state_q == HM_RUN_IDX) && i_vrf_read_grant;
@@ -4698,6 +4705,18 @@ module vec_head_mmu #(
     f_fast_span_q <= !i_rst && state_q == HM_DECODE && use_cached_decode && vl_q != 0 &&
         head_matches_q && !i_int_take_armed && !cancel_outputs && !prepare_cancel;
     if (f_decode_past) begin
+      // A parked head resumes a terminal decision. It cannot replay IDLE
+      // or an operand read with a different saved instruction.
+      p_prepared_resume_terminal :
+      assert (state_q != HM_PREPARED || prepared_resume_q == HM_COMMIT_ARM ||
+          prepared_resume_q == HM_PARTIAL_ARM || prepared_resume_q == HM_FAULT_ARM ||
+          prepared_resume_q == HM_RUN_SEEK);
+      p_scalar_base_address :
+      assert (!((state_q == HM_WAIT) || (state_q == HM_DECODE)) ||
+          o_rf_read_addr == dec_rs1);
+      p_scalar_stride_address :
+      assert (!((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ||
+          o_rf_read_addr == dec_umop);
       p_load_decode :
       assert (!decode_valid_q[0] || f_decode_reference(
           decode_insn_q[0], decode_vtype_q[0]

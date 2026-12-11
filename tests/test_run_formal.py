@@ -6064,7 +6064,7 @@ SBY_TASKS = [
     ("bounds_cover_v256", "Ordinary-span bounds cover at VLEN 256."),
     ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
-    ("decode_prove", "Retained ordinary load/store descriptor equivalence."),
+    ("decode_prove", "Retained ordinary load/store descriptors and scalar operand addresses."),
     ("decode_cover", "Reach both retained ordinary descriptor entries."),
     (
         "overlap_bmc",
