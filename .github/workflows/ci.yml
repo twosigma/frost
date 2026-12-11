@@ -1886,6 +1886,11 @@ jobs:
             budget_convention: allowances
             timeout_minutes: 190
             pytest_filter: "vec_sector"
+          - shard: Vector 1a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 100
+            pytest_filter: "(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations"
           - shard: Core blocks and equivalence 1 overflow
             workers: 1
             budget_convention: measured
@@ -2086,11 +2091,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 325
             pytest_filter: "(vec_head_prepare) or test_formal[vec_vmu_ctx_err_bmc] or test_formal[vec_vmu_ctx_ctx_grant_bmc] or (vec_hold_rows and not lq_) or (vec_vrf_read_arbiter) or (vec_int_exec_mask) or test_formal[vec_vmu_ctx_ctx_cover] or test_formal[vec_vmu_ctx_v512_cover] or test_vec_vmu_context_rejects_planted_bug[memory_war] or test_vec_vmu_context_rejects_planted_bug[memory_raw] or test_vec_vmu_context_rejects_planted_bug[register_order] or (vec_lmul_legality)"
-          - shard: Vector 1a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 90
-            pytest_filter: "(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations"
           - shard: Vector 2b
             workers: 1
             budget_convention: measured

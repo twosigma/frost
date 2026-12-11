@@ -34,6 +34,17 @@ read-only L1D probe filter, and prefetch training on vector reads. The
 [design study](docs/vector_memory_next.md) describes the prerequisite context,
 preparation and translation changes and the checks for each step.
 
+Vector against scalar: every kernel pair in
+[`vec_perf_bench`](sw/apps/vec_perf_bench/README.md) should run faster as
+vector code than as scalar code at VLEN 128, 256 and 512, and
+[`known_slower.json`](sw/apps/vec_perf_bench/known_slower.json) lists the
+pairs that do not yet. Next come pipelined vector admission with a wider
+integer datapath, then vector hits served from the local L1D with a
+continuous sector pipeline. Separately, recover the scalar strided,
+one-word copy and half-precision dot-product loops that the narrower
+floating-point admission guard left a few cycles slower, without losing the
+guard's gain.
+
 ## SMP
 
 Two harts on the X3 first, sharing one L2, with RVWMO litmus tests and Debian

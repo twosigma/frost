@@ -1,0 +1,20 @@
+{
+  "local-store-walk-triggers": {
+    "description": "Complete pytest testcase durations in the pinned frost image without reuse, with one formal worker per container and at most two concurrent tasks. Memory records use exact container peaks or lifetime upper bounds with a ten percent margin.",
+    "baseline_revision": "accd091e302dc393028195f6761d5c36e81c4f37",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "configuration_sha256": {
+      "formal/vec_unit_prepare.sby": "b66b17234742cedc32aa82122090eaa92ba0cae95f936722558a27fd5a5ec40e",
+      "formal/vec_unit_store_walk_bindings.ys": "65eaf3eb37189e3b69b92a3161263ebfe9666c7feb190ed1032dddb6ea876233",
+      "formal/vec_unit_store_walk_inputs.svh": "1f0a9b87850e8eb98359c8afb69d6b657f7a636077ea625397a845b935d03791",
+      "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv": "08980dcbbd619869504582a09126fdf1b031b4bc402881f139bbf54c8b8d6c51"
+    },
+    "added_task_seconds": 1024.917,
+    "complete_validation_seconds": 1296.562,
+    "measurement_limits_s": {
+      "store_walk_serial_bmc": 900,
+      "store_walk_serial_cover": 300
+    },
+    "limit_adjustment": "The serial cases passed with these smaller limits. Their final limits provide the required margin over measured durations; scripts, engines and depths are unchanged."
+  }
+}
