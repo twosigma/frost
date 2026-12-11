@@ -486,9 +486,16 @@ home has 24 completions: four for prefetches (one per prefetch identity), 13
 kept for the hart's link (eight L1D, two fetch, two walker and the Zicbom
 requester) and seven shared by the line client and DMA. The cluster test
 harness keeps one for each L1D endpoint and its Zicbom requester and rejects a
-home that leaves none for the other sources. The home admits D requests from
-source 0 only, so this covers one hart; a home shared by two harts is outside
-its interface.
+home that leaves none for the other sources. The fast path's proof checks the
+count against its own model of the home's releases; it does not show that the
+count equals the real home's completion table, or that the whole system makes
+progress, and the formal compositions with reduced homes run without the
+reserve. In simulation, the cluster test harness asserts that the count equals
+the home's live completions of the line client and DMA, and the harness and
+the cluster memory assert that a request presented on the home's D port finds
+a free completion. The home admits hart D requests from source 0
+only (it rejects source 1; sources 2 and 3 carry DMA and prefetch requests),
+so this covers one hart; a home shared by two harts is outside its interface.
 Each endpoint owns its grant and completion metadata through U; a popped queue
 record can be reused independently.
 
