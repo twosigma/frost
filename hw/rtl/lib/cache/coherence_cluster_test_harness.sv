@@ -802,12 +802,13 @@ module coherence_cluster_test_harness #(
   endfunction
   if (OtherCompletions != 0) begin : gen_reserve_checks
     logic reserve_reset_seen_q = 1'b0;
-    int reserve_live;
+    int   reserve_live;
     always_comb begin
       reserve_live = 0;
       for (int slot = 0; slot < int'(HomeDemandCompletions); slot++)
-      if (home.completions.live[slot] &&
-          reserve_counts(coherence_pkg::q_t'(home.completions.work_identity[slot])))
+      if (home.completions.live[slot] && reserve_counts(
+              coherence_pkg::q_t'(home.completions.work_identity[slot])
+          ))
         reserve_live++;
     end
     always_ff @(posedge i_clk) begin

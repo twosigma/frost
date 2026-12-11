@@ -250,9 +250,11 @@ module coherence_d_fast_path_formal #(
       c_fast_then_d_same_next : cover (f_hart_fast_pending_q && d_fire);
       c_d_then_fast_next : cover (!$past(i_rst) && $past(d_fire) && fast_fire);
       c_hart_fallback_to_d : cover (d_fire && dut.held_ports_q[0]);
-      c_reserve_full_offer : cover (f_others_live_q == 4'(OTHER_COMPLETIONS) && |i_valid &&
+      c_reserve_full_offer :
+      cover (f_others_live_q == 4'(OTHER_COMPLETIONS) && |i_valid &&
           !(|dut.others_valid) && o_fast_valid && i_fast_ready);
-      c_reserve_claim_admit : cover (dut.gen_reserve.claimed_q &&
+      c_reserve_claim_admit :
+      cover (dut.gen_reserve.claimed_q &&
           |(o_ready & dut.gen_reserve.claim_q) &&
           |(dut.gen_reserve.counted & ~dut.gen_reserve.claim_q));
       c_hart_fast_toggled :

@@ -2633,8 +2633,7 @@ module frost_rvfi_platform #(
     if (HomeCompletions <= HomePrefetchSlots + HartLinkIds) begin : gen_invalid_completions
       initial
         $fatal(
-            1,
-            "frost_rvfi_platform: home demand completions must exceed the hart link's identities"
+            1, "frost_rvfi_platform: home demand completions must exceed the hart link's identities"
         );
     end
     logic home_fast_valid, home_fast_ready;

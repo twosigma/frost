@@ -276,8 +276,7 @@ module coherence_d_fast_path #(
           claim_later_q[other] <= claim_pick[OTHERS-1] ||
               (|(claim_pick & ((OTHERS'(1) << other) - OTHERS'(1))));
         end
-        open_q <= {OTHERS{room_next}} &
-            (take_claim ? claim_pick : claimed_next ? claim_q : '1);
+        open_q <= {OTHERS{room_next}} & (take_claim ? claim_pick : claimed_next ? claim_q : '1);
       end
     end
     // A prefetch offer with a partition of its own passes; every other offer
