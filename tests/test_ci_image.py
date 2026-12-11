@@ -16,9 +16,12 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,13 +65,15 @@ def _assert_tar_consumer(job: dict[str, Any], artifact_name: str, label: str) ->
 
 
 def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
-    """Every workflow builds, uploads, downloads, and loads frost-dev.tar with no package permissions."""
+    """All CI pipelines deliver frost-dev.tar through artifacts without package permissions."""
     workflows = {
         rel: (ROOT / rel).read_text()
         for rel in (
             ".github/workflows/ci.yml",
             ".github/workflows/asic.yml",
             ".github/workflows/yosys-equivalence.yml",
+            ".github/workflows/yosys-equivalence-weekly.yml",
+            ".github/workflows/yosys-equivalence-run.yml",
             ".github/workflows/yosys-equivalence-prove.yml",
         )
     }
@@ -107,23 +112,100 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
         asic["jobs"]["asic-flow-synth"], "frost-docker-image", "asic.yml"
     )
 
-    # yosys-equivalence.yml and reusable prove workflow
+    # Ordinary and weekly callers share the reusable image/preparation pipeline.
     equiv = yaml.safe_load(workflows[".github/workflows/yosys-equivalence.yml"])
+    weekly = yaml.safe_load(workflows[".github/workflows/yosys-equivalence-weekly.yml"])
+    execution = yaml.safe_load(workflows[".github/workflows/yosys-equivalence-run.yml"])
     prove_wf = yaml.safe_load(
         workflows[".github/workflows/yosys-equivalence-prove.yml"]
     )
     _assert_no_package_permissions(equiv, "yosys-equivalence.yml")
+    _assert_no_package_permissions(weekly, "yosys-equivalence-weekly.yml")
+    _assert_no_package_permissions(execution, "yosys-equivalence-run.yml")
     _assert_no_package_permissions(prove_wf, "yosys-equivalence-prove.yml")
-    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["image"]["if"]
-    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["image"]["if"]
+    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["run"]["if"]
+    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["run"]["if"]
     _assert_tar_producer(
-        equiv["jobs"]["image"], "frontend-frost-image", "yosys-equivalence.yml"
+        execution["jobs"]["image"], "frontend-frost-image", "yosys-equivalence-run.yml"
     )
     _assert_tar_consumer(
-        equiv["jobs"]["prepare"], "frontend-frost-image", "yosys-equivalence.yml"
+        execution["jobs"]["prepare"],
+        "frontend-frost-image",
+        "yosys-equivalence-run.yml",
     )
     _assert_tar_consumer(
         prove_wf["jobs"]["prove"],
         "frontend-frost-image",
         "yosys-equivalence-prove.yml",
     )
+
+
+def test_frontend_image_survives_the_workflow_and_is_deleted_after_consumers() -> None:
+    """Keep the image through all queue waits, then remove only this run's image."""
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/yosys-equivalence-run.yml").read_text()
+    )
+    jobs = workflow["jobs"]
+    upload = next(
+        step
+        for step in jobs["image"]["steps"]
+        if step.get("with", {}).get("name") == "frontend-frost-image"
+    )
+    # GitHub cancels a workflow at 35 days, including time spent waiting.
+    assert upload["with"]["retention-days"] == 35
+    assert jobs["image"]["steps"][0]["name"] == "Check image retention limit"
+    cleanup = jobs["cleanup"]
+    assert cleanup["needs"] == ["image", "prepare", "compare"]
+    assert "cleanup" in jobs["record"]["needs"]
+    assert "needs.cleanup.result == 'success'" in jobs["record"]["if"]
+    assert cleanup["if"] == "${{ always() && needs.image.result != 'skipped' }}"
+    assert cleanup["permissions"] == {}
+    assert cleanup["timeout-minutes"] == 5
+    assert len(cleanup["steps"]) == 1
+    delete = cleanup["steps"][0]
+    assert delete["if"] == "always()"
+    # This pinned action lists/deletes through the run-scoped artifact client.
+    # No checkout, token input, glob, repository or run selector is passed.
+    assert delete["uses"] == (
+        "geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118"
+    )
+    assert delete["with"] == {
+        "name": upload["with"]["name"],
+        "useGlob": False,
+        "failOnError": True,
+    }
+    assert "token" not in delete["with"]
+    assert "env" not in workflow and "env" not in cleanup and "env" not in delete
+    assert "continue-on-error" not in cleanup and "continue-on-error" not in delete
+
+
+@pytest.mark.parametrize(
+    ("limit", "allowed"),
+    [
+        ("90", True),
+        ("35", True),
+        ("34", False),
+        ("1", False),
+        ("", False),
+        ("bad", False),
+    ],
+)
+def test_frontend_image_rejects_a_shorter_repository_retention(
+    limit: str,
+    allowed: bool,
+) -> None:
+    """Execute the preflight to catch the upload action's retention clamping."""
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/yosys-equivalence-run.yml").read_text()
+    )
+    preflight = workflow["jobs"]["image"]["steps"][0]
+    result = subprocess.run(
+        ["bash", "-e", "-c", preflight["run"]],
+        env={**os.environ, "GITHUB_RETENTION_DAYS": limit},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is allowed, result.stderr
+    if not allowed:
+        assert "retention must permit at least 35 days" in result.stderr
