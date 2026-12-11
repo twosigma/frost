@@ -249,4 +249,3 @@ jobs:
           name: frontend-frost-image
           useGlob: false
           failOnError: true
-          token: ""

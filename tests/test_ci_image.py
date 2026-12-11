@@ -165,7 +165,7 @@ def test_frontend_image_survives_the_workflow_and_is_deleted_after_consumers() -
     delete = cleanup["steps"][0]
     assert delete["if"] == "always()"
     # This pinned action lists/deletes through the run-scoped artifact client.
-    # No checkout, repository token, glob, repository or run selector is passed.
+    # No checkout, token input, glob, repository or run selector is passed.
     assert delete["uses"] == (
         "geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118"
     )
@@ -173,8 +173,8 @@ def test_frontend_image_survives_the_workflow_and_is_deleted_after_consumers() -
         "name": upload["with"]["name"],
         "useGlob": False,
         "failOnError": True,
-        "token": "",
     }
+    assert "token" not in delete["with"]
     assert "env" not in workflow and "env" not in cleanup and "env" not in delete
     assert "continue-on-error" not in cleanup and "continue-on-error" not in delete
 

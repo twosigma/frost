@@ -2651,7 +2651,8 @@ contains at most the two active pipelines'
 images (about 3.4 GB), without accumulating images from completed daily runs.
 
 Cleanup uses a [pinned deletion action](https://github.com/GeekyEggo/delete-artifact/blob/176a747ab7e287e3ff4787bf8a148716375ca118/src/index.ts)
-with `permissions: {}` and an empty repository token. Its artifact client uses
+that reads no `token` input. The job has no repository token permissions
+(`permissions: {}`). Its artifact client uses
 the current run's runtime credentials; `useGlob: false` selects only the literal
 `frontend-frost-image` name. It cannot select another run or delete the selection,
 elaborations or proof evidence. Deletion errors fail cleanup. If a forced stop
