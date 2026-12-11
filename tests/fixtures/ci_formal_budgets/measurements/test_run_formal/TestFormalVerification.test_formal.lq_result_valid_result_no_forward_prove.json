@@ -2,6 +2,12 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_no_forward_prove]": {
     "seconds": 18.81,
     "peak_bytes": 447168512,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 7.79,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

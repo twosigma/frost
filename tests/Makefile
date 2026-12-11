@@ -112,6 +112,10 @@ else ifeq ($(TOPLEVEL),sq_early_addr_pipeline)
 COMPILE_ARGS :=
 VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv
+else ifeq ($(TOPLEVEL),store_wbuf)
+COMPILE_ARGS :=
+VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
 else ifeq ($(TOPLEVEL),store_queue)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.f

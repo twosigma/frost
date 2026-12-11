@@ -30,6 +30,7 @@ read -sv coherence_pkg.sv
 read -sv sdp_dist_ram.sv
 read -formal -sv sq_forwarding_unit.sv
 read -sv store_queue.sv
+read -sv store_wbuf.sv
 read -sv mwp_dist_ram.sv
 read -sv load_unit.sv
 read -sv coherent_l0_flags.sv
@@ -91,6 +92,7 @@ coherence_store_boundary_formal.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
 ../hw/rtl/lib/ram/mwp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv

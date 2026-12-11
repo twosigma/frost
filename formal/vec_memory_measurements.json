@@ -1,7 +1,9 @@
 {
   "reference_revisions": [
     "3f0dfa615012f6707b0ed498f272ed275b003af0",
-    "0d22c6a3965b447c3217a3fff92c5cd62aedf400"
+    "0d22c6a3965b447c3217a3fff92c5cd62aedf400",
+    "06ee14d6e904b930b14c3bb882a33411e76fc359",
+    "1dd791d1ca0ad8ee1e3a4a8e666f281fd89d8dbd"
   ],
   "measurement_kind": "Maximum historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations",
   "tasks": [
@@ -204,9 +206,15 @@
     {
       "target": "vec_unit_prepare",
       "task": "store_walk_bmc",
-      "seconds": 112.1,
+      "seconds": 178.281,
       "reference_seconds": 78.637,
-      "rerun_seconds": 112.1
+      "rerun_seconds": 112.1,
+      "observations": [
+        {
+          "seconds": 178.281,
+          "source": "local-store-walk-triggers-merge"
+        }
+      ]
     },
     {
       "target": "vec_unit_prepare",
@@ -221,6 +229,62 @@
       "seconds": 154.0,
       "reference_seconds": 154.0,
       "rerun_seconds": 86.15
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_assert_cover",
+      "seconds": 72.168,
+      "reference_seconds": 52.784,
+      "rerun_seconds": 72.168,
+      "source": "local-store-walk-triggers-merge"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_uncached_bmc",
+      "seconds": 425.1,
+      "reference_seconds": 212.289,
+      "rerun_seconds": 425.1,
+      "source": "local-store-walk-triggers-merge"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_uncached_inputs_prove",
+      "seconds": 22.154,
+      "reference_seconds": 20.885,
+      "rerun_seconds": 22.154,
+      "source": "local-store-walk-triggers-merge"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_uncached_cover",
+      "seconds": 97.271,
+      "reference_seconds": 70.686,
+      "rerun_seconds": 97.271,
+      "source": "local-store-walk-triggers-merge"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_serial_bmc",
+      "seconds": 536.821,
+      "reference_seconds": 479.486,
+      "rerun_seconds": 536.821,
+      "source": "local-store-walk-triggers-merge"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_serial_inputs_prove",
+      "seconds": 24.901,
+      "reference_seconds": 20.368,
+      "rerun_seconds": 24.901,
+      "source": "local-store-walk-triggers-merge"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_serial_cover",
+      "seconds": 173.736,
+      "reference_seconds": 168.419,
+      "rerun_seconds": 173.736,
+      "source": "local-store-walk-triggers-merge"
     },
     {
       "target": "vec_unit_prepare",

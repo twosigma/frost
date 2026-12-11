@@ -120,7 +120,8 @@ enum tomasulo_profile_counter_idx {
     TOMASULO_PERF_MUL_RS_OCCUPANCY_SUM = 71,
     TOMASULO_PERF_MEM_RS_OCCUPANCY_SUM = 72,
     TOMASULO_PERF_FP_RS_OCCUPANCY_SUM = 73,
-    /* 74 and 75 are reserved and read 0. */
+    TOMASULO_PERF_WBUF_OCCUPANCY_SUM = 74,
+    TOMASULO_PERF_WBUF_DRAIN_WRITE = 75,
     TOMASULO_PERF_LQ_L0_HIT = 76,
     TOMASULO_PERF_LQ_L0_FILL = 77,
     TOMASULO_PERF_HEAD_AND_NEXT_DONE = 78,
@@ -927,6 +928,10 @@ static inline void tomasulo_profile_print_report(const char *label,
     tomasulo_profile_print_metric(
         "SQ writes", tomasulo_profile_delta(start, end, TOMASULO_PERF_SQ_MEM_WRITE_FIRE), cycles);
     tomasulo_profile_print_metric(
+        "WBUF drain writes",
+        tomasulo_profile_delta(start, end, TOMASULO_PERF_WBUF_DRAIN_WRITE),
+        cycles);
+    tomasulo_profile_print_metric(
         "LQ reads", tomasulo_profile_delta(start, end, TOMASULO_PERF_LQ_MEM_READ_FIRE), cycles);
     tomasulo_profile_print_metric(
         "L0 cache hit", tomasulo_profile_delta(start, end, TOMASULO_PERF_LQ_L0_HIT), cycles);
@@ -1055,6 +1060,8 @@ static inline void tomasulo_profile_print_report(const char *label,
         "LQ", tomasulo_profile_delta(start, end, TOMASULO_PERF_LQ_OCCUPANCY_SUM), cycles);
     tomasulo_profile_print_average(
         "SQ", tomasulo_profile_delta(start, end, TOMASULO_PERF_SQ_OCCUPANCY_SUM), cycles);
+    tomasulo_profile_print_average(
+        "WBUF", tomasulo_profile_delta(start, end, TOMASULO_PERF_WBUF_OCCUPANCY_SUM), cycles);
     tomasulo_profile_print_average(
         "INT RS", tomasulo_profile_delta(start, end, TOMASULO_PERF_INT_RS_OCCUPANCY_SUM), cycles);
     tomasulo_profile_print_average(

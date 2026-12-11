@@ -118,7 +118,8 @@ snapshot_prove_32: select -assert-count 80 t:$check r:FLAVOR=assert %i
 snapshot_prove: select -assert-count 2 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
 snapshot_prove_32: select -assert-count 25 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
 owned: select -assert-count 5 c:p_owned_line_* t:$check %i r:FLAVOR=assert %i
-theorem: select -assert-count 26 t:$check r:FLAVOR=assert %i
+theorem: select -assert-count 27 t:$check r:FLAVOR=assert %i
+theorem: select -assert-count 1 c:p_go_store_acquire_owners t:$check %i r:FLAVOR=assert %i
 theorem: select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
 ~covers: chformal -cover -remove
 covers: chformal -assert -remove

@@ -27,7 +27,7 @@ script free_undefined.ys
 # RAM and cache data. Only the internal checks need to drive the proof.
 select -assert-count 3 load_queue/u_l0_cache load_queue/u_lq_data load_queue/u_lq_amo_rs2
 delete load_queue/u_l0_cache load_queue/u_lq_data load_queue/u_lq_amo_rs2
-select -assert-count 60 load_queue/o:*
+select -assert-count 61 load_queue/o:*
 delete -port load_queue/o:*
 setundef -undriven -anyseq
 opt -keepdc

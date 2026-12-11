@@ -81,7 +81,7 @@ also checks the functions and state transitions produced by the native and
 slang readers on the synthesis module variants. Its scheduled pass checks
 the complete inventory; ordinary changes select touched modules, their
 descendants and integration ancestors. Measured times and memory peaks pack
-the selection into up to 128 shards, with one to four isolated workers each.
+the selection into up to 128 shards (more when many variants are unmeasured, up to the 256-job matrix limit), with one to four isolated workers each.
 All main, manual and pull-request runs share one execution queue with six
 runner slots; weekly complete passes have their own queue with two slots.
 Both gates cover image setup, preparation, proofs, cleanup and baseline

@@ -148,3 +148,4 @@
 - Added `alulat_probe`, a dependent-ALU latency regression covering single-cycle ALU and shift chains and dual independent chains
 - Routed single-pulse profiling events onto `mhpmcounter3`–`mhpmcounter10`, mapped them to Linux `perf` stall and cache events in the device tree, and added `hpm_perf_event_test` and `perf_csr_half` coverage
 - Fixed a coherent L1D race in which a stream prefetch could request the upper sector of a `cbo.zero` block while the zero's twin waited, and added the `zero_push_during_prefetch_lookup` regression
+- Hashed the load queue's L0 index, deferred its store writes, and added a post-commit store write buffer

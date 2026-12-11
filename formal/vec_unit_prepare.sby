@@ -1,11 +1,18 @@
 [tasks]
-write_port_bmc write bmc
-write_port_cover write cover
-store_walk_bmc store bmc
-store_walk_inputs_prove store_inputs prove
-store_walk_cover store cover
-arith_bmc arith bmc
-arith_cover arith cover
+write_port_bmc write bmc two_covers
+write_port_cover write cover two_covers
+store_walk_bmc store store_cached cached bound bmc
+store_walk_inputs_prove store_inputs inputs_cached cached prove
+store_walk_cover store store_cached cached unbound cover
+store_walk_assert_cover store store_cached cached bound cover
+store_walk_uncached_bmc store store_uncached uncached bound bmc
+store_walk_uncached_inputs_prove store_inputs inputs_uncached uncached prove
+store_walk_uncached_cover store store_uncached uncached bound cover
+store_walk_serial_bmc store store_serial serial bound bmc
+store_walk_serial_inputs_prove store_inputs inputs_serial serial prove
+store_walk_serial_cover store store_serial serial bound cover
+arith_bmc arith bmc two_covers
+arith_cover arith cover two_covers
 admit_metadata_prove admit contract meta prove
 admit_shape_prove admit contract shape prove
 admit_queue_prove admit abstract queue prove
@@ -24,13 +31,15 @@ admit_queue_prove: timeout 900
 admit_owner_prove: timeout 180
 bmc: mode bmc
 write_port_bmc: depth 75
-store_walk_bmc: depth 75
+bound: depth 75
 arith_bmc: depth 45
 write_port_bmc: timeout 12000
 store_walk_bmc: timeout 900
-store_walk_inputs_prove: depth 1
-store_walk_inputs_prove: timeout 300
-store_walk_inputs_prove: aigsmt boolector
+store_walk_uncached_bmc: timeout 1020
+store_walk_serial_bmc: timeout 1200
+store_inputs: depth 1
+store_inputs: timeout 300
+store_inputs: aigsmt boolector
 arith_bmc: timeout 2940
 bmc: aigsmt boolector
 cover: mode cover
@@ -40,13 +49,18 @@ arith_cover: depth 50
 admit_cover: depth 110
 write_port_cover: timeout 300
 store_walk_cover: timeout 360
+store_walk_assert_cover: timeout 300
+store_walk_uncached_cover: timeout 300
+store_walk_serial_cover: timeout 420
 arith_cover: timeout 1020
 admit_cover: timeout 5100
 
 [engines]
 write_port_bmc: abc bmc3
 store_walk_bmc: abc bmc3
-store_walk_inputs_prove: abc pdr
+store_walk_uncached_bmc: abc bmc3
+store_walk_serial_bmc: abc bmc3
+store_inputs: abc pdr
 arith_bmc: abc bmc3
 admit_metadata_prove: abc pdr
 admit_shape_prove: abc pdr
@@ -60,22 +74,26 @@ contract: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNT
 queue: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_CONTRACT_PROOF -DVEC_UNIT_ADMIT_ABSTRACT_PROOF -DVEC_UNIT_ADMIT_QUEUE_PROOF --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
 owner: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_CONTRACT_PROOF -DVEC_UNIT_ADMIT_ABSTRACT_PROOF -DVEC_UNIT_ADMIT_OWNER_PROOF --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
 full: read_slang --top vec_unit_admit_formal --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_ADMIT_PROOF -DVEC_UNIT_ADMIT_COVER --blackboxed-module vec_engine riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_unit_admit_formal.sv
-store: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
-store_inputs: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF -DVEC_UNIT_STORE_WALK_INPUTS_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+store_cached: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+store_uncached: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF -DVEC_UNIT_STORE_WALK_UNCACHED_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+store_serial: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF -DVEC_UNIT_STORE_WALK_SERIAL_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+inputs_cached: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF -DVEC_UNIT_STORE_WALK_INPUTS_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+inputs_uncached: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF -DVEC_UNIT_STORE_WALK_UNCACHED_PROOF -DVEC_UNIT_STORE_WALK_INPUTS_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
+inputs_serial: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_STORE_WALK_PROOF -DVEC_UNIT_STORE_WALK_SERIAL_PROOF -DVEC_UNIT_STORE_WALK_INPUTS_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
 arith: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DVEC_UNIT_PREPARE_PROOF --blackboxed-module vec_engine -DVEC_UNIT_ARITH_PROOF riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv
 ~admit: hierarchy -top vec_unit
 admit: hierarchy -top vec_unit_admit_formal
 script free_undefined.ys
 cutpoint -blackbox
 setundef -undriven -anyseq
-# The original assumptions imply every binding, as checked without bindings
-# by store_walk_inputs_prove. No assertion or cycle is removed from the BMC.
-store_walk_bmc: cd vec_unit
-store_walk_bmc: script vec_unit_store_walk_bindings.ys
-store_walk_bmc: cd ..
-store_walk_bmc: opt_expr -keepdc
-store_walk_bmc: opt_clean
-store_walk_bmc: check -assert
+# Each scenario has an unbound certificate for the same 48 bindings.
+# Every BMC keeps all six assertions and shares its bound model with a cover.
+bound: cd vec_unit
+bound: script vec_unit_store_walk_bindings.ys
+bound: cd ..
+bound: opt_expr -keepdc
+bound: opt_clean
+bound: check -assert
 ~admit: prep -top vec_unit -flatten
 admit: prep -top vec_unit_admit_formal -flatten
 write: select -assert-count 5 t:$check r:FLAVOR=assert %i
@@ -84,7 +102,12 @@ store_inputs: select -assert-count 7 t:$check r:FLAVOR=assert %i
 store_inputs: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_walk_input_bindings %d
 store_inputs: select -assert-count 1 t:$check r:FLAVOR=assert %i
 arith: select -assert-count 9 t:$check r:FLAVOR=assert %i
-~admit: select -assert-count 2 t:$check r:FLAVOR=cover %i
+two_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
+cached: select -assert-count 6 t:$check r:FLAVOR=cover %i
+uncached: select -assert-count 5 t:$check r:FLAVOR=cover %i
+serial: select -assert-count 6 t:$check r:FLAVOR=cover %i
+unbound: chformal -cover -remove c:c_write_port_exclusive_trigger c:c_read_grant_exclusive_trigger c:c_read_grant_owned_trigger c:c_walk_after_vector_ack_trigger
+unbound: select -assert-count 2 t:$check r:FLAVOR=cover %i
 full: select -assert-count 14 t:$check r:FLAVOR=assert %i
 contract: select -assert-count 20 t:$check r:FLAVOR=assert %i
 queue: select -assert-count 23 t:$check r:FLAVOR=assert %i

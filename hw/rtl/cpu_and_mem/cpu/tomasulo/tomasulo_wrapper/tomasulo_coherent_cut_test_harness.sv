@@ -393,6 +393,7 @@ module tomasulo_coherent_cut_test_harness #(
   logic [ 2:0] cache_read_id;
   logic [63:0] cache_read_data;
   logic [31:0] cut_addr;
+  logic [31:0] cut_capture_addr;
   assign o_probe_cut_hold = cut_hold;
   assign o_probe_cut_admit = cut_admit;
   assign o_probe_cut_inval = cut_inval;
@@ -441,6 +442,7 @@ module tomasulo_coherent_cut_test_harness #(
       .i_coh_admit_valid(cut_admit && !i_probe_delay_admit),
       .i_coh_admit_slot('0),
       .i_coh_admit_addr(riscv_pkg::XLEN'(cut_addr)),
+      .i_coh_cut_capture_addr(riscv_pkg::XLEN'(cut_capture_addr)),
       .i_coh_inval_valid(cut_inval && !i_probe_delay_inval),
       .i_coh_inval_slot('0),
       .i_coh_release_valid(cut_release),
@@ -523,6 +525,7 @@ module tomasulo_coherent_cut_test_harness #(
       .i_cut_admit_ready(o_coh_admit_ready),
       .i_cut_admit_clean(o_coh_admit_clean),
       .o_cut_address(cut_addr),
+      .o_cut_capture_address(cut_capture_addr),
       .o_cut_inval_valid(cut_inval),
       .i_cut_inval_done(o_coh_inval_done),
       .o_cut_release(cut_release),

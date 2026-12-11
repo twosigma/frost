@@ -25,10 +25,57 @@ permissions:
   contents: read
 
 jobs:
-  image:
-    name: Build frontend comparison image
+  supported:
+    name: Check the head commit has the shard planner
     if: >-
       ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      supported: ${{ steps.planner.outputs.supported }}
+    steps:
+      # A CI run that started before the sharded workflow landed finishes
+      # under the new workflow files, but its commit has no shard planner
+      # and prepares a differently shaped proof matrix. Skip only a
+      # workflow_run head that is an ancestor of the first parent of the merge
+      # that added the planner (pull request 748). A missing planner anywhere else, including
+      # a later commit that deletes or renames it, fails the run.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          fetch-depth: 0
+          sparse-checkout: tests/yosys_equivalence_shards.py
+          sparse-checkout-cone-mode: false
+      - name: Look for the shard planner
+        id: planner
+        env:
+          EVENT: ${{ github.event_name }}
+          SHA_UNDER_TEST: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          PLANNER_MERGE: 8b6994d65a2c5d207350ac69ebf9fc65c6ada98b
+        run: |
+          if [ -f tests/yosys_equivalence_shards.py ]; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          status=0
+          git merge-base --is-ancestor HEAD "${PLANNER_MERGE}^1" || status=$?
+          if [ "$EVENT" = workflow_run ] && [ "$status" = 0 ]; then
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Commit ${SHA_UNDER_TEST} predates the sharded frontend equivalence planner; its proofs are skipped and the next main run covers it."
+            exit 0
+          fi
+          echo "::error::tests/yosys_equivalence_shards.py is missing at ${SHA_UNDER_TEST} (event ${EVENT}, ancestry check status ${status}); frontend equivalence cannot run."
+          exit 1
+
+  image:
+    name: Build frontend comparison image
+    needs: supported
+    if: >-
+      ${{ needs.supported.outputs.supported == 'true' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') &&
       (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.event != 'pull_request')) }}

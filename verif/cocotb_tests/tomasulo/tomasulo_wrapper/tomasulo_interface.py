@@ -566,6 +566,8 @@ class TomasuloInterface:
         self.dut.i_coh_admit_valid.value = 0
         self.dut.i_coh_admit_slot.value = 0
         self.dut.i_coh_admit_addr.value = 0
+        if hasattr(self.dut, "i_coh_cut_capture_addr"):
+            self.dut.i_coh_cut_capture_addr.value = 0
         self.dut.i_coh_inval_valid.value = 0
         self.dut.i_coh_inval_slot.value = 0
         self.dut.i_coh_release_valid.value = 0

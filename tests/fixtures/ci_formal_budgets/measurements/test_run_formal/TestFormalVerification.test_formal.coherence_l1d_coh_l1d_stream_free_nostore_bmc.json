@@ -2,6 +2,12 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_nostore_bmc]": {
     "seconds": 716.0,
     "peak_bytes": 781750272,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 446.25,
+        "source": "local-integrated-l0-buffer-main-refresh"
+      }
+    ]
   }
 }

@@ -451,7 +451,15 @@ def changed_sources(base: str | None) -> set[str] | None:
     paths = set(result.stdout.splitlines())
     if any(
         path.endswith((".f", ".svh", ".vh"))
-        or path.startswith(("asic/", "tests/yosys_slang_equiv", "tests/slang_frontend"))
+        or path.startswith(
+            (
+                "asic/",
+                "tests/yosys_slang_equiv",
+                "tests/slang_frontend",
+                "tests/yosys_equivalence_shards",
+                "tests/fixtures/ci_yosys_equivalence_shards",
+            )
+        )
         or path in ("Dockerfile", "tests/test_yosys_equivalence.py")
         or path.endswith("_pkg.sv")
         or (

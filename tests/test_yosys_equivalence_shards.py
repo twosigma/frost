@@ -29,6 +29,7 @@ import yosys_equivalence_shards as shards
 from yosys_equivalence_shards import (
     CONTAINER_MEMORY_BYTES,
     JOB_MINUTES,
+    MAX_SHARDS,
     PARENT_MEMORY_BYTES,
     SETUP_SECONDS,
     TARGET_SHARDS,
@@ -149,6 +150,27 @@ def test_unknown_variants_are_kept_and_run_alone() -> None:
         proof_matrix(
             {"generic": [str(i) for i in range(10)]}, CASE_SECONDS, profile={}, target=1
         )
+
+
+def test_many_unmeasured_variants_add_shards_instead_of_failing() -> None:
+    """A large new-module change spreads over more jobs, never a failed plan."""
+    selections = {
+        view: [f"{view}-new-{index}" for index in range(200)] for view in VIEWS
+    }
+    plan = proof_matrix(selections, CASE_SECONDS, profile={})["include"]
+    assert TARGET_SHARDS < len(plan) <= MAX_SHARDS
+    assert Counter(
+        (row["view"], ident) for row in plan for ident in row["cases"]
+    ) == Counter((view, ident) for view, ids in selections.items() for ident in ids)
+    assert all(row["seconds"] + SETUP_SECONDS < JOB_MINUTES * 60 * 0.8 for row in plan)
+    assert sorted(row["shard"] for row in plan) == list(range(len(plan)))
+    # The matrix limit still bounds the plan; an explicit target is never grown.
+    with pytest.raises(ValueError, match="headroom"):
+        proof_matrix(
+            {"generic": [str(i) for i in range(2000)]}, CASE_SECONDS, profile={}
+        )
+    with pytest.raises(ValueError, match="headroom"):
+        proof_matrix(selections, CASE_SECONDS, profile={}, target=TARGET_SHARDS)
 
 
 def test_incomplete_memory_measurements_cannot_enable_parallel_proofs() -> None:

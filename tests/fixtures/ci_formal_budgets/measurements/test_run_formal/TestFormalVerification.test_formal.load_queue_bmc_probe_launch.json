@@ -2,6 +2,12 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_probe_launch]": {
     "seconds": 1146.0,
     "peak_bytes": 1418952704,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 532.11,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

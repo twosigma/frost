@@ -40,11 +40,36 @@
  * matching cached word updates exactly those bytes; a full dword may allocate.
  * A store update owns the RAM write port over a coincident read fill. AMO and
  * DMA invalidation still win over both kinds of write.
+ *
+ * The index is hashed: a dword sits at index bits [2:0] = addr[5:3] ^
+ * addr[T+2:T], where T = 3 + log2(DEPTH) is the lowest tag bit; the upper
+ * index bits stay addr[T-1:6]. Each 64-byte block keeps its eight entries (a
+ * permutation within them), so block and line groups, bank selects and
+ * contiguous data map as with addr[T-1:3], while the same page offset in up
+ * to eight pages (DEPTH 512) takes eight different entries. Index and tag
+ * still name one address. A stride of one page plus one dword maps every
+ * node of up to eight pages to one entry, where addr[T-1:3] would keep them
+ * apart. With PRE_INDEX the lookup, fill, store and AMO ports take those
+ * three index bits from i_*_index_lo, registered by the caller beside the
+ * address, so no hash logic sits on those paths.
+ *
+ * STORE_DEFER moves a store's RAM and valid-bit write one cycle after its
+ * launch, so every store term at a LUTRAM write port or valid flop comes
+ * from a register. The launch cycle reads the store's tag, compares it and
+ * registers a verdict: update (a full dword, or a partial store that hits),
+ * clear (the entry may hold the dword, but a same-cycle fill, AMO
+ * invalidation or earlier store left its state unknown), or nothing (the
+ * entry holds another dword or none). The next cycle applies that verdict
+ * as the store port of the non-deferred design, and its lookup misses on the
+ * store's dword, as the launch cycle's does. A tag-blind block clear stays in
+ * the launch cycle. A pending update also answers the coherence line query.
  */
 
 module lq_l0_cache #(
     parameter int unsigned DEPTH = riscv_pkg::LqL0Depth,
-    parameter int unsigned XLEN  = riscv_pkg::XLEN
+    parameter int unsigned XLEN = riscv_pkg::XLEN,
+    parameter bit PRE_INDEX = 1'b0,
+    parameter bit STORE_DEFER = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -97,7 +122,15 @@ module lq_l0_cache #(
     output logic            o_query_line_valid,
 
     // Clear all valid bits.
-    input logic i_flush_all
+    input logic i_flush_all,
+
+    // With PRE_INDEX: index bits [2:0] of the lookup, fill, store
+    // (i_invalidate_addr) and AMO (i_invalidate2_addr) addresses, as
+    // l0_index() forms them.
+    input logic [2:0] i_lookup_index_lo = '0,
+    input logic [2:0] i_fill_index_lo = '0,
+    input logic [2:0] i_invalidate_index_lo = '0,
+    input logic [2:0] i_invalidate2_index_lo = '0
 );
 
 `ifndef SYNTHESIS
@@ -125,7 +158,15 @@ module lq_l0_cache #(
       $fatal(1, "L0 DEPTH must be a power of two in [8, 2**28]");
     if (XLEN < riscv_pkg::PhysAddrBits)
       $fatal(1, "L0 XLEN must cover the configured physical address width");
+    if (TagWidth < 3) $fatal(1, "L0 index hash needs three tag bits");
   end
+
+  // Index of an address: addr[3 +: IndexWidth] with the three lowest tag bits
+  // folded into the three lowest index bits.
+  function automatic logic [IndexWidth-1:0] l0_index(input logic [XLEN-1:0] addr);
+    l0_index = addr[3+:IndexWidth];
+    l0_index[2:0] = addr[5:3] ^ addr[(3+IndexWidth)+:3];
+  endfunction
 
   // ===========================================================================
   // Storage
@@ -139,28 +180,41 @@ module lq_l0_cache #(
   // ===========================================================================
   // Address decomposition
   // ===========================================================================
-  // Dword-granule: addr[2:0] ignored, index = addr[3 +: IndexWidth],
-  // tag = addr[(3+IndexWidth) +: TagWidth]
+  // Dword-granule: addr[2:0] ignored, index = l0_index(addr), tag =
+  // addr[(3+IndexWidth) +: TagWidth]
 
-  wire [IndexWidth-1:0] lookup_index = i_lookup_addr[3+:IndexWidth];
-  assign o_query_line_valid = |valid[{i_query_line_addr[3+IndexWidth-1:5], 2'b00}+:4];
+  // An index from the address, or with PRE_INDEX its upper bits from the
+  // address and bits [2:0] from the caller's register.
+  function automatic logic [IndexWidth-1:0] port_index(input logic [XLEN-1:0] addr,
+                                                       input logic [2:0] pre_lo);
+    port_index = l0_index(addr);
+    if (PRE_INDEX) port_index[2:0] = pre_lo;
+  endfunction
+
+  wire [IndexWidth-1:0] lookup_index = port_index(i_lookup_addr, i_lookup_index_lo);
+  // Line groups (index >> 2) of the coherence query and DMA invalidation.
+  wire [IndexWidth-1:0] query_line_full = l0_index(i_query_line_addr);
+  wire [IndexWidth-1:0] line_full = l0_index(i_invalidate_line_addr);
+  wire [IndexWidth-3:0] query_line_index = query_line_full[IndexWidth-1:2];
+  wire [IndexWidth-3:0] line_index = line_full[IndexWidth-1:2];
   wire [TagWidth-1:0] lookup_tag = i_lookup_addr[(3+IndexWidth)+:TagWidth];
   // Decode the full zero-extended MMIO quadrant. Upper DDR addresses can
   // share bits [31:30] and must remain cacheable.
   // BRAM and DDR are cacheable; stores invalidate their lines.
   wire lookup_mmio = riscv_pkg::pma_device_quadrant(i_lookup_addr);
 
-  wire [IndexWidth-1:0] fill_index = i_fill_addr[3+:IndexWidth];
+  wire [IndexWidth-1:0] fill_index = port_index(i_fill_addr, i_fill_index_lo);
   wire [TagWidth-1:0] fill_tag = i_fill_addr[(3+IndexWidth)+:TagWidth];
 
-  wire [IndexWidth-1:0] inv_index = i_invalidate_addr[3+:IndexWidth];
+  wire [IndexWidth-1:0] inv_index = port_index(i_invalidate_addr, i_invalidate_index_lo);
   wire [TagWidth-1:0] inv_tag = i_invalidate_addr[(3+IndexWidth)+:TagWidth];
 
-  wire [IndexWidth-1:0] inv2_index = i_invalidate2_addr[3+:IndexWidth];
+  wire [IndexWidth-1:0] inv2_index = port_index(i_invalidate2_addr, i_invalidate2_index_lo);
   wire [TagWidth-1:0] inv2_tag = i_invalidate2_addr[(3+IndexWidth)+:TagWidth];
 
+  // Only the block compare (index >> 3, which the hash leaves alone) reads
+  // the same-cycle invalidation's index.
   wire [IndexWidth-1:0] lookup_inv_index = i_lookup_invalidate_addr[3+:IndexWidth];
-  wire [TagWidth-1:0] lookup_inv_tag = i_lookup_invalidate_addr[(3+IndexWidth)+:TagWidth];
   logic invalidate_fill_entry;
   logic invalidate_existing_entry;
   logic invalidate2_fill_entry;
@@ -179,18 +233,122 @@ module lq_l0_cache #(
 
   // Known committed stores update matching L0 bytes; full
   // dwords may allocate. A coincident response fill can be dropped safely.
-  wire store_update = i_invalidate_valid && !i_invalidate_block && (|i_store_strb) &&
-      ((&i_store_strb) || (valid[inv_index] && inv_tag_match));
+  // The store port that writes this cycle: the launch itself, or with
+  // STORE_DEFER the registered verdict of the previous cycle's launch.
+  // s_update writes the RAM and sets the valid bit (update or allocation);
+  // s_clear invalidates the entry at s_index when s_clear_match holds.
+  logic s_update, s_clear, s_clear_match;
+  logic [IndexWidth-1:0] s_index;
+  logic [TagWidth-1:0] s_tag;
+  logic [63:0] s_data;
+  logic [7:0] s_strb;
+  // The store's dword address (index and tag bits) beside s_index, and with
+  // STORE_DEFER whether a pending update or clear makes a lookup of it miss.
+  logic [IndexWidth+TagWidth-1:0] s_dword;
+  logic s_pending;
+  if (STORE_DEFER) begin : gen_store_defer
+    // Launch-cycle verdict. Events on this clock edge at the store's index
+    // decide it before the RAM read does: a DMA line clear leaves the entry
+    // empty; an AMO invalidation, or a fill of the store's own dword, leaves
+    // it unknown (clear); another dword's fill replaces it; the previous
+    // store's update leaves its own dword and a clear leaves none.
+    wire st_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
+    wire st_full = &i_store_strb;
+    wire st_partial = (|i_store_strb) && !st_full;
+    wire fill_now = i_fill_valid && !s_update;
+    wire line_same = i_invalidate_line_valid && (line_index == inv_index[IndexWidth-1:2]);
+    wire inv2_same = i_invalidate2_valid && (inv2_index == inv_index);
+    wire fill_same = fill_now && (fill_index == inv_index);
+    wire fill_same_dword = fill_same && (fill_tag == inv_tag);
+    wire update_same = s_update && (s_index == inv_index);
+    wire clear_same = s_clear && (s_index == inv_index);
+    wire unknown = inv2_same || fill_same_dword;
+    wire hit = !line_same && !unknown && !fill_same &&
+        (update_same ? (s_tag == inv_tag) : (!clear_same && valid[inv_index] && inv_tag_match));
+    wire update_d = st_launch && !line_same && !inv2_same && (st_full || (st_partial && hit));
+    wire clear_d = st_launch && !update_d && (unknown || hit);
+    logic update_q, clear_q;
+    logic [IndexWidth-1:0] index_q;
+    logic [TagWidth-1:0] tag_q;
+    logic [63:0] data_q;
+    logic [7:0] strb_q;
+    logic [IndexWidth+TagWidth-1:0] dword_q;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        update_q <= 1'b0;
+        clear_q  <= 1'b0;
+      end else begin
+        update_q <= update_d;
+        clear_q  <= clear_d;
+      end
+      index_q <= inv_index;
+      tag_q   <= inv_tag;
+      data_q  <= i_store_data;
+      strb_q  <= i_store_strb;
+      dword_q <= i_invalidate_addr[3+:(IndexWidth+TagWidth)];
+    end
+    assign s_update = update_q;
+    assign s_clear = clear_q;
+    // The verdict already holds the tag compare: the clear is tag-blind.
+    assign s_clear_match = 1'b1;
+    assign s_index = index_q;
+    assign s_tag = tag_q;
+    assign s_data = data_q;
+    assign s_strb = strb_q;
+    assign s_dword = dword_q;
+    assign s_pending = update_q || clear_q;
+`ifdef FORMAL
+    // Each verdict names the entry state the launch edge left, read back
+    // through the free lookup port: nothing means the dword is absent, a
+    // partial update means it is present; after a clear's edge it is absent.
+    logic f_launch_q = 1'b0;
+    logic f_clear_q = 1'b0;
+    logic [IndexWidth+TagWidth-1:0] f_clear_dword_q;
+    wire f_lookup_names_store = i_lookup_addr[3+:(IndexWidth+TagWidth)] == dword_q;
+    always @(posedge i_clk) begin
+      f_launch_q <= i_rst_n && st_launch;
+      f_clear_q <= i_rst_n && clear_q;
+      f_clear_dword_q <= dword_q;
+      if (i_rst_n && f_launch_q && f_lookup_names_store) begin
+        if (!update_q && !clear_q) p_defer_nothing_absent : assert (!lookup_hit_array);
+        if (update_q && !(&strb_q)) p_defer_update_present : assert (lookup_hit_array);
+      end
+      if (i_rst_n && f_clear_q && i_lookup_addr[3+:(IndexWidth+TagWidth)] == f_clear_dword_q)
+        p_defer_clear_absent : assert (!lookup_hit_array);
+      if (i_rst_n) begin
+        c_defer_partial_update : cover (update_q && !(&strb_q));
+        c_defer_unknown_clear : cover (clear_q && f_launch_q);
+        c_defer_back_to_back : cover (update_q && st_launch && (inv_index == index_q));
+      end
+    end
+`endif
+  end else begin : gen_store_now
+    assign s_update = i_invalidate_valid && !i_invalidate_block && (|i_store_strb) &&
+        ((&i_store_strb) || (valid[inv_index] && inv_tag_match));
+    assign s_clear = i_invalidate_valid;
+    assign s_clear_match = inv_tag_match;
+    assign s_index = inv_index;
+    assign s_tag = inv_tag;
+    assign s_data = i_store_data;
+    assign s_strb = i_store_strb;
+    assign s_dword = i_invalidate_addr[3+:(IndexWidth+TagWidth)];
+    assign s_pending = 1'b0;
+  end
+  wire store_update = s_update;
+  // A deferred update sets its valid bit on this edge, so the query also
+  // names it, as the launch-cycle write's next valid bit would.
+  assign o_query_line_valid = (|valid[{query_line_index, 2'b00}+:4]) ||
+      (STORE_DEFER && s_update && (s_index[IndexWidth-1:2] == query_line_index));
   wire ram_write = store_update || i_fill_valid;
   // The data and tag RAMs take the write through i_fill_write and the kill,
   // which enters each write enable's last gate; the valid bits and
   // invalidation checks keep i_fill_valid.
   wire fill_ram_write = i_fill_write && !i_fill_kill;
   wire ram_write_en = store_update || fill_ram_write;
-  wire [IndexWidth-1:0] ram_index = store_update ? inv_index : fill_index;
-  wire [TagWidth-1:0] ram_tag = store_update ? inv_tag : fill_tag;
-  wire [63:0] ram_data = store_update ? i_store_data : i_fill_data;
-  wire [7:0] ram_strobe = store_update ? i_store_strb : {8{fill_ram_write}};
+  wire [IndexWidth-1:0] ram_index = store_update ? s_index : fill_index;
+  wire [TagWidth-1:0] ram_tag = store_update ? s_tag : fill_tag;
+  wire [63:0] ram_data = store_update ? s_data : i_fill_data;
+  wire [7:0] ram_strobe = store_update ? s_strb : {8{fill_ram_write}};
 
   // Duplicate the tag LUTRAM for independent lookup and invalidate reads.
   // Byte enables of their own avoid a read/modify/write mux on the store
@@ -213,11 +371,12 @@ module lq_l0_cache #(
     wire [ SelBits-1:0] inv_bank = inv_index[IndexWidth-1:BankBits];
     wire [ SelBits-1:0] inv2_bank = inv2_index[IndexWidth-1:BankBits];
     wire [ SelBits-1:0] lookup_bank = lookup_index[IndexWidth-1:BankBits];
+    wire [ SelBits-1:0] store_bank = s_index[IndexWidth-1:BankBits];
     wire [BankBits-1:0] bank_index = ram_index[BankBits-1:0];
     for (genvar bank = 0; bank < Banks; bank++) begin : gen_bank
       assign fill_bank_sel[bank] = fill_bank == SelBits'(bank);
-      assign store_bank_sel[bank] = inv_bank == SelBits'(bank);
-      assign store_bank_strb[bank] = i_store_strb & {8{store_bank_sel[bank]}};
+      assign store_bank_sel[bank] = store_bank == SelBits'(bank);
+      assign store_bank_strb[bank] = s_strb & {8{store_bank_sel[bank]}};
       assign bank_tag_write[bank] = store_update ? store_bank_sel[bank] :
           i_fill_write && fill_bank_sel[bank] && !i_fill_kill;
       assign bank_data_write[bank] = store_update ? store_bank_strb[bank] :
@@ -337,17 +496,18 @@ module lq_l0_cache #(
   // Compare the fill and store candidates independently of the late store
   // tag hit. Selecting the RAM's address/tag before comparing them again
   // puts two tag comparisons in series on the valid-bit path.
-  wire fill_at_inv = i_fill_valid && fill_index == inv_index;
+  // The writing store port (s_*) is the launch, or with STORE_DEFER the
+  // registered verdict.
+  wire fill_at_inv = i_fill_valid && fill_index == s_index;
   wire fill_at_inv2 = i_fill_valid && fill_index == inv2_index;
-  wire store_at_inv2 = inv_index == inv2_index;
-  wire inv2_store_fill = store_at_inv2 && inv_tag == inv2_tag;
+  wire store_at_inv2 = s_index == inv2_index;
+  wire inv2_store_fill = store_at_inv2 && s_tag == inv2_tag;
   wire inv2_read_fill = fill_at_inv2 && fill_tag == inv2_tag;
-  wire inv2_store_replaces = store_at_inv2 && inv_tag != inv2_tag;
+  wire inv2_store_replaces = store_at_inv2 && s_tag != inv2_tag;
   wire inv2_read_replaces = fill_at_inv2 && fill_tag != inv2_tag;
-  assign invalidate_fill_entry = i_invalidate_valid && !store_update &&
-      fill_at_inv && fill_tag == inv_tag;
-  assign invalidate_existing_entry = i_invalidate_valid && !store_update &&
-      valid[inv_index] && inv_tag_match && !(fill_at_inv && fill_tag != inv_tag);
+  assign invalidate_fill_entry = s_clear && !store_update && fill_at_inv && fill_tag == s_tag;
+  assign invalidate_existing_entry = s_clear && !store_update &&
+      valid[s_index] && s_clear_match && !(fill_at_inv && fill_tag != s_tag);
   assign invalidate2_fill_entry = i_invalidate2_valid &&
       (store_update ? inv2_store_fill : inv2_read_fill);
   assign invalidate2_existing_entry = i_invalidate2_valid &&
@@ -379,17 +539,24 @@ module lq_l0_cache #(
     end
   end
 `endif
-  assign lookup_hit_array = valid[lookup_index] && (&lookup_tag_groups);
+  assign lookup_hit_array   = valid[lookup_index] && (&lookup_tag_groups);
   // No same-cycle fill forwarding, for timing. A filled line is visible
   // on the next cycle.
   assign lookup_fill_bypass = 1'b0;
+  // Index and tag equal is address equal, so the same-cycle invalidation
+  // compares the dword addresses themselves (as many bits) and needs no
+  // hashed index.
   assign lookup_invalidated =
       i_lookup_invalidate_valid &&
-      (lookup_inv_index == lookup_index) &&
-      (lookup_inv_tag == lookup_tag);
+      (i_lookup_invalidate_addr[3+:(IndexWidth+TagWidth)] ==
+       i_lookup_addr[3+:(IndexWidth+TagWidth)]);
+  // STORE_DEFER: a pending store write or clear of the looked-up dword. It
+  // compares two registered addresses, beside lookup_invalidated.
+  logic lookup_pending;
+  assign lookup_pending = s_pending && (s_dword == i_lookup_addr[3+:(IndexWidth+TagWidth)]);
   logic lookup_line_invalidated;
   assign lookup_line_invalidated = (i_invalidate_line_valid &&
-      (i_invalidate_line_addr[5+:(IndexWidth-2)] == lookup_index[IndexWidth-1:2])) ||
+      (line_index == lookup_index[IndexWidth-1:2])) ||
       (i_lookup_invalidate_valid && i_lookup_invalidate_block &&
        (lookup_inv_index >> 3) == (lookup_index >> 3));
   if (1'b1) begin : gen_coherent_lookup_permission
@@ -402,6 +569,7 @@ module lq_l0_cache #(
         .i_mmio(lookup_mmio),
         .i_invalidated(lookup_invalidated),
         .i_line_invalidated(lookup_line_invalidated),
+        .i_pending(lookup_pending),
         .o_permitted(permitted)
     );
     assign o_lookup_hit = permitted && (&lookup_tag_groups);
@@ -411,7 +579,7 @@ module lq_l0_cache #(
         p_lookup_permission_exact :
         assert (o_lookup_hit ==
           (!lookup_mmio && lookup_hit_array && !lookup_invalidated &&
-           !lookup_line_invalidated));
+           !lookup_line_invalidated && !lookup_pending));
       end
 `endif
   end
@@ -428,20 +596,21 @@ module lq_l0_cache #(
     ) flags (
         .i_clk,
         .i_valid(valid),
-        .i_fill(i_fill_valid),
+        .i_fill_write(i_fill_write),
+        .i_fill_kill(i_fill_kill),
         .i_fill_index(fill_index),
         .i_fill_tag(fill_tag),
         .i_store_update(store_update),
-        .i_inv(i_invalidate_valid),
-        .i_inv_index(inv_index),
-        .i_inv_tag(inv_tag),
-        .i_inv_tag_match(inv_tag_match),
+        .i_inv(s_clear),
+        .i_inv_index(s_index),
+        .i_inv_tag(s_tag),
+        .i_inv_tag_match(s_clear_match),
         .i_inv2(i_invalidate2_valid),
         .i_inv2_index(inv2_index),
         .i_inv2_tag(inv2_tag),
         .i_inv2_tag_match(inv2_tag_match),
         .i_line(i_invalidate_line_valid),
-        .i_line_index(i_invalidate_line_addr[5+:(IndexWidth-2)]),
+        .i_line_index(line_index),
         .i_block(i_invalidate_valid && i_invalidate_block),
         .i_block_index(inv_index),
         .o_next(next_valid)
@@ -465,12 +634,12 @@ module lq_l0_cache #(
       p_amo_tag_reduction_exact : assert (inv2_tag_match == (tag_inv2_rd == inv2_tag));
       p_store_fill_invalidate_exact :
       assert (invalidate_fill_entry ==
-        (i_invalidate_valid && !store_update && ram_write &&
-         ram_index == inv_index && ram_tag == inv_tag));
+        (s_clear && !store_update && ram_write &&
+         ram_index == s_index && ram_tag == s_tag));
       p_store_existing_invalidate_exact :
       assert (invalidate_existing_entry ==
-        (i_invalidate_valid && !store_update && valid[inv_index] && tag_inv_rd == inv_tag &&
-         !(ram_write && ram_index == inv_index && ram_tag != inv_tag)));
+        (s_clear && !store_update && valid[s_index] && s_clear_match &&
+         !(ram_write && ram_index == s_index && ram_tag != s_tag)));
       p_amo_fill_invalidate_exact :
       assert (invalidate2_fill_entry ==
         (i_invalidate2_valid && ram_write && ram_index == inv2_index && ram_tag == inv2_tag));
@@ -479,6 +648,18 @@ module lq_l0_cache #(
         (i_invalidate2_valid && valid[inv2_index] && tag_inv2_rd == inv2_tag &&
          !(ram_write && ram_index == inv2_index && ram_tag != inv2_tag)));
     end
+  // The caller's index bits name the address on every port that writes or
+  // invalidates (the LQ checks its lookup register itself).
+  if (PRE_INDEX) begin : gen_pre_index_checks
+    always @(posedge i_clk)
+      if (sim_reset_seen_q && i_rst_n) begin
+        if (i_fill_valid) p_fill_index_lo_exact : assert (fill_index == l0_index(i_fill_addr));
+        if (i_invalidate_valid)
+          p_store_index_lo_exact : assert (inv_index == l0_index(i_invalidate_addr));
+        if (i_invalidate2_valid)
+          p_amo_index_lo_exact : assert (inv2_index == l0_index(i_invalidate2_addr));
+      end
+  end
 `endif
 `ifdef FORMAL
 
@@ -531,9 +712,7 @@ module lq_l0_cache #(
     end else begin
       f_fill_valid_q <= i_fill_valid & !store_update & ~i_flush_all & !invalidate_fill_entry &
                         !invalidate2_fill_entry &
-                        !(i_invalidate_line_valid &&
-                          (i_invalidate_line_addr[5+:(IndexWidth-2)] ==
-                           i_fill_addr[5+:(IndexWidth-2)])) &&
+                        !(i_invalidate_line_valid && line_index == (fill_index >> 2)) &&
                         !(i_invalidate_valid && i_invalidate_block &&
                           (inv_index >> 3) == (fill_index >> 3));
       f_fill_addr_q <= i_fill_addr;
@@ -547,18 +726,18 @@ module lq_l0_cache #(
         && i_lookup_addr[XLEN-1:3] == f_fill_addr_q[XLEN-1:3]
         && !lookup_mmio
         && !(i_lookup_invalidate_valid
-             && i_lookup_invalidate_addr[3+:IndexWidth]
-                == f_fill_addr_q[3+:IndexWidth])
-        && !(i_invalidate_line_valid
-             && i_invalidate_line_addr[5+:(IndexWidth-2)]
-                == f_fill_addr_q[5+:(IndexWidth-2)])
-        && !(i_lookup_invalidate_valid && i_lookup_invalidate_block
-             && (lookup_inv_index >> 3) == (lookup_index >> 3))
-        && !(i_fill_valid
-             && i_fill_addr[3+:IndexWidth]
-                == f_fill_addr_q[3+:IndexWidth]
-             && i_fill_addr[(3+IndexWidth)+:TagWidth]
-                != f_fill_addr_q[(3+IndexWidth)+:TagWidth])) begin
+             && l0_index(
+            i_lookup_invalidate_addr
+        ) == l0_index(
+            f_fill_addr_q
+        )) && !(i_invalidate_line_valid && line_index == (l0_index(
+            f_fill_addr_q
+        ) >> 2)) && !(i_lookup_invalidate_valid && i_lookup_invalidate_block &&
+                      (lookup_inv_index >> 3) == (lookup_index >> 3)) &&
+            !(i_fill_valid && fill_index == l0_index(
+            f_fill_addr_q
+        ) && i_fill_addr[(3+IndexWidth)+:TagWidth] != f_fill_addr_q[(3+IndexWidth)+:TagWidth]) &&
+            !lookup_pending) begin
       p_fill_then_hit : assert (o_lookup_hit);
       p_fill_data_preserved : assert (o_lookup_data == f_fill_data_q);
       cover_fill_then_hit : cover (o_lookup_hit && (o_lookup_data == f_fill_data_q));
@@ -573,20 +752,18 @@ module lq_l0_cache #(
   logic [63:0] f_store_expected_q;
   always_ff @(posedge i_clk) begin
     f_store_valid_q <= i_rst_n && store_update && !i_flush_all &&
-        (i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] ==
-         i_invalidate_addr[riscv_pkg::PhysAddrBits-1:3]) &&
+        (i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == s_dword) &&
         !invalidate2_fill_entry &&
-        !(i_invalidate_line_valid &&
-          (i_invalidate_line_addr[5+:(IndexWidth-2)] ==
-           i_invalidate_addr[5+:(IndexWidth-2)]));
-    f_store_addr_q <= i_invalidate_addr;
+        !(i_invalidate_line_valid && line_index == (s_index >> 2)) &&
+        !(i_invalidate_valid && i_invalidate_block && (inv_index >> 3) == (s_index >> 3));
+    f_store_addr_q <= XLEN'({s_dword, 3'b000});
     for (int byte_idx = 0; byte_idx < 8; byte_idx++) begin
-      f_store_expected_q[byte_idx*8+:8] <= i_store_strb[byte_idx] ?
-          i_store_data[byte_idx*8+:8] : data_lookup_rd[byte_idx*8+:8];
+      f_store_expected_q[byte_idx*8+:8] <= s_strb[byte_idx] ?
+          s_data[byte_idx*8+:8] : data_lookup_rd[byte_idx*8+:8];
     end
     if (f_past_valid && i_rst_n && f_store_valid_q && !i_flush_all &&
         i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == f_store_addr_q[riscv_pkg::PhysAddrBits-1:3] &&
-        !lookup_mmio && !lookup_invalidated && !lookup_line_invalidated) begin
+        !lookup_mmio && !lookup_invalidated && !lookup_line_invalidated && !lookup_pending) begin
       p_store_then_hit : assert (o_lookup_hit);
       p_store_bytes_exact : assert (o_lookup_data == f_store_expected_q);
       cover_partial_store_then_hit : cover ($past(!(&i_store_strb)));
@@ -598,14 +775,13 @@ module lq_l0_cache #(
   for (genvar k = 0; k < 4; k++) begin : gen_formal_line_invalidate
     always @(posedge i_clk) begin
       if (f_past_valid && $past(i_rst_n && i_invalidate_line_valid)) begin
-        assert (!valid[{$past(i_invalidate_line_addr[5+:(IndexWidth-2)]), 2'(k)}]);
+        assert (!valid[{$past(line_index), 2'(k)}]);
       end
     end
   end
 
   always_comb begin
-    if (i_invalidate_line_valid &&
-        (i_lookup_addr[5+:(IndexWidth-2)] == i_invalidate_line_addr[5+:(IndexWidth-2)])) begin
+    if (i_invalidate_line_valid && (lookup_index[IndexWidth-1:2] == line_index)) begin
       p_dma_suppresses_same_cycle_lookup : assert (!o_lookup_hit);
     end
   end
@@ -643,7 +819,7 @@ module lq_l0_cache #(
   cover_dma_invalidation_overrides_fill :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !i_flush_all && i_fill_valid && i_invalidate_line_valid &&
-      (fill_index[IndexWidth-1:2] == i_invalidate_line_addr[5+:(IndexWidth-2)]));
+      (fill_index[IndexWidth-1:2] == line_index));
   // AMO completion invalidates a matching response fill on the same edge.
   cover_amo_invalidation_overrides_fill :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
@@ -651,7 +827,7 @@ module lq_l0_cache #(
   // A store takes the RAM write port while an unrelated response fills.
   cover_store_update_displaces_fill :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
-      !i_flush_all && store_update && i_fill_valid && (inv_index != fill_index));
+      !i_flush_all && store_update && i_fill_valid && (s_index != fill_index));
 `endif
 `endif
 
@@ -674,6 +850,8 @@ module lq_l0_lookup_permission #(
     input logic i_mmio,
     input logic i_invalidated,
     input logic i_line_invalidated,
+    // STORE_DEFER: a pending store write or clear of the looked-up dword.
+    input logic i_pending = 1'b0,
     output logic o_permitted
 );
   logic selected_valid;
@@ -769,17 +947,21 @@ module lq_l0_lookup_permission #(
     end
   end
   assign selected_valid = selected[Levels][0];
-  (* dont_touch = "true" *) LUT4 #(
-      .INIT(16'h0100)
+  // The fifth input costs no level: one LUT6 site takes five inputs.
+  (* dont_touch = "true" *)
+  LUT5 #(
+      .INIT(32'h0000_0100)
   ) u_permission (
       .I0(i_mmio),
       .I1(i_invalidated),
       .I2(i_line_invalidated),
       .I3(selected_valid),
+      .I4(i_pending),
       .O (o_permitted)
   );
 `else
   assign selected_valid = i_valid[i_index];
-  assign o_permitted = selected_valid && !i_mmio && !i_invalidated && !i_line_invalidated;
+  assign o_permitted = selected_valid && !i_mmio && !i_invalidated && !i_line_invalidated &&
+      !i_pending;
 `endif
 endmodule

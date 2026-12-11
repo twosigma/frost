@@ -136,6 +136,7 @@ module coherence_readers_test_harness (
       .i_cut_admit_ready('0),
       .i_cut_admit_clean('0),
       .o_cut_address(),
+      .o_cut_capture_address(),
       .o_cut_inval_valid(),
       .i_cut_inval_done('0),
       .o_cut_release(),
