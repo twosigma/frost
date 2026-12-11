@@ -570,7 +570,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc_commit_2"): 11400,
     ("rs_payload_twin", "bmc_operands"): 7200,
     ("tomasulo_wrapper", "cover"): 5400,
-    ("tomasulo_wrapper", "cover_b2b_reopen"): 5400,
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 6300,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2800,
     ("coherent_rs_control", "coh_rs_control_int_prove"): 150,
     ("rs_mem_onehot", "select_prove"): 1800,

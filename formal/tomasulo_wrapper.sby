@@ -23,7 +23,7 @@ cover: vcd off
 cover_b2b_reopen: mode cover
 cover_b2b_reopen: depth 24
 cover_b2b_reopen: skip 23
-cover_b2b_reopen: timeout 5400
+cover_b2b_reopen: timeout 6300
 cover_b2b_reopen: vcd off
 alu_issue: mode cover
 alu_issue: depth 6

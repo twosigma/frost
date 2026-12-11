@@ -1851,10 +1851,13 @@ expire, and an integer producer to remain live.
 Its query runs at frame 23, with every transition from reset retained; no
 input or internal value is constrained to select a witness. Querying the final
 frame avoids spending the search budget on earlier reachability queries while
-keeping the original cover goal and depth 24. Both depth-24 tasks
-have a 5,400-second process allowance. With the earlier FP-only guard, the
-reopening invocation completed in 1711.42 seconds, the measurement used to
-size this allowance.
+keeping the original cover goal and depth 24. The ordinary depth-24 cover
+keeps its 5,400-second process allowance. `cover_b2b_reopen` has a
+6,300-second process allowance. With the memory-contention guard, its measured
+registered pytest invocation took 2419.084 seconds; the larger retained
+2737-second completed run sizes both the solver and runner allowances,
+preserving a 2.3018x margin. The earlier FP-only measurement of 1711.42 seconds
+and the later remeasurement remain in the budget record's observations.
 The two depth-24 queries remove output roots and flatten the hierarchy so
 cleanup can discard logic outside their goals and assumptions. Explicit
 inventory checks preserve the 18 goals before partitioning, the 17 plus one

@@ -1668,6 +1668,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 335
             pytest_filter: '((vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker) or (test_vec_unit_prepare_mutations)'
+          - shard: Tomasulo and ROB
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: '(tomasulo_wrapper)'
           - shard: Coherence L1D 5a
             workers: 1
             budget_convention: measured
@@ -1783,11 +1788,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 295
             pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
-          - shard: Tomasulo and ROB
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 290
-            pytest_filter: '(tomasulo_wrapper)'
           - shard: Coherence store and links 2
             workers: 1
             budget_convention: measured
