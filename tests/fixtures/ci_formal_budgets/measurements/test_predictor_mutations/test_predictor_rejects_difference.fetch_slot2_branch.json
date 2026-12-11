@@ -2,7 +2,8 @@
   "tests/test_predictor_mutations.py::test_predictor_rejects_difference[fetch_slot2_branch]": {
     "seconds": 43.54,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 650874880,
+    "memory_peak_bytes": 763906458,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 20.79,

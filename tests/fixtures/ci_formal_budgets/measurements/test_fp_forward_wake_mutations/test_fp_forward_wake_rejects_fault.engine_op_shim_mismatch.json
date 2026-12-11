@@ -2,6 +2,8 @@
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[engine_op_shim_mismatch]": {
     "seconds": 1.775,
     "source": "local-vector-fp-owner-admission",
+    "memory_peak_bytes": 458224026,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 0.62,

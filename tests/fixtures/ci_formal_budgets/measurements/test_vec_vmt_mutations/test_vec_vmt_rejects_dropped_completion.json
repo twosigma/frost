@@ -2,6 +2,8 @@
   "tests/test_vec_vmt_mutations.py::test_vec_vmt_rejects_dropped_completion": {
     "seconds": 1.98,
     "source": "local-vector-admission",
+    "memory_peak_bytes": 11153243341,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 1.32,

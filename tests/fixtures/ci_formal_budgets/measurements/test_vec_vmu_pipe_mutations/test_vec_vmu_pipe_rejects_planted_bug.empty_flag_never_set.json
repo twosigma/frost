@@ -2,6 +2,8 @@
   "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[empty_flag_never_set]": {
     "seconds": 26.82,
     "source": "local-vector-flag-equivalence",
+    "memory_peak_bytes": 3884043469,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 24.96,

@@ -1329,10 +1329,16 @@ samplers miss, is bounded by 384 MiB plus the container baseline instead of
 being recorded as 22 MB).
 
 `tests/import_formal_memory.py --run <run id>` (or a directory of the records)
-writes, per task, 1.10 times its largest exact peak, else 1.10 times its
-smallest `upper_bound_bytes`, into the matching measurement file as
+writes, per task, 1.10 times the largest over its runs of each run's exact
+peak, else its `upper_bound_bytes`, into the matching measurement file as
 `memory_peak_bytes` with a `memory_source` label. Tasks that only have plain
-samples are listed and left out unless `--accept-sampled` is given. It never
+samples are listed and left out unless `--accept-sampled` is given. One records
+file is one job container, and `memory.peak` is a lifetime figure, so a task that
+ran alone after overlapping ones inherits their combined peak. When any record
+of a file has `max_overlap` above 1, none of its records is imported (they are
+listed as overlapped) unless `--accept-overlapped` is given. `max_overlap` is the
+highest running count the 0.2 s samples saw, so a short sibling between two
+samples is not counted. It never
 lowers an existing value (integer or float) without `--allow-lower`, skips
 tasks with no measurement file, and prints how many tasks gained, raised or
 kept a record and how many of the fixtures now have one. A shard can declare
@@ -1433,6 +1439,7 @@ The CI jobs collect `tests/test_run_formal.py`,
 `tests/test_vec_head_prepare_mutations.py`, `tests/test_vec_vmu_mutations.py`,
 `tests/test_vec_unit_prepare_mutations.py`,
 `tests/test_vec_unit_csr_memory_mutations.py`,
+`tests/test_vec_store_walk_mutations.py`,
 `tests/test_vec_mem_admit_mutations.py`,
 `tests/test_vec_fp_mem_overlap_mutations.py`,
 `tests/test_vec_vmu_fwd_mutations.py`, and
@@ -2100,6 +2107,48 @@ reach. It makes no claim about scheduling, interrupts, or liveness. Its
 script counts the named checks it relies on (`p_local_*`, `cover_local_*`,
 and `p_lq_*_free_tree_*`): adding or renaming one of those means updating the
 count.
+
+`vec_unit_prepare:store_walk_bmc` still checks all six original assertions at
+75 frames with `abc bmc3`. Its 48 input bindings restate the existing harness
+constraints: fixed instruction classes and architectural state, the two
+allocation and retirement schedules, the scalar addresses, idle arithmetic,
+and responses gated by the original pending-request trackers. Request
+backpressure, response timing and identities, allocation faults, payloads and
+all other unconstrained inputs remain arbitrary. The bindings expose these
+constraints to constant propagation before BMC unrolling; no production
+memory-control logic is abstracted.
+
+`store_walk_inputs_prove` uses `abc pdr` on the original model, without any
+bindings, to prove the complete tuple of substituted values at every cycle.
+Its only additional define enables `p_store_walk_input_bindings` in
+`vec_unit_store_walk_inputs.svh`; it selects that assertion and retains all
+original assumptions. Every original trace therefore already has exactly the
+values connected by `vec_unit_store_walk_bindings.ys`. The BMC substitutes
+those values and checks the same six assertions over the same reachable
+traces through frame 74. The unmodified 90-frame `store_walk_cover` remains a
+non-vacuity check. The fast suite compares the BMC and certificate models
+against the cover model and requires every substitution in the certificate.
+
+`tests/test_vec_store_walk_mutations.py` runs the complete bound BMC with each
+of three isolated production bugs: allowing a walk before older stores drain,
+omitting the VMU from the older-store summary, and releasing the posted-store
+busy report before acknowledgement. ABC must reject each bug with a raw
+counterexample; SMT checks the same bound model and depth and must fail
+`p_walk_after_vector_ack` with a VCD trace, independently of AIG witness
+conversion. The proof, certificate, cover and three mutations run serially in
+Vector 1a; budget records retain the former encoding's timing and the hosted
+calibration used for the shorter shard.
+
+The fresh original BMC took 2,924.54 seconds in the pinned image. The repeated
+optimized BMC cases took 74.91 to 78.64 seconds; the certificate took at most
+29.13 seconds. Vector 1a budgets 468.45 seconds of serial work plus
+600 seconds of setup, with a 90-minute job limit (below 330 minutes). It is last in the longest-first matrix. The recorded hosted
+BMC/local ratio is 12,942.92 / 6,140 = 2.108; applying it to this conservative
+serial budget and adding the observed job overhead estimates 18.0 hosted
+minutes, down from the observed 218.25-minute job. Using the faster fresh
+baseline instead gives a conservative ratio of 4.426 and a 36.1-minute
+estimate. These remain estimates until the revised task runs on
+a standard hosted runner.
 
 The admission tasks of `vec_unit_prepare` use four one-byte cached commands
 at VLEN 128 with distinct VMT identities: two loads followed by two stores,

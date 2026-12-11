@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[backing_btb_cover]": {
     "seconds": 12.48,
-    "source": "recorded-local"
+    "source": "recorded-local",
+    "memory_peak_bytes": 652721767,
+    "memory_source": "ci-48579603996"
   }
 }
