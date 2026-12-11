@@ -58,6 +58,13 @@ def _assert_tar_producer(
         compress = [s for s in steps if "zstd" in str(s.get("run", ""))]
         assert len(compress) == 1, label
         assert "/tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst" in compress[0]["run"]
+        built = next(
+            i
+            for i, s in enumerate(steps)
+            if s.get("uses", "").startswith("docker/build-push-action@")
+        )
+        identity = next(i for i, s in enumerate(steps) if s.get("id") == "identity")
+        assert built < identity < steps.index(compress[0]), label
         assert steps.index(compress[0]) < steps.index(uploads[0]), label
 
 
@@ -70,6 +77,15 @@ def _assert_tar_consumer(
         and s.get("with") == {"name": artifact_name, "path": "/tmp"}
         for s in steps
     ), label
+    downloaded = next(
+        i
+        for i, s in enumerate(steps)
+        if s.get("uses", "").startswith("actions/download-artifact@")
+    )
+    loaded = next(
+        i for i, s in enumerate(steps) if "docker load" in str(s.get("run", ""))
+    )
+    assert downloaded < loaded, label
     if compressed:
         # A failing zstd must fail the step, not leave docker load an empty input.
         assert any(
@@ -87,7 +103,7 @@ def _assert_tar_consumer(
 
 
 def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
-    """Every workflow builds, uploads, downloads, and loads frost-dev.tar with no package permissions."""
+    """Every workflow builds, uploads, downloads and loads its image archive (a tar; a zstd file in ci.yml) with no package permissions."""
     workflows = {
         rel: (ROOT / rel).read_text()
         for rel in (

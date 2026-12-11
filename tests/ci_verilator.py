@@ -28,8 +28,7 @@ REAL_PROGRAM_BUDGET_FILE = (
 )
 UNIT_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_unit_budgets.json"
 TOGGLE_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_toggle_budgets.json"
-# Durations of the jobs in a hosted run. The matrix lists jobs longest first
-# by these, because GitHub starts the jobs of a matrix in matrix order.
+# Durations of the jobs in a hosted run, used to list the longest jobs first.
 HOSTED_SECONDS_FILE = (
     Path(__file__).with_name("fixtures") / "ci_hosted_job_seconds.json"
 )
@@ -69,20 +68,14 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": "[amo_irq_torture_sim] or [tick_torture_sim]",
         },
         {
-            "name": "Real Programs (Cache stress, CPU and fetch)",
+            "name": "Real Programs (Cache stress)",
             "workers": 4,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[drain_trapframe_test] or [restore_window_stress] or "
                 "[mret_drain_deadlock] or [linux_clksrc_faithful] or [trap_s2l_fwd] or "
-                "[pde_return_hazard] or [nic_dma_stress] or "
-                "[branch_pred_test] or [c_ext_test] or [cf_ext_test] or [call_stress] "
-                "or [fpu_test] or [fpu_assembly_test] or [isa_test] or [rv64_smoke] or "
-                "[rv64_amo_test] or [spanning_test] or [ras_test] or [ras_stress_test] "
-                "or [tomasulo_test] or [tomasulo_perf] or [jal_target_seam] or "
-                "[fetch_lead_repro] or [fetch_stall_repro] or [window_skip_repro] or "
-                "[l1i_set_test]"
+                "[pde_return_hazard] or [nic_dma_stress]"
             ),
         },
         {
@@ -120,6 +113,30 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[ns16550_test] or [clint_test] or [device_shield_test] or "
                 "[linux_irq_ddr_test] or [linux_irq_active_ddr_test] or "
                 "[linux_irq_stack_slot_test] or [linux_irq_find_next_slot_test]"
+            ),
+        },
+        {
+            "name": "Real Programs (CPU and fetch)",
+            "workers": 4,
+            "coverage": [],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": (
+                "[branch_pred_test] or [c_ext_test] or [cf_ext_test] or [call_stress] "
+                "or [fpu_test] or [fpu_assembly_test] or [isa_test] or [rv64_smoke] or "
+                "[rv64_amo_test] or [spanning_test] or [ras_test] or [ras_stress_test] "
+                "or [tomasulo_test] or [tomasulo_perf] or [jal_target_seam] or "
+                "[fetch_lead_repro] or [fetch_stall_repro] or [window_skip_repro] or "
+                "[l1i_set_test]"
+            ),
+        },
+        {
+            "name": "Real Programs (32 KiB L1I)",
+            "workers": 4,
+            "coverage": [],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": (
+                "[smc_fencei_test_l1i32] or [ifread_test_l1i32] or "
+                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep]"
             ),
         },
         {
@@ -177,18 +194,14 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[debug_openocd_test]",
         },
-        # Short programs of equal settings share a job: its setup costs as much
-        # as these programs take to run.
         {
-            "name": "Real Programs (Zicboz and 32 KiB L1I)",
-            "workers": 4,
+            "name": "Real Programs (Zicboz)",
+            "workers": 3,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[cbo_zero_test] or [cbo_zero_test_assert] or "
-                "[cbo_zero_test_equal_lines] or "
-                "[smc_fencei_test_l1i32] or [ifread_test_l1i32] or "
-                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep]"
+                "[cbo_zero_test_equal_lines]"
             ),
         },
         {
@@ -533,6 +546,21 @@ VERILATOR_MATRIX: dict[str, Any] = {
             }
             for width in (128, 256, 512)
         ),
+        # The ddr_* programs already target DDR and are not run in the ddr
+        # tier, so this shard has only a BRAM entry.
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (Memory link stage, DDR programs)",
+                "workers": 3,
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": (
+                    "[ddr_bench_link1] or [ddr_atomic_test_link1] or "
+                    "[ddr_mlp_test_link1]"
+                ),
+            },
+        },
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {
@@ -565,12 +593,10 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[fencei_jit_bench]",
             },
         },
-        # The ddr_* programs already target DDR and are not run in the ddr
-        # tier, so this shard has only a BRAM entry.
         {
             "mem_config": "bram",
             "shard": {
-                "name": "Real Programs (DDR probes, fetch fuzz and link stage)",
+                "name": "Real Programs (DDR probes and fetch fuzz)",
                 "workers": 4,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
@@ -579,9 +605,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                     "[ddr_heap_test] or [ddr_mlp_test] or [ddr_atomic_test] or "
                     "[ddr_bench] or [hello_world_fetch_fuzz] or "
                     "[branch_pred_test_fetch_fuzz] or [c_ext_test_fetch_fuzz] or "
-                    "[call_stress_fetch_fuzz] or [itlb_test_fetch_fuzz] or "
-                    "[ddr_bench_link1] or [ddr_atomic_test_link1] or "
-                    "[ddr_mlp_test_link1]"
+                    "[call_stress_fetch_fuzz] or [itlb_test_fetch_fuzz]"
                 ),
             },
         },

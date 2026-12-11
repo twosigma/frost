@@ -1,17 +1,19 @@
 {
   "cocotb": {
     "bram": {
+      "32 KiB L1I": 315,
       "AMO and timer torture": 792,
       "C library and RTOS": 1649,
+      "CPU and fetch": 644,
       "Cache counters over OpenOCD": 1325,
       "Cache management and memory errors": 4006,
-      "Cache stress, CPU and fetch": 984,
+      "Cache stress": 498,
       "CoreMark": 467,
       "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 506,
       "CoreMark-PRO / core": 1053,
       "CoreMark-PRO / loops": 1241,
       "CoreMark-PRO / nnet": 947,
-      "DDR probes, fetch fuzz and link stage": 1154,
+      "DDR probes and fetch fuzz": 648,
       "DMA, NIC and coherence": 1300,
       "Debug and UART": 3910,
       "Debug and UART, OpenOCD and GDB": 2280,
@@ -21,6 +23,7 @@
       "ISA, NAPOT and pointer masking": 2009,
       "Interrupts": 1065,
       "Load queue slots": 2440,
+      "Memory link stage, DDR programs": 664,
       "Memory link stage, full-line stores": 762,
       "Memory link stage, other programs": 740,
       "Memory stress": 3515,
@@ -100,17 +103,19 @@
       "Vector strings 048": 1363,
       "Vector strings 049": 1092,
       "Vector strings 050": 702,
-      "Zicboz and 32 KiB L1I": 543,
+      "Zicboz": 386,
       "Zicboz clearing benchmark": 2151,
       "Zicboz eviction": 590,
       "Zicboz large cache": 1532,
       "Zicboz pages": 817
     },
     "ddr": {
+      "32 KiB L1I": 361,
       "AMO and timer torture": 806,
       "C library and RTOS": 3245,
+      "CPU and fetch": 388,
       "Cache management and memory errors": 1155,
-      "Cache stress, CPU and fetch": 703,
+      "Cache stress": 473,
       "CoreMark": 454,
       "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 565,
       "CoreMark-PRO / core": 1078,
@@ -139,7 +144,7 @@
       "Vector programs": 927,
       "Vector programs, CSR ordering": 583,
       "Vector programs, memory and strides": 1470,
-      "Zicboz and 32 KiB L1I": 479,
+      "Zicboz": 276,
       "Zicboz eviction": 493,
       "Zicboz pages": 563
     }
@@ -227,5 +232,5 @@
     "Vector 2c": 2644,
     "Vector floating-point": 2904
   },
-  "source": "Main CI run 48467437493 (commit c62e8730f): seconds from the start to the end of each job, setup included. A job that merges shards counts the sum of its parts less 158 s of setup for each part after the first. The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Main CI run 48467437493 (commit c62e8730f): seconds from the start to the end of each job, setup included. The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }

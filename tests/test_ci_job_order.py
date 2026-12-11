@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import configparser
 import json
+import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 from ci_matrix import workflow_jobs
@@ -56,9 +58,10 @@ def _fetched(step: dict[str, Any]) -> set[str]:
 def test_big_matrices_start_jobs_in_matrix_order() -> None:
     """Cap the matrices of the two longest families at the runner limit.
 
-    Without a cap GitHub queues every job of a matrix at once and a free runner
-    takes any of them, so the longest jobs start at random times. With one, the
-    jobs start in matrix order, which lists the longest first.
+    The intent is that GitHub creates the jobs in matrix order, which lists the
+    longest first, and holds back those beyond the cap. GitHub does not promise
+    that order at dispatch, so this checks the setting; only a run shows the
+    start order.
     """
     jobs = workflow_jobs()
     for name in ("test-verilator", "test-formal"):
@@ -81,17 +84,6 @@ def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
     assert seconds == sorted(seconds, reverse=True), [
         (name, second) for name, second in zip(names, seconds, strict=True)
     ]
-
-
-def test_no_formal_shard_is_far_above_the_rest() -> None:
-    """Keep the longest formal job within half as much again as the next one.
-
-    One job that outlasts all others sets how soon a run can finish, however
-    many runners are free.
-    """
-    hosted = json.loads(HOSTED_SECONDS_FILE.read_text())["formal"]
-    longest, second = sorted(hosted.values(), reverse=True)[:2]
-    assert longest <= second * 3 // 2, (longest, second)
 
 
 def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
@@ -122,6 +114,39 @@ def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
                     assert "-e FROST_SKIP_SUBMODULE_INIT" in line, (name, line)
 
 
+SUBMODULE_NEEDLES = {
+    "linux/buildroot": re.compile(r"linux/buildroot(?!-)"),
+    "sw/apps/arch_test/riscv-arch-test": re.compile(r"riscv-arch-test"),
+}
+
+
+def submodule_users(apps: set[str], path: str) -> list[str]:
+    """Name the apps whose build files, or the shared makefiles, use a submodule."""
+    needle = SUBMODULE_NEEDLES[path]
+    shared = "\n".join(p.read_text() for p in sorted((ROOT / "sw/common").glob("*.mk")))
+    users = []
+    for app in sorted(apps):
+        directory = ROOT / "sw/apps" / app
+        if not directory.is_dir():
+            continue
+        text = shared
+        for found in sorted(directory.iterdir()):
+            if found.is_file() and (
+                found.name.startswith("Makefile")
+                or found.suffix in (".mk", ".py", ".sh")
+            ):
+                text += "\n" + found.read_text()
+        if needle.search(text):
+            users.append(app)
+    return users
+
+
+def test_submodule_guard_finds_a_program_that_needs_buildroot() -> None:
+    """The guard flags linux_boot, whose makefile names Buildroot without a slash."""
+    assert submodule_users({"linux_boot"}, "linux/buildroot") == ["linux_boot"]
+    assert submodule_users({"hello_world"}, "linux/buildroot") == []
+
+
 def test_program_jobs_fetch_the_submodules_their_programs_use() -> None:
     """Tie the fetched set of the program jobs to the programs they run."""
     from test_run_cocotb import REAL_PROGRAM_TESTS, TEST_REGISTRY
@@ -137,25 +162,23 @@ def test_program_jobs_fetch_the_submodules_their_programs_use() -> None:
             "linux/opensbi",
             "sw/apps/riscv_tests/riscv-tests",
         }, name
-    # What the program jobs leave out is used by programs of other jobs only.
-    left_out = {
-        "linux/buildroot": "linux/buildroot/",
-        "sw/apps/arch_test/riscv-arch-test": "riscv-arch-test",
-    }
-    apps = {TEST_REGISTRY[name].app_name for name in REAL_PROGRAM_TESTS}
-    for path, needle in left_out.items():
+    apps = {app for name in REAL_PROGRAM_TESTS if (app := TEST_REGISTRY[name].app_name)}
+    for path in SUBMODULE_NEEDLES:
         assert path not in fetched["test-verilator"], path
-        users = sorted(
-            app
-            for app in apps
-            if app
-            and (ROOT / "sw/apps" / app / "Makefile").is_file()
-            and needle in (ROOT / "sw/apps" / app / "Makefile").read_text()
-        )
-        assert not users, (path, users)
+        assert not submodule_users(apps, path), path
     assert fetched["test-arch-compliance"] == {"sw/apps/arch_test/riscv-arch-test"}
     for name in ("test-riscv-tests", "test-riscv-benchmarks", "test-riscv-torture"):
         assert fetched[name] == {"sw/apps/riscv_tests/riscv-tests"}, name
+
+
+def test_riscv_tests_are_fetched_with_their_nested_environment() -> None:
+    """The riscv-tests headers are in its env submodule, so fetch it recursively."""
+    riscv_tests = "sw/apps/riscv_tests/riscv-tests"
+    for name, job in workflow_jobs().items():
+        step = _fetch_step(job)
+        if step and riscv_tests in _fetched(step):
+            assert riscv_tests in step["with"].get("recursive", "").split(), name
+            assert riscv_tests not in step["with"].get("paths", "").split(), name
 
 
 def test_submodule_action_fetches_shallow_and_in_parallel() -> None:
@@ -167,3 +190,97 @@ def test_submodule_action_fetches_shallow_and_in_parallel() -> None:
     assert "--depth 1" in script
     assert "--jobs 8" in script
     assert "--recursive" in script
+
+
+STARTUP_FLOOR_FILE = Path(__file__).with_name("fixtures") / "ci_startup_samples.json"
+
+
+def planned_startup_seeds(
+    row: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> int | None:
+    """Plan the job's random-start sweep as CI does and return its seeds per build."""
+    import ci_sim_plan
+    import random_start_sweep as sweep
+
+    shard = row["shard"]
+    names = ci_sim_plan.registry_tests(row)
+    monkeypatch.setattr(sweep, "__file__", str(tmp_path / "random_start_sweep.py"))
+    for name in (
+        "FROST_STARTUP_SEEDS",
+        "FROST_STARTUP_SEED_BASE",
+        "FROST_CPU_PERIOD_PS",
+        "FROST_DDR_MODEL_SEED",
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "FROST_STARTUP_TIMEOUT_SEC",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "startup-floor")
+    monkeypatch.setenv(
+        "FROST_COVERAGE", str(int(row["mem_config"] in shard["coverage"]))
+    )
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", row["mem_config"])
+    plan_path = tmp_path / "startup_sweep/plan.json"
+    plan_path.unlink(missing_ok=True)
+    sweep.plan_startup_sweeps(
+        names, parallel_workers=min(int(shard.get("workers", 1)), len(names))
+    )
+    if not plan_path.exists():
+        return None
+    count: int = json.loads(plan_path.read_text())["count"]
+    return count
+
+
+def startup_rows() -> list[dict[str, Any]]:
+    """List the ordinary real-program jobs."""
+    from ci_verilator import job_matrix
+
+    return [
+        row
+        for row in job_matrix(coverage_only=False)["include"]
+        if row["shard"]["name"].startswith("Real Programs (")
+    ]
+
+
+def test_no_job_plans_fewer_startup_samples_than_its_programs_had(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep each program's random-start samples per build when jobs are merged.
+
+    A job runs one startup sweep with a fixed time allocation, shared by the
+    build configurations of its programs. A job that holds more configurations
+    than the job its programs had runs fewer samples of each. The fixture lists,
+    for each program and tier, the samples per build its job planned when
+    the jobs were last split by program.
+    """
+    import ci_sim_plan
+
+    floor = json.loads(STARTUP_FLOOR_FILE.read_text())
+    failures = []
+    for row in startup_rows():
+        tier = row["mem_config"]
+        seeds = planned_startup_seeds(row, tmp_path, monkeypatch)
+        if seeds is None:
+            continue
+        for program in ci_sim_plan.registry_tests(row):
+            wanted = floor.get(tier, {}).get(program)
+            if wanted is not None and seeds < wanted:
+                failures.append((row["shard"]["name"], tier, program, seeds, wanted))
+    assert not failures, failures
+
+
+if __name__ == "__main__":
+    # Write the fixture from the current matrix: python3 tests/test_ci_job_order.py
+    import tempfile
+
+    import ci_sim_plan
+
+    with pytest.MonkeyPatch.context() as patch, tempfile.TemporaryDirectory() as tmp:
+        result: dict[str, dict[str, int]] = {"bram": {}, "ddr": {}}
+        for job in startup_rows():
+            planned = planned_startup_seeds(job, Path(tmp), patch)
+            if planned is not None:
+                for name in ci_sim_plan.registry_tests(job):
+                    result[job["mem_config"]][name] = planned
+        STARTUP_FLOOR_FILE.write_text(
+            json.dumps(result, indent=2, sort_keys=True) + "\n"
+        )

@@ -393,10 +393,10 @@ jobs:
     timeout-minutes: ${{ matrix.shard.timeout_minutes || (startsWith(matrix.shard.name, 'Unit Tests') && 360 || 240) }}
     strategy:
       fail-fast: false
-      # Matrix jobs start in matrix order only while the matrix holds back the
-      # ones beyond this limit; without it GitHub queues all of them at once
-      # and a runner takes any of them. The matrix lists the longest first.
-      # The limit is the number of runners of a standard account.
+      # GitHub creates matrix jobs in matrix order, which lists the longest
+      # first, and holds back those beyond this limit, the number of runners of
+      # a standard account. The intent is that long jobs start first; GitHub
+      # does not guarantee the order, so a run has to confirm it.
       max-parallel: 20
       matrix: ${{ fromJSON(needs.build-docker.outputs.verilator_matrix) }}
     # The job fetches only the submodules it builds against; the entrypoint
@@ -1692,9 +1692,9 @@ jobs:
     strategy:
       fail-fast: false
       # The shards are listed longest first by their duration in a hosted run
-      # (tests/fixtures/ci_hosted_job_seconds.json). Matrix jobs start in that
-      # order only while the matrix holds back the ones beyond this limit, the
-      # number of runners of a standard account.
+      # (tests/fixtures/ci_hosted_job_seconds.json). The limit is the number of
+      # runners of a standard account; the intent is that long jobs start first,
+      # which GitHub does not guarantee.
       max-parallel: 20
       matrix:
         include:

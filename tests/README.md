@@ -3365,8 +3365,8 @@ Lint and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by the duration of the job in a hosted run ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix starts them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
-| Zicboz applications | The basic configuration shares a BRAM/DDR shard with the 32 KiB L1I programs; the page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by the duration of the job in a hosted run ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
+| Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR, in groups of extensions ordered longest-first, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
@@ -3552,9 +3552,7 @@ shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
 longest-first by hosted job duration, with the planned wall time for a job that
-has none recorded. Programs that take a few minutes share a job: Zicboz with
-the 32 KiB L1I programs, Cache stress with CPU and fetch, and the DDR probes and
-fetch fuzzers with the `*_link1` DDR programs. Each real-program job has a four-hour
+has none recorded. Each job runs its own random-start sweep with one fixed allocation, so shards are not merged to save setup: a merged job would run fewer startup samples per build configuration (`tests/test_ci_job_order.py` checks this). Each real-program job has a four-hour
 timeout, including setup and coverage uploads, unless its shard sets
 `timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
@@ -3814,8 +3812,8 @@ set `FROST_SKIP_SUBMODULE_INIT=1`; none of their inputs is in a submodule.
 
 ### Job order and setup cost
 
-Every job loads the Docker image and checks out the repository before it does
-its work, which took about 160 seconds in the 140 Real Programs jobs of main run
+Each job that runs in the image loads it and checks out the repository before it
+does its work (a formal job loads it only when it has tasks to run), which took about 160 seconds in the 140 Real Programs jobs of main run
 48467437493. Two changes cut it:
 
 - The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
@@ -3833,13 +3831,17 @@ its work, which took about 160 seconds in the 140 Real Programs jobs of main run
   missing. A job whose programs need another submodule fails on the missing
   file. `tests/test_ci_job_order.py` ties each job's set to the programs it runs.
 
-GitHub queues every job of a matrix at once and gives a free runner any of them,
-so a job that is last in the matrix can start first. The Cocotb and formal
-matrices therefore set `max-parallel: 20`, the runner limit, which holds back
-the jobs beyond it; they then start in matrix order. Both matrices list the
-longest job first, by its duration in a hosted run
-(`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py` checks
-the order). After a run that changes a job's duration, record the new figures in
+GitHub creates the jobs of a matrix in matrix order and limits how many run at
+once with `max-parallel`; it does not promise which queued job a free runner
+takes or give a workflow priority over others. The Cocotb and formal matrices
+therefore list the longest job first, by its duration in a hosted run
+(`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py`
+checks the order), and set `max-parallel: 20`, the runner limit, so that the
+jobs beyond it are not yet queued. The intended effect is that long jobs start
+first. A model of the durations of main run 48467437493 on 20 runners gives
+about 10.8 h against 11.7 h for an arbitrary order; the first run with these
+settings measures the real start order and wall time.
+After a run that changes a job's duration, record the new figures in
 that file and reorder the matrix.
 
 The standalone legality sweep compares the decoder and the dispatch
