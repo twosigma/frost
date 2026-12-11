@@ -1,12 +1,25 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[wrapper_source3]": {
-    "seconds": 67.57,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 101.2,
+    "source": "local-vector-fp-owner-admission",
     "memory_peak_bytes": 901554176,
     "observations": [
       {
         "seconds": 37.28,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 67.57,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 901554176
+      },
+      {
+        "seconds": 101.2,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 67.57,
+        "source": "local-vector-fp-forwarding-retained"
       }
     ]
   }

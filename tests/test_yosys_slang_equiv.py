@@ -37,9 +37,12 @@ from test_yosys_equivalence import (
     FRONTEND_SAT_SECONDS,
     SECOND_STAGE_SECONDS,
     SECOND_STAGE_WORD_SECONDS,
+    RETRY_MEMORY_BIT_LIMIT,
     UnsupportedModelError,
     abstract_memories,
     canonical_memory_ports,
+    check_retry_memory_budget,
+    constant_arithmetic_bits,
     drop_dead_write_ports,
     prove,
     run_yosys,
@@ -1169,6 +1172,305 @@ def test_memory_ports_pair_on_constant_sum_bits(offset: int) -> None:
         assert gold_banks == gate_banks and sorted(gold_banks) == [0, 1, 2, 3]
 
 
+@pytest.mark.parametrize("stride", [3, 5, 6, 8])
+def test_memory_ports_pair_on_constant_stride_products(stride: int) -> None:
+    """Fold bank * stride before its address sum, without assuming a power of two.
+
+    Keep the product after its consumer to exercise propagation independent
+    of cell order. The two-bit inner index leaves distinct signatures; a
+    full-width index need not do so. These are pairing hints; transaction proofs
+    still check the full addresses, including carries between bank ranges.
+    """
+    models = []
+    for route in range(2):
+        cells = {}
+        for port in range(4):
+            bank = port if route == 0 else 3 - port
+            address = list(range(200 + 6 * port, 206 + 6 * port))
+            cells[f"sum{port}"] = sum_cell(bank * stride, [20, 21], address)
+            if route:
+                offset = list(range(400 + 6 * port, 406 + 6 * port))
+                cells[f"sum{port}"]["connections"]["A"] = offset
+                product = sum_cell(bank, list(reversed(format(stride, "06b"))), offset)
+                product["type"] = "$mul"
+                cells[f"product{port}"] = product
+        cells["ram"] = memory_cell(
+            [cells[f"sum{port}"]["connections"]["Y"] for port in range(4)]
+        )
+        cells["ram"]["parameters"].update(
+            ABITS=format(6, "032b"), SIZE=format(4 * stride, "032b")
+        )
+        models.append({"netnames": {}, "cells": cells})
+    gold, gate = models
+    assert canonical_memory_ports(
+        gold, gate, gold["cells"]["ram"], gate["cells"]["ram"]
+    )
+    paired = [
+        [
+            (bit - 100) // 2
+            for bit in model["cells"]["ram"]["connections"]["RD_DATA"][::2]
+        ]
+        for model in models
+    ]
+    assert paired[0] == [3 - port for port in paired[1]]
+
+
+@pytest.mark.parametrize("banks", [4, 6])
+def test_odd_stride_full_inner_index_keeps_port_order(banks: int) -> None:
+    """Stride 5 and a three-bit index lose the bank-2/bank-3 signatures.
+
+    The pairing hint does not assume the index is below the five-entry row's
+    bound. Both ambiguous ports keep their original order in each reader.
+    """
+    models = []
+    for route in range(2):
+        cells = {}
+        for port in range(banks):
+            bank = port if route == 0 else banks - 1 - port
+            address = list(range(200 + 5 * port, 205 + 5 * port))
+            cells[f"sum{bank}"] = sum_cell(5 * bank, [20, 21, 22], address)
+            if route:
+                offset = list(range(400 + 5 * port, 405 + 5 * port))
+                cells[f"sum{bank}"]["connections"]["A"] = offset
+                product = sum_cell(bank, ["1", "0", "1"], offset)
+                product["type"] = "$mul"
+                cells[f"product{bank}"] = product
+        cells["ram"] = memory_cell(
+            [
+                cell["connections"]["Y"]
+                for cell in cells.values()
+                if cell["type"] == "$add"
+            ]
+        )
+        cells["ram"]["parameters"].update(
+            ABITS=format(5, "032b"), SIZE=format(banks * 5, "032b")
+        )
+        models.append({"netnames": {}, "cells": cells})
+    before = deepcopy(models)
+    for model in models:
+        constants = constant_arithmetic_bits(model)
+        for bank in (2, 3):
+            assert not constants.keys() & set(
+                model["cells"][f"sum{bank}"]["connections"]["Y"]
+            )
+    gold, gate = models
+    assert not canonical_memory_ports(
+        gold, gate, gold["cells"]["ram"], gate["cells"]["ram"]
+    )
+    assert models == before
+
+
+@pytest.mark.parametrize("stride", [3, 5])
+def test_odd_stride_full_variable_bank_keeps_port_order(stride: int) -> None:
+    """An odd product of a full-width bank has no invariant address bits."""
+    models = []
+    for route in range(2):
+        product = sum_cell(stride, list(range(30, 35)), list(range(80, 85)))
+        product["type"] = "$mul"
+        cells = {
+            f"sum{port}": sum_cell(
+                port if route == 0 else 1 - port,
+                product["connections"]["Y"],
+                list(range(200 + 5 * port, 205 + 5 * port)),
+            )
+            for port in range(2)
+        }
+        cells["product"] = product
+        cells["ram"] = memory_cell(
+            [cells[f"sum{port}"]["connections"]["Y"] for port in range(2)]
+        )
+        cells["ram"]["parameters"].update(
+            ABITS=format(5, "032b"), SIZE=format(32, "032b")
+        )
+        models.append({"netnames": {}, "cells": cells})
+    before = deepcopy(models)
+    assert all(not constant_arithmetic_bits(model) for model in models)
+    gold, gate = models
+    assert not canonical_memory_ports(
+        gold, gate, gold["cells"]["ram"], gate["cells"]["ram"]
+    )
+    assert models == before
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_constant_stride_product_signedness(signed: bool, unknown: bool) -> None:
+    """Keep only invariant bits of signed, unsigned and variable stride products."""
+    cell = sum_cell(0, ["1", "1"], list(range(20, 26)))
+    cell["type"] = "$mul"
+    cell["connections"]["A"] = ["0", 10 if unknown else "1"]
+    cell["parameters"].update(
+        A_SIGNED=str(int(signed)), B_SIGNED=str(int(signed)), A_WIDTH=format(2, "032b")
+    )
+    constants = constant_arithmetic_bits({"cells": {"product": cell}})
+    if unknown:
+        assert constants[20] == "0"
+        factor = -1 if signed else 3
+        for bit, constant in constants.items():
+            assert all(
+                str((operand * factor >> (bit - 20)) & 1) == constant
+                for operand in (0, -2 if signed else 2)
+            )
+    else:
+        # Signed -2 * -1 = 2; unsigned 2 * 3 = 6.
+        value = sum(int(constants[20 + bit]) << bit for bit in range(6))
+        assert value == (2 if signed else 6)
+
+
+@pytest.mark.parametrize("stride", [6, 10])
+def test_memory_ports_pair_on_variable_bank_stride(stride: int) -> None:
+    """Fold a variable bank times an even, non-power-of-two stride before adding a row."""
+    addresses: list[list[str | int]] = []
+    for row in range(2):
+        address: list[str | int] = [str(row)]
+        address.extend(20 if (stride >> bit) & 1 else "0" for bit in range(1, 6))
+        addresses.append(address)
+    gold = {
+        "netnames": {},
+        "cells": {"ram": memory_cell(addresses)},
+    }
+    product = sum_cell(stride, [30], list(range(80, 86)))
+    product["type"] = "$mul"
+    cells = {
+        f"sum{port}": sum_cell(
+            1 - port,
+            product["connections"]["Y"],
+            list(range(200 + 6 * port, 206 + 6 * port)),
+        )
+        for port in range(2)
+    }
+    cells["product"] = product
+    cells["ram"] = memory_cell(
+        [cells[f"sum{port}"]["connections"]["Y"] for port in range(2)]
+    )
+    gate = {"netnames": {}, "cells": cells}
+    for model in (gold, gate):
+        model["cells"]["ram"]["parameters"].update(
+            ABITS=format(6, "032b"), SIZE=format(2 * stride, "032b")
+        )
+    assert canonical_memory_ports(
+        gold, gate, gold["cells"]["ram"], gate["cells"]["ram"]
+    )
+    data = [
+        model["cells"]["ram"]["connections"]["RD_DATA"][::2] for model in (gold, gate)
+    ]
+    assert data[0] == list(reversed(data[1]))
+
+
+@pytest.mark.parametrize("frontend", [0, 1])
+@pytest.mark.parametrize("fault", ["none", "word", "port", "aggregate"])
+def test_retry_memory_budget(frontend: int, fault: str) -> None:
+    """Accept the inclusive limit, count port width and sum all remaining memories."""
+    cell = memory_cell([[20, 21]])
+    cell["parameters"]["SIZE"] = format(RETRY_MEMORY_BIT_LIMIT // 4, "032b")
+    if fault == "word":
+        cell["parameters"]["SIZE"] = format(RETRY_MEMORY_BIT_LIMIT // 4 + 1, "032b")
+    if fault == "port":
+        cell["parameters"]["RD_PORTS"] = format(2, "032b")
+    cells = {"ram": cell}
+    if fault == "aggregate":
+        cells["second"] = deepcopy(cell)
+        cells["second"]["parameters"].update(MEMID="\\second", SIZE=format(1, "032b"))
+    models: tuple[dict[str, Any], dict[str, Any]] = ({"cells": {}}, {"cells": {}})
+    models[frontend]["cells"] = cells
+    before = deepcopy(models)
+    mapped = frozenset(cell["parameters"]["MEMID"] for cell in cells.values())
+    if fault == "none":
+        check_retry_memory_budget(models, "budget", mapped)
+    else:
+        name = "second" if fault == "aggregate" else "packet_q"
+        with pytest.raises(UnsupportedModelError, match=rf"{name}.*> .*retry limit"):
+            check_retry_memory_budget(models, "budget", mapped)
+    assert models == before
+
+
+@pytest.mark.parametrize("frontend", [0, 1])
+@pytest.mark.parametrize("difference", ["layout", "ports", "missing"])
+def test_retry_memory_budget_names_mapping_reason(
+    frontend: int, difference: str
+) -> None:
+    """A small unaligned retry must not mislabel another memory's mapping reason."""
+    small = memory_cell([[20, 21]])
+    small["parameters"].update(MEMID="\\a_unaligned", SIZE=format(1, "032b"))
+    large = deepcopy(small)
+    large["parameters"].update(
+        MEMID="\\z_remaining", SIZE=format(RETRY_MEMORY_BIT_LIMIT // 4, "032b")
+    )
+    other = deepcopy(large)
+    if difference == "layout":
+        other["parameters"]["SIZE"] = format(1, "032b")
+    elif difference == "ports":
+        other["parameters"]["RD_PORTS"] = format(0, "032b")
+    models = (
+        {"cells": {"small": deepcopy(small)}},
+        {"cells": {"small": deepcopy(small)}},
+    )
+    models[frontend]["cells"]["large"] = large
+    if difference != "missing":
+        models[1 - frontend]["cells"]["large"] = other
+    before = deepcopy(models)
+    with pytest.raises(UnsupportedModelError) as failure:
+        check_retry_memory_budget(models, "budget", frozenset({"\\a_unaligned"}))
+    message = str(failure.value)
+    reader = ("slang", "native")[frontend]
+    reason = {
+        "layout": "memory layouts differ between readers",
+        "ports": "memory port semantics differ between readers",
+        "missing": "memory layout differs: array exists only in this reader",
+    }[difference]
+    assert f"{reader} memory \\z_remaining: {reason}" in message
+    assert "unaligned ports" not in message
+    assert f"{('native', 'slang')[frontend]} memory" not in message
+    assert models == before
+
+
+def test_retry_memory_budget_reports_both_readers() -> None:
+    """Report both oversized readers and include memories after the crossing point."""
+    small = memory_cell([[20, 21]])
+    small["parameters"].update(MEMID="\\a_unaligned", SIZE=format(1, "032b"))
+    large = deepcopy(small)
+    large["parameters"].update(
+        MEMID="\\z_remaining", SIZE=format(RETRY_MEMORY_BIT_LIMIT // 4, "032b")
+    )
+    tail = deepcopy(small)
+    tail["parameters"]["MEMID"] = "\\zz_tail"
+    models = tuple(
+        {
+            "cells": {
+                "small": deepcopy(small),
+                "large": deepcopy(large),
+                "tail": deepcopy(tail),
+            }
+        }
+        for _ in range(2)
+    )
+    models[1]["cells"]["large"]["parameters"]["WIDTH"] = format(4, "032b")
+    before = deepcopy(models)
+    with pytest.raises(UnsupportedModelError) as failure:
+        check_retry_memory_budget(
+            (models[0], models[1]), "budget", frozenset({"\\a_unaligned"})
+        )
+    message = str(failure.value)
+    for reader, total in (("slang", 262152), ("native", 524296)):
+        assert f"{reader} memory \\z_remaining: memory layouts differ" in message
+        assert f"({total} total > {RETRY_MEMORY_BIT_LIMIT} retry limit)" in message
+    assert models == before
+
+
+@pytest.mark.parametrize("frontend", [0, 1])
+def test_retry_memory_budget_counts_cells_with_the_same_memid(frontend: int) -> None:
+    """Charge every remaining cell even when memory names are duplicated."""
+    cell = memory_cell([[20, 21]])
+    cell["parameters"]["SIZE"] = format(RETRY_MEMORY_BIT_LIMIT // 8 + 1, "032b")
+    models: tuple[dict[str, Any], dict[str, Any]] = ({"cells": {}}, {"cells": {}})
+    models[frontend]["cells"].update(first=cell, second=deepcopy(cell))
+    before = deepcopy(models)
+    reader = ("slang", "native")[frontend]
+    with pytest.raises(UnsupportedModelError, match=rf"{reader} memory.*262152 total"):
+        check_retry_memory_budget(models, "budget", frozenset({"\\packet_q"}))
+    assert models == before
+
+
 def test_sat_outcomes_leave_unfinished_comparisons_open(tmp_path: Path) -> None:
     """A timed-out or interrupted comparison is neither a pass nor a failure."""
     log = tmp_path / "sat.log"
@@ -1822,26 +2124,41 @@ endmodule
 
 @pytest.mark.synthesis
 @pytest.mark.parametrize("fault", ["none", "index"])
-def test_bank_reads_pair_without_names(tmp_path: Path, fault: str) -> None:
+@pytest.mark.parametrize("depth", [3, 8, 2048])
+def test_bank_reads_pair_without_names(tmp_path: Path, fault: str, depth: int) -> None:
     """Pair each bank's read of a packed array that the readers list differently.
 
     As in fetch_provider's direct_data_q, no address bit has a name in both
     readers: slang's element bits come from the logic that unpacking adds,
     and native read_verilog sums the bank's offset and the index. Native
-    lists the reads in reverse. The first attempt proves the symbolic memory, so its explicit
-    mapping, which for direct_data_q exceeded the hosted memory ceiling, is
-    not needed. A read at the wrong index fails.
+    lists the reads in reverse. Power-of-two banks stay symbolic, including
+    one above the retry budget. A non-power-of-two packed layout maps in the
+    first attempt. A read at the wrong index fails in either layout.
     """
     module = "bank_reads"
-    assigns = [
-        line for line in BANK_READS_SOURCE.splitlines(keepends=True) if "assign" in line
-    ]
-    native = BANK_READS_SOURCE.replace("".join(assigns), "".join(reversed(assigns)))
-    assert len(assigns) == 4 and native != BANK_READS_SOURCE
+    source = BANK_READS_SOURCE.replace("[4][8]", f"[4][{depth}]").replace(
+        "[2:0]", f"[{(depth - 1).bit_length() - 1}:0]"
+    )
+    assigns = [line for line in source.splitlines(keepends=True) if "assign" in line]
+    native = source.replace("".join(assigns), "".join(reversed(assigns)))
+    assert len(assigns) == 4 and native != source
     if fault == "index":
         native = native.replace("mem[2][ridx0]", "mem[2][ridx1]")
-    elaborate_pair(tmp_path, module, {"slang": BANK_READS_SOURCE, "native": native})
+    if depth == 3:
+        # Keep every index in range: native's flattened out-of-range write
+        # would otherwise reach the following bank, unlike slang's layout.
+        for index in ("widx", "ridx0", "ridx1"):
+            source = source.replace(f"[{index}]", f"[{index} % {depth}]")
+            native = native.replace(f"[{index}]", f"[{index} % {depth}]")
+    elaborate_pair(tmp_path, module, {"slang": source, "native": native})
     if fault == "index":
+        if depth == 2048:
+            with pytest.raises(
+                UnsupportedModelError, match="refusing whole-memory retry"
+            ):
+                prove(tmp_path, module, partitioned=True)
+            assert (tmp_path / f"{module}.abstracted" / "counterexample.json").exists()
+            return
         with pytest.raises(pytest.fail.Exception, match="unproven"):
             prove(tmp_path, module, partitioned=True)
         assert (tmp_path / module / "counterexample.json").exists()
@@ -1850,6 +2167,9 @@ def test_bank_reads_pair_without_names(tmp_path: Path, fault: str) -> None:
     assert not (tmp_path / f"{module}.abstracted").exists()
     models = json.loads((tmp_path / module / "transition.json").read_text())
     for model in models["modules"].values():
+        if depth == 3:
+            assert len(model["ports"]["frost_state_q"]["bits"]) == 4 * depth * 8
+            continue
         assert "frost_state_q" not in model["ports"]
         reads = [
             port
@@ -2037,6 +2357,41 @@ def test_unaligned_memory_ports_retry_with_mapping(tmp_path: Path, fault: str) -
     # The first attempt abstracted the memory and found its ports paired wrongly.
     first = tmp_path / (module + ".abstracted")
     assert (first / "counterexample.json").exists()
+
+
+@pytest.mark.synthesis
+def test_large_unaligned_memory_fails_before_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a real 65,536-bit misaligned memory before starting memory_map."""
+    module = "order"
+    source = (
+        PORT_ORDER_SOURCE.replace("[7:0]", "[127:0]")
+        .replace("[1:0][1:0]", "[1:0][7:0]")
+        .replace("[2][4]", "[2][256]")
+        .replace("2'(rrow[b] + 2'd1)", "8'(rrow[b] + 8'd1)")
+    )
+    elaborate_pair(tmp_path, module, {"slang": source, "native": source})
+    original = equivalence.lower_remaining_memories
+
+    def forbid_expansion(
+        model: dict[str, Any], work: Path, frontend: str, name: str
+    ) -> dict[str, Any]:
+        # A removed guard must fail this test without expanding the large array.
+        assert not any(cell["type"] == "$mem_v2" for cell in model["cells"].values())
+        return original(model, work, frontend, name)
+
+    monkeypatch.setattr(equivalence, "lower_remaining_memories", forbid_expansion)
+    with pytest.raises(
+        UnsupportedModelError,
+        match=r"refusing whole-memory retry.*ring_q.*unaligned ports.*262144 retry limit",
+    ):
+        prove(tmp_path, module, partitioned=True)
+    first = tmp_path / (module + ".abstracted")
+    assert (first / "counterexample.json").exists()
+    for frontend in ("slang", "native"):
+        assert not (tmp_path / module / f"memory_{frontend}.ys").exists()
+    assert equivalence.DEADLINE is None
 
 
 @pytest.mark.synthesis

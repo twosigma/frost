@@ -1,0 +1,5 @@
+{
+  "local-vector-fp-forward": {
+    "description": "Measured complete pinned-container runner durations for rounded vector FP operand forwarding proofs."
+  }
+}

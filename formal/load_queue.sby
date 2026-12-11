@@ -22,7 +22,7 @@ bmc_l0_defer queue l0_defer smt_mode
 # Allowances are about 2.2 times each task's time on a development host
 # (formal/README.md); the Load queue CI job holds their sum.
 bmc: timeout 1800
-bmc_no_prepare_busy: timeout 2100
+bmc_no_prepare_busy: timeout 2400
 bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000

@@ -1609,7 +1609,8 @@ jobs:
   # headroom on a 16 GB hosted runner; tasks without memory_peak_bytes or above
   # 12.0 GB run alone) only when every task in the shard has a recorded
   # memory_peak_bytes. Every other shard uses workers: 1, split so 2.2x planned
-  # wall time stays at or below the 330-minute cap. Matrix entries are ordered
+  # wall time stays under the 360-minute cap; Coherence L1D shards with several
+  # tasks stay at or below 330 minutes. Matrix entries are ordered
   # longest-first by planned wall time. tests/fixtures/ci_formal_budgets/
   # records measurements and sources; the fast suite validates every selection.
   test-formal:
@@ -1627,6 +1628,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 325
             pytest_filter: "(coh_l1d_zero_stream_upper_ep0_bmc or coh_l1d_zero_stream_upper_ep2_bmc) or (coh_l1d_multi_grant_ep2_bmc or coh_l1d_multi_grant_ep3_bmc) or (coh_l1d_full_payload_bmc)"
+          - shard: Coherence L1D 8b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 319
+            pytest_filter: "test_formal[coherence_l1d_coh_l1d_conf1_multi_store_bmc] or test_formal[coherence_l1d_coh_l1d_stream_prove] or test_formal[axi_coherent_bridge_bmc_soc] or test_formal[coherence_l1d_coh_l1d_local_cover] or test_formal[coherence_l1d_coh_l1d_stream_owned_prove] or test_formal[axi_coherent_bridge_prove_soc8_5] or test_formal[coherence_l1d_coh_l1d_stream_answer_bmc] or test_formal[axi_coherent_bridge_prove_soc8_6] or test_formal[axi_coherent_bridge_prove] or test_formal[coherence_l1d_coh_l1d_snapshot_cover] or test_formal[coherence_l1d_coh_l1d_put_select_prove] or test_formal[coherence_l1d_coh_l1d_conflict_multi_prove] or test_formal[coherence_l1d_lookup_lookup_stream_prove] or test_formal[axi_coherent_bridge_cover] or test_formal[axi_coherent_bridge_prove_soc_held]"
           - shard: Coherence L1D 2b
             workers: 1
             budget_convention: measured
@@ -1637,21 +1643,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 320
             pytest_filter: "(coh_l1d_multi_acquire_bmc) or (coh_l1d_store_ and not coh_l1d_store_payload_bmc)"
-          - shard: Coherence L1D heavy 1a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: "(coh_l1d_control_ownership_bmc)"
           - shard: Coherence core 1
             workers: 1
             budget_convention: measured
             timeout_minutes: 315
             pytest_filter: "((coherence_ or coherent_) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or coh_array4_port_bmc or coherence_home_coh_home_ or coherence_home_fast_d_order or _twin or (coh_read_select and xilinx) or coherent_hart_cache or coherent_cpu or coherence_dma_ingress)) or (coherent_local_atomic and amo_cover)"
-          - shard: Coherence L1D 8b
+          - shard: Coherence L1D heavy 1a
             workers: 1
             budget_convention: measured
-            timeout_minutes: 315
-            pytest_filter: "test_formal[coherence_l1d_coh_l1d_conf1_multi_store_bmc] or test_formal[coherence_l1d_coh_l1d_stream_prove] or test_formal[axi_coherent_bridge_bmc_soc] or test_formal[coherence_l1d_coh_l1d_local_cover] or test_formal[coherence_l1d_coh_l1d_stream_owned_prove] or test_formal[axi_coherent_bridge_prove_soc8_5] or test_formal[coherence_l1d_coh_l1d_stream_answer_bmc] or test_formal[axi_coherent_bridge_prove_soc8_6] or test_formal[axi_coherent_bridge_prove] or test_formal[coherence_l1d_coh_l1d_snapshot_cover] or test_formal[coherence_l1d_coh_l1d_put_select_prove] or test_formal[coherence_l1d_coh_l1d_conflict_multi_prove] or test_formal[coherence_l1d_lookup_lookup_stream_prove] or test_formal[axi_coherent_bridge_cover] or test_formal[axi_coherent_bridge_prove_soc_held]"
+            timeout_minutes: 330
+            pytest_filter: "(coh_l1d_control_ownership_bmc)"
           - shard: Coherence L1D 8c
             workers: 1
             budget_convention: measured
@@ -1672,6 +1673,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 315
             pytest_filter: "(coh_l1d_data)"
+          - shard: Coherence L1D 9a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 311
+            pytest_filter: "(coherence_l1d_link_s and _cover) or (coh_l1d_multi_grant_ep0_bmc) or (coh_l1d_stream_hold_bmc or coh_l1d_local_hold_bmc) or (coh_l1d_withdraw_full_payload_bmc)"
+          - shard: Floating-point
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 310
+            pytest_filter: "(fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)) or (fp_forward_wake_slot2_) or (fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations) or (fp_shim_pipe or fp_engine_op_class) or (test_fp_forward_wake_mutations) or (fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations) or (fp_launch_squash) or (fp_shim and not fp_shim_pipe)"
           - shard: Coherence L1D 6a
             workers: 1
             budget_convention: measured
@@ -1690,28 +1701,18 @@ jobs:
           - shard: Other tasks
             workers: 1
             budget_convention: measured
-            timeout_minutes: 308
-            pytest_filter: "not store_wbuf_bmc_deep and (not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations))"
+            timeout_minutes: 309
+            pytest_filter: "not store_wbuf_bmc_deep and (not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations))"
           - shard: Coherence L1D 8a
             workers: 1
             budget_convention: measured
             timeout_minutes: 310
             pytest_filter: "(coherence_l1d_link_s1 and not _cover) or (coh_l1d_full_hold_cover or coh_l1d_buffer_contract_bmc) or (coh_l1d_turn_cover) or (coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover) or (coh_l1d_local_data_bmc) or (coh_l1d_stream_free_nostore_hold_bmc)"
-          - shard: Coherence L1D 4a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 310
-            pytest_filter: "(coh_l1d_multi_bmc) or (coh_l1d_multi_data0 or coh_l1d_multi_data1)"
           - shard: Coherence L1D 7b
             workers: 1
             budget_convention: measured
             timeout_minutes: 310
             pytest_filter: "(coherence_l1d_link_s2 and not _cover) or (coh_l1d_zero_stream_upper_ep1_)"
-          - shard: Coherence L1D 9a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 305
-            pytest_filter: "(coherence_l1d_link_s and _cover) or (coh_l1d_multi_grant_ep0_bmc) or (coh_l1d_stream_hold_bmc or coh_l1d_local_hold_bmc) or (coh_l1d_withdraw_full_payload_bmc)"
           - shard: Coherence L1D 2a
             workers: 1
             budget_convention: measured
@@ -1737,15 +1738,10 @@ jobs:
             budget_convention: measured
             timeout_minutes: 300
             pytest_filter: "(coherent_hart_cache or coherent_cpu or coherence_dma_ingress) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))"
-          - shard: Coherence store and links 1
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: "(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))"
           - shard: Tomasulo and ROB
             workers: 1
             budget_convention: measured
-            timeout_minutes: 290
+            timeout_minutes: 295
             pytest_filter: "(tomasulo_wrapper)"
           - shard: Coherence store and links 2
             workers: 1
@@ -1757,6 +1753,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 305
             pytest_filter: "(coherence_store_boundary_bmc_intervening_other_value)"
+          - shard: Vector floating-point
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 290
+            pytest_filter: "vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_"
           - shard: CSR profiling
             workers: 1
             budget_convention: measured
@@ -1782,16 +1783,21 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: "store_wbuf_bmc_deep"
-          - shard: Floating-point
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 270
-            pytest_filter: "(fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)) or (fp_forward_wake_slot2_) or (fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations) or (fp_shim_pipe or fp_engine_op_class) or (test_fp_forward_wake_mutations) or (fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations) or (fp_launch_squash) or (fp_shim and not fp_shim_pipe)"
           - shard: Vector 1b
             workers: 1
             budget_convention: measured
             timeout_minutes: 270
             pytest_filter: "(((vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker) or (test_vec_unit_prepare_mutations)) and not (test_formal[vec_vmu_misaligned_bmc] or test_formal[vec_vmu_bmc] or test_formal[vec_vmu_cover_bmc] or test_formal[vec_vtype_tracker_bmc] or test_formal[vec_vtype_tracker_cover])"
+          - shard: Coherence L1D 4c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 274
+            pytest_filter: "(coh_l1d_multi_bmc)"
+          - shard: Load queue overflow
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 269
+            pytest_filter: "test_formal[load_queue_cover_core_config] or test_formal[lq_l0_cache_bmc_256_defer] or test_formal[load_queue_bmc_l0_defer] or test_formal[vec_hold_rows_vhold_lq_bmc] or test_formal[load_queue_cover] or test_formal[load_queue_bmc_no_prepare_busy] or test_formal[load_queue_cover_no_prepare_busy] or test_formal[load_queue_cover_depth14] or test_formal[lq_l0_cache_bmc_defer] or test_formal[lq_l0_cache_bmc_256] or test_formal[lq_result_valid_result16_prove] or test_formal[rs_lq_prematch_onehot_bmc] or test_formal[rs_lq_prematch_onehot_prove] or test_formal[lq_alloc_mask_bmc16] or test_formal[lq_prematch_cofactors_pickg6_bmc] or test_formal[lq_l0_cache_bmc] or test_formal[rs_lq_prematch_bmc] or test_formal[rs_lq_prematch_prove] or test_formal[lq_prematch_cofactors_pick8_prove] or test_formal[lq_prematch_cofactors_bmc_raw] or test_formal[lq_prematch_cofactors_bmc] or test_formal[lq_prematch_cofactors_pickg4_prove] or test_formal[lq_tag_order_bmc] or test_formal[load_queue_amo_compute_cover] or test_formal[lq_l0_cache_cover_256] or test_formal[lq_sector_copy_sector_copy_prove] or test_formal[lq_ram_payload_bmc_forward] or test_formal[lq_normal_fill_policy_bmc_strict] or test_formal[lq_normal_fill_policy_bmc_legacy] or test_formal[lq_capture_coh_lq_capture8_xilinx_prove] or test_formal[lq_capture_coh_lq_capture_plain_prove] or test_formal[lq_ram_payload_bmc] or test_formal[lq_capture_coh_lq_capture_no_forward_prove] or test_formal[lq_cached_flags_bmc] or test_formal[lq_capture_coh_lq_capture_no_l0_prove] or test_formal[lq_result_valid_result_no_l0_prove] or test_formal[lq_result_valid_result_no_forward_prove] or test_formal[lq_l0_lookup_lookup512_xilinx_prove] or test_formal[lq_alloc_mask_bmc4] or test_formal[lq_l0_cache_cover] or test_formal[lq_capture_pins_capture_pins_xilinx_prove] or test_formal[lq_capture_coh_lq_capture4_prove] or test_formal[lq_age_groups_age_groups_xilinx_prove] or test_formal[lq_l0_lookup_lookup8_xilinx_prove] or test_formal[lq_l0_cache_prove] or test_formal[lq_capture_pins_capture_pins_prove] or test_formal[lq_l0_lookup_lookup512_prove] or test_formal[lq_age_groups_age_groups_prove] or test_formal[lq_l0_lookup_lookup16_prove] or test_formal[lq_l0_lookup_lookup128_prove]"
           - shard: Coherence harts heavy 1
             workers: 1
             budget_convention: measured
@@ -1807,11 +1813,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: "(coh_l1d_multi_grant_ep1_bmc)"
-          - shard: Vector floating-point
+          - shard: Coherence store and links 1
             workers: 1
             budget_convention: measured
-            timeout_minutes: 265
-            pytest_filter: "vec_fp_contexts or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_"
+            timeout_minutes: 295
+            pytest_filter: "(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general)"
+          - shard: Load queue
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 260
+            pytest_filter: "((load_queue_ and (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or ((load_queue_amo or lq_) and not (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)) or ((load_queue_ and not (load_queue_amo or bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations)) and not (test_formal[load_queue_cover_core_config] or test_formal[lq_l0_cache_bmc_256_defer] or test_formal[load_queue_bmc_l0_defer] or test_formal[vec_hold_rows_vhold_lq_bmc] or test_formal[load_queue_cover] or test_formal[load_queue_bmc_no_prepare_busy] or test_formal[load_queue_cover_no_prepare_busy] or test_formal[load_queue_cover_depth14] or test_formal[lq_l0_cache_bmc_defer] or test_formal[lq_l0_cache_bmc_256] or test_formal[lq_result_valid_result16_prove] or test_formal[rs_lq_prematch_onehot_bmc] or test_formal[rs_lq_prematch_onehot_prove] or test_formal[lq_alloc_mask_bmc16] or test_formal[lq_prematch_cofactors_pickg6_bmc] or test_formal[lq_l0_cache_bmc] or test_formal[rs_lq_prematch_bmc] or test_formal[rs_lq_prematch_prove] or test_formal[lq_prematch_cofactors_pick8_prove] or test_formal[lq_prematch_cofactors_bmc_raw] or test_formal[lq_prematch_cofactors_bmc] or test_formal[lq_prematch_cofactors_pickg4_prove] or test_formal[lq_tag_order_bmc] or test_formal[load_queue_amo_compute_cover] or test_formal[lq_l0_cache_cover_256] or test_formal[lq_sector_copy_sector_copy_prove] or test_formal[lq_ram_payload_bmc_forward] or test_formal[lq_normal_fill_policy_bmc_strict] or test_formal[lq_normal_fill_policy_bmc_legacy] or test_formal[lq_capture_coh_lq_capture8_xilinx_prove] or test_formal[lq_capture_coh_lq_capture_plain_prove] or test_formal[lq_ram_payload_bmc] or test_formal[lq_capture_coh_lq_capture_no_forward_prove] or test_formal[lq_cached_flags_bmc] or test_formal[lq_capture_coh_lq_capture_no_l0_prove] or test_formal[lq_result_valid_result_no_l0_prove] or test_formal[lq_result_valid_result_no_forward_prove] or test_formal[lq_l0_lookup_lookup512_xilinx_prove] or test_formal[lq_alloc_mask_bmc4] or test_formal[lq_l0_cache_cover] or test_formal[lq_capture_pins_capture_pins_xilinx_prove] or test_formal[lq_capture_coh_lq_capture4_prove] or test_formal[lq_age_groups_age_groups_xilinx_prove] or test_formal[lq_l0_lookup_lookup8_xilinx_prove] or test_formal[lq_l0_cache_prove] or test_formal[lq_capture_pins_capture_pins_prove] or test_formal[lq_l0_lookup_lookup512_prove] or test_formal[lq_age_groups_age_groups_prove] or test_formal[lq_l0_lookup_lookup16_prove] or test_formal[lq_l0_lookup_lookup128_prove])"
           - shard: Store boundary 2a
             workers: 1
             budget_convention: measured
@@ -1837,16 +1848,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 255
             pytest_filter: "(vec_unit_prepare_store_walk)"
-          - shard: Load queue
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 253
-            pytest_filter: "((load_queue_ and (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or ((load_queue_amo or lq_) and not (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)) or ((load_queue_ and not (load_queue_amo or bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations)) and not (test_formal[load_queue_cover_core_config] or test_formal[lq_l0_cache_bmc_256_defer] or test_formal[load_queue_bmc_l0_defer] or test_formal[vec_hold_rows_vhold_lq_bmc] or test_formal[load_queue_cover] or test_formal[load_queue_bmc_no_prepare_busy] or test_formal[load_queue_cover_no_prepare_busy] or test_formal[load_queue_cover_depth14] or test_formal[lq_l0_cache_bmc_defer] or test_formal[lq_l0_cache_bmc_256] or test_formal[lq_result_valid_result16_prove] or test_formal[rs_lq_prematch_onehot_bmc] or test_formal[rs_lq_prematch_onehot_prove] or test_formal[lq_alloc_mask_bmc16] or test_formal[lq_prematch_cofactors_pickg6_bmc] or test_formal[lq_l0_cache_bmc] or test_formal[rs_lq_prematch_bmc] or test_formal[rs_lq_prematch_prove] or test_formal[lq_prematch_cofactors_pick8_prove] or test_formal[lq_prematch_cofactors_bmc_raw] or test_formal[lq_prematch_cofactors_bmc] or test_formal[lq_prematch_cofactors_pickg4_prove] or test_formal[lq_tag_order_bmc] or test_formal[load_queue_amo_compute_cover] or test_formal[lq_l0_cache_cover_256] or test_formal[lq_sector_copy_sector_copy_prove] or test_formal[lq_ram_payload_bmc_forward] or test_formal[lq_normal_fill_policy_bmc_strict] or test_formal[lq_normal_fill_policy_bmc_legacy] or test_formal[lq_capture_coh_lq_capture8_xilinx_prove] or test_formal[lq_capture_coh_lq_capture_plain_prove] or test_formal[lq_ram_payload_bmc] or test_formal[lq_capture_coh_lq_capture_no_forward_prove] or test_formal[lq_cached_flags_bmc] or test_formal[lq_capture_coh_lq_capture_no_l0_prove] or test_formal[lq_result_valid_result_no_l0_prove] or test_formal[lq_result_valid_result_no_forward_prove] or test_formal[lq_l0_lookup_lookup512_xilinx_prove] or test_formal[lq_alloc_mask_bmc4] or test_formal[lq_l0_cache_cover] or test_formal[lq_capture_pins_capture_pins_xilinx_prove] or test_formal[lq_capture_coh_lq_capture4_prove] or test_formal[lq_age_groups_age_groups_xilinx_prove] or test_formal[lq_l0_lookup_lookup8_xilinx_prove] or test_formal[lq_l0_cache_prove] or test_formal[lq_capture_pins_capture_pins_prove] or test_formal[lq_l0_lookup_lookup512_prove] or test_formal[lq_age_groups_age_groups_prove] or test_formal[lq_l0_lookup_lookup16_prove] or test_formal[lq_l0_lookup_lookup128_prove])"
-          - shard: Load queue overflow
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 250
-            pytest_filter: "test_formal[load_queue_cover_core_config] or test_formal[lq_l0_cache_bmc_256_defer] or test_formal[load_queue_bmc_l0_defer] or test_formal[vec_hold_rows_vhold_lq_bmc] or test_formal[load_queue_cover] or test_formal[load_queue_bmc_no_prepare_busy] or test_formal[load_queue_cover_no_prepare_busy] or test_formal[load_queue_cover_depth14] or test_formal[lq_l0_cache_bmc_defer] or test_formal[lq_l0_cache_bmc_256] or test_formal[lq_result_valid_result16_prove] or test_formal[rs_lq_prematch_onehot_bmc] or test_formal[rs_lq_prematch_onehot_prove] or test_formal[lq_alloc_mask_bmc16] or test_formal[lq_prematch_cofactors_pickg6_bmc] or test_formal[lq_l0_cache_bmc] or test_formal[rs_lq_prematch_bmc] or test_formal[rs_lq_prematch_prove] or test_formal[lq_prematch_cofactors_pick8_prove] or test_formal[lq_prematch_cofactors_bmc_raw] or test_formal[lq_prematch_cofactors_bmc] or test_formal[lq_prematch_cofactors_pickg4_prove] or test_formal[lq_tag_order_bmc] or test_formal[load_queue_amo_compute_cover] or test_formal[lq_l0_cache_cover_256] or test_formal[lq_sector_copy_sector_copy_prove] or test_formal[lq_ram_payload_bmc_forward] or test_formal[lq_normal_fill_policy_bmc_strict] or test_formal[lq_normal_fill_policy_bmc_legacy] or test_formal[lq_capture_coh_lq_capture8_xilinx_prove] or test_formal[lq_capture_coh_lq_capture_plain_prove] or test_formal[lq_ram_payload_bmc] or test_formal[lq_capture_coh_lq_capture_no_forward_prove] or test_formal[lq_cached_flags_bmc] or test_formal[lq_capture_coh_lq_capture_no_l0_prove] or test_formal[lq_result_valid_result_no_l0_prove] or test_formal[lq_result_valid_result_no_forward_prove] or test_formal[lq_l0_lookup_lookup512_xilinx_prove] or test_formal[lq_alloc_mask_bmc4] or test_formal[lq_l0_cache_cover] or test_formal[lq_capture_pins_capture_pins_xilinx_prove] or test_formal[lq_capture_coh_lq_capture4_prove] or test_formal[lq_age_groups_age_groups_xilinx_prove] or test_formal[lq_l0_lookup_lookup8_xilinx_prove] or test_formal[lq_l0_cache_prove] or test_formal[lq_capture_pins_capture_pins_prove] or test_formal[lq_l0_lookup_lookup512_prove] or test_formal[lq_age_groups_age_groups_prove] or test_formal[lq_l0_lookup_lookup16_prove] or test_formal[lq_l0_lookup_lookup128_prove]"
           - shard: Store boundary heavy 2a
             workers: 1
             budget_convention: measured
@@ -1942,16 +1943,26 @@ jobs:
             budget_convention: measured
             timeout_minutes: 225
             pytest_filter: "(reorder_buffer_bmc or (coherent_local_atomic and sc_bmc))"
+          - shard: Coherence grant line
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 295
+            pytest_filter: "coherence_l1d_grant_line"
+          - shard: Coherence L1D 4a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 310
+            pytest_filter: "(coh_l1d_multi_data0 or coh_l1d_multi_data1)"
+          - shard: Core blocks and equivalence 2
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 205
+            pytest_filter: "(zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)"
           - shard: Line client links
             workers: 1
             budget_convention: measured
             timeout_minutes: 205
             pytest_filter: "(line_link0_bmc or line_link0_cover or line_link1_bmc or line_link1_two_cover or line_link1_cover) or (line_link1_four_bmc or line_link1_four_cover) or (line_link1_eight_bmc or line_link1_eight_cover)"
-          - shard: Core blocks and equivalence 2
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 195
-            pytest_filter: "(zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)"
           - shard: Vector 2a
             workers: 1
             budget_convention: measured
@@ -1962,16 +1973,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 260
             pytest_filter: "((coherence_store_boundary_bmc_intervening_same_value) or (coherence_store_boundary_bmc_intervening_same_flow or coherence_store_boundary_bmc_intervening_fatal or coherence_store_boundary_prove_intervening_fatal_sticky)) and not (test_formal[coherence_store_boundary_bmc_intervening_same_flow] or test_formal[coherence_store_boundary_bmc_intervening_fatal] or test_formal[coherence_store_boundary_prove_intervening_fatal_sticky])"
-          - shard: Core blocks and equivalence 1
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 188
-            pytest_filter: "((cache_flash_valid or vec_vmt or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or rs_payload_twin_bmc_operands) or ((_twin and not rs_payload_twin) or (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence)) and not (test_formal[coherence_home_twin_home_twin_four] or test_formal[rat_checkpoint_restore_cover] or test_formal[cache_flash_valid_bmc_fast] or test_formal[dmmu_twin_dmmu_twin] or test_formal[coherence_home_twin_home_twin_small] or test_formal[coherence_home_twin_home_twin_addr40] or test_formal[reservation_station_bmc_tag_indexed] or test_formal[pd_history_twin_bmc] or test_formal[cache_flash_valid_bmc_fast_ways1] or test_formal[coherence_l1d_twin_l1d_twin_line32] or test_formal[coherence_l1d_twin_l1d_twin_stream] or test_formal[coherence_l1d_twin_l1d_twin_multi] or test_formal[rs_issue_tag_banks_int_equiv_prims] or test_formal[rs_issue_tag_banks_int_equiv] or test_formal[rs_issue_tag_copies_prove] or test_formal[coherence_home_engine_twin_home_engine_twin64] or test_formal[store_queue_twin_sq_twin] or test_formal[home_seat_next_equiv_bmc] or test_formal[rat_checkpoint_restore_prove_int_ckpt_lo] or test_formal[immu_twin_immu_twin_hold] or test_formal[rat_checkpoint_restore_prove_int_ckpt_hi] or test_formal[rat_checkpoint_restore_prove_fp_ckpt_mid] or test_formal[rs_mem_broadcast_prove_prims] or test_formal[reservation_station_cover] or test_formal[reservation_station_cover_tag_indexed] or test_formal[coherence_home_engine_twin_home_engine_twin40] or test_formal[cache_flash_valid_cover_fast] or test_formal[vec_vmt_cover] or test_formal[cache_flash_valid_cover_fast_ways1] or test_formal[fp_engine_twin_fp_engine_twin] or test_formal[csr_file_twin_csr_twin] or test_formal[l0_store_boundary_twin_boundary_twin] or test_formal[coherent_store_pma_twin_store_pma_twin_ddr30] or test_formal[pd_history_twin_cover] or test_formal[cached_tier_adapter_twin_cached_tier_twin] or test_formal[backing_btb_precompare_twin_prove] or test_formal[backing_btb_twin_prove] or test_formal[tage_predictor_twin_cover] or test_formal[ittage_predictor_twin_bmc] or test_formal[backing_btb_twin_cover] or test_formal[tage_copy_convergence_cover_unequal] or test_formal[tage_copy_convergence_bmc_unequal] or test_formal[data_mem_request_router_twin_router_twin])"
           - shard: Core blocks and equivalence 1 overflow
             workers: 1
             budget_convention: measured
             timeout_minutes: 188
             pytest_filter: "test_formal[coherence_home_twin_home_twin_four] or test_formal[rat_checkpoint_restore_cover] or test_formal[cache_flash_valid_bmc_fast] or test_formal[dmmu_twin_dmmu_twin] or test_formal[coherence_home_twin_home_twin_small] or test_formal[coherence_home_twin_home_twin_addr40] or test_formal[reservation_station_bmc_tag_indexed] or test_formal[pd_history_twin_bmc] or test_formal[cache_flash_valid_bmc_fast_ways1] or test_formal[coherence_l1d_twin_l1d_twin_line32] or test_formal[coherence_l1d_twin_l1d_twin_stream] or test_formal[coherence_l1d_twin_l1d_twin_multi] or test_formal[rs_issue_tag_banks_int_equiv_prims] or test_formal[rs_issue_tag_banks_int_equiv] or test_formal[rs_issue_tag_copies_prove] or test_formal[coherence_home_engine_twin_home_engine_twin64] or test_formal[store_queue_twin_sq_twin] or test_formal[home_seat_next_equiv_bmc] or test_formal[rat_checkpoint_restore_prove_int_ckpt_lo] or test_formal[immu_twin_immu_twin_hold] or test_formal[rat_checkpoint_restore_prove_int_ckpt_hi] or test_formal[rat_checkpoint_restore_prove_fp_ckpt_mid] or test_formal[rs_mem_broadcast_prove_prims] or test_formal[reservation_station_cover] or test_formal[reservation_station_cover_tag_indexed] or test_formal[coherence_home_engine_twin_home_engine_twin40] or test_formal[cache_flash_valid_cover_fast] or test_formal[vec_vmt_cover] or test_formal[cache_flash_valid_cover_fast_ways1] or test_formal[fp_engine_twin_fp_engine_twin] or test_formal[csr_file_twin_csr_twin] or test_formal[l0_store_boundary_twin_boundary_twin] or test_formal[coherent_store_pma_twin_store_pma_twin_ddr30] or test_formal[pd_history_twin_cover] or test_formal[cached_tier_adapter_twin_cached_tier_twin] or test_formal[backing_btb_precompare_twin_prove] or test_formal[backing_btb_twin_prove] or test_formal[tage_predictor_twin_cover] or test_formal[ittage_predictor_twin_bmc] or test_formal[backing_btb_twin_cover] or test_formal[tage_copy_convergence_cover_unequal] or test_formal[tage_copy_convergence_bmc_unequal] or test_formal[data_mem_request_router_twin_router_twin]"
+          - shard: Core blocks and equivalence 1
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 188
+            pytest_filter: "((cache_flash_valid or vec_vmt or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or rs_payload_twin_bmc_operands) or ((_twin and not rs_payload_twin) or (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence)) and not (test_formal[coherence_home_twin_home_twin_four] or test_formal[rat_checkpoint_restore_cover] or test_formal[cache_flash_valid_bmc_fast] or test_formal[dmmu_twin_dmmu_twin] or test_formal[coherence_home_twin_home_twin_small] or test_formal[coherence_home_twin_home_twin_addr40] or test_formal[reservation_station_bmc_tag_indexed] or test_formal[pd_history_twin_bmc] or test_formal[cache_flash_valid_bmc_fast_ways1] or test_formal[coherence_l1d_twin_l1d_twin_line32] or test_formal[coherence_l1d_twin_l1d_twin_stream] or test_formal[coherence_l1d_twin_l1d_twin_multi] or test_formal[rs_issue_tag_banks_int_equiv_prims] or test_formal[rs_issue_tag_banks_int_equiv] or test_formal[rs_issue_tag_copies_prove] or test_formal[coherence_home_engine_twin_home_engine_twin64] or test_formal[store_queue_twin_sq_twin] or test_formal[home_seat_next_equiv_bmc] or test_formal[rat_checkpoint_restore_prove_int_ckpt_lo] or test_formal[immu_twin_immu_twin_hold] or test_formal[rat_checkpoint_restore_prove_int_ckpt_hi] or test_formal[rat_checkpoint_restore_prove_fp_ckpt_mid] or test_formal[rs_mem_broadcast_prove_prims] or test_formal[reservation_station_cover] or test_formal[reservation_station_cover_tag_indexed] or test_formal[coherence_home_engine_twin_home_engine_twin40] or test_formal[cache_flash_valid_cover_fast] or test_formal[vec_vmt_cover] or test_formal[cache_flash_valid_cover_fast_ways1] or test_formal[fp_engine_twin_fp_engine_twin] or test_formal[csr_file_twin_csr_twin] or test_formal[l0_store_boundary_twin_boundary_twin] or test_formal[coherent_store_pma_twin_store_pma_twin_ddr30] or test_formal[pd_history_twin_cover] or test_formal[cached_tier_adapter_twin_cached_tier_twin] or test_formal[backing_btb_precompare_twin_prove] or test_formal[backing_btb_twin_prove] or test_formal[tage_predictor_twin_cover] or test_formal[ittage_predictor_twin_bmc] or test_formal[backing_btb_twin_cover] or test_formal[tage_copy_convergence_cover_unequal] or test_formal[tage_copy_convergence_bmc_unequal] or test_formal[data_mem_request_router_twin_router_twin])"
           - shard: Store boundary 3a overflow
             workers: 1
             budget_convention: measured
@@ -2027,16 +2038,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 260
             pytest_filter: "((coherence_store_boundary_bmc_four_value_0_w3) or (coherence_store_boundary and amo and fatal) or (coherence_store_boundary_bmc_four_control or coherence_store_boundary_bmc_four_value_3)) and not (test_formal[coherence_store_boundary_bmc_amo_other_fatal] or test_formal[coherence_store_boundary_bmc_four_value_3] or test_formal[coherence_store_boundary_bmc_amo_same_fatal])"
-          - shard: Coherence grant line
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: "coherence_l1d_grant_line"
           - shard: Coherence L1D home premises
             workers: 2
             budget_convention: measured
             timeout_minutes: 155
             pytest_filter: "coherence_l1d_home"
+          - shard: Coherence store and links 3
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 145
+            pytest_filter: "(coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))"
           - shard: Coherence grant ownership
             workers: 1
             budget_convention: measured

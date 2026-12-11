@@ -45,6 +45,7 @@ module vec_fp_exec #(
     input logic i_clk,
     i_rst,
     i_valid,
+    input logic i_prepare = 1'b0,
     input logic i_overlap = 1'b0,
     input logic [31:0] i_insn,
     input logic [1:0] i_sew,
@@ -127,6 +128,24 @@ module vec_fp_exec #(
   logic broadcast_pending_q, broadcast_context_q, broadcast_enqueue, broadcast_grant;
   logic broadcast_last, producer_available;
   logic broadcast_live_q, broadcast_last_q;
+  logic incoming_forward, first_snapshot_q, final_stream;
+  logic [1:0] forwardable_q, forward_allowed;
+  logic [1:0] forward_sew_q[2];
+  logic [15:0] forward_vl_q[2];
+  logic [31:0] forward_mask;
+  logic [2:0] forward_sources_q;
+  logic forward_owner_q, forward_ready, operands_ready;
+  logic [LANES-1:0][63:0] forward_data;
+  logic [15:0] operand_idx;
+  logic prefetch_window, prefetch_candidate, prefetch_ready, fast_accept, prefetch_write_hazard;
+  logic prepare_same, prepare_match_ok, prefetch_rw_hit;
+  logic prepare_forward_q, query_same, query_valid_q, query_overlap_q;
+  logic [1:0] prepare_match_q, prepare_sew_q;
+  logic [15:0] prepare_vl_q, query_vstart_q;
+  logic [1:0] prefetch_age_q;
+  logic [31:0] prefetch_insn_q, prefetch_rw_q, prepare_wr_q;
+  localparam int ForwardBeats = VLEN / (32 * LANES);
+  localparam int ForwardBits  = ForwardBeats > 1 ? $clog2(ForwardBeats) : 1;
   logic [15:0] broadcast_next, broadcast_after_next;
   logic [15:0] broadcast_start, broadcast_bound, broadcast_start_next;
   logic [LANES-1:0] stream_active_q, lane_launch, lane_returns, lane_readies;
@@ -164,9 +183,10 @@ module vec_fp_exec #(
   assign following_idx = stream_q ? beat_idx + 16'(LANES) : idx_q + 16'd1;
   assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
   // Launch reads registered verdicts. The lane controls change only in PRE
-  // and SNAP, several edges before STREAM, so each lane's readiness after an
-  // edge (o_ready_next) and the in-order return check are known a cycle early.
-  // STREAM never directly follows a reset edge, where the prediction can differ.
+  // and SNAP (or on fast_accept into EXTRACT), before STREAM, so each lane's
+  // readiness after an edge (o_ready_next) and the in-order return check are
+  // known a cycle early. STREAM never directly follows a reset edge, where the
+  // prediction can differ.
   assign lane_ready = &(lane_ready_q | ~stream_active_q);
   assign stream_launch = state == STREAM && (|stream_active_q) && lane_ready &&
       tag_count_q < 6'(TagDepth) && order_ok_q;
@@ -243,6 +263,95 @@ module vec_fp_exec #(
   assign incoming_stream = vec_pkg::vector_fp_stream(i_insn);
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
   assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : vec_pkg::vector_fp_overlap(i_insn);
+  // Only complete, same-width source groups use beat forwarding. Other
+  // geometries retain the register hazard interlock and their snapshot path.
+  assign incoming_forward = i_sew >= 2 && i_vstart == 0 && i_vl != 0 &&
+      i_vl <= (16'(Bytes) >> i_sew) && i_insn[25] &&
+      i_wr_mask == (32'h1 << i_insn[11:7]) &&
+      (i_insn[31:26] == 0 || i_insn[31:26] == 2 || i_insn[31:26] == 6'h24 ||
+       i_insn[31:26] == 6'h27 || (i_insn[31:26] >= 6'h28 && i_insn[31:26] <= 6'h2f));
+  for (genvar k = 0; k < 2; k++) begin : g_forward_owner
+    assign forward_allowed[k] = prepare_match_q[k];
+    always_ff @(posedge i_clk) begin
+      if (i_rst || accept_instruction || !i_prepare) prepare_match_q[k] <= 1'b0;
+      else
+        prepare_match_q[k] <= incoming_forward && forwardable_q[k] &&
+          i_sew == forward_sew_q[k] && i_vl <= forward_vl_q[k];
+      if (accept_instruction && context_id == 1'(k)) begin
+        forwardable_q[k] <= incoming_forward;
+        forward_sew_q[k] <= i_sew;
+        forward_vl_q[k]  <= i_vl;
+      end
+    end
+  end
+  assign operand_idx = state == STREAM ? following_idx : beat_idx;
+  assign operands_ready = !(|forward_sources_q) || forward_ready;
+  // Admission supplies i_prepare only while the FP read ports are owned and
+  // the queued instruction has no external register hazard. Require that
+  // qualification and the same candidate throughout the complete VRF read.
+  assign prefetch_window = context_busy && forwardable_q[context_q] &&
+      (state == SNAP || state == EXTRACT || state == STREAM || state == IDLE);
+  assign prefetch_candidate = prefetch_window && i_prepare;
+  // Decode and length qualification cross a register while the candidate's
+  // VRF read is prepared. Any changed descriptor invalidates that result.
+  assign query_same = query_valid_q && prefetch_insn_q == i_insn &&
+      prefetch_rw_q == i_rw_mask && prepare_wr_q == i_wr_mask &&
+      prepare_sew_q == i_sew && prepare_vl_q == i_vl && query_vstart_q == i_vstart;
+  assign prepare_same = query_same && i_vstart == 0;
+  // With REGISTERED_HAZARD the queued head descriptor stays constant while
+  // i_prepare remains high without acceptance, and prepare_forward_q already
+  // qualifies i_vstart == 0. Keeping the descriptor comparator and queue read
+  // mask off the fast-accept path keeps the queue storage out of state and
+  // offset enables. A VRF write on cycle 0 (prefetch_age_q == 0) coincides
+  // with latching raddr_q, so the cycle-1 VRF read already sees the new data.
+  assign prepare_match_ok = REGISTERED_HAZARD ? 1'b1 : prepare_same;
+  assign prefetch_rw_hit = REGISTERED_HAZARD ?
+      (prefetch_age_q != 0 && prefetch_rw_q[o_waddr]) : i_rw_mask[o_waddr];
+  // A completed third-party owner may have just changed a prefetched source.
+  // Its last write must cross the VRF registers unless the current producer
+  // replaces that source through qualified forwarding.
+  assign prefetch_write_hazard = o_we && prefetch_rw_hit &&
+      !(prepare_match_ok && forward_allowed[context_q] && forward_mask[o_waddr] && o_waddr == vd);
+  assign prefetch_ready = prefetch_candidate && prepare_forward_q && prepare_match_ok &&
+      !prefetch_write_hazard &&
+      prefetch_age_q >= (VRF_REG_DATA ? 2'd3 : 2'd2);
+  assign fast_accept = accept_instruction && prefetch_ready;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || accept_instruction || !prefetch_candidate || prefetch_write_hazard)
+      prefetch_age_q <= '0;
+    else if (!prepare_match_ok) prefetch_age_q <= 1;
+    else if (prefetch_age_q != 3) prefetch_age_q <= prefetch_age_q + 1'b1;
+    if (i_rst || accept_instruction || !i_prepare) prepare_forward_q <= 1'b0;
+    else prepare_forward_q <= incoming_forward;
+    // Query the context hazards from a registered descriptor when
+    // REGISTERED_HAZARD is disabled; the current descriptor must match before
+    // a busy executor can accept the result.
+    query_valid_q <= !i_rst;
+    prefetch_insn_q <= i_insn;
+    prefetch_rw_q <= i_rw_mask;
+    prepare_wr_q <= i_wr_mask;
+    prepare_sew_q <= i_sew;
+    prepare_vl_q <= i_vl;
+    query_vstart_q <= i_vstart;
+    query_overlap_q <= incoming_overlap;
+  end
+  vec_fp_forward #(
+      .VLEN (VLEN),
+      .LANES(LANES)
+  ) u_forward (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_allocate(accept_instruction),
+      .i_allocate_id(context_id),
+      .i_return(stream_result && forwardable_q[tag_context_q[tag_head_q]]),
+      .i_return_id(tag_context_q[tag_head_q]),
+      .i_return_beat(ForwardBits'(tags_q[tag_head_q] / LANES)),
+      .i_data(lane_results),
+      .i_read_id(forward_owner_q),
+      .i_read_beat(ForwardBits'(operand_idx / LANES)),
+      .o_ready(forward_ready),
+      .o_data(forward_data)
+  );
   assign broadcast_start = idx_q << dw;
   assign broadcast_bound = limit_q << dw;
   assign broadcast_start_next = (broadcast_start & ~(16'(Bytes - 1))) + 16'(Bytes);
@@ -252,13 +361,18 @@ module vec_fp_exec #(
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
   assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_live_q &&
       (!broadcast_pending_q || broadcast_grant);
+  assign final_stream = state == STREAM && stream_step && following_idx >= limit_q;
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
-  assign o_ready = producer_available && context_ready;
-  assign accept_instruction = i_valid && o_ready;
+  assign o_ready = producer_available && context_ready &&
+      (REGISTERED_HAZARD || !context_busy || query_same);
+  // Acceptance relies on i_valid implying o_ready, including under SYNTHESIS.
+  // vec_unit.sv gates split FP issue with readiness; vec_engine.sv gates unified
+  // issue with idle. The assertion below checks the contract outside SYNTHESIS.
+  assign accept_instruction = i_valid;
   // A reduction has one write. Its accumulated flags are complete in WRITE,
   // so the owner can finish with that write instead of visiting another element.
   assign reduction_finish = state == WRITE && reduce_op;
-  assign producer_finish = reduction_finish || (state == ADDRESS && idx_done_q) ||
+  assign producer_finish = final_stream || reduction_finish || (state == ADDRESS && idx_done_q) ||
       (state == BCAST_FORMAT && (!broadcast_live_q ||
                                 (broadcast_enqueue && broadcast_last)));
   assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_done_q));
@@ -274,6 +388,11 @@ module vec_fp_exec #(
       .i_overlap(incoming_overlap),
       .i_rw_mask(i_rw_mask),
       .i_wr_mask(i_wr_mask),
+      .i_query_overlap(query_overlap_q),
+      .i_query_rw_mask(prefetch_rw_q),
+      .i_query_wr_mask(prepare_wr_q),
+      .i_forward(forward_allowed),
+      .o_forward_mask(forward_mask),
       .i_next_a(i_next_a),
       .i_next_a_rw_mask(i_next_a_rw_mask),
       .i_next_a_wr_mask(i_next_a_wr_mask),
@@ -500,12 +619,14 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state <= IDLE;
+    end else if (accept_instruction) begin
+      state <= prefetch_ready ? EXTRACT : PRE;
     end else begin
       case (state)
-        IDLE: if (accept_instruction) state <= PRE;
+        IDLE: ;
         PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
         PRE2: state <= SNAP;
-        SNAP: state <= broadcast_q ? BCAST_FORMAT : ADDRESS;
+        SNAP: state <= broadcast_q ? BCAST_FORMAT : first_snapshot_q ? EXTRACT : ADDRESS;
         ADDRESS: begin
           if (idx_done_q) begin
             state <= IDLE;
@@ -514,7 +635,10 @@ module vec_fp_exec #(
         READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
         READ2: state <= CAPTURE;
         CAPTURE: state <= EXTRACT;
-        EXTRACT: state <= OPERANDS;
+        EXTRACT: begin
+          if (!stream_q) state <= OPERANDS;
+          else if (operands_ready) state <= STREAM;
+        end
         OPERANDS: state <= stream_q ? STREAM : LAUNCH;
         LAUNCH: state <= (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
@@ -523,9 +647,14 @@ module vec_fp_exec #(
         FORMAT: state <= WRITE;
         WRITE: state <= reduce_op ? IDLE : ADVANCE;
         ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
-        STREAM: if (stream_step && (group_end || following_idx >= limit_q)) state <= ADDRESS;
+        STREAM:
+        if (stream_step) begin
+          if (final_stream) state <= IDLE;
+          else if (group_end) state <= ADDRESS;
+          else if (!operands_ready) state <= EXTRACT;
+        end
         BCAST_FORMAT: begin
-          if (producer_finish) state <= accept_instruction ? PRE : IDLE;
+          if (producer_finish) state <= IDLE;
         end
         default: state <= IDLE;
       endcase
@@ -591,12 +720,14 @@ module vec_fp_exec #(
   function automatic logic [3*ByteBits-1:0] element_offsets(input logic [15:0] ei);
     element_offsets = {ByteBits'(ei << aw), ByteBits'(ei << bw), ByteBits'(ei << dw)};
   endfunction
-  function automatic logic [191:0] lane_operands(input logic [3*ByteBits-1:0] offsets);
+  function automatic logic [191:0] lane_operands(input logic [3*ByteBits-1:0] offsets,
+                                                 input logic [63:0] fwd);
     logic [63:0] a, b, c;
-    a = cut(64'(regs_q[0] >> (8 * int'(offsets[2*ByteBits+:ByteBits]))), aw);
-    b = scalar_form ? scalar_element_q :
+    a = forward_sources_q[0] ? fwd :
+        cut(64'(regs_q[0] >> (8 * int'(offsets[2*ByteBits+:ByteBits]))), aw);
+    b = scalar_form ? scalar_element_q : forward_sources_q[1] ? fwd :
         cut(64'(regs_q[1] >> (8 * int'(offsets[ByteBits+:ByteBits]))), bw);
-    c = cut(64'(regs_q[2] >> (8 * int'(offsets[0+:ByteBits]))), dw);
+    c = forward_sources_q[2] ? fwd : cut(64'(regs_q[2] >> (8 * int'(offsets[0+:ByteBits]))), dw);
     lane_operands = {dest_a_q ? c : swap_ab_q ? b : a, swap_ab_q ? a : b, dest_a_q ? a : c};
   endfunction
   function automatic logic lane_active(input logic [15:0] ei, input logic [15:0] first);
@@ -604,27 +735,43 @@ module vec_fp_exec #(
   endfunction
 
   // Operands are captured in EXTRACT for beat_idx and on each STREAM step for
-  // following_idx. The byte offsets of the next capture are registered on the
-  // edge before it: CAPTURE and ADVANCE precede EXTRACT (ADVANCE moves idx_q to
-  // following_idx), EXTRACT and OPERANDS precede STREAM without moving idx_q,
-  // and a step moves idx_q to the aligned following_idx.
+  // following_idx once forwarded operands are ready. The byte offsets of the
+  // next capture are registered on the edge before it: fast_accept, SNAP
+  // (first_snapshot_q), CAPTURE and ADVANCE precede EXTRACT; EXTRACT and
+  // OPERANDS precede STREAM without moving idx_q; a ready STREAM step advances
+  // idx_q and loads the following beat's offsets, while a stall back to EXTRACT
+  // retains the current following_idx offsets as the next EXTRACT beat_idx.
   logic [LANES-1:0][3*ByteBits-1:0] stream_offsets_q;
   logic [15:0] capture_next_idx;
   always_comb begin
-    if (state == CAPTURE) capture_next_idx = beat_idx;
+    if (state == SNAP || state == CAPTURE) capture_next_idx = beat_idx;
     else if (state == ADVANCE) capture_next_idx = following_idx & ~(16'(LANES - 1));
     else if (state == EXTRACT) capture_next_idx = following_idx;
     else capture_next_idx = following_idx + 16'(LANES);
   end
   always_ff @(posedge i_clk) begin
-    if (state == CAPTURE || state == ADVANCE || state == EXTRACT || stream_step) begin
+    if (fast_accept) begin
+      for (int l = 0; l < LANES; l++) begin
+        stream_offsets_q[l] <= {
+          ByteBits'(16'(l) << prepare_sew_q),
+          ByteBits'(16'(l) << prepare_sew_q),
+          ByteBits'(16'(l) << prepare_sew_q)
+        };
+      end
+    end else if (state == SNAP || state == CAPTURE || state == ADVANCE ||
+                 (state == EXTRACT && (!stream_q || operands_ready)) ||
+                 (state == STREAM && stream_step && operands_ready)) begin
       for (int l = 0; l < LANES; l++) begin
         stream_offsets_q[l] <= element_offsets(capture_next_idx + 16'(l));
       end
     end
-    if (state == EXTRACT || stream_step) begin
+    // When operands_ready is low, EXTRACT stays in EXTRACT and STREAM returns
+    // to EXTRACT, so overwriting stream_*_q is invisible until operands_ready
+    // rises. Keeping operands_ready off this wide register enable reduces fanout.
+    if (stream_q && (state == EXTRACT || (state == STREAM && stream_step))) begin
       for (int l = 0; l < LANES; l++) begin
-        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(stream_offsets_q[l]);
+        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <=
+            lane_operands(stream_offsets_q[l], forward_data[l]);
       end
     end
   end
@@ -676,6 +823,10 @@ module vec_fp_exec #(
           default: broadcast_pattern_q <= scalar_element_q;
         endcase
         mask_q <= i_rdata[3];
+        if (first_snapshot_q) begin
+          regs_q <= i_rdata[2:0];
+          source_idx_q <= '0;
+        end
         if (scalar_move) begin
           limit_q <= idx_q < vl_q ? 16'd1 : 16'd0;
           idx_q   <= 0;
@@ -766,6 +917,12 @@ module vec_fp_exec #(
       end
       default: ;
     endcase
+    if (prefetch_candidate) begin
+      raddr_q[0] <= i_insn[24:20];
+      raddr_q[1] <= i_insn[19:15];
+      raddr_q[2] <= i_insn[11:7];
+      raddr_q[3] <= '0;
+    end
     if (accept_instruction) begin
       insn_q <= i_insn;
       sew_q <= i_sew;
@@ -776,12 +933,52 @@ module vec_fp_exec #(
       scalar_q <= i_scalar;
       stream_q <= incoming_stream;
       broadcast_q <= incoming_broadcast;
+      first_snapshot_q <= incoming_stream && i_vstart == 0 && i_vl != 0;
+      forward_sources_q <= {
+        forward_mask[i_insn[11:7]],
+        forward_mask[i_insn[19:15]] && i_insn[14:12] != 5,
+        forward_mask[i_insn[24:20]]
+      };
+      forward_owner_q <= !context_id;
       context_q <= context_id;
       acc_flags_q <= '0;
       raddr_q[0] <= i_insn[24:20];
       raddr_q[1] <= i_insn[19:15];
       raddr_q[2] <= i_insn[11:7];
       raddr_q[3] <= 5'd0;
+    end
+    // Once the producer's operands are consumed and a prepared candidate is
+    // eligible for fast admission, its snapshot and decode registers refresh
+    // without waiting for admission. A normal admission replaces these values
+    // in PRE/SNAP; a prepared one uses them in EXTRACT.
+    if (state == IDLE && prepare_forward_q) begin
+      regs_q <= i_rdata[2:0];
+      mask_q <= '1;
+      source_idx_q <= '0;
+      scalar_form <= prefetch_insn_q[14:12] == 5;
+      reduce_op <= 1'b0;
+      ordered_sum_q <= 1'b0;
+      conversion <= 1'b0;
+      mask_dest <= 1'b0;
+      scalar_move <= 1'b0;
+      merge_op <= 1'b0;
+      slide_op <= 1'b0;
+      aw <= prepare_sew_q;
+      bw <= prepare_sew_q;
+      dw <= prepare_sew_q;
+      group_width <= prepare_sew_q;
+      scalar_element_q <= unbox(i_scalar, prepare_sew_q);
+      lane_kind_q <= 0;
+      lane_op_q <= prefetch_insn_q[31:26] == 6'h24 ? 4'd1 :
+          prefetch_insn_q[31:26] >= 6'h28 ? 4'd0 : 4'd2;
+      lane_rm_q <= i_frm;
+      lane_signed_q <= 1'b0;
+      lane_neg_prod_q <= prefetch_insn_q[31:26] >= 6'h28 && prefetch_insn_q[26];
+      lane_neg_add_q <= prefetch_insn_q[31:26] >= 6'h28 ?
+          prefetch_insn_q[26] ^ prefetch_insn_q[27] :
+          (prefetch_insn_q[31:26] == 2 || prefetch_insn_q[31:26] == 6'h27);
+      swap_ab_q <= prefetch_insn_q[31:26] == 6'h27;
+      dest_a_q <= prefetch_insn_q[31:26] >= 6'h28 && prefetch_insn_q[31:26] <= 6'h2b;
     end
   end
 
@@ -791,6 +988,18 @@ module vec_fp_exec #(
     if (!i_rst) begin
       assert (!(i_valid && !o_ready));
       if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == vec_pkg::vector_fp_overlap(i_insn));
+      if (!REGISTERED_HAZARD && accept_instruction && context_busy) begin
+        assert (query_same && query_overlap_q == incoming_overlap);
+      end
+      if (REGISTERED_HAZARD && accept_instruction && (|forward_allowed)) begin
+        assert (prepare_same);
+      end
+      if (REGISTERED_HAZARD && prefetch_candidate && prefetch_age_q != 0) begin
+        assert (query_same);
+      end
+      if (REGISTERED_HAZARD && fast_accept) begin
+        assert (prepare_same);
+      end
       assert (!(serial_finish && return_valid_q));
       if (state == BCAST_FORMAT) begin
         assert (broadcast_live_q == (broadcast_byte_q < broadcast_limit_q));
@@ -805,6 +1014,12 @@ module vec_fp_exec #(
       if (o_idle)
         assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q);
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
+      if ($past(fast_accept && !i_rst)) begin
+        assert (lane_kind_q == lane_kind && lane_op_q == lane_op && lane_rm_q == lane_rm);
+        assert (lane_neg_prod_q == lane_neg_prod && lane_neg_add_q == lane_neg_add);
+        assert (swap_ab_q == swap_ab && dest_a_q == dest_a);
+        assert (aw == aw_d && bw == bw_d && dw == dw_d && !ordered_sum_q);
+      end
     end
   end
   // The registered verdicts equal the decisions they replace, from the first

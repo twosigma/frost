@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_prove]": {
-    "seconds": 71.97,
-    "source": "ci-46098319719"
+    "seconds": 108.72,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 71.97,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 108.72,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 75.24,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

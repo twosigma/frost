@@ -2160,12 +2160,26 @@ and each launches at both source widths and every rounding mode.
 The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
 FP32/64 FMA tests exercise separate reference cores.
 `vec_fp_contexts`
-checks register hazards, pending writes and ordered per-instruction completion
-against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
-RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
-competing broadcast and arithmetic writes, precise flags and reset. FP32/FP64
-ordered and unordered sums, including widening forms, admit only after older FP
-work completes and hold younger independent work until their own write. The
+checks register hazards, qualified forwarding, pending writes, owner reuse on
+the final write, and ordered per-instruction completion against a queue model.
+The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
+owners, RAW/WAW/WAR stalls,
+masked and widened register groups, mixed return latencies, competing broadcast
+and arithmetic writes, precise flags and reset. FP32/FP64 ordered and unordered
+sums, including widening forms, admit only after older FP work completes and
+hold younger independent work until their own write. Rounded dependent chains
+sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
+exceptional values, scalar NaN boxing, source aliases and repeated destination
+reuse. Prepared candidates check first-beat recurrence, rounded return-to-launch
+distance, replacement, changed geometry, withdrawal and intervening writes.
+Incomplete producers, mismatched element widths, and longer, masked or restarted
+consumers check the dependency fallback. Directed multi-producer cases check
+shrinking writers to one register followed by an intermediate-length consumer,
+and a consumer reading two live destinations through a VRF refresh and rounded
+forwarding. The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
+the CPU's `REGISTERED_HAZARD=1` and `PREDECODED_OVERLAP=1` mode, drive the
+`i_next_a`/`i_next_b` queue-head interface, and assert both fast and forwarded
+admissions. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
@@ -2674,8 +2688,19 @@ ports are aligned by shared address or clock names only when no priority,
 forwarding, collision or wide-port relationships would be reordered. An
 address bit without a shared name, such as another memory's read data, still
 separates its port from constant-address ports. Where names do not tell the
-ports apart or pair them, address bits that an `$add` holds constant for
-every value of its signal inputs take their place. No address bit of
+ports apart or pair them, address bits that arithmetic holds constant for
+every value of its signal inputs take their place. Constant `$mul` bank
+offsets are folded and propagated through `$add` sums independently of cell
+order. A variable bank multiplied by a constant stride also retains its
+invariant bits; products with two variable operands remain unknown. This
+only matches invariant bit patterns, without inferring array bounds or
+general address relations. Non-power-of-two strides pair only when enough
+bits distinguish ports: stride 5 plus a three-bit inner index leaves no
+constant bits for banks 2 and 3 in a five-bit address. An odd stride times
+a full-width variable bank can likewise leave no constant bits. Without
+unique matching shared names or bit signatures, ports retain their original
+order. These hints only choose port pairs; the full transactions still
+have to prove equal. No address bit of
 `fetch_provider`'s `direct_data_q` and `direct_sb_q` reads has a name in both
 readers: slang's unpacked layout puts each read's bank in constant bits, and
 native `read_verilog` adds the bank's offset to the line index, so the sum's
@@ -2686,12 +2711,27 @@ such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
 reads bank by bank, and native `read_verilog` statement by statement. When a
 counterexample breaks the comparisons of a memory whose ports did not align,
 the proof runs once more with that memory mapped to explicit state, within
-the time the first attempt left. Mapped, the 65,536-bit `direct_data_q`
-exceeds the 14,000,000,000-byte ceiling below, so its bank reads, which the
-readers list in different orders in the widest-aperture view, must align in
-the first attempt. Read
-and write route mutations verify this alignment. Different layouts use
-explicit memory mapping, including the banked-scalar alias described above.
+the time the first attempt left. Before either reader maps any memory in
+the retry, the checker estimates each remaining memory's cost as
+`SIZE * (WIDTH + total read-data width + total write-data width)`, in
+state/mux bits. The sum per reader must be at most **262,144**. This includes
+other layouts already left for mapping, so several smaller arrays cannot
+bypass the budget. Exceeding it fails immediately, reporting every reader
+over budget and its full total. Each reader's diagnostic names the memory
+that crosses the limit, its dimensions, port widths, estimate and mapping
+reason: unaligned ports selected for retry, a differing memory layout, or
+differing port semantics. The first attempt's logs and
+counterexample remain in the `.abstracted` directory. Align the ports or
+split the memory before retrying. The mapped 65,536-bit `direct_data_q`
+with eight reads and eight writes costs 1,114,112 by this estimate and
+exhausted a 16 GiB runner. The limit permits less than a quarter of that
+expansion, leaving space for both readers, undefined-bit encoding and SAT;
+it is a conservative work budget, not a solver memory guarantee. The guard
+only applies to retries: large memories with aligned ports remain symbolic
+and keep the same proof model. Read and write route mutations verify this
+alignment. Different layouts use explicit memory mapping, including
+non-power-of-two packed inner dimensions that cannot use the element-port
+normalization above, and the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
 slang, preserving the bits within each element. An array assigned whole can
 be one vector in either reader, with element 0 in its most significant word:
@@ -2799,7 +2839,12 @@ Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, with and
-without an address name in both readers, two-state
+without an address name in both readers, non-power-of-two bank strides that
+retain distinguishing bits and odd strides that fall back to port order,
+signed and unknown stride products, a large symbolic memory above the retry
+budget, an oversized misaligned memory rejected before mapping, inclusive
+and aggregate retry budgets (including duplicate memory names), mapping
+reasons and all readers over budget, two-state
 register initial values, both parts of the second stage, a gate that
 tests for an undefined value, x-producing cells outside
 `UNDEFINED_OBSERVERS` (`$div`, `$shiftx`, `$pmux`), a single final
@@ -2875,7 +2920,8 @@ agreement, FIFO credit and payload tracking, CDB route retention and grant
 delivery, FP station engine gating, wrapper forward-word delivery on both
 lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
-a counterexample at its target assertion and a saved solver trace.
+a counterexample at its target assertion and a saved solver trace, with a
+360-second runner allowance.
 
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
@@ -3036,6 +3082,9 @@ file per job under `fixtures/ci_formal_budgets/job_measurements/`.
 When refreshing a task, keep its earlier observations in an `observations`
 array in that record. Set `seconds` and `source` to the largest retained
 completed measurement so the policy check preserves the earlier margin.
+Refresh every slower completed case before sizing its job. Compute the job
+cost from those per-case maxima plus the setup allowance; an older fixture
+sum does not cover slower measurements that have not yet been recorded.
 An observation measured before an optimization that made the task much faster
 may carry a `superseded` reason; it stays in the history but no longer sets
 `seconds`, which is the largest measurement that is not superseded.

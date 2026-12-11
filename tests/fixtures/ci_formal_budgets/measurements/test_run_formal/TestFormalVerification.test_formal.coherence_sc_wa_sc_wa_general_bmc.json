@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_bmc]": {
-    "seconds": 847,
-    "source": "local-proof-additions"
+    "seconds": 3322.0,
+    "source": "local-store-credit-wait-pair",
+    "observations": [
+      {
+        "seconds": 1776.0,
+        "source": "local-store-credit-wait"
+      },
+      {
+        "seconds": 847,
+        "source": "local-proof-additions"
+      }
+    ]
   }
 }

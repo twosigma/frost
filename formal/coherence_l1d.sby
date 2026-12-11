@@ -250,7 +250,7 @@ control_multi: timeout 18000
 # group is subdivided below without restricting histories. Other measured
 # times: hold 1,935 s, atomic 4,367 s, store 4,403 s, acquire 3,314 s,
 # path 6,106 s, complement 3,000 s; allowances include execution margin.
-coh_l1d_multi_bmc: timeout 9060
+coh_l1d_multi_bmc: timeout 14810
 coh_l1d_multi_hold_bmc: timeout 4680
 coh_l1d_multi_atomic_bmc: timeout 13500
 coh_l1d_multi_store_bmc: timeout 12000

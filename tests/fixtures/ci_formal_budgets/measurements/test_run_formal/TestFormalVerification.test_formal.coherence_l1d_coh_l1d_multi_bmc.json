@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_bmc]": {
-    "seconds": 2827.4,
-    "source": "ci-46749865194"
+    "seconds": 6731.0,
+    "source": "local-store-credit-wait-pair",
+    "observations": [
+      {
+        "seconds": 2827.4,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }
