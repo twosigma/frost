@@ -1812,7 +1812,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 285
-            pytest_filter: 'not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)'
+            pytest_filter: 'not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)'
           - shard: Coherence L1D heavy 1b
             workers: 1
             budget_convention: measured
@@ -1868,11 +1868,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 255
             pytest_filter: '(vec_unit_prepare and not (store_walk or test_vec_unit_prepare_mutations))'
-          - shard: Vector 1a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 255
-            pytest_filter: '(vec_unit_prepare_store_walk)'
           - shard: Store boundary heavy 2a
             workers: 1
             budget_convention: measured
@@ -2023,6 +2018,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 85
             pytest_filter: 'coherence_home_coh_home_ and fast_d and not coh_home_control_fast_d_bmc'
+          - shard: Vector 1a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 90
+            pytest_filter: '(vec_unit_prepare_store_walk) or test_vec_store_walk_mutations'
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.
@@ -2090,7 +2090,7 @@ jobs:
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
-            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
+            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
@@ -2112,7 +2112,7 @@ jobs:
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
-            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
+            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
