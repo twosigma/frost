@@ -386,7 +386,13 @@ A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.y
 compares the native Yosys and slang netlists for changed synthesis modules
 and their parameter variants. It runs on `main` after `CI` finishes, follows
 the `run-ci` label on pull requests, and checks the complete generic, PA-width,
-Xilinx, ASIC and vector inventories weekly. See the
+Xilinx, ASIC and vector inventories weekly and on manual dispatch. Selected
+comparisons share up to 128 measured shards with up to four workers each.
+Ordinary runs share one execution queue capped at six runners; the separate
+weekly queue has two, bounding total frontend usage at eight runners even when
+main, pull requests and weekly work overlap. Each run retains its image through
+the workflow lifetime and removes it after its consumers finish. A selection
+without RTL changes creates no shards. See the
 [comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
 model and resource limits.
 
