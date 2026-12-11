@@ -668,6 +668,18 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+Three opt-in targets reproduce known issue and wakeup failures. Run each
+by name with `./scripts/frost.py cocotb <target>`. Each test uses cocotb's
+`expect_error` with a distinct assertion type for the observed failure.
+Setup failures and unexpected passes fail the run. To check a fix, remove
+the matching `expect_error` argument and rerun the target.
+
+| Target | Directed checks |
+| --- | --- |
+| `tomasulo_issue_default` | Registered CDB capture on FP buffer entry with done repair off, and forwarding while external backpressure holds FP stage 2 |
+| `tomasulo_issue_split` | A retired FENCE and a faulting LD reuse a tag with bus errors enabled, and an SC completion stalls a load past its LQ look-ahead |
+| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` advertises space at full occupancy |
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
