@@ -1369,8 +1369,10 @@ capped at 360 minutes.
 The former single-endpoint control conjunction (`coh_l1d_bmc`, 11,942.61
 seconds in CI) and other-sector kept-probe conjunction (`bmc_probe_kept_other`,
 a 10,503-second timeout) cannot fit the six-hour ceiling at 2.2 times those
-observations. They now have independent assertion partitions on their
-identical original prepared models:
+observations. The load queue's core-configuration BMC
+(`load_queue:bmc_core_config`) reached its 2,400-second CI limit after the
+load-queue L0 index hash and store write buffer. All three now have
+independent assertion partitions on their identical original prepared models:
 
 | Original proof | Independent tasks | Assertions | Depth |
 | --- | --- | --- | --- |
@@ -1381,19 +1383,24 @@ identical original prepared models:
 | `coh_l1d_bmc` | `coh_l1d_control_paths_bmc` | 80 | 40 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_flow` | 22 | 80 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_value` (`p_load_value`) | 1 | 80 |
+| `load_queue:bmc_core_config` | `bmc_core_config_amo` (`p_amo_*`) | 75 | 12 |
+| `load_queue:bmc_core_config` | `bmc_core_config_queue` | 177 | 12 |
 
 Each group proves its own assertions and assumes none of another group's.
 The L1D groups retain all 33 original assumptions, including the independently
-proved prefetch-conflict fact; the probe groups have no assumptions. Covers,
+proved prefetch-conflict fact; the probe groups have no assumptions; the
+load-queue groups retain all 55 original assumptions and 41 covers. Covers,
 engines, input parameters and all model-building commands are unchanged.
 The paths group is the complement of the other four L1D groups, including
-unnamed assertions. The probe flow group is the complement of `p_load_value`.
+unnamed assertions. The probe flow group is the complement of `p_load_value`,
+and the load-queue `bmc_core_config_queue` group is the complement of
+`p_amo_*`.
 
 `tests/test_formal_control_partitions.py` compares the resolved configurations
 with the original models recorded in
 `tests/fixtures/formal_control_partitions.json`. It elaborates each original
 model, applies the groups' actual Yosys selections, and requires their disjoint
-union to equal all 219 or 23 original assertions. It pins the original property
+union to equal all 219, 23 or 252 original assertions. It pins the original property
 cell identities and checks identical assumption and cover sets. Negative checks
 reject missing or overlapping assertions, added assumptions, changed commands
 and reduced depths.
