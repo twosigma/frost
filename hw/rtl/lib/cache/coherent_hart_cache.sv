@@ -90,6 +90,7 @@ module coherent_hart_cache #(
     // With i_cut_admit_ready: the CPU holds nothing for the line.
     input logic i_cut_admit_clean = 1'b0,
     output logic [ADDR_WIDTH-1:0] o_cut_address,
+    output logic [ADDR_WIDTH-1:0] o_cut_capture_address,
     output logic o_cut_inval_valid,
     input logic i_cut_inval_done,
     output logic o_cut_release,
@@ -358,6 +359,7 @@ module coherent_hart_cache #(
       .i_cut_admit_ready(i_cut_admit_ready),
       .i_cut_admit_clean(i_cut_admit_clean),
       .o_cut_address(o_cut_address),
+      .o_cut_capture_address(o_cut_capture_address),
       .o_cut_inval_valid(o_cut_inval_valid),
       .i_cut_inval_done(i_cut_inval_done),
       .o_cut_release(o_cut_release),

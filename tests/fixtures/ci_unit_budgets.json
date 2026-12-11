@@ -402,9 +402,6 @@
     "vec_fp_misc16": 18,
     "vec_fp_misc32": 19,
     "vec_fp_misc64": 19,
-    "vec_fp_overlap_reg_v128": 132,
-    "vec_fp_overlap_reg_v256": 145,
-    "vec_fp_overlap_reg_v512": 150,
     "vec_fp_overlap_v128": 179,
     "vec_fp_overlap_v256": 225,
     "vec_fp_overlap_v512": 161,
@@ -457,7 +454,15 @@
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
-    "x3_ecc_reader": 15
+    "x3_ecc_reader": 15,
+    "load_queue_l0_defer": 35,
+    "lq_l0_cache_128_defer": 29,
+    "lq_l0_cache_512_defer": 27,
+    "lq_l0_cache_8_defer": 20,
+    "store_wbuf": 29,
+    "vec_fp_overlap_reg_v128": 132,
+    "vec_fp_overlap_reg_v256": 145,
+    "vec_fp_overlap_reg_v512": 150
   },
   "local_measurements": [
     {
@@ -545,6 +550,18 @@
         "vec_ordered_add64": 16.111
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "c87b8cf1e5fc80b6aa8339b7a0c73ac29365de4b",
+      "description": "Wall-clock seconds of single-bench runs (tests/test_run_cocotb.py, build included, warm compiler cache) on a shared host; planned seconds are 2.2 times the measurement, and at least the plain variant's planned seconds.",
+      "measured_seconds": {
+        "load_queue_l0_defer": 14.0,
+        "lq_l0_cache_128_defer": 13.0,
+        "lq_l0_cache_512_defer": 12.0,
+        "lq_l0_cache_8_defer": 9.0,
+        "store_wbuf": 13.0
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -621,7 +638,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8684,
+    "Unit Tests A": 8782,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,
@@ -657,7 +674,7 @@
   },
   "memory_budget_bytes": 11500000000,
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (140 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). Any unrecorded toplevel runs alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (141 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). Any unrecorded toplevel runs alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1329,6 +1346,10 @@
       "source": "measured"
     },
     "store_queue": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "store_wbuf": {
       "bytes": 1500000000,
       "source": "assumed"
     },

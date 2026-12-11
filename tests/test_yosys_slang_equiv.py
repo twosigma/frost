@@ -1176,6 +1176,50 @@ endmodule
         assert (tmp_path / module / "counterexample.json").exists()
 
 
+@pytest.mark.synthesis
+@pytest.mark.parametrize("fault", ["none", "read_route", "write_data"])
+def test_descending_packed_memory_state_relation(tmp_path: Path, fault: str) -> None:
+    """Relate native wide words to slang flat words and reject changed accesses.
+
+    store_wbuf's data_q has a descending packed dword dimension. The native
+    reader keeps one wide word per entry while slang exposes each dword as
+    its own memory word. Every data bit must be paired in the transition.
+    """
+    module = "descending_memory"
+    source = """module descending_memory(
+input clk, write, bank, input [1:0] addr, input [7:0] data, output [7:0] q);
+logic [3:0][7:0] ram [2];
+always @(posedge clk) if(write) ram[bank][addr] <= data;
+assign q = ram[bank][addr];
+endmodule
+"""
+    native = source.replace("[3:0][7:0]", "[31:0]").replace(
+        "ram[bank][addr]", "ram[bank][8 * addr +: 8]"
+    )
+    if fault == "read_route":
+        native = native.replace("q = ram[bank]", "q = ram[!bank]")
+    elif fault == "write_data":
+        native = native.replace("<= data", "<= ~data")
+    elaborate_pair(tmp_path, module, {"slang": source, "native": native})
+    if fault != "none":
+        with pytest.raises(pytest.fail.Exception, match="unproven"):
+            prove(tmp_path, module, partitioned=True)
+        assert (tmp_path / module / "counterexample.json").exists()
+        return
+    prove(tmp_path, module, partitioned=True)
+    models = json.loads((tmp_path / module / "transition.json").read_text())
+    for model in models["modules"].values():
+        assert len(model["ports"]["frost_state_q"]["bits"]) == 64
+        assert (
+            sum(
+                len(port["bits"])
+                for name, port in model["ports"].items()
+                if name.startswith("frost_state_d_")
+            )
+            == 64
+        )
+
+
 def elaborate_pair(directory: Path, module: str, sources: dict[str, str]) -> None:
     """Read each frontend's source and save it as the cut prove() loads."""
     for frontend, text in sources.items():

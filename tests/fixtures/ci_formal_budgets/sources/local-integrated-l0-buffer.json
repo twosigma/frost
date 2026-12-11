@@ -1,0 +1,5 @@
+{
+  "local-integrated-l0-buffer": {
+    "description": "Complete single-task runner/container wall-clock measurements in the pinned frost image on 2026-12-10/11, integrating main 0af350c47 with 19b04899e. No reuse markers; at most two verification tasks active for this run, on a shared host. Earlier observations remain retained and the largest successful duration remains the budget floor."
+  }
+}

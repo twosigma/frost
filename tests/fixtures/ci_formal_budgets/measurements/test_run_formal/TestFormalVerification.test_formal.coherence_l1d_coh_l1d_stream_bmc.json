@@ -6,6 +6,10 @@
       {
         "seconds": 2660.0,
         "source": "recorded-local-l1d-followups"
+      },
+      {
+        "seconds": 2457.271,
+        "source": "local-integrated-l0-buffer-main-refresh"
       }
     ]
   }

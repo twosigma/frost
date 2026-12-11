@@ -392,6 +392,7 @@ module coherent_hart_cache_formal #(
       .i_cut_admit_ready(1'b1),
       .i_cut_admit_clean(1'b1),
       .o_cut_address(),
+      .o_cut_capture_address(),
       .o_cut_inval_valid(),
       .i_cut_inval_done(1'b1),
       .o_cut_release(),

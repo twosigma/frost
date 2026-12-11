@@ -301,8 +301,8 @@ is the delta divided by the elapsed cycles.
 | 71 | 29 | `MUL_RS_OCCUPANCY_SUM` | sum | MUL RS entry count |
 | 72 | 30 | `MEM_RS_OCCUPANCY_SUM` | sum | MEM RS entry count |
 | 73 | 31 | `FP_RS_OCCUPANCY_SUM` | sum | FP RS entry count, plus the wrapper's one-entry FP dispatch buffer |
-| 74 | 32 | (reserved) | n/a | Reads 0 |
-| 75 | 33 | (reserved) | n/a | Reads 0 |
+| 74 | 32 | `WBUF_OCCUPANCY_SUM` | sum | Post-commit write buffer (`store_wbuf`) entry count; 0 without the buffer |
+| 75 | 33 | `WBUF_DRAIN_WRITE` | event | The write buffer drains a dword write onto the data-memory port (an absorbed SQ store, counter 65, uses no port cycle) |
 
 ### Wrapper 76–83: L0 cache, widen-commit, head-load split
 
@@ -612,7 +612,7 @@ hex values and percentages. In the tree, `sw/apps/coremark` (`core_portme.c`)
 snapshots around the timed region and prints the full report, and
 `sw/apps/tomasulo_perf` prints a brief report for each micro-benchmark and
 checks that the head-load split (86 and 93 above) adds up and that the
-reserved counters (12, 13, 50, 51, 61, 62, 74, 75, 89, 91 and 104) read 0.
+reserved counters (12, 13, 50, 51, 61, 62, 89, 91 and 104) read 0.
 
 ## Verification
 

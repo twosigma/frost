@@ -166,7 +166,15 @@
     "Vector write ownership": "The shard is newer than the run; half its 220-minute timeout.",
     "Vector head uncached": "The shard is newer than the run; half its 180-minute timeout.",
     "Vector arithmetic reservations": "The shard is newer than the run; half its 150-minute timeout.",
-    "Vector sector runs": "The shard is newer than the run; half its 190-minute timeout."
+    "Vector sector runs": "The shard is newer than the run; half its 190-minute timeout.",
+    "Write buffer depth 20": "The #707 integration shard has no hosted sample; half its 280-minute timeout.",
+    "Load queue overflow": "The #707 integration shard has no hosted sample; half its 269-minute timeout.",
+    "Core blocks and equivalence 1 overflow": "The #707 integration shard has no hosted sample; half its 188-minute timeout.",
+    "Store boundary 3a overflow": "The #707 integration shard has no hosted sample; half its 188-minute timeout.",
+    "Memory management and interrupts overflow": "The #707 integration shard has no hosted sample; half its 187-minute timeout.",
+    "Store boundary 1a overflow": "The #707 integration shard has no hosted sample; half its 228-minute timeout.",
+    "Store boundary 3b overflow": "The #707 integration shard has no hosted sample; half its 182-minute timeout.",
+    "Coherence home overflow": "The #707 integration shard has no hosted sample; half its 181-minute timeout."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -252,7 +260,15 @@
     "Vector floating-point": 3162,
     "Vector head uncached": 5400,
     "Vector sector runs": 5700,
-    "Vector write ownership": 6600
+    "Vector write ownership": 6600,
+    "Write buffer depth 20": 8400,
+    "Load queue overflow": 8070,
+    "Core blocks and equivalence 1 overflow": 5640,
+    "Store boundary 3a overflow": 5640,
+    "Memory management and interrupts overflow": 5610,
+    "Store boundary 1a overflow": 6840,
+    "Store boundary 3b overflow": 5460,
+    "Coherence home overflow": 5430
   },
   "source": "Main CI run 48467437493 (commit c62e8730f): seconds from the start to the end of each job, setup included. The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }

@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_queue_twin_sq_twin_cpu]": {
     "seconds": 64.23,
-    "source": "local-dispatch-repair"
+    "source": "local-dispatch-repair",
+    "observations": [
+      {
+        "seconds": 40.688,
+        "source": "local-integrated-l0-buffer"
+      }
+    ]
   }
 }

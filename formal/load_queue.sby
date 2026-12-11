@@ -15,15 +15,19 @@ prove_pre_match smt_mode
 prove_cached_slots cached_slots smt_mode
 prove_port1_amo port1_amo smt_mode
 cover_port1_amo port1_amo smt_mode
+bmc_cut cutq smt_mode
+bmc_l0_defer queue l0_defer smt_mode
 
 [options]
 # Allowances are about 2.2 times each task's time on a development host
 # (formal/README.md); the Load queue CI job holds their sum.
 bmc: timeout 1800
-bmc_no_prepare_busy: timeout 2100
+bmc_no_prepare_busy: timeout 2400
 bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000
+bmc_cut: timeout 2700
+bmc_l0_defer: timeout 1800
 cover: timeout 1440
 cover_depth14: timeout 1500
 cover_no_prepare_busy: timeout 1320
@@ -53,6 +57,10 @@ d14_cover: mode cover
 d14_cover: depth 14
 d14_cover: vcd_sim on
 prove_pre_match: mode prove
+bmc_cut: mode bmc
+bmc_cut: depth 10
+bmc_l0_defer: mode bmc
+bmc_l0_defer: depth 10
 prove_pre_match: depth 3
 prove_cached_slots: mode prove
 prove_cached_slots: depth 2
@@ -82,6 +90,10 @@ age_order: read -sv coherent_lq_issue_selector.sv
 age_order: read -sv coherent_lq_candidate_select.sv
 age_order: read -formal -sv coherent_lq_address_store.sv
 age_order: read -formal -DF_LQ_AGE_ORDER_PROOF -sv load_queue.sv
+cutq: read -sv coherent_lq_issue_selector.sv
+cutq: read -sv coherent_lq_candidate_select.sv
+cutq: read -formal -sv coherent_lq_address_store.sv
+cutq: read -formal -D F_LQ_CUT_CONTRACT -D F_LQ_CUT_REGISTER_PROOF -sv load_queue.sv
 prove_pre_match: read -sv coherent_lq_issue_selector.sv
 prove_pre_match: read -sv coherent_lq_candidate_select.sv
 prove_pre_match: read -formal -sv coherent_lq_address_store.sv
@@ -98,6 +110,7 @@ no_prepare_busy: chparam -set PREPARE_LOAD_WHILE_BUSY 0 load_queue
 probe_launch: chparam -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
 core_config: chparam -set MEM_RESPONSE_ERRORS 1 -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set REGISTERED_SECTOR_MATCH 1 -set VECTOR 1 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set PREISSUE_CANDIDATES 1 -set PREISSUE_SEL_WIDTH 3 load_queue
 port1_amo: chparam -set DEPTH 4 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set L0_CACHE_DEPTH 8 load_queue
+l0_defer: chparam -set L0_STORE_DEFER 1 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
 ~port1_amo: prep -top load_queue
@@ -107,15 +120,20 @@ age_order: chformal -remove -assert t:$check r:FLAVOR=assert %i load_queue/p_age
 prove_pre_match: select -assert-none t:$assume
 port1_amo: select -assert-count 5 t:$check r:FLAVOR=assert %i load_queue/p_amo_port1_* %i
 port1_amo: select -assert-count 3 t:$check r:FLAVOR=cover %i load_queue/cover_amo_port1_* %i
-std_cfg: select -assert-count 244 t:$check r:FLAVOR=assert %i
+d14_cover: memory_map -keepdc
+std_cfg: select -assert-count 245 t:$check r:FLAVOR=assert %i
 std_cfg: select -assert-count 24 t:$check r:FLAVOR=cover %i
-probe_only: select -assert-count 246 t:$check r:FLAVOR=assert %i
+probe_only: select -assert-count 247 t:$check r:FLAVOR=assert %i
 probe_only: select -assert-count 36 t:$check r:FLAVOR=cover %i
-core_config: select -assert-count 251 t:$check r:FLAVOR=assert %i
+core_config: select -assert-count 252 t:$check r:FLAVOR=assert %i
 core_config: select -assert-count 41 t:$check r:FLAVOR=cover %i
-prove_pre_match: select -assert-count 82 t:$check r:FLAVOR=assert %i
-cached_slots: select -assert-count 85 t:$check r:FLAVOR=assert %i
+prove_pre_match: select -assert-count 83 t:$check r:FLAVOR=assert %i
+cached_slots: select -assert-count 86 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 3 t:$check r:FLAVOR=assert %i load_queue/p_cached_slots_* %i
+bmc_cut: select -assert-count 247 t:$check r:FLAVOR=assert %i
+bmc_cut: select -assert-count 24 t:$check r:FLAVOR=cover %i
+bmc_l0_defer: select -assert-count 245 t:$check r:FLAVOR=assert %i
+bmc_l0_defer: select -assert-count 24 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc
 bmc_mode: techmap
