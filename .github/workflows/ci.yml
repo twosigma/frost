@@ -1861,6 +1861,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 220
             pytest_filter: '((coherence_store_boundary and probe and same) or test_probe_launch_mutations)'
+          - shard: Coherence L1D 3c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 270
+            pytest_filter: '(coh_l1d_multi_store_bmc) or (test_coherence_l1d_path_mutations) or (coherence_l1d_progress)'
           - shard: Coherence L1D 8a
             workers: 1
             budget_convention: measured
@@ -1946,11 +1951,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 145
             pytest_filter: '(coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
-          - shard: Coherence L1D 3c
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 215
-            pytest_filter: '(coh_l1d_multi_store_bmc) or (test_coherence_l1d_path_mutations)'
           - shard: Coherence L1D 1b
             workers: 1
             budget_convention: measured
@@ -2165,7 +2165,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
-            tests/test_coherence_l1d_path_mutations.py \
+            tests/test_coherence_l1d_path_mutations.py tests/test_coherence_l1d_progress_mutations.py \
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
@@ -2187,7 +2187,7 @@ jobs:
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
-            tests/test_coherence_l1d_path_mutations.py \
+            tests/test_coherence_l1d_path_mutations.py tests/test_coherence_l1d_progress_mutations.py \
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \

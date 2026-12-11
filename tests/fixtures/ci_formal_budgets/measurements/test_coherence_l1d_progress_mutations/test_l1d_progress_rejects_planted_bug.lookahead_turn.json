@@ -1,0 +1,6 @@
+{
+  "tests/test_coherence_l1d_progress_mutations.py::test_l1d_progress_rejects_planted_bug[lookahead_turn]": {
+    "seconds": 75,
+    "source": "local-l1d-progress"
+  }
+}

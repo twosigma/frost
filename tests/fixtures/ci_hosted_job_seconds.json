@@ -153,7 +153,8 @@
     "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout.",
     "Coherence L1D 4c": "The shard is newer than the run; half its 274-minute timeout.",
     "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout.",
-    "Vector 1a": "The proof was sped up after the run; half its 90-minute timeout."
+    "Vector 1a": "The proof was sped up after the run; half its 90-minute timeout.",
+    "Coherence L1D 3c": "Its recorded 4130 s plus 1296 s for the new progress tasks."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -166,7 +167,7 @@
     "Coherence L1D 2c": 4565,
     "Coherence L1D 3a": 3616,
     "Coherence L1D 3b": 8948,
-    "Coherence L1D 3c": 4130,
+    "Coherence L1D 3c": 5426,
     "Coherence L1D 4a": 8243,
     "Coherence L1D 4b": 6424,
     "Coherence L1D 4c": 8220,
