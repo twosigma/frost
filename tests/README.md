@@ -1419,6 +1419,15 @@ and checks that both queued stores retain their ownership and loaded source
 bytes through completion. A fatal case fails a waiting load's response on the
 edge another load is accepted, and checks that the unit stops with the failed
 sector's address and never requests the dropped load's sector.
+Checked fault-only-first and stride-two loads traverse the descriptor queue
+and feed arithmetic and stores; the memory-order test checks exact sector
+request counts at four offsets. Cancellation covers descriptor handoff,
+queued requests, pending responses and the first write. A retired span after
+cancellation waits for the checked response to drain, including an error on
+that discarded response, then publishes every expected byte and one VMT
+release. The VMU and head benches cover sector mapping, masks, restart,
+odd-word gathers, permission boundaries and uncached fallbacks at every VLEN.
+
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
@@ -1582,8 +1591,10 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 75 (28/26/21). The earlier single-warmup schema-2 counts
-are superseded while preserving full workload coverage. The
+the list now retains 58 (22/20/16). Checked cached-sector runs remove the
+255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
+earlier single-warmup schema-2 counts are superseded while preserving full
+workload coverage. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 against that baseline. No new workload may
 establish an ordinary exception. The separate added exception file is forbidden.
@@ -1701,10 +1712,13 @@ The `vec_vstart_irq_test_v128`, `vec_vstart_irq_test_v256`, and
 `vec_vstart_irq_test_v512` programs take machine and delegated supervisor timer
 interrupts mid-run during long strided, indexed, segment, and fault-only-first
 loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
-`mstatus.VS` Dirty, single-element latency bounds, completion of elements below
+`mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
-faults on the same instruction. `vec_debug_partial` also asserts JTAG `haltreq`
+faults on the same instruction. The interrupt program measures an empty FF
+instruction to separate trampoline and timer-arming work from the shorter
+cached run, recording completion before the return from S-mode.
+`vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
@@ -3049,6 +3063,17 @@ tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace, with a
 360-second runner allowance.
 
+In the Vector 1a job, `vec_unit_prepare:store_walk_bmc` checks the original
+six assertions through 75 frames after substituting the input values already
+required by its harness. `store_walk_inputs_prove` proves all 48 equalities
+unbounded on the original model, and `store_walk_cover` retains its 90-frame
+unbound reachability checks. `test_vec_store_walk_mutations.py` uses the same
+bound model and depth to reject three bugs with both ABC and SMT: bypassing
+the older-store walk guard, omitting the VMU from the store summary, and
+dropping the posted-store busy report before acknowledgement. Every mutation needs a
+named ordering failure and a saved trace. Fast checks require complete
+certificate coverage and unchanged models outside the substitutions.
+
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
@@ -3517,7 +3542,7 @@ and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by parallel planned wall time. The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by the duration of the job in a hosted run ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
@@ -3581,7 +3606,9 @@ digest before running the selected programs.
 The generated vector shards share a DDR seed and use a cold reset.
 The whole-SoC cocotb shards draw DDR model timing and power-up
 state. The workflow sets `FROST_DDR_MODEL_SEED` and
-`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index.
+`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index; the
+ordinary Cocotb jobs use the memory tier and the shard name in place of the
+index, so reordering that matrix leaves every job's draws as they were.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
@@ -3703,7 +3730,8 @@ change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
 shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
-longest-first by planned wall time. Each real-program job has a four-hour
+longest-first by hosted job duration, with the planned wall time for a job that
+has none recorded. Each job runs its own random-start sweep with one fixed allocation, so shards are not merged to save setup: a merged job would run fewer startup samples per build configuration (`tests/test_ci_job_order.py` checks this). Each real-program job has a four-hour
 timeout, including setup and coverage uploads, unless its shard sets
 `timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
@@ -3960,6 +3988,57 @@ and says when the run proves everything again.
 
 The formal and synthesis jobs check out the repository without submodules and
 set `FROST_SKIP_SUBMODULE_INIT=1`; none of their inputs is in a submodule.
+
+### Job order and setup cost
+
+Each job that runs in the image checks out the repository and loads the image
+before it does its work, which took about 160 seconds in the 140 Real Programs
+jobs of main run 48467437493. The gate job never loads it, and a formal or
+synthesis job loads it only when it has tasks to run. Two changes cut it:
+
+- The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
+  uploaded without deflating it again, and each job loads it with
+  `zstd -dc ... | docker load`. The archive is 1.6 GB, against 1.8 GB as a zip of
+  the 5.8 GB tar, and unpacks as fast as `docker load` reads it.
+- The simulation jobs fetch only the submodules their programs build against,
+  shallow and eight at a time (`.github/actions/submodules`), where
+  `actions/checkout` fetched all seven, one after another. The Real Programs and
+  Physical address aperture jobs take FreeRTOS, CoreMark, CoreMark-PRO, OpenSBI
+  and riscv-tests; Arch Tests take riscv-arch-test; the riscv-tests, benchmark
+  and torture jobs take riscv-tests. Only the Linux image build needs Buildroot.
+  These jobs set `FROST_SKIP_SUBMODULE_INIT=1`, and every `docker run` in them
+  passes it on, because the image's entrypoint otherwise fetches whatever is
+  missing. A job whose programs need another submodule fails on the missing
+  file, and `tests/test_arch_compliance.py`, `tests/test_riscv_tests.py` and
+  `tests/test_riscv_torture.py` exit with an error when their submodule is
+  absent or when no test ran, so a suite cannot pass after zero tests.
+  `tests/test_ci_job_order.py` ties each job's set to the programs it runs; it
+  reads each program's own build files and `sw/common/*.mk`, and does not follow
+  makefiles they include from elsewhere.
+
+GitHub creates the jobs of a matrix in matrix order and limits how many run at
+once with `max-parallel`; it does not promise which queued job a free runner
+takes or give a workflow priority over others. The Cocotb and formal matrices
+therefore list the longest job first, by its duration in a hosted run
+(`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py`
+checks the order), and set `max-parallel: 20`, the runner limit. The intended
+effect is that long jobs start first. A model of the durations of main run 48467437493 on 20 runners gives
+about 10.8 h against 11.7 h for an arbitrary order; the first run with these
+settings measures the real start order and wall time.
+After a run that changes a job's duration, record the new figures in
+that file and reorder the matrix.
+
+A job runs one random-start sweep with a fixed allocation, shared by the build
+configurations of its programs, so the grouping of programs into jobs and the
+settings the workflow gives a job change how many samples each program gets.
+`tests/fixtures/ci_startup_samples.json` holds, for main at commit 031f7b698,
+the samples per build of every program of the ordinary and the toggle coverage
+matrix, and lists the programs that intentionally have no sweep.
+`tests/test_ci_job_order.py` plans the sweep of every job from the workflow's own
+step environment and fails when a program is missing from the fixture, loses
+its sweep, or plans fewer samples than its floor. `python3
+tests/test_ci_job_order.py` adds new programs to the fixture; it refuses to
+lower or drop a floor unless given `--allow-reduction`.
 
 The standalone legality sweep compares the decoder and the dispatch
 legality module (`vec_arith_legality`) with the installed Spike instruction

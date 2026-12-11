@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sector_bmc_value_stride]": {
+    "seconds": 83,
+    "source": "local-vector-sectors",
+    "previous_measurements": [
+      {
+        "seconds": 83,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 62.53,
+        "source": "local-vector-sectors"
+      }
+    ]
+  }
+}

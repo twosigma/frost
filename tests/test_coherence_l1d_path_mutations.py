@@ -43,13 +43,14 @@ REQUEST_KIND = (
     "else if (i_read_valid) path_req_q <= i_read_kind == ReadLoad;",
     "else if (i_read_valid) path_req_q <= 1'b1;",
 )
-# While a non-read lookup waits, the response port also delivers, and so
-# frees, the slot of the hit-path request kept through that wait, which nothing
-# has answered.
+# While a non-read lookup refuses a hit-path request, the response port also
+# delivers, and so frees, its unanswered slot. No new read replaces the
+# retained request.
 RESPONSE_FREE = (
     "      if (rd_ready_q[3'(rd_response_rr_q+3'(index))]) begin",
     "      if (rd_ready_q[3'(rd_response_rr_q+3'(index))] ||\n"
-    "          (path_req_q && path_id_q == 3'(rd_response_rr_q+3'(index)) &&\n"
+    "          (path_offer && !path_ready && !i_read_valid &&\n"
+    "           path_id_q == 3'(rd_response_rr_q+3'(index)) &&\n"
     "           phase_q == LookupWait && operation_q != ReadOp)) begin",
 )
 
