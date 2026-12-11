@@ -186,6 +186,28 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     )
 
 
+def test_frontend_run_skips_heads_that_predate_the_shard_planner() -> None:
+    """Only a head commit without the planner skips; everything else still runs."""
+    execution = yaml.safe_load(
+        (ROOT / ".github/workflows/yosys-equivalence-run.yml").read_text()
+    )
+    jobs = execution["jobs"]
+    probe = jobs["supported"]
+    checkout = next(s for s in probe["steps"] if "checkout" in s.get("uses", ""))
+    assert "head_sha" in checkout["with"]["ref"]
+    assert checkout["with"]["sparse-checkout"] == "tests/yosys_equivalence_shards.py"
+    script = next(s for s in probe["steps"] if s.get("id") == "planner")["run"]
+    assert "tests/yosys_equivalence_shards.py" in script
+    assert "supported=false" in script and "exit 1" not in script
+    assert probe["outputs"]["supported"] == "${{ steps.planner.outputs.supported }}"
+    assert jobs["image"]["needs"] == "supported"
+    assert "needs.supported.outputs.supported == 'true'" in jobs["image"]["if"]
+    # Every later job depends on the image, so a skipped probe skips them and
+    # the passing-commit marker is not written for the unproven commit.
+    assert jobs["prepare"]["needs"] == "image"
+    assert "needs.prepare.result == 'success'" in jobs["record"]["if"]
+
+
 def _ci_job(name: str) -> dict[str, Any]:
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     job: dict[str, Any] = ci["jobs"][name]

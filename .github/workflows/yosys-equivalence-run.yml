@@ -25,10 +25,45 @@ permissions:
   contents: read
 
 jobs:
-  image:
-    name: Build frontend comparison image
+  supported:
+    name: Check the head commit has the shard planner
     if: >-
       ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      supported: ${{ steps.planner.outputs.supported }}
+    steps:
+      # A CI run that started before the sharded workflow landed finishes
+      # under the new workflow files, but its commit has no shard planner
+      # and prepares a differently shaped proof matrix. Skip only that case;
+      # every commit that has the planner runs in full.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          sparse-checkout: tests/yosys_equivalence_shards.py
+          sparse-checkout-cone-mode: false
+      - name: Look for the shard planner
+        id: planner
+        run: |
+          if [ -f tests/yosys_equivalence_shards.py ]; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Commit ${GITHUB_SHA_UNDER_TEST} predates the sharded frontend equivalence planner; its proofs are skipped and the next main run covers it."
+          fi
+        env:
+          GITHUB_SHA_UNDER_TEST: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+  image:
+    name: Build frontend comparison image
+    needs: supported
+    if: >-
+      ${{ needs.supported.outputs.supported == 'true' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') &&
       (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.event != 'pull_request')) }}

@@ -2873,7 +2873,10 @@ Proof-step timings from runs 48473471898 and 48620883036 exclude image download
 and checkout. Matching five-module selections use the mean step time,
 distributed by recorded per-module durations; changed selections use their own
 receipts. New, unmeasured variants stay in the plan and run serially with the
-full per-comparison time estimate. A historical memory sample is complete only
+full per-comparison time estimate; when a selection holds so many of them that
+128 shards would exceed a job's time budget, the plan adds shards, up to the
+256-job matrix limit, instead of failing. Changes to the planner or its
+fixtures select a complete pass. A historical memory sample is complete only
 when every logged tool exit includes its peak. Timed-out or killed stages
 without a peak make the whole comparison serial until a complete local
 process-tree measurement covers it; its observed elapsed time still guides packing.
