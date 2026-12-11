@@ -192,6 +192,14 @@ riscv-torture suite checks them against Spike.
 | `directed_traps`, `mops` | Run in CI |
 | `directed_atomics`, `compressed` | Run from the command line only |
 
+The CSR review regressions use cocotb's `expect_error` with a separate exception
+for each known failure. Setup errors, other assertions and unexpected passes
+fail the run. To run just these cases, use
+`./scripts/frost.py cocotb directed_traps --testcase 'test_csr.*'` for the two
+WFI cases, the `mideleg` write followed by LR.D and MRET, and interrupt
+priority after MTIP withdrawal. The profiling check runs with
+`./scripts/frost.py cocotb perf_csr_half --testcase test_csrrev_l1_profiling_misa_x`.
+
 | Component | Role |
 |-----------|------|
 | `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |

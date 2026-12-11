@@ -7260,8 +7260,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_csr_half",
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
-            "Performance CSR half reads, HPM selection and inhibition, Sscofpmf "
-            "overflow/filtering, SRET attribution and privilege masks"
+            "Performance CSR half reads and misa.X, HPM selection and inhibition, "
+            "Sscofpmf overflow/filtering, SRET attribution and privilege masks"
         ),
     ),
     "ooo_pipeline_control": CocotbRunConfig(
@@ -7473,7 +7473,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_DISPATCH_DONE_REPAIR=1",
         ),
     ),
-    # Directed machine-mode trap/interrupt tests on the cpu_tb harness, which
+    # Directed trap and interrupt tests on the cpu_tb harness, which
     # feeds one instruction per ready cycle into the cpu_ooo core. Pytest
     # collects this entry so CI notices when the cpu_tb harness breaks.
     # Filter to a single function with --testcase when running by hand.
@@ -7481,7 +7481,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_directed_traps",
         hdl_toplevel_module="cpu_tb",
         description=(
-            "Precise trap and interrupt entry, WFI resume, and MRET in cpu_tb"
+            "Precise trap entry, interrupt priority, WFI wake and resume, "
+            "delegation changes and MRET in cpu_tb"
         ),
     ),
     # CLI-only cpu_tb suites wait on commit events through DUTInterface.

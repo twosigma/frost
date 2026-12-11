@@ -23,7 +23,7 @@ Usage: ``./scripts/frost.py cocotb directed_traps``.
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, FallingEdge
+from cocotb.triggers import ClockCycles, RisingEdge, FallingEdge
 from typing import Any
 
 from config import MASK32, PIPELINE_DEPTH
@@ -871,6 +871,9 @@ S_VECTOR = 0x3000
 EXC_ILLEGAL_INSTR = 2
 INT_MACHINE_TIMER = (1 << 63) | 7
 INT_SUPERVISOR_TIMER = (1 << 63) | 5
+INT_SUPERVISOR_SOFTWARE = (1 << 63) | 1
+SERIAL_WFI_WAIT = 4  # riscv_pkg::serial_state_e
+MTIP = 0b010  # interrupt_t = {meip, mtip, msip}
 CSR_STVEC = 0x105
 CSR_STIMECMP = 0x14D
 CSR_MIDELEG = 0x303
@@ -988,6 +991,257 @@ class WfiBench:
         for _ in range(cycles):
             await FallingEdge(self.clk)
         self.dut.i_interrupts_reg.value = 0b010
+
+
+async def _timer_wfi(dut: Any, *, mie: bool) -> WfiBench:
+    """Return to M at WFI_AT with MTIE set and MIE restored from MPIE."""
+    from encoders.instruction_encode import CSRAddress
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    await bench.write_csr(CSRAddress.MTVEC, 1, M_VECTOR)
+    await bench.write_csr(CSRAddress.MIE, 2, 1 << 7)
+    await bench.enter_wfi((3 << 11) | (int(mie) << 7))
+    assert bench.core.csr_priv.value == 3
+    assert bench.core.csr_mie.value == 1 << 7
+    assert bool(bench.core.csr_mstatus_mie_direct.value) == mie
+    assert not bench.core.interrupt_pending.value
+    return bench
+
+
+class SkippedSecondWfiError(AssertionError):
+    """CSRREV L2 skips and counts the WFI following a stalled WFI."""
+
+
+@cocotb.test(expect_error=SkippedSecondWfiError, timeout_time=10, timeout_unit="us")
+async def test_csrrev_l2_consecutive_wfi(dut: Any) -> None:
+    """A timer waking the first WFI must save the second WFI's PC and count one."""
+    bench = await _timer_wfi(dut, mie=True)
+    await bench.feed(bench.wfi)
+    await bench.feed(bench.addi(8, 8, 1))
+    await bench.feed(bench.nop)
+    await ClockCycles(bench.clk, 12)  # Drain older retire counts before sampling.
+    await FallingEdge(bench.clk)
+    core = bench.core
+    rob = core.u_tomasulo.u_rob
+    assert rob.serial_state.value == SERIAL_WFI_WAIT and rob.head_pc.value == WFI_AT
+    assert rob.head_next_valid.value and rob.head_next_is_wfi.value
+    assert rob.head_next_pc.value == WFI_AT + 4
+    counter = core.csr_file_inst.instret_counter
+    before = int(counter.value)
+    dut.i_interrupts_reg.value = MTIP
+    for _ in range(16):
+        await RisingEdge(bench.clk)
+        cocotb.log.info(
+            f"head={int(rob.head_pc.value):#x} state={int(rob.serial_state.value)} "
+            f"commit={rob.commit_en.value} hold={rob.i_commit_hold.value} "
+            f"seed={core.wfi_resume_seed.value} trap={core.trap_taken.value} "
+            f"resume={int(core.interrupt_resume_pc.value):#x}"
+        )
+        if core.trap_taken.value:
+            break
+    else:
+        raise AssertionError("MTIP never trapped")
+    # Allow the trap's staged retire count to reach minstret before the handler.
+    await ClockCycles(bench.clk, 3)
+    dut.i_interrupts_reg.value = 0
+    mepc, cause, _, _ = bench.entries[0]
+    delta = int(counter.value) - before
+    cocotb.log.info(
+        f"mcause={cause:#x} mepc={mepc:#x} minstret={before}->{before + delta}"
+    )
+    assert cause == INT_MACHINE_TIMER
+    if (mepc, delta) == (WFI_AT + 8, 2):
+        raise SkippedSecondWfiError("CSRREV L2 skipped and counted the second WFI")
+    assert (mepc, delta) == (WFI_AT + 4, 1)
+
+
+class LostWfiWakeError(AssertionError):
+    """CSRREV L3 loses a locally enabled timer wake during branch recovery."""
+
+
+@cocotb.test(expect_error=LostWfiWakeError, timeout_time=10, timeout_unit="us")
+async def test_csrrev_l3_wfi_branch_recovery(dut: Any) -> None:
+    """A single MTIP sample must wake WFI even if a younger BEQ recovers."""
+    from encoders.op_tables import BRANCHES
+
+    bench = await _timer_wfi(dut, mie=False)
+    core = bench.core
+    rob = core.u_tomasulo.u_rob
+    await bench.feed(BRANCHES["beq"](0, 0, 8))
+    await bench.feed(bench.nop)
+    for _ in range(32):
+        await FallingEdge(bench.clk)
+        if rob.i_early_recovery_en.value:
+            break
+    else:
+        raise AssertionError("BEQ never started early recovery")
+    assert core.early_mispredict_pc.value == WFI_AT + 4
+    assert rob.serial_state.value == SERIAL_WFI_WAIT and rob.head_pc.value == WFI_AT
+    # With mtimecmp=UINT64_MAX the registered compare is high for one tick at wrap.
+    dut.i_interrupts_reg.value = MTIP
+    for cycle in range(32):
+        await RisingEdge(bench.clk)
+        if cycle < 4:
+            cocotb.log.info(
+                f"head={int(rob.head_pc.value):#x} state={int(rob.serial_state.value)} "
+                f"wake={rob.i_interrupt_pending.value} recovery={rob.i_early_recovery_en.value} "
+                f"flush={rob.i_flush_en.value} commit={rob.commit_en.value}"
+            )
+        assert bool(rob.i_interrupt_pending.value) == (cycle == 0)
+        assert not core.trap_taken.value
+        if rob.commit_en.value:
+            assert rob.head_pc.value == WFI_AT
+            return
+        if cycle == 0:
+            await FallingEdge(bench.clk)
+            dut.i_interrupts_reg.value = 0
+
+    # Check that this same WFI is waiting only for another wake.
+    assert rob.serial_state.value == SERIAL_WFI_WAIT and rob.head_pc.value == WFI_AT
+    await FallingEdge(bench.clk)
+    dut.i_interrupts_reg.value = MTIP
+    await RisingEdge(bench.clk)
+    assert rob.commit_en.value and rob.head_pc.value == WFI_AT
+    cocotb.log.info(f"second MTIP after 32 cycles releases WFI at {WFI_AT:#x}")
+    await FallingEdge(bench.clk)
+    dut.i_interrupts_reg.value = 0
+    raise LostWfiWakeError("CSRREV L3 required a second wake after BEQ recovery")
+
+
+class MidelegLrError(AssertionError):
+    """CSR2STATUS L1 allows LR and MRET to overtake an unmasked SSI."""
+
+
+@cocotb.test(expect_error=MidelegLrError, timeout_time=10, timeout_unit="us")
+async def test_csr2status_l1_mideleg_lr_mret(dut: Any) -> None:
+    """Clearing mideleg.SSI must trap to M before the following LR.D."""
+    from encoders.instruction_encode import CSRAddress
+    from encoders.op_tables import CSRS, JUMPS
+    from models.memory_model import poke_dut_memory_dword
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    core = bench.core
+    csr = core.csr_file_inst
+    trap = core.trap_unit_inst
+    target = 0x2000
+    poke_dut_memory_dword(dut, 0x400, 42)
+    await bench.feed(bench.addi(11, 0, 0x400))
+    await bench.feed(bench.addi(10, 0, 1))
+    await bench.write_csr(CSRAddress.MTVEC, 1, M_VECTOR)
+    await bench.write_csr(CSRAddress.MEPC, 2, target)
+    await bench.write_csr(CSR_MIDELEG, 3, 2)
+    await bench.write_csr(CSRAddress.MIE, 4, 2)
+    await bench.write_csr(CSRAddress.MIP, 5, 2)
+    await bench.write_csr(CSRAddress.MSTATUS, 6, 0x1808)  # MPP=M, MIE=1, MPIE=0
+    await ClockCycles(bench.clk, 12)  # Let the mstatus flush complete.
+    assert csr.mideleg.value == csr.mie.value == csr.mip.value == 2
+    assert int(csr.mstatus.value) & 0x1888 == 0x1808
+    assert bench.dut_if.read_register(10) == 1
+    await bench.feed(CSRS["csrrci"](0, CSR_MIDELEG, 2))
+    lr_pc = int(dut.o_pc.value) + 4
+    await bench.feed(0x1005B52F)  # lr.d a0, (a1)
+    assert dut.o_pc.value == lr_pc
+    await bench.feed(bench.mret)
+    assert dut.o_pc.value == lr_pc + 4
+    returned = False
+    for _ in range(40):
+        await FallingEdge(bench.clk)
+        bench.dut_if.instruction = (
+            JUMPS["jal"](0, 0) if dut.o_pc.value == target else bench.nop
+        )
+        if trap.o_mret_taken.value:
+            assert trap.o_trap_target.value == target
+            returned = True
+        if trap.ssip_m_enabled.value and core.head_valid.value:
+            cocotb.log.info(
+                f"SSI enabled for M head={int(core.rob_trap_pc.value):#x} "
+                f"armed={trap.m_take_armed_q.value} shield={trap.i_amo_at_head.value} "
+                f"commit={core.rob_commit_valid_raw.value} mret={trap.o_mret_taken.value} "
+                f"trap={trap.o_trap_taken.value}"
+            )
+        if bench.entries or (
+            core.dbg_commit_valid.value and core.dbg_commit_pc.value == target
+        ):
+            break
+    else:
+        raise AssertionError("neither trap entry nor retirement at the MRET target")
+    a0 = bench.dut_if.read_register(10)
+    cocotb.log.info(
+        f"lr_pc={lr_pc:#x} a0={a0} returned={returned} MIE={csr.mstatus_mie.value} "
+        f"mideleg={int(csr.mideleg.value):#x} mip={int(csr.mip.value):#x} entries={bench.entries}"
+    )
+    assert csr.mideleg.value == 0 and csr.mip.value == 2
+    if a0 == 42 and returned and not bench.takes and not csr.mstatus_mie.value:
+        raise MidelegLrError("CSR2STATUS L1 let LR.D retire and MRET mask SSI")
+    assert bench.entries and bench.entries[0][:2] == (lr_pc, INT_SUPERVISOR_SOFTWARE)
+    assert a0 == 1 and not returned
+
+
+class SupervisorFirstError(AssertionError):
+    """CSR2STATUS L2 lets S precede a continuously eligible M interrupt."""
+
+
+@cocotb.test(expect_error=SupervisorFirstError, timeout_time=10, timeout_unit="us")
+async def test_csr2status_l2_withdrawn_mtip(dut: Any) -> None:
+    """Dropping MTIP after MRET must leave M-target SEI ahead of delegated SSI."""
+    from encoders.instruction_encode import CSRAddress
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    core = bench.core
+    csr = core.csr_file_inst
+    trap = core.trap_unit_inst
+    target = 0x2000
+    await bench.write_csr(CSRAddress.MTVEC, 1, M_VECTOR)
+    await bench.write_csr(CSR_STVEC, 2, S_VECTOR)
+    await bench.write_csr(CSRAddress.MEPC, 3, target)
+    await bench.write_csr(CSR_MIDELEG, 4, 2)
+    await bench.write_csr(CSRAddress.MIE, 5, 0x282)
+    await bench.write_csr(CSRAddress.MIP, 6, 0x202)
+    # MPP=U, MIE=SIE=0 at reset. Both targets become eligible in U.
+    dut.i_interrupts_reg.value = MTIP
+    await bench.feed(bench.mret)
+    bench.dut_if.instruction = bench.nop
+    for _ in range(32):
+        await FallingEdge(bench.clk)
+        if trap.o_mret_taken.value:
+            assert csr.mip.value == csr.mie.value == 0x282 and csr.mideleg.value == 2
+            cocotb.log.info(
+                f"MRET to U at {int(trap.o_trap_target.value):#x}, mip=0x282"
+            )
+        if trap.m_take_armed_q.value and trap.s_take_armed_q.value:
+            break
+    else:
+        raise AssertionError("M and S never armed together")
+    assert core.csr_priv.value == 0 and not bench.takes
+    assert trap.m_int_cause.value == INT_MACHINE_TIMER
+    assert (
+        trap.mtip_enabled.value
+        and trap.seip_m_enabled.value
+        and trap.ssip_s_enabled.value
+    )
+    dut.i_interrupts_reg.value = 0
+    await RisingEdge(bench.clk)
+    assert csr.mip.value == 0x202 and trap.seip_m_enabled.value
+    cocotb.log.info(
+        f"mip=0x282->0x202 M_sel={int(trap.m_int_sel.value):#x} "
+        f"live={int(trap.m_int_sel_comb.value):#x} eligible={trap.m_int_eligible.value} "
+        f"save_m={trap.o_trap_save_m.value} save_s={trap.o_trap_save_s.value} "
+        f"target={int(trap.o_trap_target.value):#x}"
+    )
+    await ClockCycles(bench.clk, 8)
+    assert bench.entries
+    mepc, mcause, sepc, scause = bench.entries[0]
+    cocotb.log.info(
+        f"first entry mepc={mepc:#x} mcause={mcause:#x} sepc={sepc:#x} scause={scause:#x}"
+    )
+    _, to_s = bench.takes[0]
+    if to_s and (sepc, scause) == (target, INT_SUPERVISOR_SOFTWARE):
+        raise SupervisorFirstError("CSR2STATUS L2 took SSI in S with SEI pending for M")
+    assert not to_s and mepc == target
+    assert mcause in (INT_MACHINE_TIMER, (1 << 63) | 9)
 
 
 @cocotb.test()
