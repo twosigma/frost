@@ -336,7 +336,9 @@ module coherence_snapshot_formal #(
       .HOME_COMPLETIONS(4),
       .HOME_RESULTS(2),
       .HOME_FILLS(1),
-      .HOME_PREFETCH_SLOTS(0)
+      .HOME_PREFETCH_SLOTS(0),
+      // The reduced home runs without the hart's completion reserve.
+      .HART_COMPLETION_RESERVE(1'b0)
   ) cluster (
       .i_clk(i_clk),
       .i_rst(rst),

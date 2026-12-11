@@ -5384,6 +5384,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Store and three seated DMA readers with eight L1D endpoints and four home fills",
     ),
+    "coherence_cluster_completion_reserve": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=8",
+            "-GHOME_FILLS=4",
+            "-GHOME_CACHE_BYTES=2048",
+            "-GHOME_COMPLETIONS=10",
+            "-GHOME_PREFETCH_SLOTS=0",
+            "-GHOME_RESULTS=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_cluster_completion_reserve",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Head store admission past seven DMA readers of three borrowed stores, "
+        "with the fewest home completions the hart's completion reserve allows",
+    ),
     "coherence_cluster_stress_direct_mapped": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",

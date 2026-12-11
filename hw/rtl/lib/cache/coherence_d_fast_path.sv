@@ -46,10 +46,38 @@
 //   - The home loads write data and byte masks one cycle after a header
 //     (D_DATA_LATE), from mask_late_q and wdata_late_q, the presented
 //     request's: the held selection's while one is held, else the hart's.
+//   - With OTHER_COMPLETIONS nonzero, an offer whose request would take one
+//     of the home's demand completions (a line client's, DMA's, or a
+//     prefetch's without a prefetch partition) reaches the arbiter only
+//     while fewer than OTHER_COMPLETIONS such requests are live: from their
+//     admission to the home's U handshake, the edge on which their
+//     completions free. The composition sets it to the demand completions
+//     less one for each identity of the hart's demand link. The home's
+//     duplicate check keeps each identity in one completion at most, so a
+//     hart demand presented to the home finds a free completion, and so
+//     does a held selection of the other sources: it was made below the
+//     limit, and no admission can raise the count while it is held. Neither
+//     waits at the home's D port, so requests ordered behind a younger store
+//     cannot keep the head store out of the home. While the count is full,
+//     one source whose offer would be counted claims the next room, in
+//     rotation among such sources, and until it is admitted no other counted
+//     offer reaches the arbiter. A waiting source therefore claims after at
+//     most OTHERS - 1 claims of the others, one admission each, and in each
+//     stretch while its offer is shown, before and between them, the
+//     rotation passes each other source once at most: at most
+//     OTHERS * OTHERS - 1 of their counted admissions pass it, however the
+//     hart's admissions move the rotation.
 module coherence_d_fast_path #(
     parameter int unsigned ADDR_WIDTH = 32,
     // The registered sources besides the hart.
     parameter int unsigned OTHERS = 1,
+    // The most demand completions that the other sources' requests may hold
+    // at once (see above); zero leaves their offers ungated.
+    parameter int unsigned OTHER_COMPLETIONS = 0,
+    // Prefetch requests (source 3) take completions of the home's own
+    // prefetch partition (coherence_home PREFETCH_SLOTS nonzero), so
+    // OTHER_COMPLETIONS neither counts nor gates them.
+    parameter bit PREFETCH_PARTITION = 1'b1,
     localparam int unsigned Width = ADDR_WIDTH + 312
 ) (
     input logic i_clk,
@@ -75,7 +103,11 @@ module coherence_d_fast_path #(
     // The home's fast port: the hart's header.
     output logic o_fast_valid,
     input logic i_fast_ready,
-    output logic [Width-1:0] o_fast_d
+    output logic [Width-1:0] o_fast_d,
+    // The home's U handshake and its identity: the completion holding that
+    // identity frees on this edge (read for OTHER_COMPLETIONS).
+    input logic i_u_taken,
+    input logic [coherence_pkg::QBits-1:0] i_u_q
 );
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
@@ -99,7 +131,7 @@ module coherence_d_fast_path #(
   // The held selection, one-hot with the hart on port 0, and the rotation:
   // later_q[port] holds port >= the port after the last accepted selection.
   logic [Ports-1:0] held_ports_q, later_q, next_held;
-  logic [OTHERS-1:0] others_later_first, others_first, others_pick;
+  logic [OTHERS-1:0] others_valid, others_later_first, others_first, others_pick;
   logic [Width-1:0] payload_q, others_payload;
   // Registered copies of the held selection's existence: [0] steers the
   // hart's offer, the D valid and the payload enable, [1] the mask and low
@@ -125,10 +157,10 @@ module coherence_d_fast_path #(
     later_seen = 1'b0;
     seen = 1'b0;
     for (int other = 0; other < int'(OTHERS); other++) begin
-      others_later_first[other] = i_valid[other] && later_q[other+1] && !later_seen;
-      others_first[other] = i_valid[other] && !seen;
-      later_seen |= i_valid[other] && later_q[other+1];
-      seen |= i_valid[other];
+      others_later_first[other] = others_valid[other] && later_q[other+1] && !later_seen;
+      others_first[other] = others_valid[other] && !seen;
+      later_seen |= others_valid[other] && later_q[other+1];
+      seen |= others_valid[other];
     end
     others_later = later_seen;
   end
@@ -185,6 +217,113 @@ module coherence_d_fast_path #(
     d_out.wdata = wdata_late_q;
   end
   assign o_d = d_out;
+  // A request that takes one of the home's demand completions outside the
+  // hart's demand link: a hart line client's (class 3 below CmoId), DMA's,
+  // or a prefetch's without a prefetch partition.
+  function automatic logic takes_demand(input coherence_pkg::q_t q);
+    takes_demand = q.src == 2'd2 || (q.src == 2'd3 && !PREFETCH_PARTITION) ||
+        (q.src <= 2'd1 && q.port_class == 2'd3 && int'(q.id) < coherence_pkg::HartLineIds);
+  endfunction
+  if (OTHER_COMPLETIONS != 0) begin : gen_reserve
+    localparam int unsigned CountBits = $clog2(OTHER_COMPLETIONS + 1);
+    // The other sources' live requests that hold demand completions, and
+    // whether another may be admitted.
+    logic [CountBits-1:0] others_live_q;
+    logic room_q;
+    // While the count is full, one source whose offer would be counted
+    // claims the next room, in rotation among such sources (claim_later_q
+    // as later_q): until it is admitted, no other counted offer reaches the
+    // arbiter. Otherwise a source the rotation favours could take every
+    // completion freed and keep another counted offer waiting indefinitely.
+    // open_q registers which counted offers may reach the arbiter.
+    logic claimed_q;
+    logic [OTHERS-1:0] counted, claim_pick, claim_q, claim_later_q, open_q;
+    wire other_admit = |o_ready && takes_demand(held_d.q);
+    wire other_free = i_u_taken && takes_demand(coherence_pkg::q_t'(i_u_q));
+    wire [CountBits-1:0] others_live_next =
+        others_live_q + CountBits'(other_admit) - CountBits'(other_free);
+    wire room_next = others_live_next < CountBits'(OTHER_COMPLETIONS);
+    wire take_claim = !claimed_q && !room_q && |counted;
+    wire claimed_next = claimed_q ? !(|(o_ready & claim_q)) : take_claim;
+    always_comb begin : claim_first
+      logic later_seen, seen;
+      logic [OTHERS-1:0] later_first, first;
+      later_seen = 1'b0;
+      seen = 1'b0;
+      for (int other = 0; other < int'(OTHERS); other++) begin
+        later_first[other] = counted[other] && claim_later_q[other] && !later_seen;
+        first[other] = counted[other] && !seen;
+        later_seen |= counted[other] && claim_later_q[other];
+        seen |= counted[other];
+      end
+      claim_pick = later_seen ? later_first : first;
+    end
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        others_live_q <= '0;
+        room_q <= 1'b1;
+        claimed_q <= 1'b0;
+        claim_q <= '0;
+        claim_later_q <= '1;
+        open_q <= '1;
+      end else begin
+        others_live_q <= others_live_next;
+        room_q <= room_next;
+        claimed_q <= claimed_next;
+        if (take_claim) begin
+          claim_q <= claim_pick;
+          for (int other = 0; other < int'(OTHERS); other++)
+          claim_later_q[other] <= claim_pick[OTHERS-1] ||
+              (|(claim_pick & ((OTHERS'(1) << other) - OTHERS'(1))));
+        end
+        open_q <= {OTHERS{room_next}} &
+            (take_claim ? claim_pick : claimed_next ? claim_q : '1);
+      end
+    end
+    // A prefetch offer with a partition of its own passes; every other offer
+    // waits for room, and while a claim is held, for its turn. The gate
+    // closes only on an admission edge, which ends the held selection, so a
+    // held source's offer stays visible.
+    for (genvar other = 0; other < int'(OTHERS); other++) begin : gen_offer
+      coh_d_t offer;
+      assign offer = coh_d_t'(i_payload[other]);
+      assign counted[other] = i_valid[other] && takes_demand(offer.q);
+      assign others_valid[other] = i_valid[other] &&
+          (open_q[other] || (PREFETCH_PARTITION && offer.q.src == 2'd3));
+    end
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst) begin
+        assert (int'(others_live_q) <= int'(OTHER_COMPLETIONS));
+        assert (room_q == (others_live_q < CountBits'(OTHER_COMPLETIONS)));
+        // The gate opens with room, to every counted offer, or while a claim
+        // is held, to the claimant's alone.
+        if (claimed_q) begin
+          assert ($onehot(claim_q));
+          assert (open_q == ({OTHERS{room_q}} & claim_q));
+`ifdef FORMAL
+          // The claimant still offers: each source holds its offer until its
+          // ready. A stopped link may drop an offer after a fatal error, so
+          // simulation leaves this to the proof's sources.
+          assert (|(claim_q & counted));
+`endif
+        end else assert (open_q == {OTHERS{room_q}});
+        // A held selection that takes a demand completion was made below
+        // the limit, so one is free for it.
+        if (held_q[0] && !held_ports_q[0] && takes_demand(held_d.q)) assert (room_q);
+        // Every admitted request of the other sources is counted or a
+        // partitioned prefetch, and no hart demand is counted.
+        if (|o_ready)
+          assert (takes_demand(held_d.q) || (PREFETCH_PARTITION && held_d.q.src == 2'd3));
+        if ((o_fast_valid && i_fast_ready) || (held_ports_q[0] && i_d_ready))
+          assert (!takes_demand(hart_d.q));
+        // The home frees only completions it holds.
+        if (other_free) assert (others_live_q != 0);
+      end
+`endif
+  end else begin : gen_no_reserve
+    assign others_valid = i_valid;
+  end
   if (OTHERS < 1) begin : gen_invalid
     initial $fatal(1, "coherence_d_fast_path: invalid parameters");
   end
@@ -199,7 +338,7 @@ module coherence_d_fast_path #(
     logic later_seen, seen;
     later_seen = 1'b0;
     seen = 1'b0;
-    f_offers = {i_valid, hart_offers};
+    f_offers = {others_valid, hart_offers};
     for (int port = 0; port < int'(Ports); port++) begin
       f_later_first[port] = f_offers[port] && later_q[port] && !later_seen;
       f_first[port] = f_offers[port] && !seen;

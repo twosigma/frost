@@ -438,6 +438,7 @@ FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stres
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_2
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_4
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_8
+./scripts/frost.py cocotb coherence_cluster_completion_reserve
 ./scripts/frost.py cocotb coherence_cluster --testcase stores_combine_behind_a_held_grant
 ```
 
@@ -454,7 +455,13 @@ The directed fill cases hold younger store grants and seat DMA readers in their
 fills: one younger fill with three L1D endpoints (two or four home fills) and
 three borrowed fills with eight L1D endpoints and four home fills. The head
 store takes the remaining fill, every store drains, and the seated readers
-observe the younger stores' data. The cluster combining case holds
+observe the younger stores' data. The completion reserve case gives the home
+the fewest completions the harness allows with eight L1D endpoints: ten, one
+more than the identities of the hart's demand link. Three younger stores take
+borrowed endpoints and seven DMA readers of their sectors compete for the
+remaining completions while the head store waits for endpoint 0. The head
+store enters the home while readers still wait, and every store and reader
+drains. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
 

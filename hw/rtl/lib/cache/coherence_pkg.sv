@@ -120,9 +120,9 @@ package coherence_pkg;
     home_count = coherence_pkg::put_base(harts, fills) + 2 * harts;
   endfunction
   // Nonzero endpoints the L1D can lend to lookahead stores (its
-  // MaxBorrowedStores). Each borrowed store can hold a home fill and, once
-  // granted, a home completion until the head store finishes, so the home
-  // needs at least 1 + borrowed_store_limit(misses) of each.
+  // MaxBorrowedStores). Each borrowed store can hold a home fill until the
+  // head store finishes, so the home needs at least 1 + this many fills.
+  // Completions are kept for the hart's link instead (coherence_d_fast_path).
   function automatic integer borrowed_store_limit(input integer misses);
     borrowed_store_limit = misses >= 5 ? 3 : misses == 4 ? 2 : misses == 3 ? 1 : 0;
   endfunction

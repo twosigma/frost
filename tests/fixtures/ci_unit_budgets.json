@@ -81,6 +81,7 @@
     "coherence_cluster_fill_cycle_2": 87,
     "coherence_cluster_fill_cycle_4": 5,
     "coherence_cluster_fill_cycle_8": 120,
+    "coherence_cluster_completion_reserve": 120,
     "coherence_cluster_misses": 19,
     "coherence_cluster_misses_link1": 19,
     "coherence_cluster_stream": 136,
@@ -670,7 +671,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8772,
+    "Unit Tests A": 8852,
     "Unit Tests B": 9812,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,

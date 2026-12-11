@@ -145,9 +145,8 @@ module coherence_grant_routes_formal #(
       .L1D_WAYS(1),
       .HOME_CACHE_BYTES(512),
       .HOME_WAYS(1),
-      // Eight endpoints lend up to three lookahead stores; each granted one
-      // keeps a home completion until the head store completes, so the home
-      // needs four completions as well as four fills.
+      // Four completions keep the model small, below the ten that the hart's
+      // completion reserve needs with eight endpoints, so the reserve is off.
       .HOME_COMPLETIONS(4),
       .HOME_RESULTS(1),
       // Eight endpoints lend up to three lookahead stores, each of which can
@@ -155,6 +154,7 @@ module coherence_grant_routes_formal #(
       // 1 + coherence_pkg::borrowed_store_limit(8) = 4 fills.
       .HOME_FILLS(4),
       .HOME_PREFETCH_SLOTS(0),
+      .HART_COMPLETION_RESERVE(1'b0),
       .L1D_STREAM_PREFETCH(1),
       .L1D_FULL_LINE(1),
       .LINK_STAGES(0)

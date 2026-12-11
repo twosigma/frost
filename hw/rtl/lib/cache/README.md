@@ -398,7 +398,7 @@ loads keep taking the pick; `p_store_read_service_bound` resets its
 store-selection counter whenever `read_service_waiting` drops and
 `p_store_yields_read` narrows the same way, so the standalone L1D service bound
 is weaker than without hit-path hiding. At the system level the hiding is
-bounded: the store buffer holds four records, and a miss at the ROB head stops
+bounded: the store buffer holds eight records, and a miss at the ROB head stops
 retirement, so no new stores arrive, and new loads stop once the load queue
 fills. Eligible demand load grants share that
 turn. A speculative grant that answers an attached demand load clears the turn
@@ -471,8 +471,24 @@ fill for the head store and one for each endpoint that can be lent to a store,
 `1 + coherence_pkg::borrowed_store_limit(L1D_NUM_MSHR)` in all (two with three
 L1D endpoints, three with four, four with five or more), and reject fewer. A
 granted borrowed acquisition also keeps its home completion until the head
-store completes, so the cluster test harness also rejects a reduced home with
-fewer completions; the full-size home has 24.
+store completes, and so does every request ordered behind it, such as a DMA
+read of the same block, so no count of borrowed stores bounds the completions
+they hold. Instead each identity of the hart's demand link keeps one of the
+home's demand completions: the D fast path admits the line client's and DMA's
+requests only while they hold fewer than the rest (`coherence_d_fast_path`
+`OTHER_COMPLETIONS`). The home's duplicate check holds each identity in one
+completion at most, so a hart demand, the head store's among them, finds a
+free completion when it is presented, and so does a held selection of the
+other sources; no request waits at the home's D port for one. While the line
+client and DMA hold all of theirs, one whose offer waits claims the next to
+free, in turn, so neither can keep the other out. The full-size
+home has 24 completions: four for prefetches (one per prefetch identity), 13
+kept for the hart's link (eight L1D, two fetch, two walker and the Zicbom
+requester) and seven shared by the line client and DMA. The cluster test
+harness keeps one for each L1D endpoint and its Zicbom requester and rejects a
+home that leaves none for the other sources. The home admits D requests from
+source 0 only, so this covers one hart; a home shared by two harts is outside
+its interface.
 Each endpoint owns its grant and completion metadata through U; a popped queue
 record can be reused independently.
 

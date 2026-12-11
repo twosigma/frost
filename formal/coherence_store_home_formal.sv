@@ -366,6 +366,8 @@ module coherence_store_home_formal #(
       .HOME_RESULTS(WIDE ? 4 : 2),
       .HOME_FILLS(WIDE ? 4 : 2),
       .HOME_PREFETCH_SLOTS(0),
+      // The reduced home runs without the hart's completion reserve.
+      .HART_COMPLETION_RESERVE(1'b0),
       .LINK_STAGES(LINK_STAGES)
   ) cluster (
       .i_clk(i_clk),
