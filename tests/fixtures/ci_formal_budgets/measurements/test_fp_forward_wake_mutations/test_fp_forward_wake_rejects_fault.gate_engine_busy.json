@@ -2,6 +2,8 @@
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[gate_engine_busy]": {
     "seconds": 4.256,
     "source": "local-vector-fp-owner-admission",
+    "memory_peak_bytes": 867409101,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 1.57,

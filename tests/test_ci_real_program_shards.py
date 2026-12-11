@@ -41,6 +41,7 @@ from ci_sim_models import (
 )
 from ci_sim_plan import plan
 from ci_verilator import (
+    HOSTED_SECONDS_FILE,
     REAL_PROGRAM_PARALLEL_FACTOR,
     TOGGLE_BUDGET_FILE,
     UNIT_MEMORY_BUDGET_BYTES,
@@ -716,18 +717,31 @@ def test_program_shards_fit_wall_time_budgets(
                     f"with a {shard.timeout_minutes}min job timeout"
                 )
     assert not failures, "CI real-program budget exceeded:\n" + "\n".join(failures)
-    # Verify ordinary matrix rows are ordered longest-first by parallel planned wall time.
-    unit_planned = json.loads(UNIT_BUDGET_FILE.read_text())["shard_planned_seconds"]
+    # Verify ordinary matrix rows are ordered longest-first by the duration of
+    # the job in a hosted run (tests/fixtures/ci_hosted_job_seconds.json).
+    hosted = json.loads(HOSTED_SECONDS_FILE.read_text())["cocotb"]
     ordered_walls = []
     for row in job_matrix(coverage_only=False)["include"]:
         name = row["shard"]["name"]
         tier = row["mem_config"]
-        if name.startswith("Unit Tests"):
-            ordered_walls.append(unit_planned[name])
-        else:
-            short = name.removeprefix(SHARD_TITLE_PREFIX).removesuffix(")")
-            ordered_walls.append(budgets["shard_planned_seconds"][tier][short])
+        short = name.removeprefix(SHARD_TITLE_PREFIX).removesuffix(")")
+        assert short in hosted[tier], (
+            f"{tier} / {short}: add the job's hosted duration to "
+            "tests/fixtures/ci_hosted_job_seconds.json"
+        )
+        ordered_walls.append(hosted[tier][short])
     assert ordered_walls == sorted(ordered_walls, reverse=True), ordered_walls
+    # The fixture lists no job the matrix no longer has.
+    listed = {(tier, name) for tier, names in hosted.items() for name in names}
+    rows = job_matrix(coverage_only=False)["include"]
+    present = {
+        (
+            row["mem_config"],
+            row["shard"]["name"].removeprefix(SHARD_TITLE_PREFIX).removesuffix(")"),
+        )
+        for row in rows
+    }
+    assert listed == present, sorted(listed ^ present)
 
 
 def test_vector_comparison_allowances_cover_measured_runs(

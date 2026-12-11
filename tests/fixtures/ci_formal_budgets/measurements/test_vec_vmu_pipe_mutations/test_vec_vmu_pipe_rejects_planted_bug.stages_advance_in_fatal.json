@@ -2,6 +2,8 @@
   "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[stages_advance_in_fatal]": {
     "seconds": 57.19,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 4757909095,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 57.19,

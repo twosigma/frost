@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[async_fifo_bmc]": {
     "seconds": 49.61,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 750186906,
+    "memory_source": "ci-48579603996"
   }
 }

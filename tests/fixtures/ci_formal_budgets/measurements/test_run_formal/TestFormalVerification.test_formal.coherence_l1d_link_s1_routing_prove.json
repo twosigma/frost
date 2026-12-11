@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_routing_prove]": {
     "seconds": 949,
-    "source": "local-l1d-links"
+    "source": "local-l1d-links",
+    "memory_peak_bytes": 1654005760,
+    "memory_source": "ci-48579603996"
   }
 }

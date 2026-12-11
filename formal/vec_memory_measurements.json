@@ -204,10 +204,16 @@
     {
       "target": "vec_unit_prepare",
       "task": "store_walk_bmc",
-      "seconds": 7914.59,
-      "reference_seconds": 7914.59,
-      "rerun_seconds": 2429.64,
-      "interrupted_attempt_seconds": 7914.59
+      "seconds": 112.1,
+      "reference_seconds": 78.637,
+      "rerun_seconds": 112.1
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_inputs_prove",
+      "seconds": 29.134,
+      "reference_seconds": 29.134,
+      "rerun_seconds": 19.4
     },
     {
       "target": "vec_unit_prepare",

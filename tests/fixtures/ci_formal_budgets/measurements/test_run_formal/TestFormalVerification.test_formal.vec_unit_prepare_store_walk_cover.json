@@ -20,6 +20,14 @@
         "source": "local-vector-forwarding"
       },
       {
+        "seconds": 85.097,
+        "source": "local-store-walk-bindings"
+      },
+      {
+        "seconds": 94.19,
+        "source": "local-store-walk-bindings"
+      },
+      {
         "seconds": 154.0,
         "source": "local-vector-admission"
       },

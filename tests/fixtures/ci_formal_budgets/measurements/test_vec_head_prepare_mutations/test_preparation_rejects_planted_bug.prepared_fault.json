@@ -2,6 +2,8 @@
   "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[prepared_fault]": {
     "seconds": 33.09,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 922963149,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 26.96,

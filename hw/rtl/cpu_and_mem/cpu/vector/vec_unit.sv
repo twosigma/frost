@@ -1897,6 +1897,7 @@ module vec_unit #(
   (* anyseq *) logic f_reply, f_unc_reply, f_walk_reply;
 `ifdef VEC_UNIT_STORE_WALK_PROOF
   localparam bit FStoreWalk = 1'b1;
+  `include "vec_unit_store_walk_inputs.svh"
 `else
   localparam bit FStoreWalk = 1'b0;
 `endif
