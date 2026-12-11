@@ -1417,6 +1417,9 @@ in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store, with a load of a just-stored
 sector and two stores to one sector in the same program.
+A delayed-response test fills both memory contexts and queues a third load.
+A register-disjoint add issues while that load is still waiting. Stores check
+the independent result and the sum from a second add that reads the load.
 An FP divide case holds both memory contexts live across a flush, checks CSR
 pending through the flag pulse, and verifies both the posted store's captured
 bytes and the subsequent FP result. A delayed-response case fills both

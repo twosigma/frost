@@ -224,6 +224,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
+    ("vec_issue_admission", "prove"): 240,
+    ("vec_issue_admission", "cover"): 360,
     ("vec_head_admission", "decode_prove"): 180,
     ("vec_head_admission", "decode_cover"): 180,
     ("vec_head_admission", "overlap_bmc"): 3600,
@@ -2509,6 +2511,11 @@ FORMAL_TARGETS = [
             "vscalar_two_io_bmc",
             "vscalar_two_io_cover",
         ),
+    ),
+    FormalTarget(
+        "vec_issue_admission.sby",
+        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vec_head_admission.sby",
@@ -6064,7 +6071,10 @@ SBY_TASKS = [
     ("bounds_cover_v256", "Ordinary-span bounds cover at VLEN 256."),
     ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
-    ("decode_prove", "Retained ordinary load/store descriptors and scalar operand addresses."),
+    (
+        "decode_prove",
+        "Retained ordinary load/store descriptors and scalar operand addresses.",
+    ),
     ("decode_cover", "Reach both retained ordinary descriptor entries."),
     (
         "overlap_bmc",

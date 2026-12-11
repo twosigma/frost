@@ -811,7 +811,14 @@ module vec_unit #(
   // memory unit's masks after this edge, the command it accepts now
   // included. It equals vmu_hazard whenever the queue holds an instruction.
   logic vmu_hazard_q;
-  assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+  logic waiting_group_clear_q;
+  // The waiting descriptor already has its own register group. A disjoint
+  // group may issue while the older descriptor waits for the memory unit.
+  // A second descriptor or a reserved head keeps the queue in order.
+  logic group_memory_ready;
+  assign group_memory_ready = !vmem_desc_valid_q ||
+      (waiting_group_clear_q && !vmem_tail_valid_q && !head_desc_reserved);
+  assign pop_grp = (count_q != '0) && group_memory_ready && !vmu_hazard_q &&
       !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
   assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && eng_idle;
@@ -900,9 +907,9 @@ module vec_unit #(
   logic [31:0] arith_res_rd, arith_res_wr;
   assign arith_res_wr = eng_wr_mask | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
   assign arith_res_rd = eng_rd_mask | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
-  // Registered copies for memory launch checks. A pop on the previous edge is
-  // not in them yet (arith_pop_d1_q); while a descriptor waits no instruction
-  // pops, so the copies only shrink until it launches.
+  // Memory checks these registered reservations before accepting a command.
+  // Hold acceptance for one cycle after any issue, until the new arithmetic
+  // reservations have reached these registers.
   logic [31:0] arith_res_rd_q, arith_res_wr_q;
   logic arith_pop_d1_q;
   always_ff @(posedge i_clk) begin
@@ -1002,14 +1009,18 @@ module vec_unit #(
   assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
 
   // A prepared cached span may arm while older vector work executes once its
-  // retirement handoff has an unreserved entry and every older arithmetic
-  // instruction has left the queue, so
-  // none can be ordered behind the descriptor while pops wait for it.
+  // retirement handoff has an unreserved entry and all older arithmetic has
+  // issued. The descriptor will recheck the executing instructions' register
+  // reservations before entering the memory unit.
   logic span_admit_q;
+  // The verdict is consumed after this edge. The last queued instruction
+  // may therefore issue on the edge that grants a waiting head its credit.
+  logic viq_empty_after_issue;
+  assign viq_empty_after_issue = (count_q == '0) || ((count_q == 1) && pop);
   always_ff @(posedge i_clk) begin
     if (i_rst) span_admit_q <= 1'b0;
     else
-      span_admit_q <= !vmem_tail_valid_d && !head_desc_reserved && (count_q == '0) &&
+      span_admit_q <= !vmem_tail_valid_d && !head_desc_reserved && viq_empty_after_issue &&
                       !cpush_valid_q && !varith_commit_only && !o_vmu_fatal && !i_fatal_stop;
   end
 
@@ -1593,6 +1604,13 @@ module vec_unit #(
   assign hz_push_cmd = cmd_overlap(
       push_rw_mask, push_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q
   );
+  // Retain the verdict only while neither the queued instruction nor the
+  // descriptor can change. A second queued descriptor keeps priority.
+  always_ff @(posedge i_clk) begin
+    waiting_group_clear_q <= !i_rst && !i_fatal_stop && !o_vmu_fatal &&
+        !(i_flush_all && vmem_desc_run_sector_q) && vmem_desc_valid_q && vmem_desc_free_vmt_q &&
+        !vmu_accept && !vmem_tail_valid_q && count_q != '0 && !pop && !hz_stay_cmd;
+  end
   always_ff @(posedge i_clk) begin
     hz_cmd_q <= !i_rst && vmu_accept &&
         (nh_from_push ? hz_push_cmd : pop ? hz_adv_cmd : hz_stay_cmd);
@@ -1873,6 +1891,55 @@ module vec_unit #(
     end
   end
 `endif
+`endif
+
+`ifdef VEC_UNIT_ISSUE_ADMISSION_PROOF
+  // The queue, its masks and the two descriptor entries are the production
+  // registers. Memory and execution may apply arbitrary backpressure.
+  logic f_issue_past = 1'b0;
+  logic f_disjoint, f_group_ready, f_memory_ready, f_group_wait_q, f_memory_wait_q;
+  assign f_disjoint = (vmem_desc_mask_q & (vmem_desc_is_store_q ? e_wr_mask : e_rw_mask)) == 0;
+  assign f_group_ready = count_q != 0 && !vmem_tail_valid_q && !head_desc_reserved &&
+      !vmu_hazard_q && !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
+  assign f_memory_ready = vmem_desc_valid_q && vmem_desc_free_vmt_q && vmu_ready &&
+      !vmem_desc_run_sector_q && !desc_arith_hazard && !i_fatal_stop && !o_vmu_fatal;
+  always_ff @(posedge i_clk) begin
+    f_issue_past <= 1'b1;
+    assume (i_rst == !f_issue_past);
+    f_group_wait_q <= !i_rst && vmem_desc_valid_q && vmem_desc_free_vmt_q &&
+        !vmem_tail_valid_q && count_q != 0 && !vmu_accept && !pop && f_disjoint;
+    f_memory_wait_q <= !i_rst && f_memory_ready && !vmu_accept;
+    if (f_issue_past && !i_rst) begin
+      if ($past(
+              !i_rst && (i_fatal_stop || o_vmu_fatal ||
+              (i_flush_all && vmem_desc_valid_q && vmem_desc_run_sector_q))
+          )) begin
+        p_cancelled_verdict : assert (!waiting_group_clear_q);
+        c_cancelled_verdict : cover ($past(waiting_group_clear_q) && !waiting_group_clear_q);
+      end
+      p_waiting_group_masks :
+      assert (!waiting_group_clear_q || (vmem_desc_valid_q && vmem_desc_free_vmt_q && f_disjoint));
+      p_waiting_group_order :
+      assert (!(pop_grp && vmem_desc_valid_q) || (vmem_desc_free_vmt_q && f_disjoint &&
+          !vmem_tail_valid_q && !head_desc_reserved && !vmu_hazard_q));
+      p_waiting_group_progress : assert (!(f_group_wait_q && f_group_ready) || pop_grp);
+      p_waiting_memory_progress : assert (!(f_memory_wait_q && f_memory_ready) || vmu_accept);
+      p_empty_on_credit : assert (!span_admit_q || (count_q == 0 && !cpush_valid_q));
+      if ($past(
+              !i_rst && count_q == 1 && pop && !cpush_valid_q && !varith_commit_only &&
+              !vmem_tail_valid_d && !head_desc_reserved && !o_vmu_fatal && !i_fatal_stop
+          )) begin
+        p_final_issue_credit : assert (span_admit_q);
+        c_final_issue_credit : cover (span_admit_q);
+      end
+      c_waiting_load_group :
+      cover (f_group_wait_q && f_group_ready && pop_grp && !vmem_desc_is_store_q && !vmu_accept);
+      c_waiting_store_group :
+      cover (f_group_wait_q && f_group_ready && pop_grp && vmem_desc_is_store_q && !vmu_accept);
+      c_waiting_alias_blocked : cover (f_group_ready && vmem_desc_valid_q && !f_disjoint && !pop);
+      c_waiting_memory_progress : cover (f_memory_wait_q && f_memory_ready && vmu_accept);
+    end
+  end
 `endif
 
 `ifdef VEC_UNIT_PREPARE_PROOF

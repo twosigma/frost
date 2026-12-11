@@ -4726,8 +4726,7 @@ module vec_head_mmu #(
           prepared_resume_q == HM_PARTIAL_ARM || prepared_resume_q == HM_FAULT_ARM ||
           prepared_resume_q == HM_RUN_SEEK);
       p_scalar_base_address :
-      assert (!((state_q == HM_WAIT) || (state_q == HM_DECODE)) ||
-          o_rf_read_addr == dec_rs1);
+      assert (!((state_q == HM_WAIT) || (state_q == HM_DECODE)) || o_rf_read_addr == dec_rs1);
       p_scalar_stride_address :
       assert (!((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ||
           o_rf_read_addr == dec_umop);
@@ -4806,16 +4805,23 @@ module vec_head_mmu #(
         p_cached_admission : assert (state_q == HM_WAIT && wait_q && cached_decode_q);
         p_cached_epoch : assert (prepare_epoch_q == $past(prepare_epoch_q) + 2'd1);
       end
-      if (f_past_valid && !$past(i_rst) && $past(state_q == HM_SPAN2) &&
-          state_q == HM_COMMIT_SETTLE) begin
+      if (f_past_valid && !$past(
+              i_rst
+          ) && $past(
+              state_q == HM_SPAN2
+          ) && state_q == HM_COMMIT_SETTLE) begin
         p_direct_arm_range : assert (seg0_q == full_seg0_d && seg1_q == full_seg1_d);
-        p_direct_arm_credit : assert (o_desc_reserved && shield_q && !preparing_q &&
-            $past(i_sq_committed_empty && (i_vec_idle || i_span_admit)));
+        p_direct_arm_credit :
+        assert (o_desc_reserved && shield_q && !preparing_q && $past(
+            i_sq_committed_empty && (i_vec_idle || i_span_admit)
+        ));
       end
-      p_checked_completion_shield : assert (!(checked_span_q && o_cdb_done) ||
-          (shield_q && $past(shield_q)));
-      c_direct_arm : cover (f_past_valid && $past(state_q == HM_SPAN2 && !i_vec_idle) &&
-          state_q == HM_COMMIT_SETTLE && o_vmt_range_valid);
+      p_checked_completion_shield :
+      assert (!(checked_span_q && o_cdb_done) || (shield_q && $past(shield_q)));
+      c_direct_arm :
+      cover (f_past_valid && $past(
+          state_q == HM_SPAN2 && !i_vec_idle
+      ) && state_q == HM_COMMIT_SETTLE && o_vmt_range_valid);
       c_cached_load_overlap : cover (f_cached_decode_q && !i_vec_idle && !f_decode_store);
       c_cached_store_overlap : cover (f_cached_decode_q && !i_vec_idle && f_decode_store);
       c_cached_cancel_retry : cover (f_cached_cancel_q && f_cached_decode_q);

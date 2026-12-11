@@ -36,8 +36,10 @@ configuration hazards clear. A granted scalar result can admit the next
 pending scalar-result tag on the same edge. Its operand check and synchronous
 VRF read still precede completion; CDB backpressure retains the current tag
 and value, and a partial flush pauses both completion and new admission.
-Vector memory uses the VMT and head MMU,
-not the VIQ. The head MMU's backend-idle and committed-store checks remain;
+Vector memory uses the VMT and head MMU. Once a span has retired, a younger
+VIQ group may issue beside it when the registered mask check finds no shared
+load destination or overwritten store source. A second queued descriptor or
+an active head reservation keeps the group waiting. The head MMU's backend-idle and committed-store checks remain;
 scalar load/store hazards still use VMT ranges, and fences, SC and the
 misaligned engine still wait for retired vector memory. The queue hold is
 not a memory-ordering barrier. Traps flush speculative work while retired

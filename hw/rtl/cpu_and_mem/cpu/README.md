@@ -1281,7 +1281,8 @@ repeats translation with a fresh preparation epoch. A prepared span that
 translated to cached DDR without a fault also leaves that state once
 `vec_unit` admits it (`i_span_admit`, registered): one of the two retired
 descriptor entries is free, and every older arithmetic instruction has left
-the queue. Arming reserves that entry before VMT publication; the reservation
+the queue. The last issue may grant the next cycle's credit if the commit
+registers hold no new arithmetic. Arming reserves that entry before VMT publication; the reservation
 lasts through retirement or cancellation. Only this head can consume it.
 Both retired descriptors survive younger flushes and carry their complete
 routing payload, register group and VMT index. The private head record may
@@ -1768,7 +1769,11 @@ back to back (stalling on RAW hazards or in-flight mask-destination compares),
 and register-independent instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
 waits only while it would read or write a load's destination group or write a
-store's source group. The next VIQ head's overlaps with each memory
+store's source group. A group instruction can also issue while a single older
+retired descriptor waits for acceptance. Its register mask must have passed
+the same dependency check on the preceding cycle, and the head must have no
+reserved descriptor entry. A second waiting descriptor holds group issue.
+The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a
 completed load or captured store releases its registers without another cycle.
