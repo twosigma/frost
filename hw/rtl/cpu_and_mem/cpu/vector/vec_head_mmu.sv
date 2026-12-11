@@ -984,7 +984,7 @@ module vec_head_mmu #(
   // --------------------------------------------------------------------------
   // Head metadata and cancellation are sampled locally. While idle, compare
   // against the candidate being captured on this edge. A checked descriptor
-  // can therefore use the first HM_WAIT cycle for the synchronous base read.
+  // can therefore use the first HM_WAIT cycle to settle the scalar base read.
   // Cold descriptors retain the extra wait before the full decode.
   logic head_matches_q;
   logic head_vmem_q, flush_q, fatal_q;
