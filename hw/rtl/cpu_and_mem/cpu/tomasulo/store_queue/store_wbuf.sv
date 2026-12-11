@@ -144,7 +144,11 @@ module store_wbuf #(
   wire  [IdxW-1:0] tail = head_q + IdxW'(count_q);
   wire  [IdxW-1:0] yng = tail - IdxW'(1);
 
-  assign o_empty = ~|v_q;
+  // Empty leaves a flop: the LQ's issue gate reads it beside the SQ's own
+  // empty, so a flop loads the next value of |v_q (v_next below). It holds
+  // nonempty so that its power-on and reset value, zero, reads as empty.
+  logic nonempty_q;
+  assign o_empty = !nonempty_q;
   assign o_count = count_q;
 
   // ===========================================================================
@@ -230,6 +234,15 @@ module store_wbuf #(
   // The head frees on its last write's done.
   wire free_head = own_done && last_fifo_q[0];
 
+  // The valid bits' next value: a free clears the head, then an allocation
+  // sets the tail.
+  logic [DEPTH-1:0] v_next;
+  always_comb begin
+    v_next = v_q;
+    if (free_head) v_next[head_q] = 1'b0;
+    if (alloc) v_next[tail] = 1'b1;
+  end
+
   // Next state of the registers that fire updates, without a drain (_n0) and
   // with one (_n1). A drain seals its entry, clears the dword's pending bit,
   // advances the cursor after the entry's last dword and pushes its last flag;
@@ -282,6 +295,7 @@ module store_wbuf #(
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       v_q <= '0;
+      nonempty_q <= 1'b0;
       zero_q <= '0;
       sealed_q <= '0;
       head_q <= '0;
@@ -318,18 +332,12 @@ module store_wbuf #(
       inflight_q <= fire ? inflight_n1 : inflight_n0;
       last_fifo_q <= fire ? last_fifo_n1 : last_fifo_n0;
 
-      // Free the head on its last write's done.
-      if (free_head) begin
-        v_q[head_q] <= 1'b0;
-        head_q <= head_q + IdxW'(1);
-      end
+      // Free the head on its last write's done; absorb: allocate at the tail.
+      v_q <= v_next;
+      nonempty_q <= |v_next;
+      if (free_head) head_q <= head_q + IdxW'(1);
       count_q <= count_q + CntW'(alloc) - CntW'(free_head);
-
-      // Absorb: allocate at the tail.
-      if (alloc) begin
-        v_q[tail] <= 1'b1;
-        zero_q[tail] <= i_sq_write_zero;
-      end
+      if (alloc) zero_q[tail] <= i_sq_write_zero;
     end
   end
 
