@@ -1219,6 +1219,7 @@ module cpu_ooo #(
   logic dispatch_vec_restart_forbidden;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
+  logic dispatch_copy_ld;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
   // the queue head's registered arithmetic legality (vec_arith_illegal) is
   // ready
@@ -1412,6 +1413,29 @@ module cpu_ooo #(
       .o_prediction_fence_indirect(prediction_fence_indirect)
   );
 
+  // In parallel with ID, recognize ADDI rd,rs,0 / LD rt,offset(rd).
+  // Both encodings are unconditionally legal in RV64 once PD has ruled out
+  // a bad parcel or fetch fault. Compare PD flops directly so neither ID's
+  // decoder nor its late stall feeds the comparator. Only the select travels
+  // with the bundle. RAT and writeback bypass data must stay live at dispatch.
+  logic copy_ld_go, copy_ld_q;
+  assign copy_ld_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
+      !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
+      !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+      from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP_IMM &&
+      from_pd_to_id.instruction.funct3 == 3'b000 &&
+      {from_pd_to_id.instruction.funct7, from_pd_to_id.instruction.source_reg_2} == '0 &&
+      from_pd_to_id.instruction.source_reg_1 != '0 &&
+      from_pd_to_id.instruction.dest_reg != '0 &&
+      from_pd_to_id.instruction.dest_reg == from_pd_to_id_2.instruction.source_reg_1 &&
+      from_pd_to_id_2.instruction.opcode == riscv_pkg::OPC_LOAD &&
+      from_pd_to_id_2.instruction.funct3 == 3'b011 &&
+      from_pd_to_id_2.instruction.dest_reg != '0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) copy_ld_q <= 1'b0;
+    else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
+  end
+
   // With a decoded queue, decode runs ahead of dispatch without caching
   // operand values: the register-file and RAT ports are addressed by the
   // queue head each cycle.
@@ -1434,7 +1458,7 @@ module cpu_ooo #(
       logic producer_vec_exc_next_go, producer_vec_exc_next_hold;
       logic queue_vec_exc;
       /* verilator lint_off UNUSEDSIGNAL */
-      logic queue_vec_exc_next;
+      logic queue_vec_exc_next, queue_copy_ld_next;
       /* verilator lint_on UNUSEDSIGNAL */
       assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
       assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
@@ -1731,7 +1755,7 @@ module cpu_ooo #(
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
-          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2),
+          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3),
           .SPLIT_SHADOW_STALL(1'b1),
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
@@ -1742,13 +1766,16 @@ module cpu_ooo #(
           .i_valid(pd_valid_q && (decoded_packet.is_real || decoded_packet_2.is_real)),
           .i_packet({decoded_packet_2, decoded_packet}),
           .i_shadow({
-            producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
+            copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc,
+            producer_ctrl_2, producer_ctrl
           }),
           .i_shadow_next({
+            pipeline_ctrl.stall ? copy_ld_q : copy_ld_go,
             producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
             producer_ctrl_next_2, producer_ctrl_next
           }),
           .i_shadow_next_go({
+            copy_ld_go,
             producer_vec_exc_next_go,
             producer_s2_vec_next_go,
             producer_vlc_next_go,
@@ -1756,6 +1783,7 @@ module cpu_ooo #(
             producer_ctrl_next_go
           }),
           .i_shadow_next_hold({
+            copy_ld_q,
             producer_vec_exc_next_hold,
             producer_s2_vec_next_hold,
             producer_vlc_next_hold,
@@ -1770,8 +1798,11 @@ module cpu_ooo #(
           .o_full(decoded_queue_full),
           .o_valid(queue_valid),
           .o_packet({queue_packet_2, queue_packet}),
-          .o_shadow({queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl}),
+          .o_shadow({
+            dispatch_copy_ld, queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl
+          }),
           .o_shadow_next({
+            queue_copy_ld_next,
             queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
             queue_ctrl_next_2, queue_ctrl_next
           }),
@@ -2045,6 +2076,7 @@ module cpu_ooo #(
       assign decoded_queue_valid = 1'b0;
       assign dispatch_slot1_rs_select = '0;
       assign dispatch_vec_restart_forbidden = '0;
+      assign dispatch_copy_ld = copy_ld_q;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
       vec_lmul_legality u_vlc (
@@ -3361,6 +3393,28 @@ module cpu_ooo #(
   // Dispatch Unit
   // ===========================================================================
 
+`ifndef SYNTHESIS
+  // Check the registered pair against the decoded instructions that actually
+  // dispatch, including empty bypass, a held head, replay and recovery.
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !i_rst && rob_alloc_req_2.alloc_valid) begin
+      p_copy_ld_pair_exact :
+      assert (dispatch_copy_ld ==
+              (from_id_to_ex.is_real && from_id_to_ex_2.is_real &&
+               !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction &&
+               !from_id_to_ex_2.is_fetch_fault && !from_id_to_ex_2.is_illegal_instruction &&
+               from_id_to_ex.instruction_operation == riscv_pkg::ADDI &&
+               from_id_to_ex.immediate_i_type == '0 &&
+               from_id_to_ex.instruction.source_reg_1 != '0 &&
+               from_id_to_ex.instruction.dest_reg != '0 &&
+               from_id_to_ex.instruction.dest_reg == from_id_to_ex_2.instruction.source_reg_1 &&
+               from_id_to_ex_2.instruction_operation == riscv_pkg::LOAD &&
+               from_id_to_ex_2.instruction.funct3 == 3'b011 &&
+               from_id_to_ex_2.instruction.dest_reg != '0));
+    end
+  end
+`endif
+
   dispatch #(
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
@@ -3378,6 +3432,7 @@ module cpu_ooo #(
       .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
+      .i_copy_ld(dispatch_copy_ld),
       .i_clk,
       .i_rst_n(rst_n),
 

@@ -76,7 +76,13 @@ register (`o_shadow`) loaded a cycle early from ID's next-cycle value
 instead: ID's target compare sets it late in the cycle, and dispatch only
 stores it in the branch's RS entry. `cpu_ooo` keeps further copies of the shadow's
 source-register fields (from `o_shadow_next`) for the INT and FP RAT lookups
-and the register files' commit-bypass compares. The shadow also carries
+and the register files' commit-bypass compares. Alongside them a single
+bit marks an identity ADDI and a dependent integer LD. `cpu_ooo` checks
+the expanded encodings, nonzero registers and base dependency in parallel
+with ID, excluding faults, illegal parcels and bubbles. It registers the
+match with ID and the queue head, including the advancing and held outcomes
+on empty bypass. [Dispatch](../../tomasulo/dispatch/README.md#source-operands)
+uses it to select the copy's pre-rename operand. The shadow also carries
 slot 1's four vector legality classes (`vec_lmul_legality`), formed in
 `cpu_ooo` from each copy of ID's output, which dispatch uses in builds without
 the vector unit. A simulation assertion checks all four bits against the
