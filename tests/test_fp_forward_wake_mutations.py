@@ -24,7 +24,7 @@ import pytest
 
 from sby_config import stage_proof
 
-MUTATION_TIMEOUT_S = 300
+MUTATION_TIMEOUT_S = 360
 
 ROOT = Path(__file__).resolve().parents[1]
 

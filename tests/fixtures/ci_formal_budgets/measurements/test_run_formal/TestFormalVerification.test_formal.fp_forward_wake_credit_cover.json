@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_credit_cover]": {
-    "seconds": 31.18,
-    "source": "ci-46749865194"
+    "seconds": 63.377,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 31.18,
+        "source": "ci-46749865194"
+      },
+      {
+        "seconds": 63.377,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 54.26,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

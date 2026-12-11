@@ -1,6 +1,20 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[gate_class]": {
-    "seconds": 1.42,
-    "source": "ci-46807564232"
+    "seconds": 4.221,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 1.42,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 4.221,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 2.37,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

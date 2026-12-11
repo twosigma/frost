@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_cover]": {
-    "seconds": 0.82,
-    "source": "ci-46098319719"
+    "seconds": 1.23,
+    "source": "local-vector-fp-forwarding-retained",
+    "observations": [
+      {
+        "seconds": 0.82,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 1.157,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 1.23,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

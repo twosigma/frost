@@ -15,7 +15,7 @@
 """Measure FP ownership overlap inside exact frozen benchmark cycle windows."""
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 import csv
 from itertools import groupby
 import json
@@ -37,7 +37,8 @@ def summarize(rows: list[dict[str, int]], expected: int) -> dict[str, Any]:
     rows = [r for r in rows if begin <= r["cycle"] < end]
     assert [r["cycle"] for r in rows] == list(range(begin, end))
     counts: Counter[str] = Counter()
-    live: dict[int, dict[str, int]] = {}
+    live: dict[int, deque[dict[str, int]]] = {}
+    order: deque[tuple[int, int]] = deque()
     events: list[dict[str, int]] = []
     for row in rows:
         cycle = row["cycle"]
@@ -57,7 +58,11 @@ def summarize(rows: list[dict[str, int]], expected: int) -> dict[str, Any]:
             row["fp_broadcast_pending_q"] and row["fp_stream_we_q"]
         )
         if row["fp_context_done"]:
-            owner = live.pop(row["fp_context_done_id"])
+            ident = row["fp_context_done_id"]
+            owner = live[ident].popleft()
+            assert order.popleft() == (ident, owner["start"])
+            if not live[ident]:
+                del live[ident]
             owner.update(
                 end=cycle, duration=cycle - owner["start"], flags=row["fp_o_flags"]
             )
@@ -65,15 +70,31 @@ def summarize(rows: list[dict[str, int]], expected: int) -> dict[str, Any]:
             events.append(owner)
         if row["unit_pop_fp_exec"]:
             ident = row["fp_allocate_id"]
-            assert ident not in live
+            retiring = (
+                row.get("fp_context_head", -1) if row.get("fp_context_retiring") else -1
+            )
+            assert ident not in live or ident == retiring
             rw, wr = row["unit_e_rw_mask"], row["unit_e_wr_mask"]
-            for older in live.values():
-                assert not ((rw & older["wr"]) | (wr & older["rw"])), (
-                    "register hazard",
-                    cycle,
-                )
+            forwarded = 0
+            for old_id, owners in live.items():
+                if old_id == retiring:
+                    continue
+                assert len(owners) == 1
+                older = owners[0]
+                if (rw & older["wr"]) | (wr & older["rw"]):
+                    assert row.get("fp_forward_mask", 0) & older["wr"] == older["wr"], (
+                        "register hazard without forwarding",
+                        cycle,
+                    )
+                    assert row.get("fp_context_finished_q", 0) >> old_id & 1
+                    assert row["unit_e_vstart"] == older["vstart"] == 0
+                    assert row["unit_e_insn"] >> 25 & older["insn"] >> 25 & 1
+                    assert (row["unit_e_vtype"] >> 3 & 7) == older["sew"]
+                    assert row["unit_e_vl"] <= older["vl"]
+                    forwarded += 1
             assert not row["unit_vmu_hazard"]
             counts["admissions"] += 1
+            counts["forwarded_admissions"] += forwarded
             counts["admit_while_fp_live"] += bool(live)
             counts["admit_while_returns_drain"] += bool(
                 row["fp_tag_count_q"]
@@ -81,9 +102,18 @@ def summarize(rows: list[dict[str, int]], expected: int) -> dict[str, Any]:
                 or row["fp_stream_we_q"]
             )
             counts["admit_while_vmu_live"] += memory
-            live[ident] = dict(
-                start=cycle, insn=row["unit_e_insn"], rw=rw, wr=wr, vl=row["unit_e_vl"]
+            live.setdefault(ident, deque()).append(
+                dict(
+                    start=cycle,
+                    insn=row["unit_e_insn"],
+                    rw=rw,
+                    wr=wr,
+                    vl=row["unit_e_vl"],
+                    vstart=row["unit_e_vstart"],
+                    sew=row["unit_e_vtype"] >> 3 & 7,
+                )
             )
+            order.append((ident, cycle))
     assert not live, live
     assert len(events) == counts["admissions"]
     assert (

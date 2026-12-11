@@ -1,0 +1,5 @@
+{
+  "local-grant-line-32-borrowed-store-flags": {
+    "description": "Successful pinned-container SBY elapsed seconds for coherence_l1d_grant_line:snapshot_prove_32 once the L1D keeps load misses ahead of look-ahead while a borrowed store is live (two registered flags that the snapshot invariant checks): the slower of two completed runs under concurrent load, 1,870 s and 1,641 s; main's L1D took 541 s beside the second run. Recorded in formal/README.md and test_l1d_grant_line_induction_contract."
+  }
+}

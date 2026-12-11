@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_launch_squash_rs_prove]": {
-    "seconds": 5.52,
-    "source": "ci-46098319719"
+    "seconds": 10.73,
+    "source": "local-vector-fp-forwarding-retained",
+    "observations": [
+      {
+        "seconds": 5.52,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 10.73,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

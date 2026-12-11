@@ -1,12 +1,25 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[fifo_pop]": {
-    "seconds": 1.3,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 1.34,
+    "source": "local-vector-fp-owner-admission",
     "memory_peak_bytes": 76259328,
     "observations": [
       {
         "seconds": 0.52,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 1.3,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 76259328
+      },
+      {
+        "seconds": 1.34,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 1.3,
+        "source": "local-vector-fp-forwarding-retained"
       }
     ]
   }
