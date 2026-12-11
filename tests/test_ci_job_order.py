@@ -301,6 +301,50 @@ def test_startup_guard_sees_a_program_that_loses_its_sweep(
     )
 
 
+@pytest.mark.parametrize("value", ["", "false", "2"])
+@pytest.mark.parametrize("program", ["opensbi_smoke", "hello_world"])
+def test_startup_guard_sees_a_registry_sweep_value_the_runtime_ignores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str, value: str
+) -> None:
+    """Only FROST_STARTUP_SWEEP=1 runs the sweep; any other value loses its samples."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY[program]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        program,
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SWEEP", value))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert any(f"/{program}: plans 0 samples" in problem for problem in problems), (
+        problems
+    )
+
+
+def test_startup_guard_reads_a_blank_seed_count_as_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runtime strips FROST_STARTUP_SEEDS, so a blank one changes nothing."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["opensbi_smoke"]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "opensbi_smoke",
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SEEDS", "  "))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert not problems, problems
+
+
 def test_startup_guard_sees_a_registry_seed_count_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

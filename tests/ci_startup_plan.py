@@ -155,10 +155,8 @@ def _program_count(name: str, stored: dict[str, object]) -> int:
 
     runner = CocotbRunner.for_test(name)
     try:
-        if runner.hdl_toplevel_module != "frost":
-            return 0
         environment = runner.setup_environment()
-        if environment.get("FROST_STARTUP_SWEEP") == "0":
+        if not sweep.startup_sweep_enabled(runner.hdl_toplevel_module, environment):
             return 0
         arguments = environment["FROST_VERILATOR_EXTRA_ARGS"]
         plan = sweep.effective_plan(

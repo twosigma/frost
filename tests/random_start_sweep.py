@@ -17,6 +17,7 @@
 """Run short seeded startups against one compiled system simulation."""
 
 import argparse
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
@@ -222,6 +223,11 @@ def startup_fixture_digest() -> str:
         path = Path(__file__).resolve().parents[1] / "verif/cocotb_tests" / name
         fixture.update(path.read_bytes())
     return fixture.hexdigest()
+
+
+def startup_sweep_enabled(toplevel: str, environment: Mapping[str, str]) -> bool:
+    """Say whether a build of this toplevel runs the startup sweep: only an exact "1" does."""
+    return toplevel == "frost" and environment.get("FROST_STARTUP_SWEEP") == "1"
 
 
 def effective_plan(
