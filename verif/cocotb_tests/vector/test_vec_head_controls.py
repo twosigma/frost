@@ -1180,8 +1180,8 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
                 assert seen_addresses is not None
                 address_cycles = seen_addresses - seen_wait
                 control_cycles = cycle - seen_wait + 1
-                assert address_cycles <= (4 if tag == 4 else 2), states
-                assert control_cycles <= (11 if tag == 4 else 7), states
+                assert address_cycles <= (3 if tag == 4 else 2), states
+                assert control_cycles <= (8 if tag == 4 else 7), states
                 dut._log.info(
                     "Ordinary span tag=%d admission=%d addresses=%d control=%d states=%s",
                     tag,

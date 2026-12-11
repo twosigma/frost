@@ -1400,8 +1400,9 @@ before translation and holds prepared faults and uncached/partial fallbacks
 until the older backend drains, while an admitted fault-free cached span arms
 beside it. Repeated ordinary spans exercise retained decode, configuration
 changes and cancellation. Changing the base and vector registers checks that
-the warm path reads the new operands and registers the new addresses. With the grant and admission credit ready, a cold
-span has four cycles to register its addresses and eleven through retirement.
+the warm path reads the new operands and registers the new addresses. With
+the grant and admission credit ready, a cold single-page Bare span has three
+cycles to register its addresses and eight through retirement.
 A repeated span has two and seven cycles respectively, measured from its
 first operand wait.
 The off-head bench checks consecutive scalar-result handoffs under grant

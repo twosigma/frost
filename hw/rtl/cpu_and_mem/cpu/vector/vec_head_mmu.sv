@@ -30,10 +30,13 @@
   place and that no older arithmetic waits to issue (i_span_admit); vec_unit
   then orders its memory work behind that older work. Faults, fallbacks to
   an element run and every other form wait for the backend to drain.
-  The last legal ordinary load and store decode descriptors are retained by
-  instruction word and vtype. A matching head uses its first wait cycle for
-  operand capture preparation, then registers its addresses on the next cycle.
-  A single-page Bare cached span takes its PMA verdict with the page split.
+  The last legal ordinary load and store retain their element width and
+  register-group size. The operation, encoding modifiers and vtype must match
+  and the current vector group must be aligned. A matching head requests its
+  current base in the first wait cycle and registers both endpoints on the
+  next edge. A newly decoded Bare span can use that address path after its
+  extra head check when the store drain and admission credit are ready.
+  A Bare span with registered endpoints checks PMA with the page split.
   Other page checks and fallbacks keep their service sequence. The tag check
   is registered against the candidate before acceptance. Configuration is
   sampled again, and translation and epoch checks run anew on every strip.
@@ -471,18 +474,15 @@ module vec_head_mmu #(
   assign dec_is_whole = (dec_mop == 2'b00) && (dec_umop == 5'b01000);
   assign dec_is_mask  = (dec_mop == 2'b00) && (dec_umop == 5'b01011);
 
-  always_comb begin
-    if (dec_is_mask) begin
-      dec_weew_log2 = 2'd0;
-    end else begin
-      unique case (dec_width)
-        3'b000:  dec_weew_log2 = 2'd0;
-        3'b101:  dec_weew_log2 = 2'd1;
-        3'b110:  dec_weew_log2 = 2'd2;
-        default: dec_weew_log2 = 2'd3;
-      endcase
-    end
-  end
+  function automatic logic [1:0] memory_width_log2(input logic [2:0] width);
+    case (width)
+      3'b000:  memory_width_log2 = 2'd0;
+      3'b101:  memory_width_log2 = 2'd1;
+      3'b110:  memory_width_log2 = 2'd2;
+      default: memory_width_log2 = 2'd3;
+    endcase
+  endfunction
+  assign dec_weew_log2 = dec_is_mask ? 2'd0 : memory_width_log2(dec_width);
 
   logic dec_vill;
   logic [2:0] dec_vsew, dec_vlmul;
@@ -519,6 +519,14 @@ module vec_head_mmu #(
   logic cached_head, cached_decode_q, use_cached_decode;
   logic checked_span_q;
   logic [3:0] cached_desc;
+  logic [1:0] span_eew_q;
+  logic capture_span;
+  // With credit available, a newly decoded Bare span can register its
+  // endpoints on the operand edge. The page check still validates the range
+  // and takes fresh credit before reserving the descriptor.
+  assign capture_span = use_cached_decode || (preparing_q && !translate_q &&
+      dec_ordinary_span && !dec_illegal && i_sq_committed_empty && (i_vec_idle || i_span_admit));
+
   // Base and data register numbers are operands. The data group must be
   // aligned for the retained EMUL, and every other encoding bit must match.
   function automatic logic same_ordinary_decode(input logic [31:0] insn, input logic [31:0] saved,
@@ -696,18 +704,17 @@ module vec_head_mmu #(
   };
   assign span_va_first = rs1_q + (64'(first_p0_elem_q) << eew_log2_q);
   assign span_va_last_end = rs1_q + ((64'(last_active_elem_q) << eew_log2_q) | eew_last_byte_mask);
-  // A retained ordinary descriptor already supplies EEW and zero prestart.
-  // Its base-read response can form the registered address pair on the decode
-  // edge. Bounds and PMA still consume only that registered pair afterwards.
-  logic [XLEN-1:0] cached_base, cached_last_end, cached_last_byte;
-  logic [12:0] cached_bytes_rem;
-  assign cached_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
-  assign cached_last_byte = {
-    61'd0, (cached_desc[3:2] == 2'd3), (cached_desc[3:2] >= 2'd2), (cached_desc[3:2] >= 2'd1)
+  // The candidate supplies the width before the scalar operand arrives. An
+  // ordinary span can register the base and last byte on its decode edge.
+  // Page splitting and PMA then use the registered address pair.
+  logic [XLEN-1:0] operand_base, operand_last_end, operand_byte_mask;
+  logic [12:0] operand_page_bytes;
+  assign operand_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+  assign operand_byte_mask = {
+    61'd0, (span_eew_q == 2'd3), (span_eew_q >= 2'd2), (span_eew_q >= 2'd1)
   };
-  assign cached_last_end = cached_base +
-      ((64'(dec_span_last) << cached_desc[3:2]) | cached_last_byte);
-  assign cached_bytes_rem = 13'd4096 - {1'b0, cached_base[11:0]};
+  assign operand_last_end = operand_base + ((64'(dec_span_last) << span_eew_q) | operand_byte_mask);
+  assign operand_page_bytes = 13'd4096 - {1'b0, operand_base[11:0]};
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
   // untransformed first address: pointer masking changes no bit below 12.
@@ -1370,18 +1377,18 @@ module vec_head_mmu #(
               zero_active_q      <= (vl_q == 16'd0);
               first_p0_elem_q    <= 16'd0;
               last_active_elem_q <= dec_span_last;
-              checked_span_q     <= use_cached_decode && (vl_q != 16'd0);
+              checked_span_q     <= capture_span && (vl_q != 16'd0);
               if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
               end else if (dec_ordinary_span) begin
                 if (vl_q == 16'd0) begin
                   state_q <= HM_COMMIT_ARM;
-                end else if (use_cached_decode) begin
-                  va_first_q <= riscv_pkg::pm_tval(cached_base, pm_mode_q, translate_q);
-                  va_last_end_q <= riscv_pkg::pm_tval(cached_last_end, pm_mode_q, translate_q);
-                  run_addr_q <= cached_base;
-                  cand_p1_q <= 16'(cached_bytes_rem >> cached_desc[3:2]);
+                end else if (capture_span) begin
+                  va_first_q <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+                  va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
+                  run_addr_q <= operand_base;
+                  cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
                   state_q <= HM_SPAN2;
                 end else begin
                   state_q <= HM_SPAN1_ADD;
@@ -2227,12 +2234,14 @@ module vec_head_mmu #(
                          !i_csr_wb_pending &&
                          (!dec_needs_mask || i_vrf_read_grant);
 
-  // Register the selected scalar operand address before its read interval.
-  // This keeps the state decoder out of the register-file-to-span sum.
+  // Capture the scalar register number and ordinary element width with the
+  // candidate. Both are ready before the register-file-to-span sum.
   logic [4:0] rf_read_addr_q;
   always_ff @(posedge i_clk) begin
-    if (state_q == HM_IDLE) rf_read_addr_q <= head_insn_q[19:15];
-    else if (state_q == HM_DECODE && dec_strided) rf_read_addr_q <= dec_umop;
+    if (state_q == HM_IDLE) begin
+      rf_read_addr_q <= head_insn_q[19:15];
+      span_eew_q <= memory_width_log2(head_insn_q[14:12]);
+    end else if (state_q == HM_DECODE && dec_strided) rf_read_addr_q <= dec_umop;
   end
 
   logic read_stride_now;
@@ -4725,7 +4734,7 @@ module vec_head_mmu #(
   always_ff @(posedge i_clk) begin
     f_decode_past <= 1'b1;
     assume (i_rst == !f_decode_past);
-    f_fast_span_q <= !i_rst && state_q == HM_DECODE && use_cached_decode && vl_q != 0 &&
+    f_fast_span_q <= !i_rst && state_q == HM_DECODE && capture_span && vl_q != 0 &&
         head_matches_q && !i_int_take_armed && !cancel_outputs && !prepare_cancel;
     if (f_decode_past) begin
       // A parked head resumes a terminal decision. It cannot replay IDLE
@@ -4739,6 +4748,15 @@ module vec_head_mmu #(
       p_scalar_stride_address :
       assert (!((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ||
           o_rf_read_addr == dec_umop);
+      p_operand_width_key :
+      assert (!(state_q == HM_WAIT || state_q == HM_DECODE) || span_eew_q == memory_width_log2(
+          insn_q[14:12]
+      ));
+      p_captured_width :
+      assert (!(state_q == HM_DECODE && dec_ordinary_span) || span_eew_q == dec_eew_log2);
+      c_new_span_capture :
+      cover (state_q == HM_DECODE && !use_cached_decode && capture_span &&
+          vl_q != 0 && head_matches_q && !cancel_outputs && !prepare_cancel);
       p_load_decode :
       assert (!decode_valid_q[0] || f_decode_reference(
           decode_insn_q[0], decode_vtype_q[0]
@@ -4775,7 +4793,7 @@ module vec_head_mmu #(
 `endif
 
 `ifdef VEC_HEAD_MMU_ADMISSION_PROOF
-  // Track a repeated Bare span from its first operand read. All readiness
+  // Track a ready ordinary Bare span from its first operand read. All readiness
   // inputs are observed. A cancelled or stalled interval creates no deadline.
   logic [5:0] f_ready_span_q;
   logic f_span_ready;
@@ -4786,10 +4804,11 @@ module vec_head_mmu #(
       !cancel_outputs && !prepare_cancel;
   always_ff @(posedge i_clk) begin
     if (i_rst || !f_span_ready) f_ready_span_q <= '0;
-    else f_ready_span_q <= {f_ready_span_q[4:0], read_regs_now && cached_decode_q};
+    else f_ready_span_q <= {f_ready_span_q[4:0], read_regs_now && (cached_decode_q || preparing_q)};
     if (!i_rst && f_span_ready && f_ready_span_q[5]) begin
       p_checked_retire_progress : assert (o_desc_valid && i_commit_valid);
-      c_checked_retire_overlap : cover (!i_vec_idle && o_desc_valid);
+      c_checked_retire_overlap : cover (cached_decode_q && !i_vec_idle && o_desc_valid);
+      c_cold_retire_overlap : cover (!cached_decode_q && !i_vec_idle && o_desc_valid);
     end
   end
 

@@ -1267,12 +1267,17 @@ A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. The head retains the last
 legal ordinary load and store decode descriptors. Their keys include the
 operation, encoding modifiers and `vtype`. A different scalar base or vector
-register group can reuse the decode when the new group is aligned for EMUL. The head registers the scalar base register number with the candidate,
-then selects the stride register at decode for a strided instruction. A match
+register group can reuse the decode when the new group is aligned for EMUL. The head registers the scalar base register number and
+element width with the candidate, then selects the stride register at decode
+for a strided instruction. A match
 uses the first wait cycle to settle the scalar base read.
 The following decode cycle rechecks the sampled configuration and registers
-both span addresses from the read response. A single-page Bare cached span
-checks PMA alongside the page split. When the store queue has drained and
+both span addresses from the read response. A newly decoded Bare span can
+also capture both addresses here when the scalar store queue has drained and
+the backend grants credit. Its first wait cycle still checks the head. A
+blocked or translated cold span retains the separate address stage.
+A Bare span with its endpoints already registered checks PMA alongside the
+page split. For a single-page span, when the store queue has drained and
 the backend grants admission, the same edge reserves the range and sets the
 head shield. Range publication and CDB completion still have separate cycles.
 Translated spans, faults and uncached fallbacks retain their page checks. Cold

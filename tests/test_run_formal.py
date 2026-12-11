@@ -2519,7 +2519,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_head_admission.sby",
-        "Retained ordinary load/store decode equivalence, two-cycle warm admission, "
+        "Retained ordinary decode, cold and warm span addresses, two-cycle warm admission, "
         "range reservation and retirement beside older work, cancellation, fresh epochs and bounded progress",
         tasks=("decode_prove", "decode_cover", "overlap_bmc", "overlap_cover"),
     ),
@@ -6073,11 +6073,11 @@ SBY_TASKS = [
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
     (
         "decode_prove",
-        "Retained ordinary load/store descriptors and scalar operand addresses.",
+        "Retained ordinary decode, captured width and cold and warm span addresses.",
     ),
     (
         "decode_cover",
-        "Reach ordinary decode hits with changed operands and a misaligned group miss.",
+        "Reach ordinary decode hits, an alignment miss and cold address capture.",
     ),
     (
         "overlap_bmc",
