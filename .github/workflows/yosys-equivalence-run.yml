@@ -40,8 +40,8 @@ jobs:
       # A CI run that started before the sharded workflow landed finishes
       # under the new workflow files, but its commit has no shard planner
       # and prepares a differently shaped proof matrix. Skip only a
-      # workflow_run head that does not contain the merge that added the
-      # planner (pull request 748). A missing planner anywhere else, including
+      # workflow_run head that is an ancestor of the first parent of the merge
+      # that added the planner (pull request 748). A missing planner anywhere else, including
       # a later commit that deletes or renames it, fails the run.
       - uses: actions/checkout@v7.0.1
         with:
@@ -61,8 +61,8 @@ jobs:
             exit 0
           fi
           status=0
-          git merge-base --is-ancestor "$PLANNER_MERGE" HEAD || status=$?
-          if [ "$EVENT" = workflow_run ] && [ "$status" = 1 ]; then
+          git merge-base --is-ancestor HEAD "${PLANNER_MERGE}^1" || status=$?
+          if [ "$EVENT" = workflow_run ] && [ "$status" = 0 ]; then
             echo "supported=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Commit ${SHA_UNDER_TEST} predates the sharded frontend equivalence planner; its proofs are skipped and the next main run covers it."
             exit 0

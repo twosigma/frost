@@ -283,6 +283,16 @@ def test_planner_probe_skips_only_heads_that_predate_the_planner(
         assert failed.returncode == 1 and output == ""
         assert "::error::" in failed.stdout
 
+    # A head that diverges from main, with neither the planner nor the merge
+    # in its history, is not known to predate the planner and must fail.
+    _git(repo, "checkout", "-q", "--detach", old)
+    (repo / "README").write_text("divergent\n")
+    _git(repo, "commit", "-q", "-am", "divergent")
+    divergent = _git(repo, "rev-parse", "HEAD")
+    failed, output = _run_probe(repo, tmp_path, divergent, "workflow_run", merge)
+    assert failed.returncode == 1 and output == ""
+    assert "::error::" in failed.stdout
+
     # An old head is only a transition case on workflow_run, never elsewhere.
     for event in ("pull_request", "workflow_dispatch", "schedule"):
         failed, output = _run_probe(repo, tmp_path, old, event, merge)
