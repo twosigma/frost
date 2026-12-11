@@ -6599,7 +6599,8 @@ module cpu_ooo #(
   generate
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       perf_counter_aggregator #(
-          .PreselectCsrHalf(1'b1)
+          .PreselectCsrHalf(1'b1),
+          .LocalResetCopy(1'b1)
       ) perf_counter_aggregator_inst (
           .i_clk,
           .i_rst,

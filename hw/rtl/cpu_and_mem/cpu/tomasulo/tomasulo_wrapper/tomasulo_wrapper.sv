@@ -5859,7 +5859,8 @@ module tomasulo_wrapper #(
   generate
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       tomasulo_perf_counters #(
-          .INT_RS_DEPTH(INT_RS_DEPTH)
+          .INT_RS_DEPTH(INT_RS_DEPTH),
+          .LocalResetCopy(1'b1)
       ) tomasulo_perf_counters_inst (
           .i_clk,
           .i_rst_n,
