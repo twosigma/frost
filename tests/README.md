@@ -1398,7 +1398,11 @@ span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
 before translation and holds prepared faults and uncached/partial fallbacks
 until the older backend drains, while an admitted fault-free cached span arms
-beside it. The composed unit bench checks that an admitted store retires
+beside it. Repeated ordinary spans exercise retained decode, configuration
+changes and cancellation. A latency probe reports admission, registered
+addresses and the retirement handoff separately for cold and repeated spans.
+The off-head bench checks consecutive scalar-result handoffs under grant
+backpressure and partial flush. The composed unit bench checks that an admitted store retires
 while the load before it is still in flight and launches on the first idle
 cycle.
 The `vec_unit_memorder_v*` benches run retired programs of vector loads,
