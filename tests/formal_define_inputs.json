@@ -1215,6 +1215,8 @@
   "lq_result_valid:result_plain_prove": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv"],
   "lq_sector_copy:sector_copy_prove": ["design 0 before read 1: read -define LQ_SECTOR_COPY_PROOF", "design 0 read 1: read -formal -sv -DSYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv"],
   "lq_sector_copy:sector_copy_xilinx_prove": ["design 0 before read 2: read -define FROST_XILINX_PRIMS", "design 0 before read 2: read -define LQ_SECTOR_COPY_PROOF", "design 0 read 2: read -formal -sv -DSYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv"],
+  "lq_sq_exclusion:cover": ["design 0 read 2: read -formal -DSYNTHESIS -DF_LQ_SQ_EXCLUSION_PROOF -sv load_queue.sv"],
+  "lq_sq_exclusion:prove": ["design 0 read 2: read -formal -DSYNTHESIS -DF_LQ_SQ_EXCLUSION_PROOF -sv load_queue.sv"],
   "lq_tag_order:bmc": ["design 0 read 11: read -formal -DF_LQ_PREMATCH_ONLY -DF_LQ_TAG_ORDER_PROOF -sv load_queue.sv"],
   "ma_engine:bmc": [],
   "ma_engine:cover": [],

@@ -1704,8 +1704,12 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_wr_tag;
   logic sq_store_ready, sq_store_pending;
   logic sq_waits_drain;
-  // The LQ's "no older store" shortcut needs the write buffer empty too.
+  // Both ways to skip the SQ probe require an empty write buffer.
+  // Per-load exclusion additionally requires untranslated addresses.
   logic lq_sq_empty;
+  logic lq_wbuf_empty;
+  logic [riscv_pkg::SqDepth-1:0] sq_exclude_live, sq_exclude_single;
+  logic [riscv_pkg::SqDepth*6-1:0] sq_exclude_key;
   logic lq_mem_launch_blocked;
   logic wbuf_drain_write;
   logic [2:0] wbuf_count;
@@ -4613,6 +4617,10 @@ module tomasulo_wrapper #(
 
       // SQ empty / committed-empty (for issue gating)
       .i_sq_empty(lq_sq_empty),
+      .i_sq_exclude_enable(lq_wbuf_empty && !i_translation_active),
+      .i_sq_exclude_live(sq_exclude_live),
+      .i_sq_exclude_single(sq_exclude_single),
+      .i_sq_exclude_key(sq_exclude_key),
       .i_sq_committed_empty(sq_committed_empty_lq),
       .i_trap_misaligned_accesses(i_trap_misaligned_accesses),
 
@@ -5392,6 +5400,9 @@ module tomasulo_wrapper #(
       .i_flush_after_head_commit(i_flush_after_head_commit),
 
       // Status
+      .o_exclude_live        (sq_exclude_live),
+      .o_exclude_single      (sq_exclude_single),
+      .o_exclude_key         (sq_exclude_key),
       .o_empty               (sq_empty_exact),
       .o_dispatch_empty      (o_sq_empty),
       .o_committed_empty     (sq_committed_empty),
@@ -5479,6 +5490,7 @@ module tomasulo_wrapper #(
     assign sq_forward.can_forward = sq_forward_sq.match ? sq_forward_sq.can_forward :
         wbuf_forward.can_forward;
     assign sq_forward.data = sq_forward_sq.match ? sq_forward_sq.data : wbuf_forward.data;
+    assign lq_wbuf_empty = wbuf_empty;
     assign lq_sq_empty = o_sq_empty && wbuf_empty;
     logic unused_wbuf;
     assign unused_wbuf = sq_wr_next_same;
@@ -5502,6 +5514,7 @@ module tomasulo_wrapper #(
     assign sq_store_pending = i_coherent_store_pending;
     assign sq_forward = sq_forward_sq;
     assign wbuf_forward = '0;
+    assign lq_wbuf_empty = 1'b1;
     assign lq_sq_empty = o_sq_empty;
     assign wbuf_drain_write = 1'b0;
     assign wbuf_count = '0;
@@ -6747,6 +6760,30 @@ module tomasulo_wrapper #(
     if (i_rst_n && sc_check_armed) begin
       if (fp_rs_dispatch.valid) assert (fp_rs_dispatch.rm != riscv_pkg::FRM_DYN);
     end
+
+  // ===========================================================================
+  // Independently check each actual shortcut against the live SQ, using
+  // ROB order and both commit tags in flight instead of the allocation mask.
+  // A retired store may still be live after the ROB head or its tag wraps.
+  // ===========================================================================
+  for (genvar slot = 0; slot < riscv_pkg::SqDepth; slot++) begin : gen_check_ld_exclusion
+    wire [riscv_pkg::ReorderBufferTagWidth-1:0] tag = u_sq.sq_rob_tag[slot];
+    wire [riscv_pkg::ReorderBufferTagWidth-1:0] store_age = tag - u_lq.i_rob_head_tag;
+    wire [riscv_pkg::ReorderBufferTagWidth-1:0] load_age =
+        u_lq.issue_mem_rob_tag - u_lq.i_rob_head_tag;
+    wire older = u_sq.sq_committed[slot] || (sq_commit_valid && tag == commit_q_tag) ||
+        (sq_commit_valid_2 && tag == commit_q_2_tag) || (store_age < load_age);
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && sc_check_armed && !speculative_flush_all && u_lq.sq_check_payload_en &&
+          u_lq.sq_exclude_hit && u_sq.sq_valid[slot] && older) begin
+        p_excluded_store_disjoint :
+        assert (u_sq.sq_addr_valid[slot] && !u_sq.sq_is_zero[slot] && !u_sq.sq_is_cmo[slot] &&
+                !u_sq.sq_is_sc[slot] && !u_sq.sq_is_mmio[slot] &&
+                !is_mem_access_misaligned(u_sq.sq_size[slot], u_sq.sq_address[slot]) &&
+                u_sq.sq_address[slot][8:3] != u_lq.issue_mem_addr[8:3]);
+      end
+    end
+  end
 
   // ===========================================================================
   // Simulation-only: stale-CDB producer diagnostics.

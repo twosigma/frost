@@ -2177,6 +2177,11 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "lq_sq_exclusion.sby",
+        "Live SQ dependencies and aligned load beat exclusion across slot reuse",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "lq_capacity.sby",
         "Load-queue capacity flags match exact free-entry counts",
         tasks=("bmc",),
@@ -6976,7 +6981,7 @@ SBY_TASKS = [
     ),
     (
         "bmc_core_config",
-        "Bounded load-queue check in the full 16-entry core configuration.",
+        "Bounded core load-queue check including SQ exclusion at capture.",
     ),
     (
         "bmc_free_pressure",
@@ -7228,7 +7233,7 @@ SBY_TASKS = [
     ),
     (
         "cover_core_config",
-        "Reachability of load-queue scenarios in the full 16-entry core configuration.",
+        "Core load-queue reachability including arriving and queued LD exclusions.",
     ),
     (
         "cover_depth14",

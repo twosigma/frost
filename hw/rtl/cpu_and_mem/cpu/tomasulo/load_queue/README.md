@@ -265,7 +265,37 @@ the SQ picked. The
 [store queue](../store_queue/README.md#store-to-load-forwarding) documents
 which stores count. Device loads, LRs and AMOs never forward.
 
-A load staged while the SQ is empty skips the probe. The staging register
+An empty SQ and write buffer at capture let a load skip the probe. A second
+case applies to aligned integer LDs in private Normal memory
+(`CACHE_NORMAL_MEMORY` and `pma_writethrough_ok`). It requires an empty
+write buffer, translation off and no address fault. An LD may skip the
+probe when every potentially older store has a known, disjoint beat.
+
+Each LQ row starts with all SQ slots possible. On the first live cycle,
+this includes every older store still pending, even a paired store, a
+committed store or either commit in transit. A paired younger store can
+also count. Intersecting with live SQ slots each cycle removes a slot
+permanently for this load once the store leaves. Both allocators require
+a free slot, so a gap in validity separates successive owners. An invalid
+load rearms all slots. A surviving load retains this history across a
+partial flush.
+
+One cycle before address delivery, `lq_sq_exclusion` registers two sets
+of absent store address values per load, for bits `[6:3]` and `{[8:7],[5:4]}`.
+An unknown address, a block operation, SC, MMIO or a misaligned store
+blocks both sets. An absent value in either set proves a different beat.
+Two stores matching different groups can force an unnecessary full probe.
+A known store address cannot change, and later stores are younger, so
+a waiting load can retain a proven miss with its address.
+
+The arriving address and every possible stored winner must all pass.
+This permits the exclusion test to run in parallel with issue selection.
+It only initializes `sq_check_no_older_store_q` and `sq_check_phase2`
+on the usual capture or replacement edge. A veto uses the original
+probe, forwarding and retry timing. Neither case bypasses the coherence,
+commit, invalidation, flush or launch interlocks.
+
+The staging register
 can take the next load in the cycle the current one launches; a probe costs
 one more cycle. The fixed-latency local-BRAM fixture permits a launch each
 cycle, whereas the AXI Normal path keeps its one owner through the response.
@@ -291,8 +321,9 @@ capture the register reads "addresses not known, no match", so each result is
 visible for exactly one cycle. The LQ uses it only through `sq_can_issue`
 (which also gates the L0 hit) and `sq_do_forward`, and both require:
 
-- `sq_check_phase2`, which only the fully gated `o_sq_check_valid` sets, or an
-  empty SQ on a cycle when nothing is captured. A full flush resets it, and a
+- `sq_check_phase2`, set by a fully gated `o_sq_check_valid`, an empty SQ
+  and buffer, or a proven miss at capture. In the last two cases the load
+  ignores any forwarding payload. A full flush resets it, and a
   partial flush that kills the staged load clears it, so a result captured on
   either cycle is never used.
 - `!sq_commit_interlock`, which applies the commit interlock again where the

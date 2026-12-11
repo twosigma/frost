@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Delayed Normal reads must not overwrite a newer committed-store cache update."""
+"""Normal read-cache ordering, SQ exclusion and committed-store updates."""
 
 from typing import Any
 import cocotb
@@ -24,7 +24,7 @@ from .test_load_queue import (
     accept_fu_complete,
 )
 from .test_load_queue_axi_errors import launch
-from .lq_model import MEM_SIZE_WORD
+from .lq_model import MEM_SIZE_DOUBLE, MEM_SIZE_WORD
 
 
 @cocotb.test()
@@ -132,3 +132,71 @@ async def l0_hit_and_older_uncached_reply_keep_both_results(dut: Any) -> None:
         await interface.step()
     interface.clear_result_accepted()
     assert seen == {1: 0x55667788, 2: 0x11223344}
+
+
+@cocotb.test()
+async def independent_ld_at_capture(dut: Any) -> None:
+    """Only an aligned LD with a proven miss can skip the first probe."""
+    interface, _ = await setup(dut)
+    for name, key, known, enable, size, address, skip in (
+        ("disjoint", 2, 1, 1, MEM_SIZE_DOUBLE, 0x5000, True),
+        ("adjacent", 1, 1, 1, MEM_SIZE_DOUBLE, 0x5000, True),
+        ("alias", 0, 1, 1, MEM_SIZE_DOUBLE, 0x5200, False),
+        ("unknown or block store", 2, 0, 1, MEM_SIZE_DOUBLE, 0x5000, False),
+        ("buffer or translation", 2, 1, 0, MEM_SIZE_DOUBLE, 0x5000, False),
+        ("word", 2, 1, 1, MEM_SIZE_WORD, 0x5000, False),
+        ("split", 2, 1, 1, MEM_SIZE_DOUBLE, 0x5004, False),
+    ):
+        await interface.reset_dut()
+        dut.i_sq_exclude_enable.value = enable
+        dut.i_sq_exclude_live.value = 1
+        dut.i_sq_exclude_single.value = known
+        dut.i_sq_exclude_key.value = key
+        interface.drive_alloc(rob_tag=3, size=size)
+        await interface.step()
+        interface.clear_alloc()
+        interface.drive_pre_issue(3)
+        await interface.step()
+        interface.clear_pre_issue()
+        interface.drive_addr_update(3, address)
+        await interface.step()
+        interface.clear_addr_update()
+        assert bool(dut.sq_check_pending.value), name
+        assert bool(dut.sq_check_no_older_store_q.value) == skip, name
+        assert bool(dut.sq_check_phase2.value) == skip, name
+        if address & 7 == 0:
+            assert bool(dut.o_sq_check_valid.value) != skip, name
+
+
+@cocotb.test()
+async def waiting_ld_retains_only_its_own_exclusion(dut: Any) -> None:
+    """Keep the older load staged, then capture an LD from its stored address."""
+    interface, model = await setup(dut)
+    for disjoint, enabled in ((True, True), (False, True), (True, False)):
+        model.reset()
+        await interface.reset_dut()
+        dut.i_sq_exclude_enable.value = 1
+        dut.i_sq_exclude_live.value = 1
+        dut.i_sq_exclude_single.value = 1
+        dut.i_sq_exclude_key.value = int(disjoint)
+        await alloc_and_addr(interface, model, 1, 0x5100)
+        interface.drive_alloc(rob_tag=2, size=MEM_SIZE_DOUBLE)
+        await interface.step()
+        interface.clear_alloc()
+        interface.drive_pre_issue(2)
+        await interface.step()
+        interface.clear_pre_issue()
+        interface.drive_addr_update(2, 0x5000)
+        await interface.step()
+        interface.clear_addr_update()
+        assert bool(dut.sq_check_pending.value)
+        assert int(dut.sq_check_rob_tag_q.value) == 1
+
+        # The buffer must still be empty at capture. An older load gets
+        # to finish first even if the waiting LD has a proven miss.
+        dut.i_sq_exclude_enable.value = enabled
+        interface.drive_sq_all_older_known(True)
+        await interface.step()
+        assert bool(dut.sq_check_pending.value)
+        assert int(dut.sq_check_rob_tag_q.value) == 2
+        assert bool(dut.sq_check_phase2.value) == (disjoint and enabled)

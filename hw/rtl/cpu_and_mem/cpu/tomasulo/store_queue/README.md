@@ -18,8 +18,16 @@ a successful or faulting completion to the ROB; it never launches speculatively.
 
 ## Store-to-load forwarding
 
-Before a load reads memory, the LQ asks the SQ whether an older store overlaps
-it. The scan, in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv), works at
+Unless the [load queue](../load_queue/README.md#staging-and-the-sq-check)
+has already ruled out overlap, it probes the SQ before reading memory.
+For the advance check, each live slot supplies the registered address bits
+`[8:3]` and whether they identify a single, naturally aligned beat. Unknown,
+conditional, Device, misaligned and block stores veto exclusion. Sent and
+committed slots count until they leave the queue. A slot recycled after a
+gap in validity belongs to a younger store. The advance check takes no
+credit for a prospective drain.
+
+The scan, in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv), works at
 dword granularity, following the
 [data-tier bus contract](../../../../README.md#data-tier-bus-contract): two
 accesses conflict when they fall in the same aligned dword and their byte
@@ -277,8 +285,8 @@ permission or line state.
   the capture-cycle gap before the deferred L0 invalidation. The SQ's result wins
   when it matches, since its stores are younger. A dword conflict, rather than
   byte overlap, keeps a load of other bytes of a buffered dword from reading
-  the L1D's stale dword and refilling the L0 with it. The LQ's empty-SQ
-  shortcut also requires an empty buffer. A store is visible to loads in the
+  the L1D's stale dword and refilling the L0 with it. Both the empty-SQ
+  and per-load probe shortcuts require an empty buffer. A store is visible to loads in the
   SQ until the cycle after its write and in the buffer from that cycle, and
   in the buffer until the L1D's done, after which the L1D's sector record
   holds the sector.

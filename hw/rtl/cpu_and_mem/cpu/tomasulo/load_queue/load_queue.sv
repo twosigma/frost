@@ -241,6 +241,12 @@ module load_queue #(
     // SQ empty / committed-empty (for issue gating)
     // =========================================================================
     input logic i_sq_empty,
+    // Enable only with an empty write buffer and translation off. A live
+    // slot without a single known beat is a wildcard, including block CMOs.
+    input logic i_sq_exclude_enable = 1'b0,
+    input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_live = '0,
+    input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_single = '0,
+    input logic [riscv_pkg::SqDepth*6-1:0] i_sq_exclude_key = '0,
     input logic i_sq_committed_empty,
     input logic i_trap_misaligned_accesses,
 
@@ -739,6 +745,7 @@ module load_queue #(
   // Base-type copy of the staged data_fault_kind_e (bit-addressable for the
   // FDRE branch); compared against the enum encodings via cast.
   logic [1:0] sq_check_fault_kind_q;
+  // No older store can overlap this load (empty at capture or excluded).
   logic sq_check_no_older_store_q;
   logic [DEPTH-1:0] sq_check_in_flight_mask;
   logic [DEPTH-1:0] sq_check_in_flight_mask_next;
@@ -2803,8 +2810,8 @@ module load_queue #(
   // Memory Issue Logic (combinational)
   // ===========================================================================
   // A staged load may read memory (or hit the L0) once phase 2 of its SQ
-  // check shows no older store in the SQ, or every older store address
-  // known and none overlapping.  If an older store overlaps, the load waits
+  // check proves no older store can overlap, either at capture or with every address
+  // known and no match. If an older store overlaps, the load waits
   // and probes again, unless sq_do_forward lets it take its data from the
   // newest overlapping store (which requires that store to cover the whole
   // load).
@@ -3677,7 +3684,7 @@ module load_queue #(
     // ---------------------------------------------------------------
     // Port 1: L0 hit, SQ forward, or AMO write completion.
     // AMO serialization blocks younger hits and forwards until write completion.
-    // Forwarding requires a matching store; a hit requires either no older store
+    // Forwarding requires a matching store. A hit requires a proven miss
     // or no match. Thus the three sources cannot collide.
     // ---------------------------------------------------------------
     if (!i_flush_all) begin
@@ -4019,7 +4026,7 @@ module load_queue #(
 
   // Forward directly into cdb_stage, including FLD's full beat. Forwarding
   // and an L0 hit are exclusive: forwarding needs an older store and a
-  // forwardable match, while an L0 hit needs no older store or no match.
+  // forwardable match, while an L0 hit needs a proven or probed miss.
   // Partial flush disables bypass; surviving entries use the data-valid path.
   logic fwd_bypass_fire;
   assign fwd_bypass_fire = cdb_stage_slot_available && !issue_cdb_fire &&
@@ -4421,6 +4428,59 @@ module load_queue #(
       (!sq_check_entry_valid || cache_hit_fast_path || sq_do_forward ||
        launch_mem_issue || probe_settle || misalign_bypass_fire || older_amo_write_pending);
 
+  // Prepare exclusions one edge before address delivery. At 322.265625 MHz
+  // neither a live SQ scan nor a dependent lookup after the age/priority
+  // mux fits here. Check the arriving address in parallel with selection.
+  logic [DEPTH-1:0] plain_ld;
+  for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_plain_ld
+    assign plain_ld[entry] = !lq_is_fp[entry] && !lq_is_amo[entry] && !lq_is_lr[entry] &&
+        lq_size[entry] == riscv_pkg::MEM_SIZE_DOUBLE;
+  end
+  logic sq_exclude_clear;
+  lq_sq_exclusion #(
+      .DEPTH(DEPTH)
+  ) u_exclusion (
+      .i_clk,
+      .i_rst_n,
+      .i_flush_all,
+      .i_live(lq_valid),
+      .i_plain_ld(plain_ld),
+      .i_sq_live(i_sq_exclude_live),
+      .i_sq_single(i_sq_exclude_single),
+      .i_sq_key(i_sq_exclude_key),
+      .i_match(addr_update_pre_match_q),
+      .i_key(i_addr_update.address[8:3]),
+      .o_clear(sq_exclude_clear)
+  );
+  wire update_clear = sq_exclude_clear && !i_addr_update.is_mmio &&
+      i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE && i_addr_update.address[2:0] == '0 &&
+      coherent_update_class[3];
+
+  // A negative stays true for the life of this load. No later dispatch
+  // creates an older store. Save the result if the address waits in the
+  // queue and recheck buffer emptiness and translation at actual capture.
+  logic [DEPTH-1:0] stored_clear_q;
+  always_ff @(posedge i_clk) begin
+    for (int e = 0; e < DEPTH; e++) begin
+      if (!i_rst_n || i_flush_all || !lq_valid[e]) stored_clear_q[e] <= 1'b0;
+      else if (!lq_addr_valid[e])
+        stored_clear_q[e] <= i_sq_exclude_enable && i_addr_update.valid &&
+                             addr_update_pre_match_q[e] && update_clear;
+    end
+  end
+  // Require a negative for *every* possible winner. Counting even a
+  // blocked competitor can only fall back to the normal probe. Neither
+  // the late winner nor the live committed-drain decision feeds this test.
+  wire [DEPTH-1:0] stored_waiting = lq_valid & lq_addr_valid & ~lq_issued & ~lq_data_valid &
+      ~sq_check_in_flight_mask;
+  wire sq_exclude_hit = CACHE_NORMAL_MEMORY && i_sq_exclude_enable &&
+      !(|(stored_waiting & ~stored_clear_q)) && (!i_addr_update.valid || update_clear);
+  // Only initialize the two existing staged bits. In particular the late
+  // take still selects prepared data and the empty-SQ indication elsewhere
+  // retains its original meaning (including the write buffer).
+  (* keep = "true" *) wire sq_capture_clear;
+  assign sq_capture_clear = i_sq_empty || sq_exclude_hit;
+
   if (1'b1) begin : gen_coherent_stage_control
     wire take = coherent_stage_take[0];
     wire stage_clear = coherent_stage_clear;
@@ -4434,8 +4494,8 @@ module load_queue #(
          (!stage_clear &&
           ((sq_check_pending && i_sq_empty && !sq_commit_check_block) || probe)));
     assign sq_check_pending_next = take || pending_hold;
-    assign sq_check_no_older_store_next = take ? i_sq_empty : no_older_hold;
-    assign sq_check_phase2_next = take ? i_sq_empty : phase2_hold;
+    assign sq_check_no_older_store_next = take ? sq_capture_clear : no_older_hold;
+    assign sq_check_phase2_next = take ? sq_capture_clear : phase2_hold;
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_inflight
       lq_inflight_select u_select (
           .i_current(sq_check_in_flight_mask[entry]),
@@ -4453,10 +4513,10 @@ module load_queue #(
     always_comb begin
       reference_pending = sq_check_capture || sq_check_replace ||
           (sq_check_pending && !sq_check_flushed && !sq_check_stage_clears);
-      reference_no_older = ((sq_check_capture || sq_check_replace) && i_sq_empty) ||
+      reference_no_older = ((sq_check_capture || sq_check_replace) && sq_capture_clear) ||
           (sq_check_no_older_store_q && !sq_check_flushed &&
            !(sq_check_capture || sq_check_replace));
-      reference_phase2 = ((sq_check_capture || sq_check_replace) && i_sq_empty) ||
+      reference_phase2 = ((sq_check_capture || sq_check_replace) && sq_capture_clear) ||
           (!(sq_check_capture || sq_check_replace) && !sq_check_flushed &&
            (sq_check_phase2 ||
             (!sq_check_stage_clears &&
@@ -5084,6 +5144,31 @@ module load_queue #(
                                                   : lq_is_amo[issue_mem_stored_idx];
   assign issue_mem_fault_kind = issue_mem_from_update ? i_addr_update.fault_kind
                                                       : lq_fault_kind[issue_mem_stored_idx];
+
+`ifndef SYNTHESIS
+`ifndef F_LQ_PREMATCH_ONLY
+  // The whole-queue contract supplies unique live tags and a matching
+  // look-ahead for each arriving address. Local free-state proofs do not.
+  if (CACHE_NORMAL_MEMORY) begin : gen_check_exclusion
+    always_ff @(posedge i_clk) begin
+      if (sim_reset_seen_q && i_rst_n && !i_flush_all &&
+          sq_check_payload_en && sq_exclude_hit) begin
+        p_sq_exclude_exact_candidate :
+        assert ((issue_mem_from_update ? issue_mem_onehot == addr_update_pre_match_q :
+                 stored_clear_q[issue_mem_idx]) &&
+                issue_mem_size_bits == riscv_pkg::MEM_SIZE_DOUBLE &&
+                !issue_mem_is_fp && !issue_mem_is_lr && !issue_mem_is_amo && !issue_mem_is_mmio &&
+                issue_mem_fault_kind == riscv_pkg::DFAULT_NONE && issue_mem_addr[2:0] == '0 &&
+                riscv_pkg::pma_writethrough_ok(issue_mem_addr));
+`ifdef FORMAL
+        cover_exclude_arriving : cover (!i_sq_empty && |i_sq_exclude_live && issue_mem_from_update);
+        cover_exclude_waiting : cover (!i_sq_empty && |i_sq_exclude_live && !issue_mem_from_update);
+`endif
+      end
+    end
+  end
+`endif
+`endif
 
   // The L0 lookup's index bits [2:0], hashed from the candidate address in
   // the address register's own cycle (with the address mux, in one LUT).
@@ -7787,6 +7872,102 @@ module load_queue #(
 `endif
 
 endmodule : load_queue
+
+// Dispatch allocates both queues in order. On a load's first live cycle
+// every older store still pending is in the live SQ (including a paired
+// store and either commit in transit). Count even a paired younger store.
+// Slots cannot be reallocated until an invalid cycle. Intersecting with
+// live slots therefore only removes dependencies, including after recovery.
+// An invalid load row rearms every column before reuse. No tag-age scan,
+// commit comparison, allocation enable or speculative drain credit is needed.
+module lq_sq_exclusion #(
+    parameter int unsigned DEPTH = riscv_pkg::LqDepth,
+    parameter int unsigned STORES = riscv_pkg::SqDepth
+) (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_flush_all,
+    input logic [DEPTH-1:0] i_live,
+    input logic [DEPTH-1:0] i_plain_ld,
+    input logic [STORES-1:0] i_sq_live,
+    input logic [STORES-1:0] i_sq_single,
+    input logic [STORES*6-1:0] i_sq_key,
+    input logic [DEPTH-1:0] i_match,
+    input logic [5:0] i_key,
+    output logic o_clear
+);
+  // A beat match requires both [6:3] and {8:7,5:4} to match. Build the
+  // possible values of each group before the AGU produces the load address.
+  // Different stores can set the two bits, causing only a redundant probe.
+  logic [STORES-1:0] hits_a[16], hits_b[16];
+  for (genvar slot = 0; slot < STORES; slot++) begin : gen_slot
+    wire [5:0] key = i_sq_key[slot*6+:6];
+    for (genvar k = 0; k < 16; k++) begin : gen_key
+      assign hits_a[k][slot] = !i_sq_single[slot] || key[3:0] == 4'(k);
+      assign hits_b[k][slot] = !i_sq_single[slot] || {key[5:4], key[2:1]} == 4'(k);
+    end
+  end
+
+`ifdef F_LQ_SQ_EXCLUSION_PROOF
+  // Track an arbitrary pair from the first live edge until either slot
+  // goes invalid. No assumption about allocation order, issue, the address
+  // sequence or the other slots is needed for this sampled-state lemma.
+  (* anyconst *) logic [$clog2(DEPTH)-1:0] f_load;
+  (* anyconst *) logic [$clog2(STORES)-1:0] f_store;
+  logic f_started = 1'b0;
+  logic f_live, f_watched, f_ld, f_single;
+  logic [5:0] f_key;
+  logic [DEPTH-1:0] f_column;
+`endif
+  logic [DEPTH-1:0] clear_row;
+  for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_load
+    logic [STORES-1:0] older_q;
+`ifdef F_LQ_SQ_EXCLUSION_PROOF
+    assign f_column[entry] = older_q[f_store];
+`endif
+    wire [STORES-1:0] older = older_q & i_sq_live;
+    logic [15:0] clear_a_q, clear_b_q;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || i_flush_all || !i_live[entry]) older_q <= '1;
+      else older_q <= older;
+      for (int k = 0; k < 16; k++) begin
+        clear_a_q[k] <= i_live[entry] && i_plain_ld[entry] && !(|(older & hits_a[k]));
+        clear_b_q[k] <= i_live[entry] && i_plain_ld[entry] && !(|(older & hits_b[k]));
+      end
+    end
+    assign clear_row[entry] = clear_a_q[i_key[3:0]] || clear_b_q[{i_key[5:4], i_key[2:1]}];
+  end
+  // Match and address arrive together. A miss in either registered group
+  // proves disjointness. Unknown addresses set every bit of both hit sets.
+  assign o_clear = |(i_match & clear_row);
+
+`ifdef F_LQ_SQ_EXCLUSION_PROOF
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_flush_all) begin
+      f_started <= 1'b1;
+      f_live <= 1'b0;
+      f_watched <= 1'b0;
+    end else begin
+      f_live <= i_live[f_load];
+      f_watched <= i_live[f_load] && i_sq_live[f_store] && (!f_live || f_watched);
+    end
+    f_ld <= i_plain_ld[f_load];
+    f_single <= i_sq_single[f_store];
+    f_key <= i_sq_key[f_store*6+:6];
+  end
+  always_comb begin
+    if (f_started) begin
+      p_watch_lifetime : assert (f_column[f_load] == (!f_live || f_watched));
+      if (f_live && i_match == (DEPTH'(1) << f_load) && o_clear) begin
+        p_clear_ld : assert (f_ld);
+        p_clear_disjoint : assert (!f_watched || (f_single && f_key != i_key));
+        cover_disjoint : cover (f_watched);
+        cover_reuse : cover (!f_watched && i_sq_live[f_store] && !i_sq_single[f_store]);
+      end
+    end
+  end
+`endif
+endmodule
 
 // Two-bit release classes exclude the launch-hold, L0-hit and fault selections.
 `ifdef FROST_XILINX_PRIMS

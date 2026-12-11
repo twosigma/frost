@@ -84,6 +84,10 @@ slot 2's entry early. All of them are gated by `i_backend_recovery_hold`. Each
 station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
+The wrapper passes live SQ slots and their beat keys to the
+[LQ capture check](../load_queue/README.md#staging-and-the-sq-check).
+It permits this shortcut only when translation is off and the post-commit
+write buffer is empty. Probe and forwarding results still merge as usual.
 
 The wrapper preserves the dispatcher's memory class and slot-1 allocation
 intent, including `FENCE` and `FENCE.I`. Each fence consumes a memory station

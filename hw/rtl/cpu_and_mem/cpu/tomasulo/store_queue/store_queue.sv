@@ -291,6 +291,11 @@ module store_queue #(
     // the dispatch aliases exist for interface symmetry with registered full.
     output logic o_empty,
     output logic o_dispatch_empty,
+    // Registered slot identities and immutable beat keys for the LQ's
+    // advance exclusion check. Only o_exclude_single slots name one beat.
+    output logic [DEPTH-1:0] o_exclude_live,
+    output logic [DEPTH-1:0] o_exclude_single,
+    output logic [DEPTH*6-1:0] o_exclude_key,
     output logic o_committed_empty,  // No committed entries pending write
     // Identical copies of o_committed_empty for fanout to the ROB, trap unit,
     // and LQ.
@@ -834,6 +839,21 @@ module store_queue #(
         sq_is_cmo[g_sq_flat] && riscv_pkg::pma_pbmt_alias_ok(raw_addr) ?
         riscv_pkg::pbmt_alias_real(raw_addr) : raw_addr;
     assign sq_size_flat[g_sq_flat*MemSizeWidth+:MemSizeWidth] = sq_size[g_sq_flat];
+  end
+
+  // Tap only entry flops, never the write cursor, commit or drain selects.
+  // Allocation cannot reuse a live slot and a known address cannot change.
+  // A store that is unknown, spans a block, is conditional, or might cross
+  // a beat must block every key. Even sent entries count until removed.
+  assign o_exclude_live = sq_valid;
+  for (genvar slot = 0; slot < DEPTH; slot++) begin : gen_exclude_key
+    wire [2:0] offset = sq_address[slot][2:0];
+    wire aligned = (sq_size[slot] == riscv_pkg::MEM_SIZE_BYTE) ||
+        (sq_size[slot] == riscv_pkg::MEM_SIZE_HALF && !offset[0]) ||
+        (sq_size[slot] == riscv_pkg::MEM_SIZE_WORD && offset[1:0] == '0) || offset == '0;
+    assign o_exclude_single[slot] = sq_addr_valid[slot] && aligned && !sq_is_mmio[slot] &&
+        !sq_is_zero[slot] && !sq_is_cmo[slot] && !sq_is_sc[slot];
+    assign o_exclude_key[6*slot+:6] = sq_address[slot][8:3];
   end
 
   // ===========================================================================
