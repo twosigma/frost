@@ -1,7 +1,9 @@
 {
   "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[group_sources]": {
-    "seconds": 1969.16,
-    "source": "local-vector-reservations",
+    "seconds": 2243.12,
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 3596369920,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 1796.35,
@@ -14,6 +16,14 @@
       {
         "seconds": 1631.18,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 1969.16,
+        "source": "local-vector-reservations"
+      },
+      {
+        "seconds": 2243.12,
+        "source": "local-vector-sectors"
       }
     ]
   }

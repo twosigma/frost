@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_bmc]": {
-    "seconds": 6140.0,
-    "source": "local-vector-forwarding",
+    "seconds": 112.1,
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 2524.72,
@@ -22,6 +22,42 @@
       {
         "seconds": 5122.0,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 6140.0,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 2924.544,
+        "source": "local-store-walk-bindings",
+        "encoding": "Original unbound BMC at the recorded baseline revision"
+      },
+      {
+        "seconds": 2429.64,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 7914.59,
+        "source": "local-vector-sectors",
+        "interrupted_attempt_seconds": 7914.59
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 78.637,
+        "source": "local-store-walk-bindings"
+      },
+      {
+        "seconds": 76.036,
+        "source": "local-store-walk-bindings"
+      },
+      {
+        "seconds": 74.909,
+        "source": "local-store-walk-bindings"
+      },
+      {
+        "seconds": 112.1,
+        "source": "local-vector-sectors"
       }
     ]
   }

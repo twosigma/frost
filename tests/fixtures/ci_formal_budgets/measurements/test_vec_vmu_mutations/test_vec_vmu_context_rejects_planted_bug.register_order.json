@@ -1,7 +1,9 @@
 {
   "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[register_order]": {
     "seconds": 48.6,
-    "source": "local-vector-forwarding",
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 952483840,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 23.62,
@@ -14,6 +16,18 @@
       {
         "seconds": 40.89,
         "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 48.6,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 43.79,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 48.6,
+        "source": "local-vector-sectors"
       }
     ]
   }

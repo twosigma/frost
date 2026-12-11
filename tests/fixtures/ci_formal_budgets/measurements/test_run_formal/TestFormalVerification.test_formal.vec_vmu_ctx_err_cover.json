@@ -1,11 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_err_cover]": {
-    "seconds": 10.99,
-    "source": "local-vector-byte-range",
+    "seconds": 15.81,
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 3329584333,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 9.0,
         "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 10.99,
+        "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 15.81,
+        "source": "local-vector-sectors"
       }
     ]
   }

@@ -1,11 +1,25 @@
 {
   "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]": {
     "seconds": 9.61,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 1800753152,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 5.79,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 9.61,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 4.88,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 9.61,
+        "source": "local-vector-sectors"
       }
     ]
   }

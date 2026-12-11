@@ -568,6 +568,7 @@ module vec_unit #(
   logic [11:0] vmem_desc_page_offset_q;
   logic [15:0] vmem_desc_first_elem_q, vmem_desc_last_elem_q;
   logic [1:0] vmem_desc_eew_log2_q;
+  logic vmem_desc_run_sector_q, vmem_desc_stride2_q;
   logic [VLEN-1:0] vmem_desc_active_mask_q;
   logic vmem_desc_is_store_q;
   logic [4:0] vmem_desc_vd_vs3_q;
@@ -591,6 +592,8 @@ module vec_unit #(
   } vmem_data_t;
   typedef struct packed {
     logic is_store;
+    logic run_sector;
+    logic stride2;
     logic free_vmt;
     logic [31:0] mask;
   } vmem_ctrl_t;
@@ -603,6 +606,8 @@ module vec_unit #(
     logic [1:0] eew_log2;
     logic [VLEN-1:0] active_mask;
     logic is_store;
+    logic run_sector;
+    logic stride2;
     logic [4:0] vd_vs3;
     logic [VmtIdxW-1:0] vmt_idx;
     logic free_vmt;
@@ -628,6 +633,8 @@ module vec_unit #(
   assign vmem_head_q.last_elem   = vmem_head_data.last_elem;
   assign vmem_head_q.eew_log2    = vmem_head_data.eew_log2;
   assign vmem_head_q.active_mask = vmem_head_data.active_mask;
+  assign vmem_head_q.run_sector  = vmem_head_ctrl_q.run_sector;
+  assign vmem_head_q.stride2     = vmem_head_ctrl_q.stride2;
   assign vmem_head_q.is_store    = vmem_head_ctrl_q.is_store;
   assign vmem_head_q.vd_vs3      = vmem_head_data.vd_vs3;
   assign vmem_head_q.vmt_idx     = vmem_head_data.vmt_idx;
@@ -642,6 +649,8 @@ module vec_unit #(
   assign vmem_tail_q.last_elem   = vmem_tail_data.last_elem;
   assign vmem_tail_q.eew_log2    = vmem_tail_data.eew_log2;
   assign vmem_tail_q.active_mask = vmem_tail_data.active_mask;
+  assign vmem_tail_q.run_sector  = vmem_tail_ctrl_q.run_sector;
+  assign vmem_tail_q.stride2     = vmem_tail_ctrl_q.stride2;
   assign vmem_tail_q.is_store    = vmem_tail_ctrl_q.is_store;
   assign vmem_tail_q.vd_vs3      = vmem_tail_data.vd_vs3;
   assign vmem_tail_q.vmt_idx     = vmem_tail_data.vmt_idx;
@@ -656,6 +665,8 @@ module vec_unit #(
   assign vmem_desc_last_elem_q   = vmem_head_q.last_elem;
   assign vmem_desc_eew_log2_q    = vmem_head_q.eew_log2;
   assign vmem_desc_active_mask_q = vmem_head_q.active_mask;
+  assign vmem_desc_run_sector_q  = vmem_head_q.run_sector;
+  assign vmem_desc_stride2_q     = vmem_head_q.stride2;
   assign vmem_desc_is_store_q    = vmem_head_q.is_store;
   assign vmem_desc_vd_vs3_q      = vmem_head_q.vd_vs3;
   assign vmem_desc_vmt_idx_q     = vmem_head_q.vmt_idx;
@@ -664,6 +675,7 @@ module vec_unit #(
   assign vmem_desc_seg1_q        = vmem_head_q.seg1;
 
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
+  logic vmu_run_error;
   logic vmu_store_busy;
   logic [31:0] vmu_load_mask, vmu_store_mask;
   logic [63:0] vmu_ctx_mask;
@@ -1370,6 +1382,7 @@ module vec_unit #(
   logic [11:0] desc_launch_page_offset;
   logic [15:0] desc_launch_first_elem, desc_launch_last_elem;
   logic [1:0] desc_launch_eew_log2;
+  logic desc_launch_run_sector, desc_launch_stride2;
   logic [VLEN-1:0] desc_launch_active_mask;
   logic [4:0] desc_launch_vd_vs3;
   logic [VmtIdxW-1:0] desc_launch_vmt_idx;
@@ -1460,6 +1473,8 @@ module vec_unit #(
       .o_desc_first_elem        (desc_launch_first_elem),
       .o_desc_last_elem         (desc_launch_last_elem),
       .o_desc_eew_log2          (desc_launch_eew_log2),
+      .o_desc_run_sector        (desc_launch_run_sector),
+      .o_desc_stride2           (desc_launch_stride2),
       .o_desc_active_mask       (desc_launch_active_mask),
       .o_desc_is_store          (desc_launch_is_store),
       .o_desc_vd_vs3            (desc_launch_vd_vs3),
@@ -1469,6 +1484,7 @@ module vec_unit #(
       .o_desc_seg1              (desc_launch_seg1),
       .i_vmu_done               (vmu_done),
       .i_vmu_fatal              (o_vmu_fatal),
+      .i_vmu_run_error          (vmu_run_error),
       .i_unc_port_ready         (i_unc_port_ready),
       .o_unc_bus_hold           (o_unc_bus_hold),
       .o_unc_req_valid          (o_unc_req_valid),
@@ -1487,6 +1503,7 @@ module vec_unit #(
   );
 
   // Two retired descriptors survive every younger mispredict/trap flush.
+  // A checked head-sector descriptor enters alone and is cancelled on flush.
   // The head reserves an entry on arm, before publishing its VMT range.
   // The descriptor's register group is formed as it enters the queue. Older
   // arithmetic may still be executing when it launches: a load waits while
@@ -1522,7 +1539,8 @@ module vec_unit #(
   // idle, or a free context and no conflict with its live command).
   logic vmu_accept;
   assign vmu_cmd_valid = vmem_desc_valid_q && !desc_arith_hazard && !arith_pop_d1_q &&
-                         !i_fatal_stop && !o_vmu_fatal;
+                         !i_fatal_stop && !o_vmu_fatal &&
+                         !(i_flush_all && vmem_desc_run_sector_q);
 `ifdef VEC_UNIT_ADMIT_QUEUE_PROOF
   // Every real acceptance dequeues a valid entry. Let this partition choose
   // any such edge; the owner partition retains the actual acceptance logic.
@@ -1590,7 +1608,8 @@ module vec_unit #(
   assign vmem_tail_valid_d = (vmem_tail_valid_q && !vmu_accept) ||
       (desc_launch_valid && vmem_desc_valid_q && (!vmu_accept || vmem_tail_valid_q));
   always_ff @(posedge i_clk) begin
-    if (i_rst || i_fatal_stop || o_vmu_fatal) begin
+    if (i_rst || i_fatal_stop || o_vmu_fatal ||
+        (i_flush_all && vmem_desc_valid_q && vmem_desc_run_sector_q)) begin
       vmem_desc_valid_q <= 1'b0;
       vmem_tail_valid_q <= 1'b0;
       vmem_rd_q         <= 1'b0;
@@ -1615,6 +1634,8 @@ module vec_unit #(
   assign desc_launch_data.vmt_idx = desc_launch_vmt_idx;
   assign desc_launch_data.seg0 = desc_launch_seg0;
   assign desc_launch_data.seg1 = desc_launch_seg1;
+  assign desc_launch_ctrl.run_sector = desc_launch_run_sector;
+  assign desc_launch_ctrl.stride2 = desc_launch_stride2;
   assign desc_launch_ctrl.is_store = desc_launch_is_store;
   assign desc_launch_ctrl.free_vmt = desc_launch_free_vmt;
   assign desc_launch_ctrl.mask = desc_launch_mask;
@@ -1641,6 +1662,9 @@ module vec_unit #(
       .i_first_elem      (vmem_desc_first_elem_q),
       .i_last_elem       (vmem_desc_last_elem_q),
       .i_eew_log2        (vmem_desc_eew_log2_q),
+      .i_run_sector      (vmem_desc_run_sector_q),
+      .i_stride2         (vmem_desc_stride2_q),
+      .i_cancel_run      (i_flush_all),
       .i_row_stride      (64'd0),
       .i_row_count       (16'd1),
       .i_active_mask     (vmem_desc_active_mask_q),
@@ -1655,6 +1679,7 @@ module vec_unit #(
       .o_idle            (vmu_idle),
       .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
+      .o_run_error       (vmu_run_error),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
       .o_load_mask       (vmu_load_mask),
@@ -1838,6 +1863,7 @@ module vec_unit #(
               (!arith_res_rd[vhead_vrf_write_addr] && !arith_res_wr[vhead_vrf_write_addr]));
       assert (!(fp_read_q && hmmu_rf_read_en));
       assert (!vmem_tail_valid_q || vmem_desc_valid_q);
+      assert (!(vmem_desc_valid_q && vmem_desc_run_sector_q) || !vmem_tail_valid_q);
       assert (!(desc_launch_valid && vmem_tail_valid_q && !vmu_accept));
       assert (!head_desc_reserved || !vmem_tail_valid_q);
       assert (!desc_launch_valid || !desc_launch_free_vmt || head_desc_reserved);
@@ -1871,6 +1897,7 @@ module vec_unit #(
   (* anyseq *) logic f_reply, f_unc_reply, f_walk_reply;
 `ifdef VEC_UNIT_STORE_WALK_PROOF
   localparam bit FStoreWalk = 1'b1;
+  `include "vec_unit_store_walk_inputs.svh"
 `else
   localparam bit FStoreWalk = 1'b0;
 `endif

@@ -138,7 +138,10 @@ def run_yosys(
             cwd=cwd,
             stdout=handle,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            # Keep the supervising comparison worker's session so it can reap
+            # this process group even if the worker is killed. Each tool step
+            # still has its own group for the timeout below.
+            process_group=0,
             preexec_fn=limit_memory,
         )
         try:
@@ -150,6 +153,14 @@ def run_yosys(
                 f"\nProcess timed out after {effective_timeout:.2f}s\n".encode()
             )
             status = 124
+        except BaseException:
+            # A terminated comparison must not leave its tool group running.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
         handle.write(
             f"\nExit {status}, elapsed {time.monotonic() - started:.2f}s\n".encode()
         )

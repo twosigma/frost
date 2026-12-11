@@ -31,7 +31,7 @@ from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 RTL = "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
-MUTATION_TIMEOUT_S = 300
+MUTATION_TIMEOUT_S = 360
 TIMEOUT_S = MUTATION_TIMEOUT_S
 
 # bug: (task, RTL text, replacement, SBY edits, property that must fail)

@@ -1,7 +1,9 @@
 {
   "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership[flush_clears_retired]": {
     "seconds": 63.63,
-    "source": "local-vector-byte-range",
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 3329584333,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 56.97,
@@ -22,6 +24,18 @@
       {
         "seconds": 40.17,
         "source": "local-csr-ownership-mutations"
+      },
+      {
+        "seconds": 63.63,
+        "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 44.27,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 63.63,
+        "source": "local-vector-sectors"
       }
     ]
   }

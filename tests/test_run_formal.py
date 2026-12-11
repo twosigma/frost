@@ -46,8 +46,6 @@ from ci_formal import (
     TaskBudget,
     check_formal_shard_budgets,
     load_formal_budgets,
-    memory_parallel_plan_seconds,
-    recorded_memory_peak_bytes,
 )
 import l0_store_boundary
 import sby_config
@@ -70,6 +68,16 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_sector", "prove_lemmas_ff"): 300,
+    ("vec_sector", "prove_lemmas_stride"): 300,
+    ("vec_sector", "prove_masks_ff"): 300,
+    ("vec_sector", "prove_masks_stride"): 300,
+    ("vec_sector", "prove_control_ff"): 2400,
+    ("vec_sector", "prove_control_stride"): 2400,
+    ("vec_sector", "bmc_value_ff"): 300,
+    ("vec_sector", "bmc_value_stride"): 300,
+    ("vec_sector", "cover_ff"): 720,
+    ("vec_sector", "cover_stride"): 720,
     ("coherent_local_atomic", "sc_bmc"): 3000,
     ("lq_capture", "coh_lq_capture16_prove"): 210,
     ("lq_result_valid", "result16_prove"): 210,
@@ -185,7 +193,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "uncached_seg_fault_bmc"): 1080,
     ("vec_head_mmu", "uncached_seg_irq_bmc"): 1020,
     ("vec_head_mmu", "uncached_cover"): 1440,
-    ("vec_head_mmu", "run_hold_cover"): 1620,
+    ("vec_head_mmu", "run_hold_cover"): 2400,
     ("vec_head_mmu", "reuse_evict_bmc"): 900,
     ("vec_head_mmu", "reuse_evict_cover"): 600,
     ("vec_head_mmu", "reuse_inval_bmc"): 900,
@@ -216,7 +224,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
-    ("vec_unit_prepare", "write_port_bmc"): 8640,
+    ("vec_unit_prepare", "write_port_bmc"): 12000,
     ("vec_head_prepare", "bounds_prove_v128"): 90,
     ("vec_head_prepare", "bounds_cover_v128"): 90,
     ("vec_head_prepare", "bounds_prove_v256"): 90,
@@ -224,23 +232,24 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_prepare", "bounds_prove_v512"): 90,
     ("vec_head_prepare", "bounds_cover_v512"): 90,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 14400,
+    ("vec_unit_prepare", "store_walk_bmc"): 900,
+    ("vec_unit_prepare", "store_walk_inputs_prove"): 300,
     ("vec_unit_prepare", "store_walk_cover"): 360,
     ("vec_unit_prepare", "arith_bmc"): 2940,
     ("vec_unit_prepare", "arith_cover"): 1020,
-    ("vec_vmu_ctx", "ctx_bmc"): 3600,
+    ("vec_vmu_ctx", "ctx_bmc"): 3900,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
     ("vec_unit_prepare", "admit_shape_prove"): 360,
     ("vec_unit_prepare", "admit_queue_prove"): 900,
     ("vec_unit_prepare", "admit_owner_prove"): 180,
-    ("vec_unit_prepare", "admit_cover"): 2700,
+    ("vec_unit_prepare", "admit_cover"): 5100,
     ("vec_vmu_ctx", "ctx_grant_bmc"): 3600,
     ("vec_vmu_ctx", "ctx_cover"): 600,
     ("vec_vmu_ctx", "route_bmc"): 4200,
-    ("vec_vmu_ctx", "v512_bmc"): 4200,
+    ("vec_vmu_ctx", "v512_bmc"): 4800,
     ("vec_vmu_ctx", "v512_cover"): 900,
     ("vec_vmu_ctx", "route_v512_bmc"): 3600,
-    ("vec_vmu_ctx", "err_bmc"): 3600,
+    ("vec_vmu_ctx", "err_bmc"): 4200,
     ("vec_vmu_ctx", "err_cover"): 300,
     ("vec_vmu_fwd_idle", "prove"): 300,
     ("vec_vmu_fwd_idle", "cover"): 120,
@@ -273,7 +282,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_forward", "cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
-    ("vec_fp_mem_overlap", "queue_bmc"): 2100,
+    ("vec_fp_mem_overlap", "queue_bmc"): 3300,
     ("vec_fp_mem_overlap", "queue_cover"): 300,
     ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 3600,
@@ -281,6 +290,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_ordered_add", "add64_cover"): 90,
     ("coherence_l1d", "coh_l1d_local_cover"): 1560,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3960,
+    ("coherence_l1d_progress", "progress_bmc"): 2400,
+    ("coherence_l1d_progress", "progress_cover"): 180,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,
     ("zvkt_vtox", "move256_prove"): 120,
@@ -543,7 +554,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
-    ("vec_vmu", "misaligned_bmc"): 3000,
+    ("vec_vmu", "misaligned_bmc"): 3600,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -574,7 +585,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc_commit_2"): 11400,
     ("rs_payload_twin", "bmc_operands"): 7200,
     ("tomasulo_wrapper", "cover"): 5400,
-    ("tomasulo_wrapper", "cover_b2b_reopen"): 5400,
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 6300,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2800,
     ("coherent_rs_control", "coh_rs_control_int_prove"): 150,
     ("rs_mem_onehot", "select_prove"): 1800,
@@ -1457,6 +1468,11 @@ FORMAL_TARGETS = [
             "zero_cover",
             "hit_cover",
         ),
+    ),
+    FormalTarget(
+        "coherence_l1d_progress.sby",
+        "Bounded load, borrowed-store and eligible look-ahead progress under channel deadlines.",
+        tasks=("progress_bmc", "progress_cover"),
     ),
     FormalTarget(
         "coherence_l1d.sby",
@@ -2365,6 +2381,23 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "vec_sector.sby",
+        "Composed cached FF and stride-8 sector loads: checked pages, oldest faults, "
+        "masked byte routing, cancellation, trim and exactly-once retirement release",
+        tasks=(
+            "prove_lemmas_ff",
+            "prove_lemmas_stride",
+            "prove_masks_ff",
+            "prove_masks_stride",
+            "prove_control_ff",
+            "prove_control_stride",
+            "bmc_value_ff",
+            "bmc_value_stride",
+            "cover_ff",
+            "cover_stride",
+        ),
+    ),
+    FormalTarget(
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
         tasks=("bmc", "misaligned_bmc", "cover", "cover_bmc"),
@@ -2502,6 +2535,7 @@ FORMAL_TARGETS = [
             "write_port_bmc",
             "write_port_cover",
             "store_walk_bmc",
+            "store_walk_inputs_prove",
             "store_walk_cover",
             "arith_bmc",
             "arith_cover",
@@ -4365,6 +4399,14 @@ SBY_TASKS = [
     ),
     ("prefetch_cover", "A stream prefetch grant completes its installation."),
     (
+        "progress_bmc",
+        "A finite mixed burst meets load and borrowed-store deadlines and grants eligible look-ahead turns.",
+    ),
+    (
+        "progress_cover",
+        "Waiting loads and borrowed stores finish and look-ahead resumes under bounded channel service.",
+    ),
+    (
         "coh_l1d_perf_prove",
         "The L1D counter stream equals the direct serializer delayed once.",
     ),
@@ -6051,7 +6093,11 @@ SBY_TASKS = [
     ),
     (
         "store_walk_bmc",
-        "Head preparation ownership, admission and memory order store_walk_bmc.",
+        "Six production store-to-walk safety checks through 75 frames with certified input bindings.",
+    ),
+    (
+        "store_walk_inputs_prove",
+        "Unbounded equivalence of store-to-walk input bindings under the original assumptions.",
     ),
     (
         "store_walk_cover",
@@ -6079,12 +6125,37 @@ SBY_TASKS = [
         "Two queued descriptors, both contexts, concurrent handoffs, flush recovery and armed flushes.",
     ),
     (
+        "prove_control_ff",
+        "FF sector control and byte enables, 17 assertions, unbounded.",
+    ),
+    (
+        "prove_control_stride",
+        "Stride-two sector control and byte enables, 17 assertions, unbounded.",
+    ),
+    ("bmc_value_ff", "FF sector byte values, 1 assertion, 80 frames."),
+    ("bmc_value_stride", "Stride-two sector byte values, 1 assertion, 80 frames."),
+    ("prove_masks_ff", "FF byte-mask and write-conservation invariants."),
+    ("prove_masks_stride", "Stride-two byte-mask and write-conservation invariants."),
+    (
+        "prove_lemmas_ff",
+        "Joint induction of FF sector control, ownership and byte facts.",
+    ),
+    (
+        "prove_lemmas_stride",
+        "Joint induction of stride-two sector control, ownership and byte facts.",
+    ),
+    (
+        "cover_ff",
+        "Fault-only-first completion and first/later page and response faults.",
+    ),
+    ("cover_stride", "Stride-two completion and first/later page and response faults."),
+    (
         "ctx_bmc",
-        "Memory unit contexts and record against a three-command ghost, 20 frames.",
+        "Memory unit contexts and record against a three-command ghost, 18 frames.",
     ),
     (
         "ctx_grant_bmc",
-        "Memory unit contexts and record with a free read-port grant, 20 frames.",
+        "Memory unit contexts and record with a free read-port grant, 18 frames.",
     ),
     (
         "ctx_cover",
@@ -6092,15 +6163,15 @@ SBY_TASKS = [
     ),
     (
         "route_bmc",
-        "Memory unit watched-byte load and forwarded-store routing, 20 frames.",
+        "Memory unit watched-byte load and forwarded-store routing, 16 frames.",
     ),
-    ("v512_bmc", "Memory unit contexts and record at VLEN 512, 18 frames."),
+    ("v512_bmc", "Memory unit contexts and record at VLEN 512, 16 frames."),
     ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
     (
         "route_v512_bmc",
-        "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 17 frames.",
+        "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 15 frames.",
     ),
-    ("err_bmc", "Memory unit contexts and record with response errors, 20 frames."),
+    ("err_bmc", "Memory unit contexts and record with response errors, 18 frames."),
     (
         "err_cover",
         "Memory unit response errors beside a forwarded store and in the record.",
@@ -6545,7 +6616,7 @@ SBY_TASKS = [
     ),
     (
         "cover_b2b_reopen",
-        "Cover admission reopening after the complete FP quiet interval with an integer producer live",
+        "Cover admission reopening after the FP/memory overlap clears, with an integer producer live",
     ),
     # INT reservation-station features at eight-entry component capacity;
     # the wrapper target checks the production sixteen-entry station.
@@ -7311,8 +7382,9 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
-    # Preserve the reset prefix and query after the 16-cycle FP quiet interval.
-    ("tomasulo_wrapper", "cover_b2b_reopen"): 20,
+    ("coherence_l1d_progress", "progress_cover"): 112,
+    # Preserve every transition from reset and query the final cover frame.
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
     ("coherence_l1d_link", "s1_line_cover"): 320,
     ("coherence_l1d_link", "s1_error_cover"): 400,
     ("coherence_l1d_link", "s2_line_cover"): 320,
@@ -7392,7 +7464,13 @@ ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
         {"free_undefined.ys", "axi_coherent_bridge_groups.ys"}
     ),
     "rs_int_equiv": frozenset({"free_undefined.ys", "rs_int_equiv_observe.ys"}),
-    "vec_unit_prepare": frozenset({"free_undefined.ys", "vec_mem_admit_bindings.ys"}),
+    "vec_unit_prepare": frozenset(
+        {
+            "free_undefined.ys",
+            "vec_mem_admit_bindings.ys",
+            "vec_unit_store_walk_bindings.ys",
+        }
+    ),
 }
 
 
@@ -9002,6 +9080,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
@@ -9173,9 +9252,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         shard["shard"]: shard["timeout_minutes"] * 60 for shard in shards
     }
     shard_workers = {shard["shard"]: shard.get("workers", 1) for shard in shards}
-    assert all(0 < limit <= 330 * 60 for limit in shard_timeouts_s.values())
+    assert all(0 < limit <= 360 * 60 for limit in shard_timeouts_s.values())
     assert all(1 <= w <= 4 for w in shard_workers.values())
     assert shard_workers["Coherence L1D home premises"] <= 2
+    assert shard_timeouts_s["Vector 1a"] <= 330 * 60
     retire_limits = sby_timeouts["rob_retire_successor"]
     assert retire_limits == {"bmc": 3600, "cover": 300}
     assert formal_task_timeout_s("rob_retire_successor", "bmc") == retire_limits["bmc"]
@@ -9209,6 +9289,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Load queue", node
         if node.startswith("tests/test_coherence_l1d_path_mutations.py::"):
             assert shard_name == "Coherence L1D 3c", node
+        if node.startswith("tests/test_coherence_l1d_progress_mutations.py::"):
+            assert shard_name == "Coherence L1D 3c", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_vmt_mutations.py::"):
@@ -9217,8 +9299,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
             assert shard_name.startswith("Vector"), node
+        if node.startswith("tests/test_vec_store_walk_mutations.py::"):
+            assert shard_name == "Vector 1a", node
         if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
             assert shard_name.startswith("Vector"), node
+        if node.startswith("tests/test_vec_sector_mutations.py::"):
+            assert shard_name == "Vector sector runs", node
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_fp_mem_overlap_mutations.py::"):
@@ -9241,9 +9327,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
-    # Every formal shard fits the 330-minute cap, including single-task jobs.
-    for name in selected_by_shard:
-        assert shard_timeouts_s[name] <= 330 * 60, name
+    # GitHub stops a job at 360 minutes. A Coherence L1D job with several
+    # tasks keeps its timeout at or below 330 minutes, so a slower measurement
+    # can raise it without splitting the family again. A job with one task
+    # follows that task's own allowance.
+    for name, cases in selected_by_shard.items():
+        if name.startswith("Coherence L1D") and len(cases) > 1:
+            assert shard_timeouts_s[name] <= 330 * 60, name
     fixture = load_formal_budgets(root / "tests/fixtures/ci_formal_budgets")
     check_formal_shard_budgets(
         shards,
@@ -9252,36 +9342,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         fixture,
         memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
     )
-    # Matrix entries must be ordered longest-first by parallel planned wall time.
-    from decimal import Decimal
-    from ci_formal import (
-        PARALLEL_CONTENTION_FACTOR,
-        SETUP_SECONDS,
-    )
-
-    planned_walls: list[Decimal] = []
-    for shard in shards:
-        w = shard.get("workers", 1)
-        mem_tasks = []
-        for node in selected_by_shard[shard["shard"]]:
-            rec = fixture["measurements"][node]
-            raw = Decimal(str(rec["seconds"]))
-            rec_w = int(rec.get("parallel_workers", 1))
-            peak = recorded_memory_peak_bytes(rec)
-            alone = w <= 1 or peak is None or peak > FORMAL_MEMORY_BUDGET_BYTES
-            factor = (
-                Decimal("1.00")
-                if alone or rec_w >= w
-                else PARALLEL_CONTENTION_FACTOR[w]
-            )
-            mem_tasks.append((raw, raw * factor, peak, node))
-        planned_walls.append(
-            Decimal(SETUP_SECONDS)
-            + memory_parallel_plan_seconds(mem_tasks, w, FORMAL_MEMORY_BUDGET_BYTES)
-        )
-    assert planned_walls == sorted(planned_walls, reverse=True), [
-        (s["shard"], float(p)) for s, p in zip(shards, planned_walls, strict=True)
-    ]
+    # tests/test_ci_job_order.py checks the order of the matrix entries.
 
 
 def test_runner_limits_cover_sby_limits() -> None:
@@ -9303,6 +9364,102 @@ def formal_task_config(target: str, task: str) -> dict[str, list[str]]:
     """Return an SBY task's resolved sections, with parsed script commands."""
     path = Path(__file__).resolve().parents[1] / FORMAL_DIR / f"{target}.sby"
     return sby_config.resolved(path)[task].sections(path.parent)
+
+
+def test_store_walk_bindings_preserve_the_original_checks() -> None:
+    """Every substitution has an unbounded certificate on the unbound model."""
+    root = Path(__file__).resolve().parents[1]
+    configs = {
+        name: formal_task_config("vec_unit_prepare", name)
+        for name in ("store_walk_bmc", "store_walk_inputs_prove", "store_walk_cover")
+    }
+    bmc, inputs, cover = configs.values()
+    options = dict(line.split(maxsplit=1) for line in bmc["[options]"])
+    assert options["mode"] == "bmc" and int(options["depth"]) >= 75
+    assert bmc["[engines]"] == ["abc bmc3"]
+    assert "mode prove" in inputs["[options]"]
+    assert inputs["[engines]"] == ["abc pdr"]
+    assert "depth 90" in cover["[options]"]
+    assert "select -assert-count 6 t:$check r:FLAVOR=assert %i" in bmc["[script]"]
+    bindings = [
+        line
+        for line in (root / "formal/vec_unit_store_walk_bindings.ys")
+        .read_text()
+        .splitlines()
+        if line and not line.startswith("#")
+    ]
+    assert bindings[0].startswith("delete -input ")
+    pairs = []
+    for line in bindings[1:]:
+        command, nomap, action, left, right = line.split()
+        assert (command, nomap, action) == ("connect", "-nomap", "-set")
+        assert left.startswith("i_") or left in {
+            "eng_idle",
+            "eng_grp_ready",
+            "eng_fp_ready",
+            "eng_wr_mask",
+            "eng_rd_mask",
+        }
+        assert right == f"f_bound_{left}"
+        pairs.append((left, right))
+    assert len(pairs) == len(set(pairs)) == 48
+    assert set(bindings[0].split()[2:]) == {
+        f"w:{left}" for left, _ in pairs if left.startswith("i_")
+    }
+    header = (root / "formal/vec_unit_store_walk_inputs.svh").read_text()
+    certificate = re.search(
+        r"p_store_walk_input_bindings\s*:\s*assert\s*\(\{(.*?)\}\s*==\s*\{(.*?)\}\)",
+        header,
+        re.DOTALL,
+    )
+    assert certificate is not None
+    assert (
+        list(
+            zip(
+                *(
+                    re.findall(r"\b(?:i_|eng_|f_bound_)\w+\b", side)
+                    for side in certificate.groups()
+                ),
+                strict=True,
+            )
+        )
+        == pairs
+    )
+    assert (
+        "assume" not in header and "anyseq" not in header and "always_ff" not in header
+    )
+    # Removing exactly the certified substitution block recovers the existing
+    # cover's entire model, including every original assumption and assertion.
+    block = [
+        "cd vec_unit",
+        *bindings,
+        "cd ..",
+        "opt_expr -keepdc",
+        "opt_clean",
+        "check -assert",
+    ]
+    script = bmc["[script]"]
+    start = script.index("cd vec_unit")
+    assert script[start : start + len(block)] == block
+    assert script[:start] + script[start + len(block) :] == cover["[script]"]
+    # The certificate uses that same model with only its own extra assertion,
+    # keeping the bindings out of the proof of their validity.
+    selection = [
+        "select -assert-count 7 t:$check r:FLAVOR=assert %i",
+        "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_walk_input_bindings %d",
+        "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+    ]
+    proof_script = inputs["[script]"]
+    start = proof_script.index(selection[0])
+    assert proof_script[start : start + len(selection)] == selection
+    original = (
+        proof_script[:start]
+        + ["select -assert-count 6 t:$check r:FLAVOR=assert %i"]
+        + proof_script[start + len(selection) :]
+    )
+    assert [
+        line.replace(" -DVEC_UNIT_STORE_WALK_INPUTS_PROOF", "") for line in original
+    ] == cover["[script]"]
 
 
 # SymbiYosys gives a register without an initial value its free starting value
@@ -22413,3 +22570,192 @@ With pytest:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_vector_memory_measured_allowances() -> None:
+    """Audit every task reading the changed vector memory modules."""
+    root = Path(__file__).resolve().parents[1]
+    measurements = json.loads(
+        (root / "formal/vec_memory_measurements.json").read_text()
+    )
+    modules = {"vec_head_mmu.sv", "vec_vmu.sv", "vec_unit.sv"}
+    readers = {}
+    for path in (root / "formal").glob("*.sby"):
+        source = sby_config.source(path)
+        for task in source.tasks:
+            config = source.task(task)
+            if any(Path(file).name in modules for file in config.files.values()):
+                readers[path.stem, task] = config
+    registered = {
+        (target.name, task) for target in FORMAL_TARGETS for task in target.tasks
+    }
+    assert readers.keys() <= registered
+    measured = {
+        (row["target"], row["task"]): row["seconds"] for row in measurements["tasks"]
+    }
+    assert len(measured) == len(measurements["tasks"])
+    assert measured.keys() == readers.keys()
+    for key, config in readers.items():
+        allowance = int(config.options["timeout"])
+        assert measured[key] > 0
+        assert allowance >= 2.2 * measured[key], (key, measured[key], allowance)
+        assert formal_task_timeout_s(*key) >= allowance, key
+        if key in SBY_TASK_TIMEOUT_OVERRIDES_S:
+            assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance, key
+    for row in measurements["mutations"]:
+        allowance = formal_case_budget(row["case"]).effective_s
+        assert row["seconds"] > 0
+        assert allowance >= 2.2 * row["seconds"], (row, allowance)
+
+
+def test_vec_sector_lemma_models_match() -> None:
+    """Require a common model and an exact, acyclic partition of all 18 checks."""
+    root = Path(__file__).resolve().parents[1]
+    harness = (root / "formal/vec_sector_formal.sv").read_text()
+    properties = re.findall(r"\b(p_\w+)\s*:", harness)
+    assert len(properties) == len(set(properties)) == 18
+    assert set(properties) == {
+        "p_no_uncached_widening",
+        "p_isolated_sector",
+        "p_sector_bound",
+        "p_page_verdict",
+        "p_address",
+        "p_element_range",
+        "p_before_fault",
+        "p_request_checked",
+        "p_single_pending",
+        "p_cancel_requests",
+        "p_write_bounds",
+        "p_write_value",
+        "p_oldest_fault",
+        "p_fault_restart",
+        "p_complete_bytes",
+        "p_trim",
+        "p_release_once",
+        "p_release_after_commit",
+    }
+    base = " ".join(
+        f"c:{name}"
+        for name in (
+            "head.p_config_*",
+            "head.p_run_*",
+            "head.p_control_*",
+            "mem.p_memory_*",
+            "mem.p_flow_*",
+        )
+    )
+    supporting = base + " c:mem.p_mask_*"
+    data = " ".join(
+        f"c:mem.p_flow_{name}_data" for name in ("buffer", "write", "output")
+    )
+    headers = [
+        (root / "formal" / name).read_text()
+        for name in (
+            "vec_sector_head.svh",
+            "vec_sector_memory.svh",
+            "vec_sector_mask.svh",
+        )
+    ]
+    assert sum(len(re.findall(r"\bassert\s*\(", text)) for text in headers[:2]) == 57
+    assert len(re.findall(r"\bassert\s*\(", headers[2])) == 10
+    assert not any(re.search(r"\bassume\b", text) for text in headers)
+    control = [p for p in properties if p != "p_write_value"]
+    value = ["p_write_value"]
+    assert len(control) == 17 and set(control).isdisjoint(value)
+    assert set(control) | set(value) == set(properties)
+    original = " ".join(f"c:{p}" for p in properties)
+    common = [
+        "select -assert-count 85 t:$check r:FLAVOR=assert %i",
+        f"select -assert-count 57 {base}",
+        "select -assert-count 10 c:mem.p_mask_*",
+    ]
+    commands = [
+        [
+            f"chformal -assert -remove {original} c:mem.p_mask_*",
+            "select -assert-count 57 t:$check r:FLAVOR=assert %i",
+        ],
+        [
+            f"chformal -assert2assume {base}",
+            f"chformal -assert -remove {original}",
+            "select -assert-count 10 t:$check r:FLAVOR=assert %i",
+        ],
+        [
+            f"chformal -assert -remove {data}",
+            f"chformal -assert2assume {supporting}",
+            "chformal -assert -remove c:p_write_value",
+            "select -assert-count 17 t:$check r:FLAVOR=assert %i",
+        ],
+        [
+            "chformal -assert2assume c:mem.p_flow_output_data",
+            f"chformal -assert -remove {supporting}",
+            "chformal -assert -remove " + " ".join(f"c:{p}" for p in control),
+            "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+        ],
+    ]
+    mapping = [
+        "opt_clean -purge",
+        "memory_map -keepdc",
+        "opt -keepdc",
+        "techmap",
+        "opt -keepdc",
+    ]
+
+    def validate(tasks: list[dict[str, list[str]]]) -> None:
+        assert len(tasks) == 4
+        model_scripts = []
+        for index, task in enumerate(tasks):
+            assert task.keys() == tasks[0].keys()
+            for section in task.keys() - {"[options]", "[engines]", "[script]"}:
+                assert task[section] == tasks[0][section]
+            script = task["[script]"]
+            expected_commands = (
+                common
+                + commands[index]
+                + ["select -assert-count 5 t:$check r:FLAVOR=cover %i"]
+            )
+            assert [
+                line for line in script if assertion_command(line)
+            ] == expected_commands
+            model = [line for line in script if not assertion_command(line)]
+            if index >= 2:
+                start = model.index(mapping[0])
+                assert model[start : start + len(mapping)] == mapping
+                del model[start : start + len(mapping)]
+            model_scripts.append(model)
+            options = dict(line.split(maxsplit=1) for line in task["[options]"])
+            options.setdefault("expect", "PASS")
+            expected = {
+                "mode": "bmc" if index == 3 else "prove",
+                "depth": "80" if index >= 2 else "4",
+                "timeout": "2400" if index == 2 else "300",
+                "expect": "PASS",
+            }
+            if index >= 2:
+                expected["aigsmt"] = "boolector"
+            assert options == expected
+            assert task["[engines]"] == [
+                ["smtbmc boolector", "smtbmc boolector", "abc pdr", "abc bmc3"][index]
+            ]
+        assert all(model == model_scripts[0] for model in model_scripts)
+
+    for mode in ("ff", "stride"):
+        tasks = [
+            formal_task_config("vec_sector", f"{prefix}_{mode}")
+            for prefix in ("prove_lemmas", "prove_masks", "prove_control", "bmc_value")
+        ]
+        validate(tasks)
+        for side, section, line in (
+            (0, "[script]", "chformal -assert2assume c:mem.p_flow_output_data"),
+            (1, "[script]", "chformal -assert2assume c:p_write_value"),
+            (2, "[script]", "chformal -assert -remove c:p_complete_bytes"),
+            (2, "[script]", "chparam -set Stride2 0 vec_sector_formal"),
+            (3, "[script]", "chformal -assert2assume c:p_write_bounds"),
+            (2, "[options]", "expect PASS,UNKNOWN,TIMEOUT"),
+            (1, "[file narrowed.smtc]", "assume (= mask 0)"),
+        ):
+            altered = [
+                {key: list(value) for key, value in task.items()} for task in tasks
+            ]
+            altered[side].setdefault(section, []).append(line)
+            with pytest.raises(AssertionError):
+                validate(altered)

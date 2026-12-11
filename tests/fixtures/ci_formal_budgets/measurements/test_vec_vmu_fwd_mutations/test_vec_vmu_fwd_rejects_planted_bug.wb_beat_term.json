@@ -1,11 +1,29 @@
 {
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term]": {
     "seconds": 79.29,
-    "source": "local-vector-forwarding",
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 3596369920,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 63.47,
         "source": "local-vector-byte-range"
+      },
+      {
+        "seconds": 79.29,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 50.42,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 79.29,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 41.02,
+        "source": "local-vector-sectors"
       }
     ]
   }

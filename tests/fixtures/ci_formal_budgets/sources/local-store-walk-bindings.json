@@ -1,0 +1,40 @@
+{
+  "local-store-walk-bindings": {
+    "description": "Successful complete pytest testcase durations in the pinned frost image with no reuse and at most two concurrent tasks. Certified input substitution replaces the former BMC encoding; its historical measurements remain attached to the task.",
+    "baseline_revision": "0af9c95f31fec19ac3a8fcdd8a3cbb041adc93c9",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "historical_local_bmc_seconds": 6140.0,
+    "hosted_bmc_seconds": 12942.92,
+    "hosted_cover_seconds": 59.15,
+    "hosted_job_seconds": 13095,
+    "hosted_job_overhead_seconds": 92.93,
+    "hosted_to_historical_local_ratio": 2.107967426710098,
+    "hosted_url": "https://github.com/twosigma/frost/actions/runs/48467437493/job/148904223776",
+    "calibration": "The historical ratio is the hosted pytest BMC duration divided by the previous 6,140-second local budget measurement. The conservative estimate uses the larger ratio from the fresh original BMC repeat. Both estimates scale the complete new serial task budget, retain the larger 154-second cover budget, and add observed hosted job overhead. The workflow separately reserves its standard 600-second setup budget and a 90-minute job limit.",
+    "complete_validation_seconds": 397.034,
+    "validation_container_peak_bytes": 994115584,
+    "planned_task_seconds": 468.452,
+    "planned_wall_seconds_with_setup": 1068.452,
+    "hosted_estimated_shard_seconds": 1080.412,
+    "final_validation_seconds": 350.422,
+    "final_validation_container_peak_bytes": 1000312832,
+    "configuration_sha256": {
+      "formal/vec_unit_prepare.sby": "c225542367c3fca363e6394785c5581c3e16e318b388c7f173499dac2d210b77",
+      "formal/vec_unit_store_walk_bindings.ys": "986a5039fb9b4558a007a54eccb7bb9ca697f8a1b0af280c9faaf8f58547beac",
+      "formal/vec_unit_store_walk_inputs.svh": "de6c308ac233b0bfe95d8f301e55ac16ed86cad73cc8fc413943b5d28e90f0db",
+      "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv": "1df38e4477241c57b25b6c433f24ef75432d3061210ab1a6722b9c6c79edece1"
+    },
+    "baseline_repeat": {
+      "seconds": 2924.544,
+      "exit_code": 0,
+      "max_rss_kib": 957068,
+      "memory_peak_bytes": 1029681152,
+      "measurement": "Complete original SymbiYosys invocation before input substitution, including elaboration; measured in the same pinned image as the new pytest cases.",
+      "engine": "abc bmc3",
+      "depth": 75,
+      "assertions": 6
+    },
+    "hosted_to_fresh_local_ratio": 4.425619857317927,
+    "conservative_hosted_estimated_shard_seconds": 2166.12
+  }
+}

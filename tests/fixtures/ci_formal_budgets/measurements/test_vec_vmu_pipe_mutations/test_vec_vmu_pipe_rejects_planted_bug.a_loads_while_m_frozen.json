@@ -1,6 +1,22 @@
 {
   "tests/test_vec_vmu_pipe_mutations.py::test_vec_vmu_pipe_rejects_planted_bug[a_loads_while_m_frozen]": {
     "seconds": 49.83,
-    "source": "local-vector-pipeline"
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 3884043469,
+    "memory_source": "ci-48579603996",
+    "previous_measurements": [
+      {
+        "seconds": 49.83,
+        "source": "local-vector-pipeline"
+      },
+      {
+        "seconds": 36.11,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 49.83,
+        "source": "local-vector-sectors"
+      }
+    ]
   }
 }

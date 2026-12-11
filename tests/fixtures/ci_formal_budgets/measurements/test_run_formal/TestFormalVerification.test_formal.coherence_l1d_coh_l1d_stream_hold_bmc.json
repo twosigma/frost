@@ -5,8 +5,12 @@
     "observations": [
       {
         "seconds": 476.98,
-        "source": "ci-46749865194"
+        "source": "ci-46749865194",
+        "memory_peak_bytes": 4806542541,
+        "memory_source": "ci-48579603996"
       }
-    ]
+    ],
+    "memory_peak_bytes": 4806542541,
+    "memory_source": "ci-48579603996"
   }
 }

@@ -4529,7 +4529,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, mid-run interrupt boundaries, uncached element runs (all forms, "
+            "partial faults, cached FF/stride-8 sector groups, mid-run interrupts, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races) "
             "at VLEN 128"
@@ -4541,7 +4541,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, mid-run interrupt boundaries, uncached element runs (all forms, "
+            "partial faults, cached FF/stride-8 sector groups, mid-run interrupts, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races) "
             "at VLEN 256"
@@ -4553,7 +4553,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, mid-run interrupt boundaries, uncached element runs (all forms, "
+            "partial faults, cached FF/stride-8 sector groups, mid-run interrupts, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races) "
             "at VLEN 512"
@@ -4689,7 +4689,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"of retired programs against an in-order reference, with stalled and "
                 f"reordered line-client responses, FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
-                f"error on the edge another load is accepted, at VLEN {vlen}"
+                f"error on the edge another load is accepted, checked-sector handoff and "
+                f"retired spans after checked-sector cancellation, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -7439,7 +7440,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
-            "CDB fallback during FP activity, and index-order memory issue under SQ pressure"
+            "CDB fallback during overlapping FP activity and memory occupancy, "
+            "and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -8945,12 +8947,9 @@ class CocotbRunner:
             str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
         )
         verilator_extra_args_marker.write_text(self._verilator_build_signature())
-        if (
-            self.hdl_toplevel_module == "frost"
-            and os.environ.get("FROST_STARTUP_SWEEP") == "1"
-        ):
-            from random_start_sweep import check_built_model
+        from random_start_sweep import check_built_model, startup_sweep_enabled
 
+        if startup_sweep_enabled(self.hdl_toplevel_module, os.environ):
             check_built_model(sim_build_dir / "Vtop", self.setup_environment())
 
     def _verilator_build_dir_writable(self, sim_build_dir: Path) -> bool:

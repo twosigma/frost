@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_prepare_bounds_cover_v128]": {
     "seconds": 10.0,
-    "source": "local-vector-admission"
+    "source": "local-vector-sectors",
+    "previous_measurements": [
+      {
+        "seconds": 10.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 6.12,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 10.0,
+        "source": "local-vector-sectors"
+      }
+    ]
   }
 }

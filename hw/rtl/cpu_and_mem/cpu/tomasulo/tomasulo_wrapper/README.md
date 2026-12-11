@@ -544,13 +544,17 @@ multiply can therefore issue and complete while port 0 still holds its
 producer behind a pending ALU adapter.
 
 The integer stage-2 lanes remain exported while FP work is active. The INT,
-MEM, and MUL stations use ordinary CDB wakeup until the FP station and its
-dispatch buffer, issued packet, engine, pipeline and result FIFO, and both
-result adapters have all been idle for 16 consecutive cycles. Any activity
-clears the saturating idle counter and closes the registered admission bit.
+MEM, and MUL stations use ordinary CDB wakeup when at least two MEM_RS rows
+are occupied and the FP station or its dispatch buffer, issued packet,
+engine, pipeline, result FIFO, or either result adapter is active. The
+registered MEM_RS count excludes its stage-2 packet. This overlap clears
+the saturating quiet counter and closes the registered admission bit.
+Admission reopens after 16 consecutive cycles without the overlap: FP may
+remain active when fewer than two MEM_RS rows are occupied.
 Reset starts with admission enabled, so integer-only work does not
 wait through an initial idle interval. The `tomasulo_b2b_wakeup` regression
-checks CDB delivery while admission is closed, all 16 idle cycles, and
+checks the two-row threshold, CDB delivery while admission is closed, all
+16 quiet cycles with FP either active or idle, and
 consecutive dependent issue after admission reopens. INT_RS registers
 admitted-valid copies alongside raw producer validity using the next guard.
 The stations compare source tags against those copies, so the separate
@@ -595,8 +599,9 @@ top-level and cache counter blocks. See the
   wake, loads, stores and multiplies that issue the cycle after their
   producers (a multiply on both lanes at once), a load that issues on the
   result of a producer port 0 holds, and partial flushes in the cycle a
-  consumer would issue. It also checks CDB wakeup while FP work is pending,
-  the pipeline remains active after FP_RS empties, and early issue resumes.
+  consumer would issue. It also checks CDB wakeup while FP work overlaps
+  two resident MEM_RS rows, activity after FP_RS empties, and reopening
+  after 16 quiet cycles when FP drains or memory occupancy falls below two.
   Its memory-order case fills the SQ, reuses a low MEM row behind older
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.

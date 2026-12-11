@@ -23,7 +23,7 @@ regression run [natively](../fpga/README.md#hardware-regression) instead.
 | [`test_testrig.py`](#test_testrigpy) | Random instruction sequences against the Sail RISC-V model, one instruction at a time (TestRIG) |
 | [`test_run_yosys.py`](#test_run_yosyspy) | Portable and Xilinx synthesis |
 | [`test_yosys_equivalence.py`](#test_yosys_equivalencepy) | Portable and yosys-slang equivalence |
-| [`yosys_slang_equiv.py`](#automatic-frontend-equivalence) | Changed-module and scheduled synthesis frontend comparison |
+| [`yosys_slang_equiv.py`](#automatic-frontend-equivalence) | Changed-module and weekly complete frontend comparison in measured, memory-bounded shards |
 | [`test_run_formal.py`](#test_run_formalpy) | Formal proofs |
 | [`net10g/`](net10g/README.md) | Standalone Ethernet MAC/PCS simulation and synthesis |
 
@@ -1419,6 +1419,15 @@ and checks that both queued stores retain their ownership and loaded source
 bytes through completion. A fatal case fails a waiting load's response on the
 edge another load is accepted, and checks that the unit stops with the failed
 sector's address and never requests the dropped load's sector.
+Checked fault-only-first and stride-two loads traverse the descriptor queue
+and feed arithmetic and stores; the memory-order test checks exact sector
+request counts at four offsets. Cancellation covers descriptor handoff,
+queued requests, pending responses and the first write. A retired span after
+cancellation waits for the checked response to drain, including an error on
+that discarded response, then publishes every expected byte and one VMT
+release. The VMU and head benches cover sector mapping, masks, restart,
+odd-word gathers, permission boundaries and uncached fallbacks at every VLEN.
+
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
@@ -1582,8 +1591,10 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 75 (28/26/21). The earlier single-warmup schema-2 counts
-are superseded while preserving full workload coverage. The
+the list now retains 58 (22/20/16). Checked cached-sector runs remove the
+255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
+earlier single-warmup schema-2 counts are superseded while preserving full
+workload coverage. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 against that baseline. No new workload may
 establish an ordinary exception. The separate added exception file is forbidden.
@@ -1701,10 +1712,13 @@ The `vec_vstart_irq_test_v128`, `vec_vstart_irq_test_v256`, and
 `vec_vstart_irq_test_v512` programs take machine and delegated supervisor timer
 interrupts mid-run during long strided, indexed, segment, and fault-only-first
 loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
-`mstatus.VS` Dirty, single-element latency bounds, completion of elements below
+`mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
-faults on the same instruction. `vec_debug_partial` also asserts JTAG `haltreq`
+faults on the same instruction. The interrupt program measures an empty FF
+instruction to separate trampoline and timer-arming work from the shorter
+cached run, recording completion before the return from S-mode.
+`vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
@@ -2600,20 +2614,80 @@ elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
 runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
-but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
-dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+but not if `CI` was cancelled), for pull requests labeled `run-ci`, and for manual
+dispatches. A separate [weekly workflow](../.github/workflows/yosys-equivalence-weekly.yml)
+starts the complete pass every Sunday at 04:23 UTC. Main runs
 triggered after `CI` check out the `CI` run's commit and compare against the
 last passing `main` commit cached by the workflow (or select the complete
-inventory if no passing baseline is cached); pull requests compare against their
-base's merge ancestor. On `main`, `CI`-triggered and manual runs share one
-queue (at most one running and one waiting), while scheduled runs keep their own
-queue.
-The checker selects modules whose source changed, their descendants and
-integration ancestors, including every elaborated parameter variant.
-Ancestors check port conversions affected by child declarations. Package,
-include, filelist, ASIC configuration and checker changes require a complete
-pass. A change with no RTL inputs selects no proofs. Manual and scheduled
-runs always select the complete inventory.
+inventory if no passing ancestor is cached); pull requests compare against their
+base's merge ancestor. The checker selects touched modules, their descendants
+and integration ancestors, including every elaborated parameter variant.
+Package, interface, include, filelist, ASIC configuration, Dockerfile and checker
+changes select everything; RTL sources absent from a view also select that
+view's complete inventory. With a valid baseline, documentation and workflow
+edits outside those shared inputs select no comparisons and skip elaboration.
+Manual and scheduled runs always
+select the complete inventory. A successful run, including an empty selection,
+updates the passing baseline; failed or cancelled proofs cannot advance it.
+
+On `main`, CI-triggered and manual runs share one queue: a started run finishes
+and at most one waiting run stays queued behind it. A newer pending run replaces
+the older pending run. Cancelled CI events
+skip in separate groups without displacing waiting main work. Pull requests
+keep one run per label and cancel earlier runs on the same label.
+
+All ordinary runs then share one repository-wide execution group, independent
+of branch, pull-request number, label or manual ref. A runner-free calling job
+holds that group for the entire [reusable pipeline](../.github/workflows/yosys-equivalence-run.yml):
+image build, preparation, proof matrix, image cleanup and baseline recording.
+Only one ordinary pipeline executes at a time, with `max-parallel: 6` across
+its proof views.
+The weekly workflow holds a separate execution group and uses
+`max-parallel: 2`. Its scheduled passes cannot be displaced by ordinary traffic.
+Setup, cleanup and recording are serial before and after each matrix. Total
+frontend usage is at most six plus two runners in every combination of phases,
+leaving twelve of the twenty standard runners available for other workflows.
+Additional pull requests and manual runs wait without occupying runners.
+
+GitHub supports [concurrency on reusable-workflow calling jobs](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#supported-keywords-for-jobs-that-call-a-reusable-workflow).
+Both execution groups use [concurrency `queue: max` with cancellation disabled](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency):
+one active pipeline and up to 100 pending entries, without replacing older
+pending entries. Arrivals beyond that platform limit are cancelled. Ordinary
+traffic cannot consume the weekly queue. The main and pull-request policies
+above still apply outside the ordinary execution group.
+
+Two weekly slots preserve six for ordinary work while keeping the combined
+limit at eight. The current complete pass is forecast at 34.4 runner-hours:
+17.36 hours on the weekly queue or 6.05 hours on the ordinary queue, including
+image/preparation, per-shard handling, cleanup and baseline recording. These
+forecasts start when a pipeline enters its execution group and assume its runner slots
+are available; prior queued work and contention from other workflows add wait
+time. Nine of thirteen sampled main commit runs selected the complete pass;
+the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
+with a valid baseline costs about 0.065 runner-hours and 3.9 minutes after admission.
+The marker and cleanup jobs each have an unmeasured ten-second forecast allowance.
+
+The 1.7 GB `frontend-frost-image` has 35-day retention, covering GitHub's
+[maximum workflow lifetime, including waits](https://docs.github.com/en/actions/reference/limits).
+An image-job preflight rejects a repository retention limit below 35 days;
+otherwise the upload action would shorten the requested retention. The
+`cleanup` job depends on image build, preparation and the entire proof matrix,
+with `always()` conditions for failures and cancellations. The passing-commit
+marker requires successful cleanup. Cleanup removes the image after the last
+consumer, while still holding the execution gate. Normal storage therefore
+contains at most the two active pipelines'
+images (about 3.4 GB), without accumulating images from completed daily runs.
+
+Cleanup uses a [pinned deletion action](https://github.com/GeekyEggo/delete-artifact/blob/176a747ab7e287e3ff4787bf8a148716375ca118/src/index.ts)
+that reads no `token` input. The job has no repository token permissions
+(`permissions: {}`). Its artifact client uses
+the current run's runtime credentials; `useGlob: false` selects only the literal
+`frontend-frost-image` name. It cannot select another run or delete the selection,
+elaborations or proof evidence. Deletion errors fail cleanup. If a forced stop
+or service failure prevents cleanup, the 35-day expiry is the fallback.
+After cleanup, use **Re-run all jobs** to build a new image; rerunning only failed
+shards cannot restore a deleted image. The smaller design/selection artifacts
+and proof evidence retain their existing seven-day policy.
 
 `tests/yosys_slang_equiv.py` elaborates `platform_top` twice for each view:
 
@@ -2801,17 +2875,66 @@ Do not add `equiv_simple -short`: the signed FMA regression passes
 incorrectly with that option in the pinned tool. Unsupported state layouts,
 mismatched initialization, tool errors and timeouts fail the job.
 
-Each source view has its own matrix, with at most five module variants per
-job and pages of at most 256 jobs. Each extraction, collection and optional
-memory mapping has 180 seconds. The ordinary equivalence attempt has 180
-seconds, the word-level SAT stage 600 seconds and the second stage 1,200
-seconds, its word-level queries included. The five variants' complete
-allowances plus 600 seconds for setup total 15,900 seconds, below 80% of the
-360-minute job limit. Preparation allows 900 seconds for each conversion
-and reader, plus one SRAM pin import: sixteen allowances plus setup total
-15,000 seconds, below 80% of its 330-minute limit. Every Yosys process and
-its children have a 14,000,000,000-byte address-space ceiling; timeout cleanup
-terminates the whole subprocess group. All jobs use standard `ubuntu-26.04` runners.
+The [shard planner](yosys_equivalence_shards.py) uses the
+[recorded job and memory measurements](fixtures/ci_yosys_equivalence_shards.json)
+to pack the current complete pass of 4,827 comparisons into 128 jobs. It groups comparisons by
+source view and safe worker count, allocates shards by measured work, and
+places the longest comparisons first on the least-loaded worker lanes.
+Partial selections scale the shard count by their estimated work relative to
+that complete pass, retaining at least one shard per selected view/memory class.
+A small selection in one class shares one shard; an empty selection creates none.
+All views share one matrix; the reusable proof workflow creates one job per
+shard. Module lists travel in the selection artifact, keeping matrix outputs
+small. The fixture records per-view inventories, per-module elapsed times,
+Yosys peak memory, source job and artifact IDs, and local process-tree samples.
+Proof-step timings from runs 48473471898 and 48620883036 exclude image download
+and checkout. Matching five-module selections use the mean step time,
+distributed by recorded per-module durations; changed selections use their own
+receipts. New, unmeasured variants stay in the plan and run serially with the
+full per-comparison time estimate. A historical memory sample is complete only
+when every logged tool exit includes its peak. Timed-out or killed stages
+without a peak make the whole comparison serial until a complete local
+process-tree measurement covers it; its observed elapsed time still guides packing.
+
+Each shard uses one to four isolated worker processes. Its planned memory is
+256 MiB for the supervisor plus, per worker, 1.5 times the largest measured
+comparison peak in the shard and 512 MiB of interpreter allowance. The peak
+is the maximum of historical Yosys peaks and any local process-tree RSS or
+container peak, including page cache. Worker counts keep that reservation
+within 14,000,000,000 bytes. Docker enforces the same aggregate ceiling with
+swap disabled, leaving at least 2 GB for the host on the standard
+[16 GB Linux runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+A variant with unknown or incomplete memory measurements reserves the whole
+comparison budget and runs alone.
+The retry state/mux-bit budget remains a separate work bound, not a RAM bound.
+
+Each extraction, collection and optional memory mapping retains 180 seconds.
+The ordinary equivalence attempt retains 180 seconds, word-level SAT 600
+seconds and the second stage 1,200 seconds, including its word-level queries.
+Each comparison also has a 3,120-second supervisor watchdog (all 3,060 seconds
+of stage allowances plus 60 seconds of bookkeeping). Predicted shard time plus
+600 seconds of setup must stay below 80% of the 360-minute job ceiling. A
+350-minute shard deadline records every unfinished or unstarted module as a
+failure and leaves time to upload evidence. These are estimates of normal
+execution, not a guarantee that all modules can exhaust every stage allowance
+in one job. Preparation retains its sixteen 900-second allowances plus setup,
+below 80% of the 330-minute limit. Every Yosys process retains the
+14,000,000,000-byte address-space ceiling and its own process group.
+
+Each worker writes a separate log and result receipt. The supervisor requires
+both a zero exit and a matching passing receipt, records each module's name
+and instance, and finishes the remaining comparisons after individual
+failures. A timeout, signal, missing result or exhausted shard deadline fails
+the shard. Cleanup kills the worker and all tool process groups in its session,
+including tools orphaned by a killed worker. The always-run artifact upload
+retains the aggregate results, individual receipts, logs, scripts and witnesses.
+The aggregate inventory is written atomically before workers start and tracks
+pending and running modules, so killing the supervisor cannot leave a stale
+passing subset as the only evidence.
+Receipts also include the worker and waited-tool high-water RSS, including
+tools killed before printing a Yosys memory footer. `resources.json` records
+the shard's worker count, planned memory, and actual container peak and limit
+when cgroup v2 exposes them, so hosted runs can validate the memory margin.
 
 For a representative local run, use a new output directory:
 
@@ -2823,6 +2946,27 @@ For a representative local run, use a new output directory:
   --cases '["<id from vector/inventory.json>"]'
 ./scripts/frost.py run pytest tests/test_yosys_slang_equiv.py -m synthesis -v
 ```
+
+The `plan` command repacks the saved matrix's selection, including an empty
+selection, without adding unselected modules. If there is no saved matrix,
+it uses every entry in the saved inventories:
+
+```bash
+# Repack the saved selection, then run a shard with reduced local parallelism.
+./scripts/frost.py run python3 tests/yosys_slang_equiv.py plan \
+  --directory tests/sim_build/frontend-sample
+./scripts/frost.py run python3 tests/yosys_slang_equiv.py shard \
+  --directory tests/sim_build/frontend-sample --shard 0 --workers 1
+```
+
+`prepare --base <commit>` supplies the workflow's baseline and also supports
+targeted local investigation. The fast planner tests require exact coverage of
+the selected modules, balanced worker lanes for a complete pass, and no tools
+or shards for a no-RTL selection. The [selection fixture](fixtures/ci_yosys_equivalence_selections.json)
+records recent empty, partial and complete runs with their setup costs; missing
+passing baselines made the recent CI-triggered selections complete passes.
+Supervisor tests inject nonzero exits, kills, timeouts, missing or stale
+receipts and exhausted shard deadlines, including an orphaned tool process.
 
 The regression tests restore the original signed FMA clamp, both vector
 executor `~16'(...)` masks and the JALR `~XLEN'(1)` mask in scratch sources.
@@ -2863,7 +3007,7 @@ and the longest second stage of complete local runs.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
-than running the complete scheduled inventory.
+than running the complete workflow inventory.
 
 ### `test_run_formal.py`
 
@@ -2922,6 +3066,17 @@ lanes, wakeup-lane and source-select exclusion, consumer flush coverage, fresh
 tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace, with a
 360-second runner allowance.
+
+In the Vector 1a job, `vec_unit_prepare:store_walk_bmc` checks the original
+six assertions through 75 frames after substituting the input values already
+required by its harness. `store_walk_inputs_prove` proves all 48 equalities
+unbounded on the original model, and `store_walk_cover` retains its 90-frame
+unbound reachability checks. `test_vec_store_walk_mutations.py` uses the same
+bound model and depth to reject three bugs with both ABC and SMT: bypassing
+the older-store walk guard, omitting the VMU from the store summary, and
+dropping the posted-store busy report before acknowledgement. Every mutation needs a
+named ordering failure and a saved trace. Fast checks require complete
+certificate coverage and unchanged models outside the substitutions.
 
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
@@ -3037,14 +3192,15 @@ alone, longest tasks dispatched first when more than one worker runs, collection
 `ci_parallel.py formal`). A formal shard declares `workers > 1`
 only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
-330-minute cap. Larger groups split into separate shards; the depth-20
+360-minute cap. Larger groups split into separate shards; the depth-20
 store-buffer task runs alone. Single-task jobs follow the same cap.
 Every formal job passes `--memory-records` so each task that
 passes appends its sampled peak memory to a JSON-lines file, uploaded as the
 `formal-memory-<job index>` artifact;
 `tests/import_formal_memory.py --run <run id>` merges those peaks (exact peaks,
 else the container's memory bound, with a 10% margin; plain samples only with
-`--accept-sampled`; never lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
+`--accept-sampled`; no record of a container in which tasks ever overlapped, because a
+later solo task inherits the container's lifetime peak, unless `--accept-overlapped`; never lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
 `fixtures/ci_formal_budgets/measurements/`, so shards can turn parallel as
 records arrive. The [formal guide](../formal/README.md) gives the method and
 its measured error. `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has
@@ -3371,22 +3527,25 @@ pinned Docker image. The ASIC flow runs in its own
 A pull request starts no run by itself. Adding the `run-ci` label runs the CI
 workflow, and `run-asic` the ASIC flow's synthesis and floorplanning, on the
 commit that merges the pull request's current head into `main`, which a pull
-request's run checks out. Adding any other label starts a run of each workflow
-in which only its job selection runs. Adding a label again cancels the
-workflow's run in progress on the pull request. To run again after a later
+request's run checks out. For CI and ASIC, other labels run only their job
+selection; adding a label again cancels that workflow's run in progress on the
+pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
 on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
-also follows `run-ci` and checks changed modules, with a scheduled complete
-pass. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
-cancelled), both the ASIC flow and the frontend equivalence workflow run on the
-`CI` run's commit so they do not compete with `CI` for runners. On `main`, each
-workflow allows one running and one waiting run (the weekly frontend
-equivalence schedule keeps its own queue). `./scripts/frost.py check` runs the
-Lint and Fast Python Tests jobs locally.
+also follows `run-ci`, selects changed modules against its baseline, and checks
+the complete inventory weekly. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
+cancelled), both the ASIC flow and frontend equivalence run on that `CI` commit.
+They can overlap the next CI run. Frontend equivalence serializes all ordinary
+runs behind a six-runner gate, with a separate two-runner weekly queue; setup,
+image cleanup and recording also fit inside those gates, bounding total usage at eight.
+Its outer main queue preserves an active run and the latest waiting run, and
+pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
+one running and one waiting main run. `./scripts/frost.py check` runs the Lint
+and Fast Python Tests jobs locally.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by parallel planned wall time. The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by the duration of the job in a hosted run ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
@@ -3398,9 +3557,9 @@ Lint and Fast Python Tests jobs locally.
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) ordered longest-first (VLEN 512, 256, 128) |
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
-| Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
+| Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 330 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 39 jobs into a report |
@@ -3450,7 +3609,9 @@ digest before running the selected programs.
 The generated vector shards share a DDR seed and use a cold reset.
 The whole-SoC cocotb shards draw DDR model timing and power-up
 state. The workflow sets `FROST_DDR_MODEL_SEED` and
-`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index.
+`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index; the
+ordinary Cocotb jobs use the memory tier and the shard name in place of the
+index, so reordering that matrix leaves every job's draws as they were.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
@@ -3572,7 +3733,8 @@ change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
 shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
-longest-first by planned wall time. Each real-program job has a four-hour
+longest-first by hosted job duration, with the planned wall time for a job that
+has none recorded. Each job runs its own random-start sweep with one fixed allocation, so shards are not merged to save setup: a merged job would run fewer startup samples per build configuration (`tests/test_ci_job_order.py` checks this). Each real-program job has a four-hour
 timeout, including setup and coverage uploads, unless its shard sets
 `timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
@@ -3611,7 +3773,7 @@ The separate CSR-ordering toggle job retains its 2,400-second estimate and
 1,346 seconds for its build and setup; ordinary runs do not measure toggle
 execution.
 
-Formal jobs keep their 330-minute cap. The other job families have a ceiling
+Formal jobs keep their 360-minute cap. The other job families have a ceiling
 of 360 minutes, which is also the default for jobs without a configured timeout.
 In regular CI only the five cocotb unit jobs use 360-minute limits.
 
@@ -3829,6 +3991,57 @@ and says when the run proves everything again.
 
 The formal and synthesis jobs check out the repository without submodules and
 set `FROST_SKIP_SUBMODULE_INIT=1`; none of their inputs is in a submodule.
+
+### Job order and setup cost
+
+Each job that runs in the image checks out the repository and loads the image
+before it does its work, which took about 160 seconds in the 140 Real Programs
+jobs of main run 48467437493. The gate job never loads it, and a formal or
+synthesis job loads it only when it has tasks to run. Two changes cut it:
+
+- The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
+  uploaded without deflating it again, and each job loads it with
+  `zstd -dc ... | docker load`. The archive is 1.6 GB, against 1.8 GB as a zip of
+  the 5.8 GB tar, and unpacks as fast as `docker load` reads it.
+- The simulation jobs fetch only the submodules their programs build against,
+  shallow and eight at a time (`.github/actions/submodules`), where
+  `actions/checkout` fetched all seven, one after another. The Real Programs and
+  Physical address aperture jobs take FreeRTOS, CoreMark, CoreMark-PRO, OpenSBI
+  and riscv-tests; Arch Tests take riscv-arch-test; the riscv-tests, benchmark
+  and torture jobs take riscv-tests. Only the Linux image build needs Buildroot.
+  These jobs set `FROST_SKIP_SUBMODULE_INIT=1`, and every `docker run` in them
+  passes it on, because the image's entrypoint otherwise fetches whatever is
+  missing. A job whose programs need another submodule fails on the missing
+  file, and `tests/test_arch_compliance.py`, `tests/test_riscv_tests.py` and
+  `tests/test_riscv_torture.py` exit with an error when their submodule is
+  absent or when no test ran, so a suite cannot pass after zero tests.
+  `tests/test_ci_job_order.py` ties each job's set to the programs it runs; it
+  reads each program's own build files and `sw/common/*.mk`, and does not follow
+  makefiles they include from elsewhere.
+
+GitHub creates the jobs of a matrix in matrix order and limits how many run at
+once with `max-parallel`; it does not promise which queued job a free runner
+takes or give a workflow priority over others. The Cocotb and formal matrices
+therefore list the longest job first, by its duration in a hosted run
+(`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py`
+checks the order), and set `max-parallel: 20`, the runner limit. The intended
+effect is that long jobs start first. A model of the durations of main run 48467437493 on 20 runners gives
+about 10.8 h against 11.7 h for an arbitrary order; the first run with these
+settings measures the real start order and wall time.
+After a run that changes a job's duration, record the new figures in
+that file and reorder the matrix.
+
+A job runs one random-start sweep with a fixed allocation, shared by the build
+configurations of its programs, so the grouping of programs into jobs and the
+settings the workflow gives a job change how many samples each program gets.
+`tests/fixtures/ci_startup_samples.json` holds, for main at commit 031f7b698,
+the samples per build of every program of the ordinary and the toggle coverage
+matrix, and lists the programs that intentionally have no sweep.
+`tests/test_ci_job_order.py` plans the sweep of every job from the workflow's own
+step environment and fails when a program is missing from the fixture, loses
+its sweep, or plans fewer samples than its floor. `python3
+tests/test_ci_job_order.py` adds new programs to the fixture; it refuses to
+lower or drop a floor unless given `--allow-reduction`.
 
 The standalone legality sweep compares the decoder and the dispatch
 legality module (`vec_arith_legality`) with the installed Spike instruction

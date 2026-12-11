@@ -1,7 +1,9 @@
 {
   "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[store_read]": {
     "seconds": 10.07,
-    "source": "local-vector-admission",
+    "source": "local-vector-sectors",
+    "memory_peak_bytes": 1800753152,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 6.0,
@@ -10,6 +12,18 @@
       {
         "seconds": 6.45,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 10.07,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 5.38,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 10.07,
+        "source": "local-vector-sectors"
       }
     ]
   }

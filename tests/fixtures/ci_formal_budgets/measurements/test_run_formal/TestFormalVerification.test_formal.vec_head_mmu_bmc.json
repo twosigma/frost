@@ -1,11 +1,23 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_bmc]": {
     "seconds": 256.99,
-    "source": "ci-46807564232",
+    "source": "local-vector-sectors",
     "previous_measurements": [
       {
         "seconds": 72.0,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 256.99,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 60.72,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 256.99,
+        "source": "local-vector-sectors"
       }
     ]
   }
