@@ -125,11 +125,13 @@ module dc_fifo_formal #(
   logic i_rst;
   logic o_rst;
   cdc_reset_pair u_reset_pair (
-      .i_arst (i_arst),
+      .i_arst(i_arst),
       .i_a_clk(i_clk),
       .i_b_clk(o_clk),
       .o_a_rst(i_rst),
-      .o_b_rst(o_rst)
+      .o_b_rst(o_rst),
+      .o_a_rst_next(),
+      .o_b_rst_next()
   );
 
   logic                  o_ready;

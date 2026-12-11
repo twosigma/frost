@@ -23,13 +23,19 @@
  * aligned to i_clk, so every consumer leaves reset on the same edge. The
  * chain carries ASYNC_REG; the request must be glitch-free (a register in
  * its own domain).
+ *
+ * o_rst_next is the stage before o_rst: it rises with o_rst and falls one
+ * i_clk edge earlier. A register that loads it, and that sets asynchronously
+ * while it is high, follows o_rst exactly, so a reset copy placed beside its
+ * loads adds no cycle at assertion or release.
  */
 module cdc_reset_sync #(
     parameter int unsigned STAGES = 2
 ) (
     input  logic i_clk,
     input  logic i_arst,
-    output logic o_rst
+    output logic o_rst,
+    output logic o_rst_next
 );
   initial begin
     if (STAGES < 2) $fatal(1, "cdc_reset_sync: STAGES must be >= 2");
@@ -46,4 +52,5 @@ module cdc_reset_sync #(
   end
   /* verilator lint_on SYNCASYNCNET */
   assign o_rst = chain_q[STAGES-1];
+  assign o_rst_next = chain_q[STAGES-2];
 endmodule : cdc_reset_sync

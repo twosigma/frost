@@ -419,11 +419,13 @@ module axi_cdc_formal #(
   logic pair_a_rst;
   logic pair_b_rst;
   cdc_reset_pair u_reset_pair (
-      .i_arst (i_arst),
+      .i_arst(i_arst),
       .i_a_clk(i_src_clk),
       .i_b_clk(i_dst_clk),
       .o_a_rst(pair_a_rst),
-      .o_b_rst(pair_b_rst)
+      .o_b_rst(pair_b_rst),
+      .o_a_rst_next(),
+      .o_b_rst_next()
   );
 
   logic rst_core_q = 1'b1;
