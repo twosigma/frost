@@ -1,0 +1,24 @@
+{
+  "local-store-walk-triggers-merge": {
+    "description": "Complete store-to-walk pytest durations in the pinned frost image on the merged vector-memory RTL, with at most two single-worker formal containers. Records retain larger prior measurements; memory peaks use measured values or container lifetime upper bounds with a ten percent margin.",
+    "baseline_revision": "1dd791d1ca0ad8ee1e3a4a8e666f281fd89d8dbd",
+    "coverage_revision": "06ee14d6e904b930b14c3bb882a33411e76fc359",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "configuration_sha256": {
+      "formal/vec_unit_prepare.sby": "ba3e12e346a5421580c4fa4dddb96fc6e9fbad5f985051821ea2ad66fb1b9c88",
+      "formal/vec_unit_store_walk_bindings.ys": "65eaf3eb37189e3b69b92a3161263ebfe9666c7feb190ed1032dddb6ea876233",
+      "formal/vec_unit_store_walk_inputs.svh": "1f0a9b87850e8eb98359c8afb69d6b657f7a636077ea625397a845b935d03791",
+      "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv": "386f31ea7f6cb70dd303aea604a8cdb6f4bf9a96782abdbb6c07c9e1ce25a30e"
+    },
+    "added_task_seconds": 1352.151,
+    "complete_store_walk_validation_seconds": 1795.568,
+    "planned_task_seconds": 1920.247,
+    "planned_wall_seconds_with_setup": 2520.247,
+    "hosted_baseline_estimate_seconds": 2700,
+    "hosted_estimate_seconds": 5690,
+    "measurement_limits_s": {
+      "store_walk_uncached_bmc": 900
+    },
+    "limit_adjustment": "The uncached BMC passed under 900 seconds. Its 1020-second limit provides the required margin over the measured duration; script, engine and depth are unchanged."
+  }
+}

@@ -30,6 +30,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "tests/fixtures/ci_yosys_equivalence_shards.json"
 TARGET_SHARDS = 128
+# GitHub allows 256 jobs in one matrix. Automatic planning may grow past
+# TARGET_SHARDS up to this limit when unmeasured variants need more runners.
+MAX_SHARDS = 256
 MAX_WORKERS = 4
 MAX_PARALLEL = 6
 WEEKLY_MAX_PARALLEL = 2
@@ -75,46 +78,11 @@ def case_budget(
     return seconds, reservation, workers
 
 
-def proof_matrix(
-    selections: dict[str, list[str]],
-    case_seconds: int,
-    *,
-    profile: dict[str, Any] | None = None,
-    target: int | None = None,
-) -> dict[str, Any]:
-    """Balance longest-first lanes within view and memory classes, without sampling."""
-    if target is not None and not 1 <= target <= 256:
-        raise ValueError("shard target must be between 1 and 256")
-    if profile is None:
-        profile = load_profile()
-    groups: dict[tuple[str, int], list[tuple[str, float, int]]] = defaultdict(list)
-    for view, selected in selections.items():
-        if len(selected) != len(set(selected)):
-            raise ValueError(f"{view}: duplicate comparison in inventory")
-        for ident in selected:
-            seconds, memory, workers = case_budget(view, ident, profile, case_seconds)
-            groups[view, workers].append((ident, seconds, memory))
-    if not groups:
-        return {"include": []}
-    if target is None:
-        # Preserve the complete-pass budget while reducing runner starts for
-        # changed-module selections. Each view/memory class needs at least one.
-        reference_work = 0.0
-        for view, identifiers in profile.get("inventory", {}).items():
-            for ident in identifiers:
-                seconds, _, workers = case_budget(view, ident, profile, case_seconds)
-                reference_work += seconds / workers
-        selected_work = sum(
-            sum(item[1] for item in items) / workers
-            for (_, workers), items in groups.items()
-        )
-        reference_work = reference_work or TARGET_SHARDS * 900
-        target = min(
-            TARGET_SHARDS,
-            max(len(groups), math.ceil(TARGET_SHARDS * selected_work / reference_work)),
-        )
+def pack_shards(
+    groups: dict[tuple[str, int], list[tuple[str, float, int]]], target: int
+) -> list[dict[str, Any]]:
+    """Split each view/memory class into shards, totalling at most target shards."""
     counts = {key: 1 for key in groups}
-    target = min(target, sum(map(len, groups.values())))
     if len(groups) > target:
         raise ValueError("shard target is smaller than the view/memory classes")
     while sum(counts.values()) < target:
@@ -151,6 +119,64 @@ def proof_matrix(
             if shard["seconds"] + SETUP_SECONDS >= JOB_MINUTES * 60 * 0.8:
                 raise ValueError(f"{view}: planned shard exceeds job headroom")
             shards.append(shard)
+    return shards
+
+
+def proof_matrix(
+    selections: dict[str, list[str]],
+    case_seconds: int,
+    *,
+    profile: dict[str, Any] | None = None,
+    target: int | None = None,
+) -> dict[str, Any]:
+    """Balance longest-first lanes within view and memory classes, without sampling."""
+    if target is not None and not 1 <= target <= MAX_SHARDS:
+        raise ValueError("shard target must be between 1 and 256")
+    if profile is None:
+        profile = load_profile()
+    groups: dict[tuple[str, int], list[tuple[str, float, int]]] = defaultdict(list)
+    for view, selected in selections.items():
+        if len(selected) != len(set(selected)):
+            raise ValueError(f"{view}: duplicate comparison in inventory")
+        for ident in selected:
+            seconds, memory, workers = case_budget(view, ident, profile, case_seconds)
+            groups[view, workers].append((ident, seconds, memory))
+    if not groups:
+        return {"include": []}
+    auto = target is None
+    if target is None:
+        # Preserve the complete-pass budget while reducing runner starts for
+        # changed-module selections. Each view/memory class needs at least one.
+        reference_work = 0.0
+        for view, identifiers in profile.get("inventory", {}).items():
+            for ident in identifiers:
+                seconds, _, workers = case_budget(view, ident, profile, case_seconds)
+                reference_work += seconds / workers
+        selected_work = sum(
+            sum(item[1] for item in items) / workers
+            for (_, workers), items in groups.items()
+        )
+        reference_work = reference_work or TARGET_SHARDS * 900
+        target = min(
+            TARGET_SHARDS,
+            max(len(groups), math.ceil(TARGET_SHARDS * selected_work / reference_work)),
+        )
+    total = sum(map(len, groups.values()))
+    limit = min(MAX_SHARDS, total)
+    target = min(target, total)
+    if len(groups) > target:
+        raise ValueError("shard target is smaller than the view/memory classes")
+    while True:
+        try:
+            shards = pack_shards(groups, target)
+            break
+        except ValueError as failure:
+            # A change that adds many unmeasured variants (each assumed to run
+            # for CASE_SECONDS alone) needs more runners, not a failed plan.
+            # Only the automatic target grows; an explicit target is kept.
+            if not auto or target >= limit or "job headroom" not in str(failure):
+                raise
+            target = min(limit, target + max(1, target // 4))
     shards.sort(key=lambda item: (-item["seconds"], item["view"], item["cases"]))
     for index, shard in enumerate(shards):
         shard["shard"] = index
