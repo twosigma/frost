@@ -311,7 +311,9 @@ module vec_fp_stream_formal #(
       // IDLE, PRE, PRE2, SNAP and BCAST_FORMAT (17); streams in IDLE through
       // OPERANDS (9) and STREAM (15); serial work in IDLE through ADVANCE (14).
       single_instruction &= dut.vd == 16 && dut.stream_q == stream_encoding &&
-          dut.broadcast_q == (dut.f6 == 6'h17 && dut.insn_q[25]);
+          dut.broadcast_q == (dut.f6 == 6'h17 && dut.insn_q[25]) &&
+          (!dut.first_snapshot_q ||
+           (dut.stream_q && (dut.state == 0 || dut.state > 3 || dut.idx_q < dut.limit_q)));
       if (dut.broadcast_q) begin
         single_instruction &= dut.state inside {5'd0, 5'd1, 5'd2, 5'd3, 5'd17};
         if (dut.state == 17) begin

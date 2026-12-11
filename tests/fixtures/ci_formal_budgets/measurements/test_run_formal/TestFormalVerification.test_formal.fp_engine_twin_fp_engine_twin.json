@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_twin_fp_engine_twin]": {
-    "seconds": 9.23,
-    "source": "ci-46807564232"
+    "seconds": 15.723,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 9.23,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 15.723,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 15.44,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

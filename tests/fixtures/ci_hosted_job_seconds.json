@@ -150,7 +150,9 @@
     }
   },
   "estimated": {
-    "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout."
+    "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout.",
+    "Coherence L1D 4c": "The shard is newer than the run; half its 274-minute timeout.",
+    "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -166,6 +168,7 @@
     "Coherence L1D 3c": 4130,
     "Coherence L1D 4a": 8243,
     "Coherence L1D 4b": 6424,
+    "Coherence L1D 4c": 8220,
     "Coherence L1D 5a": 9696,
     "Coherence L1D 5b": 8703,
     "Coherence L1D 6a": 5322,
@@ -198,6 +201,7 @@
     "Coherence home fast D": 1022,
     "Coherence store and links 1": 6232,
     "Coherence store and links 2": 3999,
+    "Coherence store and links 3": 4350,
     "Core blocks and equivalence 1": 6716,
     "Core blocks and equivalence 2": 2242,
     "Floating-point": 4650,

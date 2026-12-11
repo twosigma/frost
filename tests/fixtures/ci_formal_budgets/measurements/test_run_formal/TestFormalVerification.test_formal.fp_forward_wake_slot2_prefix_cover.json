@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_prefix_cover]": {
-    "seconds": 68.67,
-    "source": "recorded-local-main"
+    "seconds": 126.02,
+    "source": "local-vector-fp-forwarding-retained",
+    "observations": [
+      {
+        "seconds": 68.67,
+        "source": "recorded-local-main"
+      },
+      {
+        "seconds": 122.24,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 126.02,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

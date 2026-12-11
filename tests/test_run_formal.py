@@ -264,8 +264,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_csr_pending", "prove"): 300,
     ("vec_csr_pending", "cover"): 300,
     ("vec_fp_contexts", "bmc"): 300,
+    ("vec_fp_forward", "bmc"): 300,
     ("vec_fp_contexts", "prove"): 300,
+    ("vec_fp_forward", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
+    ("vec_fp_forward", "cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 2100,
@@ -486,7 +489,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s1_cover"): 2100,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
-    ("coherence_sc_wa", "sc_wa_general_bmc"): 3000,
+    ("coherence_sc_wa", "sc_wa_general_bmc"): 7310,
     ("coherence_sc_wa", "sc_wa_general_cover"): 1920,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
@@ -620,7 +623,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_control_probes_bmc"): 7020,
     ("coherence_l1d", "coh_l1d_control_stores_bmc"): 10680,
     ("coherence_l1d", "coh_l1d_control_paths_bmc"): 16560,
-    ("coherence_l1d", "coh_l1d_multi_bmc"): 9060,
+    ("coherence_l1d", "coh_l1d_multi_bmc"): 14810,
     ("coherence_l1d", "coh_l1d_multi_hold_bmc"): 4680,
     ("coherence_l1d", "coh_l1d_multi_atomic_bmc"): 13500,
     ("coherence_l1d", "coh_l1d_multi_store_bmc"): 12000,
@@ -2311,8 +2314,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_contexts.sby",
-        "Two FP owners exclude register hazards, preserve ordered flags and completion, "
+        "Two FP owners interlock unsupported dependencies, admit qualified rounded forwarding, "
         "and account for every reserved write through simultaneous events and reset",
+        tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_forward.sby",
+        "Rounded FP beat identity, direct and stored operands, allocation invalidation "
+        "and reset through a symbolic owner and beat",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -10735,7 +10744,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=345,
+        registers=347,
         clock="i_clk",
         paired_free=491,
         gold_only_free=52,
@@ -10758,7 +10767,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=450,
+        registers=452,
         clock="i_clk",
         paired_free=528,
         gold_only_free=56,
@@ -10781,7 +10790,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=444,
+        registers=446,
         clock="i_clk",
         paired_free=528,
         gold_only_free=56,
@@ -14707,9 +14716,9 @@ def test_coherence_sc_wa_contract() -> None:
         "mode": "bmc",
         "depth": "56",
         "aigsmt": "boolector",
-        "timeout": "3000",
+        "timeout": "7310",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 3000
+    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 7310
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
@@ -17410,7 +17419,7 @@ def test_l1d_grant_line_induction_contract() -> None:
         ("snapshot_prove", 868),
         ("prove", 340),
         ("owned_prove_32", 267),
-        ("snapshot_prove_32", 619),
+        ("snapshot_prove_32", 1870),
         ("prove_32", 219),
         ("cover", 349),
         ("zero_cover", 270),
@@ -21203,7 +21212,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_free_bmc", 18000),
         ("coherence_l1d", "coh_l1d_zero_buffer_prove", 60),
         ("coherence_l1d", "coh_l1d_zero_buffer_cover", 60),
-        ("coherence_l1d", "coh_l1d_multi_bmc", 9060),
+        ("coherence_l1d", "coh_l1d_multi_bmc", 14810),
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4680),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 13500),
         ("coherence_l1d", "coh_l1d_multi_store_bmc", 12000),

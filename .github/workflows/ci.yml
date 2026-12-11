@@ -1745,7 +1745,12 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 310
-            pytest_filter: '(coh_l1d_multi_bmc) or (coh_l1d_multi_data0 or coh_l1d_multi_data1)'
+            pytest_filter: '(coh_l1d_multi_data0 or coh_l1d_multi_data1)'
+          - shard: Coherence L1D 4c
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 274
+            pytest_filter: '(coh_l1d_multi_bmc)'
           - shard: Store boundary 1a
             workers: 1
             budget_convention: measured
@@ -1829,8 +1834,8 @@ jobs:
           - shard: Coherence store and links 1
             workers: 1
             budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general) or (coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
+            timeout_minutes: 270
+            pytest_filter: '(coherence_sc_wa and (prove or general)) or (coherence_sc_wa and cover and not general)'
           - shard: Coherence L1D 6b
             workers: 1
             budget_convention: measured
@@ -1894,7 +1899,7 @@ jobs:
           - shard: Tomasulo and ROB
             workers: 1
             budget_convention: measured
-            timeout_minutes: 290
+            timeout_minutes: 295
             pytest_filter: '(tomasulo_wrapper)'
           - shard: Coherence L1D 8b
             workers: 1
@@ -1909,8 +1914,8 @@ jobs:
           - shard: Other tasks
             workers: 1
             budget_convention: measured
-            timeout_minutes: 280
-            pytest_filter: 'not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)'
+            timeout_minutes: 285
+            pytest_filter: 'not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)'
           - shard: Coherence L1D 7a
             workers: 1
             budget_convention: measured
@@ -1929,7 +1934,7 @@ jobs:
           - shard: Floating-point
             workers: 1
             budget_convention: measured
-            timeout_minutes: 270
+            timeout_minutes: 310
             pytest_filter: '(fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)) or (fp_forward_wake_slot2_) or (fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations) or (fp_shim_pipe or fp_engine_op_class) or (test_fp_forward_wake_mutations) or (fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations) or (fp_launch_squash) or (fp_shim and not fp_shim_pipe)'
           - shard: Coherence L1D 2c
             workers: 1
@@ -1941,6 +1946,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 310
             pytest_filter: '(coherence_l1d_link_s2 and not _cover) or (coh_l1d_zero_stream_upper_ep1_)'
+          - shard: Coherence store and links 3
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 145
+            pytest_filter: '(coherence_store_home_link_bmc_pressure) or (coherence_store_home and not (coherence_store_home_link or _free_)) or (coherence_link or (coherence_store_home_link and not coherence_store_home_link_bmc_pressure))'
           - shard: Coherence L1D 3c
             workers: 1
             budget_convention: measured
@@ -2009,8 +2019,8 @@ jobs:
           - shard: Vector floating-point
             workers: 1
             budget_convention: measured
-            timeout_minutes: 265
-            pytest_filter: 'vec_fp_contexts or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_'
+            timeout_minutes: 290
+            pytest_filter: 'vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_'
           - shard: Vector 2a
             workers: 1
             budget_convention: measured
@@ -2059,7 +2069,7 @@ jobs:
           - shard: Core blocks and equivalence 2
             workers: 1
             budget_convention: measured
-            timeout_minutes: 195
+            timeout_minutes: 205
             pytest_filter: '(zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)'
           - shard: Coherence grant history
             workers: 3

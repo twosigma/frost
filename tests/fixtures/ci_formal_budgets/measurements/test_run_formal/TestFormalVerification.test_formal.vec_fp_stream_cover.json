@@ -1,6 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_stream_cover]": {
-    "seconds": 17.578,
-    "source": "local-vector-fp"
+    "seconds": 17.58,
+    "source": "local-vector-fp-forwarding-retained",
+    "observations": [
+      {
+        "seconds": 17.578,
+        "source": "local-vector-fp"
+      },
+      {
+        "seconds": 8.319,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 17.58,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

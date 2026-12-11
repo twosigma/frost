@@ -1,6 +1,20 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[engine_op_shim_mismatch]": {
-    "seconds": 0.62,
-    "source": "ci-46807564232"
+    "seconds": 1.775,
+    "source": "local-vector-fp-owner-admission",
+    "observations": [
+      {
+        "seconds": 0.62,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 1.775,
+        "source": "local-vector-fp-owner-admission"
+      },
+      {
+        "seconds": 1.17,
+        "source": "local-vector-fp-forwarding-retained"
+      }
+    ]
   }
 }

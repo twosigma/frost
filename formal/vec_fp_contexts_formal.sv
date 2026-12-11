@@ -16,7 +16,8 @@
 
 // The producer's read/write union includes its destinations, and it allocates
 // only an admissible owner. Returns name a live owner,
-// writes consume a reservation, and finish occurs once. Event ports otherwise
+// writes consume a reservation, and finish occurs once after the last reserve.
+// Event ports otherwise
 // vary independently, including simultaneous events and synchronous reset.
 module vec_fp_contexts_formal (
     input logic i_clk,
@@ -25,6 +26,11 @@ module vec_fp_contexts_formal (
     i_overlap,
     input logic [31:0] i_rw_mask,
     i_wr_mask,
+    input logic i_query_overlap,
+    input logic [31:0] i_query_rw_mask,
+    i_query_wr_mask,
+    input logic [1:0] i_forward,
+    input logic [31:0] o_forward_mask,
     input logic o_ready,
     o_allocate_id,
     o_busy,
@@ -55,6 +61,7 @@ module vec_fp_contexts_formal (
 );
   logic past_valid = 1'b0;
   logic [1:0] live, finished, overlapping;
+  logic [1:0] chained;
   logic first_id, next_id;
   logic [1:0] count;
   logic [31:0] reads_writes[2], writes[2];
@@ -63,26 +70,34 @@ module vec_fp_contexts_formal (
   logic [4:0] exceptions[2];
   logic expected_done, expected_id, expected_flags_valid;
   logic [4:0] expected_flags;
-  logic conflict, serial_owner, ready, retire;
-  logic [31:0] write_union, rw_union;
+  logic conflict, serial_owner, ready, retire, retiring;
+  logic [31:0] write_union, rw_union, forwarded;
   always_comb begin
     conflict = 1'b0;
     serial_owner = 1'b0;
     write_union = '0;
+    forwarded = '0;
     rw_union = '0;
     for (int k = 0; k < 2; k++) begin
       if (live[k]) begin
-        conflict |= |(i_rw_mask & writes[k]) || |(i_wr_mask & reads_writes[k]);
-        serial_owner |= !overlapping[k];
         write_union |= writes[k];
         rw_union |= reads_writes[k];
       end
+      if (live[k] && !(retiring && first_id == 1'(k))) begin
+        if (i_forward[k] && finished[k] && overlapping[k]) forwarded |= writes[k];
+        else conflict |= |(i_query_rw_mask & writes[k]) || |(i_query_wr_mask & reads_writes[k]);
+        serial_owner |= !overlapping[k];
+      end
     end
   end
-  assign ready = count < 2 && !conflict && (count == 0 || (i_overlap && !serial_owner));
+  assign ready = (count < 2 || retiring) && !conflict &&
+      (count == 2'(retiring) || (i_query_overlap && !serial_owner));
+  assign retiring = retire && finished[first_id];
   assign retire = count != 0 && (finished[first_id] ||
-      (i_finish && i_finish_id == first_id)) && balance[first_id] == 0 &&
-      !(i_reserve && i_reserve_id == first_id);
+      (i_finish && i_finish_id == first_id)) &&
+      (balance[first_id] == 0 ||
+       (balance[first_id] == 1 && i_write && i_write_id == first_id)) &&
+      (finished[first_id] || !(i_reserve && i_reserve_id == first_id));
 
   always_ff @(posedge i_clk) begin
     past_valid <= 1'b1;
@@ -91,6 +106,7 @@ module vec_fp_contexts_formal (
       p_admission : assert (o_ready == ready && o_allocate_id == next_id);
       p_ownership : assert (valid_q == live && head_q == first_id && tail_q == next_id);
       p_mask : assert (o_busy == (count != 0) && o_wr_mask == write_union && o_rw_mask == rw_union);
+      p_forward_mask : assert (o_forward_mask == forwarded);
       p_count : assert (count == 2'({1'b0, live[0]} + {1'b0, live[1]}));
       p_head_live : assert (count == 0 || live[first_id]);
       p_tail_free : assert (live[next_id] == (count == 2));
@@ -102,8 +118,9 @@ module vec_fp_contexts_formal (
       end
       if (&live) begin
         p_hazard_exclusion :
-        assert (((reads_writes[0] & writes[1]) |
-            (writes[0] & reads_writes[1]) | (writes[0] & writes[1])) == 0 && &overlapping);
+        assert ((((reads_writes[0] & writes[1]) |
+            (writes[0] & reads_writes[1]) | (writes[0] & writes[1])) == 0 ||
+            (chained[!first_id] && finished[first_id])) && &overlapping);
       end
       if ($past(i_rst)) begin
         p_reset :
@@ -113,8 +130,14 @@ module vec_fp_contexts_formal (
     end
     if (!i_rst) begin
       assume ((i_wr_mask & ~i_rw_mask) == 0);
-      if (i_allocate) assume (ready);
-      if (i_reserve) assume (live[i_reserve_id] && balance[i_reserve_id] < 63);
+      if (i_allocate) begin
+        assume (ready);
+        if (count != 0)
+          assume (i_query_rw_mask == i_rw_mask && i_query_wr_mask == i_wr_mask &&
+              i_query_overlap == i_overlap);
+      end
+      if (i_reserve)
+        assume (live[i_reserve_id] && !finished[i_reserve_id] && balance[i_reserve_id] < 63);
       if (i_write) assume (live[i_write_id] && balance[i_write_id] != 0);
       if (i_finish) assume (live[i_finish_id] && !finished[i_finish_id]);
       if (i_flags_valid) assume (live[i_flags_id]);
@@ -141,6 +164,8 @@ module vec_fp_contexts_formal (
       if (i_allocate) begin
         live[next_id] <= 1'b1;
         next_id <= !next_id;
+        chained[next_id] <= live[first_id ^ retire] && i_forward[first_id ^ retire] &&
+            finished[first_id ^ retire] && overlapping[first_id ^ retire];
       end
       for (int k = 0; k < 2; k++) begin
         if (i_allocate && next_id == 1'(k)) begin
@@ -160,12 +185,14 @@ module vec_fp_contexts_formal (
     end
     if (past_valid) begin
       c_overlap : cover (!i_rst && &live && |writes[0] && |writes[1]);
-      c_raw : cover (!i_rst && o_busy && !o_ready && i_wr_mask == 0 && |(i_rw_mask & write_union));
+      c_raw :
+      cover (!i_rst && o_busy && !o_ready && i_query_wr_mask == 0 &&
+          |(i_query_rw_mask & write_union));
       c_war :
-      cover (!i_rst && o_busy && !o_ready && !(|(i_rw_mask & write_union)) &&
-          ((live[0] && |(i_wr_mask & reads_writes[0])) ||
-          (live[1] && |(i_wr_mask & reads_writes[1]))));
-      c_waw : cover (!i_rst && o_busy && !o_ready && |(i_wr_mask & write_union));
+      cover (!i_rst && o_busy && !o_ready && !(|(i_query_rw_mask & write_union)) &&
+          ((live[0] && |(i_query_wr_mask & reads_writes[0])) ||
+          (live[1] && |(i_query_wr_mask & reads_writes[1]))));
+      c_waw : cover (!i_rst && o_busy && !o_ready && |(i_query_wr_mask & write_union));
       c_held_younger : cover (!i_rst && &live && finished[!first_id] && balance[first_id] != 0);
       c_replace : cover (!i_rst && retire && i_allocate);
       c_balance : cover (!i_rst && i_reserve && i_write && i_reserve_id == i_write_id);
@@ -174,6 +201,9 @@ module vec_fp_contexts_formal (
       cover (!i_rst && retire && i_finish && i_finish_id == first_id &&
           i_flags_valid && i_flags_id == first_id && |i_flags);
       c_reset_live : cover (i_rst && &live && balance[0] != 0 && balance[1] != 0);
+      c_forward : cover (!i_rst && i_allocate && |(i_rw_mask & forwarded));
+      c_last_write : cover (!i_rst && retire && balance[first_id] == 1 && i_write);
+      c_recycle : cover (!i_rst && &live && retire && i_allocate);
     end
   end
   for (genvar k = 0; k < 2; k++) begin : g_owner
