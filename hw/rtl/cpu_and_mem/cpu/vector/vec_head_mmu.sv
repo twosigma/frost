@@ -1440,7 +1440,21 @@ module vec_head_mmu #(
                 ppn0_q <= check_va[0][12+:riscv_pkg::VmtPpnBits];
                 p0_cached_q <= 1'b1;
                 fault_vstart_q <= first_p0_elem_q;
-                state_q <= HM_COMMIT_ARM;
+                if (head_matches_q && !i_int_take_armed && i_sq_committed_empty &&
+                    (i_vec_idle || i_span_admit)) begin
+                  // Both addresses and the admission verdict are registered.
+                  // Reserve the entry and its single Bare range together.
+                  preparing_q <= 1'b0;
+                  shield_q <= 1'b1;
+                  seg0_q.valid <= 1'b1;
+                  seg0_q.ppn <= va_first_q[12+:riscv_pkg::VmtPpnBits];
+                  seg0_q.s_lo <= va_first_q[11:5];
+                  seg0_q.s_hi <= va_last_end_q[11:5];
+                  seg1_q <= '0;
+                  state_q <= HM_COMMIT_SETTLE;
+                end else begin
+                  state_q <= HM_COMMIT_ARM;
+                end
               end else begin
                 state_q <= HM_CHECK_P0;
               end
@@ -4746,7 +4760,7 @@ module vec_head_mmu #(
 `ifdef VEC_HEAD_MMU_ADMISSION_PROOF
   // Track a repeated Bare span from its first operand read. All readiness
   // inputs are observed. A cancelled or stalled interval creates no deadline.
-  logic [6:0] f_ready_span_q;
+  logic [5:0] f_ready_span_q;
   logic f_span_ready;
   assign f_span_ready = !f_translated && !f_fault && !f_uncached &&
       (!preparing_q || (i_sq_committed_empty && (i_vec_idle || i_span_admit))) &&
@@ -4755,8 +4769,8 @@ module vec_head_mmu #(
       !cancel_outputs && !prepare_cancel;
   always_ff @(posedge i_clk) begin
     if (i_rst || !f_span_ready) f_ready_span_q <= '0;
-    else f_ready_span_q <= {f_ready_span_q[5:0], read_regs_now && cached_decode_q};
-    if (!i_rst && f_span_ready && f_ready_span_q[6]) begin
+    else f_ready_span_q <= {f_ready_span_q[4:0], read_regs_now && cached_decode_q};
+    if (!i_rst && f_span_ready && f_ready_span_q[5]) begin
       p_checked_retire_progress : assert (o_desc_valid && i_commit_valid);
       c_checked_retire_overlap : cover (!i_vec_idle && o_desc_valid);
     end
@@ -4792,6 +4806,16 @@ module vec_head_mmu #(
         p_cached_admission : assert (state_q == HM_WAIT && wait_q && cached_decode_q);
         p_cached_epoch : assert (prepare_epoch_q == $past(prepare_epoch_q) + 2'd1);
       end
+      if (f_past_valid && !$past(i_rst) && $past(state_q == HM_SPAN2) &&
+          state_q == HM_COMMIT_SETTLE) begin
+        p_direct_arm_range : assert (seg0_q == full_seg0_d && seg1_q == full_seg1_d);
+        p_direct_arm_credit : assert (o_desc_reserved && shield_q && !preparing_q &&
+            $past(i_sq_committed_empty && (i_vec_idle || i_span_admit)));
+      end
+      p_checked_completion_shield : assert (!(checked_span_q && o_cdb_done) ||
+          (shield_q && $past(shield_q)));
+      c_direct_arm : cover (f_past_valid && $past(state_q == HM_SPAN2 && !i_vec_idle) &&
+          state_q == HM_COMMIT_SETTLE && o_vmt_range_valid);
       c_cached_load_overlap : cover (f_cached_decode_q && !i_vec_idle && !f_decode_store);
       c_cached_store_overlap : cover (f_cached_decode_q && !i_vec_idle && f_decode_store);
       c_cached_cancel_retry : cover (f_cached_cancel_q && f_cached_decode_q);

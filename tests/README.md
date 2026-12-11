@@ -1401,7 +1401,7 @@ until the older backend drains, while an admitted fault-free cached span arms
 beside it. Repeated ordinary spans exercise retained decode, configuration
 changes and cancellation. With the grant and admission credit ready, a cold
 span has four cycles to register its addresses and eleven through retirement.
-A repeated span has two and eight cycles respectively, measured from its
+A repeated span has two and seven cycles respectively, measured from its
 first operand wait.
 The off-head bench checks consecutive scalar-result handoffs under grant
 backpressure and partial flush. The composed unit bench checks that an admitted store retires

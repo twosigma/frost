@@ -2513,7 +2513,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_head_admission.sby",
         "Retained ordinary load/store decode equivalence, two-cycle warm admission, "
-        "overlap with older work, cancellation, fresh epochs and bounded progress",
+        "range reservation and retirement beside older work, cancellation, fresh epochs and bounded progress",
         tasks=("decode_prove", "decode_cover", "overlap_bmc", "overlap_cover"),
     ),
     FormalTarget(

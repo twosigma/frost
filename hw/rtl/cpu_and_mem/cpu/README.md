@@ -1271,7 +1271,9 @@ then selects the stride register at decode for a strided instruction. A match
 uses the first wait cycle to settle the scalar base read.
 The following decode cycle rechecks the sampled configuration and registers
 both span addresses from the read response. A single-page Bare cached span
-checks PMA alongside the page split before the usual arm and settle states.
+checks PMA alongside the page split. When the store queue has drained and
+the backend grants admission, the same edge reserves the range and sets the
+head shield. Range publication and CDB completion still have separate cycles.
 Translated spans, faults and uncached fallbacks retain their page checks. Cold
 descriptors keep the extra head-check cycle. The candidate's tag comparison
 remains registered, and every instruction samples its own base and CSRs and
