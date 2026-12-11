@@ -2919,6 +2919,17 @@ tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace, with a
 360-second runner allowance.
 
+In the Vector 1a job, `vec_unit_prepare:store_walk_bmc` checks the original
+six assertions through 75 frames after substituting the input values already
+required by its harness. `store_walk_inputs_prove` proves all 48 equalities
+unbounded on the original model, and `store_walk_cover` retains its 90-frame
+unbound reachability checks. `test_vec_store_walk_mutations.py` uses the same
+bound model and depth to reject three bugs with both ABC and SMT: bypassing
+the older-store walk guard, omitting the VMU from the store summary, and
+dropping the posted-store busy report before acknowledgement. Every mutation needs a
+named ordering failure and a saved trace. Fast checks require complete
+certificate coverage and unchanged models outside the substitutions.
+
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of

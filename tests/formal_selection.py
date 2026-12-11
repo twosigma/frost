@@ -38,6 +38,9 @@ from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
+    "tests/test_vec_store_walk_mutations.py::test_store_walk_rejects_planted_bug": (
+        ROOT / "formal/vec_unit_prepare.sby"
+    ),
     "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership": (
         ROOT / "formal/vec_unit_csr_memory.sby"
     ),
