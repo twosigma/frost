@@ -34,10 +34,14 @@ def _record(
     line: int = 10,
     column: int = 3,
     top: str = "frost",
+    recorded: str | None = None,
 ) -> str:
-    """Return one coverage record in Verilator's format, from toplevel ``top``."""
+    """Return one coverage record in Verilator's format, from toplevel ``top``.
+
+    ``recorded`` is the source path as written, for forms other than a path under the root.
+    """
     keys = {
-        "f": str(ROOT / source),
+        "f": recorded if recorded is not None else str(ROOT / source),
         "l": str(line),
         "n": str(column),
         "t": kind,
@@ -290,6 +294,130 @@ def test_report_lists_all_missing_annotation_sources(
     ]
     assert not (output / "annotated").exists()
     assert coverage_report.report([data], output) == 0
+
+
+def test_canonical_source_resolves_each_recorded_path_form() -> None:
+    """Relative, worker-directory, and absolute paths name the file they were built from."""
+    root = Path("/repo")
+    assert coverage_report.canonical_source("../verif/a.sv", root) == "/repo/verif/a.sv"
+    assert (
+        coverage_report.canonical_source("sim_build/g.sv", root)
+        == "/repo/tests/sim_build/g.sv"
+    )
+    assert coverage_report.canonical_source("", root) == ""
+    worker = "/repo/.ci-cocotb-w12-7_353518/sim_build/g.sv"
+    assert (
+        coverage_report.canonical_source(worker, root) == "/repo/tests/sim_build/g.sv"
+    )
+    # Other workers and run tags name the same regenerated file.
+    other = "/repo/.ci-cocotb-w0-1_9/sim_build/g.sv"
+    assert coverage_report.canonical_source(other, root) == "/repo/tests/sim_build/g.sv"
+    # A relative worker path reaches the final form in one pass, and a second changes nothing.
+    relative = "../.ci-cocotb-w0-7_9/sim_build/g.sv"
+    once = coverage_report.canonical_source(relative, root)
+    assert once == "/repo/tests/sim_build/g.sv"
+    assert coverage_report.canonical_source(once, root) == once
+    # Other absolute paths stay as recorded, including worker-shaped ones outside the root.
+    for path in (
+        "/repo/hw/rtl/a.sv",
+        "/repo/.ci-cocotb-locks-1/a.sv",
+        "/tmp/x.sv",
+        "/tmp/vendor/.ci-cocotb-w0-unrelated/a.sv",
+        "/repo/sub/.ci-cocotb-w0-7_9/a.sv",
+    ):
+        assert coverage_report.canonical_source(path, root) == path
+    # A nested build directory maps to a file that make coverage-sources does not write.
+    nested = "/repo/.ci-cocotb-w3-7_9/sim_build/nested/g.sv"
+    assert (
+        coverage_report.canonical_source(nested, root)
+        == "/repo/tests/sim_build/nested/g.sv"
+    )
+
+
+def test_merge_sums_a_source_recorded_under_different_paths(tmp_path: Path) -> None:
+    """Workers record one generated file under their own directories; a merge joins them."""
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    for index, source in enumerate(
+        (
+            f"{ROOT}/.ci-cocotb-w1-7_1/sim_build/g.sv",
+            f"{ROOT}/.ci-cocotb-w2-8_2/sim_build/g.sv",
+        )
+    ):
+        _write(runs / f"{index}.dat", _record("line", "g", "block", 2, recorded=source))
+    _write(runs / "rel.dat", _record("line", "g", "rel", 1, recorded="../verif/a.sv"))
+    merged = tmp_path / "merged.dat"
+    coverage_report.merge([runs], merged)
+    points = {point.file: point for point in coverage_report.read_points(merged)}
+    assert points[f"{ROOT}/tests/sim_build/g.sv"].count == 4
+    assert str(ROOT / "verif" / "a.sv") in points
+    assert len(points) == 2
+
+
+@pytest.mark.skipif(
+    shutil.which("verilator_coverage") is None,
+    reason="verilator_coverage is in the frost image",
+)
+def test_report_keeps_missing_canonical_sources_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A relative or worker-directory source that does not exist still fails the report."""
+    data = _write(
+        tmp_path / "run.dat",
+        _record("line", "lq", "relative", 1, recorded="../no_such_dir/a.sv"),
+        _record(
+            "line",
+            "lq",
+            "worker",
+            1,
+            recorded=str(ROOT / ".ci-cocotb-w1-7_1" / "no_such_generated.sv"),
+        ),
+    )
+    assert coverage_report.report([data], tmp_path / "report", annotate=True) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "Missing source files for coverage annotation",
+        f"  {ROOT}/no_such_dir/a.sv",
+        f"  {ROOT}/tests/no_such_generated.sv",
+    ]
+
+
+def test_annotation_groups_separate_sources_with_one_name() -> None:
+    """Sources that share a file name never share a verilator_coverage run."""
+    groups = coverage_report.annotation_groups(
+        ["/r/tests/sim_build/p.sv", "/r/hw/p.sv", "/r/hw/q.sv", "/r/hw/p.sv"]
+    )
+    assert groups == [["/r/hw/p.sv", "/r/hw/q.sv"], ["/r/tests/sim_build/p.sv"]]
+    for group in groups:
+        assert len({Path(source).name for source in group}) == len(group)
+
+
+@pytest.mark.skipif(
+    shutil.which("verilator_coverage") is None,
+    reason="verilator_coverage is in the frost image",
+)
+def test_annotation_keeps_sources_that_share_a_name(tmp_path: Path) -> None:
+    """Two different sources with one base name each keep their annotation.
+
+    verilator_coverage annotates only files with an uncovered point.
+    """
+    first = tmp_path / "a" / "pkg.sv"
+    second = tmp_path / "b" / "pkg.sv"
+    for source, text in (
+        (first, "module m; // one\nendmodule\n"),
+        (second, "module m; // two\nendmodule\n"),
+    ):
+        source.parent.mkdir()
+        source.write_text(text, encoding="utf-8")
+    data = _write(
+        tmp_path / "run.dat",
+        _record("line", "m", "x", 0, recorded=str(first), line=1),
+        _record("line", "m", "y", 0, recorded=str(second), line=1),
+    )
+    output = tmp_path / "report"
+    assert coverage_report.report([data], output, annotate=True) == 0
+    annotated = output / "annotated"
+    assert "one" in (annotated / "pkg.sv").read_text(encoding="utf-8")
+    assert "two" in (annotated / "duplicate-1" / "pkg.sv").read_text(encoding="utf-8")
 
 
 def test_report_without_coverage_files_fails(tmp_path: Path) -> None:
