@@ -40,6 +40,18 @@ always_ff @(posedge i_clk)
       (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait || hart.phase_q == L1dAcquire))
     p_route_speculative_atomic_idle : assert (!hart.atomic_q);
 
+// #747 lets a head store wait in Acquire without write-back credit. Its
+// sector must stay free of live endpoints throughout that wait, including
+// cycles without an acquisition handshake.
+logic [L1dMisses-1:0] store_acquire_same_sector;
+for (genvar ep = 0; ep < L1dMisses; ep++) begin : gen_go_store_acquire
+  assign store_acquire_same_sector[ep] = hart.live[ep] &&
+      ep_demand[ep].addr[AddrWidth-1:5] == hart.pending_addr_q[AddrWidth-1:5];
+end
+always_ff @(posedge i_clk)
+  if (!rst && hart.active && hart.phase_q == L1dAcquire && hart.operation_q == L1dStoreOp)
+    p_go_store_acquire_owners : assert (!(|store_acquire_same_sector));
+
 `include "coherence_l1d_path_facts.svh"
 // The s{1,2,3}_retain_cover tasks reach the case these facts are for, under
 // the CPU contracts alone: a load refused during a non-read LookupWait stays

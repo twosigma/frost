@@ -18548,7 +18548,11 @@ def test_l1d_link_composition_contract() -> None:
             "c:p_sc_checked_identity c:p_route_probe_format c:*p_route_l1d_*"
         )
         assert "select -assert-count 168 t:$check r:FLAVOR=assume %i" in grant
-        assert "select -assert-count 26 t:$check r:FLAVOR=assert %i" in grant
+        assert "select -assert-count 27 t:$check r:FLAVOR=assert %i" in grant
+        assert (
+            "select -assert-count 1 c:p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i" in grant
+        )
         assert (
             "select -assert-count 1 c:hart.p_grant_keeps_modified "
             "t:$check %i r:FLAVOR=assert %i" in grant

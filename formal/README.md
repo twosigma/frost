@@ -886,7 +886,10 @@ original interface properties.
 
 Finally, `s1_grant_prove`, `s2_grant_prove` and `s3_grant_prove` recheck the
 unchanged `p_grant_keeps_modified` with writeback withdrawal enabled by two-step
-induction. These stages retain the original 26 grant assertions and consume only
+induction. These stages prove 27 assertions. A helper requires a head store's
+sector to have no live endpoint owner throughout Acquire, including its wait
+for write-back credit. This excludes conflicting owners before an acquisition
+handshake can occur. They consume only
 the 50 ownership facts, all 79 snapshot facts from the phase, queue and joint
 stages, and sixteen home premises already proved for that exact connected model,
 together with the original 23 CPU contracts. Thus none of the sixteen home
