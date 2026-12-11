@@ -24,10 +24,13 @@ measurement file:
 * A task's value covers every run seen: for each run its exact peak, else its
   container ``upper_bound_bytes`` (never below its own sample), the largest of
   those, times 1.10 (or ``--margin``) for run-to-run variation.
-  A record that is not exact and was taken while another task ran in the same
-  container (``max_overlap`` above 1) carries the container's total, not the
-  task's own peak, so it is not imported unless ``--accept-overlapped`` is
-  given; an exact record is the task's own peak whatever the overlap.
+  One records file is one job container, and a container's ``memory.peak`` is
+  a lifetime figure: a task that ran alone after overlapping ones inherits their
+  combined peak. The records cannot tell a bound that includes earlier
+  overlapping tasks from one that does not, so when any record in a file has
+  ``max_overlap`` above 1, no record of that file is imported unless
+  ``--accept-overlapped`` is given. ``max_overlap`` is the highest running count
+  seen by the 0.2 s samples, so a short sibling between two samples is not seen.
   A record that is only a 0.2 s sample can miss a short spike, so it is not
   imported unless ``--accept-sampled`` is given (then 1.10 for cgroup and 1.20
   for RSS records). The container-measured records already in the fixtures are
@@ -102,9 +105,10 @@ def collect_peaks(
     its ``upper_bound_bytes`` (never below its sample), times the margin;
     runs with neither count only with ``accept_sampled`` (method margins). Anything else is
     uncertified and left out, because a sample can miss a short spike.
-    ``margin`` replaces the margins in ``METHOD_MARGINS``. A record that is not
-    exact and has ``max_overlap`` above 1 is left out unless ``accept_overlapped``;
-    a task left with no peak for that reason is the third result.
+    ``margin`` replaces the margins in ``METHOD_MARGINS``. A record
+    in a file where any record has ``max_overlap`` above 1 is left out unless
+    ``accept_overlapped`` (see the module docstring); a task left with no peak
+    for that reason is the third result.
     """
     files: list[Path] = []
     for path in paths:
@@ -118,17 +122,17 @@ def collect_peaks(
     sampled: dict[str, int] = {}
     overlapped: set[str] = set()
     for file in files:
-        for record in load_records(file):
+        records = load_records(file)
+        skip_file = not accept_overlapped and any(
+            record.get("max_overlap", 1) > 1 for record in records
+        )
+        for record in records:
             task = record["task"]
-            sample = record["peak_bytes"]
-            bound = _valid_peak_bytes(record.get("upper_bound_bytes"))
-            if (
-                record.get("exact") is not True
-                and record.get("max_overlap", 1) > 1
-                and not accept_overlapped
-            ):
+            if skip_file:
                 overlapped.add(task)
                 continue
+            sample = record["peak_bytes"]
+            bound = _valid_peak_bytes(record.get("upper_bound_bytes"))
             if record.get("exact") is True:
                 # This run's own measured peak.
                 run = _scaled(sample, margin or 1.10)

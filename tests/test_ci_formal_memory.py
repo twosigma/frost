@@ -190,43 +190,43 @@ def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
     assert peaks["t::sampled"] == 550 and uncertified == []
 
 
-def test_collect_peaks_skips_overlapped_container_totals_unless_accepted(
+def test_collect_peaks_skips_containers_that_ever_overlapped_unless_accepted(
     tmp_path: Path,
 ) -> None:
-    """A non-exact record from overlapping tasks is a container total, not a task peak."""
+    """A solo task after overlapping ones inherits their lifetime bound, so none is imported."""
     add = ci_formal_memory.append_record
-    path = tmp_path / "r.jsonl"
-    overlapped = ci_formal_memory.make_record(
-        TASK_A,
-        300,
-        1.5,
-        ci_formal_memory.METHOD_CGROUP,
-        samples=3,
-        max_overlap=3,
-        exact=False,
-        upper_bound_bytes=900,
+    make = ci_formal_memory.make_record
+    cgroup = ci_formal_memory.METHOD_CGROUP
+    path = tmp_path / "overlapped.jsonl"
+    # Two tasks overlap (combined container peak 900); a third later runs alone
+    # (its own peak is 100) but its record carries the same lifetime bound.
+    add(
+        path,
+        make(TASK_A, 400, 1.0, cgroup, samples=3, max_overlap=2, upper_bound_bytes=900),
     )
-    exact_overlapped = ci_formal_memory.make_record(
-        TASK_B,
-        400,
-        1.5,
-        ci_formal_memory.METHOD_CGROUP,
-        samples=3,
-        max_overlap=3,
-        exact=True,
-        upper_bound_bytes=900,
+    add(
+        path,
+        make(TASK_B, 500, 1.0, cgroup, samples=3, max_overlap=2, upper_bound_bytes=900),
     )
-    add(path, overlapped)
-    add(path, exact_overlapped)
+    add(
+        path,
+        make(
+            "t::solo", 100, 1.0, cgroup, samples=3, max_overlap=1, upper_bound_bytes=900
+        ),
+    )
+    clean = tmp_path / "clean.jsonl"
+    add(clean, _record("t::other", 100))
     collect = import_formal_memory.collect_peaks
-    peaks, uncertified, skipped = collect([path], margin=1.0)
-    assert peaks == {TASK_B: 400} and uncertified == [] and skipped == [TASK_A]
-    peaks, uncertified, skipped = collect([path], margin=1.0, accept_overlapped=True)
-    assert peaks == {TASK_A: 900, TASK_B: 400} and skipped == []
-    # A task with another usable record keeps it and is not reported as skipped.
-    add(path, _record(TASK_A, 200))
-    peaks, _, skipped = collect([path], margin=1.0)
-    assert peaks[TASK_A] == 200 and skipped == []
+    peaks, uncertified, skipped = collect([path, clean], margin=1.0)
+    assert peaks == {"t::other": 100} and uncertified == []
+    assert skipped == sorted([TASK_A, TASK_B, "t::solo"])
+    peaks, _, skipped = collect([path, clean], margin=1.0, accept_overlapped=True)
+    assert peaks == {TASK_A: 900, TASK_B: 900, "t::solo": 900, "t::other": 100}
+    assert skipped == []
+    # A task with a usable record in another container is not reported as skipped.
+    add(clean, _record(TASK_A, 200))
+    peaks, _, skipped = collect([path, clean], margin=1.0)
+    assert peaks[TASK_A] == 200 and TASK_A not in skipped
 
 
 def test_collect_peaks_never_drops_a_larger_run(tmp_path: Path) -> None:
