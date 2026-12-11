@@ -2100,7 +2100,7 @@ words, killed-offer reuse and the free-input three-entry held offer.
 | `vec_scalar_boundary` | Production LQ, precise SQ and VMT with a concrete older retired vector owner and nondeterministically delayed completion. The scalar NC alias and device address have PPNs distinct from the cached vector range; neither request may issue before vector completion, including the address-update edge. Disjoint cached accesses and scalars older than a live unretired vector have reachable requests while that vector stays live. Eight 28-frame tasks (`vscalar_{nc,io,cached,younger}_{bmc,cover}`) and four 30-frame tasks with two older retired owners that complete in either order (`vscalar_two_{nc,io}_{bmc,cover}`), with no response-fairness assumptions; NC/IO tasks guard four assertions and three covers, the two-owner tasks add a fourth cover after only one owner completes, and controls guard two assertions and two covers, plus missing-MMIO-term mutations. Component-local formal environments are disabled; only the composed harness supplies assumptions and properties |
 | `vec_head_prepare` | Unpublished preparation with delayed older-store acknowledgements, independently owned walk responses, arbitrary span admission, cancellation and same-VPN retry. Sixteen assertions check private metadata/faults, no VRF read, store-safe walks, head/epoch ownership, drain before epoch reuse, consumed fresh responses, inert obsolete responses, and that only a fault-free cached span arms before the older backend drains. Nine covers include bare/translated overlap, prepared faults, an admitted arm beside busy older work, cancellation with an old reply, retirement and uncached fallback. BMC depth 40; coverage depth 55 (per-task limits live in `formal/vec_head_prepare.sby` and `tests/test_run_formal.py`). The six direct-bound tasks run with them (see below). The store-guard, prepared-fault, corrupted-epoch and unrestricted-admission mutations must emit named safety witnesses |
 | `vec_unit_csr_memory` | The production vector unit retires a cached store, a disjoint load and an FP divide. Memory responses and request stalls are arbitrary; a full flush may follow retirement. A ghost arithmetic engine accepts the actual issue pulse, remains busy for an arbitrary duration, and publishes flags on its first idle cycle. Six assertions check uninterrupted FP CSR ownership from retirement through flag publication, no CSR reservation for memory alone, no saturation effect, exact auxiliary read/write reservations and store-source capture before the FP overwrite. Four covers reach flags with both memory commands live (the posted store in its context or, once captured, in the posted-store record), the same event after a full flush, CSR release before memory drains, and complete drain. The arithmetic datapath contract is checked by the directed `vec_unit_memorder_v128/256/512` tests with real FP division and byte-exact store readback. Both tasks retain a 70-frame bound; safety has 2,400 seconds and coverage 600 seconds. Mutations removing active CSR capture or clearing it on a flush use the SMT engine and must fail with a named ownership assertion and a VCD trace |
-| `vec_unit_prepare` | Production head, descriptor handoff, read arbiter and VMU composition. The arithmetic engine is abstracted as idle for the two-memory-instruction traces, with arbitrary VRF data; memory request/response control remains concrete. Cached-load to uncached-load checks write-port exclusion and full drain; cached-store to translated-load checks the actual older-store summary through acknowledgement. Both check read grants and that serial or partial memory launches wait for an idle memory unit; independent cached spans can overlap. The arithmetic mode (`arith_bmc`, `arith_cover`) retires one vadd.vx or vmacc.vv and one cached vle8.v or vse8.v in either order, with registers from v8..v11; the engine is a ghost that holds the arithmetic instruction's registers for an arbitrary time and exports them while busy. Its four extra assertions forbid a memory-unit write of a register that executing arithmetic reads or writes, a store gather of a register it writes, and either access to the registers of older arithmetic that has retired but not finished, queued or executing. Its covers reach a memory launch beside executing older arithmetic and an arithmetic issue beside an active memory transfer. Five, six and nine assertions and two covers per mode; BMC depth 75 for write-port exclusion and store-to-walk ordering and 45 for the arithmetic mode, coverage depth 90 and 50 (per-task limits live in `formal/vec_unit_prepare.sby` and `tests/test_run_formal.py`). The write-port, store-ordering and arithmetic checks use the bit-level engine. Two planted bugs in the arithmetic mode, group-engine sources left out of the read reservation and an auxiliary instruction that releases its registers before its executor finishes, must each fail one of its four ordering assertions with a trace. They run with the SMT engine (see `tests/test_vec_unit_prepare_mutations.py` and `tests/fixtures/ci_formal_budgets/` for current parallel-calibrated limits) |
+| `vec_unit_prepare` | Production head, descriptor handoff, read arbiter and VMU composition. The arithmetic engine is abstracted as idle for the two-memory-instruction traces, with arbitrary VRF data; memory request/response control remains concrete. Cached-load to uncached-load checks write-port exclusion and full drain; cached-store to translated-load checks the actual older-store summary through acknowledgement. Separate store-to-walk tasks use a cached or uncached unit-stride load, or a cached masked strided load that exercises a serial descriptor. The memory modes check read grants and that serial or partial memory launches wait for an idle memory unit; independent cached spans can overlap. The arithmetic mode (`arith_bmc`, `arith_cover`) retires one vadd.vx or vmacc.vv and one cached vle8.v or vse8.v in either order, with registers from v8..v11; the engine is a ghost that holds the arithmetic instruction's registers for an arbitrary time and exports them while busy. Its four extra assertions forbid a memory-unit write of a register that executing arithmetic reads or writes, a store gather of a register it writes, and either access to the registers of older arithmetic that has retired but not finished, queued or executing. Its covers reach a memory launch beside executing older arithmetic and an arithmetic issue beside an active memory transfer. Five, six and nine assertions in the write-port, store-to-walk and arithmetic modes; the write-port and arithmetic modes have two covers each, and the store-to-walk covers are described below; BMC depth 75 for write-port exclusion and store-to-walk ordering and 45 for the arithmetic mode. Bound store-to-walk coverage uses depth 75, the unbound memory covers use depth 90, and arithmetic coverage uses depth 50 (per-task limits live in `formal/vec_unit_prepare.sby` and `tests/test_run_formal.py`). The write-port, store-ordering and arithmetic checks use the bit-level engine. Two planted bugs in the arithmetic mode, group-engine sources left out of the read reservation and an auxiliary instruction that releases its registers before its executor finishes, must each fail one of its four ordering assertions with a trace. They run with the SMT engine (see `tests/test_vec_unit_prepare_mutations.py` and `tests/fixtures/ci_formal_budgets/` for current parallel-calibrated limits) |
 | `vec_vrf_read_arbiter` | Registered one-owner grants, retention through synchronous capture, and retired VMU store priority at the next free boundary. The control task proves four assertions by induction at depth 3 (two cover statements retained), including equivalence to the original recurrence with arbitrary requests and reads after a shared reset. Six data/cover tasks compose the production VRF at VLEN 128/256/512 with a symbolic watched byte and an independent memory model: four assertions and six covers at depth 12/8. Consecutive store captures from different registers are covered at each width. No request/response fairness assumptions. The VLEN-128/256 data BMC tasks allow 600 seconds and VLEN-512 allows 1,200 seconds with the bit-level engine; control, coverage and the capture-grant-theft mutation run alongside the data BMCs in the parallel `test-formal` matrix. Retained head component proofs assume its read grant is available; the grant proof and head/VMU/composed unit benches check contention and stalled reads |
 | `vec_vmt` | The production completion merger and memory table against a ghost reorder buffer: pre-edge-free allocation, delayed flush cleanup, retirement winning over cleanup, fixed ranges, exact quiet/full, and allocation generations. Independent head and memory producers capture an index, sequence and generation token at retirement and may return it once, after an arbitrary delay or on that edge. The proof checks that every retained token stays live and retired with its captured generation, that each completed bit owns that live entry, and that simultaneous producers name distinct owners; it does not assume the completed entry is live. All 12 ordered producer pairs, completion plus commit plus flush, each entry's generation wrap, and a flush that keeps two retired entries are covered. The unchanged head/VMU proofs and unit checks cover producer service; this composition assumes their completion contract. 14 frames, exactly 39 assertions and 27 covers, 1,800 seconds per task. The dropped-memory-completion mutation must fail `p_completion_mask` and emit a witness within 180 seconds |
 | `sq_repair_mmio` | The own-answer repair's two MMIO flags, formed beside their adders, equal MMIO classification of the full base-plus-immediate sum, including overflow |
@@ -2118,48 +2118,72 @@ script counts the named checks it relies on (`p_local_*`, `cover_local_*`,
 and `p_lq_*_free_tree_*`): adding or renaming one of those means updating the
 count.
 
-`vec_unit_prepare:store_walk_bmc` still checks all six original assertions at
-75 frames with `abc bmc3`. Its 48 input bindings restate the existing harness
-constraints: fixed instruction classes and architectural state, the two
-allocation and retirement schedules, the scalar addresses, idle arithmetic,
-and responses gated by the original pending-request trackers. Request
-backpressure, response timing and identities, allocation faults, payloads and
-all other unconstrained inputs remain arbitrary. The bindings expose these
-constraints to constant propagation before BMC unrolling; no production
-memory-control logic is abstracted.
+`vec_unit_prepare` checks store-to-walk ordering in three fixed scenarios.
+Each starts with a cached `vse8.v`; the second instruction is a translated
+load. Every BMC checks the same six assertions at depth 75 with `abc bmc3`.
+Each bound cover has exactly its BMC's script, bindings, assumptions and depth.
 
-`store_walk_inputs_prove` uses `abc pdr` on the original model, without any
-bindings, to prove the complete tuple of substituted values at every cycle.
-Its only additional define enables `p_store_walk_input_bindings` in
-`vec_unit_store_walk_inputs.svh`; it selects that assertion and retains all
-original assumptions. Every original trace therefore already has exactly the
-values connected by `vec_unit_store_walk_bindings.ys`. The BMC substitutes
-those values and checks the same six assertions over the same reachable
-traces through frame 74. The unmodified 90-frame `store_walk_cover` remains a
-non-vacuity check. The fast suite compares the BMC and certificate models
-against the cover model and requires every substitution in the certificate.
+| Scenario | BMC | Bound cover | Binding certificate |
+| --- | --- | --- | --- |
+| Cached `vle8.v` | `store_walk_bmc` | `store_walk_assert_cover` | `store_walk_inputs_prove` |
+| Uncached `vle8.v` | `store_walk_uncached_bmc` | `store_walk_uncached_cover` | `store_walk_uncached_inputs_prove` |
+| Cached masked `vlse8.v` | `store_walk_serial_bmc` | `store_walk_serial_cover` | `store_walk_serial_inputs_prove` |
 
-`tests/test_vec_store_walk_mutations.py` runs the complete bound BMC with each
+The 48 bindings contain 43 `vec_unit` input ports and five blackboxed
+`vec_engine` outputs: `eng_idle`, `eng_grp_ready`, `eng_fp_ready`, `eng_wr_mask`
+and `eng_rd_mask`. They restate each scenario's instruction classes,
+architectural state, allocation and retirement schedules, scalar addresses,
+idle arithmetic, and responses gated by pending-request trackers. Each
+`*_inputs_prove` task uses `abc pdr` on its unbound model to prove the complete
+tuple at every cycle. Its additional define enables
+`p_store_walk_input_bindings` in `vec_unit_store_walk_inputs.svh`; it selects
+that assertion and keeps all scenario assumptions. Each BMC and its bound
+cover substitute the certified tuple through `vec_unit_store_walk_bindings.ys`.
+Request backpressure, response delays and identities, allocation faults,
+payloads and other unconstrained inputs are arbitrary. Memory control is
+production RTL.
+
+The bound covers select the reachable triggers for their scenario, outside
+reset. The cached, uncached and serial tasks have six, five and six covers,
+respectively. The cached task also covers a walk after overlapping preparation
+and a translated load's VMU write after second retirement.
+
+| Assertion | Trigger | Bound cover scenario |
+| --- | --- | --- |
+| `p_write_port_exclusive` | `vmu_xw_en`; separate `vhead_vrf_write_en` witness | Cached and serial; uncached head write |
+| `p_uncached_after_full_drain` | `o_unc_req_valid` | Uncached |
+| `p_serial_launch_alone` | `vmu_accept && !vmem_desc_free_vmt_q` | Serial |
+| `p_read_grant_exclusive` | Any of `vmu_xr_en`, `vhead_vrf_read_en`, `ov_xr_en` | All three |
+| `p_read_grant_owned` | Any of the same read enables | All three |
+| `p_walk_after_vector_ack` | `o_walk_req_valid` | All three |
+
+The VMU store gather reaches both read assertions. A separate serial cover
+reaches the masked load's head read. `ov_xr_en` is unreachable because both
+instructions are memory operations. `write_port_bmc` also checks write
+exclusion and uncached drain with cached and uncached loads; `arith_bmc`
+checks VMU read ownership beside arithmetic.
+
+`store_walk_cover` uses the unbound cached model, including the `f_bound_*`
+observer wires, at depth 90. Its script selects only two covers: a walk after
+overlapping preparation and a translated load's VMU write after second
+retirement. It does not cover every assertion trigger. The fast suite checks
+each bound BMC/cover pair for identical scripts and depth, compares its
+unbound model with its binding certificate, and requires every substitution
+in that certificate. Task limits live in `formal/vec_unit_prepare.sby` and
+`tests/test_run_formal.py`.
+
+`tests/test_vec_store_walk_mutations.py` runs the cached bound BMC with each
 of three isolated production bugs: allowing a walk before older stores drain,
 omitting the VMU from the older-store summary, and releasing the posted-store
-busy report before acknowledgement. ABC must reject each bug with a raw
-counterexample; SMT checks the same bound model and depth and must fail
+busy report before acknowledgement. ABC must reject each bug with `trace.aiw`;
+SMT checks the same bound model and depth and must fail
 `p_walk_after_vector_ack` with a VCD trace, independently of AIG witness
-conversion. The proof, certificate, cover and three mutations run serially in
-Vector 1a; budget records retain the former encoding's timing and the hosted
-calibration used for the shorter shard.
-
-The fresh original BMC took 2,924.54 seconds in the pinned image. The repeated
-optimized BMC cases took 74.91 to 78.64 seconds; the certificate took at most
-29.13 seconds. With the checked-sector RTL a fresh BMC took 112.10 seconds,
-which its record keeps. Vector 1a budgets 501.92 seconds of serial work plus
-600 seconds of setup, with a 90-minute job limit (below 330 minutes). It is last in the longest-first matrix. The recorded hosted
-BMC/local ratio is 12,942.92 / 6,140 = 2.108; applying it to this conservative
-serial budget and adding the observed job overhead estimates 19.2 hosted
-minutes, down from the observed 218.25-minute job. Using the faster fresh
-baseline instead gives a conservative ratio of 4.426 and a 38.6-minute
-estimate. These remain estimates until the revised task runs on
-a standard hosted runner.
+conversion. Vector 1a runs all ten store-to-walk tasks and the three mutation
+cases serially. Measurements and historical samples live in
+`tests/fixtures/ci_formal_budgets/`. The shard plans 1,920.25 seconds of tasks
+plus 600 seconds of setup within a 100-minute job limit. Its hosted-duration
+estimate is recorded separately in `tests/fixtures/ci_hosted_job_seconds.json`
+and determines its order in the CI matrix.
 
 The admission tasks of `vec_unit_prepare` use four one-byte cached commands
 at VLEN 128 with distinct VMT identities: two loads followed by two stores,
