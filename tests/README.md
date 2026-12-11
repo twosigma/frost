@@ -3429,7 +3429,9 @@ digest before running the selected programs.
 The generated vector shards share a DDR seed and use a cold reset.
 The whole-SoC cocotb shards draw DDR model timing and power-up
 state. The workflow sets `FROST_DDR_MODEL_SEED` and
-`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index.
+`FROST_RANDOM_START_SEED` from the run ID, the job, and its matrix index; the
+ordinary Cocotb jobs use the memory tier and the shard name in place of the
+index, so reordering that matrix leaves every job's draws as they were.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
@@ -3812,9 +3814,10 @@ set `FROST_SKIP_SUBMODULE_INIT=1`; none of their inputs is in a submodule.
 
 ### Job order and setup cost
 
-Each job that runs in the image loads it and checks out the repository before it
-does its work (a formal job loads it only when it has tasks to run), which took about 160 seconds in the 140 Real Programs jobs of main run
-48467437493. Two changes cut it:
+Each job that runs in the image checks out the repository and loads the image
+before it does its work, which took about 160 seconds in the 140 Real Programs
+jobs of main run 48467437493. The gate job never loads it, and a formal or
+synthesis job loads it only when it has tasks to run. Two changes cut it:
 
 - The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
   uploaded without deflating it again, and each job loads it with
@@ -3829,20 +3832,34 @@ does its work (a formal job loads it only when it has tasks to run), which took 
   These jobs set `FROST_SKIP_SUBMODULE_INIT=1`, and every `docker run` in them
   passes it on, because the image's entrypoint otherwise fetches whatever is
   missing. A job whose programs need another submodule fails on the missing
-  file. `tests/test_ci_job_order.py` ties each job's set to the programs it runs.
+  file, and `tests/test_arch_compliance.py`, `tests/test_riscv_tests.py` and
+  `tests/test_riscv_torture.py` exit with an error when their submodule is
+  absent or when no test ran, so a suite cannot pass after zero tests.
+  `tests/test_ci_job_order.py` ties each job's set to the programs it runs.
 
 GitHub creates the jobs of a matrix in matrix order and limits how many run at
 once with `max-parallel`; it does not promise which queued job a free runner
 takes or give a workflow priority over others. The Cocotb and formal matrices
 therefore list the longest job first, by its duration in a hosted run
 (`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py`
-checks the order), and set `max-parallel: 20`, the runner limit, so that the
-jobs beyond it are not yet queued. The intended effect is that long jobs start
-first. A model of the durations of main run 48467437493 on 20 runners gives
+checks the order), and set `max-parallel: 20`, the runner limit. The intended
+effect is that long jobs start first. A model of the durations of main run 48467437493 on 20 runners gives
 about 10.8 h against 11.7 h for an arbitrary order; the first run with these
 settings measures the real start order and wall time.
 After a run that changes a job's duration, record the new figures in
 that file and reorder the matrix.
+
+A job runs one random-start sweep with a fixed allocation, shared by the build
+configurations of its programs, so the grouping of programs into jobs and the
+settings the workflow gives a job change how many samples each program gets.
+`tests/fixtures/ci_startup_samples.json` holds, for main at commit 031f7b698,
+the samples per build of every program of the ordinary and the toggle coverage
+matrix, and lists the programs that intentionally have no sweep.
+`tests/test_ci_job_order.py` plans the sweep of every job from the workflow's own
+step environment and fails when a program is missing from the fixture, loses
+its sweep, or plans fewer samples than its floor. `python3
+tests/test_ci_job_order.py` adds new programs to the fixture; it refuses to
+lower or drop a floor unless given `--allow-reduction`.
 
 The standalone legality sweep compares the decoder and the dispatch
 legality module (`vec_arith_legality`) with the installed Spike instruction

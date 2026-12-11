@@ -26,6 +26,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 from ci_matrix import workflow_jobs
+import ci_startup_plan
 from ci_verilator import HOSTED_SECONDS_FILE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +56,7 @@ def _fetched(step: dict[str, Any]) -> set[str]:
     return set(with_.get("paths", "").split()) | set(with_.get("recursive", "").split())
 
 
-def test_big_matrices_start_jobs_in_matrix_order() -> None:
+def test_big_matrices_cap_their_concurrency_at_the_runner_limit() -> None:
     """Cap the matrices of the two longest families at the runner limit.
 
     The intent is that GitHub creates the jobs in matrix order, which lists the
@@ -192,95 +193,218 @@ def test_submodule_action_fetches_shallow_and_in_parallel() -> None:
     assert "--recursive" in script
 
 
-STARTUP_FLOOR_FILE = Path(__file__).with_name("fixtures") / "ci_startup_samples.json"
-
-
-def planned_startup_seeds(
-    row: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> int | None:
-    """Plan the job's random-start sweep as CI does and return its seeds per build."""
-    import ci_sim_plan
-    import random_start_sweep as sweep
-
-    shard = row["shard"]
-    names = ci_sim_plan.registry_tests(row)
-    monkeypatch.setattr(sweep, "__file__", str(tmp_path / "random_start_sweep.py"))
+def test_job_seeds_come_from_the_job_identity_not_its_position() -> None:
+    """Reordering the Cocotb matrix must not change any job's seed bases."""
+    step = next(
+        s
+        for s in workflow_jobs()["test-verilator"]["steps"]
+        if s.get("name", "").startswith("Run Cocotb")
+    )
     for name in (
-        "FROST_STARTUP_SEEDS",
-        "FROST_STARTUP_SEED_BASE",
-        "FROST_CPU_PERIOD_PS",
         "FROST_DDR_MODEL_SEED",
-        "FROST_VERILATOR_EXTRA_ARGS",
-        "FROST_STARTUP_TIMEOUT_SEC",
+        "FROST_STARTUP_SEED_BASE",
+        "FROST_RANDOM_START_SEED",
     ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("FROST_RANDOM_START_SEED", "startup-floor")
-    monkeypatch.setenv(
-        "FROST_COVERAGE", str(int(row["mem_config"] in shard["coverage"]))
-    )
-    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", row["mem_config"])
-    plan_path = tmp_path / "startup_sweep/plan.json"
-    plan_path.unlink(missing_ok=True)
-    sweep.plan_startup_sweeps(
-        names, parallel_workers=min(int(shard.get("workers", 1)), len(names))
-    )
-    if not plan_path.exists():
-        return None
-    count: int = json.loads(plan_path.read_text())["count"]
-    return count
-
-
-def startup_rows() -> list[dict[str, Any]]:
-    """List the ordinary real-program jobs."""
+        seed = step["env"][name]
+        assert "job-index" not in seed, name
+        assert "matrix.mem_config" in seed and "matrix.shard.name" in seed, name
     from ci_verilator import job_matrix
 
-    return [
-        row
-        for row in job_matrix(coverage_only=False)["include"]
-        if row["shard"]["name"].startswith("Real Programs (")
-    ]
+    for coverage_only in (False, True):
+        rows = job_matrix(coverage_only=coverage_only)["include"]
+        identities = [(row["mem_config"], row["shard"]["name"]) for row in rows]
+        assert len(identities) == len(set(identities)), coverage_only
+
+
+STARTUP_FLOOR_FILE = Path(__file__).with_name("fixtures") / "ci_startup_samples.json"
+# The floors are the startup plan of main at this commit, before the jobs were
+# reordered or merged.
+BASELINE_COMMIT = "031f7b698"
+
+
+def _load_workflow() -> dict[str, Any]:
+    from ci_matrix import WORKFLOW
+
+    workflow: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text())
+    return workflow
+
+
+def _plans(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: dict[str, Any] | None = None,
+    modes: tuple[str, ...] = ci_startup_plan.MODES,
+) -> dict[str, dict[str, dict[str, int]]]:
+    return ci_startup_plan.current_plans(
+        workflow or _load_workflow(), tmp_path, monkeypatch, modes
+    )
+
+
+def _fixture() -> dict[str, Any]:
+    fixture: dict[str, Any] = json.loads(STARTUP_FLOOR_FILE.read_text())
+    return fixture
 
 
 def test_no_job_plans_fewer_startup_samples_than_its_programs_had(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep each program's random-start samples per build when jobs are merged.
+    """Keep each program's random-start samples per build at main's.
 
     A job runs one startup sweep with a fixed time allocation, shared by the
-    build configurations of its programs. A job that holds more configurations
-    than the job its programs had runs fewer samples of each. The fixture lists,
-    for each program and tier, the samples per build its job planned when
-    the jobs were last split by program.
+    build configurations of its programs, so merging jobs or changing the CI
+    settings of the startup sweep can cut the samples a program gets. The
+    fixture lists, for every program and tier of the ordinary and the toggle
+    coverage matrix, the samples per build that main planned, and the programs
+    that intentionally have no sweep. Every program in the matrix must be in
+    one list, and none may plan fewer samples than its floor, including by
+    losing its sweep.
     """
-    import ci_sim_plan
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert not problems, problems
 
-    floor = json.loads(STARTUP_FLOOR_FILE.read_text())
-    failures = []
-    for row in startup_rows():
-        tier = row["mem_config"]
-        seeds = planned_startup_seeds(row, tmp_path, monkeypatch)
-        if seeds is None:
-            continue
-        for program in ci_sim_plan.registry_tests(row):
-            wanted = floor.get(tier, {}).get(program)
-            if wanted is not None and seeds < wanted:
-                failures.append((row["shard"]["name"], tier, program, seeds, wanted))
-    assert not failures, failures
+
+def test_startup_floors_name_their_baseline_commit() -> None:
+    """The floors are main's plan, so the fixture says which commit it is."""
+    fixture = _fixture()
+    assert fixture["baseline"]["commit"].startswith(BASELINE_COMMIT)
+    assert len(fixture["baseline"]["commit"]) == 40
+    assert (
+        set(fixture["floors"]) == set(fixture["no_sweep"]) == set(ci_startup_plan.MODES)
+    )
+    assert all(
+        seeds > 0
+        for per_tier in fixture["floors"].values()
+        for programs in per_tier.values()
+        for seeds in programs.values()
+    )
+
+
+def test_startup_guard_sees_a_program_that_loses_its_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program that sets FROST_STARTUP_SWEEP=0 is a shortfall, not a skipped job."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["opensbi_smoke"]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "opensbi_smoke",
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SWEEP", "0"))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert any("opensbi_smoke: plans 0 samples" in problem for problem in problems), (
+        problems
+    )
+
+
+def test_startup_guard_uses_the_settings_the_workflow_gives_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FROST_STARTUP_SEEDS in the simulation step lowers the planned samples."""
+    workflow = _load_workflow()
+    step = next(
+        s
+        for s in workflow["jobs"]["test-verilator"]["steps"]
+        if s.get("name", "").startswith("Run Cocotb")
+    )
+    step["env"]["FROST_STARTUP_SEEDS"] = "1"
+    plans = _plans(tmp_path, monkeypatch, workflow)
+    problems = ci_startup_plan.shortfalls(plans, _fixture())
+    assert any("opensbi_smoke: plans 1 samples" in p for p in problems), problems
+    # The same setting in the process of the test run changes nothing.
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "1")
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert not problems, problems
+
+
+def test_startup_guard_rejects_an_empty_fixture_and_a_smaller_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither an emptied fixture nor a 150 s allocation passes unnoticed."""
+    import random_start_sweep
+
+    monkeypatch.setattr(random_start_sweep, "STARTUP_BUDGET_SECONDS", 150)
+    plans = _plans(tmp_path, monkeypatch)
+    empty: dict[str, Any] = {"floors": {}, "no_sweep": {}}
+    problems = ci_startup_plan.shortfalls(plans, empty)
+    assert any(
+        "opensbi_smoke: in the matrix, not in the fixture" in p for p in problems
+    )
+    problems = ci_startup_plan.shortfalls(plans, _fixture())
+    assert any("opensbi_smoke: plans" in p and "baseline 39" in p for p in problems)
+
+
+def test_startup_guard_requires_each_program_in_the_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropping one program's floor, or listing one that left the matrix, fails."""
+    plans = _plans(tmp_path, monkeypatch, modes=("ordinary",))
+    fixture = _fixture()
+    del fixture["floors"]["ordinary"]["bram"]["opensbi_smoke"]
+    fixture["floors"]["ordinary"]["bram"]["gone_program"] = 5
+    problems = ci_startup_plan.shortfalls(plans, fixture)
+    assert "ordinary/bram/opensbi_smoke: in the matrix, not in the fixture" in problems
+    assert "ordinary/bram/gone_program: in the fixture, not in the matrix" in problems
+
+
+def test_startup_model_rejects_a_workflow_expression_it_does_not_know() -> None:
+    """A changed startup expression fails until the model is updated."""
+    settings = ci_startup_plan.workflow_environment(_load_workflow())
+    row = {
+        "mem_config": "bram",
+        "shard": {"name": "Real Programs (x)", "coverage": ["bram"]},
+    }
+    changed = {**settings, "FROST_STARTUP_SWEEP": "${{ matrix.shard.sweep }}"}
+    with pytest.raises(AssertionError, match="FROST_STARTUP_SWEEP"):
+        ci_startup_plan.effective_environment(changed, row, "ordinary")
+    added = {**settings, "FROST_STARTUP_EXTRA": "${{ matrix.shard.extra }}"}
+    with pytest.raises(AssertionError, match="FROST_STARTUP_EXTRA"):
+        ci_startup_plan.effective_environment(added, row, "ordinary")
+    toggle = ci_startup_plan.effective_environment(settings, row, "toggle")
+    assert toggle["FROST_COVERAGE"] == toggle["FROST_COVERAGE_TOGGLE"] == "1"
+    assert toggle["FROST_STARTUP_TIMEOUT_SEC"] == "2400"
+    ordinary = ci_startup_plan.effective_environment(settings, row, "ordinary")
+    assert ordinary["FROST_COVERAGE_TOGGLE"] == "0"
+    assert "FROST_STARTUP_TIMEOUT_SEC" not in ordinary
+
+
+def test_startup_fixture_writer_cannot_lower_a_floor() -> None:
+    """Rewriting the fixture from a plan with fewer samples needs a flag."""
+    fixture = _fixture()
+    plans = json.loads(json.dumps(fixture["floors"]))
+    plans["ordinary"]["bram"]["opensbi_smoke"] = 1
+    for mode in plans:
+        for tier in plans[mode]:
+            plans[mode][tier].update({n: 0 for n in fixture["no_sweep"][mode][tier]})
+    with pytest.raises(SystemExit, match="allow-reduction"):
+        ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=False)
+    lowered = ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=True)
+    assert lowered["floors"]["ordinary"]["bram"]["opensbi_smoke"] == 39
+    # The floor stays main's when the plan is unchanged or higher.
+    plans["ordinary"]["bram"]["opensbi_smoke"] = 50
+    kept = ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=False)
+    assert kept["floors"]["ordinary"]["bram"]["opensbi_smoke"] == 39
+    assert kept == fixture
 
 
 if __name__ == "__main__":
-    # Write the fixture from the current matrix: python3 tests/test_ci_job_order.py
+    # Add new programs to the fixture: python3 tests/test_ci_job_order.py
+    # A program that plans fewer samples than its floor is refused unless
+    # --allow-reduction is given.
+    import argparse
     import tempfile
 
-    import ci_sim_plan
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--allow-reduction", action="store_true")
+    arguments = parser.parse_args()
     with pytest.MonkeyPatch.context() as patch, tempfile.TemporaryDirectory() as tmp:
-        result: dict[str, dict[str, int]] = {"bram": {}, "ddr": {}}
-        for job in startup_rows():
-            planned = planned_startup_seeds(job, Path(tmp), patch)
-            if planned is not None:
-                for name in ci_sim_plan.registry_tests(job):
-                    result[job["mem_config"]][name] = planned
-        STARTUP_FLOOR_FILE.write_text(
-            json.dumps(result, indent=2, sort_keys=True) + "\n"
+        written = ci_startup_plan.merged_fixture(
+            _fixture(),
+            _plans(Path(tmp), patch),
+            allow_reduction=arguments.allow_reduction,
         )
+    STARTUP_FLOOR_FILE.write_text(json.dumps(written, indent=1, sort_keys=True) + "\n")

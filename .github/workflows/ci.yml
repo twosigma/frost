@@ -436,11 +436,12 @@ jobs:
           FROST_REQUIRE_OPENOCD: "1"
           # Each job draws its own DDR model timing from this seed
           # (tests/README.md); a failing test's output names the draw, and a
-          # rerun of the job repeats it.
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          # rerun of the job repeats it. The seeds name the job by its tier
+          # and shard, so reordering the matrix does not change them.
+          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
           FROST_STARTUP_SWEEP: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
-          FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) || '' }}
+          FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
+          FROST_RANDOM_START_SEED: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.mem_config, matrix.shard.name) || '' }}
           # A shard's coverage field lists the memory tiers in which it
           # collects line and branch coverage and the cover points. The unit
           # benches also collect toggle coverage (tests/README.md#coverage).
@@ -1679,10 +1680,12 @@ jobs:
   # headroom on a 16 GB hosted runner; tasks without memory_peak_bytes or above
   # 12.0 GB run alone) only when every task in the shard has a recorded
   # memory_peak_bytes. Every other shard uses workers: 1, split so 2.2x planned
-  # wall time stays under the 360-minute cap; Coherence L1D shards with several
-  # tasks stay at or below 330 minutes. Matrix entries are ordered
-  # longest-first by planned wall time. tests/fixtures/ci_formal_budgets/
-  # records measurements and sources; the fast suite validates every selection.
+  # wall time stays within the 360-minute ceiling that applies to every shard;
+  # Coherence L1D shards with several tasks stay at or below 330 minutes.
+  # Matrix entries are ordered
+  # longest-first by duration in a hosted run (below);
+  # tests/fixtures/ci_formal_budgets/ records the planned measurements and
+  # sources; the fast suite validates every selection.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})
     runs-on: ubuntu-26.04
