@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check frontend comparison coverage, selection and complete resource budgets."""
+"""Check frontend comparison coverage, local selection and workflow resource limits."""
 
 from copy import deepcopy
 import json
@@ -51,20 +51,18 @@ from test_yosys_equivalence import (
 )
 from yosys_slang_equiv import (
     CASE_SECONDS,
-    CASES_PER_SHARD,
-    JOB_MINUTES,
-    SETUP_SECONDS,
     VIEWS,
     canonical_child_path,
     module_graph,
     paired_children,
     paired_modules,
     prove_cases,
-    proof_matrix,
     read_commands,
     select_cases,
     slang_filetask_sources,
 )
+
+from yosys_equivalence_shards import JOB_MINUTES, MAX_PARALLEL, SETUP_SECONDS
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/yosys-equivalence.yml"
@@ -430,19 +428,6 @@ def test_external_parameters_are_compared_on_every_instance() -> None:
         paired_modules(native, slang)
 
 
-def test_proof_pages_preserve_every_variant_and_job_bound() -> None:
-    """Cover a selection larger than one hosted matrix without enlarging a job."""
-    selected = [str(index) for index in range(2 * 256 * CASES_PER_SHARD + 1)]
-    pages = proof_matrix(selected)["include"]
-    assert len(pages) == 3
-    assert [page["page"] for page in pages] == [0, 1, 2]
-    shards = [shard for page in pages for shard in page["proofs"]["include"]]
-    assert all(len(page["proofs"]["include"]) <= 256 for page in pages)
-    assert all(0 < len(shard["cases"]) <= CASES_PER_SHARD for shard in shards)
-    assert [case for shard in shards for case in shard["cases"]] == selected
-    assert proof_matrix([]) == {"include": []}
-
-
 def test_synthesis_views_follow_the_production_top_parameters() -> None:
     """Require explicit updates when either production synthesis flow changes."""
     assert VIEWS["generic"].parameters == ()
@@ -456,8 +441,8 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
     assert VIEWS["pa37"].defines == ("-DFROST_DDR_CAPACITY_LOG2_BYTES=37",)
 
 
-def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
-    """Count every extraction, lowering and proof with strict job headroom."""
+def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
+    """Keep full coverage, one global runner cap, stage limits and artifact contracts."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     jobs = workflow["jobs"]
     reusable = yaml.safe_load(
@@ -465,7 +450,7 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
     )
     proof = reusable["jobs"]["prove"]
     assert proof["timeout-minutes"] == JOB_MINUTES
-    assert CASES_PER_SHARD * CASE_SECONDS + SETUP_SECONDS < JOB_MINUTES * 60 * 0.8
+    assert CASE_SECONDS + 60 < JOB_MINUTES * 60 - SETUP_SECONDS
     # Each view has one sv2v conversion and two independent Yosys readers.
     preparation = (len(VIEWS) * 3 + 1) * ELABORATION_SECONDS + SETUP_SECONDS
     assert preparation < jobs["prepare"]["timeout-minutes"] * 60 * 0.8
@@ -475,10 +460,13 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
         "${{ github.event_name == 'workflow_run' && "
         "github.event.workflow_run.head_sha || '' }}"
     )
-    for view in VIEWS:
-        assert jobs[view]["with"]["view"] == view
-        assert jobs[view]["with"]["ref"] == expected_ref
-        assert jobs[view]["uses"] == "./.github/workflows/yosys-equivalence-prove.yml"
+    comparison = jobs["compare"]
+    assert comparison["with"]["ref"] == expected_ref
+    assert comparison["uses"] == "./.github/workflows/yosys-equivalence-prove.yml"
+    assert comparison["strategy"]["max-parallel"] == MAX_PARALLEL == 6
+    assert comparison["strategy"]["fail-fast"] is False
+    assert "strategy" not in proof
+    assert set(jobs) == {"image", "prepare", "compare"}
     events = workflow.get("on", workflow.get(True))
     assert events["schedule"]
     assert events["workflow_run"] == {
@@ -489,19 +477,12 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
     assert "push" not in events
     assert events["pull_request"]["types"] == ["labeled"]
     assert events["workflow_dispatch"] is None
-    assert workflow["concurrency"] == {
-        "group": (
-            "${{ github.workflow }}-${{ github.event.pull_request.number || "
-            "github.ref }}${{ github.event_name == 'pull_request' && "
-            "github.event.label.name != 'run-ci' && '-label' || '' }}"
-            "${{ github.event_name == 'schedule' && '-schedule' || '' }}"
-            "${{ github.event_name == 'workflow_run' && "
-            "(github.event.workflow_run.conclusion == 'cancelled' || "
-            "github.event.workflow_run.event == 'pull_request') && "
-            "format('-skip-{0}', github.run_id) || '' }}"
-        ),
-        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
-    }
+    assert workflow["concurrency"]["cancel-in-progress"] is False
+    assert workflow["concurrency"]["queue"] == "max"
+    group = workflow["concurrency"]["group"]
+    assert "github.ref" not in group and "pull_request.number" not in group
+    assert "-schedule" not in group
+    assert "format('-skip-{0}', github.run_id)" in group
     image_if = str(jobs["image"]["if"])
     assert "github.event_name != 'workflow_run'" in image_if
     assert "github.event.workflow_run.conclusion != 'cancelled'" in image_if
@@ -526,12 +507,15 @@ def test_frontend_jobs_fit_all_subprocess_allowances() -> None:
     ]
     assert len(prove_checkouts) == 1
     assert prove_checkouts[0]["with"]["ref"] == "${{ inputs.ref }}"
-    assert set(jobs["record"]["needs"]) == {"prepare", *VIEWS}
     preparation_script = "\n".join(s.get("run", "") for s in jobs["prepare"]["steps"])
-    assert '--base "$BEFORE"' in preparation_script
-    assert 'git merge-base "$BASE" HEAD' in preparation_script
+    assert "--base" not in preparation_script
+    assert ".yfe-last-commit" not in preparation_script
     assert "--only" not in preparation_script
-    assert proof["strategy"]["fail-fast"] is False
+    proof_script = "\n".join(s.get("run", "") for s in proof["steps"])
+    assert "--memory 14000000000 --memory-swap 14000000000 --cpus 4" in proof_script
+    assert "yosys_slang_equiv.py shard" in proof_script
+    assert "--shard" in proof_script
+    assert any(s.get("if") == "always()" for s in proof["steps"])
 
 
 def test_frontend_process_limits_have_measured_margin() -> None:
