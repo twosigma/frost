@@ -152,7 +152,8 @@
   "estimated": {
     "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout.",
     "Coherence L1D 4c": "The shard is newer than the run; half its 274-minute timeout.",
-    "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout."
+    "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout.",
+    "Vector 1a": "The proof was sped up after the run; half its 90-minute timeout."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -227,7 +228,7 @@
     "Store boundary heavy 2b": 4795,
     "Tomasulo and ROB": 5100,
     "Tomasulo and ROB 2": 3622,
-    "Vector 1a": 13095,
+    "Vector 1a": 2700,
     "Vector 1b": 3323,
     "Vector 1c": 2803,
     "Vector 1d": 2865,

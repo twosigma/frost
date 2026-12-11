@@ -3049,6 +3049,17 @@ tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace, with a
 360-second runner allowance.
 
+In the Vector 1a job, `vec_unit_prepare:store_walk_bmc` checks the original
+six assertions through 75 frames after substituting the input values already
+required by its harness. `store_walk_inputs_prove` proves all 48 equalities
+unbounded on the original model, and `store_walk_cover` retains its 90-frame
+unbound reachability checks. `test_vec_store_walk_mutations.py` uses the same
+bound model and depth to reject three bugs with both ABC and SMT: bypassing
+the older-store walk guard, omitting the VMU from the store summary, and
+dropping the posted-store busy report before acknowledgement. Every mutation needs a
+named ordering failure and a saved trace. Fast checks require complete
+certificate coverage and unchanged models outside the substitutions.
+
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
@@ -3171,7 +3182,8 @@ passes appends its sampled peak memory to a JSON-lines file, uploaded as the
 `formal-memory-<job index>` artifact;
 `tests/import_formal_memory.py --run <run id>` merges those peaks (exact peaks,
 else the container's memory bound, with a 10% margin; plain samples only with
-`--accept-sampled`; never lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
+`--accept-sampled`; no record of a container in which tasks ever overlapped, because a
+later solo task inherits the container's lifetime peak, unless `--accept-overlapped`; never lowering an existing value unless `--allow-lower`) into `memory_peak_bytes` in
 `fixtures/ci_formal_budgets/measurements/`, so shards can turn parallel as
 records arrive. The [formal guide](../formal/README.md) gives the method and
 its measured error. `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has

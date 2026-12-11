@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_controller_prove]": {
     "seconds": 308,
     "source": "local-l1d-links",
+    "memory_peak_bytes": 1637231412,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 295,

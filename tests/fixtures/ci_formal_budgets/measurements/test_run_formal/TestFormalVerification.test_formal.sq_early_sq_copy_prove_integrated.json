@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_early_sq_copy_prove_integrated]": {
     "seconds": 6.38,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 304566272,
+    "memory_peak_bytes": 750186906,
+    "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 2.67,

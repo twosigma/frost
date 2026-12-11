@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_lookahead_cover]": {
     "seconds": 187.18,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 2322316903,
+    "memory_source": "ci-48579603996"
   }
 }

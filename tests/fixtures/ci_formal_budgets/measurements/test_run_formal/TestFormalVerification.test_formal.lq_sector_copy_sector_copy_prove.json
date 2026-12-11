@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sector_copy_sector_copy_prove]": {
     "seconds": 11.99,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 575175885,
+    "memory_source": "ci-48579603996"
   }
 }
