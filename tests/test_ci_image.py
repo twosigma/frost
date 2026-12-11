@@ -32,28 +32,53 @@ def _assert_no_package_permissions(workflow: dict[str, Any], label: str) -> None
             assert "packages" not in perms, f"{label}:{name} has packages permission"
 
 
-def _assert_tar_producer(job: dict[str, Any], artifact_name: str, label: str) -> None:
+def _assert_tar_producer(
+    job: dict[str, Any], artifact_name: str, label: str, *, compressed: bool = False
+) -> None:
+    """Check the build and the upload; ci.yml uploads a zstd file stored as is."""
     steps = job.get("steps", [])
     assert any(
         s.get("uses", "").startswith("docker/build-push-action@")
         and s.get("with", {}).get("outputs") == "type=docker,dest=/tmp/frost-dev.tar"
         for s in steps
     ), label
-    assert any(
-        s.get("uses", "").startswith("actions/upload-artifact@")
-        and s.get("with", {}).get("name") == artifact_name
-        and s.get("with", {}).get("path") == "/tmp/frost-dev.tar"
+    uploaded = "/tmp/frost-dev.tar.zst" if compressed else "/tmp/frost-dev.tar"
+    uploads = [
+        s
         for s in steps
-    ), label
+        if s.get("uses", "").startswith("actions/upload-artifact@")
+        and s.get("with", {}).get("name") == artifact_name
+        and s.get("with", {}).get("path") == uploaded
+    ]
+    assert len(uploads) == 1, label
+    if compressed:
+        # The artifact must not be deflated again: the download would unzip
+        # it for nothing.
+        assert uploads[0]["with"]["compression-level"] == 0, label
+        compress = [s for s in steps if "zstd" in str(s.get("run", ""))]
+        assert len(compress) == 1, label
+        assert "/tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst" in compress[0]["run"]
+        assert steps.index(compress[0]) < steps.index(uploads[0]), label
 
 
-def _assert_tar_consumer(job: dict[str, Any], artifact_name: str, label: str) -> None:
+def _assert_tar_consumer(
+    job: dict[str, Any], artifact_name: str, label: str, *, compressed: bool = False
+) -> None:
     steps = job.get("steps", [])
     assert any(
         s.get("uses", "").startswith("actions/download-artifact@")
         and s.get("with") == {"name": artifact_name, "path": "/tmp"}
         for s in steps
     ), label
+    if compressed:
+        # A failing zstd must fail the step, not leave docker load an empty input.
+        assert any(
+            "set -o pipefail" in str(s.get("run", ""))
+            and "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
+            and "rm -f /tmp/frost-dev.tar.zst" in str(s.get("run", ""))
+            for s in steps
+        ), label
+        return
     assert any(
         "docker load --input /tmp/frost-dev.tar" in str(s.get("run", ""))
         and "rm -f /tmp/frost-dev.tar" in str(s.get("run", ""))
@@ -84,7 +109,9 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     # ci.yml
     ci = yaml.safe_load(workflows[".github/workflows/ci.yml"])
     _assert_no_package_permissions(ci, "ci.yml")
-    _assert_tar_producer(ci["jobs"]["build-docker"], "frost-docker-image", "ci.yml")
+    _assert_tar_producer(
+        ci["jobs"]["build-docker"], "frost-docker-image", "ci.yml", compressed=True
+    )
     assert (
         ci["jobs"]["build-docker"]["outputs"]["tools_id"]
         == "${{ steps.identity.outputs.tools_id }}"
@@ -92,7 +119,9 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     for name, job in ci["jobs"].items():
         if name in ("gate", "build-docker"):
             continue
-        _assert_tar_consumer(job, "frost-docker-image", f"ci.yml:{name}")
+        _assert_tar_consumer(
+            job, "frost-docker-image", f"ci.yml:{name}", compressed=True
+        )
     for name in ("test-synthesis", "test-pa-synthesis-width", "test-formal"):
         runs = "\n".join(str(s.get("run", "")) for s in ci["jobs"][name]["steps"])
         assert "tests/ci_reuse.py image-id --image frost-dev:latest" in runs, name
