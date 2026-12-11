@@ -2586,8 +2586,9 @@ elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
 compares `read_verilog -sv` and `read_slang` before technology mapping. It
 runs on `main` after the `CI` workflow finishes (whether `CI` passed or failed,
-but not if `CI` was cancelled), for pull requests labeled `run-ci`, for manual
-dispatches, and for a complete pass every Sunday at 04:23 UTC. Main runs
+but not if `CI` was cancelled), for pull requests labeled `run-ci`, and for manual
+dispatches. A separate [weekly workflow](../.github/workflows/yosys-equivalence-weekly.yml)
+starts the complete pass every Sunday at 04:23 UTC. Main runs
 triggered after `CI` check out the `CI` run's commit and compare against the
 last passing `main` commit cached by the workflow (or select the complete
 inventory if no passing ancestor is cached); pull requests compare against their
@@ -2603,12 +2604,38 @@ updates the passing baseline; failed or cancelled proofs cannot advance it.
 
 On `main`, CI-triggered and manual runs share one queue: a started run finishes
 and at most one waiting run stays queued behind it. A newer pending run replaces
-the older pending run. Weekly runs keep their own queue. Cancelled CI events
+the older pending run. Cancelled CI events
 skip in separate groups without displacing waiting main work. Pull requests
 keep one run per label and cancel earlier runs on the same label.
-The shared comparison matrix has `max-parallel: 6` across all views in one run.
-Separate main, weekly and pull-request runs can overlap, so this is a per-run
-cap, not a global six-runner reservation.
+
+All ordinary runs then share one repository-wide execution group, independent
+of branch, pull-request number, label or manual ref. A runner-free calling job
+holds that group for the entire [reusable pipeline](../.github/workflows/yosys-equivalence-run.yml):
+image build, preparation, proof matrix and baseline recording. Only one ordinary
+pipeline executes at a time, with `max-parallel: 6` across its proof views.
+The weekly workflow holds a separate execution group and uses
+`max-parallel: 2`. Its scheduled passes cannot be displaced by ordinary traffic.
+Setup and recording are serial before and after each matrix. Total frontend
+usage is therefore at most six plus two runners in every combination of phases,
+leaving twelve of the twenty standard runners available for other workflows.
+Additional pull requests and manual runs wait without occupying runners.
+
+GitHub supports [concurrency on reusable-workflow calling jobs](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#supported-keywords-for-jobs-that-call-a-reusable-workflow).
+Both execution groups use [concurrency `queue: max` with cancellation disabled](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency):
+one active pipeline and up to 100 pending entries, without replacing older
+pending entries. Arrivals beyond that platform limit are cancelled. Ordinary
+traffic cannot consume the weekly queue. The main and pull-request policies
+above still apply outside the ordinary execution group.
+
+Two weekly slots preserve six for ordinary work while keeping the combined
+limit at eight. The current complete pass is forecast at 34.4 runner-hours:
+17.36 hours on the weekly queue or 6.04 hours on the ordinary queue, including
+image/preparation, per-shard handling and baseline recording. These forecasts
+start when a pipeline enters its execution group and assume its runner slots
+are available; prior queued work and contention from other workflows add wait
+time. Nine of thirteen sampled main commit runs selected the complete pass;
+the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
+with a valid baseline costs about 0.063 runner-hours and 3.8 minutes after admission.
 
 `tests/yosys_slang_equiv.py` elaborates `platform_top` twice for each view:
 
@@ -3437,10 +3464,11 @@ on the branch. The separate [frontend equivalence workflow](../.github/workflows
 also follows `run-ci`, selects changed modules against its baseline, and checks
 the complete inventory weekly. Pushes to `main` run regular CI; after `CI` completes on `main` (unless
 cancelled), both the ASIC flow and frontend equivalence run on that `CI` commit.
-They can overlap the next CI run. Frontend equivalence limits its combined
-view matrix to six runners per run. Its main queue preserves an active run and
-the latest waiting run; the weekly queue is separate, and pull requests cancel
-earlier runs on the same label. Main CI and ASIC also retain
+They can overlap the next CI run. Frontend equivalence serializes all ordinary
+runs behind a six-runner gate, with a separate two-runner weekly queue; setup
+and recording also fit inside those gates, bounding total usage at eight.
+Its outer main queue preserves an active run and the latest waiting run, and
+pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
 one running and one waiting main run. `./scripts/frost.py check` runs the Lint
 and Fast Python Tests jobs locally.
 
@@ -3458,7 +3486,7 @@ and Fast Python Tests jobs locally.
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) ordered longest-first (VLEN 512, 256, 128) |
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
-| Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards with one to four workers each and a six-runner cap per run |
+| Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time under 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |

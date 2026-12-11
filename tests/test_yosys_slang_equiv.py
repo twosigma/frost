@@ -62,10 +62,17 @@ from yosys_slang_equiv import (
     slang_filetask_sources,
 )
 
-from yosys_equivalence_shards import JOB_MINUTES, MAX_PARALLEL, SETUP_SECONDS
+from yosys_equivalence_shards import (
+    JOB_MINUTES,
+    MAX_PARALLEL,
+    SETUP_SECONDS,
+    WEEKLY_MAX_PARALLEL,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/yosys-equivalence.yml"
+EXECUTION_WORKFLOW = ROOT / ".github/workflows/yosys-equivalence-run.yml"
+WEEKLY_WORKFLOW = ROOT / ".github/workflows/yosys-equivalence-weekly.yml"
 
 
 def graph() -> dict[str, Any]:
@@ -522,9 +529,10 @@ def test_replanning_preserves_only_the_saved_selection(tmp_path: Path) -> None:
 
 
 def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
-    """Keep selection, baseline, queue policy, the per-run cap and artifact contracts."""
+    """Keep selection, baseline, outer queue policy and nested artifact contracts."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    jobs = workflow["jobs"]
+    execution = yaml.safe_load(EXECUTION_WORKFLOW.read_text())
+    jobs = execution["jobs"]
     reusable = yaml.safe_load(
         (ROOT / ".github/workflows/yosys-equivalence-prove.yml").read_text()
     )
@@ -543,12 +551,12 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     comparison = jobs["compare"]
     assert comparison["with"]["ref"] == expected_ref
     assert comparison["uses"] == "./.github/workflows/yosys-equivalence-prove.yml"
-    assert comparison["strategy"]["max-parallel"] == MAX_PARALLEL == 6
+    assert comparison["strategy"]["max-parallel"] == "${{ inputs.parallel_jobs }}"
     assert comparison["strategy"]["fail-fast"] is False
     assert "strategy" not in proof
     assert set(jobs) == {"image", "prepare", "compare", "record"}
     events = workflow.get("on", workflow.get(True))
-    assert events["schedule"]
+    assert "schedule" not in events
     assert events["workflow_run"] == {
         "workflows": ["CI"],
         "types": ["completed"],
@@ -562,7 +570,6 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
             "${{ github.workflow }}-${{ github.event.pull_request.number || "
             "github.ref }}${{ github.event_name == 'pull_request' && "
             "github.event.label.name != 'run-ci' && '-label' || '' }}"
-            "${{ github.event_name == 'schedule' && '-schedule' || '' }}"
             "${{ github.event_name == 'workflow_run' && "
             "(github.event.workflow_run.conclusion == 'cancelled' || "
             "github.event.workflow_run.event == 'pull_request') && "
@@ -571,6 +578,7 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
         "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
     }
     image_if = str(jobs["image"]["if"])
+    assert workflow["jobs"]["run"]["if"] == jobs["image"]["if"]
     assert "github.event_name != 'workflow_run'" in image_if
     assert "github.event.workflow_run.conclusion != 'cancelled'" in image_if
     assert "github.event.workflow_run.event != 'pull_request'" in image_if
@@ -642,6 +650,99 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
         record["steps"][1]["with"]["key"]
         == "yfe-last-passed-${{ github.run_id }}-${{ github.run_attempt }}"
     )
+
+
+def test_frontend_execution_groups_bound_all_overlapping_runners() -> None:
+    """Include setup and teardown when bounding arbitrary PR and manual overlaps."""
+    ordinary = yaml.safe_load(WORKFLOW.read_text())
+    weekly = yaml.safe_load(WEEKLY_WORKFLOW.read_text())
+    execution = yaml.safe_load(EXECUTION_WORKFLOW.read_text())
+    proof = yaml.safe_load(
+        (ROOT / ".github/workflows/yosys-equivalence-prove.yml").read_text()
+    )
+    # Calls need no runner of their own. Every hosted job must be inside the
+    # reusable pipeline while its calling job/workflow holds the shared group.
+    for caller in (ordinary, weekly):
+        assert set(caller["jobs"]) == {"run"}
+        assert (
+            caller["jobs"]["run"]["uses"]
+            == "./.github/workflows/yosys-equivalence-run.yml"
+        )
+        assert "runs-on" not in caller["jobs"]["run"]
+    ordinary_group = ordinary["jobs"]["run"]["concurrency"]
+    weekly_group = weekly["concurrency"]
+    assert ordinary_group == {
+        "group": "frontend-equivalence-execution-ordinary",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+    assert weekly_group == {
+        "group": "frontend-equivalence-execution-weekly",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+    # Neither group depends on a branch, PR number, label, run ID or caller
+    # name. Many distinct outer queues therefore still admit one pipeline each.
+    assert ordinary_group["group"] != weekly_group["group"]
+    assert "concurrency" not in execution
+    assert "concurrency" not in proof
+    assert set(proof["jobs"]) == {"prove"}
+    assert "strategy" not in proof["jobs"]["prove"]
+    assert "concurrency" not in proof["jobs"]["prove"]
+    events = execution.get("on", execution.get(True))
+    assert set(events) == {"workflow_call"}
+    assert events["workflow_call"]["inputs"] == {
+        "parallel_jobs": {"type": "number", "required": True}
+    }
+    jobs = execution["jobs"]
+    assert set(jobs) == {"image", "prepare", "compare", "record"}
+    assert all("concurrency" not in job for job in jobs.values())
+    assert "needs" not in jobs["image"]
+    assert jobs["prepare"]["needs"] == "image"
+    assert jobs["compare"]["needs"] == "prepare"
+    assert jobs["record"]["needs"] == ["prepare", "compare"]
+    for name in ("image", "prepare", "record"):
+        assert "strategy" not in jobs[name]
+        assert jobs[name]["runs-on"] == "ubuntu-26.04"
+    assert jobs["compare"]["uses"] == "./.github/workflows/yosys-equivalence-prove.yml"
+    assert jobs["compare"]["strategy"]["max-parallel"] == "${{ inputs.parallel_jobs }}"
+    ordinary_limit = ordinary["jobs"]["run"]["with"]["parallel_jobs"]
+    weekly_limit = weekly["jobs"]["run"]["with"]["parallel_jobs"]
+    assert ordinary_limit == MAX_PARALLEL == 6
+    assert weekly_limit == WEEKLY_MAX_PARALLEL == 2
+    # Setup and marker jobs are serial before/after each matrix, never beside
+    # its proofs. Check every pair of phases, including ordinary/weekly overlap.
+    overlaps = [a + b for a in (0, 1, ordinary_limit) for b in (0, 1, weekly_limit)]
+    assert max(overlaps) == 8
+    # New callers must not bypass the two execution groups.
+    callers = {
+        path.name
+        for path in WORKFLOW.parent.glob("*.yml")
+        if "uses: ./.github/workflows/yosys-equivalence-run.yml" in path.read_text()
+    }
+    assert callers == {WORKFLOW.name, WEEKLY_WORKFLOW.name}
+
+
+def test_weekly_pass_has_an_independent_non_replacing_queue() -> None:
+    """Ordinary traffic cannot replace a scheduled complete pass or consume its queue."""
+    weekly = yaml.safe_load(WEEKLY_WORKFLOW.read_text())
+    events = weekly.get("on", weekly.get(True))
+    assert events == {"schedule": [{"cron": "23 4 * * 0"}]}
+    assert "if" not in weekly["jobs"]["run"]
+    assert weekly["concurrency"]["cancel-in-progress"] is False
+    assert weekly["concurrency"]["queue"] == "max"
+    execution = yaml.safe_load(EXECUTION_WORKFLOW.read_text())
+    step = next(
+        step
+        for step in execution["jobs"]["prepare"]["steps"]
+        if step.get("name") == "Select changed RTL or the complete pass"
+    )
+    assert step["env"]["EVENT"] == "${{ github.event_name }}"
+    assert "args=()" in step["run"]
+    assert 'if [ "$EVENT" = pull_request ]' in step["run"]
+    assert 'elif [ "$EVENT" = workflow_run ]' in step["run"]
+    assert '"${args[@]}"' in step["run"]
+    assert "schedule" not in step["run"]
 
 
 def test_frontend_process_limits_have_measured_margin() -> None:

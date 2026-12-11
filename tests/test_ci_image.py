@@ -62,13 +62,15 @@ def _assert_tar_consumer(job: dict[str, Any], artifact_name: str, label: str) ->
 
 
 def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
-    """Every workflow builds, uploads, downloads, and loads frost-dev.tar with no package permissions."""
+    """All CI pipelines deliver frost-dev.tar through artifacts without package permissions."""
     workflows = {
         rel: (ROOT / rel).read_text()
         for rel in (
             ".github/workflows/ci.yml",
             ".github/workflows/asic.yml",
             ".github/workflows/yosys-equivalence.yml",
+            ".github/workflows/yosys-equivalence-weekly.yml",
+            ".github/workflows/yosys-equivalence-run.yml",
             ".github/workflows/yosys-equivalence-prove.yml",
         )
     }
@@ -107,20 +109,26 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
         asic["jobs"]["asic-flow-synth"], "frost-docker-image", "asic.yml"
     )
 
-    # yosys-equivalence.yml and reusable prove workflow
+    # Ordinary and weekly callers share the reusable image/preparation pipeline.
     equiv = yaml.safe_load(workflows[".github/workflows/yosys-equivalence.yml"])
+    weekly = yaml.safe_load(workflows[".github/workflows/yosys-equivalence-weekly.yml"])
+    execution = yaml.safe_load(workflows[".github/workflows/yosys-equivalence-run.yml"])
     prove_wf = yaml.safe_load(
         workflows[".github/workflows/yosys-equivalence-prove.yml"]
     )
     _assert_no_package_permissions(equiv, "yosys-equivalence.yml")
+    _assert_no_package_permissions(weekly, "yosys-equivalence-weekly.yml")
+    _assert_no_package_permissions(execution, "yosys-equivalence-run.yml")
     _assert_no_package_permissions(prove_wf, "yosys-equivalence-prove.yml")
-    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["image"]["if"]
-    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["image"]["if"]
+    assert "workflow_run.event != 'pull_request'" in equiv["jobs"]["run"]["if"]
+    assert "workflow_run.conclusion != 'cancelled'" in equiv["jobs"]["run"]["if"]
     _assert_tar_producer(
-        equiv["jobs"]["image"], "frontend-frost-image", "yosys-equivalence.yml"
+        execution["jobs"]["image"], "frontend-frost-image", "yosys-equivalence-run.yml"
     )
     _assert_tar_consumer(
-        equiv["jobs"]["prepare"], "frontend-frost-image", "yosys-equivalence.yml"
+        execution["jobs"]["prepare"],
+        "frontend-frost-image",
+        "yosys-equivalence-run.yml",
     )
     _assert_tar_consumer(
         prove_wf["jobs"]["prove"],

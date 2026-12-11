@@ -1,0 +1,220 @@
+# Copyright 2026 Two Sigma Open Source, LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Run frontend comparisons
+
+on:
+  workflow_call:
+    inputs:
+      parallel_jobs:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build frontend comparison image
+    if: >-
+      ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.event != 'pull_request')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+      - uses: docker/setup-buildx-action@v4.4.1
+      - name: Build the pinned frost image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          tags: frost-dev:latest
+          outputs: type=docker,dest=/tmp/frost-dev.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Upload the run's image
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-frost-image
+          path: /tmp/frost-dev.tar
+          retention-days: 1
+
+  prepare:
+    name: Elaborate synthesis hierarchies
+    needs: image
+    runs-on: ubuntu-26.04
+    # Five source conversions, ten elaborations and one SRAM pin import at
+    # 900s each, plus 600s setup, are below 80% of this ceiling even if every
+    # allowance is used.
+    timeout-minutes: 330
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      selected: ${{ steps.matrix.outputs.selected }}
+      vector_selected: ${{ steps.matrix.outputs.vector_selected }}
+      pa37_selected: ${{ steps.matrix.outputs.pa37_selected }}
+      asic_selected: ${{ steps.matrix.outputs.asic_selected }}
+      xilinx_selected: ${{ steps.matrix.outputs.xilinx_selected }}
+      generic_selected: ${{ steps.matrix.outputs.generic_selected }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: frontend-frost-image
+          path: /tmp
+      - name: Load the pinned frost image
+        run: |
+          docker load --input /tmp/frost-dev.tar
+          rm -f /tmp/frost-dev.tar
+      - name: Restore last passing commit
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .yfe-last-commit
+          key: yfe-last-passed-${{ github.run_id }}
+          restore-keys: yfe-last-passed-
+      - name: Select changed RTL or the complete pass
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          FROST_SKIP_SUBMODULE_INIT: "1"
+        run: |
+          args=()
+          if [ "$EVENT" = pull_request ]; then
+            args=(--base "$(git merge-base "$BASE" HEAD)")
+          elif [ "$EVENT" = workflow_run ]; then
+            BEFORE=$(tr -d '[:space:]' < .yfe-last-commit/sha 2>/dev/null || true)
+            rm -rf .yfe-last-commit
+            if [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+              args=(--base "$BEFORE")
+            fi
+          fi
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/yosys_slang_equiv.py prepare \
+              --directory tests/sim_build/frontend-equivalence "${args[@]}"
+      - name: Export proof matrix
+        id: matrix
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          matrix = json.loads(Path("tests/sim_build/frontend-equivalence/matrix.json").read_text())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("matrix=" + json.dumps({"include": [
+                  {key: row[key] for key in ("view", "shard", "workers")}
+                  for row in matrix["include"]
+              ]}), file=output)
+              print("selected=" + str(bool(matrix["include"])).lower(), file=output)
+              for view in ("generic", "pa37", "xilinx", "asic", "vector"):
+                  selected = any(row["view"] == view for row in matrix["include"])
+                  print(view + "_selected=" + str(selected).lower(), file=output)
+          PY
+      - name: Upload generic elaboration
+        if: steps.matrix.outputs.generic_selected == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-designs-generic
+          path: tests/sim_build/frontend-equivalence/generic/
+          retention-days: 7
+      - name: Upload xilinx elaboration
+        if: steps.matrix.outputs.xilinx_selected == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-designs-xilinx
+          path: tests/sim_build/frontend-equivalence/xilinx/
+          retention-days: 7
+      - name: Upload asic elaboration
+        if: steps.matrix.outputs.asic_selected == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-designs-asic
+          path: tests/sim_build/frontend-equivalence/asic/
+          retention-days: 7
+      - name: Upload pa37 elaboration
+        if: steps.matrix.outputs.pa37_selected == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-designs-pa37
+          path: tests/sim_build/frontend-equivalence/pa37/
+          retention-days: 7
+      - name: Upload vector elaboration
+        if: steps.matrix.outputs.vector_selected == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-designs-vector
+          path: tests/sim_build/frontend-equivalence/vector/
+          retention-days: 7
+      - name: Upload the module selection
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-selection
+          path: tests/sim_build/frontend-equivalence/matrix.json
+          retention-days: 7
+      - name: Upload preparation diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-preparation-failure
+          path: tests/sim_build/frontend-equivalence/
+          retention-days: 7
+
+  compare:
+    name: Frontend shard ${{ matrix.shard }} (${{ matrix.view }}, ${{ matrix.workers }} workers)
+    needs: prepare
+    if: needs.prepare.outputs.selected == 'true'
+    strategy:
+      fail-fast: false
+      # The caller holds its repository-wide execution group until this
+      # entire workflow finishes, including setup and baseline recording.
+      max-parallel: ${{ inputs.parallel_jobs }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    uses: ./.github/workflows/yosys-equivalence-prove.yml
+    with:
+      view: ${{ matrix.view }}
+      shard: ${{ matrix.shard }}
+      ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+
+  record:
+    name: Record passing frontend commit
+    needs: [prepare, compare]
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name == 'workflow_run' ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
+      needs.prepare.result == 'success' &&
+      (needs.compare.result == 'success' || needs.compare.result == 'skipped') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Write passing commit marker
+        env:
+          PASSED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          mkdir -p .yfe-last-commit
+          echo "$PASSED_SHA" > .yfe-last-commit/sha
+      - name: Save last passing commit
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .yfe-last-commit
+          key: yfe-last-passed-${{ github.run_id }}-${{ github.run_attempt }}

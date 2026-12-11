@@ -32,6 +32,7 @@ PROFILE = ROOT / "tests/fixtures/ci_yosys_equivalence_shards.json"
 TARGET_SHARDS = 128
 MAX_WORKERS = 4
 MAX_PARALLEL = 6
+WEEKLY_MAX_PARALLEL = 2
 # Standard public Linux runners have 16 GB. The container ceiling leaves
 # at least 2 GB for the host, Docker and artifact handling, with no swap.
 CONTAINER_MEMORY_BYTES = 14_000_000_000

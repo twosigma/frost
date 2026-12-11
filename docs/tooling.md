@@ -81,9 +81,11 @@ also checks the functions and state transitions produced by the native and
 slang readers on the synthesis module variants. Its scheduled pass checks
 the complete inventory; ordinary changes select touched modules, their
 descendants and integration ancestors. Measured times and memory peaks pack
-the selection into up to 128 shards, with one to four isolated workers each
-and at most six runner jobs per run across all views. Main, scheduled and
-pull-request runs retain separate queues and can overlap.
+the selection into up to 128 shards, with one to four isolated workers each.
+All main, manual and pull-request runs share one execution queue with six
+runner slots; weekly complete passes have their own queue with two slots.
+Both gates cover image setup, preparation, proofs and baseline recording, so
+frontend work holds at most eight runners across overlapping runs.
 Memory port pairing folds only invariant
 bits of bank-stride products and address sums; it does not infer array bounds
 or general address relations. For example, stride 5 with a three-bit inner
