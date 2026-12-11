@@ -510,7 +510,8 @@ def test_campaign_report_image_lifetime() -> None:
         for s in jobs["build-docker"]["steps"]
         if s.get("uses", "").startswith("docker/build-push-action@")
     )
-    assert build["outputs"] == f"type=docker,dest={image['path']}"
+    # The build writes the tar; the job compresses it before the upload.
+    assert f"{build['outputs']}.zst" == f"type=docker,dest={image['path']}"
     (shards,) = (
         s["with"]
         for s in jobs["test-rvv"]["steps"]
@@ -530,7 +531,7 @@ def test_campaign_report_image_lifetime() -> None:
     archive = Path(image["path"])
     assert download == {"name": image["name"], "path": str(archive.parent)}
     assert any(
-        f"docker load --input {archive}" in s.get("run", "") for s in report["steps"]
+        f"zstd -dc {archive} | docker load" in s.get("run", "") for s in report["steps"]
     )
     (collector,) = (
         s for s in report["steps"] if "tests/rvv_ci.py collect" in s.get("run", "")

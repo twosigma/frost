@@ -1,0 +1,30 @@
+name: Fetch submodules
+description: Fetch only the named submodules, shallow and in parallel
+inputs:
+  paths:
+    description: Submodules fetched without the submodules inside them, separated by spaces
+    required: false
+    default: ""
+  recursive:
+    description: Submodules fetched together with the submodules inside them, separated by spaces
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+        RECURSIVE: ${{ inputs.recursive }}
+      run: |
+        set -euo pipefail
+        # actions/checkout fetches submodules one after another, all of them.
+        # This fetches only the ones the job builds against, eight at a time.
+        if [ -n "$PATHS" ]; then
+          # shellcheck disable=SC2086
+          git -c protocol.version=2 submodule update --init --force --depth 1 --jobs 8 -- $PATHS
+        fi
+        if [ -n "$RECURSIVE" ]; then
+          # shellcheck disable=SC2086
+          git -c protocol.version=2 submodule update --init --force --depth 1 --jobs 8 --recursive -- $RECURSIVE
+        fi
