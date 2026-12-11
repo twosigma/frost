@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_issue_tag_copies_prove]": {
     "seconds": 77.32,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 1830539674,
+    "memory_source": "ci-48579603996"
   }
 }

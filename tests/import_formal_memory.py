@@ -24,6 +24,10 @@ measurement file:
 * A task's value covers every run seen: for each run its exact peak, else its
   container ``upper_bound_bytes`` (never below its own sample), the largest of
   those, times 1.10 (or ``--margin``) for run-to-run variation.
+  A record that is not exact and was taken while another task ran in the same
+  container (``max_overlap`` above 1) carries the container's total, not the
+  task's own peak, so it is not imported unless ``--accept-overlapped`` is
+  given; an exact record is the task's own peak whatever the overlap.
   A record that is only a 0.2 s sample can miss a short spike, so it is not
   imported unless ``--accept-sampled`` is given (then 1.10 for cgroup and 1.20
   for RSS records). The container-measured records already in the fixtures are
@@ -90,14 +94,17 @@ def collect_peaks(
     paths: Sequence[Path],
     margin: float | None = None,
     accept_sampled: bool = False,
-) -> tuple[dict[str, int], list[str]]:
-    """Return (candidate peak per task, tasks with no certified peak).
+    accept_overlapped: bool = False,
+) -> tuple[dict[str, int], list[str], list[str]]:
+    """Return (candidate peak per task, sampled-only tasks, overlapped tasks).
 
     Per task: the largest over runs of each run's exact peak or, failing that,
     its ``upper_bound_bytes`` (never below its sample), times the margin;
     runs with neither count only with ``accept_sampled`` (method margins). Anything else is
     uncertified and left out, because a sample can miss a short spike.
-    ``margin`` replaces the margins in ``METHOD_MARGINS``.
+    ``margin`` replaces the margins in ``METHOD_MARGINS``. A record that is not
+    exact and has ``max_overlap`` above 1 is left out unless ``accept_overlapped``;
+    a task left with no peak for that reason is the third result.
     """
     files: list[Path] = []
     for path in paths:
@@ -109,11 +116,19 @@ def collect_peaks(
         raise ValueError("no record files found")
     certified: dict[str, int] = {}
     sampled: dict[str, int] = {}
+    overlapped: set[str] = set()
     for file in files:
         for record in load_records(file):
             task = record["task"]
             sample = record["peak_bytes"]
             bound = _valid_peak_bytes(record.get("upper_bound_bytes"))
+            if (
+                record.get("exact") is not True
+                and record.get("max_overlap", 1) > 1
+                and not accept_overlapped
+            ):
+                overlapped.add(task)
+                continue
             if record.get("exact") is True:
                 # This run's own measured peak.
                 run = _scaled(sample, margin or 1.10)
@@ -138,7 +153,7 @@ def collect_peaks(
             peaks[task] = sampled[task]
         else:
             uncertified.append(task)
-    return peaks, uncertified
+    return peaks, uncertified, sorted(overlapped - set(peaks) - set(uncertified))
 
 
 def index_measurements(directory: Path) -> dict[str, Path]:
@@ -217,6 +232,7 @@ def print_summary(
     directory: Path,
     dry_run: bool,
     uncertified: Sequence[str] = (),
+    overlapped: Sequence[str] = (),
 ) -> None:
     """Print the counts and the first few names of every category."""
     verb = "would change" if dry_run else "changed"
@@ -228,6 +244,7 @@ def print_summary(
         ("kept (existing value not lower)", summary.kept),
         ("not in the fixtures (skipped)", summary.unknown),
         ("sampled only, not imported (see --accept-sampled)", list(uncertified)),
+        ("overlapped, not imported (see --accept-overlapped)", list(overlapped)),
     ):
         print(f"  {label}: {len(names)}")
         for name in names[:5]:
@@ -260,6 +277,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="also import tasks whose only record is a sampled peak (can miss a spike)",
     )
+    parser.add_argument(
+        "--accept-overlapped",
+        action="store_true",
+        help=(
+            "also import non-exact records taken while other tasks ran in the same "
+            "container (their value is the container's total, not the task's peak)"
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if bool(args.run) == bool(args.paths):
@@ -271,7 +296,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = (
             [download_run(args.run, Path(tmp), args.repo)] if args.run else args.paths
         )
-        peaks, uncertified = collect_peaks(paths, args.margin, args.accept_sampled)
+        peaks, uncertified, overlapped = collect_peaks(
+            paths, args.margin, args.accept_sampled, args.accept_overlapped
+        )
     summary = merge(
         peaks,
         args.fixtures,
@@ -279,7 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         allow_lower=args.allow_lower,
         dry_run=args.dry_run,
     )
-    print_summary(summary, peaks, args.fixtures, args.dry_run, uncertified)
+    print_summary(summary, peaks, args.fixtures, args.dry_run, uncertified, overlapped)
     return 0
 
 

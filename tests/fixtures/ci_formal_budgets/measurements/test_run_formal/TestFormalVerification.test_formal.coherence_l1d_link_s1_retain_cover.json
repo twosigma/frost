@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_retain_cover]": {
     "seconds": 62,
-    "source": "local-l1d-path-facts"
+    "source": "local-l1d-path-facts",
+    "memory_peak_bytes": 3395199386,
+    "memory_source": "ci-48579603996"
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure]": {
     "seconds": 830,
-    "source": "recorded-local-grant-cover-fix"
+    "source": "recorded-local-grant-cover-fix",
+    "memory_peak_bytes": 11075210855,
+    "memory_source": "ci-48579603996"
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_plru_coh_array_plru_uram_cover]": {
     "seconds": 13.15,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 343943988,
+    "memory_source": "ci-48579603996"
   }
 }

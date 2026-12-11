@@ -2,6 +2,8 @@
   "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_war]": {
     "seconds": 83.88,
     "source": "local-vector-pipeline",
+    "memory_peak_bytes": 922963149,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 31.87,

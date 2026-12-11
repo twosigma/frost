@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_value_ram_bmc_free_small_oh]": {
     "seconds": 5.12,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 750186906,
+    "memory_source": "ci-48579603996"
   }
 }
