@@ -336,8 +336,9 @@ module coherence_l1d_progress_formal #(
   logic store_completed_q, look_turn_seen_q;
   logic writeback_wait_seen_q, writeback_completed_q, deadline_seen_q;
   wire look_started = watch_phase == 1 && watch_operation == 8;
+  // While a borrowed store is live, a waiting read also defers lookahead.
   wire look_opportunity = watch_phase == 0 && watch_look_available &&
-      !(watch_read_waiting && watch_store_turn) && !watch_grant_hold &&
+      !(watch_read_waiting && (watch_store_turn || watch_borrowed)) && !watch_grant_hold &&
       !watch_grant_valid && !watch_head_ready;
   always_ff @(posedge i_clk) begin
     if (rst) begin
