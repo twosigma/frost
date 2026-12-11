@@ -33,6 +33,7 @@ from cocotb_tests.cache.test_frost_cache import (
     ReferenceModel,
     _fence_sync,
     _line_int,
+    _line_transaction,
     _monitor_perf_events,
     _new_perf_counts,
     _setup,
@@ -68,6 +69,8 @@ STALE_BASE = BASE_ADDR + 0x680000
 STARVE_BASE = BASE_ADDR + 0x6C0000
 TURNS_BASE = BASE_ADDR + 0x700000
 FILL_TURNS_BASE = BASE_ADDR + 0x740000
+READ_HITS_BASE = BASE_ADDR + 0x780000
+STORE_HITS_BASE = BASE_ADDR + 0x7C0000
 # Offset of a test's eviction reads inside its region.
 EVICT_OFFSET = 0x30000
 RESP_TIMEOUT_CYCLES = 5_000
@@ -315,6 +318,104 @@ async def test_hit_under_miss(dut: Any) -> None:
         f"hit ({hit_cycle}) did not pass the miss ({miss_cycle})"
     )
     col.stop()
+
+
+class L1ResponseStarvationError(AssertionError):
+    """Finding L1. An installed miss can wait forever for the generic L1 response port."""
+
+
+class L2InstallStarvationError(AssertionError):
+    """Finding L2. Continuous store hits can prevent the generic L1 from installing a returned fill."""
+
+
+async def _miss_under_hits(dut: Any, *, stores: bool) -> None:
+    """Keep the hit stream running for a full response timeout after the fill."""
+    await _setup(dut)
+    l1 = dut.cache_hierarchy.hart_cache.l1_cache
+    base = STORE_HITS_BASE if stores else READ_HITS_BASE
+    # Rotate through three sets to avoid the two held in T and W. With
+    # prefetch enabled these reads train L2 lines 0 and 1, predicting line 9.
+    hot = [base + i * LINE_BYTES for i in (0, 1, 3)]
+    for addr in hot:
+        await _line_transaction(dut, write=False, addr=addr)
+    await _fire(dut, "up", write=False, addr=base + 18 * LINE_BYTES, req_id=0)
+
+    # Repeated _fire calls would leave bubbles. Reserve ID 0 for the read miss.
+    dut.i_up_req_write.value = int(stores)
+    dut.i_up_req_wstrb.value = 0xFF if stores else 0
+    dut.i_up_req_wdata.value = 0x1234
+    live = {0}
+    sent = 0
+    fill = install = data = None
+    blocked = 0
+    for cycle in range(2 * RESP_TIMEOUT_CYCLES):
+        streaming = fill is None or cycle - fill < RESP_TIMEOUT_CYCLES
+        ident = 1 + sent % (NUM_IDS - 1)
+        dut.i_up_req_valid.value = int(streaming and ident not in live)
+        dut.i_up_req_addr.value = hot[sent % 3]
+        dut.i_up_req_id.value = ident
+        await ReadOnly()
+        fire = l1.up_req_fire.value
+        if fire:
+            live.add(ident)
+            sent += 1
+        reply = int(dut.o_up_resp_id.value) if dut.o_up_resp_valid.value else None
+        if reply is not None:
+            assert not dut.o_up_resp_error.value
+            live.remove(reply)
+            if reply == 0:
+                assert int(dut.o_up_resp_rdata.value) == data
+        if l1.resp_is_fill.value:
+            assert fill is None and not l1.i_down_resp_error.value
+            fill = cycle
+            data = int(l1.i_down_resp_rdata.value)
+        if l1.mshr_write_fire.value:
+            assert fill is not None and install is None
+            install = cycle
+        if fill is not None:
+            age = cycle - fill
+            if age in (0, 3, 4) or -1 <= age - RESP_TIMEOUT_CYCLES <= 3:
+                dut._log.info(
+                    f"R+{age} fire={fire} reply={reply} fill={l1.resp_is_fill.value} "
+                    f"fw={l1.fw_valid_q.value} ack={l1.ack_pop.value} "
+                    f"tag={l1.w_writes_tag.value} data={l1.w_writes_data.value} "
+                    f"install={l1.mshr_write_fire.value} resp={l1.mshr_resp_any.value} "
+                    f"hit={l1.resp_data_now.value} return={l1.mshr_resp_fire.value}"
+                )
+            if streaming and fire and reply:
+                if stores:
+                    blocked += int(l1.fw_valid_q.value and l1.w_writes_data.value)
+                else:
+                    blocked += int(l1.mshr_resp_any.value and l1.resp_data_now.value)
+        await FallingEdge(dut.i_clk)
+        if 0 not in live:
+            break
+    else:
+        raise AssertionError("ID 0 did not drain")
+
+    # A fill can install at R+3 and respond at R+4. Expect only a continuous
+    # loss of that port followed by successful drain once the issuer stops.
+    assert fill is not None and install is not None
+    if (install if stores else cycle) < fill + RESP_TIMEOUT_CYCLES:
+        return
+    assert not live and blocked == RESP_TIMEOUT_CYCLES - (3 if stores else 4)
+    if stores:
+        raise L2InstallStarvationError(
+            f"Store hits blocked installation for {blocked} cycles"
+        )
+    raise L1ResponseStarvationError(f"Read hits blocked ID 0 for {blocked} cycles")
+
+
+@cocotb.test(expect_error=L1ResponseStarvationError)
+async def test_l1d_response_under_read_hits(dut: Any) -> None:
+    """L1. An installed miss should respond during a continuous read hit stream."""
+    await _miss_under_hits(dut, stores=False)
+
+
+@cocotb.test(expect_error=L2InstallStarvationError)
+async def test_l1d_install_under_store_hits(dut: Any) -> None:
+    """L2. A returned fill should install during a continuous partial store stream."""
+    await _miss_under_hits(dut, stores=True)
 
 
 @cocotb.test()
