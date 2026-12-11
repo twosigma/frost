@@ -6632,7 +6632,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_frontend"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, cross-page FENCE.I, errors, and inactive coherence",
+        description=(
+            "Standalone CPU boot, cached/narrow traffic, fences, cross-page FENCE.I, "
+            "return prediction after ITTAGE overrides, errors, and inactive coherence"
+        ),
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
