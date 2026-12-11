@@ -245,8 +245,8 @@ or `pay_rec_q`).
   page-0 stores, element-run stores) stay in their context and complete there
   after their last acknowledgement. `HM_PARTIAL_RUN` and `HM_RUN_WAIT` rely
   on that `o_done`.
-- A store can move after it captures every byte, while it still owns a valid
-  identity or queued request and the record is free. The capture-edge
+- **When a store has captured every byte**, it can move while it still owns a
+  valid identity or queued request and the record is free. The capture-edge
   path uses `g_last_cap_q` for the final capture or skips the final empty
   sector. The deferred path uses registered capture and ownership state.
   The live fatal interlock, including the current response error, gates both
@@ -258,10 +258,10 @@ or `pay_rec_q`).
   record-owned; an acknowledgement on the same edge still clears its
   identity. `ctx_live_q[c]` clears directly, without `ctx_done_q` and without
   `o_done`, and the context takes a new command from the next cycle.
-- The record is eligible to complete on the edge after its last
-  acknowledgement. A context completing on that edge takes priority. When
-  the record completes, `rec_valid_q` clears and `rec_done_q` sets for one
-  cycle. The VMU presents `o_done`, `o_vmt_done_valid` and
+- **Drain priority** on the same edge is context 0, then context 1, then the
+  record. The record is eligible to complete on the edge after its last
+  acknowledgement. When it completes, `rec_valid_q` clears and `rec_done_q`
+  sets for one cycle. The VMU presents `o_done`, `o_vmt_done_valid` and
   `o_vmt_done_idx = rec_vmt_idx_q`, gated by
   `!i_fatal_stop && !resp_error_now && issue_state_q != VMU_FATAL`. Each store
   therefore completes exactly once, and the VMT keeps one VMU release per
@@ -643,7 +643,7 @@ until its caches and predictors settle and keeps its fastest timed call,
 which shortens the scalar copies most. The table shows measured vector cycles
 at VLEN 128 / 256 / 512 on the forwarding merge and its warmed baseline (**M**).
 
-| Pair | Scalar | Main | Forwarding |
+| Pair | Scalar | Pre-forwarding baseline | Forwarding |
 |---|---|---|---|
 | `memcpy_m1_word_256` | 168 | 663 / 351 / 248 | 598 / 294 / 205 |
 | `memcpy_m8_word_256` | 168 | 220 / 169 / 169 | 167 / 142 / 142 |

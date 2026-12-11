@@ -153,17 +153,29 @@ one). `--quick` runs the small picture; `--raw` and `--app`
 print the unfiltered UART output of `hello_world` and CoreMark;
 `--help` lists the rest.
 
+The demo recognizes the `TERM` families `xterm`, `screen`, `tmux`, `rxvt`,
+`vt100` and later, `linux`, `alacritty`, `kitty`, `foot`, `wezterm`, `ghostty`,
+`konsole`, `gnome`, `st`, `iterm`, and `iterm2`. The check ignores dash
+suffixes and accepts any name starting with `xterm`, `screen`, or `rxvt`.
+
 On a recognized terminal, automatic mode uses 24-bit color if `COLORTERM` is
 `truecolor` or `24bit` or `TERM` names direct color. Otherwise it uses the
-nearest 256-color palette entries without dithering. In automatic mode, a
-nonempty `NO_COLOR`, an unrecognized `TERM`, or redirected stdout gives plain
-text. `--truecolor` and `--256` explicitly select color even in these cases,
-with cursor controls disabled. `-e COLORTERM` forwards the shell's variable to
-Docker, and `-e COLORTERM=truecolor` sets it explicitly.
+nearest 256-color palette entries without dithering. When it draws the
+picture in this fallback mode, it prints a hint below it to use
+`-e COLORTERM=truecolor` or `--truecolor`. In automatic mode, a nonempty
+`NO_COLOR`, an unset or unrecognized `TERM` (such as `tty33`, `dumb`, or
+`unknown`), or redirected stdout gives plain text. `--truecolor` and
+`--256` explicitly select color even in these cases, with cursor controls
+disabled.
 
-The renderer reads the terminal dimensions to fit the image. The full picture
-needs 77 columns at its original size and 39 when scaled down. The quick
-picture needs 25 columns.
+With `docker run -t`, Docker sets `TERM=xterm` by default. Pass `-e TERM` to
+forward the shell's value. `-e COLORTERM` forwards the shell's color setting,
+and `-e COLORTERM=truecolor` sets it explicitly.
+
+The renderer reads the terminal width and scales the picture down by a whole
+factor to fit. The full picture needs 77 columns at its original size and 39
+when scaled down. The quick picture needs 25 columns. Below the minimum width
+for the selected size, the renderer omits the picture.
 
 Every clock cycle evaluates the hardware model in software; RTL simulation is
 far slower than hardware. See [hw/sim/native/README.md](hw/sim/native/README.md)
@@ -380,8 +392,8 @@ strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
 benches, and QEMU boots of the Linux images, and it merges the coverage of the
 simulations that contribute most to it, cover points included, into one report.
 On `main`, a completed, non-cancelled CI run triggers the separate OpenROAD
-ASIC workflow. An active ASIC run can share the runner pool with CI for a
-later commit.
+ASIC workflow. An active ASIC run continues through later pushes to `main`
+and can share the runner pool with CI for a later commit.
 The [test guide](tests/README.md#ci-integration) has the details and the commands
 for each suite.
 A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
