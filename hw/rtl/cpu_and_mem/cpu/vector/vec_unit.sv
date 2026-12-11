@@ -1869,6 +1869,20 @@ module vec_unit #(
   logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn_q;
   logic f_cached_write_seen_q, f_prepared_overlap_q;
   (* anyseq *) logic f_reply, f_unc_reply, f_walk_reply;
+  // The trace's configuration, chosen freely in the reset cycle and fixed
+  // afterwards (this frontend leaves anyconst attributes unread).
+  (* anyseq *)logic [8:0] f_cfg_in;
+  logic [8:0] f_cfg_q;
+`ifdef VEC_UNIT_STORE_WALK_UNCACHED_PROOF
+  localparam bit FStoreUncached = 1'b1;
+`else
+  localparam bit FStoreUncached = 1'b0;
+`endif
+`ifdef VEC_UNIT_STORE_WALK_SERIAL_PROOF
+  localparam bit FStoreSerial = 1'b1;
+`else
+  localparam bit FStoreSerial = 1'b0;
+`endif
 `ifdef VEC_UNIT_STORE_WALK_PROOF
   localparam bit FStoreWalk = 1'b1;
   `include "vec_unit_store_walk_inputs.svh"
@@ -1880,10 +1894,6 @@ module vec_unit #(
 `else
   localparam bit FArith = 1'b0;
 `endif
-  // The trace's configuration, chosen freely in the reset cycle and fixed
-  // afterwards (this frontend leaves anyconst attributes unread).
-  (* anyseq *)logic [8:0] f_cfg_in;
-  logic [8:0] f_cfg_q;
   logic f_arith_first, f_arith_aux, f_mem_store;
   logic [1:0] f_a_vd, f_a_vs, f_m_vd;
   assign {f_arith_first, f_arith_aux, f_mem_store, f_a_vd, f_a_vs, f_m_vd} = f_cfg_q;
@@ -1937,7 +1947,8 @@ module vec_unit #(
     end else begin
       assume (!i_alloc_is_varith && i_alloc_is_vmem &&
               i_alloc_is_vload == !(FStoreWalk && f_start_q == 1));
-      assume (i_alloc_insn == ((FStoreWalk && f_start_q == 1) ? 32'h02008427 : 32'h02008407));
+      assume (i_alloc_insn == ((FStoreWalk && f_start_q == 1) ? 32'h02008427 :
+                              (FStoreWalk && FStoreSerial) ? 32'h08108407 : 32'h02008407));
       assume (i_alloc_vmt_idx == (f_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
       assume (i_commit_valid == f_cdb_d2_q && i_commit_tag == f_tag_d2_q && !i_commit_exception);
       assume (i_rf_read_data == (!f_first_retired_q ? 64'h80000100 :
@@ -1953,7 +1964,8 @@ module vec_unit #(
     assume (!i_lc_resp_error && !i_unc_resp_error);
     assume (i_unc_resp_valid == (f_unc_reply && f_unc_pending_q));
     assume (i_walk_resp_valid == (f_walk_reply && f_walk_pending_q));
-    assume (i_walk_resp.vpn == f_walk_vpn_q && i_walk_resp.ppn == 44'h80001 &&
+    assume (i_walk_resp.vpn == f_walk_vpn_q &&
+            i_walk_resp.ppn == ((FStoreWalk && FStoreUncached) ? 44'h20 : 44'h80001) &&
             i_walk_resp.level == 0 && i_walk_resp.pbmt == riscv_pkg::PbmtPma &&
             i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
             i_walk_resp.perm_r && i_walk_resp.perm_w && i_walk_resp.perm_d && !i_walk_resp.perm_u);
@@ -2021,10 +2033,31 @@ module vec_unit #(
       end else if (!FStoreWalk) begin
         c_cached_then_uncached_write : cover (f_cached_write_seen_q && vhead_vrf_write_en);
         c_preparation_with_cached_load : cover (f_prepared_overlap_q && o_unc_req_valid);
-      end else begin
+      end else if (!FStoreUncached && !FStoreSerial) begin
         c_store_then_walk : cover (f_prepared_overlap_q && o_walk_req_valid);
         c_translated_load_after_store : cover (f_second_retired_q && vmu_xw_en);
       end
+    end
+  end
+`endif
+
+`ifdef VEC_UNIT_STORE_WALK_PROOF
+  always_ff @(posedge i_clk) begin
+    if (f_past_valid && !i_rst) begin
+      if (!FStoreUncached) begin
+        c_write_port_exclusive_trigger : cover (vmu_xw_en);
+      end
+      if (FStoreUncached) begin
+        c_uncached_after_full_drain_trigger : cover (o_unc_req_valid);
+        c_write_port_head : cover (vhead_vrf_write_en);
+      end
+      if (FStoreSerial) begin
+        c_serial_launch_alone_trigger : cover (vmu_accept && !vmem_desc_free_vmt_q);
+        c_read_port_head : cover (vhead_vrf_read_en);
+      end
+      c_read_grant_exclusive_trigger : cover (|{vmu_xr_en, vhead_vrf_read_en, ov_xr_en});
+      c_read_grant_owned_trigger : cover (|{vmu_xr_en, vhead_vrf_read_en, ov_xr_en});
+      c_walk_after_vector_ack_trigger : cover (o_walk_req_valid);
     end
   end
 `endif

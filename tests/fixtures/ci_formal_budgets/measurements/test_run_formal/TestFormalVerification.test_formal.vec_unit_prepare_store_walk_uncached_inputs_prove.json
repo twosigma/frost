@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_uncached_inputs_prove]": {
+    "seconds": 20.885,
+    "source": "local-store-walk-triggers",
+    "memory_peak_bytes": 2027150541,
+    "memory_source": "local-store-walk-triggers"
+  }
+}

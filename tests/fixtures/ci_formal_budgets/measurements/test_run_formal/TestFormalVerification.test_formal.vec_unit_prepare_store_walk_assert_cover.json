@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_assert_cover]": {
+    "seconds": 52.784,
+    "source": "local-store-walk-triggers",
+    "memory_peak_bytes": 965009409,
+    "memory_source": "local-store-walk-triggers"
+  }
+}

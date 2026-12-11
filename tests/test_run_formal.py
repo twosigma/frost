@@ -227,6 +227,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_bmc"): 900,
     ("vec_unit_prepare", "store_walk_inputs_prove"): 300,
     ("vec_unit_prepare", "store_walk_cover"): 360,
+    ("vec_unit_prepare", "store_walk_assert_cover"): 300,
+    ("vec_unit_prepare", "store_walk_uncached_bmc"): 900,
+    ("vec_unit_prepare", "store_walk_uncached_inputs_prove"): 300,
+    ("vec_unit_prepare", "store_walk_uncached_cover"): 300,
+    ("vec_unit_prepare", "store_walk_serial_bmc"): 1200,
+    ("vec_unit_prepare", "store_walk_serial_inputs_prove"): 300,
+    ("vec_unit_prepare", "store_walk_serial_cover"): 420,
     ("vec_unit_prepare", "arith_bmc"): 2940,
     ("vec_unit_prepare", "arith_cover"): 1020,
     ("vec_vmu_ctx", "ctx_bmc"): 3600,
@@ -2497,6 +2504,13 @@ FORMAL_TARGETS = [
             "store_walk_bmc",
             "store_walk_inputs_prove",
             "store_walk_cover",
+            "store_walk_assert_cover",
+            "store_walk_uncached_bmc",
+            "store_walk_uncached_inputs_prove",
+            "store_walk_uncached_cover",
+            "store_walk_serial_bmc",
+            "store_walk_serial_inputs_prove",
+            "store_walk_serial_cover",
             "arith_bmc",
             "arith_cover",
             "admit_metadata_prove",
@@ -6032,15 +6046,43 @@ SBY_TASKS = [
     ),
     (
         "store_walk_bmc",
-        "Six production store-to-walk safety checks through 75 frames with certified input bindings.",
+        "Six production store-to-walk safety checks through 75 frames with certified port and engine bindings.",
     ),
     (
         "store_walk_inputs_prove",
-        "Unbounded equivalence of store-to-walk input bindings under the original assumptions.",
+        "Unbounded equivalence of store-to-walk port and engine bindings under the harness assumptions.",
     ),
     (
         "store_walk_cover",
-        "Head preparation ownership, admission and memory order store_walk_cover.",
+        "Unbound preparation-overlap walk and translated-load write covers through 90 frames.",
+    ),
+    (
+        "store_walk_assert_cover",
+        "Cached store-to-walk assertion triggers on the bound 75-frame model.",
+    ),
+    (
+        "store_walk_uncached_bmc",
+        "Six store-to-walk safety checks with an uncached unit-stride second load, 75 frames.",
+    ),
+    (
+        "store_walk_uncached_inputs_prove",
+        "Unbounded certificate for the uncached unit-stride store-to-walk bindings.",
+    ),
+    (
+        "store_walk_uncached_cover",
+        "Assertion triggers with an uncached unit-stride second load on its bound 75-frame model.",
+    ),
+    (
+        "store_walk_serial_bmc",
+        "Six store-to-walk safety checks with a cached masked strided second load, 75 frames.",
+    ),
+    (
+        "store_walk_serial_inputs_prove",
+        "Unbounded certificate for the cached masked strided store-to-walk bindings.",
+    ),
+    (
+        "store_walk_serial_cover",
+        "Assertion triggers with a cached masked strided second load on its bound 75-frame model.",
     ),
     (
         "arith_bmc",
@@ -9191,7 +9233,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
             assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_store_walk_mutations.py::"):
+        if node.startswith(
+            (
+                "tests/test_vec_store_walk_mutations.py::",
+                "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_",
+            )
+        ):
             assert shard_name == "Vector 1a", node
         if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
             assert shard_name.startswith("Vector"), node
@@ -9288,18 +9335,6 @@ def formal_task_config(target: str, task: str) -> dict[str, list[str]]:
 def test_store_walk_bindings_preserve_the_original_checks() -> None:
     """Every substitution has an unbounded certificate on the unbound model."""
     root = Path(__file__).resolve().parents[1]
-    configs = {
-        name: formal_task_config("vec_unit_prepare", name)
-        for name in ("store_walk_bmc", "store_walk_inputs_prove", "store_walk_cover")
-    }
-    bmc, inputs, cover = configs.values()
-    options = dict(line.split(maxsplit=1) for line in bmc["[options]"])
-    assert options["mode"] == "bmc" and int(options["depth"]) >= 75
-    assert bmc["[engines]"] == ["abc bmc3"]
-    assert "mode prove" in inputs["[options]"]
-    assert inputs["[engines]"] == ["abc pdr"]
-    assert "depth 90" in cover["[options]"]
-    assert "select -assert-count 6 t:$check r:FLAVOR=assert %i" in bmc["[script]"]
     bindings = [
         line
         for line in (root / "formal/vec_unit_store_walk_bindings.ys")
@@ -9322,6 +9357,7 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         assert right == f"f_bound_{left}"
         pairs.append((left, right))
     assert len(pairs) == len(set(pairs)) == 48
+    assert sum(left.startswith("i_") for left, _ in pairs) == 43
     assert set(bindings[0].split()[2:]) == {
         f"w:{left}" for left, _ in pairs if left.startswith("i_")
     }
@@ -9347,8 +9383,6 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
     assert (
         "assume" not in header and "anyseq" not in header and "always_ff" not in header
     )
-    # Removing exactly the certified substitution block recovers the existing
-    # cover's entire model, including every original assumption and assertion.
     block = [
         "cd vec_unit",
         *bindings,
@@ -9357,28 +9391,49 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         "opt_clean",
         "check -assert",
     ]
-    script = bmc["[script]"]
-    start = script.index("cd vec_unit")
-    assert script[start : start + len(block)] == block
-    assert script[:start] + script[start + len(block) :] == cover["[script]"]
-    # The certificate uses that same model with only its own extra assertion,
-    # keeping the bindings out of the proof of their validity.
     selection = [
         "select -assert-count 7 t:$check r:FLAVOR=assert %i",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_walk_input_bindings %d",
         "select -assert-count 1 t:$check r:FLAVOR=assert %i",
     ]
-    proof_script = inputs["[script]"]
-    start = proof_script.index(selection[0])
-    assert proof_script[start : start + len(selection)] == selection
-    original = (
-        proof_script[:start]
-        + ["select -assert-count 6 t:$check r:FLAVOR=assert %i"]
-        + proof_script[start + len(selection) :]
-    )
-    assert [
-        line.replace(" -DVEC_UNIT_STORE_WALK_INPUTS_PROOF", "") for line in original
-    ] == cover["[script]"]
+    for case in ("", "_uncached", "_serial"):
+        stem = f"store_walk{case}"
+        bmc = formal_task_config("vec_unit_prepare", f"{stem}_bmc")
+        cover_name = f"{stem}_cover" if case else "store_walk_assert_cover"
+        cover = formal_task_config("vec_unit_prepare", cover_name)
+        inputs = formal_task_config("vec_unit_prepare", f"{stem}_inputs_prove")
+        options = dict(line.split(maxsplit=1) for line in bmc["[options]"])
+        cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
+        assert options["mode"] == "bmc" and cover_options["mode"] == "cover"
+        assert options["depth"] == cover_options["depth"] == "75"
+        assert bmc["[engines]"] == ["abc bmc3"]
+        assert inputs["[engines]"] == ["abc pdr"]
+        assert "mode prove" in inputs["[options]"]
+        assert bmc["[script]"] == cover["[script]"]
+        script = bmc["[script]"]
+        assert "select -assert-count 6 t:$check r:FLAVOR=assert %i" in script
+        start = script.index("cd vec_unit")
+        assert script[start : start + len(block)] == block
+        unbound = script[:start] + script[start + len(block) :]
+        proof_script = inputs["[script]"]
+        start = proof_script.index(selection[0])
+        assert proof_script[start : start + len(selection)] == selection
+        certified = (
+            proof_script[:start]
+            + ["select -assert-count 6 t:$check r:FLAVOR=assert %i"]
+            + proof_script[start + len(selection) :]
+        )
+        assert [
+            line.replace(" -DVEC_UNIT_STORE_WALK_INPUTS_PROOF", "")
+            for line in certified
+        ] == unbound
+        if not case:
+            original_cover = formal_task_config("vec_unit_prepare", "store_walk_cover")
+            assert "depth 90" in original_cover["[options]"]
+            assert original_cover["[script]"] == unbound + [
+                "chformal -cover -remove c:c_write_port_exclusive_trigger c:c_read_grant_exclusive_trigger c:c_read_grant_owned_trigger c:c_walk_after_vector_ack_trigger",
+                "select -assert-count 2 t:$check r:FLAVOR=cover %i",
+            ]
 
 
 # SymbiYosys gives a register without an initial value its free starting value

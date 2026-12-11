@@ -1,4 +1,5 @@
-# Substitutions certified by vec_unit_prepare:store_walk_inputs_prove.
+# Each scenario has a matching vec_unit_prepare:store_walk*_inputs_prove
+# certificate for these 43 input ports and five blackboxed engine outputs.
 # -nomap keeps each replacement local to the named wire and its fanout.
 delete -input w:i_rst w:i_head_tag w:i_rob_empty w:i_alloc w:i_alloc_tag w:i_alloc_is_vload w:i_alloc_insn w:i_alloc_vmt_idx w:i_commit_valid w:i_commit_tag w:i_rf_read_data w:i_translate w:i_lc_resp_valid w:i_unc_resp_valid w:i_walk_resp_valid w:i_fatal_stop w:i_flush_all w:i_flush_spec w:i_flush_en w:i_csr_wb_pending w:i_int_take_armed w:i_alloc_2 w:i_alloc_is_vtox w:i_alloc_is_vcfg w:i_alloc_is_vfscalar w:i_alloc_is_varith w:i_commit_exception w:i_vcfg_commit_valid w:i_eff_priv_u w:i_sum w:i_mxr w:i_tlb_invalidate w:i_lc_resp_error w:i_unc_resp_error w:i_sq_committed_empty w:i_head_safe w:i_alloc_is_vmem w:i_grant w:i_alloc_vtype w:i_vl w:i_vtype w:i_vstart w:i_pm_mode
 connect -nomap -set i_rst f_bound_i_rst

@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_serial_bmc]": {
+    "seconds": 479.486,
+    "source": "local-store-walk-triggers",
+    "memory_peak_bytes": 1060699341,
+    "memory_source": "local-store-walk-triggers"
+  }
+}
