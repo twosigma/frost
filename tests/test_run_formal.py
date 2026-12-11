@@ -281,6 +281,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_ordered_add", "add64_cover"): 90,
     ("coherence_l1d", "coh_l1d_local_cover"): 1560,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3960,
+    ("coherence_l1d_progress", "progress_bmc"): 2400,
+    ("coherence_l1d_progress", "progress_cover"): 180,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,
     ("zvkt_vtox", "move256_prove"): 120,
@@ -1455,6 +1457,11 @@ FORMAL_TARGETS = [
             "zero_cover",
             "hit_cover",
         ),
+    ),
+    FormalTarget(
+        "coherence_l1d_progress.sby",
+        "Bounded load, borrowed-store and eligible look-ahead progress under channel deadlines.",
+        tasks=("progress_bmc", "progress_cover"),
     ),
     FormalTarget(
         "coherence_l1d.sby",
@@ -4343,6 +4350,14 @@ SBY_TASKS = [
         "Reach a non-store grant hitting its sector on the combined grant model.",
     ),
     ("prefetch_cover", "A stream prefetch grant completes its installation."),
+    (
+        "progress_bmc",
+        "A finite mixed burst meets load and borrowed-store deadlines and grants eligible look-ahead turns.",
+    ),
+    (
+        "progress_cover",
+        "Waiting loads and borrowed stores finish and look-ahead resumes under bounded channel service.",
+    ),
     (
         "coh_l1d_perf_prove",
         "The L1D counter stream equals the direct serializer delayed once.",
@@ -7272,6 +7287,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("coherence_l1d_progress", "progress_cover"): 112,
     # Preserve the reset prefix and query after the 16-cycle FP quiet interval.
     ("tomasulo_wrapper", "cover_b2b_reopen"): 20,
     ("coherence_l1d_link", "s1_line_cover"): 320,
@@ -8963,6 +8979,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
@@ -9169,6 +9186,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
         if node.startswith("tests/test_coherence_l1d_path_mutations.py::"):
+            assert shard_name == "Coherence L1D 3c", node
+        if node.startswith("tests/test_coherence_l1d_progress_mutations.py::"):
             assert shard_name == "Coherence L1D 3c", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
             assert shard_name.startswith("Vector"), node
