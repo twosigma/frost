@@ -224,6 +224,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
+    ("vec_head_admission", "decode_prove"): 180,
+    ("vec_head_admission", "decode_cover"): 180,
+    ("vec_head_admission", "overlap_bmc"): 3600,
+    ("vec_head_admission", "overlap_cover"): 720,
     ("vec_unit_prepare", "write_port_bmc"): 12000,
     ("vec_head_prepare", "bounds_prove_v128"): 90,
     ("vec_head_prepare", "bounds_cover_v128"): 90,
@@ -896,7 +900,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_vtox.sby",
-        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, and retain older results across partial flushes",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, retain older results across partial flushes, and admit the next tag on a granted completion",
         tasks=(
             "move128_prove",
             "move128_cover",
@@ -2505,6 +2509,12 @@ FORMAL_TARGETS = [
             "vscalar_two_io_bmc",
             "vscalar_two_io_cover",
         ),
+    ),
+    FormalTarget(
+        "vec_head_admission.sby",
+        "Retained ordinary load/store decode equivalence, two-cycle warm admission, "
+        "overlap with older work, cancellation, fresh epochs and bounded progress",
+        tasks=("decode_prove", "decode_cover", "overlap_bmc", "overlap_cover"),
     ),
     FormalTarget(
         "vec_head_prepare.sby",
@@ -6054,6 +6064,16 @@ SBY_TASKS = [
     ("bounds_cover_v256", "Ordinary-span bounds cover at VLEN 256."),
     ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
+    ("decode_prove", "Retained ordinary load/store descriptor equivalence."),
+    ("decode_cover", "Reach both retained ordinary descriptor entries."),
+    (
+        "overlap_bmc",
+        "Cached head admission safety and bounded progress beside older work.",
+    ),
+    (
+        "overlap_cover",
+        "Reach cached load/store overlap, cancellation and admitted completion.",
+    ),
     (
         "prepare_bmc",
         "Head preparation ownership, admission and memory order prepare_bmc.",

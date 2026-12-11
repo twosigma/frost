@@ -1264,7 +1264,13 @@ skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
-an already-ready result bypasses that holding state. A prepared span that
+an already-ready result bypasses that holding state. The head retains the last
+legal ordinary load and store decode descriptors, keyed by instruction and
+`vtype`. A match uses the first wait cycle for the synchronous base read;
+the following decode cycle rechecks the sampled configuration. Cold
+descriptors keep the extra head-check cycle. The candidate's tag comparison
+remains registered, and every instruction samples its own base and CSRs and
+repeats translation with a fresh preparation epoch. A prepared span that
 translated to cached DDR without a fault also leaves that state once
 `vec_unit` admits it (`i_span_admit`, registered): one of the two retired
 descriptor entries is free, and every older arithmetic instruction has left

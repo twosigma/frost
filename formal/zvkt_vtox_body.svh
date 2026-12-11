@@ -77,7 +77,10 @@
     end
   end
   assign ov_pick_tag = head_tag_q + ov_pick_dist;
-  assign ov_accept = (ov_state_q == OV_IDLE) && !i_rob_empty &&
+  // A granted result releases its tag on this edge. The next pending tag
+  // can enter the operand check at the same edge; it still passes every
+  // older-write, configuration and read-port check before reading the VRF.
+  assign ov_accept = ((ov_state_q == OV_IDLE) || ov_done) && !i_rob_empty &&
       !flush_spec_d1_q && !i_flush_en && (|ov_pend_q);
 
   // Older-ROB hazard check for the selected tag (pure flop inputs, aligned
@@ -170,13 +173,12 @@
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
   );
-  // Keep the existing serialized admission policy in this structural step.
   // Reserve the read port while waiting for an operand or the VMU to drain,
   // so releasing that hazard does not add an arbitration cycle. Ownership
   // alone performs no read; hazards and serialized busy/claim checks still
   // gate ov_xr_en, and retired VMU gathering retains the higher priority.
   assign ov_port4_req = !flush_spec_d1_q && !ov_partial_killed &&
-      (((ov_state_q == OV_IDLE) && (|ov_pend_q)) ||
+      ((((ov_state_q == OV_IDLE) || (ov_state_q == OV_OUT)) && (|ov_pend_q)) ||
        (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
   assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
   vec_vrf_read_arbiter u_port4_arbiter (
@@ -278,15 +280,16 @@
         OV_ST1: ov_state_q <= OV_ST2;
         OV_ST2: ov_state_q <= OV_REDUCE;
         OV_REDUCE: ov_state_q <= OV_OUT;
-        OV_OUT: if (ov_done) ov_state_q <= OV_IDLE;
+        OV_OUT: if (ov_done) ov_state_q <= ov_accept ? OV_CHK : OV_IDLE;
         default: ov_state_q <= OV_IDLE;
       endcase
     end
   end
 
-  // Off-head datapath registers (state-only enables; no reset or kill fanout).
+  // Off-head datapath registers. A granted output may capture the next tag;
+  // the retiring result retains its old tag and value through that edge.
   always_ff @(posedge i_clk) begin
-    if (ov_state_q == OV_IDLE) begin
+    if ((ov_state_q == OV_IDLE) || ov_done) begin
       ov_tag_q <= ov_pick_tag;
       {ov_sew_q, ov_vs2_q, ov_is_fp_mv_q, ov_is_mask_red_q,
        ov_is_first_q, ov_masked_q} <= vtox_meta_q[ov_pick_tag];

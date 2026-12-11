@@ -30,6 +30,12 @@
   place and that no older arithmetic waits to issue (i_span_admit); vec_unit
   then orders its memory work behind that older work. Faults, fallbacks to
   an element run and every other form wait for the backend to drain.
+  The last legal ordinary load and store decode descriptors are retained by
+  instruction word and vtype. A matching head uses its first wait cycle for
+  operand capture preparation, then decodes on the next cycle. The tag check
+  is registered against the candidate before acceptance. Configuration is
+  sampled again, and translation and epoch checks run anew on every strip.
+
   Publication stays in instruction order:
 
     1. Reads architectural vl, vtype, vstart, integer base rs1 (via the extra
@@ -501,6 +507,34 @@ module vec_head_mmu #(
   assign dec_span_last = ((vl_q < 16'(VLEN)) ? vl_q : 16'(VLEN)) - 16'd1;
   logic [VLEN-1:0] dec_active_mask;
 
+  // Keep the last checked ordinary load and store descriptors separately so
+  // alternating strips reuse both. Only decode is cached: each instruction
+  // still samples its base and CSRs, checks its pages and owns a fresh epoch.
+  logic [1:0] decode_valid_q;
+  logic [31:0] decode_insn_q[2];
+  logic [8:0] decode_vtype_q[2];
+  logic [3:0] decode_desc_q[2];
+  logic cached_head, cached_decode_q, use_cached_decode;
+  logic [3:0] cached_desc;
+  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] &&
+      (decode_insn_q[head_insn_q[5]] == head_insn_q) &&
+      (decode_vtype_q[head_insn_q[5]] == i_vtype);
+  // Recheck the sampled configuration after the operand-read cycle. A CSR
+  // change may discard preparation; it can never select an obsolete decode.
+  assign use_cached_decode = cached_decode_q && decode_valid_q[insn_q[5]] &&
+      (decode_insn_q[insn_q[5]] == insn_q) &&
+      (decode_vtype_q[insn_q[5]] == vtype_q) && dec_ordinary_span;
+  assign cached_desc = decode_desc_q[insn_q[5]];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) decode_valid_q <= '0;
+    else if ((state_q == HM_DECODE) && dec_ordinary_span && !dec_illegal) begin
+      decode_valid_q[insn_q[5]] <= 1'b1;
+      decode_insn_q[insn_q[5]]  <= insn_q;
+      decode_vtype_q[insn_q[5]] <= vtype_q;
+      decode_desc_q[insn_q[5]]  <= {dec_eew_log2, dec_emul_regs_log2};
+    end
+  end
+
   assign dec_vill  = vtype_q[8];
   assign dec_vsew  = vtype_q[5:3];
   assign dec_vlmul = vtype_q[2:0];
@@ -936,8 +970,10 @@ module vec_head_mmu #(
   // --------------------------------------------------------------------------
   // Control & datapath state machine
   // --------------------------------------------------------------------------
-  // Head metadata and cancellation are sampled locally. The first HM_WAIT
-  // cycle lets the tag comparison catch up with the captured instruction.
+  // Head metadata and cancellation are sampled locally. While idle, compare
+  // against the candidate being captured on this edge. A checked descriptor
+  // can therefore use the first HM_WAIT cycle for the synchronous base read.
+  // Cold descriptors retain the extra wait before the full decode.
   logic head_matches_q;
   logic head_vmem_q, flush_q, fatal_q;
   logic [TagW-1:0] head_tag_q;
@@ -953,7 +989,8 @@ module vec_head_mmu #(
       fatal_q <= 1'b0;
     end else begin
       head_vmem_q <= !i_rob_empty && i_head_is_vmem && i_head_safe;
-      head_matches_q <= !i_rob_empty && (i_head_tag == tag_q) && i_head_safe;
+      head_matches_q <= !i_rob_empty && i_head_safe &&
+          (i_head_tag == ((state_q == HM_IDLE) ? head_tag_q : tag_q));
       flush_q <= i_flush_all;
       fatal_q <= i_fatal_stop || i_vmu_fatal;
     end
@@ -990,8 +1027,8 @@ module vec_head_mmu #(
       ((i_vl != vl_q) || (i_vtype != vtype_q) || (i_vstart != vstart_q) ||
        (i_translate != translate_q) || (i_eff_priv_u != eff_priv_u_q) ||
        (i_sum != sum_q) || (i_mxr != mxr_q) || (i_pm_mode != pm_mode_q));
-  // Any partial flush conservatively restarts unpublished preparation. The
-  // first WAIT bubble lets the registered head comparison catch up. A started
+  // Any partial flush conservatively restarts unpublished preparation. A cold
+  // descriptor keeps a WAIT bubble; a cached one already compared its candidate. A started
   // element run is never unpublished preparation: only a full flush or fatal
   // stop ends it, and a head mismatch holds it (midrun_mismatch_hold below).
   assign prepare_cancel = preparing_q && !run_started_q &&
@@ -1148,6 +1185,7 @@ module vec_head_mmu #(
       prepared_resume_q     <= HM_IDLE;
       prepare_epoch_q       <= '0;
       wait_q                <= 1'b0;
+      cached_decode_q       <= 1'b0;
       walk_reissue_q        <= 1'b0;
       xlate_stale_q         <= 1'b0;
       walk_eval_kind_q      <= WE_PAGE_FAULT;
@@ -1238,7 +1276,8 @@ module vec_head_mmu #(
               tag_q           <= head_tag_q;
               insn_q          <= head_insn_q;
               vmt_idx_q       <= head_vmt_idx_q;
-              wait_q          <= 1'b0;
+              wait_q          <= cached_head;
+              cached_decode_q <= cached_head;
               state_q         <= HM_WAIT;
             end
           end
@@ -1282,7 +1321,7 @@ module vec_head_mmu #(
               is_mask_q          <= dec_is_mask;
               vm_q               <= dec_vm;
               vd_vs3_q           <= dec_vd_vs3;
-              eew_log2_q         <= dec_eew_log2;
+              eew_log2_q         <= use_cached_decode ? cached_desc[3:2] : dec_eew_log2;
               evl_q              <= dec_evl;
               active_mask_q      <= dec_active_mask;
               run_q              <= dec_strided || dec_indexed || dec_unit_seg;
@@ -1293,7 +1332,7 @@ module vec_head_mmu #(
               vs2_q              <= dec_umop;
               ieew_log2_q        <= dec_weew_log2;
               nf_q               <= dec_seg ? dec_nf : 3'd0;
-              emul_regs_log2_q   <= dec_emul_regs_log2;
+              emul_regs_log2_q   <= use_cached_decode ? cached_desc[1:0] : dec_emul_regs_log2;
               seg_last_q         <= XLEN'(dec_seg_bytes - 7'd1);
               // Preload the element/segment byte step (EEW when nf = 0) so
               // unit-stride span fallback reuses stride_q without an extra
@@ -1306,7 +1345,7 @@ module vec_head_mmu #(
               zero_active_q      <= (vl_q == 16'd0);
               first_p0_elem_q    <= 16'd0;
               last_active_elem_q <= dec_span_last;
-              if (dec_illegal) begin
+              if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
               end else if (dec_ordinary_span) begin
@@ -2249,6 +2288,8 @@ module vec_head_mmu #(
   always @(posedge i_clk) begin
     if (i_rst) hm_reset_seen_q <= 1'b1;
     if (hm_reset_seen_q && !i_rst) begin
+      assert (!use_cached_decode || (!dec_illegal &&
+          cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
       // Preparation owns metadata only. The terminal arm clears preparing_q
       // before any shield, publication or data access becomes visible.
       assert (!preparing_q || !(o_vmt_range_valid || o_desc_valid || o_cdb_done ||
@@ -2318,6 +2359,7 @@ module vec_head_mmu #(
 
 
 `ifdef FORMAL
+`ifndef VEC_HEAD_MMU_DECODE_CACHE_PROOF
   // The run-hold proof leaves the shared read grant free with every other
   // input; its cover task and the other component tasks assume it.
 `ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
@@ -2333,6 +2375,7 @@ module vec_head_mmu #(
     assume (!i_prepare_enable && !i_span_admit && !i_older_vec_store_busy);
     assume (!i_vcfg_commit_valid && !i_vl_trim_pending && !i_flush_en);
   end
+`endif
 `endif
 `endif
 `endif
@@ -4463,6 +4506,9 @@ module vec_head_mmu #(
   // request ownership and survive ordinary flush; invalidation discards them.
   logic f_past_valid = 1'b0;
   (* anyconst *) logic f_translated, f_fault, f_uncached, f_older_store;
+`ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+  (* anyconst *) logic f_decode_store;
+`endif
   (* anyseq *) logic f_older_done, f_scalar_done, f_reply;
   logic f_older_done_q, f_scalar_done_q, f_pending_q;
   logic [riscv_pkg::Sv39VpnBits-1:0] f_vpn_q;
@@ -4472,7 +4518,12 @@ module vec_head_mmu #(
   always_comb begin
     assume (i_prepare_enable && i_vrf_read_grant);
     assume (i_head_tag == 3 && !i_rob_empty && i_head_safe);
+`ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+    assume (i_head_is_vmem == f_head_live &&
+            i_head_insn == (f_decode_store ? 32'h02056427 : 32'h02056407));
+`else
     assume (i_head_is_vmem == f_head_live && i_head_insn == 32'h02056407);
+`endif
     assume (i_head_vmt_idx == 1 && i_vl == 4 && i_vtype == 9'h10 && i_vstart == 0);
     assume (i_rf_read_data == (f_translated ? 64'h400100 : 64'h80000100));
     assume (i_translate == f_translated && !i_eff_priv_u && !i_sum && !i_mxr &&
@@ -4581,6 +4632,83 @@ module vec_head_mmu #(
       c_retire : cover (o_desc_valid && i_commit_valid);
       c_admitted_arm : cover (f_past_valid && $rose(shield_q) && !$past(i_vec_idle));
       c_uncached_fallback : cover (f_uncached && state_q == HM_RUN_ADDR && !preparing_q);
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_DECODE_CACHE_PROOF
+  // Independent ordinary-form reference for both retained entries. Inputs
+  // remain arbitrary, including configuration changes, tag reuse and flushes.
+  // The retained descriptors are proved here, never supplied as assumptions.
+  function automatic logic [4:0] f_decode_reference(input logic [31:0] insn,
+                                                    input logic [8:0] vtype);
+    logic [1:0] eew;
+    logic signed [4:0] emul;
+    logic [4:0] alignment;
+    logic legal;
+    eew = (insn[14:12] == 0) ? 2'd0 : (insn[14:12] == 5) ? 2'd1 : (insn[14:12] == 6) ? 2'd2 : 2'd3;
+    emul = 5'($signed(vtype[2:0])) + $signed({3'd0, eew}) - $signed({3'd0, vtype[4:3]});
+    alignment = (emul > 0) ? (5'd1 << emul) - 5'd1 : 5'd0;
+    legal = insn[25] && insn[27:26] == 0 && insn[31:29] == 0 &&
+        insn[24:20] == 0 && !vtype[8] && !vtype[5] && vtype[2:0] != 4 &&
+        emul >= -3 && emul <= 3 && (insn[11:7] & alignment) == 0;
+    f_decode_reference = {legal, eew, (emul > 0) ? emul[1:0] : 2'd0};
+  endfunction
+  logic f_decode_past = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_decode_past <= 1'b1;
+    assume (i_rst == !f_decode_past);
+    if (f_decode_past) begin
+      p_load_decode : assert (!decode_valid_q[0] ||
+          f_decode_reference(decode_insn_q[0], decode_vtype_q[0]) ==
+              {1'b1, decode_desc_q[0]});
+      p_store_decode : assert (!decode_valid_q[1] ||
+          f_decode_reference(decode_insn_q[1], decode_vtype_q[1]) ==
+              {1'b1, decode_desc_q[1]});
+      p_hit_decode :
+      assert (!use_cached_decode || (!dec_illegal &&
+          cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
+      c_load_decode : cover (state_q == HM_DECODE && use_cached_decode && !dec_is_store);
+      c_store_decode : cover (state_q == HM_DECODE && use_cached_decode && dec_is_store);
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+  logic f_cached_read_q, f_cached_decode_q, f_cached_cancel_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_cached_read_q   <= 1'b0;
+      f_cached_decode_q <= 1'b0;
+      f_cached_cancel_q <= 1'b0;
+    end else begin
+      f_cached_read_q <= read_regs_now && cached_decode_q && !cancel_outputs && !prepare_cancel;
+      f_cached_decode_q <= state_q == HM_DECODE && use_cached_decode &&
+          !cancel_outputs && !prepare_cancel && head_matches_q && !i_int_take_armed;
+      if (cached_decode_q && prepare_cancel) f_cached_cancel_q <= 1'b1;
+      p_cached_decode :
+      assert (!use_cached_decode || (!dec_illegal &&
+          cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
+      p_cached_read_head :
+      assert (!(read_regs_now && cached_decode_q) ||
+          (head_matches_q && preparing_q && !walk_owner_pending_q));
+      p_cached_read_progress : assert (!f_cached_read_q || state_q == HM_DECODE);
+      p_cached_decode_progress : assert (!f_cached_decode_q || state_q == HM_SPAN1_ADD);
+      if (f_past_valid && !$past(
+              i_rst
+          ) && $past(
+              state_q == HM_IDLE && cached_head && !cancel_outputs &&
+              !walk_owner_pending_q && !i_csr_wb_pending && !i_int_take_armed &&
+              !i_vcfg_commit_valid && !i_vl_trim_pending && !i_tlb_invalidate &&
+              !i_flush_en && !prepare_cancel && head_vmem_q
+          )) begin
+        p_cached_admission : assert (state_q == HM_WAIT && wait_q && cached_decode_q);
+        p_cached_epoch : assert (prepare_epoch_q == $past(prepare_epoch_q) + 2'd1);
+      end
+      c_cached_load_overlap : cover (f_cached_decode_q && !i_vec_idle && !f_decode_store);
+      c_cached_store_overlap : cover (f_cached_decode_q && !i_vec_idle && f_decode_store);
+      c_cached_cancel_retry : cover (f_cached_cancel_q && f_cached_decode_q);
+      c_cached_admitted : cover (cached_decode_q && o_cdb_done && !i_vec_idle);
     end
   end
 `endif

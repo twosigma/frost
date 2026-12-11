@@ -364,6 +364,7 @@ async def test_run_async_boundary_and_settle_flush(dut: Any) -> None:
     """Mid-run element boundaries drop the shield, report vstart, and clear cleanly on flush."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
+    # Stride 12 keeps this per-element boundary case outside sector grouping.
     # vlse32.v v8, (x1), x2: unmasked strided load, vl=3.
     vlse32 = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
     vle32ff = (
@@ -393,7 +394,7 @@ async def test_run_async_boundary_and_settle_flush(dut: Any) -> None:
         if state == RUN_WAIT:
             await b.tick(i_vmu_done=1)
             break
-        rf_data = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        rf_data = 12 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
         await b.tick(i_rf_read_data=rf_data, i_vmu_done=0)
     else:
         raise AssertionError("vlse32 did not reach RUN_WAIT")
@@ -437,7 +438,7 @@ async def test_run_async_boundary_and_settle_flush(dut: Any) -> None:
             continue
         if elem0_done and state == RUN_ARM:
             break
-        rf_data = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        rf_data = 12 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
         await b.tick(i_rf_read_data=rf_data, i_vmu_done=0)
     else:
         raise AssertionError("vlse32 did not reach RUN_ARM for element 1")
@@ -982,6 +983,7 @@ async def test_run_launch_head_mismatch(dut: Any) -> None:
     """A suppressed later-element launch waits for the same head, then launches once."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
+    # Stride 12 keeps this per-element boundary case outside sector grouping.
     insn = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
     await b.reset(insn=insn, vl=3, vtype=0x10)
     done = False
@@ -993,7 +995,7 @@ async def test_run_launch_head_mismatch(dut: Any) -> None:
             continue
         if done and state == RUN_ARM:
             break
-        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        base = 12 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
         await b.tick(i_rf_read_data=base, i_vmu_done=0)
     else:
         raise AssertionError("No second-element ARM state reached")
@@ -1023,7 +1025,7 @@ async def test_run_launch_head_mismatch(dut: Any) -> None:
     for _ in range(80):
         if int(dut.state_q.value) == RUN_SETTLE:
             break
-        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        base = 12 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
         await b.tick(i_rf_read_data=base)
     else:
         raise AssertionError("No first-element settle reached")
@@ -1041,12 +1043,13 @@ async def test_run_wait_head_mismatch_drains_accepted_element(dut: Any) -> None:
     """A lost head match holds new work while an accepted element can finish."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
+    # Stride 12 keeps this per-element boundary case outside sector grouping.
     insn = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
     await b.reset(insn=insn, vl=3, vtype=0x10)
     for _ in range(80):
         if int(dut.state_q.value) == RUN_WAIT:
             break
-        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        base = 12 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
         await b.tick(i_rf_read_data=base)
     else:
         raise AssertionError("No accepted element reached")
@@ -1066,3 +1069,101 @@ async def test_run_wait_head_mismatch_drains_accepted_element(dut: Any) -> None:
     await b.tick(i_head_safe=1)
     await b.tick()
     assert int(dut.state_q.value) == RUN_ADDR
+
+
+@cocotb.test()
+async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
+    """A warm ordinary descriptor reads and decodes in two cycles beside older work."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    for change in (None, "head", "vtype", "flush", "interrupt"):
+        await reach_preparation(b, PREPARED, translated=False)
+        assert int(dut.decode_valid_q.value) & 1
+        # Cancel the unpublished attempt; the decoded attributes remain valid.
+        epoch = int(dut.prepare_epoch_q.value)
+        await b.tick(i_flush_en=1)
+        assert int(dut.state_q.value) == IDLE
+        await b.tick(i_flush_en=0)
+        assert int(dut.state_q.value) == WAIT
+        assert int(dut.wait_q.value) and int(dut.cached_decode_q.value)
+        assert int(dut.prepare_epoch_q.value) == (epoch + 1) % 4
+        if change == "head":
+            await b.tick(i_head_tag=4, i_head_is_vmem=0)
+            for _ in range(5):
+                sample = await b.tick()
+                no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == IDLE
+        elif change in ("flush", "interrupt"):
+            signal = "i_flush_en" if change == "flush" else "i_int_take_armed"
+            sample = await b.tick(**{signal: 1})
+            assert not sample["o_rf_read_en"]
+            no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == IDLE
+        elif change == "vtype":
+            await b.tick(i_vtype=0x100)
+            assert int(dut.state_q.value) == DECODE
+            assert not int(dut.use_cached_decode.value)
+            await b.tick()
+            assert int(dut.state_q.value) == FAULT_ARM
+            sample = await b.tick()
+            no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == PREPARED
+        else:
+            sample = await b.tick()
+            assert sample["o_rf_read_en"]
+            assert int(dut.state_q.value) == DECODE
+            assert int(dut.use_cached_decode.value)
+            sample = await b.tick()
+            assert int(dut.state_q.value) == 5  # HM_SPAN1_ADD
+            no_prepared_effect(sample, dut)
+            for _ in range(20):
+                sample = await b.tick()
+                no_prepared_effect(sample, dut)
+                if int(dut.state_q.value) == PREPARED:
+                    break
+            else:
+                raise AssertionError("cached span failed to reach its admission wait")
+            await b.tick(i_span_admit=1)
+            assert int(dut.state_q.value) == COMMIT_SETTLE
+            await b.tick()
+            assert int(dut.state_q.value) == CDB_OK
+
+
+@cocotb.test()
+async def test_ordinary_span_control_interval(dut: Any) -> None:
+    """Measure cold and repeated single-page spans through the retirement handoff."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    await b.reset(insn=0x0200E407, vl=4, vtype=0x10)
+    await b.tick(i_rst=1, i_head_is_vmem=0)
+    await b.tick(i_rst=0, i_prepare_enable=1, i_span_admit=1, i_grant=1, i_vec_idle=0)
+    for tag in (4, 5):
+        seen_wait = None
+        seen_span = None
+        states: list[int] = []
+        await b.tick(i_head_is_vmem=1, i_head_tag=tag, i_head_vmt_idx=tag - 4)
+        for cycle in range(60):
+            state = int(dut.state_q.value)
+            if state == WAIT and seen_wait is None:
+                seen_wait = cycle
+            if state == 5 and seen_span is None:  # HM_SPAN1_ADD
+                seen_span = cycle
+            if seen_wait is not None:
+                states.append(state)
+            sample = await b.tick(
+                i_commit_valid=int(state == WAIT_RETIRE), i_commit_tag=tag
+            )
+            if sample["o_desc_valid"]:
+                assert seen_wait is not None and seen_span is not None
+                dut._log.info(
+                    "Ordinary span tag=%d admission=%d control=%d states=%s",
+                    tag,
+                    seen_span - seen_wait,
+                    cycle - seen_wait + 1,
+                    states,
+                )
+                break
+        else:
+            raise AssertionError("ordinary span did not retire")
+        await b.tick(i_head_is_vmem=0, i_commit_valid=0)
+        await b.tick()
