@@ -301,6 +301,29 @@ def test_startup_guard_sees_a_program_that_loses_its_sweep(
     )
 
 
+def test_startup_guard_sees_a_registry_seed_count_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program that asks for fewer seeds than the job's plan runs with fewer."""
+    import dataclasses
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["opensbi_smoke"]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        "opensbi_smoke",
+        dataclasses.replace(
+            config, extra_env=(*config.extra_env, ("FROST_STARTUP_SEEDS", "1"))
+        ),
+    )
+    problems = ci_startup_plan.shortfalls(_plans(tmp_path, monkeypatch), _fixture())
+    assert any(
+        "ordinary/bram/opensbi_smoke: plans 1 samples" in problem
+        for problem in problems
+    ), problems
+
+
 def test_startup_guard_uses_the_settings_the_workflow_gives_the_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

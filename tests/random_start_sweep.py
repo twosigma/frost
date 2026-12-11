@@ -224,6 +224,38 @@ def startup_fixture_digest() -> str:
     return fixture.hexdigest()
 
 
+def effective_plan(
+    stored: dict[str, Any],
+    environment: dict[str, str],
+    cost: float,
+    controls: bool,
+) -> dict[str, Any]:
+    """Return the plan a program's build runs with, given the job's stored plan.
+
+    A program whose settings differ from the stored plan (another seed base,
+    limit or requested seed count, as a registry override can set) gets a count
+    of its own.
+    """
+    base = startup_base(environment)
+    requested = environment.get("FROST_STARTUP_SEEDS", "").strip()
+    workers = startup_parallel_workers(environment)
+    _, timeout = startup_limits(workers)
+    if (
+        stored.get("base") != base
+        or stored.get("limit_seconds") != timeout
+        or stored.get("requested_seeds", "") != requested
+    ):
+        return {
+            "base": base,
+            "count": startup_count(cost, CONTROL_STARTS * cost if controls else 0),
+            "parallel_workers": workers,
+            "limit_seconds": timeout,
+            "used_seconds": 0,
+            "requested_seeds": requested,
+        }
+    return stored
+
+
 def check_built_model(binary: Path, environment: dict[str, str]) -> None:
     """Check each model once and charge its elapsed time to the shared job limit."""
     base = startup_base(environment)
@@ -235,26 +267,10 @@ def check_built_model(binary: Path, environment: dict[str, str]) -> None:
     )
     plan_path = directory / "plan.json"
     plan_lock_path = directory / "plan.lock"
-    requested = environment.get("FROST_STARTUP_SEEDS", "").strip()
-    workers = startup_parallel_workers(environment)
-    _, timeout = startup_limits(workers)
 
     def load_plan() -> dict[str, Any]:
-        plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
-        if (
-            plan.get("base") != base
-            or plan.get("limit_seconds") != timeout
-            or plan.get("requested_seeds", "") != requested
-        ):
-            plan = {
-                "base": base,
-                "count": startup_count(cost, CONTROL_STARTS * cost if controls else 0),
-                "parallel_workers": workers,
-                "limit_seconds": timeout,
-                "used_seconds": 0,
-                "requested_seeds": requested,
-            }
-        return plan
+        stored = json.loads(plan_path.read_text()) if plan_path.exists() else {}
+        return effective_plan(stored, environment, cost, controls)
 
     with plan_lock_path.open("a+") as plan_lock:
         fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)

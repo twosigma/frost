@@ -3835,7 +3835,9 @@ synthesis job loads it only when it has tasks to run. Two changes cut it:
   file, and `tests/test_arch_compliance.py`, `tests/test_riscv_tests.py` and
   `tests/test_riscv_torture.py` exit with an error when their submodule is
   absent or when no test ran, so a suite cannot pass after zero tests.
-  `tests/test_ci_job_order.py` ties each job's set to the programs it runs.
+  `tests/test_ci_job_order.py` ties each job's set to the programs it runs; it
+  reads each program's own build files and `sw/common/*.mk`, and does not follow
+  makefiles they include from elsewhere.
 
 GitHub creates the jobs of a matrix in matrix order and limits how many run at
 once with `max-parallel`; it does not promise which queued job a free runner

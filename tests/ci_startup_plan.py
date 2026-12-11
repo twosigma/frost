@@ -143,15 +143,31 @@ def matrix_rows(mode: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _sweeping(name: str) -> bool:
-    """Say whether the program takes part in a startup sweep when its job has one."""
+def _program_count(name: str, stored: dict[str, object]) -> int:
+    """Return the samples per build the program runs with, 0 without a sweep.
+
+    This is the runtime's own choice (random_start_sweep.effective_plan) from
+    the program's environment, including its registry overrides of
+    FROST_STARTUP_SWEEP and FROST_STARTUP_SEEDS.
+    """
+    import random_start_sweep as sweep
     from test_run_cocotb import CocotbRunner
 
     runner = CocotbRunner.for_test(name)
     try:
         if runner.hdl_toplevel_module != "frost":
-            return False
-        return runner.setup_environment().get("FROST_STARTUP_SWEEP") != "0"
+            return 0
+        environment = runner.setup_environment()
+        if environment.get("FROST_STARTUP_SWEEP") == "0":
+            return 0
+        arguments = environment["FROST_VERILATOR_EXTRA_ARGS"]
+        plan = sweep.effective_plan(
+            dict(stored),
+            environment,
+            sweep.startup_seed_cost(environment),
+            sweep.has_assertion_controls(arguments),
+        )
+        return int(plan["count"])
     finally:
         runner.restore_environment()
 
@@ -176,14 +192,15 @@ def plan_job(
     patch.setattr(sweep, "__file__", str(scratch / "random_start_sweep.py"))
     plan_path = scratch / "startup_sweep/plan.json"
     plan_path.unlink(missing_ok=True)
-    seeds = 0
-    if environment.get("FROST_STARTUP_SWEEP") == "1":
-        sweep.plan_startup_sweeps(
-            names, parallel_workers=min(int(shard.get("workers", 1)), len(names))
-        )
-        if plan_path.exists():
-            seeds = int(json.loads(plan_path.read_text())["count"])
-    return {name: seeds if seeds and _sweeping(name) else 0 for name in names}
+    workers = min(int(shard.get("workers", 1)), len(names))
+    patch.setenv("FROST_PARALLEL_WORKERS", str(workers))
+    if environment.get("FROST_STARTUP_SWEEP") != "1":
+        return dict.fromkeys(names, 0)
+    sweep.plan_startup_sweeps(names, parallel_workers=workers)
+    if not plan_path.exists():
+        return dict.fromkeys(names, 0)
+    stored = json.loads(plan_path.read_text())
+    return {name: _program_count(name, stored) for name in names}
 
 
 def current_plans(
