@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_exception_classes_cover_vector]": {
     "seconds": 7,
-    "source": "local-decoded-exceptions"
+    "source": "local-decoded-exceptions",
+    "memory_peak_bytes": 541433447,
+    "memory_source": "ci-48579603996"
   }
 }

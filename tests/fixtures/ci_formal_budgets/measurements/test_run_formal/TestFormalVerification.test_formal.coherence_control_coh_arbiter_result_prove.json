@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_arbiter_result_prove]": {
     "seconds": 3.0,
-    "source": "recorded-local"
+    "source": "recorded-local",
+    "memory_peak_bytes": 427225498,
+    "memory_source": "ci-48579603996"
   }
 }

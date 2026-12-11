@@ -2,6 +2,8 @@
   "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[page1_slot_reference]": {
     "seconds": 72.35,
     "source": "local-vector-admission",
+    "memory_peak_bytes": 1800753152,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 57.61,

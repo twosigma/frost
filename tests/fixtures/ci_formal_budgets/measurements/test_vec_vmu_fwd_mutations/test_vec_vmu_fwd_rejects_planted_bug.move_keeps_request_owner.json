@@ -2,6 +2,8 @@
   "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[move_keeps_request_owner]": {
     "seconds": 73.5,
     "source": "local-vector-forwarding",
+    "memory_peak_bytes": 3596369920,
+    "memory_source": "ci-48579603996",
     "previous_measurements": [
       {
         "seconds": 72.28,
