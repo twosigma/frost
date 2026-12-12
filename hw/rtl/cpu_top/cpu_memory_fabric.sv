@@ -137,16 +137,17 @@ module cpu_memory_fabric #(
   logic [DATA_BYTES*8-1:0] queued_data;
   logic [DATA_BYTES-1:0] queued_strb;
   logic [ID_BITS-1:0] queued_id;
-  // Only the master knows which requests survive CPU reset. Remember the
-  // kind of the last ID 32 it took, even if later fetches overwrite AXI AR.
   logic [(1<<ID_BITS)-1:0] stale_ids;
-  logic alias_read_q;
+  // Remember whether the last ID 32 request accepted by the master was
+  // a DDR alias read or write. i_rst must not clear this bit because the
+  // AXI transport and SoC slave ignore i_rst and can still need a fill.
+  logic data_alias_q;
   always_ff @(posedge i_clk) begin
-    if (i_axi_rst) alias_read_q <= 1'b0;
+    if (i_axi_rst) data_alias_q <= 1'b0;
     else if (pending_q && master_ready && queued_id == ID_BITS'(32))
-      alias_read_q <= !queued_write && riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'(queued_addr));
+      data_alias_q <= riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'(queued_addr));
   end
-  assign o_alias_drain = stale_ids[32] && alias_read_q;
+  assign o_alias_drain = stale_ids[32] && data_alias_q;
   // A late alias can need the home to fetch its line. Wait for all old
   // fills and writebacks, but not for local fetches queued behind the alias.
   wire drain_home = o_alias_drain && !(|stale_ids[31:0]) && queued_id < ID_BITS'(32);

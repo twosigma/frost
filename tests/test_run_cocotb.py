@@ -325,18 +325,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     },
     "clusterfab_alias_two_fetch_progress": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_clusterfab_alias",
-        hdl_toplevel_module="frost_cluster_memory",
+        hdl_toplevel_module="cluster_alias_read_tb",
         include_in_pytest=False,
-        description="Alias read and BRAM fetch completion with a warm or cold L2 and one or two fetches",
-        verilator_extra_args=(
-            "--assert",
-            "-GENABLE_COHERENCE=1",
-            "-GFETCH_BYTES=32",
-            "-GL2_CACHE_BYTES=2048",
-            "-GL2_NUM_MSHR=4",
-            "-GL2_PREFETCH=0",
-            "-GSIM_FAST_MAINT=1",
-        ),
+        description="Warm and cold DDR alias reads with one or two BRAM fetches through the cluster and SoC AXI slave",
+        verilator_extra_args=("--assert",),
     ),
     "clusterfab_alias_redirect": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_clusterfab_alias_redirect",
@@ -7593,7 +7585,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
 TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
     TEST_REGISTRY["platform_dma_reset_async"],
     python_test_module="cocotb_tests.integration.test_memory_cdc_late_alias_core_reset",
-    description="Cold DDR alias reads with no reset or CPU reset during queued and active reads",
+    description="Cold DDR alias loads and stores with no reset or CPU reset during queued and active accesses",
     extra_env=(("FROST_CPU_PERIOD_PS", "1300"),),
     include_in_pytest=False,
 )

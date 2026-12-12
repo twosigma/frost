@@ -28,8 +28,8 @@ active operation. Local reads start in AR order and a stalled R response
 holds off the next local read. Each queued read retains its ID, address,
 size, protection bits and decode error.
 
-An uncached DDR alias read uses the local port until the coherent DMA read
-returns. Both BRAM fetch IDs can queue during that wait, leaving AXI AR
+An uncached DDR alias access uses the local port until the coherent DMA
+reply returns. Both BRAM fetch IDs can queue during that wait, leaving AXI AR
 free for the cache fill that the alias may need. A valid DDR line read
 uses DDR's ARREADY even when both local read slots are full.
 
@@ -99,11 +99,12 @@ have advanced their reset chains. The two domains can leave reset on
 different edges.
 
 An alias already waiting on the coherent bridge when the CPU resets can
-complete with an aborted reply. A read still in the memory AR FIFO can
-reach the slave after the abort clears and start a fresh coherent access.
-For that case the [CPU fabric](../cpu_top/README.md) allows the home to
-fetch the line during reset drain. The master discards the old alias
-reply in either case.
+complete with an aborted reply. A read in the AR FIFO or a write in the
+AW and W FIFOs can reach the slave after the abort clears and start a
+fresh coherent access. The [CPU fabric](../cpu_top/README.md) allows the
+home to fetch the line during reset drain. A queued store can therefore
+update the line after reset. The master discards the stale R or B reply
+in either case.
 
 MSI writes that execute while `soc_cpu_rst` is asserted complete without
 posting an interrupt. Presented AXI transactions can execute after reset

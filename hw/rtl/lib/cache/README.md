@@ -2033,13 +2033,15 @@ before the loader's first DDR write.
 
 Production `cpu_top` uses `cpu_memory_fabric` and `cpu_axi_master` to combine
 cache lines with narrow uncached data and instruction traffic.
-An uncached DDR alias read reaches `coherence_home` through the coherent
-DMA ingress. On a miss the fill shares AXI AR with BRAM instruction reads.
-The [SoC slave](../../soc_top/README.md) queues both possible fetches while
-the alias waits so the fill can reach DDR. If an old alias read reaches
-the SoC after CPU reset, the cluster holds the hart's cached demands
-while the home services the coherent ingress. The fabric lets home
-traffic issue once the old fill and writeback IDs have drained.
+Uncached DDR alias reads and writes reach `coherence_home` through the
+coherent DMA ingress. A narrow write miss needs a fill to merge the new
+bytes with the rest of the line. The fill shares AXI AR with BRAM
+instruction reads. The [SoC slave](../../soc_top/README.md) queues both
+possible fetches while the alias waits so the fill can reach DDR. If an
+old alias request reaches the SoC after CPU reset, the cluster holds
+the hart's cached demands while the home services the coherent ingress.
+The fabric lets home traffic issue once the old fill and writeback IDs
+have drained.
 
 `line_port_axi_bridge` carries the NIC's DMA requests over AXI4 and connects
 the component tests' hierarchies to their memory models. ID allocation

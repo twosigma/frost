@@ -337,10 +337,12 @@ and check AXI burst order, byte masks, allocation hints, errors and reset on bot
 
 Two explicit cocotb targets check DDR alias reads overlapping BRAM instruction
 fetches on a common clock. `clusterfab_alias_two_fetch_progress` drives
-`frost_cluster_memory` with a model of the active local operation and both
-waiting read slots. A cold read with one or two fetches requires one DDR
-fill. A warm read with two fetches requires none. All replies must match
-and the fabric must drain.
+`cluster_alias_read_tb`, which connects the read channels of
+`frost_cluster_memory` to `soc_axi_slave`. The bench supplies DDR and
+BRAM data and sends the local alias read back through the cluster's
+coherent ingress. The slave must accept one or two fetches before a
+cold fill reaches DDR. A warm read with two fetches requires no
+further fill. All replies must match and the fabric must drain.
 
 `clusterfab_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
 8, 10 or 12 dependent adds before a taken branch, both fetches reach the
@@ -3436,6 +3438,16 @@ while ID 32 is stale. The master must discard the old alias reply before
 issuing the reboot fetch. The new hart must repeat the page walk and
 receive `0xa5` from the now resident line within the 4,096-cycle test
 window. The test checks both coherent reads and the single DDR line fill.
+
+The store cases write `0x39` to the same byte. A fenced BRAM marker
+makes the rebooted hart skip the store. A halfword load checks the
+target byte and its unchanged neighbor (`0xd2`). With no reset the
+store must complete normally. Reset at the start of state 6
+aborts the store before it reaches the coherent ingress, leaving `0xa5`.
+With AW and W still queued at reset, the home must fill the line and
+merge the byte once. Only the old B response can retire stale ID 32.
+The test checks that the master discards it, the rebooted hart issues
+no write and its load returns `0xd239` without another fill of that line.
 
 ## Coverage
 

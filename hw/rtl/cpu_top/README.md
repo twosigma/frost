@@ -83,7 +83,7 @@ All ports are synchronous to the rising edge of `i_clk`. There are no clock cros
 
 - `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset. The shared fetch PC samples it on reset edges and the predictor lookup registers capture the corresponding address bits. Both fetch providers use that PC. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication; it does not gate execution or indicate fabric idle.
 - `i_axi_rst` resets **both sides** of the AXI connection. Assert it during initial system reset and whenever the fabric discards outstanding transactions. The CPU must discard its owners before the transport accepts new work. On the first common-clock fabric reset edge, the transport blocks outgoing VALID and incoming READY. The SoC sets the CPU and DMA bridge reset registers on that edge. Both discard their owners on the next edge, and the CPU remains in reset for one edge after the bridge reset clears. Transport reset releases synchronously to `i_clk`.
-- A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes and drains R/B responses from the old CPU epoch before issuing new hart traffic. A stale DDR alias read can require the home to issue memory traffic during this drain, as described below. A previously accepted device access can still have its side effect.
+- A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes and drains R/B responses from the old CPU epoch before issuing new hart traffic. A stale DDR alias read or write can require the home to issue memory traffic during this drain, as described below. A previously accepted device access can still have its side effect.
 - CPU reset invalidates caches and discards dirty lines in the writeback region. The Normal read-cache policy creates no dirty lines. Drain stores and write back cached data that must survive reset before asserting it; reset itself performs no cache writeback.
 - CPU reset does not clear the integer or floating-point register files. Apart from hardwired `x0`, software must initialize register values before using them; integration must not assume zeroed GPRs after reset.
 - `o_axi_idle` covers the master's queued requests, fabric transactions, buffered responses, and reset drain. It does not prove that all dirty cache lines have reached memory, and it is not a clock-gating permission by itself.
@@ -128,16 +128,18 @@ The [SoC slave](../soc_top/README.md) can queue both BRAM fetches (IDs 34
 and 35) behind the active alias and still accept the fill. The master
 never has to withdraw a stalled address to make progress.
 
-If an alias read is still in transit when the CPU resets, it can reach
-the SoC after reset and miss in the newly initialized cache. The fabric
-remembers whether the master accepted a read of the alias on ID 32. While
-that ID is stale, the fabric reserves the request register for the home
+An alias read or write in transit at CPU reset can reach the SoC after
+reset and miss in the newly initialized cache. A narrow store needs the
+old line to preserve the other bytes. The fabric remembers whether the
+last ID 32 request accepted by the master used the alias. While that
+alias request is stale, the fabric reserves the register for the home
 and the cluster holds both cached hart demand ports. Once all old fills
 and writebacks have returned, the master can issue home requests on free
 IDs 0–31. Waiting for fetch IDs 34–35 here could block the fill because
 those reads can be queued behind the alias. The home receives the fill
-normally. The master discards the old ID 32 reply and waits for any
-remaining stale IDs before issuing new hart traffic.
+and merges the written bytes for a store. The master discards the stale
+ID 32 R or B response and waits for any remaining stale IDs before issuing
+new hart traffic.
 
 Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
 
@@ -372,6 +374,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | DDR alias progress | `soc_axi_slave` checks all address orders and repeated local IDs. `clusterfab_alias_two_fetch_progress` and `clusterfab_alias_redirect` check alias and fetch data through the cluster and the running hart. `memory_cdc_late_alias_core_reset` checks a cold fill during reset drain and the load after reboot |
+| DDR alias stores across reset | `memory_cdc_late_alias_core_reset` checks that a queued store updates one byte, the master discards the stale response and the rebooted hart reads the result without repeating the store |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |
