@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_prove]": {
-    "seconds": 3.87,
-    "source": "ci-46807564232"
+    "seconds": 8.129,
+    "source": "local-integrated-l0-buffer",
+    "observations": [
+      {
+        "seconds": 3.87,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

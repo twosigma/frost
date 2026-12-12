@@ -229,6 +229,68 @@ instructions.
 An entry is freed when its write completes, not when it launches, and stays
 visible to forwarding until then.
 
+## Write buffer
+
+With the coherent hierarchy (`riscv_pkg::NormalStoreWbuf`, `tomasulo_wrapper`
+`STORE_WBUF`), the SQ's write port feeds a coalescing post-commit write buffer,
+[`store_wbuf.sv`](store_wbuf.sv), and the buffer owns the cached write port to
+the data-memory router. It extends the SQ's committed tail: its stores are
+committed and not yet written to the L1D, and it holds no coherence
+permission or line state.
+
+- **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
+  `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D
+  acknowledges a write, so the SQ entry frees one cycle after its write and
+  the SQ's in-order completion and two-write overlap are unchanged. The SQ's
+  cached-write credit becomes the buffer's room. An absorbed write uses no
+  data-port cycle, so an independent load can still launch or hit the L0.
+- **Entries.** Four entries in program order, each one 32-byte L1D sector
+  (a zero entry: one 64-byte block). A plain store merges into the youngest
+  entry when that entry is of the same sector, unsealed and not a zero entry;
+  otherwise it allocates at the tail. Byte masks keep the latest value of
+  each byte.
+- **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
+  beat and strobe of the data-tier bus) under the L1D's store credit, with at
+  most two writes outstanding; a zero entry writes its block alone, with
+  `o_coherent_write_zero`, and nothing follows until its done. The first write
+  seals the entry, and the entry frees on the L1D's done for its last write.
+  `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
+  next write. The youngest entry stays open while stores still merge into it
+  (until four idle cycles). The buffer yields the port for a cycle after a
+  staged load found it busy (`load_queue` `o_mem_launch_blocked`), unless it
+  holds three or more entries, its drain entry has waited 16 cycles, or a load
+  waits on it; the last two drain even an open youngest entry. Each drain
+  write invalidates or updates its L0 dword, with its L0 index bits and its
+  write-through permission registered with the beat, as the SQ registers
+  them with its own writes.
+- **Pass-through.** SC, MMIO, uncached and Svpbmt NC/IO writes go straight to
+  the router. The buffer's valid entries join the L1D's store records in the
+  SQ's `i_coherent_store_pending`, so those writes launch only with the buffer
+  empty, and committed-empty, and with it every fence, trap, SC, AMO, LR,
+  Zicbom, device and vector ordering rule, also waits for the buffer.
+- **Loads.** The buffer answers the LQ's `sq_check` beside the SQ, registered:
+  a plain entry holding any byte of the load's dword, or a zero entry of its
+  block, conflicts; the newest conflicting entry forwards when it is plain and
+  covers the load's bytes, otherwise the load waits. A check captured while
+  an overlapping store is absorbed also reports a match, without forwarding;
+  the load checks again after that store becomes a buffer entry. This closes
+  the capture-cycle gap before the deferred L0 invalidation. The SQ's result wins
+  when it matches, since its stores are younger. A dword conflict, rather than
+  byte overlap, keeps a load of other bytes of a buffered dword from reading
+  the L1D's stale dword and refilling the L0 with it. The LQ's empty-SQ
+  shortcut also requires an empty buffer. A store is visible to loads in the
+  SQ until the cycle after its write and in the buffer from that cycle, and
+  in the buffer until the L1D's done, after which the L1D's sector record
+  holds the sector.
+
+Store order is program order between entries. Within one sector entry, the
+dwords drain back to back with `o_coherent_next_same`, normally into one L1D
+record; if the L1D seals the record between two of them, two stores to
+different dwords of the sector may become visible out of program order, which
+RVWMO allows without a fence. A DMA probe acts on the L1D only: like a
+committed SQ store, a buffered store performs later and is ordered after the
+DMA access.
+
 ## Commit and flush
 
 Cached and buffered Normal stores commit through two ports, one per ROB
@@ -279,6 +341,13 @@ sends four identical copies of the check address (`i_sq_check_addr` and
 
 ## Verification
 
+The `store_wbuf` cocotb target checks the buffer against a byte model
+(merging, the L1D contract, forwarding and per-byte order), and
+`formal/store_wbuf.sby` checks those properties for a symbolic byte with
+bounded depths 14 and 20 and seven covers within depth 24. Its 17 assertions
+include matching a load in the absorption cycle. The standalone environment
+assumes the SQ credit contract and next-cycle L1D drain acknowledgement;
+pass-through writes and the composed wrapper are outside that proof.
 The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,

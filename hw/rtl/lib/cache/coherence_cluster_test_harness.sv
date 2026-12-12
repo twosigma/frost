@@ -328,6 +328,7 @@ module coherence_cluster_test_harness #(
       .o_cut_admit_valid(o_cut_admit_valid),
       .i_cut_admit_ready(i_cut_admit_ready),
       .o_cut_address(o_cut_address),
+      .o_cut_capture_address(),
       .o_cut_inval_valid(o_cut_inval_valid),
       .i_cut_inval_done(i_cut_inval_done),
       .o_cut_release(o_cut_release),

@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_plain_prove]": {
-    "seconds": 9.17,
-    "source": "ci-46098319719"
+    "seconds": 14.198,
+    "source": "local-integrated-l0-buffer",
+    "observations": [
+      {
+        "seconds": 9.17,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

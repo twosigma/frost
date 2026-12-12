@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_bmc]": {
-    "seconds": 112.1,
-    "source": "local-vector-sectors",
+    "seconds": 178.281,
+    "source": "local-store-walk-triggers-merge",
     "previous_measurements": [
       {
         "seconds": 2524.72,
@@ -40,6 +40,10 @@
         "seconds": 7914.59,
         "source": "local-vector-sectors",
         "interrupted_attempt_seconds": 7914.59
+      },
+      {
+        "seconds": 112.1,
+        "source": "local-vector-sectors"
       }
     ],
     "observations": [
@@ -59,6 +63,8 @@
         "seconds": 112.1,
         "source": "local-vector-sectors"
       }
-    ]
+    ],
+    "memory_peak_bytes": 1992146535,
+    "memory_source": "local-store-walk-triggers-merge"
   }
 }

@@ -14,11 +14,10 @@
  *    limitations under the License.
  */
 
-// Each expression restates an equality already required by the preparation
-// harness for the store-to-walk trace. The input proof checks the complete
-// tuple on the original, unbound model. Only store_walk_bmc substitutes it,
-// so constant propagation can simplify the fixed instruction and address
-// fields before the solver unrolls the production control logic.
+// The tuple contains 43 input ports and five blackboxed engine outputs.
+// Each expression restates a store-to-walk harness equality. The certificate
+// checks the complete tuple on its unbound scenario. The BMC and matching
+// cover substitute it before unrolling the production control logic.
 (* keep *) wire [1-1:0] f_bound_i_rst = !f_past_valid;
 (* keep *) wire [TagW-1:0] f_bound_i_head_tag = (f_first_retired_q ? TagW'(4) : TagW'(3));
 (* keep *) wire [1-1:0] f_bound_i_rob_empty = f_second_retired_q;
@@ -26,7 +25,8 @@
 (* keep *) wire [TagW-1:0] f_bound_i_alloc_tag = (f_start_q == 1 ? TagW'(3) : TagW'(4));
 (* keep *) wire [1-1:0] f_bound_i_alloc_is_vload = !(FStoreWalk && f_start_q == 1);
 (* keep *) wire [32-1:0] f_bound_i_alloc_insn;
-assign f_bound_i_alloc_insn = ((FStoreWalk && f_start_q == 1) ? 32'h02008427 : 32'h02008407);
+assign f_bound_i_alloc_insn = ((FStoreWalk && f_start_q == 1) ? 32'h02008427 :
+                             (FStoreWalk && FStoreSerial) ? 32'h08108407 : 32'h02008407);
 (* keep *) wire [VmtIdxW-1:0] f_bound_i_alloc_vmt_idx;
 assign f_bound_i_alloc_vmt_idx = (f_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1));
 (* keep *) wire [1-1:0] f_bound_i_commit_valid = f_cdb_d2_q;

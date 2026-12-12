@@ -1347,18 +1347,20 @@ def check_retry_memory_budget(
 
 
 def alias_packed_memories(gold: Module, gate: Module) -> None:
-    """Relate ascending unpacked words that one reader packs into wider words.
+    """Relate flat words to the wider words emitted by the other reader.
 
     These aliases propose a state relation, not an assumption about its
     correctness: initialization and every related next-state bit still prove.
-    Preserve each packed element's bit order while reversing the ascending
-    inner dimension, which slang places most-significant element first.
+    Preserve each packed element's bit order while reversing the normalized
+    inner-element order between packed and flat words.
     Mapped slang memories pack inner dimensions into each word. An array
     assigned whole can be a single vector in either reader: slang keeps
     async_fifo's two-entry skid array as one 136-bit register, where native
     read_verilog makes one register per element. Native flat words can have
     gaps where optimization removed unread words; relate the words that
-    remain.
+    remain. Memory normalization can instead leave native wide words and
+    slang flat words, as for store_wbuf's packed dword dimension. Relate
+    that layout in the same normalized element order.
     """
     families: list[dict[str, dict[int, list[Bit]]]] = []
     vectors: list[dict[str, list[Bit]]] = []
@@ -1382,6 +1384,7 @@ def alias_packed_memories(gold: Module, gate: Module) -> None:
     for name in sorted(families[0].keys() | families[1].keys()):
         if name in families[0] and name in families[1]:
             candidates.append((name, families[0][name], families[1][name], 0, 2))
+            candidates.append((name, families[1][name], families[0][name], 1, 2))
         elif name in families[1] and name in vectors[0] and name not in vectors[1]:
             candidates.append((name, {0: vectors[0][name]}, families[1][name], 0, 1))
         elif name in families[0] and name in vectors[1] and name not in vectors[0]:

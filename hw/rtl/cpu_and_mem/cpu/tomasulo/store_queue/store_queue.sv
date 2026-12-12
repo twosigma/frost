@@ -37,7 +37,9 @@ module store_queue #(
 `ifdef L0_STORE_BOUNDARY_PROOF
 // Inputs to the write stage, including the two launch/complete selectors.
     parameter bit CACHE_NORMAL_MEMORY = 1,
-    parameter bit PRECISE_UNCACHED = 1
+    parameter bit PRECISE_UNCACHED = 1,
+    // The core's 512-entry L0.
+    parameter int unsigned L0_HASH_LSB = 3 + $clog2(riscv_pkg::NormalLqL0Depth)
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -84,7 +86,10 @@ module store_queue #(
     // and frees on its done, after the home has written a dirty line to
     // memory (clean, flush) or dropped it (inval). 0 keeps every CMO an
     // ordered no-op, for benches without the hierarchy.
-    parameter bit CMO_HOME = 1'b0
+    parameter bit CMO_HOME = 1'b0,
+    // Lowest tag bit of the LQ L0 (3 + log2 of its depth), whose three bits
+    // fold into o_cache_invalidate_index_lo.
+    parameter int unsigned L0_HASH_LSB = 3 + $clog2(riscv_pkg::NormalLqL0Depth)
 ) (
     // The Zicbom request: the real 64-byte block, its kind
     // (riscv_pkg::cmo_kind_e), held until i_cmo_ready; i_cmo_done pulses when
@@ -110,6 +115,10 @@ module store_queue #(
     // may grant credit for it as a combining write. Registered every cycle
     // from the cursor entry after that cycle's launch.
     output logic o_coherent_next_same,
+    // The drain cursor holds a store that waits for every buffered store to
+    // install (an SC, an uncached, MMIO or Svpbmt NC/IO store, or a Zicbom
+    // entry): the post-commit write buffer then drains without delay.
+    output logic o_cursor_waits_drain,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_coherent_write_tag,
     input logic i_clk,
     input logic i_rst_n,
@@ -244,6 +253,9 @@ module store_queue #(
 `endif
     output logic                       o_cache_invalidate_valid,
     output logic [riscv_pkg::XLEN-1:0] o_cache_invalidate_addr,
+    // L0 index bits [2:0] of o_cache_invalidate_addr (lq_l0_cache l0_index),
+    // registered with it.
+    output logic [                2:0] o_cache_invalidate_index_lo,
     // With o_cache_invalidate_valid: invalidate the 64-byte block at the
     // address, a cached cbo.zero, instead of its dword.
     output logic                       o_cache_invalidate_block,
@@ -1200,6 +1212,9 @@ module store_queue #(
       address_is_normal_buffered = CACHE_NORMAL_MEMORY && riscv_pkg::pma_writethrough_ok(addr);
     end
   endfunction
+  assign o_cursor_waits_drain = sq_valid[drain_idx_q] && sq_addr_valid[drain_idx_q] &&
+      !sq_sent[drain_idx_q] &&
+      (!sq_cached_class[drain_idx_q] || sq_is_sc[drain_idx_q] || sq_is_cmo[drain_idx_q]);
   for (genvar slot = 0; slot < DEPTH; slot++) begin : gen_cached_class
     // Cached and buffered-Normal class bits are computed when each entry's
     // address is written (sq_is_cached_q / sq_normal_buf_q), avoiding
@@ -1686,6 +1701,24 @@ module store_queue #(
       mem_write_completes_stg <= mem_write_completes_next;
     end
   end
+
+  // The store's L0 index bits [2:0]: its dword bits with the L0's three
+  // lowest tag bits folded in, from the registered write address (one XOR
+  // per bit, no state of its own).
+  assign o_cache_invalidate_index_lo = o_mem_write_addr[5:3] ^
+      o_mem_write_addr[L0_HASH_LSB+:3];
+`ifdef VERILATOR
+  // The bits equal a register loaded with the same fold of the next write
+  // address on every edge (the form they replace).
+  logic [2:0] sim_index_lo_q;
+  logic sim_index_lo_seen_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    sim_index_lo_q <= mem_write_addr_next[5:3] ^ mem_write_addr_next[L0_HASH_LSB+:3];
+    sim_index_lo_seen_q <= 1'b1;
+    if (sim_index_lo_seen_q && !$isunknown(sim_index_lo_q))
+      p_index_lo_registered_form : assert (o_cache_invalidate_index_lo == sim_index_lo_q);
+  end
+`endif
 
 `ifndef L0_STORE_BOUNDARY_PROOF
   logic [DEPTH-1:0] flush_kill_base;

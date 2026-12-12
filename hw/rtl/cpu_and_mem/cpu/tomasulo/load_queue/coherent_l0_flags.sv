@@ -14,7 +14,9 @@
  *    limitations under the License.
  */
 
-// Fill and store choices include word, line and block invalidations.
+// Fill and store choices include word, line and block invalidations. A fill
+// changes only its own entry's choice, so its write and late kill gate each
+// 8-entry group separately (a store's choice does not depend on the fill).
 module coherent_l0_flags #(
     parameter int unsigned DEPTH = 256,
     parameter int unsigned TAG_WIDTH = 22,
@@ -22,7 +24,9 @@ module coherent_l0_flags #(
 ) (
     input logic i_clk,
     input logic [DEPTH-1:0] i_valid,
-    input logic i_fill,
+    // The fill is i_fill_write && !i_fill_kill.
+    input logic i_fill_write,
+    input logic i_fill_kill,
     input logic [IndexWidth-1:0] i_fill_index,
     input logic [TAG_WIDTH-1:0] i_fill_tag,
     input logic i_store_update,
@@ -41,9 +45,17 @@ module coherent_l0_flags #(
     input logic [IndexWidth-1:0] i_block_index = '0,
     output logic [DEPTH-1:0] o_next
 );
+  localparam int unsigned Groups = (DEPTH + 7) / 8;
   logic [DEPTH-1:0] choices[4];
+  // Each group's fill: the late kill meets the early group decode here, so it
+  // drives Groups gates rather than every entry's select.
+  (* keep = "true" *) logic [Groups-1:0] fill_group;
+  for (genvar group = 0; group < Groups; group++) begin : gen_fill_group
+    assign fill_group[group] = i_fill_write && !i_fill_kill &&
+        (32'(i_fill_index) >> 3) == group;
+  end
   for (genvar stored = 0; stored < 2; stored++) begin : gen_store_choice
-    for (genvar filled = 0; filled < 2; filled++) begin : gen_fill_choice
+    for (genvar filled = 0; filled < 2 - stored; filled++) begin : gen_fill_choice
       localparam bit Store = stored != 0;
       localparam bit Fill = filled != 0;
       (* keep = "true" *) logic [DEPTH-1:0] choice;
@@ -76,8 +88,13 @@ module coherent_l0_flags #(
       assign choices[2*stored+filled] = choice;
     end
   end
-  assign o_next = choices[{i_store_update, i_fill}];
+  assign choices[3] = choices[2];
+  for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_next
+    assign o_next[entry] = i_store_update ? choices[2][entry] :
+        fill_group[entry/8] ? choices[1][entry] : choices[0][entry];
+  end
 `ifndef SYNTHESIS
+  wire i_fill = i_fill_write && !i_fill_kill;
   logic [DEPTH-1:0] reference;
   logic [IndexWidth-1:0] reference_probe;
   wire write_valid = i_store_update || i_fill;

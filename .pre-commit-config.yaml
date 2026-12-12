@@ -154,7 +154,8 @@ repos:
             verif/cocotb_tests/nic/test_vcu118_phy_mdio\.py|
             verif/cocotb_tests/mmu/test_(ptw_walk_cache|l2tlb)\.py|
             verif/cocotb_tests/ex_stage/test_fp_fma_pipe\.py|
-            fpga/flash/(make_flash_image|program_flash)\.py
+            fpga/flash/(make_flash_image|program_flash)\.py|
+            verif/cocotb_tests/tomasulo/store_queue/test_store_wbuf\.py
           )$
         args:
           - --license-filepath=.license-header.txt
@@ -229,7 +230,8 @@ repos:
             hw/rtl/lib/cache/coherence_cmo_agent\.sv|
             hw/rtl/peripherals/nic/nic_pause_(rx|tx)\.sv|
             perf-modeling/rtl/frost_perf_probe\.sv|
-            asic/sram/macros/.*
+            asic/sram/macros/.*|
+            hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf\.sv
           )$
         args:
           - --license-filepath=.license-header.txt

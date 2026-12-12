@@ -28,6 +28,8 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `CACHE_NORMAL_MEMORY` | 0; 1 in FROST | Allow L0 caching of Normal write-through memory (excluding the debug data page) |
 | `DEPTH` | `riscv_pkg::LqDepth` (8) | Queue entries |
 | `L0_CACHE_DEPTH` | `riscv_pkg::LqL0Depth` (128) | L0 entries (see [L0 cache](#l0-cache)) |
+| `L0_STORE_INDEX_IN` | 0; 1 in the core | The store port's hashed index bits come from the SQ (`i_cache_invalidate_index_lo`) instead of from the store address |
+| `L0_STORE_DEFER` | 0; 1 in the core with Normal caching | The L0 writes a store one cycle after its launch (see [L0 cache](#l0-cache)) |
 | `ENABLE_L0_FAST_PATH` | 1 | Complete loads from the L0 |
 | `ENABLE_SQ_FORWARD_FAST_PATH` | 0; 1 in the core | Complete loads by store-to-load forwarding. With 0, a load that overlaps an older store waits for it to drain |
 | `PREPARE_LOAD_WHILE_BUSY` | `riscv_pkg::PrepareLoadWhileBusy` (1) | Stage the next load while the memory port is busy |
@@ -511,6 +513,41 @@ single-bit fill kill, which enters the same gate. The staged load looks it up
 combinationally alongside the SQ check, and a hit completes the load in the
 cycle the SQ answer allows. Every load size can hit, FLD included. Device
 loads, LRs and AMOs never hit or fill.
+
+The L0 index is hashed: index bits [2:0] are address bits [5:3] XOR the three
+lowest tag bits (physical address bits [14:12] at 512 entries); the upper
+index bits stay address bits [11:6]. A dword moves only within its 64-byte
+block, so block and line groups, bank selects and contiguous data map as with
+an unhashed index, while one
+page offset in up to eight pages takes eight entries instead of one: dependent
+loads that walk the same offset across pages, or one 64-byte line per page,
+hit the L0 instead of falling to the L1D. Each address register that reaches
+the L0 (the staged load, each cached slot and the fast snapshot, the AMO
+write) has a three-bit register beside it with the hashed bits, and the SQ
+registers the store's bits with its write address, so no hash logic sits on
+the lookup, fill or store paths.
+
+The hash has one known limit. A walk whose stride is one page plus one dword
+(for example a column of a matrix padded to 513 dwords per row) puts every
+node of up to eight pages on one entry, where address bits [11:3] would keep
+them apart: in simulation such a dependent-load chain of 2 to 16 nodes over
+eight page colours takes 7.01 cycles per load with the hash and 3.01 with the
+unhashed index (8.01 and 4.01 under Sv39). The same-offset and line-per-page
+walks the hash serves go the other way, from 7.01 to 3.01 (8.01 to 4.01 under
+Sv39) over 2 to 8 pages.
+
+With `L0_STORE_DEFER` (the core sets it with Normal caching,
+`riscv_pkg::NormalLqL0StoreDefer`) the L0 writes a store one cycle after its
+launch. The launch cycle reads and compares the store's tag and registers a
+verdict: update (a full dword, or a partial store that hits), clear (a
+same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
+leaves its state unknown) or nothing (the entry holds another dword or none).
+The next cycle applies the verdict through the store port, so every store
+term at an L0 LUTRAM write port or valid bit comes from a register, and the
+store's tag hit no longer selects the write address of every LUTRAM bank. A
+lookup of the store's dword misses in both cycles. A pending update also
+answers the coherence line query, and a cbo.zero block clear stays in the
+launch cycle.
 
 A memory response fills its line with the whole beat, except on a full-flush
 cycle, when the response is being drained (apart from the partial-flush case

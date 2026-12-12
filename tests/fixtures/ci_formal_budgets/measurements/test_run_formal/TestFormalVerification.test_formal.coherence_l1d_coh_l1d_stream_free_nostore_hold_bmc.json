@@ -12,6 +12,10 @@
         "seconds": 532.38,
         "source": "local-parallel-4cpu",
         "parallel_workers": 4
+      },
+      {
+        "seconds": 268.146,
+        "source": "local-integrated-l0-buffer-main-refresh"
       }
     ]
   }

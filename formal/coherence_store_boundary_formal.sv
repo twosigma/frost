@@ -140,6 +140,7 @@ module coherence_store_boundary_formal #(
   logic [Misses-1:0][AddrWidth+17:0] l1_c;
   logic [Misses-1:0] l1_c_valid;
   logic [AddrWidth-1:0] l1_cut_address;
+  logic [AddrWidth-1:0] l1_cut_capture_address;
   logic l1_cut_hold;
   logic l1_cut_inval_valid;
   logic [Misses-1:0][AddrWidth+311:0] l1_d;
@@ -564,12 +565,13 @@ module coherence_store_boundary_formal #(
         .i_coherent_atomic_live(l1_atomic_live),
         .o_coherent_sc_tag(sc_coherent_tag),
         .i_coherent_sc_write_done(l1_sc_write_done),
-        .sq_cache_invalidate_valid,
-        .sq_cache_invalidate_block,
+        // Without a write buffer the L0 invalidation is the SQ's own pulse.
+        .l0_inv_valid(sq_cache_invalidate_valid),
+        .l0_inv_block(sq_cache_invalidate_block),
         .lq_reservation_valid,
         .o_coherent_write_sc(sq_coherent_write_sc),
         .o_sq_mem_write_is_cached(sq_mem_write_is_cached),
-        .sq_cache_invalidate_addr,
+        .l0_inv_addr(sq_cache_invalidate_addr),
         .lq_reservation_addr,
         .sc_clear_reservation(dependency_clear_reservation),
         .reservation_snoop_invalidate(dependency_snoop_invalidate),
@@ -960,6 +962,7 @@ module coherence_store_boundary_formal #(
       }),
       .i_coherent_atomic_live(l1_atomic_live),
       .i_coherent_cut_addr({32'b0, l1_cut_address}),
+      .i_coherent_cut_capture_addr({32'b0, l1_cut_capture_address}),
       .i_coherent_block_valid(l1_block_valid),
       .i_coherent_block_addr({
         32'b0,
@@ -1293,6 +1296,7 @@ module coherence_store_boundary_formal #(
       .i_cut_admit_ready(LOCAL_PROGRESS),
       .i_cut_admit_clean(LOCAL_PROGRESS),
       .o_cut_address(l1_cut_address),
+      .o_cut_capture_address(l1_cut_capture_address),
       .o_cut_inval_valid(l1_cut_inval_valid),
       .i_cut_inval_done(LOCAL_PROGRESS),
       .o_cut_release(l1_cut_release),

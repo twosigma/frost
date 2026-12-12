@@ -108,6 +108,10 @@ else ifeq ($(TOPLEVEL),load_queue)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.f
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),store_wbuf)
+COMPILE_ARGS :=
+VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
 else ifeq ($(TOPLEVEL),store_queue)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.f

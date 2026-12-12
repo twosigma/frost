@@ -42,8 +42,7 @@ static tomasulo_profile_snapshot_t bench_profile_end;
 static uint32_t bench_profile_failures;
 
 /* Counters with no source; they must read 0 (perf README). */
-static const uint32_t bench_profile_reserved[] = {
-    12U, 13U, 50U, 51U, 61U, 62U, 74U, 75U, 89U, 91U, 104U};
+static const uint32_t bench_profile_reserved[] = {12U, 13U, 50U, 51U, 61U, 62U, 89U, 91U, 104U};
 
 /*
  * Print the head-load wait split and check that it adds up and that the

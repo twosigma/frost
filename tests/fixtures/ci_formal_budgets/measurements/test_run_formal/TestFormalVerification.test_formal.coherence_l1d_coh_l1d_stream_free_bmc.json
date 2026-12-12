@@ -6,6 +6,10 @@
       {
         "seconds": 4679.14,
         "source": "ci-46749865194"
+      },
+      {
+        "seconds": 7365.894,
+        "source": "local-integrated-l0-buffer-main-refresh"
       }
     ]
   }

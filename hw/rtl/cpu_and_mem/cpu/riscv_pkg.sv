@@ -1694,6 +1694,14 @@ package riscv_pkg;
   // Normal AXI reads have a longer miss path than the legacy local port.
   // The optional read-cache policy defaults to 4 KiB of clean data.
   localparam int unsigned NormalLqL0Depth = 512;
+  // With cacheable normal memory a store writes the L0 one cycle after its
+  // launch, from its registered tag verdict (lq_l0_cache STORE_DEFER).
+  localparam bit NormalLqL0StoreDefer = 1'b1;
+  // With the coherent hierarchy, committed cached stores leave the SQ into a
+  // coalescing post-commit write buffer of 32-byte sector entries
+  // (store_wbuf), which drains into the L1D when loads leave the port idle.
+  localparam bit NormalStoreWbuf = 1'b1;
+  localparam int unsigned StoreWbufDepth = 4;
 
   // DMA sequencer lock count (frost_cluster_cache NUM_DMA_LOCK), mirrored
   // by lq_coherence_port. A write holds a lock from admission until the

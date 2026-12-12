@@ -34,6 +34,14 @@ read-only L1D probe filter, and prefetch training on vector reads. The
 [design study](docs/vector_memory_next.md) describes the prerequisite context,
 preparation and translation changes and the checks for each step.
 
+Vector against scalar: every kernel pair in
+[`vec_perf_bench`](sw/apps/vec_perf_bench/README.md) should run faster as
+vector code than as scalar code at VLEN 128, 256 and 512, and
+[`known_slower.json`](sw/apps/vec_perf_bench/known_slower.json) lists the
+pairs that do not yet. Next come pipelined vector admission with a wider
+integer datapath, then vector hits served from the local L1D with a
+continuous sector pipeline.
+
 ## SMP
 
 Two harts on the X3 first, sharing one L2, with RVWMO litmus tests and Debian
@@ -300,7 +308,13 @@ Priorities, guided by the performance counters and timing reports:
 4. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
    from the stage-2 ALU results, fitting its selection and operand capture to
    the target clock. Evaluate earlier wakeup for FP_RS, which wakes from the
-   registered CDB.
+   registered CDB. Integer issue falls back to CDB wakeup while
+   floating-point work overlaps two or more resident memory operations,
+   because earlier integer operands can reorder memory issue around FP
+   stores. A back-to-back path that keeps that memory order would retire
+   this guard; its current form leaves the scalar strided, one-word copy and
+   half-precision dot-product loops a few cycles slower than its earlier,
+   broader form did.
 5. Fewer front-end bubbles. Compare a tagged predecode cache with a stream
    buffer. A taken slot-2 prediction costs one bubble and a PD redirect
    two. Fetch must keep working with variable-latency memory.

@@ -241,6 +241,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_bmc"): 900,
     ("vec_unit_prepare", "store_walk_inputs_prove"): 300,
     ("vec_unit_prepare", "store_walk_cover"): 360,
+    ("vec_unit_prepare", "store_walk_assert_cover"): 300,
+    ("vec_unit_prepare", "store_walk_uncached_bmc"): 1020,
+    ("vec_unit_prepare", "store_walk_uncached_inputs_prove"): 300,
+    ("vec_unit_prepare", "store_walk_uncached_cover"): 300,
+    ("vec_unit_prepare", "store_walk_serial_bmc"): 1200,
+    ("vec_unit_prepare", "store_walk_serial_inputs_prove"): 300,
+    ("vec_unit_prepare", "store_walk_serial_cover"): 420,
     ("vec_unit_prepare", "arith_bmc"): 2940,
     ("vec_unit_prepare", "arith_cover"): 1020,
     ("vec_vmu_ctx", "ctx_bmc"): 3900,
@@ -556,6 +563,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 8640,
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
+    ("store_wbuf", "bmc_deep"): 15600,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -637,7 +645,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_array_equiv", "coh_array_equiv4_uram_cover"): 1800,
     ("coherence_array_equiv", "coh_array_equiv_port_bmc"): 3600,
     ("coherence_array_equiv", "coh_array_equiv_port_data0_bmc"): 3540,
-    ("coherence_l1d", "coh_l1d_control_ownership_bmc"): 19320,
+    ("coherence_l1d", "coh_l1d_control_ownership_bmc"): 19200,
     ("coherence_l1d", "coh_l1d_control_grants_bmc"): 17580,
     ("coherence_l1d", "coh_l1d_control_probes_bmc"): 7020,
     ("coherence_l1d", "coh_l1d_control_stores_bmc"): 10680,
@@ -761,19 +769,21 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2100,
+    ("load_queue", "bmc_no_prepare_busy"): 2400,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 720,
+    ("load_queue", "bmc_core_config_queue"): 1200,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
     ("load_queue", "prove_cached_slots"): 420,
     ("load_queue", "prove_port1_amo"): 300,
     ("load_queue", "cover_port1_amo"): 540,
+    ("load_queue", "bmc_cut"): 2700,
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
@@ -1976,6 +1986,12 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "store_wbuf.sby",
+        "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
+        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        tasks=("bmc", "bmc_deep", "cover"),
+    ),
+    FormalTarget(
         "sq_next_same.sby",
         "Store-queue sent bits and same-sector claim match the reference updates",
         tasks=("bmc", "bmc_cpu"),
@@ -2546,6 +2562,13 @@ FORMAL_TARGETS = [
             "store_walk_bmc",
             "store_walk_inputs_prove",
             "store_walk_cover",
+            "store_walk_assert_cover",
+            "store_walk_uncached_bmc",
+            "store_walk_uncached_inputs_prove",
+            "store_walk_uncached_cover",
+            "store_walk_serial_bmc",
+            "store_walk_serial_inputs_prove",
+            "store_walk_serial_cover",
             "arith_bmc",
             "arith_cover",
             "admit_metadata_prove",
@@ -3025,8 +3048,11 @@ FORMAL_TARGETS = [
             "bmc_probe_launch",
             "cover_probe_launch",
             "cover_probe_launch_depth14",
-            "bmc_core_config",
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
             "cover_core_config",
+            "bmc_cut",
+            "bmc_l0_defer",
         ),
     ),
     FormalTarget(
@@ -3122,8 +3148,19 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_l0_cache.sby",
-        "L0 load-cache data and DMA invalidation at 128 and 256 entries",
-        tasks=("bmc", "prove", "cover", "bmc_256", "prove_256", "cover_256"),
+        "L0 load-cache data and DMA invalidation at 128 and 256 entries, "
+        "direct-mapped, with the hashed index and with the deferred store write",
+        tasks=(
+            "bmc",
+            "prove",
+            "cover",
+            "bmc_256",
+            "prove_256",
+            "cover_256",
+            "bmc_defer",
+            "cover_defer",
+            "bmc_256_defer",
+        ),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -6105,15 +6142,43 @@ SBY_TASKS = [
     ),
     (
         "store_walk_bmc",
-        "Six production store-to-walk safety checks through 75 frames with certified input bindings.",
+        "Six production store-to-walk safety checks through 75 frames with certified port and engine bindings.",
     ),
     (
         "store_walk_inputs_prove",
-        "Unbounded equivalence of store-to-walk input bindings under the original assumptions.",
+        "Unbounded equivalence of store-to-walk port and engine bindings under the harness assumptions.",
     ),
     (
         "store_walk_cover",
-        "Head preparation ownership, admission and memory order store_walk_cover.",
+        "Unbound preparation-overlap walk and translated-load write covers through 90 frames.",
+    ),
+    (
+        "store_walk_assert_cover",
+        "Cached store-to-walk assertion triggers on the bound 75-frame model.",
+    ),
+    (
+        "store_walk_uncached_bmc",
+        "Six store-to-walk safety checks with an uncached unit-stride second load, 75 frames.",
+    ),
+    (
+        "store_walk_uncached_inputs_prove",
+        "Unbounded certificate for the uncached unit-stride store-to-walk bindings.",
+    ),
+    (
+        "store_walk_uncached_cover",
+        "Assertion triggers with an uncached unit-stride second load on its bound 75-frame model.",
+    ),
+    (
+        "store_walk_serial_bmc",
+        "Six store-to-walk safety checks with a cached masked strided second load, 75 frames.",
+    ),
+    (
+        "store_walk_serial_inputs_prove",
+        "Unbounded certificate for the cached masked strided store-to-walk bindings.",
+    ),
+    (
+        "store_walk_serial_cover",
+        "Assertion triggers with a cached masked strided second load on its bound 75-frame model.",
     ),
     (
         "arith_bmc",
@@ -6470,6 +6535,7 @@ SBY_TASKS = [
         "mul_cover",
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
+    ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
@@ -6496,6 +6562,11 @@ SBY_TASKS = [
         "bmc_age_order",
         "Load queue registered-age order and oldest-eligible issue selection",
     ),
+    (
+        "bmc_cut",
+        "Load queue registered cut compare from reset under the L1D's cut contract",
+    ),
+    ("bmc_l0_defer", "Load queue bounded checking with the deferred L0 store write"),
     ("prove_alignment", "Unbounded mixed-width tracker and physical FU alignment"),
     ("prove_alignment_direct", "Unbounded direct multiply completion alignment"),
     ("prove_direct_fallback", "Unbounded direct full-width fallback control"),
@@ -6655,6 +6726,18 @@ SBY_TASKS = [
     ("bmc_256", "Bounded checking with a 256-entry L0 cache"),
     ("prove_256", "Unbounded k-induction proof with a 256-entry L0 cache"),
     ("cover_256", "Cover checking with a 256-entry L0 cache"),
+    (
+        "bmc_defer",
+        "Bounded checking with a 128-entry L0 cache and deferred store writes",
+    ),
+    (
+        "cover_defer",
+        "Cover checking with a 128-entry L0 cache and deferred store writes",
+    ),
+    (
+        "bmc_256_defer",
+        "Bounded checking with a 256-entry L0 cache and deferred store writes",
+    ),
     (
         "bmc_trusted",
         "Bounded checking with allocation trusted to dispatch, as the core builds it",
@@ -6927,8 +7010,12 @@ SBY_TASKS = [
         "Stage2 and stage2b stall, flush, back-to-back issue, and reset reachability.",
     ),
     (
-        "bmc_core_config",
-        "Bounded load-queue check in the full 16-entry core configuration.",
+        "bmc_core_config_amo",
+        "AMO assertions in the 16-entry load-queue core configuration.",
+    ),
+    (
+        "bmc_core_config_queue",
+        "Remaining queue assertions in the 16-entry load-queue core configuration.",
     ),
     (
         "bmc_free_pressure",
@@ -9074,6 +9161,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -9293,7 +9381,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Vector"), node
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
             assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_store_walk_mutations.py::"):
+        if node.startswith(
+            (
+                "tests/test_vec_store_walk_mutations.py::",
+                "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_",
+            )
+        ):
             assert shard_name == "Vector 1a", node
         if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
             assert shard_name.startswith("Vector"), node
@@ -9363,18 +9456,6 @@ def formal_task_config(target: str, task: str) -> dict[str, list[str]]:
 def test_store_walk_bindings_preserve_the_original_checks() -> None:
     """Every substitution has an unbounded certificate on the unbound model."""
     root = Path(__file__).resolve().parents[1]
-    configs = {
-        name: formal_task_config("vec_unit_prepare", name)
-        for name in ("store_walk_bmc", "store_walk_inputs_prove", "store_walk_cover")
-    }
-    bmc, inputs, cover = configs.values()
-    options = dict(line.split(maxsplit=1) for line in bmc["[options]"])
-    assert options["mode"] == "bmc" and int(options["depth"]) >= 75
-    assert bmc["[engines]"] == ["abc bmc3"]
-    assert "mode prove" in inputs["[options]"]
-    assert inputs["[engines]"] == ["abc pdr"]
-    assert "depth 90" in cover["[options]"]
-    assert "select -assert-count 6 t:$check r:FLAVOR=assert %i" in bmc["[script]"]
     bindings = [
         line
         for line in (root / "formal/vec_unit_store_walk_bindings.ys")
@@ -9397,6 +9478,7 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         assert right == f"f_bound_{left}"
         pairs.append((left, right))
     assert len(pairs) == len(set(pairs)) == 48
+    assert sum(left.startswith("i_") for left, _ in pairs) == 43
     assert set(bindings[0].split()[2:]) == {
         f"w:{left}" for left, _ in pairs if left.startswith("i_")
     }
@@ -9422,8 +9504,6 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
     assert (
         "assume" not in header and "anyseq" not in header and "always_ff" not in header
     )
-    # Removing exactly the certified substitution block recovers the existing
-    # cover's entire model, including every original assumption and assertion.
     block = [
         "cd vec_unit",
         *bindings,
@@ -9432,28 +9512,49 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         "opt_clean",
         "check -assert",
     ]
-    script = bmc["[script]"]
-    start = script.index("cd vec_unit")
-    assert script[start : start + len(block)] == block
-    assert script[:start] + script[start + len(block) :] == cover["[script]"]
-    # The certificate uses that same model with only its own extra assertion,
-    # keeping the bindings out of the proof of their validity.
     selection = [
         "select -assert-count 7 t:$check r:FLAVOR=assert %i",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_walk_input_bindings %d",
         "select -assert-count 1 t:$check r:FLAVOR=assert %i",
     ]
-    proof_script = inputs["[script]"]
-    start = proof_script.index(selection[0])
-    assert proof_script[start : start + len(selection)] == selection
-    original = (
-        proof_script[:start]
-        + ["select -assert-count 6 t:$check r:FLAVOR=assert %i"]
-        + proof_script[start + len(selection) :]
-    )
-    assert [
-        line.replace(" -DVEC_UNIT_STORE_WALK_INPUTS_PROOF", "") for line in original
-    ] == cover["[script]"]
+    for case in ("", "_uncached", "_serial"):
+        stem = f"store_walk{case}"
+        bmc = formal_task_config("vec_unit_prepare", f"{stem}_bmc")
+        cover_name = f"{stem}_cover" if case else "store_walk_assert_cover"
+        cover = formal_task_config("vec_unit_prepare", cover_name)
+        inputs = formal_task_config("vec_unit_prepare", f"{stem}_inputs_prove")
+        options = dict(line.split(maxsplit=1) for line in bmc["[options]"])
+        cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
+        assert options["mode"] == "bmc" and cover_options["mode"] == "cover"
+        assert options["depth"] == cover_options["depth"] == "75"
+        assert bmc["[engines]"] == ["abc bmc3"]
+        assert inputs["[engines]"] == ["abc pdr"]
+        assert "mode prove" in inputs["[options]"]
+        assert bmc["[script]"] == cover["[script]"]
+        script = bmc["[script]"]
+        assert "select -assert-count 6 t:$check r:FLAVOR=assert %i" in script
+        start = script.index("cd vec_unit")
+        assert script[start : start + len(block)] == block
+        unbound = script[:start] + script[start + len(block) :]
+        proof_script = inputs["[script]"]
+        start = proof_script.index(selection[0])
+        assert proof_script[start : start + len(selection)] == selection
+        certified = (
+            proof_script[:start]
+            + ["select -assert-count 6 t:$check r:FLAVOR=assert %i"]
+            + proof_script[start + len(selection) :]
+        )
+        assert [
+            line.replace(" -DVEC_UNIT_STORE_WALK_INPUTS_PROOF", "")
+            for line in certified
+        ] == unbound
+        if not case:
+            original_cover = formal_task_config("vec_unit_prepare", "store_walk_cover")
+            assert "depth 90" in original_cover["[options]"]
+            assert original_cover["[script]"] == unbound + [
+                "chformal -cover -remove c:c_write_port_exclusive_trigger c:c_read_grant_exclusive_trigger c:c_read_grant_owned_trigger c:c_walk_after_vector_ack_trigger",
+                "select -assert-count 2 t:$check r:FLAVOR=cover %i",
+            ]
 
 
 # SymbiYosys gives a register without an initial value its free starting value
@@ -15658,6 +15759,7 @@ def test_rs_payload_twin_assertion_groups(
         "read -sv -DFROST_YOSYS load_queue.sv",
         "read -sv sq_forwarding_unit.sv",
         "read -sv store_queue.sv",
+        "read -sv store_wbuf.sv",
         "read -sv dtlb.sv",
         "read -sv dmmu.sv",
         "read -sv tomasulo_perf_counters.sv",
@@ -15720,6 +15822,7 @@ def test_rs_payload_twin_assertion_groups(
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv",
+        "../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv",
         "../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv",
         "../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv",
@@ -15754,8 +15857,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "93b9aee178594c8b402b41fabdb90ba1862c323634b2616f53a633dd77333ced",
-            "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
+            "rs_payload_twin.sby": "e55ab5e2eff12329b835cae0b1ba3fad16c5f77b003f611d9d614c1fcf8ffe89",
+            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -17368,7 +17471,7 @@ def test_l1d_multi_partitions_complete() -> None:
     assert kept_total == 201
     assert (
         "a:src=*coherence_read_payload.sv:* "
-        "c:$assert$coherence_l1d.sv:8* "
+        "c:$assert$coherence_l1d.sv:[89]* "
         "c:$assert$coherence_l1d.sv:2*"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
     assert (
@@ -17383,7 +17486,7 @@ def test_l1d_multi_partitions_complete() -> None:
     assert sorted(named_checks(other[1])) == sorted(kept_named)
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
-        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
+        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:[89]* "
         "c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:4* "
         "c:$assert$coherence_l1d.sv:5* %u %u %u %u %i"
     )
@@ -17427,6 +17530,11 @@ def test_l1d_grant_induction_contract() -> None:
     )
     assert (
         "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
+    ) in script
+    assert "select -assert-count 27 t:$check r:FLAVOR=assert %i" in script
+    assert (
+        "select -assert-count 1 c:p_go_store_acquire_owners "
+        "t:$check %i r:FLAVOR=assert %i"
     ) in script
     assumed = [line for line in script if line.startswith("chformal -assert2assume")]
     assert len(assumed) == 2
@@ -17577,10 +17685,10 @@ def test_l1d_grant_line_induction_contract() -> None:
     stages = {
         "owned_prove": ("8", 57, []),
         "snapshot_prove": ("3", 78, ["owned"]),
-        "prove": ("2", 26, ["owned", "snapshot"]),
+        "prove": ("2", 27, ["owned", "snapshot"]),
         "owned_prove_32": ("8", 57, []),
         "snapshot_prove_32": ("3", 78, ["owned"]),
-        "prove_32": ("2", 26, ["owned", "snapshot"]),
+        "prove_32": ("2", 27, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
         config = configs[task]
@@ -17610,6 +17718,10 @@ def test_l1d_grant_line_induction_contract() -> None:
                 "c:p_block_zero_exact",
             ]
     for task in ("prove", "prove_32"):
+        assert (
+            "select -assert-count 1 c:p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i"
+        ) in configs[task]["[script]"]
         assert (
             "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
         ) in configs[task]["[script]"]
@@ -18734,7 +18846,15 @@ def test_l1d_link_composition_contract() -> None:
             "c:p_sc_checked_identity c:p_route_probe_format c:*p_route_l1d_*"
         )
         assert "select -assert-count 168 t:$check r:FLAVOR=assume %i" in grant
-        assert "select -assert-count 26 t:$check r:FLAVOR=assert %i" in grant
+        assert "select -assert-count 28 t:$check r:FLAVOR=assert %i" in grant
+        assert (
+            "select -assert-count 1 c:p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i" in grant
+        )
+        assert (
+            "select -assert-count 1 c:hart.p_go_store_acquire_owners "
+            "t:$check %i r:FLAVOR=assert %i" in grant
+        )
         assert (
             "select -assert-count 1 c:hart.p_grant_keeps_modified "
             "t:$check %i r:FLAVOR=assert %i" in grant
@@ -21375,7 +21495,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc", 3600),
-        ("coherence_l1d", "coh_l1d_control_ownership_bmc", 19320),
+        ("coherence_l1d", "coh_l1d_control_ownership_bmc", 19200),
         ("coherence_l1d", "coh_l1d_control_grants_bmc", 17580),
         ("coherence_l1d", "coh_l1d_control_probes_bmc", 7020),
         ("coherence_l1d", "coh_l1d_control_stores_bmc", 10680),

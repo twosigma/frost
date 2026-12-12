@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result8_prove]": {
-    "seconds": 7.68,
-    "source": "ci-46098319719"
+    "seconds": 12.204,
+    "source": "local-integrated-l0-buffer",
+    "observations": [
+      {
+        "seconds": 7.68,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }
