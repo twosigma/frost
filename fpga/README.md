@@ -405,9 +405,12 @@ bitstream at half the standard clock needs
 `--timeout 4200 --linux-timeout 3600` to run every application, benchmark
 workload, and Linux check.
 
-Set `FROST_CPU_CLK_HZ` to the build's CPU frequency. The runner
-checks functional results and reports the CoreMark and CoreMark-PRO scores.
-It applies the score thresholds to X3 with its standard clock configuration.
+Set `FROST_CPU_CLK_HZ` for a divided-clock build. Any explicit clock override
+skips the score thresholds. For CoreMark, the runner requires the selected
+data set's validation line and CRCs and checks the ten-second minimum using
+CPU ticks. It reports throughput from the performance data set. To qualify
+a score, run both data sets as described in the
+[CoreMark measurement instructions](../sw/apps/coremark/README.md#measuring).
 
 `ddr_ecc/ddr_ecc_status.py [x3|vcu118]` reads the DDR controller's ECC
 registers. It takes the DDR JTAG window from the selected board's DDR block

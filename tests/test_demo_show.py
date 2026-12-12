@@ -173,8 +173,12 @@ COREMARK_OK = (
     "[0]crcstate      : 0x8e3a\r\n"
     "[0]crcfinal      : 0xe714\r\n"
     "Correct operation validated. See README.md for run and reporting rules.\r\n"
+    "Total 64-bit ticks : 660000\r\n"
     "<<PASS>>\r\n"
 )
+COREMARK_ONE_ITERATION = COREMARK_OK.replace(
+    "Iterations       : 3", "Iterations       : 1"
+).replace("660000", "213390")
 
 
 def _digits(rgb: int) -> str:
@@ -321,7 +325,7 @@ def test_frost_show_presents_both_programs(frost_show: Path, tmp_path: Path) -> 
     assert "published CoreMark score is in its README" in out
     assert "CoreMark/MHz" not in out
     assert "Both programs verified their own results." in out
-    for marker in ("<<PASS>>", "Total ticks", "20000 Hz", "seedcrc"):
+    for marker in ("<<PASS>>", "Total ticks", "10000 Hz", "seedcrc"):
         assert marker not in out
     assert max(len(line) for line in out.splitlines()) <= 80
     # Two picture rows of eight characters each, from four pixel rows.
@@ -335,17 +339,16 @@ def test_coremark_column_cycles_are_the_reported_iteration_cycles(
     frost_show: Path, tmp_path: Path
 ) -> None:
     """The table's CoreMark cycles are the number the program itself reports."""
-    one = COREMARK_OK.replace("Iterations       : 3", "Iterations       : 1").replace(
-        "Total ticks      : 660000", "Total ticks      : 213390"
-    )
-    bin_dir, apps = _stage(tmp_path, coremark=one)
+    bin_dir, apps = _stage(tmp_path, coremark=COREMARK_ONE_ITERATION)
     proc = _run_show(frost_show, bin_dir, apps)
     assert proc.returncode == 0, proc.stdout
     out = proc.stdout
     assert "213,390 clock cycles for this first iteration, from a cold start" in out
     assert re.search(r"Clock cycles\s+300,000\s+213,390\b", out)
     # A table that disagrees with the program's own count is a failed run.
-    bin_dir, apps = _stage(tmp_path / "bad", coremark=one, cycles_region_mismatch=True)
+    bin_dir, apps = _stage(
+        tmp_path / "bad", coremark=COREMARK_ONE_ITERATION, cycles_region_mismatch=True
+    )
     proc = _run_show(frost_show, bin_dir, apps)
     assert proc.returncode == 1
     assert "every CRC correct" not in proc.stdout
@@ -564,6 +567,11 @@ COREMARK_VARIANTS = {
     "wrong_crc": (COREMARK_OK.replace("0x1fd7", "0x1fd8"), 0),
     "missing_crc": (COREMARK_OK.replace("[0]crcstate      : 0x8e3a\r\n", ""), 0),
     "not_validated": (COREMARK_OK.replace("Correct operation validated.", "Done."), 0),
+    "corrupt_validation_line": (
+        COREMARK_OK.replace("reporting rules.", "reporting rulez."),
+        0,
+    ),
+    "partial_ticks": (COREMARK_OK.replace("660000", "660000?"), 0),
     "error_text": (COREMARK_OK.replace("<<PASS>>", "ERROR! crclist\r\n<<PASS>>"), 0),
 }
 
@@ -1000,10 +1008,7 @@ def _run_ci_demo_step(work: Path, quick_output: str) -> tuple[int, list[str]]:
 
 
 def _stock_quick_output(frost_show: Path, tmp_path: Path) -> str:
-    one = COREMARK_OK.replace("Iterations       : 3", "Iterations       : 1").replace(
-        "Total ticks      : 660000", "Total ticks      : 213390"
-    )
-    bin_dir, apps = _stage(tmp_path / "stage", coremark=one)
+    bin_dir, apps = _stage(tmp_path / "stage", coremark=COREMARK_ONE_ITERATION)
     proc = _run_show(frost_show, bin_dir, apps)
     assert proc.returncode == 0, proc.stdout
     return proc.stdout

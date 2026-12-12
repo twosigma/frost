@@ -36,6 +36,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR.parent / "common"))
 sys.path.insert(0, str(PROJECT_ROOT / "sw" / "apps"))
 sys.path.insert(0, str(PROJECT_ROOT / "linux"))
+sys.path.insert(0, str(PROJECT_ROOT))
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
@@ -53,6 +54,7 @@ from software_registry import (  # noqa: E402
     coremark_pro_make_vars,
     is_coremark_pro_program,
 )
+from sw.apps.coremark_report import CRCS  # noqa: E402
 
 # Applications accepted by the JTAG loader.
 VALID_APPS = [
@@ -1102,9 +1104,22 @@ def validate_prebuilt_app(
         raise ValueError(
             "prebuilt memory mode, debug profile, CPU clock, or workload options differ; run --build-only first"
         )
-    if app_name == "coremark" and coremark_iterations is not None:
-        if f"-DITERATIONS={coremark_iterations}" not in shlex.split(
-            config.get("CFLAGS", "")
+    if app_name == "coremark":
+        seed_flags = frozenset({"PERFORMANCE_RUN", "VALIDATION_RUN", "PROFILE_RUN"})
+        _, defines = _parse_cflag_macro_tokens(
+            config.get("CFLAGS", ""),
+            seed_flags | {"ITERATIONS"},
+            source="prebuilt CoreMark CFLAGS",
+        )
+        seed_set = os.environ.get("COREMARK_SEED_SET", "performance")
+        enabled = {name for name in seed_flags if defines.get(name)}
+        if seed_set not in CRCS or enabled != {f"{seed_set.upper()}_RUN"}:
+            raise ValueError(
+                "prebuilt CoreMark seed set differs; run --build-only first"
+            )
+        if (
+            coremark_iterations is not None
+            and defines.get("ITERATIONS") != coremark_iterations
         ):
             raise ValueError(
                 "prebuilt CoreMark iterations differ; run --build-only first"
@@ -1599,6 +1614,17 @@ def main() -> None:
     if clock_overridden:
         print(f"CPU clock override: {CPU_CLK_ENV}={clock_freq} Hz")
     coremark_iterations = board_config["coremark_iterations"]
+    if args.software_app == "coremark":
+        if os.environ.get("COREMARK_SEED_SET", "performance") not in CRCS:
+            parser.error("COREMARK_SEED_SET must be performance or validation")
+        try:
+            coremark_iterations = int(
+                os.environ.get("ITERATIONS", str(coremark_iterations))
+            )
+        except ValueError:
+            parser.error("CoreMark ITERATIONS must be an integer")
+        if not 0 <= coremark_iterations < 2**31:
+            parser.error("CoreMark ITERATIONS must be between 0 and 2147483647")
     # Application aperture checks and Linux's device tree use the board map.
     board_memory: dict[str, int] = {}
     if board_config["has_ddr"] and not args.skip_build:

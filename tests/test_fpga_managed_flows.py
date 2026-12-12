@@ -331,6 +331,57 @@ def test_skip_build_loads_without_make(monkeypatch: pytest.MonkeyPatch) -> None:
     assert commands[0][-5:] == ["debug_target", TARGET, "", "1", "127.0.0.1:3219"]
 
 
+@pytest.mark.parametrize("iterations", [0, 12345])
+def test_coremark_loader_honors_iterations(
+    monkeypatch: pytest.MonkeyPatch, iterations: int
+) -> None:
+    """Pass the requested iterations to the build and prebuilt image check."""
+    monkeypatch.setattr(
+        sys, "argv", ["load_software.py", "x3", "coremark", "--build-only"]
+    )
+    monkeypatch.setenv("ITERATIONS", str(iterations))
+    monkeypatch.setenv("COREMARK_SEED_SET", "performance")
+
+    def compile_app(
+        app: str, path: Path, clock: int, count: int, *args: Any, **kw: Any
+    ) -> bool:
+        assert app == "coremark"
+        assert count == iterations
+        return True
+
+    def validate(*args: Any, coremark_iterations: int, **kw: Any) -> None:
+        assert coremark_iterations == iterations
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", validate)
+    loader.main()
+
+
+def test_prebuilt_coremark_requires_selected_seeds_and_iterations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prevent a performance image from being reused for the validation run."""
+    app_dir = tmp_path / "coremark"
+    write_prebuilt(
+        app_dir,
+        minimal_debug_elf(),
+        FPGA_CPU_CLK_FREQ="322265625",
+        CFLAGS="-O3 '-DITERATIONS=12345' -DPERFORMANCE_RUN=1",
+    )
+    monkeypatch.setenv("COREMARK_SEED_SET", "performance")
+    args = (app_dir, 322265625, "bram", True)
+    loader.validate_prebuilt_app(*args, app_name="coremark", coremark_iterations=12345)
+    with pytest.raises(ValueError, match="iterations differ"):
+        loader.validate_prebuilt_app(
+            *args, app_name="coremark", coremark_iterations=20000
+        )
+    monkeypatch.setenv("COREMARK_SEED_SET", "validation")
+    with pytest.raises(ValueError, match="seed set differs"):
+        loader.validate_prebuilt_app(
+            *args, app_name="coremark", coremark_iterations=12345
+        )
+
+
 def test_skip_build_bad_artifacts_fail_before_discovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

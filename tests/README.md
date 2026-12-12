@@ -3637,13 +3637,12 @@ Standalone unit jobs use ordinary power-up. Unit benches can select random
 power-up with `FROST_RANDOM_START_SEED`.
 
 In the BRAM job of the CoreMark shard, the `coremark` test also records a
-calibration trace of CoreMark's timed region for the performance model in
-[`perf-modeling/`](../perf-modeling/README.md#calibration-check-in-ci), and
-a step after the tests checks it against the model. The step fails if the
-trace breaks its contract, lacks a required event class, or gives an IPC that
-differs from the model's by more than the tolerance in
-`perf-modeling/calibration/ci_baseline.json`, and it prints the figures and
-deltas either way.
+calibration trace of CoreMark's timed region and saves the validated UART
+report in its manifest. A later step requires that report and its trace hash
+before comparing measured IPC with the model. The comparison prints the
+figures and deltas and checks the trace contract, required event classes
+and tolerance in `perf-modeling/calibration/ci_baseline.json`. See the
+[`perf-modeling/` calibration check](../perf-modeling/README.md#calibration-check-in-ci).
 
 The coverage selection comes from a report covering 34 simulating jobs that
 retained 99.9% of the line, branch and cover points, with no cover point lost.

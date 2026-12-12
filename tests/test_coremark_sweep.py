@@ -16,19 +16,32 @@
 
 import pytest
 
-from scripts.coremark_sweep import CRCS, SOURCES, link_orders, parse_reports
+from scripts.coremark_sweep import SOURCES, link_orders, parse_reports
+from sw.apps.coremark_report import CRCS, VALIDATION_LINE
 
 
-def report(seed_set: str = "performance") -> str:
-    """Build a passing one-iteration CoreMark report for the seed set."""
+def report(
+    seed_set: str = "performance",
+    *,
+    ticks: int = 285189,
+    clock_hz: int = 10000,
+    iterations: int = 1,
+    auto_iterations: bool = False,
+) -> str:
+    """Build a passing FROST CoreMark UART report for the seed set."""
     seed, listing, matrix, state = CRCS[seed_set]
     return (
-        "CoreMark Size    : 666\nTotal ticks : 285189\nIterations : 1\n"
+        f"Baremetal Coremark {0 if auto_iterations else iterations} iterations, "
+        f"assuming {clock_hz} Hz FPGA clock.\n"
+        f"2K {seed_set} run parameters for coremark.\n"
+        f"CoreMark Size    : 666\nTotal ticks : {ticks}\nIterations : {iterations}\n"
         "Compiler version : GCC 15.3.0\nCompiler flags : -O3\n"
         "Memory location : STACK\n"
         f"seedcrc : 0x{seed}\n[0]crclist : 0x{listing}\n"
         f"[0]crcmatrix : 0x{matrix}\n[0]crcstate : 0x{state}\n"
-        "Correct operation validated.\n"
+        f"[0]crcfinal : 0x{listing}\n"
+        f"{VALIDATION_LINE}\n"
+        f"Total 64-bit ticks : {ticks}\n<<PASS>>\n"
     )
 
 
@@ -48,7 +61,11 @@ def test_reports_preserve_run_order_and_disclaim_official_length(seed_set: str) 
         (report(), "performance", 2),
         (report("validation"), "performance", 1),
         (report().replace("0x1fd7", "0x0000"), "performance", 1),
-        (report().replace("Correct operation validated.", ""), "performance", 1),
+        (report().replace(VALIDATION_LINE, ""), "performance", 1),
+        (report().replace("reporting rules.", "reporting rulez."), "performance", 1),
+        (report().replace("<<PASS>>", "Errors detected\n<<PASS>>"), "performance", 1),
+        (report().replace("285189", "285189?"), "performance", 1),
+        (report() + "seedcrc : 0x18f2\n", "performance", 1),
         (report().replace("Iterations : 1", "Iterations : 0"), "performance", 1),
         (report().replace("285189", "0"), "performance", 1),
     ],
