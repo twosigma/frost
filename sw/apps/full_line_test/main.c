@@ -28,11 +28,11 @@
  * order     two cached plain stores, then at once a younger load of the same
  *           dword (forwarding), fence, fence.i, cbo.clean, cbo.flush,
  *           cbo.inval, cbo.zero, or LR/SC to the same line.
- * dma       the DMA engine reads and writes lines that the CPU writes whole,
- *           so its snoops reach blocks between their acquisition without a
- *           fill and their second sector's install; the DMA's copies and the
- *           final memory are checked per dword, then a quiet copy must match
- *           the CPU's view exactly.
+ * dma       the DMA engine reads and writes lines that the CPU writes whole.
+ *           DMA requests reach the ingress between a block's acquisition
+ *           without a fill and its second sector's install. The DMA's copies
+ *           and final memory are checked per dword, then a quiet copy must
+ *           match the CPU's view exactly.
  *
  * The cocotb watch (cocotb_tests/cache/full_line_watch.py) requires the
  * store-queue and L1D events that each part exists to reach.
@@ -487,7 +487,14 @@ static void test_dma(void)
         version++;
         uint32_t pattern = 0xD0000000u + (round << 16);
         dma_run(0, DMA_R + DMA_BYTES / 2, DMA_ENGINE_MODE_FILL | burst, pattern);
-        write_lines(first, version, round & 2);
+        /* DMA writes each 64-byte block in two 32-byte transfers. Start
+         * the tight store loop on the first block of the fill so the CPU
+         * can acquire the pair during the lower transfer and the upper
+         * request can arrive before the data twin installs. */
+        if (round & 2)
+            write_lines(first, version, 1);
+        else
+            write_lines(DMA_LINES / 2, version, 0);
         if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
             fail("dma_fill_error", round, 0, 0);
         for (uint32_t line = 0; line < DMA_LINES; line++)
