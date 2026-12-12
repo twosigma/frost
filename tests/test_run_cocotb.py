@@ -4872,7 +4872,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.memory.test_data_mem_request_router_axi",
         hdl_toplevel_module="data_mem_request_router",
         description=(
-            "Variable-latency uncached reads and writes, device and NC/IO read arming, "
+            "Variable-latency uncached reads and writes, IO read arming and live NC reads, "
             "flush cancellation, response arbitration, and AXI error delivery"
         ),
         verilator_extra_args=("-GVARIABLE_UNCACHED=1",),
@@ -5175,8 +5175,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cpu_faults": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_coherent_cpu_faults",
         hdl_toplevel_module="cpu_top",
-        description="Coherent atomic faults, exactly-once Svpbmt IO loads across interrupts "
-        "and debug entry, parked-hart DMA service and reset.",
+        description="Coherent atomic faults, exactly-once IO loads and replayable NC memory "
+        "loads across interrupts and debug entry, parked-hart DMA service and reset.",
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",

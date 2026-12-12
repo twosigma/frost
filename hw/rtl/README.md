@@ -323,10 +323,10 @@ MMIO is strongly ordered: accesses from one hart complete in program order
 without fences. Uncached stores retire only after B; reads wait for R. Errors
 raise precise access faults. Failed cached reads do not fill caches, and late
 errors on buffered cached stores stop the CPU with a sticky fatal indication.
-Scalar device reads, including Svpbmt NC and IO loads over memory, wait for
-committed stores to drain. The interrupt and debug shield stays up from
-before acceptance through retirement, so a UART RX pop or an APLIC claim
-happens exactly once. See the
+Scalar reads of physical devices and Svpbmt IO pages wait for committed
+stores to drain. The interrupt and debug shield stays up from before
+acceptance through retirement, so a UART RX pop or an APLIC claim happens
+exactly once. NC memory loads remain replayable. See the
 [load queue guide](cpu_and_mem/cpu/tomasulo/load_queue/README.md).
 
 ## Debug

@@ -86,8 +86,8 @@ AXI B response. Device and other precise uncached stores in `cpu_top`
 execute at the ROB head behind the interrupt and debug shield and retire
 after B, allowing precise access faults. Loads classified as MMIO issue
 at the ROB head. The router waits for the shield and the committed-store
-drain before accepting a read from a physical device or an Svpbmt NC/IO
-mapping over memory.
+drain before accepting a read from a physical device or a PBMT=IO
+mapping over memory. NC memory reads retain live acceptance.
 
 ### Two-tier branch recovery
 
@@ -148,10 +148,10 @@ applied at lookup, so their changes need only the full flush.
 
 The trap unit holds off interrupts for an AMO from one cycle after it
 reaches the ROB head. Device reads and precise uncached stores arm the
-interrupt shield before request acceptance. Svpbmt NC/IO reads of low
-BRAM or the DDR alias bypass the caches and use the same shield. After
-acceptance, interrupts and debug halts wait for the load to retire so
-resuming cannot repeat the read. Synchronous exceptions stay enabled,
+interrupt shield before request acceptance. Svpbmt NC and IO reads of low
+BRAM or the DDR alias bypass the caches. IO reads use the shield, so
+interrupts and debug halts wait for an accepted IO load to retire. NC
+memory reads can replay on return. Synchronous exceptions stay enabled,
 so a failed transaction can report a precise access fault. See the
 [load queue](load_queue/README.md) for details.
 

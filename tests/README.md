@@ -615,8 +615,11 @@ physical MMIO, the DDR alias and low BRAM. For each mapping it raises MSIP
 on every cycle from 20 cycles before the uninterrupted AXI read handshake
 through four cycles after load retirement, one trial per cycle. It checks
 the saved PC, one accepted read, one retirement and the original byte after
-`mret`. A separate test delays the DDR alias response by 500 cycles and
-checks that both IRQ and debug entry wait for the NC or IO load to retire.
+`mret`. The corresponding `pbmt_nc_interrupt_sweep` checks that NC
+loads from memory replay in the interrupt window and the physical device
+still sees one read. A separate test delays the DDR alias response by 500
+cycles. Both IRQ and debug entry must precede the NC reply and cause a
+second read on return. For IO, both must wait for retirement.
 Successful local atomic cases inject interrupt and debug requests at every
 ownership phase, check a younger exception, and compare warm, fresh-sector and
 SC latency after a DMA read of a Modified sector.

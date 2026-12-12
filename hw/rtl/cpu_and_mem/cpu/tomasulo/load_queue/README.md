@@ -5,10 +5,9 @@ result leaves for the CDB. It has eight entries (`riscv_pkg::LqDepth`) and two
 allocation ports, one per dispatch slot. For each load it decides when the
 load may read memory and where the data comes from: an older store still in
 the store queue (SQ), a configurable L0 cache that answers in the same cycle, or
-one of three memory classes behind the data-memory router (uncached Normal
-memory, Device registers, and the cached hierarchy). Ordinary loads issue out of
-order; device loads, LRs and AMOs wait for the head of the reorder buffer
-(ROB). The LQ also holds the LR reservation, runs each AMO's
+the data-memory router (uncached Normal memory, NC memory, devices and
+the cached hierarchy). Ordinary loads issue out of order. NC and IO loads,
+device loads, LRs and AMOs wait for the head of the reorder buffer (ROB). The LQ also holds the LR reservation, runs each AMO's
 read-modify-write, and reports loads to the DMA coherence logic.
 
 An entry's life: allocate at dispatch, receive its address, check the SQ,
@@ -375,7 +374,8 @@ record an observation for DMA coherence, which can make the load replay.
 | Tier | Addresses | Response | In flight |
 |------|-----------|----------|-----------|
 | Normal outside the DDR cache | Configured PMA region (FROST low BRAM) | Optional L0 hit, otherwise variable AXI R latency | One external read until response consumed |
-| Device | Configured PMA device regions and Svpbmt NC/IO loads over low BRAM or the DDR alias | Variable AXI R latency after head/shield admission | One, and it blocks every other handoff |
+| NC memory | Svpbmt NC over low BRAM or the DDR alias | Uncached AXI R response after ROB-head issue, replayable on interruption | One external read until response consumed |
+| Device | Configured PMA device regions and Svpbmt IO loads over low BRAM or the DDR alias | Variable AXI R latency after head/shield admission | One, and it blocks every other handoff |
 | Cached (DDR) | `CACHED_BASE`, `CACHED_SIZE_BYTES` | Variable: an L1D hit after a few cycles, a miss after a fill round trip | Up to eight (`riscv_pkg::CachedLoadSlots`), answered in any order |
 
 Every response uses an aligned 64-bit container. Optional Normal read-cache
@@ -383,13 +383,14 @@ fills return a full dword; strict uncached and Device responses guarantee
 only their requested bytes (see the
 [memory map](../../../../README.md#memory-map) and the
 [data-tier bus contract](../../../../README.md#data-tier-bus-contract)).
-Uncached Normal and device loads share one in-flight tracker (`mem_outstanding` and
+Uncached Normal, NC and device loads share one in-flight tracker (`mem_outstanding` and
 the `fast_*` registers); each cached load holds a `cs_*` slot whose id travels
 with the request (`o_mem_read_id`) and the response (`i_mem_read_is_cached`,
 `i_mem_read_id`). The coherent L1D also receives the request kind, size and
 ROB tag. The kind distinguishes ordinary loads, LRs and AMOs. The fourth
-encoding, `LqReadDevice`, tells the router to protect an uncached load and
-never reaches L1D as a valid cached request. A launch
+encoding, `LqReadDevice`, tells the router to protect a PBMT=IO load. The
+walker redirects IO over DDR to its uncached alias or faults. A simulation
+check in `cpu_ooo` rejects this kind on a valid L1D read. A launch
 copies the load's attributes into its tracker or slot, so the response
 path does not read the entry's fields. While every slot is busy, or for a
 cycle after the router held a cached response behind a fast one
@@ -418,11 +419,19 @@ response mux, so a cached response in the flush cycle cannot hide it.
 Device reads can have side effects (clear-on-read registers, FIFO pops), so a
 device load runs exactly once and leaves the LQ only at the ROB head.
 This rule applies to physical devices and to Svpbmt IO pages over RAM.
-The DMMU classifies NC and IO together, so NC loads get the same protection.
-The LQ sends this classification from `sq_check_is_mmio_q` as
-`LqReadDevice`. The router holds the kind with the address even if the
-live port changes. Only a physical device address generates peripheral
-read strobes. Ordinary low-BRAM and cached loads retain their live path.
+The DMMU marks both NC and IO as MMIO for head-only issue, cache bypass
+and store-forwarding exclusion. It also sends the winning leaf's IO bit
+alongside the address. The LQ captures it per entry and forwards it with
+the same address update or stored entry into `sq_check_pbmt_io_q`. This
+bit only selects the read kind, leaving the cache hit path unchanged.
+
+The router recognizes physical devices by address and PBMT=IO by
+`LqReadDevice`. It holds the kind with the address even if the live port
+changes. Only physical device addresses generate peripheral read strobes.
+NC memory reads use the ordinary load kind. They can be accepted live
+without waiting for unrelated committed stores and can replay after an
+interrupt or debug halt. Cached and ordinary low-BRAM loads also retain
+their live path.
 
 A device load may probe the SQ and hand off to the
 [data-memory router](../../cpu_ooo/memory_if/data_mem_request_router.sv)
@@ -879,12 +888,13 @@ entire capacity is one zero block, and
 `lq_stale_slot_probe` is a full-core program that drives two partial flushes
 and ROB-tag reuse against slow, reordered DDR responses.
 
-The `coherent_cpu_faults` test `pbmt_io_interrupt_sweep` counts AXI read
-handshakes while moving an interrupt one cycle at a time across a scalar
-IO load. The queue's formal handoff check requires the device kind exactly
-when the staged MMIO bit is set, with MMIO restricted to the ROB head.
-`bmc` and `bmc_no_prepare_busy` use ABC BMC3 with CaDiCaL. The probe
-launch and core configurations use Glucose for the same 12 frames.
+The `coherent_cpu_faults` interrupt sweeps count AXI read handshakes while
+moving an interrupt one cycle at a time across scalar IO and NC loads.
+They check that IO reads occur once and NC memory reads replay when
+interrupted before retirement. The queue's formal handoff check restricts
+MMIO to the ROB head on both ordinary and probe launches. ABC BMC3 checks
+12 frames with CaDiCaL for the two standard configurations and Glucose
+for the probe and core configurations.
 
 `tomasulo_coherence`, `data_mem_request_router` and the other wrapper and
 router tests check connected handshakes. Simulation assertions check cached-slot

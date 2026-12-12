@@ -25,8 +25,8 @@ hierarchy -top data_mem_request_router
 script free_undefined.ys
 prep -top data_mem_request_router
 select -assert-count 49 t:$check r:FLAVOR=assert %i
-~var_uncached: select -assert-count 11 t:$check r:FLAVOR=cover %i
-var_uncached: select -assert-count 13 t:$check r:FLAVOR=cover %i
+~var_uncached: select -assert-count 13 t:$check r:FLAVOR=cover %i
+var_uncached: select -assert-count 15 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

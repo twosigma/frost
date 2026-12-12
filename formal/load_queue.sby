@@ -22,14 +22,14 @@ bmc_l0_defer queue l0_defer smt_mode
 [options]
 # Each allowance covers at least 2.2 times the task's recorded runtime.
 # The Load queue CI shards budget measured runtimes (formal/README.md).
-bmc: timeout 1800
+bmc: timeout 2520
 bmc_no_prepare_busy: timeout 2520
 bmc_probe_launch: timeout 3000
 bmc_core_config_amo: timeout 720
-bmc_core_config_queue: timeout 1200
+bmc_core_config_queue: timeout 1440
 bmc_age_order: timeout 3000
 bmc_cut: timeout 2700
-bmc_l0_defer: timeout 1800
+bmc_l0_defer: timeout 2400
 cover: timeout 1440
 cover_depth14: timeout 1500
 cover_no_prepare_busy: timeout 1320
@@ -72,8 +72,8 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-# With the device-kind handoff check, Glucose stalls at frame 5 in the
-# two standard configurations. CaDiCaL checks the same 12 frames there.
+# Glucose reaches frame 8 but times out in the default configuration.
+# Keep the same 12 frames with CaDiCaL in the standard configurations.
 bmc_mode:
 ~std_cfg: abc bmc3 -g
 std_cfg: abc bmc3 -c

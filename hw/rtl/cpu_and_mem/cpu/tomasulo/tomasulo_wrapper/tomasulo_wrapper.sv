@@ -4463,6 +4463,7 @@ module tomasulo_wrapper #(
   // Active translation uses the DMMU S2 packet and the tag from a surviving
   // S1 operation or live issue. Packet valid qualifies the registered match.
   riscv_pkg::lq_addr_update_t lq_addr_update_final;
+  logic dmmu_out_pbmt_io;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] dmmu_pre_rob_tag;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] mem_rs_pre_issue_rob_tag_final;
   logic mem_rs_pre_issue_needs_lq_final;
@@ -4526,6 +4527,7 @@ module tomasulo_wrapper #(
       // Address update (from MEM_RS issue; under active translation it is
       // the data MMU's S2 packet: a PA, or the VA with a fault)
       .i_addr_update(lq_addr_update_final),
+      .i_addr_update_pbmt_io(i_translation_active && dmmu_out_pbmt_io),
       .i_vmt(i_vmt),
 
       // The look-ahead tag precedes each valid address-update packet by one
@@ -4905,6 +4907,7 @@ module tomasulo_wrapper #(
       .o_iss_out_rob_tag(dmmu_out_tag),
       .o_iss_out_addr(dmmu_out_addr),
       .o_iss_out_is_mmio(dmmu_out_is_mmio),
+      .o_iss_out_pbmt_io(dmmu_out_pbmt_io),
       .o_iss_out_fault(dmmu_out_fault),
       .o_iss_out_needs_sq(dmmu_out_needs_sq),
       .o_iss_out_is_sc(dmmu_out_is_sc),

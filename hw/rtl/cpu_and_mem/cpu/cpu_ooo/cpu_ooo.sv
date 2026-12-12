@@ -3648,6 +3648,24 @@ module cpu_ooo #(
 `else
         $error("cpu_ooo: drained held LQ request remained write-blocked");
 `endif
+      // The walker aliases IO over DDR or faults. Check the resulting L1D
+      // input contract here, where cached enable and kind meet. The scalar
+      // router also accepts IO over RAM without a peripheral read pulse.
+      if (o_data_mem_cached_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: device read kind reached the cached L1D port");
+`else
+        $error("cpu_ooo: device read kind reached the cached L1D port");
+`endif
+      if (router_data_mem_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice &&
+          !device_read_shield_q)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`else
+        $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`endif
       // Device-read interrupt shield (trap_unit.i_device_read_at_head or
       // vec_head_shield for head-executed vector device reads): a device read
       // must never happen before a shield is up.

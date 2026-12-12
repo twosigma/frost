@@ -885,12 +885,12 @@ def _pbmt_load_program(s: System, pbmt: int, frame: int, *, sweep: bool) -> int:
     return load_pc
 
 
-async def _io_interrupt_trial(
-    dut: Any, frame: int, register: int, fire: int | None
+async def _pbmt_interrupt_trial(
+    dut: Any, pbmt: int, frame: int, register: int, fire: int | None
 ) -> tuple[list[int], int, int, int]:
     """Return AR cycles, retirement cycle, resume offset and result byte."""
     s = System(dut)
-    load_pc = _pbmt_load_program(s, 2, frame, sweep=True)
+    load_pc = _pbmt_load_program(s, pbmt, frame, sweep=True)
     s.memory[register] = 0xA5
     await s.reset()
     commits: list[int] = []
@@ -935,9 +935,8 @@ async def _io_interrupt_trial(
     return reads, commits[0], resume, s.effects[2][2]
 
 
-@cocotb.test()
-async def pbmt_io_interrupt_sweep(dut: Any) -> None:
-    """Sweep MSIP through a PBMT=IO load and count external AXI read accepts."""
+async def _pbmt_interrupt_sweep(dut: Any, pbmt: int) -> None:
+    name = "IO" if pbmt == 2 else "NC"
     failures = []
     for frame, register in (
         (0x40000000, 0x40000004),  # Physical device control
@@ -946,19 +945,25 @@ async def pbmt_io_interrupt_sweep(dut: Any) -> None:
     ):
         # Calibrate against the actual load, including the walk and AXI stalls.
         # Start early enough to interrupt before the router can accept it.
-        accepts, retire, _, _ = await _io_interrupt_trial(dut, frame, register, None)
+        accepts, retire, _, _ = await _pbmt_interrupt_trial(dut, pbmt, frame, register, None)
         dut._log.info(
-            "PBMT_IO reg=%#x baseline AR=%d commit=%d", register, accepts[0], retire
+            "PBMT_%s reg=%#x baseline AR=%d commit=%d", name, register, accepts[0], retire
         )
+        # PMA devices are protected even with PBMT=NC. For NC memory the
+        # unshielded path in this system accepts a read for MSIP as early
+        # as seven cycles before AR. Entry can still preempt retirement
+        # through the penultimate cycle before the baseline commit.
+        replayable = pbmt == 1 and frame != 0x40000000
         seen_before = seen_after = False
         for fire in range(accepts[0] - 20, retire + 5):
-            reads, commit, resume, result = await _io_interrupt_trial(
-                dut, frame, register, fire
+            reads, commit, resume, result = await _pbmt_interrupt_trial(
+                dut, pbmt, frame, register, fire
             )
             seen_before |= resume == 0
             seen_after |= resume == 4
             dut._log.info(
-                "PBMT_IO reg=%#x irq=%d reads=%s commit=%d mepc-load=%d result=%#x",
+                "PBMT_%s reg=%#x irq=%d reads=%s commit=%d mepc-load=%d result=%#x",
+                name,
                 register,
                 fire,
                 reads,
@@ -966,10 +971,12 @@ async def pbmt_io_interrupt_sweep(dut: Any) -> None:
                 resume,
                 result,
             )
+            replay = replayable and accepts[0] - 7 <= fire < retire - 1
             if (
-                len(reads) != 1
-                or result != 0xA5
-                or (fire >= accepts[0] and resume == 0)
+                len(reads) != (2 if replay else 1)
+                or result != (0x5A if replay else 0xA5)
+                or (replay and (resume != 0 or reads[0] != accepts[0]))
+                or (not replay and fire >= accepts[0] and resume == 0)
             ):
                 failures.append((hex(register), fire, reads, resume, result))
         assert seen_before and seen_after
@@ -977,8 +984,20 @@ async def pbmt_io_interrupt_sweep(dut: Any) -> None:
 
 
 @cocotb.test()
-async def pbmt_alias_load_retires_before_control_entry(dut: Any) -> None:
-    """Delay R for 500 extra cycles and require retirement before IRQ/debug entry."""
+async def pbmt_io_interrupt_sweep(dut: Any) -> None:
+    """Every PBMT=IO load reads exactly once across the MSIP window."""
+    await _pbmt_interrupt_sweep(dut, 2)
+
+
+@cocotb.test()
+async def pbmt_nc_interrupt_sweep(dut: Any) -> None:
+    """Only NC memory replays after MSIP, even when mapped to the same PA as IO."""
+    await _pbmt_interrupt_sweep(dut, 1)
+
+
+@cocotb.test()
+async def pbmt_alias_control_entry(dut: Any) -> None:
+    """Delay R by 500 cycles. IRQ/debug must replay NC and wait for IO retirement."""
     cpu = dut.hart.cpu_inst
     alias = 0xC0000018
     for pbmt in (1, 2):
@@ -1011,11 +1030,16 @@ async def pbmt_alias_load_retires_before_control_entry(dut: Any) -> None:
             retirements: list[int] = []
 
             def observe_entry() -> None:
-                if not retirements:
-                    assert int(cpu.device_read_shield_q.value)
+                if not control_cycles and not retirements:
+                    assert int(cpu.device_read_shield_q.value) == (pbmt == 2)
                 if (
                     int(dut.o_debug_commit_valid.value) & 1
                     and int(dut.o_debug_commit_pc.value) == load_pc
+                ):
+                    retirements.append(s.cycle)
+                if (
+                    int(dut.o_debug_commit_valid.value) & 2
+                    and int(dut.o_debug_commit_2_pc.value) == load_pc
                 ):
                     retirements.append(s.cycle)
                 if int(cpu.trap_taken.value):
@@ -1032,9 +1056,12 @@ async def pbmt_alias_load_retires_before_control_entry(dut: Any) -> None:
                     break
             else:
                 raise AssertionError(f"Missing control entry: {pbmt=} {entry=}")
-            assert len(retirements) == 1, retirements
-            assert first_accept < first_reply <= retirements[0] < control_cycles[0]
-            s.before_edge = None
+            if pbmt == 2:
+                assert len(retirements) == 1, retirements
+                assert first_accept < first_reply <= retirements[0] < control_cycles[0]
+            else:
+                assert not retirements
+                assert first_accept < control_cycles[0] < first_reply
             dut.i_interrupts.value = 0
             if entry == "debug":
                 for _ in range(2000):
@@ -1045,16 +1072,17 @@ async def pbmt_alias_load_retires_before_control_entry(dut: Any) -> None:
                     raise AssertionError("Debug entry did not park the CPU")
                 dut.i_dbg_haltreq.value = 0
                 await debug_go(s, 0x1600)
-            assert await s.until_write(0x40000028) == 0x11
+            assert await s.until_write(0x40000028) == (0x11 if pbmt == 2 else 0x22)
+            assert len(retirements) == 1, retirements
             reads = [item for item in s.transactions if item[1:3] == ("read", alias)]
-            assert len(reads) == 1, (pbmt, entry, len(reads), reads[-4:])
+            assert len(reads) == (1 if pbmt == 2 else 2), (pbmt, entry, reads)
             assert all(size == 3 and cache == 0 for _, _, _, size, cache, _ in reads)
             effects = {address: value for _, address, value in s.effects}
             if entry == "irq":
                 assert effects[0x40000010] == (1 << 63) | 3
-                assert effects[0x40000018] == load_pc + 4
+                assert effects[0x40000018] == (load_pc + 4 if pbmt == 2 else load_pc)
             else:
-                assert effects[0x40000030] == load_pc + 4
+                assert effects[0x40000030] == (load_pc + 4 if pbmt == 2 else load_pc)
             dut._log.info(
                 "PBMT load pbmt=%d entry=%s reads=%d result=%#x commit=%d trap=%d",
                 pbmt,

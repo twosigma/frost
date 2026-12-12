@@ -60,6 +60,7 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_lq_mem_read_id.value = 0
     dut.i_lq_mem_read_no_merge.value = 0
     dut.i_coherent_read_kind.value = 0
+    dut.i_device_start_hold.value = 0
     dut.i_lq_mem_addr_valid.value = 0
     dut.i_data_mem_rd_data.value = 0
     dut.i_cached_read_data.value = 0

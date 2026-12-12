@@ -229,8 +229,9 @@ non-coherent-DMA remaps with PBMT = NC (`_PAGE_IO_SVPBMT`,
 are uncached by their PMA already, so every MMIO driver behaves as before; an
 NC or IO page over DDR uses the configured uncached alias through the coherent
 DMA port. Loads issue at the ROB head, and alias stores retire after their bus
-response. Once an NC or IO load is accepted, interrupts and debug halts
-wait for it to retire. The [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
+response. Interrupts and debug halts wait for an accepted IO load to
+retire. An interrupted NC memory load can replay on return.
+The [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
 details the ordering for each physical address range.
 A 2 GiB DDR aperture has no
 alias in the current physical map and rejects those DDR mappings, so the VCU118

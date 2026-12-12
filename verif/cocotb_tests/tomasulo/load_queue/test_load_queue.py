@@ -939,6 +939,28 @@ async def test_mmio_load(dut: Any) -> None:
     assert mem_req["en"], "MMIO should issue when at head"
 
 
+@cocotb.test()
+async def test_pbmt_read_kind_follows_entry(dut: Any) -> None:
+    """Keep the older load's NC or IO type across a younger address update."""
+    dut_if, _ = await setup(dut)
+    for older_io in (True, False):
+        await dut_if.reset_dut()
+        dut_if.drive_rob_head_tag(3)
+        for tag, addr, io in ((5, 0x104, older_io), (6, 0x108, not older_io)):
+            dut_if.drive_alloc(tag)
+            await dut_if.step()
+            dut_if.clear_alloc()
+            dut_if.drive_addr_update(tag, addr, is_mmio=True, pbmt_io=io)
+            await dut_if.step()
+            dut_if.clear_addr_update()
+        dut_if.drive_rob_head_tag(5)
+        dut_if.drive_sq_all_older_known(True)
+        dut_if.drive_sq_forward(match=False, can_forward=False)
+        request = await wait_for_mem_request(dut_if)
+        assert request["en"] and request["addr"] == 0x104
+        assert int(dut.o_coherent_read_kind.value) == (3 if older_io else 0)
+
+
 # ============================================================================
 # The router's pending bit serializes MMIO handoffs
 # ============================================================================
