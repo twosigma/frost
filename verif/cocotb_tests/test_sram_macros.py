@@ -577,6 +577,36 @@ async def _tdp_bram_dc_byte_en(dut: Any) -> None:
             f"port {port}: {expected[port].checked} reads checked"
         )
 
+    # Fill the same offset in every bank before reading any of them through
+    # the other port. In particular, 0x3fff8 must not alias 0x1fff8. Keep
+    # the unused read port at zero and drain writes through the falling edge.
+    for writer, reader in (("a", "b"), ("b", "a")):
+        write_clk = getattr(dut, f"i_port_{writer}_clk")
+        read_clk = getattr(dut, f"i_port_{reader}_clk")
+        read_addr = getattr(dut, f"i_port_{reader}_byte_address")
+        write_mask = getattr(dut, f"i_port_{writer}_byte_write_enable")
+        read_addr.value = 0
+        getattr(dut, f"i_port_{reader}_byte_write_enable").value = 0
+        words = {
+            (row + 1) * tile_depth * lanes - lanes: (ord(writer) << 32) | row
+            for row in range(len(tiles))
+        }
+        for byte_address, value in words.items():
+            getattr(dut, f"i_port_{writer}_byte_address").value = byte_address
+            getattr(dut, f"i_port_{writer}_write_data").value = value
+            write_mask.value = (1 << lanes) - 1
+            await _start_cycle(write_clk)
+        write_mask.value = 0
+        await _start_cycle(write_clk)
+        for byte_address, value in words.items():
+            read_addr.value = byte_address
+            await _start_cycle(read_clk)
+            await _sample_point(CLOCK_PERIOD_NS * (4 if reader == "a" else 1))
+            got = int(getattr(dut, f"o_port_{reader}_read_data").value)
+            assert got == value, (
+                f"port {reader} read {got:#x} at {byte_address:#x}, expected {value:#x}"
+            )
+
 
 BENCHES = {
     "sdp_ram_byte_en": _sdp_ram_byte_en,

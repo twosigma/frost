@@ -105,6 +105,10 @@ STAGE_TIMING = (
 # The databases that `paths` reads, by stage, and the stage's name in its
 # report.
 PATH_DATABASES = {
+    "floorplan": (
+        STAGE_DATABASES["floorplan"],
+        "floorplanning (ideal clocks, no wire parasitics)",
+    ),
     "place": (STAGE_DATABASES["place"], "detailed placement"),
     "cts": (STAGE_DATABASES["cts"], "clock tree synthesis"),
     "grt": (STAGE_DATABASES["grt"], "global routing"),
@@ -726,12 +730,17 @@ def host_ram(proc: Path = PROC_DIRECTORY) -> int:
     return fields["MemTotal"]
 
 
+def _sdc_period(variable: str) -> float:
+    """Read a literal clock period in ns from the design SDC."""
+    match = re.search(rf"^set {variable} (\S+)$", SDC_PATH.read_text(), re.M)
+    if match is None:
+        raise RuntimeError(f"{SDC_PATH} sets no default {variable}")
+    return float(match[1])
+
+
 def default_clock_period() -> float:
     """Return the core clock period in ns that asic/constraint.sdc sets by default."""
-    match = re.search(r"^set clk_period (\S+)$", SDC_PATH.read_text(), re.M)
-    if match is None:
-        raise RuntimeError(f"{SDC_PATH} sets no default clk_period")
-    return float(match[1])
+    return _sdc_period("clk_period")
 
 
 def _literal_periods(sdc: str) -> dict[str, float]:
@@ -951,9 +960,9 @@ def fifo_clock_error(core: float) -> str | None:
     read after just 2.5 read cycles. The SoC reads RX and writes TX,
     regardless of whether the CPU has its own clock.
     """
-    mac = _literal_periods(SDC_PATH.read_text())
-    minimum = mac["nic_rx_clk"] / 5
-    maximum = mac["nic_tx_clk"] * 5
+    mac = _sdc_period("mac_period")
+    minimum = mac / 5
+    maximum = mac * 5
     if core <= minimum:
         return f"RX FIFO requires core_clk above {minimum:g} ns (one fifth of nic_rx_clk's period)."
     if core >= maximum:

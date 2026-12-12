@@ -4978,8 +4978,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-DFROST_WIDE_DDR_TEST",
         ),
     ),
-    # The RAM wrappers built from the ASIC flow's SRAM macros, each with the
-    # parameters of one of the design's memories.
+    # The ASIC memory shapes and the legacy 256 x 36 wrapper case.
     **{
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.test_sram_macros",

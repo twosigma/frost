@@ -92,17 +92,22 @@ setattr -set fsm_encoding {"none"} *eth10g_mac_rx*/w:state
 setattr -mod -set keep_hierarchy 1 *coherence_home_engine
 
 # The cached fetch provider stores a 256-bit L1I response in eight word
-# banks. Yosys sees one 512 x 32 memory. Shrinking it to one row in
-# ORFS would drop consumers of bits 255:32 and three tiles per L1I way.
-# Map this array to flops first. Simplify the bank addresses and write
-# enables before expanding the eight ports, then trim unreachable muxes.
+# banks. Reducing the word address to one row removes consumers of bits
+# 255:32 and three tiles per L1I way. Preserve all eight words and their
+# sidebands, and the independent lengths of packets queued in the RX MAC.
+# Simplify addresses and enables before mapping the arrays to flops.
 select -set frost_fetch */c:cached_fetch %M
-select -assert-count 1 @frost_fetch */m:direct_data_q %i
-yosys proc @frost_fetch
-opt -full @frost_fetch
-wreduce @frost_fetch
-opt -full @frost_fetch
-memory_map @frost_fetch */m:direct_data_q %i
-select -assert-none @frost_fetch */m:direct_data_q %i
-opt -full @frost_fetch
+select -set frost_rx *eth10g_mac_rx*
+select -assert-count 2 @frost_fetch */m:direct_data_q */m:direct_sb_q %u %i
+select -assert-count 1 @frost_rx */m:packet_length %i
+yosys proc @frost_fetch @frost_rx
+opt -full @frost_fetch @frost_rx
+wreduce @frost_fetch @frost_rx
+opt -full @frost_fetch @frost_rx
+memory_map @frost_fetch */m:direct_data_q */m:direct_sb_q %u %i
+memory_map @frost_rx */m:packet_length %i
+select -assert-none @frost_fetch */m:direct_data_q */m:direct_sb_q %u %i
+select -assert-none @frost_rx */m:packet_length %i
+opt -full @frost_fetch @frost_rx
 select -unset frost_fetch
+select -unset frost_rx
