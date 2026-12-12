@@ -125,7 +125,7 @@ async def setup(dut: Any) -> CsrPathChecker:
 
 
 @cocotb.test()
-async def test_csrrev_l1_profiling_misa_x(dut: Any) -> None:
+async def test_profiling_sets_misa_x(dut: Any) -> None:
     """A nonzero misa must advertise the custom profiling extension."""
     s = await setup(dut)
     await s.access(MPERF_SEL, 5, op=5)  # csrwi mperfsel, 5

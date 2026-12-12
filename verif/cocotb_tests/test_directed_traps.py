@@ -1010,7 +1010,7 @@ async def _timer_wfi(dut: Any, *, mie: bool) -> WfiBench:
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
-async def test_csrrev_l2_consecutive_wfi(dut: Any) -> None:
+async def test_second_wfi_after_wake_keeps_its_pc(dut: Any) -> None:
     """A timer waking the first WFI must save the second WFI's PC and count one."""
     bench = await _timer_wfi(dut, mie=True)
     await bench.feed(bench.wfi)
@@ -1051,7 +1051,7 @@ async def test_csrrev_l2_consecutive_wfi(dut: Any) -> None:
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
-async def test_csrrev_l3_wfi_branch_recovery(dut: Any) -> None:
+async def test_wfi_wake_survives_branch_recovery(dut: Any) -> None:
     """A single MTIP sample must wake WFI even if a younger BEQ recovers."""
     from encoders.op_tables import BRANCHES
 
@@ -1093,7 +1093,7 @@ async def test_csrrev_l3_wfi_branch_recovery(dut: Any) -> None:
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
-async def test_csr2status_l1_mideleg_lr_mret(dut: Any) -> None:
+async def test_mideleg_clear_traps_before_lr(dut: Any) -> None:
     """Clearing mideleg.SSI must trap to M before the following LR.D."""
     from encoders.instruction_encode import CSRAddress
     from encoders.op_tables import CSRS, JUMPS
@@ -1157,7 +1157,7 @@ async def test_csr2status_l1_mideleg_lr_mret(dut: Any) -> None:
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
-async def test_csr2status_l2_withdrawn_mtip(dut: Any) -> None:
+async def test_withdrawn_mtip_keeps_m_ahead_of_s(dut: Any) -> None:
     """Dropping MTIP after MRET must leave M-target SEI ahead of delegated SSI."""
     from encoders.instruction_encode import CSRAddress
 
@@ -1198,8 +1198,11 @@ async def test_csr2status_l2_withdrawn_mtip(dut: Any) -> None:
     dut.i_interrupts_reg.value = 0
     await RisingEdge(bench.clk)
     assert csr.mip.value == 0x202 and trap.seip_m_enabled.value
+    sampled = (
+        f"{int(trap.m_sources_q.value):#x}" if hasattr(trap, "m_sources_q") else "n/a"
+    )
     cocotb.log.info(
-        f"mip=0x282->0x202 sampled={int(trap.m_sources_q.value):#x} "
+        f"mip=0x282->0x202 sampled={sampled} "
         f"live={int(trap.m_int_sel.value):#x} eligible={trap.m_int_eligible.value} "
         f"save_m={trap.o_trap_save_m.value} save_s={trap.o_trap_save_s.value} "
         f"target={int(trap.o_trap_target.value):#x}"

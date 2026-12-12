@@ -529,15 +529,56 @@ module trap_unit #(
                       ({XLEN{sel[6]}} & riscv_pkg::IntLocalCounterOverflow);
   endfunction
 
+  // Register both the winner and its replacement. A single withdrawal
+  // then selects between two registered causes and offsets at the take.
+  // Like the source masks, these data flops are qualified by pending.
+  typedef struct packed {
+    logic [6:0] sel;
+    logic [XLEN-1:0] cause;
+    logic [5:0] offset;
+  } interrupt_pick_t;
+
+  function automatic interrupt_pick_t pick_interrupt(input logic [6:0] sources);
+    logic [6:0] sel;
+    logic [XLEN-1:0] cause;
+    sel = first_source(sources);
+    cause = interrupt_cause(sel);
+    pick_interrupt = {sel, cause, cause[3:0], 2'b00};
+  endfunction
+
+  interrupt_pick_t m_first, s_first, m_first_q, s_first_q, m_second_q, s_second_q;
+  assign m_first = pick_interrupt(m_sources);
+  assign s_first = pick_interrupt({s_sources, 3'b000});
+  always_ff @(posedge i_clk) begin
+    m_first_q  <= m_first;
+    s_first_q  <= s_first;
+    m_second_q <= pick_interrupt(m_sources & ~m_first.sel);
+    s_second_q <= pick_interrupt({s_sources, 3'b000} & ~s_first.sel);
+  end
+
+  // Either pick can withdraw on the armed edge. Test both in parallel.
+  // If both disappear, the first two positions in priority order cannot
+  // survive. Check the remaining positions without waiting to re-arm.
+  logic m_first_live, s_first_live, m_second_live, s_second_live;
+  assign m_first_live  = |(m_sources & m_first_q.sel);
+  assign s_first_live  = |(s_sources & s_first_q.sel[6:3]);
+  assign m_second_live = |(m_sources & m_second_q.sel);
+  assign s_second_live = |(s_sources & s_second_q.sel[6:3]);
+  logic [6:0] m_rest_sel, s_rest_sel;
+  assign m_rest_sel = first_source({m_candidates[6:2], 2'b00});
+  assign s_rest_sel = first_source({s_candidates[3:2], 5'b00000});
+
   logic [6:0] m_int_sel, s_int_sel;
   logic [XLEN-1:0] m_int_cause, s_int_cause;
-  logic [5:0] m_vectored_offset, s_vectored_offset;
-  assign m_int_sel = first_source(m_candidates);
-  assign s_int_sel = first_source({s_candidates, 3'b000});
-  assign m_int_cause = interrupt_cause(m_int_sel);
-  assign s_int_cause = interrupt_cause(s_int_sel);
-  assign m_vectored_offset = {m_int_cause[3:0], 2'b00};
-  assign s_vectored_offset = {s_int_cause[3:0], 2'b00};
+  logic [XLEN-1:0] m_rest_cause, s_rest_cause;
+  assign m_rest_cause = interrupt_cause(m_rest_sel);
+  assign s_rest_cause = interrupt_cause(s_rest_sel);
+  assign m_int_sel = m_first_live ? m_first_q.sel : m_second_live ? m_second_q.sel : m_rest_sel;
+  assign s_int_sel = s_first_live ? s_first_q.sel : s_second_live ? s_second_q.sel : s_rest_sel;
+  assign m_int_cause = m_first_live ? m_first_q.cause :
+                       m_second_live ? m_second_q.cause : m_rest_cause;
+  assign s_int_cause = s_first_live ? s_first_q.cause :
+                       s_second_live ? s_second_q.cause : s_rest_cause;
 
   logic m_latched_source_enabled, s_latched_source_enabled;
   assign m_latched_source_enabled = |m_candidates;
@@ -574,10 +615,11 @@ module trap_unit #(
 
   // Takes require an unstalled pipeline and drained committed stores.
   // WFI stall does not count. AMO and device-read shields defer interrupts.
-  // A live M source also blocks S while M is still sampling or arming.
-  // Both take paths already exclude the re-entry and xRET inhibit windows.
+  // A pending, locally enabled M source blocks S even before M arms.
+  // S eligibility already implies global M enable (below M, no debug
+  // mask). Only the live local reduction is needed on the S take path.
   logic m_preempts_s;
-  assign m_preempts_s = (|m_sources) && m_int_globally_enabled;
+  assign m_preempts_s = |m_sources;
   logic m_int_take_ready, s_int_take_ready;
   assign m_int_take_ready = m_int_eligible && m_take_armed_q &&
       !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
@@ -730,13 +772,22 @@ module trap_unit #(
   // Trap target: xtvec for trap entry, xepc for xRET.
   // xtvec MODE (bits [1:0]): 0 = Direct (all traps go to BASE)
   //                          1 = Vectored (interrupts go to BASE + 4*cause)
-  // Only bits 5:2 need the revalidated cause. Compute the possible carry
-  // into bit 6 in parallel with the upper increment to keep the late
-  // selection off the full-width carry chain.
-  function automatic logic [XLEN-1:0] vector_target(input logic [XLEN-1:0] tvec,
-                                                    input logic [5:0] offset);
-    logic [4:0] low;
-    low = {1'b0, tvec[5:2]} + {1'b0, offset[5:2]};
+  // Add both registered offsets before the live selection. For multiple
+  // withdrawals compute each remaining constant increment in parallel too.
+  // Only the low four word bits and carry depend on the selected source.
+  function automatic logic [XLEN-1:0] vector_target(
+      input logic [XLEN-1:0] tvec, input logic [5:0] first_offset, input logic [5:0] second_offset,
+      input logic first_live, input logic second_live, input logic [6:0] rest_sel);
+    logic [4:0] base, low, rest;
+    logic [XLEN-1:0] cause;
+    base = {1'b0, tvec[5:2]};
+    rest = '0;
+    for (int i = 2; i < 7; i++) begin
+      cause = interrupt_cause(7'd1 << i);
+      rest |= {5{rest_sel[i]}} & (base + {1'b0, cause[3:0]});
+    end
+    low = first_live ? base + {1'b0, first_offset[5:2]} :
+          second_live ? base + {1'b0, second_offset[5:2]} : rest;
     vector_target = {low[4] ? tvec[XLEN-1:6] + 1'b1 : tvec[XLEN-1:6], low[3:0], 2'b00};
   endfunction
   logic [XLEN-1:0] trap_target_selected;
@@ -770,13 +821,15 @@ module trap_unit #(
       o_trap_entry_target = XLEN'(riscv_pkg::DebugParkAddr);
     end else if (target_to_s) begin
       if (i_stvec[1:0] == 2'b01 && interrupt_wins) begin
-        o_trap_entry_target = vector_target(i_stvec, s_vectored_offset);
+        o_trap_entry_target = vector_target(i_stvec, s_first_q.offset, s_second_q.offset,
+                                            s_first_live, s_second_live, s_rest_sel);
       end else begin
         o_trap_entry_target = {i_stvec[XLEN-1:2], 2'b00};
       end
     end else begin
       if (i_mtvec[1:0] == 2'b01 && interrupt_wins) begin
-        o_trap_entry_target = vector_target(i_mtvec, m_vectored_offset);
+        o_trap_entry_target = vector_target(i_mtvec, m_first_q.offset, m_second_q.offset,
+                                            m_first_live, m_second_live, m_rest_sel);
       end else begin
         o_trap_entry_target = {i_mtvec[XLEN-1:2], 2'b00};
       end
@@ -957,12 +1010,12 @@ module trap_unit #(
       if (o_trap_taken && !d_int_take_ready && m_int_take_ready) begin
         p_m_int_enters_mtvec :
         assert (o_trap_entry_target == {i_mtvec[XLEN-1:2], 2'b00} +
-                (i_mtvec[1:0] == 2'b01 ? {{(XLEN - 6) {1'b0}}, m_vectored_offset} : '0));
+                (i_mtvec[1:0] == 2'b01 ? {{(XLEN - 6) {1'b0}}, m_int_cause[3:0], 2'b00} : '0));
       end
       if (o_trap_taken && !d_int_take_ready && !m_int_take_ready && s_int_take_ready) begin
         p_s_int_enters_stvec :
         assert (o_trap_entry_target == {i_stvec[XLEN-1:2], 2'b00} +
-                (i_stvec[1:0] == 2'b01 ? {{(XLEN - 6) {1'b0}}, s_vectored_offset} : '0));
+                (i_stvec[1:0] == 2'b01 ? {{(XLEN - 6) {1'b0}}, s_int_cause[3:0], 2'b00} : '0));
       end
       p_trap_dret_mutex : assert (!(o_trap_taken && o_dret_taken));
       p_dret_mret_mutex : assert (!(o_dret_taken && (o_mret_taken || o_sret_taken)));
@@ -1066,6 +1119,20 @@ module trap_unit #(
     end
 
     if (f_past_valid && !i_rst && $past(!i_rst)) begin
+      // Check the registered data against the sampled masks independently
+      // of whether the corresponding sources survive until the take.
+      p_m_registered_picks :
+      assert (m_first_q == pick_interrupt(
+          m_sources_q
+      ) && m_second_q == pick_interrupt(
+          m_sources_q & ~m_first_q.sel
+      ));
+      p_s_registered_picks :
+      assert (s_first_q == pick_interrupt(
+          {s_sources_q, 3'b000}
+      ) && s_second_q == pick_interrupt(
+          {s_sources_q, 3'b000} & ~s_first_q.sel
+      ));
       // M-class priority: MEI > MSI > MTI > (undelegated) SEI > SSI > STI > LCOFI.
       if ($past(meip_enabled)) begin
         p_meip_priority : assert (f_m_sample_cause == riscv_pkg::IntMachineExternal);

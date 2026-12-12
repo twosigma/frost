@@ -946,11 +946,13 @@ including exact major-interrupt selection in `mtopi` and `stopi`, read-only
 zero major priorities and `mvien`, and `mvip` aliases of software pending
 bits. The Sscofpmf local counter-overflow interrupt (13) has the lowest
 default priority in both; `mvip` bit 13 reads zero because `mvien` bit 13
-does. The trap unit samples all locally enabled sources for each target.
-It rechecks pending, enable and delegation on each source before choosing
-the highest-priority surviving cause and its vector. If an external level
-falls while a timer stays pending, the timer remains eligible. A live
-M-target interrupt also blocks S delivery while M arms.
+does. The trap unit samples all locally enabled sources for each target
+and registers the causes and vector offsets of the two highest-priority
+sources. At entry it rechecks pending, enable and delegation. If the
+first source withdraws, the second can enter on the same cycle. If both
+withdraw, the highest-priority surviving source still wins that cycle.
+A pending, locally enabled M-target interrupt blocks S delivery whenever
+M interrupts are globally enabled, whether or not M has armed.
 
 The cycle after a CSR write refreshes that sample before any M or S
 interrupt can enter. If a source is pending, dispatch waits for the sample.

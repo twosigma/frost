@@ -336,6 +336,43 @@ async def test_withdrawn_seip_preserves_stip(dut: Any, contender: str) -> None:
 
 
 @cocotb.test()
+async def test_vectored_entry_after_simultaneous_withdrawals(dut: Any) -> None:
+    """Withdraw every higher priority level together on the first armed edge."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for supervisor in (False, True):
+        priority = (9, 1, 5, 13) if supervisor else (11, 3, 7, 9, 1, 5, 13)
+        # Every offset carries out of the low four word-address bits.
+        base = 0x5FFC if supervisor else 0x1FFC
+        for rank, cause in enumerate(priority):
+            await _reset(dut)
+            dut.i_priv.value = PRIV_U
+            dut.i_mie.value = sum(1 << bit for bit in priority)
+            dut.i_mideleg_s.value = 0b111 if supervisor else 0
+            dut.i_mideleg_lcof.value = int(supervisor)
+            dut.i_mtvec.value = 0x1FFD
+            dut.i_stvec.value = 0x5FFD
+            dut.i_interrupts.value = 0 if supervisor else 0b111
+            dut.i_s_pending.value = 0b111
+            dut.i_lcof_pending.value = 1
+            for _ in range(2):
+                await FallingEdge(dut.i_clk)
+                assert not dut.o_trap_taken.value and dut.o_trap_drain_wait.value
+                await RisingEdge(dut.i_clk)
+
+            live = priority[rank:]
+            # Packed inputs are {MEI, MTI, MSI} and {SEI, STI, SSI}.
+            dut.i_interrupts.value = (11 in live) * 4 + (7 in live) * 2 + (3 in live)
+            dut.i_s_pending.value = (9 in live) * 4 + (5 in live) * 2 + (1 in live)
+            await FallingEdge(dut.i_clk)
+            assert dut.o_trap_taken.value, live
+            assert int(dut.o_trap_to_s.value) == supervisor
+            assert int(dut.o_trap_cause.value) == (1 << 63) | cause
+            assert int(dut.o_trap_entry_target.value) == base + 4 * cause
+            assert int(dut.o_trap_target.value) == base + 4 * cause
+            await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
 async def test_device_read_shield_defers_interrupt_until_released(dut: Any) -> None:
     """A device read at the ROB head defers an interrupt until the shield drops.
 

@@ -305,7 +305,7 @@ class TimerWordReplacementError(AssertionError):
 
 @cocotb.test()
 @cocotb.xfail(
-    reason="IRQREV 1. Narrow stores replace a timer word",
+    reason="Narrow stores replace a timer word",
     raises=TimerWordReplacementError,
 )
 @cocotb.parametrize(timer=["mtimecmp", "mtime"], size=[0, 1])

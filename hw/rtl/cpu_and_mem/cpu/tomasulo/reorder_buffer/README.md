@@ -368,8 +368,11 @@ WFI waits for any pending interrupt, even with global interrupts masked.
 If retirement is blocked, the serializer remembers the wake across holds
 and younger branch recovery. Retirement consumes the wake and a full
 flush discards it. For an interrupt or halt that takes over a waiting
-WFI, cpu_ooo saves PC+4 and counts one retirement. A second WFI reaching
-the head during the interrupt hold cannot advance that PC or count.
+WFI, cpu_ooo saves PC+4 and counts one retirement. By design, a WFI
+behind a retiring store still seeds the resume PC with PC+4 while the
+store drains and counts as retired on entry. A second WFI exposed by
+the retirement of a waking WFI cannot advance that PC or count during
+the same interrupt hold.
 
 An exception at the head raises `o_trap_pending` with `o_trap_pc`,
 `o_trap_cause`, and `o_trap_value`, and waits in TRAP_WAIT until the trap's

@@ -55,6 +55,9 @@ the first armed cycle must deliver MTI ahead of delegated SSIP. Both M
 and S tests withdraw the external interrupt while a timer and a head
 exception compete, and with the timer alone. They check the interrupt PC
 and cause on that cycle and guard against reopening commit before entry.
+The vectored-entry test withdraws all higher-priority sources together
+for each M and S cause. It checks both redirect targets with a carry
+from the low four bits of the word address.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
