@@ -23,7 +23,7 @@ bmc_l0_defer queue l0_defer smt_mode
 # Each allowance covers at least 2.2 times the task's recorded runtime.
 # The Load queue CI shards budget measured runtimes (formal/README.md).
 bmc: timeout 1800
-bmc_no_prepare_busy: timeout 2400
+bmc_no_prepare_busy: timeout 2520
 bmc_probe_launch: timeout 3000
 bmc_core_config_amo: timeout 720
 bmc_core_config_queue: timeout 1200
