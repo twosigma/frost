@@ -701,7 +701,8 @@ loads or holds without a reset or bubble clear. The PD bench checks held
 payload across stalled reset, and ID checks that poisoned fault and illegal
 status on a bubble produces no fault or real instruction. The composed
 transition proof in `formal/check_pd_payload_equivalence.py` checks both
-scalar and vector decode, including valid payload and qualification mutations.
+scalar and vector decode. Its negative controls include payload and validity
+errors, an unqualified output and a missing ITTAGE call push.
 
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
@@ -3019,7 +3020,10 @@ See the [formal guide](../formal/README.md) for the targets, what each one
 proves, and its assumptions. The `tage_predictor_twin` and `ittage_predictor_twin`
 targets compare every prediction and RAM port with the original predictors.
 The `pd_history_twin` target compares PD and history together across the register
-boundary, including both decode packets and all training outputs.
+boundary, including both decode packets and all training outputs. When
+ITTAGE overrides a fast-taken call, the original PD omits the stack push.
+The twin uses the reference packet to check that the corrected PD pushes
+the address just past the call.
 The `backing_btb_twin` target covers held and shifted reads and all five RAM interfaces.
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore

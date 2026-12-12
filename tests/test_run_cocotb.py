@@ -6634,7 +6634,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Standalone CPU boot, cached/narrow traffic, fences, cross-page FENCE.I, "
-            "return prediction after ITTAGE overrides, errors, and inactive coherence"
+            "RAS state after ITTAGE call and jump overrides, errors, and inactive coherence"
         ),
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
@@ -7380,8 +7380,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, illegal flags, and redirects for native "
-        "and compressed code",
+        description="Instruction predecode, illegal flags, redirects and ITTAGE call "
+        "links in both slots for native and compressed code",
     ),
     "id_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.id_stage.test_id_stage",
