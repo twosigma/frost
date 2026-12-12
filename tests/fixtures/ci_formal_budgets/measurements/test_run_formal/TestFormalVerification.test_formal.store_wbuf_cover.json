@@ -1,8 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_cover]": {
-    "seconds": 8.003,
-    "source": "local-integrated-l0-buffer",
+    "seconds": 11.266,
+    "source": "local-write-buffer-drain-timing",
     "observations": [
+      {
+        "seconds": 8.003,
+        "source": "local-integrated-l0-buffer"
+      },
       {
         "seconds": 6,
         "source": "local-l0-index-write-buffer"
