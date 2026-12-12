@@ -2248,8 +2248,10 @@ length with SHA-512 groups across two registers and with element groups too
 wide for some legal register groups. The VLEN 512 program is command-line only.
 
 The `vec_unit_offhead_v128`, `vec_unit_offhead_v256` and
-`vec_unit_offhead_v512` benches also check an allocation-faulted crypto
-instruction's head completion. Its CDB result must survive backpressure and
+`vec_unit_offhead_v512` benches check that a move reads its source on the
+first idle cycle after the final arithmetic write, while the old mask still
+names it. They also check an allocation-faulted crypto instruction's head
+completion. Its CDB result must survive backpressure and
 arrive after older queued execution drains. A divide burst creates queue
 pressure: a following arithmetic head waits, while faulted crypto and scalar
 heads do not. The faulted instruction must never enter the VIQ. A load that
