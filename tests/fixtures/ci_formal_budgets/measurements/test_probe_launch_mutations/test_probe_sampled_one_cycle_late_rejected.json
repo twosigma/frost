@@ -1,13 +1,21 @@
 {
   "tests/test_probe_launch_mutations.py::test_probe_sampled_one_cycle_late_rejected": {
-    "seconds": 200.05,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 222.021,
+    "source": "local-store-boundary-2c",
     "memory_peak_bytes": 1873279796,
     "memory_source": "ci-48579603996",
     "observations": [
       {
         "seconds": 128.76,
         "source": "ci-46749865194"
+      },
+      {
+        "seconds": 200.05,
+        "source": "recorded-merged-fetch-cache"
+      },
+      {
+        "seconds": 140.01,
+        "source": "ci-48847619461"
       }
     ]
   }

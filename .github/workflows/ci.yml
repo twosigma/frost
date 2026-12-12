@@ -1906,11 +1906,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 187
             pytest_filter: "test_formal[ptw_bmc] or test_formal[ptw_bmc_wide] or test_formal[ptw_bmc_replace] or test_formal[ptw_bmc_2g] or test_formal[l2tlb_bmc] or test_formal[imsic_prove_harts3] or test_formal[imsic_prove_ids2047_ctl] or test_formal[imsic_prove_ids2047_cases] or test_formal[imsic_cover_ids2047] or test_formal[imsic_bmc] or test_formal[aplic_prove_wide] or test_formal[tlb_bmc] or test_formal[tlb_prove_itlb] or test_formal[aplic_bmc] or test_formal[ptw_cover_wide] or test_formal[ptw_cover_external] or test_formal[ptw_cover_2g] or test_formal[imsic_cover] or test_formal[imsic_prove] or test_formal[dtlb_entry_verdict_cover_256m] or test_formal[ptw_cover] or test_formal[dmmu_bypass_cover] or test_formal[immu_capture_next_bmc_xilinx] or test_formal[ptw_bmc_nopwc] or test_formal[immu_memo_cover] or test_formal[aplic_msi_prove] or test_formal[dmmu_capture_prove] or test_formal[immu_successor_bmc] or test_formal[immu_bare_bmc_64g] or test_formal[immu_bare_bmc_128g] or test_formal[immu_bare_bmc_1g] or test_formal[immu_bare_bmc_xlen32] or test_formal[aplic_prove_three_harts] or test_formal[dmmu_capture_cover] or test_formal[aplic_cover] or test_formal[ptw_pbmt_alias_bmc_1g] or test_formal[aplic_prove_one_hart] or test_formal[immu_memo_prove] or test_formal[immu_memo_bmc] or test_formal[l2tlb_walk_select_prove] or test_formal[ptw_pbmt_alias_bmc_8g] or test_formal[ptw_pbmt_alias_bmc_16g] or test_formal[ptw_pbmt_alias_bmc_32g] or test_formal[ptw_pbmt_alias_bmc_128g]"
-          - shard: Store boundary 2c
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 220
-            pytest_filter: "((coherence_store_boundary and probe and same) or test_probe_launch_mutations)"
           - shard: Store boundary 3b overflow
             workers: 1
             budget_convention: measured
@@ -2066,6 +2061,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 315
             pytest_filter: "vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_"
+          - shard: Store boundary 2c
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 220
+            pytest_filter: "((coherence_store_boundary and probe and same) or test_probe_launch_mutations)"
           - shard: Store boundary heavy 2a
             workers: 1
             budget_convention: measured
