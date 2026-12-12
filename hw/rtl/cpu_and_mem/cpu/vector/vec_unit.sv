@@ -1220,6 +1220,12 @@ module vec_unit #(
     end
   end
 
+  // The registered mask can name the last producer for one cycle after
+  // its final write. With the VIQ, engine and memory unit idle and no
+  // auxiliary destination held, every bit is stale. The commit, push and
+  // descriptor interlocks below still cover a new owner on this edge.
+  wire ov_drained = vec_backend_idle && !(non_grp_busy_q && |non_grp_wr_mask_q);
+
   // Give ROB groups, backend flags and VL changes equal reduction depth.
   // Kept groups of four prevent serial folding into the read control.
   localparam int OvHazardTerms = OvHazardGroups + 8;
@@ -1233,8 +1239,8 @@ module vec_unit #(
   assign ov_hazard_terms[OvHazardGroups+2] = backend_push_d1_q;
   assign ov_hazard_terms[OvHazardGroups+3] = backend_vload_live;
   assign ov_hazard_terms[OvHazardGroups+4] = backend_vload_d1_q;
-  assign ov_hazard_terms[OvHazardGroups+5] = backend_wr_mask_q[ov_vs2];
-  assign ov_hazard_terms[OvHazardGroups+6] = ov_masked && backend_wr_mask_q[0];
+  assign ov_hazard_terms[OvHazardGroups+5] = !ov_drained && backend_wr_mask_q[ov_vs2];
+  assign ov_hazard_terms[OvHazardGroups+6] = !ov_drained && ov_masked && backend_wr_mask_q[0];
   assign ov_hazard_terms[OvHazardGroups+7] = ov_is_mask_red &&
       (i_vcfg_commit_valid || o_vl_trim_valid || i_csr_wb_pending);
   for (genvar g = 0; g < OvHazardJoinGroups; g++) begin : gen_ov_hazard_group
@@ -1845,6 +1851,8 @@ module vec_unit #(
       else $error("vec_unit: multiple engine issue pulses active at once");
       assert (u_engine.fp_idle || (pop == pop_fp_exec && head_from_push == fp_head_from_push))
       else $error("vec_unit: FP conflict query missed a head change with the FP unit busy");
+      assert (!ov_drained || backend_wr_mask_live == '0)
+      else $error("vec_unit: drained scalar-read shortcut hid a live vector writer");
       assert (backend_push_d1_q || backend_vload_d1_q ||
               ((backend_wr_mask_live & ~backend_wr_mask_q) == 32'd0))
       else
