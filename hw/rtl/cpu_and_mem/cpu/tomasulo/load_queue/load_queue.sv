@@ -2196,9 +2196,10 @@ module load_queue #(
     // proved against address_store under COHERENT_LQ_REG_SECTOR_PROOF.
 `ifdef COHERENT_LQ_REG_SECTOR_PROOF
     // Mirror the MEM_RS pre-issue look-ahead, unique ROB-tag, and memory-
-    // response contracts from the standalone load_queue environment
-    // (load_queue.sv:6091-6134) so registered-sector address correspondence
-    // closes inductively without any data-dependent enable flag.
+    // response contracts from the standalone load_queue environment (its
+    // structural constraints, in the formal section below) so registered-
+    // sector address correspondence closes inductively without any
+    // data-dependent enable flag.
     logic [ReorderBufferTagWidth-1:0] f_reg_pre_tag_q;
     logic f_reg_pre_needs_q;
     always_ff @(posedge i_clk) begin
@@ -4562,8 +4563,15 @@ module load_queue #(
 
   // ===========================================================================
   // Range-ordering holds against the vector memory table. NC/IO addresses
-  // can alias a cached PPN, so they wait for every older live entry.
+  // can alias a cached PPN, so they wait for every older live entry. The
+  // address update's sectors use each entry's own size, so the update's
+  // entry index reaches them only through the write enable.
   // ===========================================================================
+  logic [DEPTH*2-1:0] lq_size_flat;
+  for (genvar g_lq_size = 0; g_lq_size < DEPTH; g_lq_size++) begin : gen_lq_size_flat
+    assign lq_size_flat[2*g_lq_size+:2] = 2'(lq_size[g_lq_size]);
+  end
+
   vec_hold_rows #(
       .DEPTH(DEPTH)
   ) u_vec_hold (
@@ -4576,7 +4584,7 @@ module load_queue #(
       .i_upd_valid(lq_addr_update_we),
       .i_upd_idx  (lq_addr_update_idx),
       .i_upd_addr (i_addr_update.address),
-      .i_upd_size (2'(lq_size[lq_addr_update_idx])),
+      .i_size_flat(lq_size_flat),
       .i_vmt      (i_vmt),
       .o_hold_d   (vec_hold_d)
   );
