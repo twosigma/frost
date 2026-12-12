@@ -99,6 +99,7 @@ module coherence_dma_ingress #(
   logic [SlotBits-1:0] head_q, tail_q, free_slot, response_slot_q;
   logic [CountBits-1:0] count_q, queued_q;
   logic [15:0] occupied_q;
+  logic d_stalled_q;
   logic available;
   logic [SLOTS-1:0] grant_match, release_match, c_valid, c_ready;
   logic [SLOTS-1:0][ADDR_WIDTH+17:0] completions;
@@ -153,7 +154,9 @@ module coherence_dma_ingress #(
     assign head_slot[slot] = queue_q[head_q] == SlotBits'(slot);
   end
   assign release_request = i_u_valid && o_u_ready;
-  assign o_d_valid = !i_fatal_stop && queued_q != 0;
+  // The arbiter may already hold the head's packet while D waits for ready.
+  // Stop blocks the next offer, but the current one must survive until ready.
+  assign o_d_valid = queued_q != 0 && (!i_fatal_stop || d_stalled_q);
   assign o_d = demand;
   assign o_g_ready = |grant_match;
   assign o_u_ready = |release_match;
@@ -278,6 +281,7 @@ module coherence_dma_ingress #(
       tail_q <= '0;
       count_q <= '0;
       queued_q <= '0;
+      d_stalled_q <= 1'b0;
       occupied_q <= '0;
       error_q <= '0;
       responded_q <= '0;
@@ -291,6 +295,7 @@ module coherence_dma_ingress #(
         tid_q[slot]   <= '0;
       end
     end else begin
+      d_stalled_q  <= o_d_valid && !i_d_ready;
       o_resp_valid <= pick_valid;
       if (pick_valid) response_slot_q <= pick_slot;
       for (int slot = 0; slot < SLOTS; slot++) begin
@@ -612,7 +617,7 @@ module coherence_dma_ingress #(
       end
     end
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
-      if ($past(o_d_valid && !i_d_ready) && !i_fatal_stop) begin
+      if ($past(o_d_valid && !i_d_ready)) begin
         assert (o_d_valid);
         assert (o_d == $past(o_d));
       end

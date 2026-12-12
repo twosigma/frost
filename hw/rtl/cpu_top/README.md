@@ -58,7 +58,7 @@ Each channel uses one kind of `coherence_link`
 | G, U, WA | home to hart | always taken: the requester or put slot waits for each one |
 | line client D, C; G, U | hart to home; home to hart | credit; always taken, as for the L1D's channels |
 | fatal stop, L2 events | both | always taken |
-| coherent DMA request, response | SoC to cluster memory and back | credit (a request the ingress would refuse is refused before the link), always taken |
+| coherent DMA request, response | SoC to cluster memory and back | credit (enable and address checks precede the link), always taken |
 | memory request, response | home to `cpu_memory_fabric` and back | credit, always taken |
 
 The hart's uncached data and instruction ports are not staged: they reach
@@ -269,6 +269,12 @@ order. Different sectors may complete out of order. A read responds once the hom
 responds after the home's completion release. An ID remains occupied until both its response and that release, so a
 request that reuses an ID right after its response may wait for acceptance. The queue holds payloads through
 backpressure and permits admission while another request executes.
+
+When fatal stop reaches `frost_cluster_memory`, the ingress stops accepting
+requests and starting D offers. An offer already waiting for ready stays
+valid until acceptance or reset. With link stages, the SoC can still spend
+request credits before the link fills. A request waiting in the link or
+the ingress queue can remain there until reset.
 
 CPU reset clears the ingress queue and cancels inbound requests and responses.
 The AXI bridge, mux and both connected masters reset with that ownership.

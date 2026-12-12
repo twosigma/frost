@@ -108,7 +108,6 @@ class Ingress:
 
     async def demand(self, ident: int) -> None:
         """Verify the oldest complete payload, including a stalled presentation."""
-        assert self.get("o_d_valid")
         expected = pack(
             (4, 8 if ident & 1 else 7),
             (9, self.q(ident)),
@@ -122,10 +121,11 @@ class Ingress:
             (256, (1 << (16 * ident)) | ident),
         )
         for _ in range(3):
-            assert self.get("o_d") == expected
+            assert self.get("o_d_valid") and self.get("o_d") == expected
             assert not self.get("o_resp_valid")
             await self.tick()
         await self.set(i_d_ready=1)
+        assert self.get("o_d_valid") and self.get("o_d") == expected
         await self.tick()
         await self.set(i_d_ready=0)
 
@@ -225,6 +225,26 @@ async def all_ids_and_completion_delay(dut: Any) -> None:
             await b.demand(ident)
             await b.grant(ident, error=ident % 3 == 0)
             await b.complete(ident, error=ident % 3 == 0)
+    assert not b.get("o_d_valid")
+
+
+@cocotb.test()
+async def fatal_stop_holds_only_the_stalled_demand(dut: Any) -> None:
+    """Check that only the stalled head can transfer during fatal stop."""
+    b = Ingress(dut)
+    await b.reset()
+    await b.enqueue(15)
+    await b.enqueue(8)
+    assert b.get("o_d_valid") and not b.get("i_d_ready")
+    await b.set(i_fatal_stop=1, i_req_valid=1, i_req_id=2)
+    assert not b.get("o_req_ready")
+    await b.demand(15)
+    await b.set(i_d_ready=1)
+    for _ in range(4):
+        assert not b.get("o_req_ready") and not b.get("o_d_valid")
+        assert not b.get("o_resp_valid")
+        await b.tick()
+    await b.reset()
     assert not b.get("o_d_valid")
 
 

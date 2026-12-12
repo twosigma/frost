@@ -53,8 +53,8 @@ module frost_cluster_memory #(
     input logic i_clk,
     input logic i_rst,
     input logic i_axi_rst,
-    // The tile's sticky fatal indication: the coherent ingress accepts and
-    // presents nothing while it is set.
+    // The tile's sticky fatal indication blocks new DMA requests and new
+    // D offers. A stalled D stays valid until acceptance or reset.
     input logic i_fatal_error,
 
     // Coherent ingress (cpu_top's i_coherent_req_* / o_coherent_resp_*).

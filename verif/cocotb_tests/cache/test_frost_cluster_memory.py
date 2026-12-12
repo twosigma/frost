@@ -414,10 +414,6 @@ class ClusterMemoryBench:
         raise AssertionError("L2 fills did not return to idle")
 
 
-class _HeldDWithdrawnError(Exception):
-    """Fatal stop removes the DMA offer while the fast path still holds it."""
-
-
 class _ResponseDuringStopError(Exception):
     """The coherent ingress presents an owed response during fatal stop."""
 
@@ -593,11 +589,11 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
         assert int(dma.early_due.value if not write else dma.release_due.value) == 1
     held = int(tier.demands.held_ports_q.value)
     assert held == (2 if stop == "held D" else 0)
-    missing = held == 2 and not int(dma.o_d_valid.value)
     if held:
         assert edges["stop"] == edges["selected"] + 1
         assert int(tier.home_d_valid.value) and int(tier.home_d_ready.value)
-        assert int(dma.i_d_ready.value) and not int(slots.live.value)
+        assert int(dma.o_d_valid.value) and int(dma.i_d_ready.value)
+        assert not int(slots.live.value)
         source = unpack(int(dma.o_d.value), d_widths)
         selected = unpack(int(tier.home_d.value), d_widths)
         assert source[:3] == selected[:3] == (op, q, addr)
@@ -614,59 +610,41 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
             int(tier.home_d_ready.value),
             selected[1],
         )
-    # Verilator terminates the whole suite at the held-source assertion.
-    # Replay only these two tests with +clock_held_dma_stop to clock that edge.
-    # Add +verilator+error+limit+3 to observe both state changes after the reports.
-    if not missing or "clock_held_dma_stop" in cocotb.plusargs:
-        await b.tick()
-        if missing:
-            assert edges["home D"] == edges["stop"] and "DMA D" not in edges
-            assert (
-                int(tier.home_accepted.value) and int(tier.home_accepted_q.value) == q
-            )
-            assert int(tier.home_accepted_addr.value) == addr
-            assert int(tier.home_accepted_opcode.value) == op
-            assert not int(tier.home.run.value)
-            assert (
-                int(slots.live.value) == 1 and int(slots.work_identity.value) & 511 == q
-            )
-            assert int(dma.queued_q.value) == 1 and int(dma.phase_q[0].value) == 1
-            assert int(dma.occupied_q.value) == 1 << req_id
-            dut._log.info(
-                "post-stop home live=%#x q=%#x queued=%d phase=%d occupied=%#x",
-                int(slots.live.value),
-                q,
-                int(dma.queued_q.value),
-                int(dma.phase_q[0].value),
-                int(dma.occupied_q.value),
-            )
-        await b.tick(63)
-        if stop == "before request":
-            assert not int(dma.count_q.value) and not int(dma.occupied_q.value)
-            assert set(edges) == {"stop"}
-        elif stop == "before selection":
-            assert int(dma.queued_q.value) == 1 and not b.d_admits
-            assert set(edges) == {"request", "stop"}
-        elif stop == "after D":
-            assert edges["stop"] == edges["home D"] + 1
-            assert int(dma.phase_q[0].value) == 2
-        elif stop == "after G":
-            assert edges["stop"] == edges["G"] + 1
-        elif stop == "on U":
-            assert edges["stop"] == edges["U"] > edges["C"] > edges["G"]
-        if stop in ("after G", "on U"):
-            assert edges["AR"] < edges["AXI R"] < edges["G"]
-            assert edges["P"] < edges["R"] < edges["G"] < edges["C"] < edges["U"]
-            if "response" in edges:
-                assert not int(dma.occupied_q.value) and not int(slots.live.value)
-        else:
-            assert not b.dma_responses and not b.axi_reads and not b.axi_writes
-            assert not {"P", "R", "G", "C", "U"}.intersection(edges)
+    await b.tick()
+    if held:
+        assert edges["DMA D"] == edges["home D"] == edges["stop"]
+        assert int(tier.home_accepted.value) and int(tier.home_accepted_q.value) == q
+        assert int(tier.home_accepted_addr.value) == addr
+        assert int(tier.home_accepted_opcode.value) == op
+        assert not int(tier.home.run.value)
+        assert int(slots.live.value) == 1 and int(slots.work_identity.value) & 511 == q
+        assert not int(dma.queued_q.value) and int(dma.phase_q[0].value) == 2
+        assert int(dma.occupied_q.value) == 1 << req_id
+    await b.tick(63)
+    if stop == "before request":
+        assert not int(dma.count_q.value) and not int(dma.occupied_q.value)
+        assert set(edges) == {"stop"}
+    elif stop == "before selection":
+        assert int(dma.queued_q.value) == 1 and not b.d_admits
+        assert set(edges) == {"request", "stop"}
+    elif stop == "after D":
+        assert edges["stop"] == edges["home D"] + 1
+        assert int(dma.phase_q[0].value) == 2
+    elif stop == "after G":
+        assert edges["stop"] == edges["G"] + 1
+    elif stop == "on U":
+        assert edges["stop"] == edges["U"] > edges["C"] > edges["G"]
+    if stop in ("after G", "on U"):
+        assert edges["AR"] < edges["AXI R"] < edges["G"]
+        assert edges["P"] < edges["R"] < edges["G"] < edges["C"] < edges["U"]
+        if "response" in edges:
+            assert not int(dma.occupied_q.value) and not int(slots.live.value)
+    else:
+        assert not b.dma_responses and not b.axi_reads and not b.axi_writes
+        assert not {"P", "R", "G", "C", "U"}.intersection(edges)
     dut._log.info("DMA op=%d stop=%s q=%#x tid=%d %s", op, stop, q, tid, edges)
 
     await _reuse_dma_id(dut, addr, req_id, data ^ ((1 << 256) - 1))
-    if missing:
-        raise _HeldDWithdrawnError(f"q={q:#x} lost its selected DMA offer")
     if "response" in edges:
         assert edges["response"] >= edges["stop"]
         raise _ResponseDuringStopError(
@@ -682,15 +660,15 @@ async def fatal_ingress_controls(dut: Any) -> None:
             await _fatal_ingress(dut, stop, write)
 
 
-@cocotb.test(expect_error=_HeldDWithdrawnError)
+@cocotb.test()
 async def cluster_fatal_ingress_overlap(dut: Any) -> None:
-    """Fatal stop withdraws a read still selected by the D fast path."""
+    """Check that both sides transfer the selected DMA read on the first stop edge."""
     await _fatal_ingress(dut, "held D", False)
 
 
-@cocotb.test(expect_error=_HeldDWithdrawnError)
+@cocotb.test()
 async def dma_fatal_on_held_d(dut: Any) -> None:
-    """Fatal stop withdraws a write still selected by the D fast path."""
+    """Check that both sides transfer the selected DMA write on the first stop edge."""
     await _fatal_ingress(dut, "held D", True)
 
 
