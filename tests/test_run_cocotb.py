@@ -5450,7 +5450,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Line-scope cbo.zero with three L1D request endpoints and look-ahead",
+        description="Line-scope cbo.zero with three L1D endpoints and look-ahead, "
+        "including upper-sector DMA progress before and after a dirty eviction",
     ),
     "coherence_cbo_zero_equal_lines": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINE_BYTES=32"),
@@ -6753,7 +6754,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_soc_axi_slave",
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
-        description="FROST AXI decode, narrow lanes and concurrent read/write ownership under errors and backpressure",
+        description="FROST AXI decode, READY paths, narrow lanes and concurrent "
+        "read/write ownership under errors and backpressure",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -6919,8 +6921,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_axi_mux",
         hdl_toplevel_module="axi_mux_test_harness",
         description=(
-            "Three AXI4 masters through the mux: W follows the AW grants, B and R "
-            "return by port, and a reset edge discards simultaneous AW, W and AR offers"
+            "Three AXI4 masters through the mux, W ordering, B and R routing, reset "
+            "with simultaneous AW, W and AR offers, data-first receiver progress "
+            "and same-interface READY paths"
         ),
     ),
     "x3_ddr_init": CocotbRunConfig(

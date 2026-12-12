@@ -147,18 +147,23 @@ port named by their id's top bits. AW and AR are each granted round-robin, a
 burst at a time, and a grant is held while the downstream VALID waits. AW is
 granted only to a port that also presents WVALID, which AXI4 allows a slave
 to require, so a master whose write data is late cannot hold the W channel.
-Each downstream AW records `{port, AWLEN}` in a `W_DEPTH`-entry FIFO, and W
-beats come from the port at its head.
+Each downstream AW handshake records `{port, AWLEN}` in a `W_DEPTH`-entry
+FIFO, and W beats come from the port at its head. With the FIFO empty, the
+mux waits for AWREADY before asserting downstream WVALID. This violates
+the AXI4 master dependency rule. A receiver that waits for the first W
+beat before accepting AW stalls both channels indefinitely.
 
 The mux and its neighbors discard transfers on their shared reset edge.
 AW, W and AR can be presented on that edge. Reset clears both held grants
 and the W queue. The first AW after release selects the next W owner.
 
-The mux holds no beat: VALID and payload pass down and READY up through
-combinational paths, which AXI4 does not allow between one component's inputs
-and outputs. It is used only between interfaces that drive their outputs from
-registers and take their inputs into registers, as in `soc_top`. A port that
-leaves the SoC needs an AXI register slice.
+The mux holds no beat. VALID and payload pass down and READY passes up
+through combinational paths. AXI4 disallows combinational paths from an
+input to an output of the same interface. For example, changing downstream
+RID alone can change downstream RREADY between clock edges. In `soc_top`
+the mux sits between interfaces that drive their outputs from registers
+and take their inputs into registers. A port that leaves the SoC needs an
+AXI register slice.
 
 ## Register slices
 
@@ -193,7 +198,7 @@ Its body is empty in synthesis and formal builds.
 | `axi_coherent_bridge`, `axi_coherent_bridge_64`, `axi_coherent_bridge_32` | Random bursts of every type and size against a byte reference at 256, 64 and 32 bits, error bursts, ingress errors, out-of-order line responses with stalls, exhausted ids and tables, read starvation under writes, and reset with bursts in flight |
 | `coherent_axi_ingress`, `coherent_axi_ingress_64`, `coherent_axi_ingress_8` | The bridge connected to the ingress (four entries; eight, with soc_top's eight line IDs and bursts per direction, in `_8`), delayed coherent channels, full credits, B after every line release, and shared reset at each coherent stage |
 | `axi_cdc` | All channel fields, independent backpressure, full FIFOs, wraparound, reset cancellation, equal periods with phase offset and unequal periods in both directions |
-| `axi_mux` | Three masters sharing id values against a reordering slave, late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner |
+| `axi_mux` | Three masters sharing id values against a reordering slave, late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Expected failures cover a receiver waiting for W before AW and same-interface READY paths on all five channels. |
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure and synchronous reset cancellation across all five channels |
 | `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR/reset cancellation |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |

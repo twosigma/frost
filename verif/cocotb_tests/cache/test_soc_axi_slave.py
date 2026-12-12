@@ -12,13 +12,15 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""FROST bridge channel ownership, narrow lanes, and delayed completion."""
+"""Check AXI decoder READY paths, channel ownership, narrow lanes and completion."""
 
 from typing import Any
 import random
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.axi.axi_models import ReadyPathError, check_ready_path
 
 
 class Bench:
@@ -111,6 +113,34 @@ class Bench:
                 getattr(self.dut, f"i_axi_{channel}valid").value = 0
                 return
         raise AssertionError("address was never accepted")
+
+
+@cocotb.xfail(
+    reason="AXIREV L2 decoder ARADDR to ARREADY and AWVALID to WREADY",
+    raises=ReadyPathError,
+)
+@cocotb.test()
+@cocotb.parametrize(
+    (("source", "ready"), (("awvalid", "wready"), ("araddr", "arready")))
+)
+async def axirev_l2_decoder_ready(dut: Any, source: str, ready: str) -> None:
+    """AXIREV L2. Probe CPU READY paths with empty address slots."""
+    await Bench(dut).reset()
+    if source == "awvalid":
+        dut.i_local_ready.value = 1
+        dut.i_axi_awaddr.value = 0x40000000
+        dut.i_axi_awsize.value = 3
+        dut.i_axi_wvalid.value = 1
+        value = 1
+    else:
+        # DDR is stalled. Keep ARVALID low so a line-sized access is never
+        # issued to local memory while isolating the address input.
+        dut.i_axi_arsize.value = 6
+        dut.i_axi_araddr.value = 0x1000
+        value = 0x80001000
+    await check_ready_path(
+        getattr(dut, f"i_axi_{source}"), value, getattr(dut, f"o_axi_{ready}")
+    )
 
 
 @cocotb.test()
