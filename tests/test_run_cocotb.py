@@ -4613,8 +4613,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_head_controls",
             hdl_toplevel_module="vec_head_mmu",
             description=(
-                "Vector head translation: private preparation, cancelled walk ownership, "
-                "flush, trap, interrupt, head-move holds and accepted-response drain"
+                "Vector head preparation, cancelled walk ownership, flush, trap, "
+                "interrupt boundaries, head-move holds and response drain for "
+                "single elements and checked sectors"
             ),
             # The bench drives the ROB head directly, including mid-run mismatches.
             verilator_extra_args=(
@@ -6845,8 +6846,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_axi_master",
         verilator_extra_args=("--assert",),
         description=(
-            "Unified CPU AXI master: narrow sizes and attributes, independent channel "
-            "backpressure, response errors, ID ownership, and reset draining"
+            "Unified CPU AXI master with per-request packet matching, independent "
+            "backpressure, response errors, ID ownership and reset draining"
         ),
     ),
     "cpu_uncached_adapter": CocotbRunConfig(
@@ -6861,9 +6862,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_line_port_axi_bridge",
         hdl_toplevel_module="line_port_axi_bridge",
         description=(
-            "AXI transfers remain valid across CPU reset and clear on AXI reset; "
-            "requests preserve allocation hints and wait for responses owed "
-            "from before a CPU reset"
+            "Line-to-AXI transfers preserve control and bytes across CPU reset, "
+            "drain stale responses before admission, clear on AXI reset and "
+            "handle consecutive DDR replies"
         ),
         verilator_extra_args=("-GLINE_BYTES=64",),
     ),
@@ -6907,7 +6908,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="axi_coherent_bridge",
             description=(
                 f"AXI4 bursts of every type, size and alignment become coherent line "
-                f"requests{note}; allocation hints, errors, ordering, backpressure and reset"
+                f"requests{note} with exact segment order, active bytes, allocation hints, errors and reset"
             ),
             verilator_extra_args=args,
         )
@@ -6924,7 +6925,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.axi.test_coherent_axi_ingress"
             ),
             hdl_toplevel_module="coherent_axi_test_harness",
-            description="AXI bursts through four coherent credits, completion delay, and reset",
+            description="Ordered AXI segments through coherent credits, delayed replies, release before B and reset",
             verilator_extra_args=("--assert", *args),
         )
         for suffix, args in (
@@ -6945,7 +6946,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "axil_reg_bridge": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axil_reg_bridge",
         hdl_toplevel_module="axil_reg_bridge",
-        description="AXI4-Lite independent channels, register mapping, stalls and reset",
+        description="AXI4-Lite register mapping, channel skew, response continuity through stalls and reset",
     ),
     "axi_register_slice": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axi_register_slice",
@@ -6966,9 +6967,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_axi_mux",
         hdl_toplevel_module="axi_mux_test_harness",
         description=(
-            "Three AXI4 masters through the mux, W ordering, B and R routing, reset "
-            "with simultaneous AW, W and AR offers, data-first receiver progress "
-            "and same-interface READY paths"
+            "Three AXI4 masters through the mux with exact AW/AR and W routing, "
+            "byte maps, interleaved reads, response prerequisites, "
+            "reset cancellation, data-first receiver progress and same-interface READY paths"
         ),
     ),
     "x3_ddr_init": CocotbRunConfig(
