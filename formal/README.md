@@ -2157,14 +2157,15 @@ calibration used for the shorter shard.
 The fresh original BMC took 2,924.54 seconds in the pinned image. The repeated
 optimized BMC cases took 74.91 to 78.64 seconds; the certificate took at most
 29.13 seconds. With the checked-sector RTL a fresh BMC took 112.10 seconds,
-which its record keeps. Vector 1a budgets 501.92 seconds of serial work plus
-600 seconds of setup, with a 90-minute job limit (below 330 minutes). It is last in the longest-first matrix. The recorded hosted
-BMC/local ratio is 12,942.92 / 6,140 = 2.108; applying it to this conservative
-serial budget and adding the observed job overhead estimates 19.2 hosted
-minutes, down from the observed 218.25-minute job. Using the faster fresh
-baseline instead gives a conservative ratio of 4.426 and a 38.6-minute
-estimate. These remain estimates until the revised task runs on
-a standard hosted runner.
+which its record keeps. The store-walk checks account for about 502 seconds
+of serial work. The six head-decode and independent-issue admission tasks
+in the same job account for another 767 seconds. The combined plan has about
+1,269 seconds of work and 600 seconds of setup within the 90-minute job limit.
+
+The earlier 19.2-minute and 38.6-minute hosted estimates covered the
+store-walk checks alone. They used the recorded hosted run of 12,942.92
+seconds and the two local BMC baselines. The matrix uses a 45-minute
+estimate for this job until a new hosted measurement is available.
 
 The admission tasks of `vec_unit_prepare` use four one-byte cached commands
 at VLEN 128 with distinct VMT identities: two loads followed by two stores,

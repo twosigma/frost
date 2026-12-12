@@ -3089,7 +3089,8 @@ bound model and depth to reject three bugs with both ABC and SMT: bypassing
 the older-store walk guard, omitting the VMU from the store summary, and
 dropping the posted-store busy report before acknowledgement. Every mutation needs a
 named ordering failure and a saved trace. Fast checks require complete
-certificate coverage and unchanged models outside the substitutions.
+certificate coverage and unchanged models outside the substitutions. The same
+job runs all six `vec_head_admission` and `vec_issue_admission` tasks.
 
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
