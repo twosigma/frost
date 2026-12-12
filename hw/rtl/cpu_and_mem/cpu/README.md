@@ -79,8 +79,9 @@ in `frost_hart.sv`.
   [translation-changing CSR writes](#csr-writes), and the interrupt resume PC
   (the PC an interrupt saves, which trap entry and xRET preset to their target
   because an interrupt can arrive before the first instruction there retires);
-- the page-table walker's request select (`walk_request_select.sv` and the
-  misaligned-access engine's turn);
+- the page-table walker arbitration (`walk_request_select.sv` arbitrates
+  the instruction and data MMUs, and the top-level mux adds the
+  misaligned-access engine and vector head translator).
 - the Debug Mode single-step engine and the status bits the debug module
   reads;
 - a reset-done counter, and the `dbg_*` signals that cocotb tests read.
@@ -709,18 +710,21 @@ registered state: the data side while its S1 holds an op without a walk, the
 instruction side otherwise. An instruction request that the data side turned
 away, in a cycle where the port was ready and the data op did not ask, goes
 first in the next cycle.
-The misaligned-access engine, which runs at the ROB head with the data MMU
-empty, takes the port while it asks. The walker
-never writes PTEs (Svade): a leaf with A=0, or a store to a leaf with D=0,
-raises a page fault for software to handle. SFENCE.VMA, `satp` accesses, and
-`mstatus` writes that change MPRV (or MPP under MPRV) discard any walk in
-flight and clear the walker's pointer cache; which TLB entries they remove
-is described under "Address-space IDs and SFENCE.VMA" below.
+The misaligned-access engine (`MISALIGNED_HW=1`) and vector head translator
+(`VECTOR=1`) run at the ROB head and each have their own input to the shared
+L2 TLB and walker. When `walk_hold` is clear, `cpu_ooo` gives priority to a
+misaligned-access request, then to a vector head request, then to the output
+of `walk_request_select`. The walker leaves PTE writes to software (Svade).
+A leaf with A=0, or a store to a leaf with D=0, raises a page fault. SFENCE.VMA,
+`satp` accesses, and `mstatus` writes that change MPRV (or MPP under MPRV)
+discard any walk in flight and clear the walker's pointer cache. The
+"Address-space IDs and SFENCE.VMA" section below describes which TLB entries
+they remove.
 
 A 4-way, 512-set second-level TLB (`l2tlb.sv`, 2,048 entries, 8 MiB of 4 KiB
-pages, block RAM) sits between the two MMUs and the walker. While idle with no
-real walk request, `cpu_ooo` drives a speculative pre-read from the registered
-fetch PC. When the following cycle's walk request matches that
+pages, block RAM) sits between the shared request port and the walker. While
+idle with no real walk request, `cpu_ooo` drives a speculative pre-read from
+the registered fetch PC. When the following cycle's walk request matches that
 pre-read's VPN and ASID, a hit answers one cycle after the request fires and a
 miss reaches the walker on the request cycle itself; otherwise a hit answers
 two cycles after the request fires and a miss reaches the walker one cycle
@@ -1338,13 +1342,13 @@ parts, and a balanced reduction joins the ROB groups with backend and VL
 checks. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
-from `vl`, `vstart` and `v0`, translates
-the one or two touched pages on the DMMU's walk-request port, and records
-the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
-alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
-nonzero). Translated walk admission first waits for a registered verdict
-that all older committed scalar stores and vector stores have drained. The
-vector summary covers retirement handoff, both descriptor entries and active
+from `vl`, `vstart` and `v0`. It uses its own input to the shared L2 TLB and
+page-table walker to translate the one or two touched pages, then records the
+physical page segments in `vec_vmt`. It completes on CDB slot 6 to retire
+alone in slot 1, clearing `vstart` and setting VS Dirty on loads and when
+`vstart` was nonzero. Translated walk admission first waits for a registered
+verdict that all older committed scalar stores and vector stores have drained.
+The vector summary covers retirement handoff, both descriptor entries and active
 stores through final acknowledgement; unpublished preparation does not count
 as its own predecessor. The final arm also requires committed scalar stores
 to be empty. These checks preserve invalid-to-valid PTE visibility without an

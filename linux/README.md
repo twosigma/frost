@@ -318,15 +318,15 @@ through the SBI PMU. The DTB's `riscv,pmu` node maps both events to
 counters 9 and 10. Standard events map retired branches, branch mispredictions,
 ITLB read misses, and L1D permission misses. Permission misses include
 atomic requests that require cache permission. Raw selectors 3 through 10
-select branches, mispredictions, L1 ITLB misses, DMMU walk requests (data
-misses past both the 16-entry L1 DTLB and its 256-entry S1 4 KiB cache), L1D
+select branches, mispredictions, L1 ITLB misses, DMMU walk requests, L1D
 permission misses, store-queue capacity stalls, cycles, and retired
 instructions, respectively. Both translation-miss events include requests
-answered by the second-level TLB; selector 6 counts loads and stores and leaves
-out DTLB misses answered by the S1 cache, while SQ stalls cover one source of
-backend stalls. These two
-events are exposed only through `riscv,raw-event-to-mhpmcounters`. Three raw
-translation selectors share those counters: 16 counts page-walker busy
+answered by the second-level TLB. Selector 6 counts accepted scalar data
+requests from the DMMU after misses in both the 16-entry L1 DTLB and its
+256-entry S1 4 KiB cache, including requests from LR, SC, AMOs and cache-block
+operations. SQ stalls cover one source of backend stalls. The DMMU walk and
+SQ stall events are exposed only through `riscv,raw-event-to-mhpmcounters`.
+Three raw translation selectors share those counters: 16 counts page-walker busy
 cycles on counter 8, 17 counts SFENCE.VMA and SINVAL.VMA TLB invalidates on counter 7, and
 18 counts CSR-requested translation-state flushes (any `satp` access, or an `mstatus`
 write that changes MPRV, or MPP while MPRV is set) on counter 4. The sum of
