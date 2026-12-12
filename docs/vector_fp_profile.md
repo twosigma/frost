@@ -121,9 +121,25 @@ memory, and reduction waits dominate.
 
 ## Reproducing and checking the profile
 
-Use `FROST_VEC_FP_PROFILE` with the registered benchmark tests and preserve the
-matching `sw.S` disassembly and complete UART log. The analysis command is
-shown in the [benchmark README](../sw/apps/vec_perf_bench/README.md). It checks
-all 13 FP pairs and both memory references, both scalar/vector windows, exact
-cycle boundaries, consecutive samples, and matched lane/cache handshakes. No
-benchmark instructions were changed to collect the profile.
+Use the frozen 53-pair benchmark image identified above with the recorder and
+analyzer from `4cc6e4a868125edd657d82f00e7898148645365a`. In that checkout,
+set `FROST_VEC_FP_PROFILE` to a CSV path under `/workspace` when running the
+registered benchmark. This example captures VLEN 256 and saves the UART log.
+
+```bash
+FROST_VEC_FP_PROFILE=/workspace/fp256.csv \
+    ./scripts/frost.py cocotb vec_perf_bench_v256 > fp256.log
+```
+
+Keep the `sw.S` disassembly from the same executable. Analyze the saved files
+in that checkout, setting `--vlen` to the width used for the capture.
+
+```bash
+./scripts/frost.py run python3 tests/analyze_vector_fp.py \
+    --trace fp256.csv --disassembly sw/apps/vec_perf_bench/sw.S \
+    --uart fp256.log --vlen 256 --output fp256.json
+```
+
+The analyzer checks all 13 FP pairs and both memory references, both
+scalar/vector windows, exact cycle boundaries, consecutive samples, and
+matched lane/cache handshakes.

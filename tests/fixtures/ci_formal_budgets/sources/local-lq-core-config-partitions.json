@@ -1,0 +1,5 @@
+{
+  "local-lq-core-config-partitions": {
+    "description": "Completed one-worker pytest call durations and exact container peaks from ci_parallel.py in frost:toolchain-linux on 2026-12-11, for the depth-12 load-queue core-configuration assertion partitions based on 4ecfdbe2d. Formal result reuse was disabled."
+  }
+}

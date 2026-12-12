@@ -1,10 +1,14 @@
 # Cache refill HPM program
 
-Run `./scripts/frost.py cocotb ddr_hpm_refill_test` from the repository root.
-The registered configuration keeps the driver and stack in BRAM and executes
-the measured bodies and accesses their data in cached DDR. Whole-program DDR
-relocation is excluded from the program registry's DDR selection: instruction
-fetches from the driver would enter the data measurement windows.
+From the repository root, run the driver in BRAM so its fetches stay outside
+the cached DDR measurement windows.
+
+```bash
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb ddr_hpm_refill_test
+```
+
+The measured bodies and their data use cached DDR. Pytest skips this program
+in the DDR tier. The direct command honors the selected memory tier.
 
 The program checks selectors 19, 20 and 21 on counters 3, 6 and 5:
 
@@ -37,7 +41,7 @@ Instruction-body size alone does not define an exact CSR measurement window:
 the event includes speculative and next-line allocation requests.
 
 For a random-start run, set `FROST_RANDOM_START_SEED=1` before the command.
-`FROST_DDR_MODEL_SEED` independently selects memory-response timing. Each
-registered run executes the program twice across reset. Reset invalidates the
-cache tags, so both executions start with cold data windows even if the cached
-run counter has not reached backing memory before reset.
+`FROST_DDR_MODEL_SEED` independently selects memory-response timing. With the
+default `COCOTB_NUM_RUNS` in the BRAM tier, the program runs twice across reset.
+Reset invalidates the cache tags, so both executions start with cold data
+windows even if the cached run counter has not reached backing memory.

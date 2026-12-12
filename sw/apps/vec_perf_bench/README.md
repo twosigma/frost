@@ -62,10 +62,11 @@ same change.
 With the vector floating-point datapath and the vector memory changes
 (overlapped admission, load-to-store forwarding, and pipelined sector
 production with streaming store gather), plus checked cached-sector runs,
-the current set retains 58 entries (`22/20/16` by VLEN). Sector runs recover
+the current set retains 57 entries (`22/20/15` by VLEN). Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
-prior vector floating-point and integer recoveries.
+prior vector floating-point and integer recoveries. At VLEN 512,
+`saxpy_f32_n64` takes 370 vector cycles and 375 scalar cycles.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
@@ -119,9 +120,11 @@ memcmp uses an inline unsigned byte loop. The m1 and m8 copies also compare
 with a 64-bit scalar copy. The half scalar reference uses Zfhmin conversions
 and explicit half rounding. Unexpected traps fail the program.
 
-Each side runs untimed warmup iterations at a shared indirect call site, scaling
-warmups for shorter kernels so cache lines, indirect targets, and branch history
-come from the kernel itself, and keeps the minimum across timed repetitions.
+Each side runs untimed warmup calls at a shared indirect call site to prime
+cache lines, indirect targets and branch history. The first call determines
+the warmup and sample counts. For a first call shorter than 1,024 cycles the
+benchmark keeps the smaller of two timed samples. Longer calls use one
+timed sample.
 Both sides call the same non-inlined measurement function, so their counter reads,
 call sequence and register saves are instruction-identical. A
 `fence rw,rw` before the final counter read charges both sides for completion,
@@ -193,9 +196,11 @@ rematerializes one seed per strip to avoid spills.
 The string sweep covers every early offset through 80, zero and one byte,
 all eight start alignments, mapped-page crossings and the final mapped byte
 before inaccessible memory. It checks unsigned search/compare results,
-zero-length inaccessible memory operations, overlap lengths 63/64/65 at
-every displacement, destination guards and all seven memset values. Its
-reference partition audit checks every case exactly once.
+zero-length inaccessible memory operations, and `memmove` at lengths 63,
+64 and 65 across 21 displacements, including both overlap directions, equal
+pointers and disjoint buffers. It checks destination guards and all seven
+memset values. The reference check verifies that each case belongs to exactly
+one partition.
 
 For service analysis, `FROST_VEC_PERF_TRACE` enables CSV recording from the
 vector unit, engine, executors, VMU, ROB and scalar queues. `sscratch` holds
@@ -248,5 +253,4 @@ Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached D
 same fixed memory/start settings and coverage disabled, downloading their shared
 4-thread models from `build-sim-models`. The simulator limit
 includes the numerical checks. Method descriptions, numerical checks,
-`known_slower.json` entries, and CI allowances are recorded in
-[SHAPES.md](SHAPES.md).
+and CI allowances are recorded in [SHAPES.md](SHAPES.md).
