@@ -24,7 +24,11 @@ set_property PACKAGE_PIN F31 [get_ports sysclk1_300_n]
 set_property IOSTANDARD DIFF_HSTL_I_12 [get_ports sysclk1_300_p]
 set_property IOSTANDARD DIFF_HSTL_I_12 [get_ports sysclk1_300_n]
 
-create_clock -period 3.333 -name sysclk1_300 [get_ports sysclk1_300_p]
+# The build rereads this XDC at opt and place. Keep clocks restored from
+# the checkpoint. Plain read_xdc supports expr but skips Tcl if/foreach.
+set sysclk_pin [get_ports sysclk1_300_p]
+expr {[get_clocks -quiet -of_objects $sysclk_pin] eq "" ?
+      [create_clock -period 3.333 -name sysclk1_300 $sysclk_pin] : ""}
 
 # Keep the CPU clock distribution roots in SLR2.
 set_property USER_CLOCK_ROOT X2Y12 [get_nets -quiet {main_clock divided_clock_by_4}]
@@ -202,7 +206,9 @@ set_property PACKAGE_PIN A21  [get_ports {ddr4_sdram_c0_dq[71]}]
 # Si570 (U38) MGTREFCLK0 of Quad 231
 set_property PACKAGE_PIN W9  [get_ports i_qsfp1_refclk_p]
 set_property PACKAGE_PIN W8  [get_ports i_qsfp1_refclk_n]
-create_clock -period 6.400 -name qsfp1_gty_refclk [get_ports i_qsfp1_refclk_p]
+set qsfp_ref_pin [get_ports i_qsfp1_refclk_p]
+expr {[get_clocks -quiet -of_objects $qsfp_ref_pin] eq "" ?
+      [create_clock -period 6.400 -name qsfp1_gty_refclk $qsfp_ref_pin] : ""}
 
 # QSFP1 Channel 0 (GTYE4_CHANNEL_X1Y48)
 set_property PACKAGE_PIN V7  [get_ports o_qsfp1_tx_p]
@@ -221,7 +227,7 @@ set_property PULLUP true [get_ports i_qsfp1_modprsl]
 # -----------------------------------------------------------------------------
 # 6. 1G RJ-45 SGMII-over-LVDS & TI DP83867ISRGZ PHY Management (Bank 64)
 # -----------------------------------------------------------------------------
-# Differential SGMII Clock from TI DP83867 (U3)
+# Differential SGMII Clock from TI DP83867 (U7)
 set_property PACKAGE_PIN AT22 [get_ports i_sgmii_clk_p]
 set_property PACKAGE_PIN AU22 [get_ports i_sgmii_clk_n]
 set_property IOSTANDARD LVDS [get_ports {i_sgmii_clk_p i_sgmii_clk_n}]
@@ -263,124 +269,370 @@ set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
 # -----------------------------------------------------------------------------
 # 8. Asynchronous Clock Domain Crossings
 # -----------------------------------------------------------------------------
-# Cut paths between independent clock trees (CPU/div4 MMCM, freerun,
-# DDR4, QSFP1 GTY, and SGMII).
-set_clock_groups -asynchronous \
-    -group [get_clocks -include_generated_clocks -of_objects [get_pins -quiet u_clock_gen/u_mmcm/CLKOUT*]] \
-    -group [get_clocks -include_generated_clocks -of_objects [get_pins -quiet u_clock_gen/u_bufg_freerun_150/O]] \
-    -group [get_clocks -include_generated_clocks -of_objects [get_ports default_250mhz_clk_clk_p]] \
-    -group [get_clocks -include_generated_clocks -of_objects [get_ports i_qsfp1_refclk_p]] \
-    -group [get_clocks -include_generated_clocks -of_objects [get_ports i_sgmii_clk_p]]
-
-# Explicit CDC synchronizer and reset-synchronizer false paths (covers TXUSRCLK2 <-> RXUSRCLK2 as well)
+# Preserve SmartConnect's data and pointer limits, including CPU/4 <-> DDR.
+# A clock group would override the IP constraints. Calibration uses a separate
+# two-stage synchronizer. Only its first D and the asynchronous preset inputs
+# of the two MACs' reset synchronizers need false paths here.
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ "*mem_ok_synchronizer_reg[0]/D"}]
-set_false_path -to [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0]*/D"}]
-set_false_path -to [get_pins -hierarchical -filter {NAME =~ "*/chain_q_reg*/PRE"}]
+set_false_path -to [get_pins -hierarchical -filter {NAME =~ "*/chain_q_reg*/PRE" &&
+    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_1g_mac/u_cdc/*")}]
 
-# Clock-group and first-stage exceptions do not bound Gray-bus skew.
+set core_clk [get_clocks -of_objects [get_pins u_clock_gen/u_mmcm/CLKOUT0]]
+set div4_clk [get_clocks -of_objects [get_pins u_clock_gen/u_mmcm/CLKOUT1]]
+set freerun_clk [get_clocks -of_objects [get_pins u_clock_gen/u_bufg_freerun_150/O]]
+set gty_channel [get_cells -quiet -hierarchical -filter {REF_NAME == GTYE4_CHANNEL && NAME =~ "u_nic_gty/*"}]
+set nic_tx_clk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $gty_channel -filter {REF_PIN_NAME == TXUSRCLK2}]]
+set nic_rx_clk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $gty_channel -filter {REF_PIN_NAME == RXUSRCLK2}]]
+set pcs_clk [get_clocks -of_objects [get_pins {u_eth1g/u_loop_125_sync/stage_q_reg[0][0]/C}]]
+
+# USER3 and USER4 share a TAP with the USER1 hub. Time both falling-edge
+# TDO paths at the VU9P limit of 20 MHz (DS923). As on X3, req/ack toggle
+# synchronizers get 0.8 of the faster period. Held data cannot be sampled
+# until at least two destination periods after launch, so allow 1.5.
+set tck_pins [get_pins {u_frost_subsystem/bscan_dtmcs/INTERNAL_TCK u_frost_subsystem/bscan_dmi/INTERNAL_TCK}]
+expr {[get_clocks -quiet -of_objects $tck_pins] eq "" ?
+      [create_clock -period 50.0 -name cpu_dtm_tck $tck_pins] : ""}
+set tck [get_clocks -of_objects $tck_pins]
+set fast_period [expr {min([get_property PERIOD $core_clk], [get_property PERIOD $tck])}]
+set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
+    -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/req_toggle_q_reg"}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/req_sync1_reg/D"}]
+set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
+    -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/ack_toggle_q_reg"}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/ack_sync1_reg/D"}]
+set_max_delay -datapath_only [expr {1.5 * $fast_period}] -from [get_cells -hierarchical -filter {
+    IS_SEQUENTIAL && (NAME =~ "*/u_dtm/req_op_q_reg*" || NAME =~ "*/u_dtm/req_addr_q_reg*" ||
+                      NAME =~ "*/u_dtm/req_data_q_reg*")}] -to $core_clk
+set_max_delay -datapath_only [expr {1.5 * $fast_period}] -from [get_cells -hierarchical -filter {
+    IS_SEQUENTIAL && (NAME =~ "*/u_dtm/resp_data_q_reg*" || NAME =~ "*/u_dtm/resp_op_q_reg*")}] -to $tck
+
+# The hub appears at opt. XPM sees the AXI clock at synthesis but falls
+# back to 1000 ns for hub launches. Bound those launches from DDR CLKOUT5,
+# and constrain skew separately on each pointer in both directions. Use
+# C and first-stage D pins to take precedence over the XPM cell defaults.
+set hub_clk [get_clocks -of_objects [get_pins -hierarchical -filter {
+    NAME =~ "*u_ddr4_infrastructure/gen_mmcme4.u_mmcme_adv_inst/CLKOUT5"}]]
+set hub_period [get_property PERIOD $hub_clk]
+set jtag_skew [expr {min($hub_period, [get_property PERIOD $div4_clk])}]
+set jtag_gray [get_pins -hierarchical -filter {
+    NAME =~ "*/jtag_axi_engine_u/*_pntr_cdc_inst/src_gray_ff_reg*/C" ||
+    NAME =~ "*/jtag_axi_engine_u/*_pntr_cdc_inst/dest_graysync_ff_reg[0]*/D"}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/rx_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/rx_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/tx_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/tx_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/rd_cmd_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/rd_cmd_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/wr_cmd_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/wr_cmd_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/rx_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/rx_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/tx_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/tx_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/rd_cmd_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/rd_cmd_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/wr_cmd_fifo_i/*/rd_pntr_cdc_inst/*"}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set bus [filter $jtag_gray {NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/wr_cmd_fifo_i/*/wr_pntr_cdc_inst/*"}]
+set_max_delay -datapath_only $hub_period -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+set_bus_skew $jtag_skew -from [filter $bus {REF_PIN_NAME == C}] -to [filter $bus {REF_PIN_NAME == D}]
+
+# The TX FIFO's distributed RAM is written on the hub and read on AXI.
+# The synchronized write pointer qualifies the read. Budget one faster
+# cycle for RAM contents to settle. Keep the AXI read address timed.
+set_max_delay -datapath_only $jtag_skew -from $hub_clk -to [get_pins -hierarchical -filter {
+    NAME =~ "*/jtag_to_axi_bridge/inst/jtag_axi_engine_u/tx_fifo_i/*/gpr1.dout_i_reg[*]/D" ||
+    NAME =~ "*/jtag_axi_ddr/inst/jtag_axi_engine_u/tx_fifo_i/*/gpr1.dout_i_reg[*]/D"}]
+
+# cdc_sync has an unpacked stage and a packed bit index. Limit exceptions
+# to the named asynchronous inputs. This leaves the debug writer, the
+# CPU/4 diagnostic, PHY control and 125 MHz PAUSE paths fully timed.
+set nic_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
+    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_mac/u_mac/fault_sync/*" ||
+     NAME =~ "u_nic_gty/u_supervisor/*")}]
+set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $nic_levels {
+    NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
+    NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
+    NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
+set_max_delay -datapath_only 3.0 -from $nic_tx_clk -to [filter $nic_levels {
+    NAME =~ "*/u_tx_sync/*" || NAME =~ "*/u_tx_status_sync/*" || NAME =~ "*/gen_domain[0].sync_far/*" ||
+    NAME =~ "*/u_tx_rst_to_rx/*" || NAME =~ "*/u_tx_cfg_mbx/sync_acknowledge/*" ||
+    NAME =~ "*/u_pause_ev_mbx/sync_acknowledge/*"}]
+set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
+    NAME =~ "*/u_rx_sync/*" || NAME =~ "*/u_gt_sync/stage_q_reg[0][0]/D" ||
+    NAME =~ "*/u_rx_status_sync/*" || NAME =~ "*/gen_domain[1].sync_far/*" ||
+    NAME =~ "*/u_rx_rst_to_tx/*" || NAME =~ "*/fault_sync/*" || NAME =~ "*/u_pause_lvl_sync/*" ||
+    NAME =~ "*/u_pause_ev_mbx/sync_request/*" || NAME =~ "*/u_rx_limit/sync_acknowledge/*" ||
+    NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
+# CPU and freerun are both derived from SYSCLK1. Keep their relationship.
+set_max_delay -datapath_only 3.0 -from $freerun_clk -to [filter $nic_levels {NAME =~ "*/u_permit_sync/*"}]
+# Only QPLL0LOCK and GTPOWERGOOD lack a launch clock. RXRESETDONE is bit 0.
+set_false_path -to [filter $nic_levels {
+    NAME =~ "*/u_gt_sync/stage_q_reg[0][1]/D" || NAME =~ "*/u_gt_sync/stage_q_reg[0][2]/D"}]
+
+# clk125_out drives both 1G directions. In particular, only PCS launches
+# into the mixed clk_ok and PHY status logic are asynchronous to the CPU.
+set gmii_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
+    (NAME =~ "*nic_1g_mac/*" || NAME =~ "*nic_1g/u_phy_status_sync/*")}]
+set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $gmii_levels {
+    NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" || NAME =~ "*/gen_raw_loopback.u_loop_sync/*" ||
+    NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
+    NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
+# The 1G MAC ties high BER (bit 1) and remote fault (bit 3) low.
+set_max_delay -datapath_only 3.0 -from $pcs_clk -to [filter $gmii_levels {
+    NAME =~ "*sync_far/*" || NAME =~ "*/u_clk_ok_sync/*" ||
+    NAME =~ "*/u_phy_status_sync/stage_q_reg[0][1]/D" || NAME =~ "*/u_phy_status_sync/stage_q_reg[0][4]/D" ||
+    NAME =~ "*/u_tx_status_sync/*" || NAME =~ "*/u_rx_status_sync/stage_q_reg[0][0]/D" ||
+    NAME =~ "*/u_rx_status_sync/stage_q_reg[0][2]/D" || NAME =~ "*/u_rx_status_sync/stage_q_reg[0][4]/D" ||
+    NAME =~ "*/u_rx_limit/sync_acknowledge/*" || NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*" ||
+    NAME =~ "*/u_tx_cfg_mbx/sync_acknowledge/*"}]
+# PHY status bit 2 is raw RX PLL LOCKED. The PLLs have no timed launch
+# arc into the mixed clk_ok signals. Leave those D pins timed from both
+# the PCS reset register and the related CPU/4 phy_init_done register.
+set_false_path -to [filter $gmii_levels {NAME =~ "*/u_phy_status_sync/stage_q_reg[0][2]/D"}]
+set_max_delay -datapath_only 3.0 -from $div4_clk -to [get_pins -hierarchical -filter {
+    NAME =~ "u_eth1g/u_loop_125_sync/stage_q_reg[0][*]/D"}]
+
+# cdc_mailbox holds the payload until acknowledgment. Bound the complete
+# bundle within one fast period, before sync_request permits capture.
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_rx_limit/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_rx_limit/o_dst_data_reg*" && IS_SEQUENTIAL}]
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_mac_rx_mbx/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_mac_rx_mbx/o_dst_data_reg*" && IS_SEQUENTIAL}]
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_tx_cfg_mbx/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_tx_cfg_mbx/o_dst_data_reg*" && IS_SEQUENTIAL}]
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_pause_ev_mbx/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_pause_ev_mbx/o_dst_data_reg*" && IS_SEQUENTIAL}]
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_rx_limit/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_rx_limit/o_dst_data_reg*" && IS_SEQUENTIAL}]
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_mac_rx_mbx/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_mac_rx_mbx/o_dst_data_reg*" && IS_SEQUENTIAL}]
+set_max_delay -datapath_only 3.0 \
+    -from [get_cells -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_tx_cfg_mbx/payload_q_reg*" && IS_SEQUENTIAL}] \
+    -to [get_cells -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_tx_cfg_mbx/o_dst_data_reg*" && IS_SEQUENTIAL}]
+
+# Each direction of each asynchronous FIFO is a separate Gray bus. Follow
+# the D nets back to include MSBs shared with binary pointer registers.
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_tx_fifo/sync_rptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_tx_fifo/sync_wptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_tx_csum_fifo/sync_rptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_tx_csum_fifo/sync_wptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_rx_fifo/sync_rptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_rx_fifo/sync_wptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_tx_fifo/sync_rptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_tx_fifo/sync_wptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_tx_csum_fifo/sync_rptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_tx_csum_fifo/sync_wptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_rx_fifo/sync_rptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set ptr_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/u_rx_fifo/sync_wptr/stage_q_reg[0]*/D"}]
+set ptr_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $ptr_d]]]
+set_max_delay -datapath_only 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+set_bus_skew 3.0 -from $ptr_s -to [get_cells -of_objects $ptr_d]
+
+# Gray event counters need an absolute limit as well as skew. Together
+# with the sync_far bound this lets old samples drain during reset hold.
 # The 10G event sources are MAC/PCS errors, PAUSE and descriptor-starved overflow.
 set nic_event0_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[0].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event0_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event0_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event0_s -to [get_cells -of_objects $nic_event0_d]
 set_bus_skew 3.0 -from $nic_event0_s -to [get_cells -of_objects $nic_event0_d]
 set nic_event1_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[1].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event1_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event1_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event1_s -to [get_cells -of_objects $nic_event1_d]
 set_bus_skew 3.0 -from $nic_event1_s -to [get_cells -of_objects $nic_event1_d]
 set nic_event2_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[2].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event2_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event2_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event2_s -to [get_cells -of_objects $nic_event2_d]
 set_bus_skew 3.0 -from $nic_event2_s -to [get_cells -of_objects $nic_event2_d]
 set nic_event3_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[3].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event3_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event3_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event3_s -to [get_cells -of_objects $nic_event3_d]
 set_bus_skew 3.0 -from $nic_event3_s -to [get_cells -of_objects $nic_event3_d]
 set nic_event4_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[4].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event4_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event4_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event4_s -to [get_cells -of_objects $nic_event4_d]
 set_bus_skew 3.0 -from $nic_event4_s -to [get_cells -of_objects $nic_event4_d]
 set nic_event5_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[5].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event5_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event5_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event5_s -to [get_cells -of_objects $nic_event5_d]
 set_bus_skew 3.0 -from $nic_event5_s -to [get_cells -of_objects $nic_event5_d]
 set nic_event8_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[8].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event8_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event8_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event8_s -to [get_cells -of_objects $nic_event8_d]
 set_bus_skew 3.0 -from $nic_event8_s -to [get_cells -of_objects $nic_event8_d]
 set nic_event9_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[9].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event9_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event9_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event9_s -to [get_cells -of_objects $nic_event9_d]
 set_bus_skew 3.0 -from $nic_event9_s -to [get_cells -of_objects $nic_event9_d]
 set nic_event10_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[10].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event10_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event10_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event10_s -to [get_cells -of_objects $nic_event10_d]
 set_bus_skew 3.0 -from $nic_event10_s -to [get_cells -of_objects $nic_event10_d]
 set nic_event15_d [get_pins -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/g_events[15].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_event15_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_event15_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_event15_s -to [get_cells -of_objects $nic_event15_d]
 set_bus_skew 3.0 -from $nic_event15_s -to [get_cells -of_objects $nic_event15_d]
 
 # GMII has no 64b/66b bad-block events (3, 5). Strict preamble mode also
 # makes the tolerated-preamble event (14) constant. Constrain the live sources.
 set nic_1g_event0_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[0].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event0_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event0_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event0_s -to [get_cells -of_objects $nic_1g_event0_d]
 set_bus_skew 3.0 -from $nic_1g_event0_s -to [get_cells -of_objects $nic_1g_event0_d]
 set nic_1g_event1_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[1].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event1_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event1_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event1_s -to [get_cells -of_objects $nic_1g_event1_d]
 set_bus_skew 3.0 -from $nic_1g_event1_s -to [get_cells -of_objects $nic_1g_event1_d]
 set nic_1g_event2_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[2].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event2_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event2_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event2_s -to [get_cells -of_objects $nic_1g_event2_d]
 set_bus_skew 3.0 -from $nic_1g_event2_s -to [get_cells -of_objects $nic_1g_event2_d]
 set nic_1g_event4_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[4].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event4_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event4_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event4_s -to [get_cells -of_objects $nic_1g_event4_d]
 set_bus_skew 3.0 -from $nic_1g_event4_s -to [get_cells -of_objects $nic_1g_event4_d]
 set nic_1g_event6_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[6].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event6_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event6_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event6_s -to [get_cells -of_objects $nic_1g_event6_d]
 set_bus_skew 3.0 -from $nic_1g_event6_s -to [get_cells -of_objects $nic_1g_event6_d]
 set nic_1g_event7_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[7].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event7_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event7_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event7_s -to [get_cells -of_objects $nic_1g_event7_d]
 set_bus_skew 3.0 -from $nic_1g_event7_s -to [get_cells -of_objects $nic_1g_event7_d]
 set nic_1g_event8_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[8].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event8_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event8_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event8_s -to [get_cells -of_objects $nic_1g_event8_d]
 set_bus_skew 3.0 -from $nic_1g_event8_s -to [get_cells -of_objects $nic_1g_event8_d]
 set nic_1g_event9_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[9].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event9_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event9_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event9_s -to [get_cells -of_objects $nic_1g_event9_d]
 set_bus_skew 3.0 -from $nic_1g_event9_s -to [get_cells -of_objects $nic_1g_event9_d]
 set nic_1g_event10_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[10].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event10_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event10_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event10_s -to [get_cells -of_objects $nic_1g_event10_d]
 set_bus_skew 3.0 -from $nic_1g_event10_s -to [get_cells -of_objects $nic_1g_event10_d]
 set nic_1g_event11_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[11].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event11_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event11_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event11_s -to [get_cells -of_objects $nic_1g_event11_d]
 set_bus_skew 3.0 -from $nic_1g_event11_s -to [get_cells -of_objects $nic_1g_event11_d]
 set nic_1g_event12_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[12].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event12_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event12_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event12_s -to [get_cells -of_objects $nic_1g_event12_d]
 set_bus_skew 3.0 -from $nic_1g_event12_s -to [get_cells -of_objects $nic_1g_event12_d]
 set nic_1g_event13_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[13].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event13_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event13_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event13_s -to [get_cells -of_objects $nic_1g_event13_d]
 set_bus_skew 3.0 -from $nic_1g_event13_s -to [get_cells -of_objects $nic_1g_event13_d]
 set nic_1g_event15_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[15].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event15_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event15_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event15_s -to [get_cells -of_objects $nic_1g_event15_d]
 set_bus_skew 3.0 -from $nic_1g_event15_s -to [get_cells -of_objects $nic_1g_event15_d]
 set nic_1g_event16_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[16].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event16_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event16_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event16_s -to [get_cells -of_objects $nic_1g_event16_d]
 set_bus_skew 3.0 -from $nic_1g_event16_s -to [get_cells -of_objects $nic_1g_event16_d]
 set nic_1g_event17_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[17].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event17_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event17_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event17_s -to [get_cells -of_objects $nic_1g_event17_d]
 set_bus_skew 3.0 -from $nic_1g_event17_s -to [get_cells -of_objects $nic_1g_event17_d]
 set nic_1g_event18_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[18].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event18_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event18_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event18_s -to [get_cells -of_objects $nic_1g_event18_d]
 set_bus_skew 3.0 -from $nic_1g_event18_s -to [get_cells -of_objects $nic_1g_event18_d]
 set nic_1g_event19_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[19].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event19_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event19_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event19_s -to [get_cells -of_objects $nic_1g_event19_d]
 set_bus_skew 3.0 -from $nic_1g_event19_s -to [get_cells -of_objects $nic_1g_event19_d]
 set nic_1g_event20_d [get_pins -hierarchical -filter {NAME =~ "*nic_1g_mac/u_cdc/g_events[20].u_count/sync_gray/stage_q_reg[0]*/D"}]
 set nic_1g_event20_s [get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} -of_objects [get_nets -of_objects $nic_1g_event20_d]]]
+set_max_delay -datapath_only 3.0 -from $nic_1g_event20_s -to [get_cells -of_objects $nic_1g_event20_d]
 set_bus_skew 3.0 -from $nic_1g_event20_s -to [get_cells -of_objects $nic_1g_event20_d]
 
-# The pause-event mailbox carries a 16-bit interval from the RX recovered
-# clock (RXUSRCLK2) to the TX user clock (TXUSRCLK2). Both clocks are in the
-# QSFP1 group above, so Vivado times the payload as related paths with no
-# exception (TIMING-7). The payload is held until the destination
-# acknowledges and the request synchronizer alone gates the capture, so bound
-# it by the TX user clock period (6.206 ns, the smallest destination period).
-# Plain XDC as in x3.xdc: an XDC file skips Tcl if/foreach (Designutils 20-1307).
-set nic_pause_payload [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_pause_ev_mbx/payload_q_reg*" && IS_SEQUENTIAL}]
-set nic_pause_capture [get_cells -hierarchical -filter {NAME =~ "*nic_mac/u_cdc/u_pause_ev_mbx/o_dst_data_reg*" && IS_SEQUENTIAL}]
-set_max_delay -datapath_only 6.206 -from $nic_pause_payload -to $nic_pause_capture
+# Clause 22 writes, read turnaround and RECR reads. MDC toggles every
+# 16 CPU/4 cycles (>=319 ns). The PHY needs 10 ns setup/hold and specifies
+# 10 ns clock-to-data (DP83867IS section 6.8). Budget 80 ns each way and
+# 20 ns for board delay and uncertainty. Even a falling-edge response
+# reaches stage 1 within 190 ns, before the 14-cycle (>=279 ns) deadline.
+# The same bounds leave >219 ns for output setup, hold and bus release.
+set_max_delay -datapath_only 80.0 -from [get_cells u_eth1g/u_mdio/mdc_q_reg] -to [get_ports o_phy_mdc]
+set_max_delay -datapath_only 80.0 -from [get_cells {u_eth1g/u_mdio/mdio_o_q_reg u_eth1g/u_mdio/mdio_t_q_reg}] -to [get_ports io_phy_mdio]
+set_max_delay -datapath_only 80.0 -from [get_ports io_phy_mdio] -to [get_pins u_eth1g/u_mdio/mdio_i_s1_q_reg/D]
 
-# The PHY sample payload uses related CPU/4 and CPU clocks from the same MMCM.
-# Keep normal setup/hold analysis on that path; only the MDIO pad is asynchronous.
-set_false_path -to [get_pins -quiet -hierarchical -filter {NAME =~ "*/u_mdio/mdio_i_s1_q_reg/D"}]
+# Runtime mode-0 SPI through STARTUPE3 (XAPP1280). Firmware uses D >= 6
+# at <=200 MHz. MISO must arrive D-2 cycles after the falling SCK launch
+# because the shifter consumes the old second stage. Worst case at 0.85 V
+# (DS923 -2, MT25QU01G STR, <=30 pF), assuming <=1 ns per board trace:
+#   1 fabric + 6.5 USRCCLKO + 2 board + 6 tCLQV + 3.1 DI + 1 fabric
+#   = 19.6 ns < 4 x 4.999 ns. The register-to-register stage stays timed.
+# CS and MOSI have a half cycle (>=29.99 ns) on each side of SCK rising.
+# 8 fabric + 7.7 max DO/FCSBO + 1 board + 3.375 setup fits. Even with
+# zero data delay, 1 + 6.5 + 1 ns clock delay leaves >21 ns hold.
+# These pins deliberately end/start timing at the fabric boundary
+# (Vivado 18-514/515). STARTUPE3 has no internal STA arcs for these paths.
+set_max_delay -datapath_only 1.0 -from $core_clk -to [get_pins u_startup/USRCCLKO]
+set_max_delay -datapath_only 1.0 -from [get_pins {u_startup/DI[1]}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*gen_boot_spi.spi_miso_sync_q_reg[0]/D"}]
+set_max_delay -datapath_only 8.0 -from $core_clk -to [get_pins {u_startup/DO[0] u_startup/FCSBO}]
 
 # -----------------------------------------------------------------------------
 # 9. Floorplanning
@@ -395,8 +647,11 @@ remove_cells_from_pblock [get_pblocks pblock_slr2] [get_cells -quiet -hierarchic
     NAME =~ "u_frost_subsystem/*" && PRIMITIVE_GROUP == CONFIGURATION && PRIMITIVE_LEVEL != INTERNAL
 }]
 
-# The reset button and UART receive input are asynchronous to the receiving logic.
-# Output exceptions cover status LEDs, UART transmit and PHY bootstrap/reset signals.
-# The PHY bootstrap is write-only; its MDIO data is sampled against MDC.
-set_false_path -from [get_ports {cpu_reset i_uart_rx}]
-set_false_path -to [get_ports {gpio_led[*] o_uart_tx o_phy_mdc o_phy_rst_n io_phy_mdio}]
+# Limit the external button exception to the asynchronous reset chains.
+# MMCM RST has no timing check. Keep synchronous reset consumers visible.
+set_false_path -from [get_ports cpu_reset] -to [get_pins -hierarchical -filter {
+    NAME =~ "rst_sync_q_reg*/CLR" || NAME =~ "jtag_aresetn_synchronizer_reg*/CLR" ||
+    NAME =~ "gen_real_ddr.ddr_init_rst_sync_q_reg*/CLR"}]
+# Asynchronous UART peer and static indicators / PHY reset.
+set_false_path -from [get_ports i_uart_rx] -to [get_pins -hierarchical -filter {NAME =~ "*/uart_input_sync_reg[0]/D"}]
+set_false_path -to [get_ports {gpio_led[*] o_uart_tx o_phy_rst_n}]
