@@ -18,6 +18,7 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.cache.l2_index import l2_alias, l2_set
 from cocotb_tests.integration.lrsc_progress import (
     BASE,
     COLD,
@@ -33,6 +34,7 @@ from cocotb_tests.integration.memory_order import (
     NOP,
     SPIN,
     CoherentTrace,
+    FetchGate,
     atomic,
     put,
     signals,
@@ -413,3 +415,200 @@ async def lrsc_unconstrained_controls(dut: Any) -> None:
         for size in (2, 3):
             for delay in DELAYS:
                 await _split_trial(dut, form, size, ORDERS[0], 0, (delay,) * 3, False)
+
+
+async def _traffic_setup(
+    dut: Any, delay: int, prefetch: int | None = None
+) -> tuple[CoherentTrace, Loop, FetchGate]:
+    """Keep setup code off the home path and stop at the LR fetch response."""
+    s = System(dut)
+    loop = Loop(s, sc=s.boot + 0x108)
+    code = literal(10, BASE) + literal(11, COLD)
+    if prefetch:
+        # Three successive missing sectors train the L1D stream up to B.
+        # Each returns zero. Chain their addresses so the fetch gate is
+        # ready by the time the last demand starts the target prefetch.
+        code += [
+            load(12, 10, -96, 3),
+            0x00C506B3,  # add a3,a0,a2
+            load(12, 13, -64, 3),
+            0x00C506B3,
+            load(12, 13, -32, 3),
+        ]
+    s.program(code + [_jal_x0(loop.lr - s.boot - 4 * len(code))])
+    await s.reset()
+    t = CoherentTrace(s, delay)
+    loop.attach(t)
+    gate = FetchGate(t, loop.lr, delay)
+    if prefetch:
+        # Give the target prefetch a valid victim before the stream confirms.
+        assert await t.dma(prefetch) == 0
+    await gate.ready()
+    return t, loop, gate
+
+
+def _target_prefetch(c: Any) -> int:
+    """Identify a live prefetch endpoint by its stored sector address."""
+    active = int(c.live.value) & int(c.ld_prefetch_q.value)
+    return sum(
+        1 << i
+        for i in range(1, len(c.live))
+        if active & (1 << i) and int(c.ld_line_q[i].value) == BASE >> 5
+    )
+
+
+async def _read_pressure(dut: Any, mode: str, delay: int, offset: int) -> None:
+    """Track replacement decisions, LR retry opportunities and ordered DMA replies."""
+    geometry = signals(dut, "L2_CACHE_BYTES L2_WAYS L2_LINE_BYTES")
+    capacity, ways, line = geometry
+    index = l2_set(BASE, *geometry)
+    aliases = [
+        l2_alias(BASE, BASE + i * capacity, *geometry) for i in range(1, ways + 2)
+    ]
+    assert line == 64 and len(set(aliases + [BASE])) == ways + 2
+    assert all(l2_set(a, *geometry) == index for a in aliases)
+    rotation = [a for alias in aliases for a in (alias, BASE)]
+    t, loop, gate = await _traffic_setup(
+        dut, delay, aliases[-1] if mode == "prefetch" else None
+    )
+    h, c, s = t.home, t.cache, t.s
+    probes: list[int] = []
+    allocated: dict[int, tuple[int, int, int, int]] = {}
+    replacements: list[tuple[int, int, int, int, int]] = []
+    # Count cycles with a missed LR out of credit separately from cycles
+    # when the selector can choose it but dispatch is occupied.
+    no_credit = eligible_wait = 0
+    samples: list[tuple[int, ...]] = []
+
+    def observe() -> None:
+        nonlocal no_credit, eligible_wait
+        if int(c.probe_capture.value) and int(c.o_cut_capture_address.value) == BASE:
+            probes.append(s.cycle)
+        if (
+            int(h.array_response.value)
+            and int(h.decision_fill.value)
+            and int(h.array_state.value)
+        ):
+            query, victim, way = signals(h, "array_query array_addr array_way")
+            if query in rotation:
+                assert (
+                    query != victim
+                    and l2_set(victim, *geometry) == index
+                    and way < ways
+                )
+                allocated[int(h.fill_free_index.value)] = (s.cycle, victim, query, way)
+        # A good fill wakes on the first clock after array acceptance.
+        # The victim decision can precede entry when prefetch is in flight.
+        woke = int(h.fill_wake.value)
+        for slot in tuple(allocated):
+            if woke & (1 << slot):
+                assert not int(h.fill_error_q.value) & (1 << slot)
+                replacements.append((s.cycle - 1, *allocated.pop(slot)))
+        credit, retry, live, ep_ok, wb, count, turn, miss, kinds, picked, selected = (
+            signals(
+                c,
+                "retry_credit rd_atomic_retry_q live ep0_wb_ok wb_free read_probe_count_q local_turn_q rd_miss_q rd_kind_flat rd_pick idle_read_found",
+            )
+        )
+        parked, wake, dispatch = signals(h, "waiting wake work_valid")
+        lr = sum(1 << i for i in range(8) if (kinds >> (2 * i)) & 3 == 1) & int(
+            c.rd_valid_q.value
+        )
+        eligible = lr & int(c.read_select.reference_eligible.value)
+        ready, owned, waiting = signals(c.read_select, "i_ready i_owned i_waiting")
+        no_credit += bool(lr & miss & ~(retry | ready | owned | waiting))
+        eligible_wait += bool(eligible and not (selected and eligible & (1 << picked)))
+        state = (
+            (credit >> 1) & 1,
+            retry,
+            live,
+            ep_ok,
+            wb,
+            count,
+            turn,
+            eligible,
+            parked,
+            wake,
+            dispatch,
+        )
+        if not samples or state != samples[-1][1:]:
+            samples.append((s.cycle, *state))
+        t.history[-1] += (
+            f" credit/retry/live/ep0/wb/probes/turn/eligible/parked/wake/dispatch={state}"
+        )
+
+    loop.extra = observe
+    if mode == "dirty":
+        await t.dma(aliases[-1], 0x35, 1)
+    if mode == "prefetch":
+        while not _target_prefetch(c):
+            await t.tick(t.start + 4096, "target prefetch")
+    begin = len(t.accepted)
+    entry = None
+    target = 0
+    ready_at = None
+    while not (loop.winner and t.done):
+        count = len(t.accepted) - begin
+        if not t.offered:
+            t.offer(rotation[count % len(rotation)])
+        if ready_at is None and count >= (1 if mode == "prefetch" else len(rotation)):
+            ready_at = s.cycle + offset
+        if entry is None and s.cycle == ready_at:
+            target = _target_prefetch(c)
+            entry = gate.release()
+        await t.tick(
+            entry + 32768 if entry is not None else t.start + 65536,
+            "allocating DMA reads",
+        )
+    stop = s.cycle
+    assert entry and loop.winner and entry < loop.winner.cycle <= stop
+    await t.drain(stop + 4096)
+    await loop.finish(t, entry + 32768)
+    reads = t.responses[begin:]
+    assert len(reads) == len(t.accepted) - begin
+    for _, addr, data in reads:
+        if addr == BASE:
+            assert data in (sector(BASE, 3, 8), sector(BASE, 3, 9))
+        else:
+            assert data == (0x35 if mode == "dirty" and addr == aliases[-1] else 0)
+    assert all(r.value == 8 for r in loop.loads)
+    final = await t.dma(BASE)
+    dut._log.info(
+        "pressure B=%#x initial=%064x mode=%s delay=%d offset=%d geometry=%s set=%d rotation=%s "
+        "entry=%d stop=%d prefetch=%x reads=%d probes=%s replacements=%s no_credit=%d eligible_wait=%d "
+        "credit/retry/live/ep0/wb/probes/turn/eligible/parked/wake/dispatch=%s pre-edge=%s",
+        BASE,
+        sector(BASE, 3, 8),
+        mode,
+        delay,
+        offset,
+        geometry,
+        index,
+        list(map(hex, rotation)),
+        entry,
+        stop,
+        target,
+        len(reads),
+        probes,
+        replacements,
+        no_credit,
+        eligible_wait,
+        samples,
+        list(t.events),
+    )
+    assert final == sector(BASE, 3, 9)
+    assert mode != "prefetch" or target
+    assert mode != "dirty" or any(a == aliases[-1] for _, a in s.completed_writes)
+    assert any(entry < n <= stop for n in probes)
+    assert any(entry < n <= stop for n, *_ in replacements)
+    assert any(entry < n <= stop for n, *_ in t.accepted[begin:])
+    assert {a for _, a, _ in reads} == set(rotation)
+
+
+@cocotb.test()
+async def lrsc_read_pressure_replacement(dut: Any) -> None:
+    """Require a completed increment while allocating reads replace the target set."""
+    for mode in ("prefetch", "clean", "dirty"):
+        for delay in DELAYS:
+            for offset in (0, 1, 3, 7):
+                await _read_pressure(dut, mode, delay, offset)

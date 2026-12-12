@@ -261,3 +261,36 @@ class CoherentTrace(Trace):
         self.offer(addr, data, mask)
         await self.drain(self.s.cycle + 4096)
         return self.responses[-1][2]
+
+
+class FetchGate:
+    """Delay only the first instruction response for a chosen loop or sequence."""
+
+    def __init__(self, t: Trace, line: int, delay: int) -> None:
+        """Keep the selected ID out of the due queue while other IDs run."""
+        self.t, self.line, self.delay = t, line, delay
+        self.release_cycle: int | None = None
+        t.s.read_latency = self.latency
+
+    def latency(self, addr: int) -> int:
+        """Defer this fill until the explicit release, even on a fast responder."""
+        if addr == self.line and self.release_cycle is None:
+            return 262145
+        return 1 + self.delay
+
+    async def ready(self) -> None:
+        """Wait for the held AR, including setup and any earlier fetches."""
+        while self.line not in self.t.pending.values():
+            await self.t.tick(self.t.start + 65536, "entry fetch")
+
+    def release(self) -> int:
+        """Start the clock budget before returning the first instruction."""
+        t = self.t
+        assert self.release_cycle is None and t.s.cycle <= t.start + 65536
+        self.release_cycle = t.s.cycle
+        for i, (_, ident, data, status) in enumerate(t.s.reads):
+            if t.pending[ident] == self.line:
+                t.s.reads[i] = (t.s.cycle + 1 + self.delay, ident, data, status)
+                t.log(f"release {self.line:x}")
+                return t.s.cycle
+        raise AssertionError(t.dump("entry fetch missing"))
