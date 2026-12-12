@@ -562,7 +562,7 @@ module vec_unit #(
   assign xw_data = vmu_xw_en ? vmu_xw_data : vhead_vrf_write_data;
   assign xw_be   = vmu_xw_en ? vmu_xw_be : vhead_vrf_write_be;
 
-  // Retired descriptor queue between vec_head_mmu and vec_vmu
+  // Descriptor queue between vec_head_mmu and vec_vmu
   logic vmem_desc_valid_q;
   logic [riscv_pkg::VmtPpnBits-1:0] vmem_desc_ppn0_q, vmem_desc_ppn1_q;
   logic [11:0] vmem_desc_page_offset_q;
@@ -675,7 +675,7 @@ module vec_unit #(
   assign vmem_desc_seg1_q        = vmem_head_q.seg1;
 
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
-  logic vmu_run_error;
+  logic vmu_run_error, vmu_run_error_page1;
   logic vmu_store_busy;
   logic [31:0] vmu_load_mask, vmu_store_mask;
   logic [63:0] vmu_ctx_mask;
@@ -1382,7 +1382,7 @@ module vec_unit #(
   logic [11:0] desc_launch_page_offset;
   logic [15:0] desc_launch_first_elem, desc_launch_last_elem;
   logic [1:0] desc_launch_eew_log2;
-  logic desc_launch_run_sector, desc_launch_stride2;
+  logic desc_launch_run_element, desc_launch_run_sector, desc_launch_stride2;
   logic [VLEN-1:0] desc_launch_active_mask;
   logic [4:0] desc_launch_vd_vs3;
   logic [VmtIdxW-1:0] desc_launch_vmt_idx;
@@ -1473,6 +1473,7 @@ module vec_unit #(
       .o_desc_first_elem        (desc_launch_first_elem),
       .o_desc_last_elem         (desc_launch_last_elem),
       .o_desc_eew_log2          (desc_launch_eew_log2),
+      .o_desc_run_element       (desc_launch_run_element),
       .o_desc_run_sector        (desc_launch_run_sector),
       .o_desc_stride2           (desc_launch_stride2),
       .o_desc_active_mask       (desc_launch_active_mask),
@@ -1485,6 +1486,7 @@ module vec_unit #(
       .i_vmu_done               (vmu_done),
       .i_vmu_fatal              (o_vmu_fatal),
       .i_vmu_run_error          (vmu_run_error),
+      .i_vmu_run_error_page1    (vmu_run_error_page1),
       .i_unc_port_ready         (i_unc_port_ready),
       .o_unc_bus_hold           (o_unc_bus_hold),
       .o_unc_req_valid          (o_unc_req_valid),
@@ -1503,7 +1505,9 @@ module vec_unit #(
   );
 
   // Two retired descriptors survive every younger mispredict/trap flush.
-  // A checked head-sector descriptor enters alone and is cancelled on flush.
+  // All sectors of a run element, field or load group enter alone and
+  // cancel on flush. The partial first-page descriptor stays separate:
+  // like a run it leaves VMT release to the head, but its errors are fatal.
   // The head reserves an entry on arm, before publishing its VMT range.
   // The descriptor's register group is formed as it enters the queue. Older
   // arithmetic may still be executing when it launches: a load waits while
@@ -1634,7 +1638,7 @@ module vec_unit #(
   assign desc_launch_data.vmt_idx = desc_launch_vmt_idx;
   assign desc_launch_data.seg0 = desc_launch_seg0;
   assign desc_launch_data.seg1 = desc_launch_seg1;
-  assign desc_launch_ctrl.run_sector = desc_launch_run_sector;
+  assign desc_launch_ctrl.run_sector = desc_launch_run_element || desc_launch_run_sector;
   assign desc_launch_ctrl.stride2 = desc_launch_stride2;
   assign desc_launch_ctrl.is_store = desc_launch_is_store;
   assign desc_launch_ctrl.free_vmt = desc_launch_free_vmt;
@@ -1680,6 +1684,7 @@ module vec_unit #(
       .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
       .o_run_error       (vmu_run_error),
+      .o_run_error_page1 (vmu_run_error_page1),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
       .o_load_mask       (vmu_load_mask),

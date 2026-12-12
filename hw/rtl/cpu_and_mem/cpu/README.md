@@ -1424,9 +1424,19 @@ unit (record included), and uncached accesses wait for the whole unit to drain. 
 registers its live loads own until their last write and the registers its
 live stores read until every byte is captured, and the vector unit orders
 younger arithmetic against them, so arithmetic may overwrite a store's
-source while the store waits for its acknowledgements. A failed sector response after retirement, or during a partial
-first-page run ahead of a second-page fault, suppresses any VRF write and
-raises a sticky hart fatal error alongside `o_cache_fatal`.
+source while the store waits for its acknowledgements. A failed sector
+response after retirement, or during a partial first-page run ahead of a
+second-page fault, suppresses further VRF writes and raises a sticky hart
+fatal error alongside `o_cache_fatal`.
+
+For a cached element run the instruction is still at the ROB head. The VMU
+checks each element, segment field or sector group before reporting completion.
+If a load field spans two sectors, both replies must succeed before either
+part can write the VRF. On an error the VMU drains the command and reports
+the failure to the head unit. The head stops the run with a load or store
+access fault (cause 5 or 7), or trims a fault-only-first load past element
+zero. A split store can already have written the successful part. No later
+field or element issues.
 
 Vector loads and stores reach every region a scalar load or store of the same
 width and kind can (cached DDR, low BRAM, the device windows, and Svpbmt NC/IO
@@ -1496,10 +1506,10 @@ two pages are translated first, and each field then either gets its own
 head uncached data port (when uncached), for register
 group `vd + f * EMUL` (EMUL at least one register), so translation, permission,
 PMA, and alignment faults on a segment are reported before any of its fields is
-accessed (an uncached bus error on field `k > 0` occurs after fields `0..k-1`
-have completed and reports the segment's index in `vstart` with the failing
-field's address in `xtval`, or trims `vl` to the segment on a fault-only-first
-load). NF * EMUL may not exceed 8, the
+accessed. A cached or uncached response error on field `k > 0` leaves
+fields `0..k-1` completed. A trap records the segment index in `vstart`.
+A fault-only-first load past segment zero trims `vl` to that index.
+NF * EMUL may not exceed 8, the
 last field group may not pass `v31`, and an indexed segment load's field groups
 may not overlap the index group. The first access waits for older committed
 scalar stores to drain. Before launching each element, segment, or sector group, the unit
@@ -1514,7 +1524,10 @@ and the instruction then runs from its initial `vstart`. A fault on
 element `i` is reported on the same sideband with `vstart = i` after elements
 `vstart..i-1` are performed; `xtval` is the element's transformed address, the
 second page's base when the element straddles into a faulting page, or the
-failing field's address on an uncached segment bus error. The instruction never
+failing field's address on a segment bus error. If a field itself crosses
+a page boundary and only its upper part fails, `xtval` is the second page's
+base. If both parts fail, the field's start address wins in either reply
+order. The instruction never
 writes a range into `vec_vmt`, so every younger scalar load and store waits
 until the entry is freed, which happens when the instruction retires after its
 last element. A load whose head-executed part (an element of a run, or the
@@ -1532,9 +1545,9 @@ fields and uncached accesses retain their element path. The next sector starts
 only after every write from the previous group completes. A failed checked
 sector writes no bytes and reports its first active element as the access fault
 or FF trim index. A pending interrupt waits for the group to complete and
-restarts at the next element. Cancellation drops an unpublished checked sector,
-drains an issued response, and prevents further writes from that group. It
-does not cancel retired spans. The run's VMT entry is still released only by
+restarts at the next element. Cancellation drops unpublished run requests,
+drains issued responses and prevents further VRF writes from the command.
+Retired spans survive cancellation. The run's VMT entry is still released only by
 head retirement or the existing flush path.
 
 A fault-only-first load (`vle<eew>ff.v`, `vlseg<nf>e<eew>ff.v`) runs as a

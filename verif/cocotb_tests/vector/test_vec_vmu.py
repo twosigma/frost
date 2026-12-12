@@ -38,6 +38,8 @@ def put(dut: Any, **values: int) -> None:
                 getattr(dut, "i_" + name).value = 1
         for name in (
             "run_sector",
+            "vmu_run_error",
+            "vmu_run_error_page1",
             "stride2",
             "cancel_run",
             "prepare_enable",
@@ -234,8 +236,9 @@ async def test_sectors_and_writeback(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_response_error_is_fatal(dut: Any) -> None:
-    """An errored sector cannot update the VRF or release its VMT entry."""
+@cocotb.parametrize(retired=[False, True])
+async def test_response_error_is_fatal(dut: Any, retired: bool) -> None:
+    """A retired span or first-page partial command stops on a failed response."""
     ppnbits = len(dut.i_seg0) - 15
     put(
         dut,
@@ -255,7 +258,7 @@ async def test_response_error_is_fatal(dut: Any) -> None:
         is_store=0,
         vd_vs3=8,
         vmt_idx=2,
-        free_vmt_on_done=1,
+        free_vmt_on_done=int(retired),
         seg0=(1 << (ppnbits + 14)) | (0x83000 << 14),
         seg1=0,
         xr_data=0,
@@ -1283,3 +1286,124 @@ async def test_response_class_handoff(dut: Any) -> None:
         raise AssertionError(
             "alternating response classes did not reach the final fault"
         )
+
+
+@cocotb.test()
+async def test_split_run_responses(dut: Any) -> None:
+    """Hold a split word until both pages answer, with either reply first."""
+    ppnbits = len(dut.i_seg0) - 15
+    pages = (0x83000, 0x83100)
+    addresses = [(pages[0] << 12) + 4064, pages[1] << 12]
+    for store in (0, 1):
+        for first in (0, 1):
+            # Errors on neither half, either half, both, then a cancelled
+            # gather or a flush after both requests have been accepted.
+            for errors, cancel in (
+                (0, None),
+                (1, None),
+                (2, None),
+                (3, None),
+                (0, 4),
+                (2, 18),
+            ):
+                put(
+                    dut,
+                    clk=0,
+                    rst=1,
+                    fatal_stop=0,
+                    cmd_valid=0,
+                    ppn0=pages[0],
+                    ppn1=pages[1],
+                    page_offset=4094,
+                    first_elem=1,
+                    last_elem=1,
+                    eew_log2=2,
+                    active_mask=2,
+                    run_sector=1,
+                    row_stride=0,
+                    row_count=1,
+                    is_store=store,
+                    vd_vs3=8,
+                    vmt_idx=2,
+                    free_vmt_on_done=0,
+                    seg0=seg_bits(ppnbits, pages[0], 127, 127),
+                    seg1=seg_bits(ppnbits, pages[1], 0, 0),
+                    xr_data=0x44332211 << 32,
+                    lc_req_ready=0,
+                    lc_resp_valid=0,
+                    lc_resp_id=2,
+                    lc_resp_error=0,
+                    lc_resp_data=0,
+                )
+                await edge(dut)
+                await edge(dut)
+                put(dut, rst=0, cmd_valid=1)
+                await edge(dut)
+                put(dut, cmd_valid=0)
+                ids: list[int] = []
+                written = 0
+                for cycle in range(60):
+                    put(
+                        dut,
+                        lc_req_ready=int(cycle >= 10),
+                        cancel_run=int(cycle == cancel),
+                        lc_resp_valid=0,
+                        lc_resp_error=0,
+                    )
+                    if cycle in (17, 30) and cancel != 4:
+                        assert len(ids) == 2
+                        half = first if cycle == 17 else 1 - first
+                        put(
+                            dut,
+                            lc_resp_valid=1,
+                            lc_resp_id=ids[half],
+                            lc_resp_error=(errors >> half) & 1,
+                            lc_resp_data=0x4433 if half else 0x2211 << 240,
+                        )
+                    await Timer(1, unit="ns")
+                    assert not int(dut.o_fatal.value) and not int(
+                        dut.o_vmt_done_valid.value
+                    )
+                    if int(dut.o_lc_req_valid.value) and int(dut.i_lc_req_ready.value):
+                        assert cancel != 4 and len(ids) < 2
+                        assert int(dut.o_lc_req_addr.value) == addresses[len(ids)]
+                        assert int(dut.o_lc_req_write.value) == store
+                        if store:
+                            assert int(dut.o_lc_req_mask.value) == (
+                                3 if ids else 3 << 30
+                            )
+                            assert int(dut.o_lc_req_data.value) == (
+                                0x4433 if ids else 0x2211 << 240
+                            )
+                        ids.append(int(dut.o_lc_req_id.value))
+                    if int(dut.o_xw_en.value):
+                        assert (
+                            cycle > 30 and not store and not errors and cancel is None
+                        )
+                        assert int(dut.o_xw_addr.value) == 8
+                        be = int(dut.o_xw_be.value)
+                        assert be in (0x30, 0xC0) and not written & be
+                        written |= be
+                        shift = 32 if be == 0x30 else 48
+                        assert (int(dut.o_xw_data.value) >> shift) & 0xFFFF == (
+                            0x2211 if be == 0x30 else 0x4433
+                        )
+                    if int(dut.o_done.value):
+                        assert cancel == 4 or cycle > 30
+                        assert int(dut.o_run_error.value) == (
+                            bool(errors) and cancel is None
+                        )
+                        assert int(dut.o_run_error_page1.value) == (
+                            errors == 2 and cancel is None
+                        )
+                        assert written == (
+                            0 if store or errors or cancel is not None else 0xF0
+                        )
+                        await edge(dut)
+                        assert int(dut.o_idle.value)
+                        break
+                    await edge(dut)
+                else:
+                    raise AssertionError(
+                        f"split run did not drain: {store=} {first=} {errors=} {cancel=}"
+                    )

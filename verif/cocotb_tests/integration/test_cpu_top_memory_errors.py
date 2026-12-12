@@ -43,10 +43,6 @@ class RejectedScDataError(AssertionError):
     """The store-fault handler read the rejected bytes from L0."""
 
 
-class VectorStopError(AssertionError):
-    """The memory unit stopped the hart with the vector load still at the head."""
-
-
 class WrongSectorError(AssertionError):
     """The failed lower write was attributed to the upper sector."""
 
@@ -150,13 +146,18 @@ class CachedAccess(System):
         self.fills: dict[int, int] = {}
         self.writes: list[tuple[int, int]] = []
         self.responses: list[tuple[int, int]] = []
+        self.load_writes: list[tuple[int, int]] = []
+        self.store_masks: list[int] = []
 
-    async def run(self, pc: int, *, upper_first: bool = False) -> dict[int, int]:
+    async def run(
+        self, pc: int, *, upper_first: bool = False, vector: bool = False
+    ) -> dict[int, int]:
         """Run to the fall-through marker, the end of the handler or a sticky stop."""
         await self.reset()
         d = self.dut
         h = d.hart
         cpu = h.cpu_inst
+        vec = cpu.gen_vector_unit.u_vec_unit
         pending: dict[int, int] = {}
         traps: list[int] = []
 
@@ -168,11 +169,17 @@ class CachedAccess(System):
                 self.retired.append(self.cycle)
             if int(cpu.trap_taken.value) and not int(cpu.trap_no_csr.value):
                 traps.append(self.cycle)
+            if vector and int(vec.vmu_xw_en.value):
+                self.load_writes.append(
+                    (int(vec.vmu_xw_addr.value), int(vec.vmu_xw_be.value))
+                )
             if int(h.line_req_valid.value) and int(h.line_req_ready.value):
                 tag, addr = int(h.line_req_id.value), int(h.line_req_addr.value)
                 if int(h.line_req_write.value):
-                    assert (addr & ~63) not in self.fills
+                    if not vector:
+                        assert (addr & ~63) not in self.fills
                     self.writes.append((tag, addr))
+                    self.store_masks.append(int(h.line_req_wstrb.value))
                 d._log.info("%d sector id=%d addr=%#x", self.cycle, tag, addr)
             if int(h.line_resp_valid.value):
                 tag, err = int(h.line_resp_id.value), int(h.line_resp_error.value)
@@ -186,7 +193,7 @@ class CachedAccess(System):
             if self.r and int(d.o_axi_rready.value) and self.r[1] in pending:
                 _, ident, _, status = self.r
                 addr = pending.pop(ident)
-                if self.writes:
+                if self.writes and not vector:
                     assert len(self.writes) == 2  # Both accepted before either refill.
                 assert addr not in self.fills
                 assert status == (SLVERR if addr in self.error_reads else 0)
@@ -258,15 +265,16 @@ async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> N
         trap_prefix=(csr(5, 0, 0x008, 2), store(5, 1, 0x38, 3)),  # vstart
     ) + 4 * len(body)
     dut._log.info("load=%#x base=%#x", op, base)
-    values = await s.run(pc)
+    values = await s.run(pc, vector=True)
+    assert s.fatal is None and not s.writes
+    assert sum(err for _, err in s.responses) == int(bad_line is not None)
     assert set(s.fills) == ({DDR} if bad_line == DDR else {DDR, DDR + 64})
-    if s.fatal is not None:
-        cpu = dut.hart.cpu_inst
-        assert int(cpu.vec_vmu_fatal.value) and not s.retired
-        assert int(cpu.head_valid.value) and int(cpu.rob_trap_pc.value) == pc
-        assert s.fatal == (DDR + 32 if bad_line == DDR else DDR + 64)
-        assert s.responses[-1][0] >= 2 and s.responses[-1][1] == 1 and not s.writes
-        raise VectorStopError(f"fatal {s.fatal:#x} with load {pc:#x} still at the head")
+    if bad_line is not None:
+        # A successful lower half must not write part of a failed element.
+        expected = [] if bad_line == DDR else [(8, 0xF)]
+        if op == SEGMENT_FF and bad_line != DDR:
+            expected.append((9, 0xF))
+        assert s.load_writes == expected
     if bad_line == DDR or (bad_line is not None and op == INDEXED):
         assert not s.retired and DONE not in values
         assert values[MCAUSE] == 5 and values[MEPC] == pc
@@ -294,28 +302,67 @@ async def checked_ff_access_fault_and_trim(dut: Any) -> None:
         await vector_load(dut, UNIT_FF, 60, addr)
 
 
-@cocotb.test(expect_error=VectorStopError)
-async def segment_ff_stops_before_vl_trim(dut: Any) -> None:
+@cocotb.test()
+async def segment_ff_trims_vl(dut: Any) -> None:
     """Expect the load to retire with VL one after the second line fails."""
     await vector_load(dut, SEGMENT_FF, 56, DDR + 64)
 
 
-@cocotb.test(expect_error=VectorStopError)
-async def segment_ff_stops_before_element_zero_trap(dut: Any) -> None:
+@cocotb.test()
+async def segment_ff_traps_at_element_zero(dut: Any) -> None:
     """Expect a load access fault with vstart zero on the first line."""
     await vector_load(dut, SEGMENT_FF, 56, DDR)
 
 
-@cocotb.test(expect_error=VectorStopError)
-async def indexed_load_stops_before_element_one_trap(dut: Any) -> None:
+@cocotb.test()
+async def indexed_load_traps_at_element_one(dut: Any) -> None:
     """Expect a load access fault with vstart one at the second index."""
     await vector_load(dut, INDEXED, 60, DDR + 64)
 
 
-@cocotb.test(expect_error=VectorStopError)
-async def unaligned_ff_stops_before_vl_trim(dut: Any) -> None:
+@cocotb.test()
+async def unaligned_ff_trims_vl(dut: Any) -> None:
     """Expect VL one when the second element straddles the bad line."""
     await vector_load(dut, UNIT_FF, 59, DDR + 64)
+
+
+@cocotb.test()
+@cocotb.parametrize(ordered=[False, True])
+async def indexed_segment_store_fault(dut: Any, ordered: bool) -> None:
+    """Fail the second field of segment one on a cold page and check that segment two never issues."""
+    page = DDR + 4096
+    s = CachedAccess(dut, page)
+    body = literal(4, page - 12) + [
+        addi(5, 0, 0x600),
+        csr(0, 5, 0x300, 2),  # Set mstatus.VS
+        0xC101F057,  # vsetivli zero, 3, e32, m1, tu, mu
+        0x5208A557,  # vid.v v10
+        0x96A1B557,  # vsll.vi v10, v10, 3 (indices 0, 8, 16)
+        0x5E02B457,  # vmv.v.i v8, 5
+        0x5E03B4D7,  # vmv.v.i v9, 7
+    ]
+    # vsoxseg2ei32.v or vsuxseg2ei32.v v8, (x4), v10
+    op = 0x2EA26427 if ordered else 0x26A26427
+    pc = trap_program(
+        s,
+        body + [op],
+        trap_prefix=(
+            csr(5, 0, 0x008, 2),  # vstart
+            store(5, 1, 0x38, 3),
+            load(6, 4, 0, 2),  # Read back the completed first segment.
+            store(6, 1, 0x28, 3),
+            load(6, 4, 4, 2),
+            store(6, 1, 0x30, 3),
+        ),
+    ) + 4 * len(body)
+    values = await s.run(pc, vector=True)
+    assert s.fatal is None and not s.retired and DONE not in values
+    assert (values[MCAUSE], values[MEPC], values[MTVAL]) == (7, pc, page)
+    assert values[MMIO + 0x38] == 1
+    assert (values[MMIO + 0x28], values[MMIO + 0x30]) == (5, 7)
+    assert [a for _, a in s.writes] == [page - 32] * 3 + [page]
+    assert s.store_masks == [0xF << n for n in (20, 24, 28, 0)]
+    assert s.responses == [(tag, int(a == page)) for tag, a in s.writes]
 
 
 async def split_store(

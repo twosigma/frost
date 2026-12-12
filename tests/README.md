@@ -985,19 +985,23 @@ The bench checks the events and data independently of the cycle numbers.
 | --- | --- | --- |
 | Normal SC.D at `0x30000` | B at 127, cause 7 at 133, handler LD hits L0 at 159 and reads `0x99` | Read unchanged RAM value `0x1122334400000055` |
 | SC.W on the primed dword | B at 155, cause 7 at 161, handler LD hits L0 at 189 and reads `0x1122334400000099` | Read the same unchanged dword |
-| `vlseg2e32ff.v` at `0x80000038`, element 1 | First two fields complete at 142 and 169, R at 209, fatal at 218 | Retire with `vl=1` |
-| Same load, element 0 | R at 119, fatal at 128 | Cause 5 at `0x80000038` with `vstart=0` |
-| `vluxei32.v` at `0x8000003c`, offsets 0 and 4 | R at 224, fatal at 233 | Cause 5 at `0x80000040` with `vstart=1` |
-| `vle32ff.v` at `0x8000003b`, element 1 split across lines | Upper R at 184, fatal at 193 | Retire with `vl=1` |
+| `vlseg2e32ff.v` at `0x80000038`, element 1 | First two fields complete at 142 and 169, R at 209, retire at 222 | Retire with `vl=1` |
+| Same load, element 0 | R at 119, trap at 133 | Cause 5 at `0x80000038` with `vstart=0` |
+| `vluxei32.v` at `0x8000003c`, offsets 0 and 4 | R at 224, trap at 238 | Cause 5 at `0x80000040` with `vstart=1` |
+| `vle32ff.v` at `0x8000003b`, element 1 split across lines | Upper R at 184, retire at 198 | Retire with `vl=1` |
+| `vsoxseg2ei32.v` or `vsuxseg2ei32.v` at `0x80000ff4`, offsets 0, 8 and 16 | Field 1 of segment 1 fails, trap at 342 | Cause 7 at `0x80001000` with `vstart=1`, no segment 2 store |
 | SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000040` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
 | Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80005000` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
 
-The vector stops leave the load at the reorder-buffer head without a trap
-or retirement. The split-store address is a `cpu_top` output. Software has
-no fatal-address CSR. The bench also checks successful transfers, an
-upper-sector failure and the precise trap and VL reduction of aligned
-`vle32ff.v`. Each known failure uses a specific cocotb `expect_error`.
-An unexpected pass, a timeout or a different mismatch fails the test.
+The vector cases check the trap handler's CSR reports or the retired
+length and data, including aligned `vle32ff.v` controls. They check that a
+failed load writes no bytes of the affected field, even on a split access,
+and that both indexed stores preserve the completed first segment.
+The split-store address is a `cpu_top` output. Software has no fatal-address
+CSR. The bench also checks successful transfers and an upper-sector failure.
+Only the rejected SC readback and lower split-store address cases use
+cocotb `expect_error`. An unexpected pass, a timeout or a different mismatch
+fails the test.
 
 #### Random power-up state
 
@@ -1413,7 +1417,8 @@ The VLEN 256 memory and ordering programs run in the Vector programs, memory and
 for negative tests; the program still checks all three architectural results.
 The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
-suppression, fatal errors, two-page translation, and
+suppression, fatal errors on retired and partial spans, two-page translation,
+split element responses in both orders, cached field faults and
 partial-fault descriptors, including an enabled suffix whose first element
 straddles the faulting page, strided, indexed and segment runs (one descriptor
 per cached element, segment field or checked sector in order, index reads,

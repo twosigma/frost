@@ -7574,7 +7574,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
 TEST_REGISTRY["cpu_top_memory_errors"] = replace(
     TEST_REGISTRY["cpu_top_writethrough"],
     python_test_module="cocotb_tests.integration.test_cpu_top_memory_errors",
-    description="AXI response errors on Normal SC, cached vector loads and split stores",
+    description="AXI errors on Normal SC, cached vector loads, indexed segment stores and split stores",
     verilator_extra_args=(
         *TEST_REGISTRY["cpu_top_writethrough"].verilator_extra_args,
         "--assert",
