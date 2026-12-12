@@ -355,7 +355,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "ddr_dma_reset_stopped",
                 "frost",
                 0,
-                "Active DMA and alias recovery across a stopped clock",
+                "Cancel a buffered DDR read and recover DMA and alias traffic across a stopped clock",
             ),
         )
     },
@@ -5483,7 +5483,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Line-scope cbo.zero with three L1D request endpoints and look-ahead",
+        description="Line-scope cbo.zero with three L1D endpoints and look-ahead, "
+        "including upper-sector DMA progress before and after a dirty eviction",
     ),
     "coherence_cbo_zero_equal_lines": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINE_BYTES=32"),
@@ -6793,7 +6794,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_soc_axi_slave",
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
-        description="FROST AXI decode, narrow lanes and concurrent read/write ownership under errors and backpressure",
+        description="FROST AXI decode, READY isolation, W before AW, narrow lanes, "
+        "DDR reset cancellation and read throughput, errors and stalls",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -6960,7 +6962,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="axi_mux_test_harness",
         description=(
             "Three AXI4 masters through the mux with exact AW/AR and W routing, "
-            "byte maps, interleaved reads, response prerequisites and reset cancellation"
+            "byte maps, interleaved reads, response prerequisites, reset cancellation, "
+            "W before AW, burst ordering, full rate and READY isolation"
         ),
     ),
     "x3_ddr_init": CocotbRunConfig(

@@ -3132,8 +3132,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "axi_mux.sby",
-        "AXI4 rules on every port, reset with active offers, W in AW-grant order, "
-        "and B and R steered by port, unbounded",
+        "AXI4 skid conservation, reset with active offers, W in AW presentation "
+        "order, and B and R steered by port, unbounded",
         tasks=("prove", "prove_soc", "prove_soc4", "cover"),
     ),
     FormalTarget(

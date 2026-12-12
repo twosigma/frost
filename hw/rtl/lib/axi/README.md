@@ -11,6 +11,7 @@ copies.
 |------|------|
 | `axi_cdc.sv` | Five independent asynchronous FIFOs carrying all AXI4 channel fields between unrelated clocks |
 | `axi_coherent_bridge.sv` | AXI4 slave into the coherent ingress: classifies each burst, splits it into line requests, and returns B and R in AXI order |
+| `axi_channel_skid.sv` | One-entry fall-through buffer with registered READY for one AXI channel |
 | `axi_mux.sv` | N AXI4 slave ports onto one AXI4 master port, round-robin per burst, with the port index prefixed to ids |
 | `axi_register_slice.sv` | Five-channel AXI4 two-entry skid register slice isolating VALID, payload and READY outputs |
 | `axil_register_slice.sv` | Five-channel AXI4-Lite two-entry skid register slice isolating VALID, payload and READY outputs |
@@ -142,23 +143,29 @@ clocks.
 
 ## axi_mux
 
-The downstream id is `{port index, upstream id}`, so B and R return to the
-port named by their id's top bits. AW and AR are each granted round-robin, a
-burst at a time, and a grant is held while the downstream VALID waits. AW is
-granted only to a port that also presents WVALID, which AXI4 allows a slave
-to require, so a master whose write data is late cannot hold the W channel.
-Each downstream AW records `{port, AWLEN}` in a `W_DEPTH`-entry FIFO, and W
-beats come from the port at its head.
+The downstream id is `{port index, upstream id}`. B and R return to the
+port named by the high bits. Each port has separate AW, W and AR skids.
+The downstream interface has one B skid and one R skid. Each skid drives
+READY from a register and passes VALID and payload through when empty.
+If the consumer stalls, the skid holds the accepted beat until the consumer
+takes it. The next beat can pass through on the following cycle. With a
+ready consumer each channel sustains one beat per cycle.
+
+AW and AR arbitrate round-robin per burst. Several ports can hand requests
+to their skids on the same edge. A grant holds until the downstream
+handshake. An AW competes once that port also has a W beat available.
+The **first downstream AW presentation** reserves `{port, AWLEN}` in the
+`W_DEPTH`-entry FIFO. The oldest reservation owns W for `AWLEN + 1`
+transfers. With no older reservation, the first W beat can transfer on
+that same edge, even if AWREADY is low. A stalled AW retains its grant
+through FIFO full and even after all its data transfers. It never reserves
+a second entry.
 
 The mux and its neighbors discard transfers on their shared reset edge.
-AW, W and AR can be presented on that edge. Reset clears both held grants
-and the W queue. The first AW after release selects the next W owner.
-
-The mux holds no beat: VALID and payload pass down and READY up through
-combinational paths, which AXI4 does not allow between one component's inputs
-and outputs. It is used only between interfaces that drive their outputs from
-registers and take their inputs into registers, as in `soc_top`. A port that
-leaves the SoC needs an AXI register slice.
+AW, W and AR can still be presented on that edge. Reset clears the grants,
+W queue and skids. READY rises after the first active edge following
+release. External DMA ports also have full register slices to isolate
+the forward paths.
 
 ## Register slices
 
@@ -193,7 +200,7 @@ Its body is empty in synthesis and formal builds.
 | `axi_coherent_bridge`, `axi_coherent_bridge_64`, `axi_coherent_bridge_32` | Random bursts of every type and size against a byte reference at 256, 64 and 32 bits, exact ordered line segments, separate malformed-strobe cases, error bursts, ingress errors, out-of-order line responses with stalls, exhausted ids and tables, read starvation under writes, and reset with bursts in flight |
 | `coherent_axi_ingress`, `coherent_axi_ingress_64`, `coherent_axi_ingress_8` | The bridge connected to the ingress (four entries; eight, with soc_top's eight line IDs and bursts per direction, in `_8`), delayed coherent channels, full credits, B after every line release, and shared reset at each coherent stage |
 | `axi_cdc` | All channel fields, independent backpressure, full FIFOs, wraparound, reset cancellation, equal periods with phase offset and unequal periods in both directions |
-| `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner |
+| `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Directed tests check W before AW with a competing writer, sustained full rate and READY isolation on all five channels. |
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure and synchronous reset cancellation across all five channels |
 | `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR/reset cancellation |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |
@@ -206,7 +213,7 @@ of its segment, R data for an arbitrary byte, and the ingress's request
 rules, with 8-byte lines on a 16-bit and a 64-bit bus, and with `soc_top`'s
 256-bit bus and 32-byte lines at four and eight bursts and line IDs per
 direction; addresses are reduced to 16 bits), the mux (`axi_mux`: AXI4
-rules on every port, W in AW-grant order, and B and R reaching the port their
+skid conservation, W in AW presentation order and B and R reaching the port their
 id names), the register slices (`axi_register_slice`: per-channel AXI4 and
 AXI4-Lite hold rules, two-entry occupancy bounds, ordered payload transfer
 and reset clearing), and the clock-domain crossing (`axi_cdc`: per-channel AXI4 hold

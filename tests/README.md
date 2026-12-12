@@ -3545,9 +3545,15 @@ They use external DDR, zero or one coherent link stage, and pulses of one,
 two, three and eight clocks. Each checks the old owner and credits, then
 requires restarted firmware to copy a new byte through the same IDs.
 They also exercise an outstanding request, a stalled DMA register read
-and the hart's translated Svpbmt non-cacheable loads and stores.
+and the hart's translated Svpbmt non-cacheable loads and stores. The
+store case between AW and W observes the buffered W at the coherent
+bridge, since the mux can accept both channels together from the hart.
 `ddr_dma_reset_stopped` exercises those paths through `frost` with a
 reset pulse entirely inside a clock stop and checks the first resumed edges.
+It also stalls a DDR read until the decoder buffers the address, then
+holds ARREADY high across the clock stop. The external DDR request VALIDs
+and response READYs must drop before any clock edge and remain low on the
+first resumed edge. Restarted firmware must copy a fresh byte.
 
 ## Coverage
 

@@ -17,7 +17,8 @@
 Each master works in its own pages, so a byte reference per master checks
 every read. The slave reorders responses across ids, the masters share id
 values, and W data often comes late, so B and R must route by port and W
-must follow the AW grants.
+must follow the AW grants. Separate directed tests check progress with a
+data-first receiver and probe READY between clock edges.
 """
 
 from collections import deque
@@ -41,6 +42,7 @@ from cocotb_tests.axi.axi_models import (
     beat_addresses,
     beat_lanes,
     bus_rng,
+    check_ready_path,
 )
 
 PORTS = 3
@@ -302,13 +304,138 @@ async def _traffic(bench: _Bench, rounds: int, per_port: int) -> None:
         bench.check_memory()
 
 
+async def _reset_directed(dut: Any) -> None:
+    """Start with no write owner or background bus drivers."""
+    for signal in dut:
+        if signal._name.startswith("i_"):
+            signal.value = 0
+    dut.i_rst.value = 1
+    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start(start_high=False)
+    await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await FallingEdge(dut.i_clk)  # Arm the registered READYs before probing.
+    dut.i_up0_awsize.value = 3
+    dut.i_up0_awburst.value = INCR
+    dut.i_up0_wstrb.value = 0xFF
+    dut.i_dn_wready.value = 1
+
+
+class WriteDataWaitError(AssertionError):
+    """The first W beat needed the receiver to stop waiting and accept AW."""
+
+
+@cocotb.test()
+async def test_wvalid_before_awready(dut: Any) -> None:
+    """Check that a receiver can wait for write data before accepting AW."""
+    await _reset_directed(dut)
+    dut.i_up0_awvalid.value = 1
+    dut.i_up0_awaddr.value = 0x1000
+    dut.i_up0_wvalid.value = 1
+    dut.i_up0_wlast.value = 1
+    dut.i_up0_wdata.value = 0x12345678
+    # WREADY stays high. Accept AW after the first W transfer. If neither
+    # channel moves, release AWREADY as a control and check the same write.
+    limit = 16
+    aw_cycle = w_cycle = None
+    for cycle in range(2 * limit):
+        dut.i_dn_awready.value = int(w_cycle is not None or cycle >= limit)
+        await RisingEdge(dut.i_clk)
+        if cycle in (0, limit - 1, limit, limit + 1):
+            dut._log.info(
+                "cycle %d AW valid/ready=%s/%s W valid/ready=%s/%s",
+                cycle,
+                dut.o_dn_awvalid.value,
+                dut.i_dn_awready.value,
+                dut.o_dn_wvalid.value,
+                dut.i_dn_wready.value,
+            )
+        if int(dut.o_dn_awvalid.value) and int(dut.i_dn_awready.value):
+            assert aw_cycle is None and int(dut.o_dn_awaddr.value) == 0x1000
+            aw_cycle = cycle
+        if int(dut.o_dn_wvalid.value):
+            assert w_cycle is None and int(dut.o_dn_wlast.value)
+            assert int(dut.o_dn_wdata.value) == 0x12345678
+            assert int(dut.o_dn_wstrb.value) == 0xFF
+            w_cycle = cycle
+        if aw_cycle is not None and w_cycle is not None:
+            break
+        if int(dut.o_up0_awready.value):
+            dut.i_up0_awvalid.value = 0
+        if int(dut.o_up0_wready.value):
+            dut.i_up0_wvalid.value = 0
+        await FallingEdge(dut.i_clk)
+    assert aw_cycle is not None and w_cycle is not None, (
+        "write failed even with AWREADY"
+    )
+    if w_cycle >= limit:
+        assert aw_cycle == limit, "AW was missing when the receiver stopped waiting"
+        raise WriteDataWaitError(
+            f"no W for {limit} cycles until AWREADY was forced high, "
+            f"AW accepted at {aw_cycle}, W at {w_cycle}"
+        )
+    assert (w_cycle, aw_cycle) == (0, 1)
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    (
+        ("source", "ready"),
+        (
+            ("wvalid", "awready"),
+            ("arvalid", "arready"),
+            ("wvalid", "wready"),
+            ("bid", "bready"),
+            ("rid", "rready"),
+        ),
+    )
+)
+async def test_mux_ready_isolation(dut: Any, source: str, ready: str) -> None:
+    """Probe each mux channel for a same-interface READY path."""
+    await _reset_directed(dut)
+    dut.i_dn_awready.value = 1
+    dut.i_dn_arready.value = 1
+    if source in ("bid", "rid"):
+        # While idle, switch the return ID from stalled port 0 to ready port 1.
+        getattr(dut, f"i_up1_{ready}").value = 1
+        await check_ready_path(
+            getattr(dut, f"i_dn_{source}"),
+            1 << len(dut.i_up0_awid),
+            getattr(dut, f"o_dn_{ready}"),
+        )
+        return
+    if ready == "awready":
+        dut.i_up0_awvalid.value = 1
+        dut.i_up0_wlast.value = 1
+    elif ready == "wready":
+        # Accept AW and the first beat of a two-beat write. The second beat
+        # can arrive after a gap, with port 0 still owning W.
+        dut.i_up0_awvalid.value = 1
+        dut.i_up0_awlen.value = 1
+        dut.i_up0_wvalid.value = 1
+        for _ in range(16):
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_up0_awready.value):
+                dut.i_up0_awvalid.value = 0
+            if int(dut.o_up0_wready.value):
+                dut.i_up0_wvalid.value = 0
+                await FallingEdge(dut.i_clk)
+                break
+        else:
+            raise AssertionError("first W beat was never accepted")
+        dut.i_up0_wlast.value = 1
+    await check_ready_path(
+        getattr(dut, f"i_up0_{source}"), 1, getattr(dut, f"o_up0_{ready}")
+    )
+
+
 @cocotb.test()
 async def test_slave_w_before_aw(dut: Any) -> None:
     """Require W-first and simultaneous AW/W handshakes on an empty slave."""
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     dut.i_rst.value = 1
-    # Connect the models directly through harness inputs, with the mux in
-    # reset: its downstream W channel waits for AW before presenting data.
+    # Connect the models directly through harness inputs. This exercises
+    # the slave model independently of any mux arbitration.
     bus = len(dut.i_up0_wdata) // 8
     mem: dict[int, int] = {}
     ref: dict[int, int] = {}
@@ -397,64 +524,65 @@ async def test_late_write_data(dut: Any) -> None:
 @cocotb.test()
 async def test_reset_edge_offers(dut: Any) -> None:
     """Reset drops a W owner and stalled AW/AR grants together."""
-    dut.i_rst.value = 1
-    for port in range(PORTS):
-        for channel in ("aw", "w", "ar"):
-            getattr(dut, f"i_up{port}_{channel}valid").value = 0
+    await _reset_directed(dut)
     dut.i_dn_awready.value = 1
     dut.i_dn_wready.value = 0
-    dut.i_dn_arready.value = 0
-    dut.i_dn_bvalid.value = 0
-    dut.i_dn_rvalid.value = 0
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start(start_high=False)
-    await RisingEdge(dut.i_clk)
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
     dut.i_up0_awvalid.value = 1
-    dut.i_up0_awlen.value = 0
     dut.i_up0_wvalid.value = 1
     dut.i_up0_wlast.value = 1
-    await Timer(1, unit="ns")
-    assert int(dut.o_up0_awready.value)
-    assert not int(dut.o_dn_wvalid.value)
+    dut.i_up0_wdata.value = 0xAA
+    await RisingEdge(dut.i_clk)
+    assert int(dut.o_up0_awready.value) and int(dut.o_up0_wready.value)
+    assert int(dut.o_dn_awvalid.value) and int(dut.o_dn_wvalid.value)
     await FallingEdge(dut.i_clk)
     dut.i_up0_awvalid.value = 0
+    dut.i_up0_wvalid.value = 0
+    dut.i_up0_wdata.value = 0
     dut.i_dn_awready.value = 0
     dut.i_up1_awvalid.value = 1
     dut.i_up1_wvalid.value = 1
+    dut.i_up1_wlast.value = 1
     dut.i_up1_arvalid.value = 1
+    await RisingEdge(dut.i_clk)
+    assert int(dut.o_up1_awready.value) and int(dut.o_up1_arready.value)
+    assert int(dut.o_up1_wready.value)
     await FallingEdge(dut.i_clk)
+    dut.i_up1_awvalid.value = 0
+    dut.i_up1_wvalid.value = 0
+    dut.i_up1_arvalid.value = 0
     dut.i_rst.value = 1
     dut.i_dn_awready.value = 1
     dut.i_dn_wready.value = 1
     dut.i_dn_arready.value = 1
-    await Timer(1, unit="ns")
-    assert int(dut.o_dn_awvalid.value) and int(dut.o_up1_awready.value)
-    assert int(dut.o_dn_wvalid.value) and int(dut.o_up0_wready.value)
-    assert int(dut.o_dn_arvalid.value) and int(dut.o_up1_arready.value)
+    await RisingEdge(dut.i_clk)
+    # Reset takes effect at the edge. The two stalled addresses and the
+    # older port's stalled data must all still be on the wire.
+    assert int(dut.o_dn_awvalid.value) and int(dut.o_dn_awid.value) == 8
+    assert int(dut.o_dn_wvalid.value) and int(dut.o_dn_wdata.value) == 0xAA
+    assert int(dut.o_dn_arvalid.value) and int(dut.o_dn_arid.value) == 8
     await FallingEdge(dut.i_clk)
-    dut.i_up1_awvalid.value = 0
-    dut.i_up1_arvalid.value = 0
-    await Timer(1, unit="ns")
+    dut.i_rst.value = 0
+    await RisingEdge(dut.i_clk)
     assert not int(dut.o_dn_awvalid.value)
     assert not int(dut.o_dn_wvalid.value)
     assert not int(dut.o_dn_arvalid.value)
-    dut.i_rst.value = 0
+    await FallingEdge(dut.i_clk)
     dut.i_up2_awvalid.value = 1
-    dut.i_up2_awlen.value = 0
     dut.i_up2_wvalid.value = 1
     dut.i_up2_wlast.value = 1
+    dut.i_up2_wdata.value = 0xCC
     dut.i_up2_arvalid.value = 1
-    await Timer(1, unit="ns")
+    await RisingEdge(dut.i_clk)
     assert int(dut.o_up2_awready.value) and int(dut.o_up2_arready.value)
-    assert not int(dut.o_dn_wvalid.value)
+    assert int(dut.o_up2_wready.value)
+    assert int(dut.o_dn_awvalid.value) and int(dut.o_dn_awid.value) == 16
+    assert int(dut.o_dn_arvalid.value) and int(dut.o_dn_arid.value) == 16
+    assert int(dut.o_dn_wvalid.value) and int(dut.o_dn_wdata.value) == 0xCC
     await FallingEdge(dut.i_clk)
     dut.i_up2_awvalid.value = 0
     dut.i_up2_arvalid.value = 0
-    await Timer(1, unit="ns")
-    assert int(dut.o_up2_wready.value)
-    assert not int(dut.o_up0_wready.value) and not int(dut.o_up1_wready.value)
-    await FallingEdge(dut.i_clk)
+    dut.i_up2_wvalid.value = 0
+    await RisingEdge(dut.i_clk)
     assert not int(dut.o_dn_wvalid.value)
 
 
@@ -605,3 +733,83 @@ async def test_bridge_id_reservation_and_independent_delays(dut: Any) -> None:
     assert first.resp == second.resp == third.resp == OKAY
     assert len(slave.violations) == 2 and "reused live ID 3" in slave.violations[1]
     assert not master.violations and not slave.busy()
+
+
+@cocotb.test()
+async def test_whole_burst_before_aw(dut: Any) -> None:
+    """Finish W while AW stalls, then serve a competing port exactly once."""
+    await _reset_directed(dut)
+    dut.i_up0_awvalid.value = 1
+    dut.i_up0_awaddr.value = 0x1000
+    dut.i_up0_awlen.value = 2
+    dut.i_up0_wvalid.value = 1
+    dut.i_up1_awvalid.value = 1
+    dut.i_up1_awaddr.value = 0x2000
+    dut.i_up1_wvalid.value = 1
+    dut.i_up1_wdata.value = 0xB0
+    dut.i_up1_wlast.value = 1
+    dut.i_up1_wstrb.value = 1
+    for cycle in range(9):
+        dut.i_dn_awready.value = int(cycle >= 6)
+        dut.i_up0_wdata.value = 0xA0 + cycle
+        dut.i_up0_wlast.value = int(cycle == 2)
+        await RisingEdge(dut.i_clk)
+        if cycle == 0:
+            assert int(dut.o_up0_awready.value) and int(dut.o_up1_awready.value)
+            assert int(dut.o_up1_wready.value)
+        assert int(dut.o_dn_awvalid.value) == (cycle <= 7)
+        if cycle <= 6:
+            assert int(dut.o_dn_awaddr.value) == 0x1000
+            assert int(dut.o_dn_awlen.value) == 2
+        if cycle == 7:
+            assert int(dut.o_dn_awaddr.value) == 0x2000
+        assert int(dut.o_dn_wvalid.value) == (cycle <= 2 or cycle == 7)
+        if cycle <= 2:
+            assert int(dut.o_up0_wready.value)
+            assert int(dut.o_dn_wdata.value) == 0xA0 + cycle
+            assert int(dut.o_dn_wlast.value) == (cycle == 2)
+        if cycle == 7:
+            assert int(dut.o_dn_wdata.value) == 0xB0
+            assert int(dut.o_dn_wlast.value)
+        await FallingEdge(dut.i_clk)
+        dut.i_up0_awvalid.value = 0
+        dut.i_up1_awvalid.value = 0
+        dut.i_up1_wvalid.value = 0
+        if cycle == 2:
+            dut.i_up0_wvalid.value = 0
+
+
+@cocotb.test()
+async def test_full_rate(dut: Any) -> None:
+    """Bypass all five channels, one transfer each per cycle after startup."""
+    await _reset_directed(dut)
+    dut.i_dn_awready.value = 1
+    dut.i_dn_arready.value = 1
+    dut.i_up0_bready.value = 1
+    dut.i_up0_rready.value = 1
+    dut.i_up0_wlast.value = 1
+    dut.i_dn_rlast.value = 1
+    for cycle in range(17):
+        dut.i_up0_awvalid.value = int(cycle < 16)
+        dut.i_up0_arvalid.value = int(cycle < 16)
+        dut.i_up0_wvalid.value = int(cycle < 16)
+        dut.i_up0_awaddr.value = 8 * cycle
+        dut.i_up0_araddr.value = 0x1000 + 8 * cycle
+        dut.i_up0_wdata.value = 0xA0 + cycle
+        dut.i_dn_bvalid.value = int(cycle > 0)
+        dut.i_dn_rvalid.value = int(cycle > 0)
+        dut.i_dn_rdata.value = 0xB0 + cycle
+        await RisingEdge(dut.i_clk)
+        for channel in ("aw", "ar", "w"):
+            assert int(getattr(dut, f"o_up0_{channel}ready").value)
+            assert int(getattr(dut, f"o_dn_{channel}valid").value) == (cycle < 16)
+        for channel in ("b", "r"):
+            assert int(getattr(dut, f"o_dn_{channel}ready").value)
+            assert int(getattr(dut, f"o_up0_{channel}valid").value) == (cycle > 0)
+        if cycle < 16:
+            assert int(dut.o_dn_awaddr.value) == 8 * cycle
+            assert int(dut.o_dn_araddr.value) == 0x1000 + 8 * cycle
+            assert int(dut.o_dn_wdata.value) == 0xA0 + cycle
+        if cycle:
+            assert int(dut.o_up0_rdata.value) == 0xB0 + cycle
+        await FallingEdge(dut.i_clk)
