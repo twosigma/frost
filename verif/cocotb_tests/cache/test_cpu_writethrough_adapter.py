@@ -76,6 +76,7 @@ async def buffered_store_waits_for_b_and_latches_late_failure(dut: Any) -> None:
         6,
         1 << 35,
     )
+    assert (s["req_wdata"] >> (35 * 8)) & 255 == 0xA5
     # A failed retired store must also block its already queued successor.
     await b.step(
         write_enable=1,
@@ -145,6 +146,8 @@ async def queued_writes_turn_over_without_losing_owners(dut: Any) -> None:
         await b.step(write_addr=0x5008, write_data=0xBB)
         first = await b.step(write_enable=0, req_ready=1)
         assert first["req_valid"] and first["req_addr"] == 0x5000
+        assert first["req_wstrb"] == 255
+        assert first["req_wdata"] & ((1 << 64) - 1) == 0xAA
         for _ in range(4):
             s = await b.step(req_ready=0)
             assert not s["req_valid"] and not s["write_done"]
@@ -161,7 +164,7 @@ async def queued_writes_turn_over_without_losing_owners(dut: Any) -> None:
         assert s["write_ready"] and not s["write_done"]
         assert s["req_valid"] and s["req_write"] and s["req_addr"] == 0x5008
         assert s["req_wstrb"] == 255 << 8
-        assert s["req_wdata"] & ((1 << 64) - 1) == 0xBB
+        assert (s["req_wdata"] >> 64) & ((1 << 64) - 1) == 0xBB
         s = await b.step(resp_valid=0, write_enable=0, req_ready=0)
         assert s["write_done"] and s["write_status"] == 0
         for _ in range(4):
@@ -170,6 +173,8 @@ async def queued_writes_turn_over_without_losing_owners(dut: Any) -> None:
             assert bool(s["req_valid"]) == (not accept_next)
             if not accept_next:
                 assert s["req_addr"] == 0x5008
+                assert s["req_wstrb"] == 255 << 8
+                assert (s["req_wdata"] >> 64) & ((1 << 64) - 1) == 0xBB
         if not accept_next:
             assert (await b.step(req_ready=1))["req_valid"]
             await b.step(req_ready=0)
@@ -178,7 +183,7 @@ async def queued_writes_turn_over_without_losing_owners(dut: Any) -> None:
         s = await b.step(resp_valid=1, req_ready=1)
         assert s["req_valid"] and s["req_addr"] == 0x5010
         assert s["req_wstrb"] == 255 << 16
-        assert s["req_wdata"] & ((1 << 64) - 1) == 0xCC
+        assert (s["req_wdata"] >> 128) & ((1 << 64) - 1) == 0xCC
         assert not s["write_done"]
         assert (await b.step(resp_valid=0, req_ready=0))["write_done"]
         for _ in range(4):

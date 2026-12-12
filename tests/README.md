@@ -35,6 +35,9 @@ The cocotb benches, models, and monitors themselves live in
 The `axil_reg_bridge` unit bench covers register writes at every strobe
 value, read-pair alignment throughout its window, independent AW/W timing,
 concurrent reads and writes, response backpressure, and reset cancellation.
+Each byte offset sees delays of zero through three cycles. The AXI4-Lite
+peer checks for withdrawn, changed and duplicate responses between accesses
+as well as during them.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
 backpressure, and subsystem reset during reads and writes. Both `soc_axil`
@@ -334,6 +337,23 @@ G/C/U, full identities, streaming hints and reset at response presentation. The
 `coherent_axi_ingress` benches connect the AXI bridge to that ingress with
 independent home peers. They hold four results behind C, reorder line replies,
 and check AXI burst order, byte masks, allocation hints, errors and reset on both bus widths.
+
+The connected and standalone `axi_coherent_bridge` tests predict each
+ordered line segment from accepted AXI inputs. They check the exact mask
+and enabled bytes, snapshot reads in line acceptance order, and check every
+B and R offer against earlier handshakes. The bridge's handling of stray
+strobes has a separate malformed-input test. `axi_mux` checks the granted
+port, ID prefix, W stream and full byte image. Its direct peer tests also
+exercise W before AW, simultaneous AW/W and next-cycle responses.
+
+Set `FROST_DDR_MODEL_SEED` to replay the Python peers' randomized schedules.
+Without it each scenario has a fixed seed. The mux peer allows ordered ID
+reuse and interleaves R beats across IDs. The platform DMA reset peer reserves
+a bridge ID on AW or AR until the corresponding response. The
+`line_port_axi_bridge` suite drives adjacent R and B replies and simultaneous
+offers with a held B. These schedules use external cocotb memory peers.
+The SystemVerilog behavioral DDR used by the L2-line suite still inserts a
+bubble between responses on the same channel.
 
 `coherence_home_array` and its BRAM and packed-tag variants check concurrent
 tag decisions, explicit row reads and masked updates, including the banked
@@ -3306,7 +3326,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
-| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value |
+| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value. Also seeds randomized cocotb AXI traffic, response timing and reordering in the bridge, mux, register, CPU master and platform DMA reset benches |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` disables toggle coverage, `1` collects the default set, and `control` selects control signals |
