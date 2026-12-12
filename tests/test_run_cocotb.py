@@ -6303,6 +6303,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("UART transmit FIFO burst handling and status across two clocks"),
         verilator_extra_args=("-GDEPTH=128", "-GALMOST_FULL_MARGIN=64"),
     ),
+    "uart_rx_backpressure": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_uart_rx_backpressure",
+        hdl_toplevel_module="uart_rx",
+        description="Preserve a pending UART RX byte when a second frame arrives",
+        include_in_pytest=False,
+        verilator_extra_args=("-GCLK_FREQ_HZ=1843200",),
+    ),
+    "uart_mmio_repro": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_uart_mmio_repro",
+        hdl_toplevel_module="frost",
+        description="UART empty-read arrival race and 16550 FIFO clear and IIR bits",
+        include_in_pytest=False,
+        extra_env=(("FROST_FULL_VISIBILITY", "1"),),
+        verilator_extra_args=(
+            "-GENABLE_CACHED_TIER=0",
+            "-GMISALIGNED_HW=0",
+            "-GCLK_FREQ_HZ=14745600",  # 32 divided-clock cycles per UART bit
+        ),
+    ),
     "cdc_gray_count": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_gray_count",
         hdl_toplevel_module="cdc_gray_count",
