@@ -4664,6 +4664,69 @@ async def attached_id_reuse_dirty_install_nru(dut: Any) -> None:
 
 @cocotb.xfail(
     raises=GrantPolicyError,
+    reason="The unaccepted pick of X excludes X from the twin's pending-set comparison.",
+)
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def twin_promotion_with_pending_set_miss(dut: Any) -> None:
+    """Move GrantS across a zero twin while the same-set miss stays outstanding."""
+    block = 0x80004000
+    twin, load = block + 32, block + 4096 + 32
+    for queued in (False, True):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(0x80000020)
+        demand = await b.miss(load)
+        assert b.requests[demand][0] == 1
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(block, 0, (1 << 64) - 1)
+        await b.set(i_address=block, i_write_zero=1, i_write_mask=255, i_write_data=0)
+        await b.tick()
+        await b.set(i_write_zero=0, i_write_mask=0)
+        await w.until(lambda: len(b.requests) == demand + 2)
+        ep, req = b.requests[-1]
+        assert (ep, req[0], req[2]) == (0, 10, block)
+        await b.send_grant(demand + 1, opcode=6)
+        await w.until(lambda: b.get("phase_q") == 2 and b.get("operation_q") == 2)
+        if queued:
+            await b.send_grant(demand)
+        await w.until(lambda: bool(b.get("twin_fill_q")))
+        assert b.get("live") == 3 and b.get("twin_ep_q") == 0 and b.get("wb_free")
+        assert not b.get("grant_accept") and not b.get("installed_q") & 2
+        assert b.get("grant_valid") == queued and b.get("grant_pick") == int(queued)
+        await b.tick()
+        assert b.get("operation_q") == 9 and b.get("lookup_addr_q") == twin
+        picked = b.get("grant_ep_q")
+        await w.until(lambda: not b.get("twin_fill_q"))
+        if not queued:
+            await b.send_grant(demand)
+        await b.finish()
+        t, x = b.insertions[twin], b.insertions[load]
+        dut._log.info(
+            "X queued %s, captured ep %d, twin %s, X %s, WA %s",
+            queued,
+            picked,
+            t,
+            x,
+            w.acks,
+        )
+        assert (
+            t.nru == 0 and t.way == 0 and [addr for _, addr in b.pops] == [block, twin]
+        )
+        assert b.rows[0, 0] == block and load in b.rows.values()
+        if not t.touch:
+            assert queued and picked == 1 and not t.promote
+            assert x.way == 0 and x.victim == twin and w.acks == [twin]
+            assert w.puts[0][4] == 0
+            raise GrantPolicyError(
+                "Pending GrantS evicted the unpromoted Modified twin"
+            )
+        assert t.promote and x.way == 1 and not w.puts
+
+
+@cocotb.xfail(
+    raises=GrantPolicyError,
     reason="Re-entering low endpoints repeatedly take the slot freed by each WA.",
 )
 @cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
