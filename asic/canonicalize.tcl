@@ -22,3 +22,19 @@ setattr -set fsm_encoding {"none"} *eth10g_mac_rx*/w:state
 # Map one service engine definition for the home's result slots.
 # OpenROAD links a hardware instance for each slot.
 setattr -mod -set keep_hierarchy 1 *coherence_home_engine
+
+# The cached fetch provider stores a 256-bit L1I response in eight word
+# banks. Yosys sees one 512 x 32 memory. Shrinking it to one row in
+# ORFS would drop consumers of bits 255:32 and three tiles per L1I way.
+# Map this array to flops first. Simplify the bank addresses and write
+# enables before expanding the eight ports, then trim unreachable muxes.
+select -set frost_fetch */c:cached_fetch %M
+select -assert-count 1 @frost_fetch */m:direct_data_q %i
+yosys proc @frost_fetch
+opt -full @frost_fetch
+wreduce @frost_fetch
+opt -full @frost_fetch
+memory_map @frost_fetch */m:direct_data_q %i
+select -assert-none @frost_fetch */m:direct_data_q %i
+opt -full @frost_fetch
+select -unset frost_fetch

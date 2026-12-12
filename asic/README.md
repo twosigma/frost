@@ -20,9 +20,9 @@ memory, and the NIC's packet FIFOs and MAC frame and packet buffers
 where the X3's holds 2 MiB, which keeps the die and the memory that the
 flow's stages need smaller ([The whole flow](#the-whole-flow)).
 Arrays of 4,096 bits or less, such as the L1I's tags and the caches'
-replacement state, become flip-flops. Memories larger than 4,096 bits
-without a matching macro are mocked: each keeps a single row, built from
-flip-flops. These include arrays read without a clock, such as the BTB tags,
+replacement state, become flip-flops. ORFS reduces inferred memories still
+larger than 4,096 bits after coarse synthesis to one row of flip-flops.
+These include arrays read without a clock, such as the BTB tags,
 the TAGE tables, and banks of the ROB and the INT RS. The MAC's registered
 packet-length memory also lacks a matching macro. An ASIC would build
 those asynchronous arrays from flip-flops or latches rather than SRAM.
@@ -142,7 +142,7 @@ dimensions for a build even when the checkout's LEFs have changed.
 | Die size | `DIE_AREA`: 5.13 by 8.105 mm; `CORE_AREA` leaves 15 um on each side. The core fits the macro placement |
 | Macro placement | [`macro_placement.tcl`](macro_placement.tcl) (`MACRO_PLACEMENT_TCL`) |
 | Pin placement | `PLACE_PINS_ARGS`: the die's left and right edges only, which pass the logic band |
-| Power grid | The platform's, with [`sram_power.tcl`](sram_power.tcl) (`PRE_PDN_TCL`) connecting the macros' supply pins and [`check_power_grid.tcl`](check_power_grid.tcl) (`POST_PDN_TCL`) checking that everything placed reaches the grid |
+| Power grid | [`sram_power.tcl`](sram_power.tcl) adds the SRAM rules before the platform builds the grid. [`check_power_grid.tcl`](check_power_grid.tcl) checks inventory, logical supply bindings and physical connectivity. |
 | Placement density | `PLACE_DENSITY_LB_ADDON=0.10`: the initial target is the lower bound plus a tenth of the remaining room and 0.01, leaving whitespace for routing around the SRAM macros |
 | Global placement | `GLOBAL_PLACEMENT_ARGS`: `-max_phi_coef 1.03`, which lets the density penalty grow more slowly than OpenROAD's 1.05 per iteration. At 1.05 the placement of the one-hart design diverges after about 470 iterations (the wirelength grows a hundredfold, reaches OpenROAD's 5,000-iteration limit, and takes hours); at 1.03 it converges in about 1,000. `run` stops the flow when the wirelength passes 30 times its first iteration's, or when OpenROAD reports its iteration limit (`GPL-1010`) |
 | Clock tree synthesis | `CTS_ARGS`: ORFS's default arguments, with the clock ports' nets as the roots ([Timing constraints](#timing-constraints)) |
@@ -157,6 +157,14 @@ synthesis: it keeps the 10G receive parser's state encoding, as the Yosys
 checks do. It preserves the coherence home engine's module boundary.
 Yosys maps one engine definition and writes eight instances in the netlist;
 OpenROAD links all eight instances into the design.
+
+The same hook maps `cached_fetch.direct_data_q` to flip-flops before
+the one-row approximation. Yosys combines eight word banks into one
+512 × 32 array. Reducing it to one row would leave only 32 of the 256
+L1I response bits in use and remove three SRAM tiles from each way.
+Retaining all 512 words keeps every slice in the read path. The uncached
+fetch buffer and the separate predecode arrays still use the approximation.
+
 [`clock_slack.tcl`](clock_slack.tcl) runs after the final report
 and writes each clock's worst setup and hold slack.
 
@@ -284,16 +292,18 @@ TX, RX, and MAC/PCS integration cases with `FROST_SRAM_MACROS`, including
 stalls, wraparound, rotated frames, and reset. Their clocks exercise the
 macro models' falling-edge writes and delayed reads.
 
-`tests/test_asic_macro_placement.py`, which CI's fast Python job runs,
-elaborates `platform_top` as the flow does and checks, before any flow step,
-that no RAM wrapper's memory of more than 4,096 bits falls back to an array
-unless the test lists it (the BTB's two 512-row payload images and its update
-memory, whose widths have no macro), that each macro has the instance count
-of the table above, and that `macro_placement.tcl` places what elaboration
-found. Allow a few minutes for this check. A memory that no macro matches,
-such as a tag that gains a bit, fails there by name.
-`macro_placement.tcl` itself stops with the name of a group that has no
-macros, such as "no L1D tag macros".
+Fast Python runs `tests/test_asic_macro_placement.py` with the default
+clock mode and the frost image's Yosys 0.70. It runs the canonicalization
+hook, checks the fetch buffer, runs `proc` and `memory_collect`,
+checks the counts above and tests placement and
+disjointness with a Tcl stub. Only the BTB's two 512 × 62 payload images
+and 512 × 177 update RAM may fall back to large wrapper arrays.
+
+The ASIC job independently maps the design with ORFS's Yosys 0.68 and
+runs OpenROAD. After PDN generation it checks the linked block types and
+counts, even if macro placement was skipped, and verifies the large
+wrapper exceptions against the synthesis log. It checks every block's
+`vdd` → `VDD` and `gnd` → `VSS` connections before checking both grids.
 
 [`openram.py`](openram.py) generates the macros:
 
@@ -720,7 +730,12 @@ SRAM macros and floorplans with them. On `main`, the workflow runs after the
 cancelled) on the `CI` run's commit, so it does not compete with `CI` for
 runners. On a pull request, adding the `run-asic` label runs the job in its
 own workflow, [`.github/workflows/asic.yml`](../.github/workflows/asic.yml):
-`./asic/orfs.py run --target floorplan --memory-limit 75%`. A pull request's
+`./asic/orfs.py run --frost-image frost-dev:latest --target floorplan --memory-limit 75%`.
+The initial floorplan is the only stage timing row expected in a fresh
+CI summary. Neither `paths` nor a full run to GDS is scheduled here.
+Fast Python runs only when the main CI workflow selects its full gate.
+Adding `run-asic` does not require that job to pass. The separate MAC
+synthesis test is excluded from Fast Python. A pull request's
 run checks the commit that merges its head into `main`. The job's step
 summary shows `summary.md`, and its `asic-flow-results` artifact holds the
 logs, reports, and summary. Recent passing run steps took up to 3 h 20 m,

@@ -249,6 +249,17 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     assert top_parameters
     words = top_parameters[1].split()
     netlist = directory / "platform_top.json"
+    # The one-row approximation must not collapse the eight word banks of
+    # the cached fetch buffer and remove three of each L1I way's four tiles.
+    # The uncached buffer should still be eligible for the approximation.
+    canonicalize = directory / "check_canonicalize.tcl"
+    canonicalize.write_text(
+        "yosys -import\n"
+        f"source {{{ROOT / 'asic/canonicalize.tcl'}}}\n"
+        "select -assert-none */c:cached_fetch %M */m:direct_data_q %i\n"
+        "select -assert-count 512 */c:cached_fetch %M */w:direct_data_q* %i\n"
+        "select -assert-count 1 */c:uncached_fetch %M */m:direct_data_q %i\n"
+    )
     commands = [
         f"read_liberty -lib {lib}"
         for lib in sorted((ROOT / "asic/sram/macros").glob("*/*.lib"))
@@ -262,6 +273,7 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     ]
     commands += [
         "hierarchy -check -top platform_top",
+        f"tcl {canonicalize}",
         "proc",
         "memory_collect",
         f"write_json {netlist}",
@@ -601,3 +613,80 @@ def test_predictor_memories_reach_asic_size_selection(
             if size * bits > 4096:
                 large.append((size, bits, int(params["RD_CLK_ENABLE"], 2)))
     assert sorted(large) == [(rows, width, 0)] * copies
+
+
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        ("", ""),
+        ("no blocks", "missing 9 instances"),
+        ("hit copies", "missing 4 instances of sram_1w1r_1024x20"),
+        ("wrong type", "unexpected block"),
+        ("fallback", "unexpected wrapper array"),
+        ("missing array", "missing wrapper arrays"),
+        ("unbound", "vdd must connect to VDD"),
+        ("missing pin", "gnd must connect to VSS"),
+        ("wrong net", "gnd must connect to VSS"),
+    ],
+)
+def test_pdn_hook_checks_linked_blocks_and_bindings(
+    tmp_path: Path, fault: str, error: str
+) -> None:
+    """Exercise the unconditional hook, including absence of any placement call."""
+    macros = _configured_inventory()
+    if fault == "no blocks":
+        macros = []
+    if fault == "hit copies":
+        macros = [m for m in macros if "gen_hit_port" not in m[0]]
+    if fault == "wrong type":
+        macros[0] = (macros[0][0], "sram_1w1r_256x36")
+    arrays = [
+        ("u_backing_btb.gen_image[0].u_payload_ram", 62),
+        ("u_backing_btb.gen_image[1].u_payload_ram", 62),
+        ("u_backing_btb.u_update_ram", 177),
+    ]
+    if fault == "fallback":
+        arrays.append(("l1d.tags", 21))
+    if fault == "missing array":
+        arrays.pop()
+    (tmp_path / "1_2_yosys.log").write_text(
+        "".join(
+            f"Memory top/cpu.{name}.u_sram.gen_array.memory has dimensions 512 x {width} = {512 * width}\n"
+            for name, width in arrays
+        )
+    )
+    script = tmp_path / "pdn.tcl"
+    script.write_text(
+        f"set fault {{{fault}}}\nset ::env(LOG_DIR) {{{tmp_path}}}\n"
+        + "set masters {"
+        + " ".join(kind for _, kind in macros)
+        + "}\n"
+        + r"""
+namespace eval ord {proc get_db_block {} {return block}}
+proc block {method} {return $::masters}
+proc inst {name method args} {
+  switch $method {
+    getMaster - getName {return $name}
+    isBlock {return 1}
+    findITerm {
+      if {$::fault eq "missing pin" && $args eq "gnd"} {return NULL}
+      return $args
+    }
+  }
+}
+foreach master $masters {interp alias {} $master {} inst $master}
+proc vdd {method} {if {$::fault eq "unbound"} {return NULL}; return VDD}
+proc gnd {method} {if {$::fault eq "wrong net"} {return VDD}; return VSS}
+proc VDD {method} {return VDD}
+proc VSS {method} {return VSS}
+proc check_power_grid {option net} {puts "physical $net"}
+"""
+        + f"source {{{ROOT / 'asic/check_power_grid.tcl'}}}\n"
+    )
+    result = subprocess.run(["tclsh", str(script)], capture_output=True, text=True)
+    if error:
+        assert result.returncode and error in result.stderr
+        assert "physical" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-2:] == ["physical VDD", "physical VSS"]

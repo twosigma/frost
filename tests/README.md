@@ -104,7 +104,11 @@ count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
 place or fit the macros that elaboration found; a selector group that matches
 no macro stops that script with the group's name. Separate cases elaborate the
-home and L1D arrays and the predictor memories.
+home and L1D arrays and the predictor memories. The platform test runs
+the canonicalization hook and checks that all 512 cached fetch words
+survive before ORFS reduces large inferred memories. The post-PDN hook is
+also exercised against missing and mistyped blocks, unexpected or missing
+large wrapper arrays, and missing or incorrect supply bindings.
 
 `test_asic_sram.py` checks macro generation, including signal exits and
 publication of complete view sets. `test_asic_flow.py` checks retries,
