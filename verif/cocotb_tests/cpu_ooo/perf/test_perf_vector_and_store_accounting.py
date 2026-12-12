@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check profiling around a cold vector translation and a cached store."""
+"""Check profiling around a cold vector translation and cached stores."""
 
 from typing import Any
 
@@ -40,10 +40,13 @@ DDR_BASE = 0x8000_0000
 WRAPPER_BASE = 42
 CYCLE_LIMIT = 3000
 STORE_VALUE = 0x55
-STORE_PROGRAM = (
+STORE_SETUP = (
     enc_i(1, 0, 0, 5),
     enc_i(31, 5, 1, 5),  # slli x5, x5, 31 (DDR base)
     enc_i(STORE_VALUE, 0, 0, 6),
+)
+STORE_PROGRAM = (
+    *STORE_SETUP,
     enc_s(6, 5, 3, 0),  # sd x6, (x5)
     enc_fence(),
     enc_i_load(0, 5, 3, 7),  # ld x7, (x5)
@@ -226,57 +229,95 @@ async def test_committed_store_pending_after_sq_release(dut: Any) -> None:
 
 @cocotb.test()
 async def test_write_buffer_snapshot_and_hpm_selection(dut: Any) -> None:
-    """Snapshots 74 and 75 count the store, and HPM selector 0x14b reads zero."""
-    snapshot = enc_csrrwi(0, 0x7C1, 1)  # mperfctl
+    """Read occupancy and drain snapshots through CSRs and check HPM selection."""
+    snapshot = [enc_csrrwi(0, 0x7C1, 1)]  # mperfctl
+    low_half_offsets = []
+    for event in (74, 75):
+        snapshot.extend(
+            (
+                enc_i(event, 0, 0, 8),
+                enc_csrrw(0, 0x7C0, 8),  # mperfsel
+                enc_csrrs(9, 0xFC0, 0),  # mperfdata
+                enc_csrrs(10, 0xFC1, 0),  # mperfdatah
+            )
+        )
+        # CSR results write back after the ROB's commit sample. Observe the
+        # results through dependent instructions, including for mhpmevent3.
+        low_half_offsets.append(4 * len(snapshot))
+        snapshot.extend((enc_i(0, 9, 0, 11), enc_i(0, 10, 0, 12)))
+
+    # A burst of stores to separate cache lines gives the buffer distinct entries.
+    offsets = (0, 64, 128, 192)
+    stores = (
+        *STORE_SETUP,
+        *(enc_s(6, 5, 3, offset) for offset in offsets),
+        enc_fence(),
+    )
+    loads = tuple(enc_i_load(offset, 5, 3, 7) for offset in offsets)
     selector = 0x14B
     words = (
-        snapshot,
-        *STORE_PROGRAM,
-        snapshot,
+        *snapshot,
+        *stores,
+        *snapshot,
+        *loads,
         enc_i(selector, 0, 0, 5),
         enc_csrrw(0, 0x323, 5),  # mhpmevent3 = WBUF_DRAIN_WRITE
         enc_csrrs(8, 0x323, 0),  # mhpmevent3 readback
+        enc_i(0, 8, 0, 11),
         enc_j(0, 0),
     )
     cpu = await _boot(dut, words)
     backend = cpu.u_tomasulo
-    perf = backend.gen_perf_counters.tomasulo_perf_counters_inst
-    load_pc = 4 * len(STORE_PROGRAM)
-    store_pc = load_pc - 8  # sd, fence, ld
+    end_snapshot_pc = 4 * (len(snapshot) + len(stores))
+    first_load_pc = end_snapshot_pc + 4 * len(snapshot)
+    load_pcs = range(first_load_pc, first_load_pc + 4 * len(loads), 4)
     readback_pc = 4 * (len(words) - 2)
+    csr_pcs = tuple(
+        base + offset + half_offset
+        for base in (0, end_snapshot_pc)
+        for offset in low_half_offsets
+        for half_offset in (0, 4)
+    )
+    checked_pcs = (*csr_pcs, *load_pcs, readback_pc)
 
-    def write_buffer_snapshot() -> tuple[int, ...]:
-        return tuple(int(perf.perf_snapshot[i - WRAPPER_BASE].value) for i in (74, 75))
-
-    before = None
-    loaded_value = None
-    buffer_occupancy = 0
+    retired = {}
+    counts = []
     for _ in range(CYCLE_LIMIT):
         await _sample(dut)
-        count = int(backend.wbuf_count.value)
-        buffer_occupancy += count
-        if _retired_value(cpu, store_pc) is not None:
-            assert count == 0
-            before = write_buffer_snapshot()
-        value = _retired_value(cpu, load_pc)
-        if value is not None:
-            loaded_value = value
-        readback = _retired_value(cpu, readback_pc)
-        if readback is not None:
+        # The snapshots bracket the only stores. The fence drains them before the second capture.
+        counts.append(int(backend.wbuf_count.value))
+        for pc in checked_pcs:
+            value = _retired_value(cpu, pc)
+            if value is not None:
+                retired[pc] = value
+        if readback_pc in retired:
             break
     else:
         raise TimeoutError("store and PMU reads did not retire")
 
-    assert before is not None and before == (0, 0)
-    assert loaded_value == STORE_VALUE
-    assert int(backend.wbuf_count.value) == 0
-    occupancy, drains = _deltas(before, write_buffer_snapshot())
+    def read_counter(low_pc: int) -> int:
+        return (retired[low_pc + 4] << 32) | retired[low_pc]
+
+    before = tuple(read_counter(offset) for offset in low_half_offsets)
+    after = tuple(read_counter(end_snapshot_pc + offset) for offset in low_half_offsets)
+    occupancy, drains = _deltas(before, after)
+    peak = max(counts)
+    expected_occupancy = sum(counts)
+    readback = retired[readback_pc]
     dut._log.info(
-        "Single cached store gave snapshot deltas 74=%d and 75=%d (mhpmevent3 wrote %#x and read %#x)",
+        "Write buffer peaked at %d entries (CSR deltas 74=%d and 75=%d, "
+        "sampled occupancy %d, mhpmevent3 wrote %#x and read %#x)",
+        peak,
         occupancy,
         drains,
+        expected_occupancy,
         selector,
         readback,
     )
-    assert occupancy == buffer_occupancy > 0 and drains == 1
+    assert before == (0, 0)
+    assert tuple(retired[pc] for pc in load_pcs) == (STORE_VALUE,) * len(offsets)
+    assert counts[-1] == 0
+    assert peak > 1, "the write buffer never held multiple entries"
+    assert occupancy == expected_occupancy
+    assert drains == len(offsets)
     assert readback == 0
