@@ -51,13 +51,16 @@ JTAG master and the ECC reader.
 After calibration, `x3_ddr_init` zeroes the region so every word has valid ECC
 (about 0.1 seconds). It writes whole 512-bit controller words, one per beat:
 a partial-word write would make the controller read the uninitialized rest of
-the word to recompute ECC. The CPU and the DDR loader leave
-reset once the CPU clock runs and calibration and initialization are complete;
-the loader, which runs on the CPU/4 clock, takes that reset through a
-synchronizer on it. Check for ECC errors with `fpga/ddr_ecc/ddr_ecc_status.py`.
+the word to recompute ECC. Calibration starts the initializer. The CPU
+waits for clock lock, calibration and initialization. The DDR loader
+synchronizes clock lock and initialization done into the CPU/4 domain.
+A loss of calibration alone after initialization can hold the CPU in reset
+while the DDR loader's reset stays released. Check for ECC errors with
+`fpga/ddr_ecc/ddr_ecc_status.py`.
 
-Once initialization is done, `x3_ecc_reader` polls the ECC registers about
-once a millisecond and reports corrected and uncorrectable errors to FROST's
+Once initialization is done, `x3_ecc_reader` polls the ECC registers.
+It waits 262,144 CPU clocks between polls, so the wait length follows the
+CPU divider. It reports corrected and uncorrectable errors to FROST's
 memory error unit (`hw/rtl/cpu_and_mem/memory_error_unit.sv`), with the CPU
 physical address of the 64-byte line the controller captured. It translates
 the controller's row, column and bank back to an address with the
@@ -106,9 +109,10 @@ The X3 build includes the vector unit (`VECTOR`, at a `VLEN` of 256 bits) by
 default; VCU118 leaves it off by default and offers an opt-in 256-bit vector
 build (`./fpga/build/build.py vcu118 --vector`, see
 [VCU118 guide](vcu118/README.md)) with matching `--vector` options in the
-loader and regression runner. `vec_state_test` runs on every board
-with each board's RTL vector width and advertisement state, or explicit
-`--vlen` and `--vec-advertise` / `--no-vec-advertise` overrides.
+loader and regression runner. `vec_state_test` runs on both boards. The
+loader uses the recorded VCU118 vector width when available and requires
+an explicit `--vlen` to match it. Use `--vec-advertise` or
+`--no-vec-advertise` to override the advertisement state for this test.
 
 On X3, Linux `reboot` requests SYSRESET and re-enters the retained DDR images;
 they can be stale or hang in OpenSBI, so reload them for a fresh boot.
@@ -119,18 +123,16 @@ they can be stale or hang in OpenSBI, so reload them for a fresh boot.
 The loader writes images through two JTAG-to-AXI masters, one for low BRAM
 and one for DDR (`jtag_axi_ddr`):
 
-1. A first BRAM write puts the CPU in reset.
-2. The DDR image (`sw_ddr.txt`), if any, is written to DDR. Periodic BRAM
-   writes keep the CPU in reset meanwhile.
-3. The BRAM image (`sw.txt`) is written.
+1. If `sw_ddr.txt` exceeds 12 bytes, a first BRAM write puts the CPU in reset.
+2. The loader writes that DDR image range. Periodic BRAM writes hold the CPU
+   in reset during the transfer. Empty and single-word DDR images skip these
+   first two steps.
+3. The loader writes the BRAM image (`sw.txt`).
 
-Every BRAM write restarts a 27-bit counter on the CPU/4 clock, and the CPU
-leaves reset when the counter runs out: about 1.67 seconds after the last
-write at 322.265625 MHz. A separate 16-bit counter holds the loader and CPU in
-reset briefly after board reset, until the clocks are stable. The board reset
-reaches the loader, its counters, and the BRAM programming port through a
-synchronizer on the CPU/4 clock, and `frost` synchronizes resets into both
-clock domains.
+The synchronized board reset clears a 16-bit startup timer and holds the
+BRAM programming port in reset. The 27-bit image timer counts on CPU/4 and
+restarts at each JTAG BRAM write. The CPU waits for both timers, and
+`frost` synchronizes reset into both clock domains.
 
 ## RISC-V debug over BSCAN (OpenOCD)
 
@@ -181,21 +183,28 @@ To support another Xilinx FPGA board:
    `board_build_configs` in `fpga/build/build_step.tcl`. The Tcl flow derives
    the board's wrapper, file-list, constraint, and IP-creation procedure names
    from its name. A board with DDR also needs `fpga/build/<board>_ddr_bd.tcl`
-   for its `ddr_subsys` block design; the CPU port's `S00_AXI` range sets the
-   memory size advertised to Linux. A board with a NIC transceiver needs
+   for its `ddr_subsys` block design. Add the board to the DDR capacity check
+   in `fpga/build/build.py`. It reads the CPU port's `S00_AXI` range and
+   sets `FROST_DDR_CAPACITY_LOG2_BYTES` for synthesis. Use a power-of-two
+   range from 1 to 128 GiB. A board with a NIC transceiver needs
    `fpga/build/<board>_gty_ip.tcl` for its transceiver wizard core.
 8. Register the board in the FPGA tools:
    - `BOARD_CONFIG` in `fpga/build/build.py`: clock, family, and synthesis
      directive.
    - `BOARD_INFO` in `fpga/build/extract_timing_and_util_summary.py`.
-   - `BOARD_CONFIG` in `fpga/load_software/load_software.py`: clock,
-     CoreMark iterations, and DDR support.
+   - Set `clock_freq`, `coremark_iterations`, `has_ddr`, `l1i_cache_bytes`
+     and `l2_cache_bytes` in `BOARD_CONFIG` in
+     `fpga/load_software/load_software.py`.
    - `BOARD_VENDOR_INFO` in `fpga/common/hw_target.py`, and
      `DEFAULT_TARGETS`, `DEFAULT_SERIALS`, and `DEFAULT_TIMEOUTS` in
      `fpga/common/hw_defaults.py`.
    - `supported_boards` in `fpga/program_bitstream/program_bitstream.tcl`,
      for direct Tcl use. The Python programmer, regression, soak, and sweep
      tools take their board lists from the registries above.
+   - For Linux, register the board in the `--board` argument in
+     `linux/buildroot-external/board/frost/frost_boot_image.py` and select its
+     ISA and devices there. The loader takes the default memory size from
+     the board's `S00_AXI` range.
 9. Calibrate the board's CoreMark-PRO `hardware_iterations` in
    `sw/apps/software_registry.py`, and set `hardware_timeout_minimums` if
    setup takes longer than the board's default timeout. Optionally record

@@ -30,9 +30,10 @@ downloads a toolchain and kernel (`--include-linux-boot` adds it).
 `clean_all_apps.py` runs `make clean` in every app.
 
 With the toolchain on your PATH, `make -C sw/apps/<app>` works natively.
-Incremental builds track the compiler, flags, memory tier, linker script,
-included headers, and (for CoreMark-PRO) the selected workload, so changing
-any of them rebuilds.
+Incremental builds track the compiler command, flags, memory tier, linker
+script, CoreMark-PRO workload and the non-system headers that the dependency
+scan finds with `CFLAGS`. Clean before rebuilding after a system header
+changes or after a change to a header included only through `APP_TUNE_FLAGS`.
 
 ### Build options
 
@@ -81,20 +82,23 @@ and for `vec_state_test` with nonzero `VEC_VLEN`; use
 | `bram` | `common/link.ld` | Code and data in low BRAM; only opt-in `.ddr_*` sections and the heap in DDR |
 | `ddr` | `common/link_ddr.ld` | The whole program in DDR, entered through a boot stub in low BRAM, so code and static data go through the caches |
 
-Both linker scripts place the stack in low BRAM, with one exception: in the
-`ddr` configuration, a program built with the vector extension (a `v` among the
-single-letter extensions of its `-march`, or a Zve subset) has its stack in
-cached DDR, in `FROST_DDR_STACK_BYTES` (1 MiB) between the program and the
-heap. Vector loads and stores reach low BRAM, device windows, and Svpbmt NC/IO
-pages as well as cached DDR, enforcing natural alignment outside cached DDR
-just as scalar accesses do. Keeping the stack in cached DDR in the `ddr`
-configuration gives compiler-generated vector stack accesses cached throughput
-and hardware misaligned access; in the `bram` configuration static data and
-stack live in low BRAM, where naturally aligned vector accesses execute
-directly while misaligned or high-bandwidth vector buffers belong in a `.ddr_*`
-section or on the heap. Select the tier with
-`FROST_COCOTB_MEM_CONFIG=ddr` in simulation or `--ddr` on the FPGA loader.
-Some apps choose for themselves: several interrupt and trap tests force
+The common linker scripts place the stack in low BRAM by default. With
+`MEM_CONFIG=ddr`, `common.mk` reserves `FROST_DDR_STACK_BYTES` (1 MiB by
+default) between the cached DDR program and heap if
+`FROST_MARCH_EXTENSIONS` has `v` in its single-letter extensions or includes
+a `zve` subset. The common DDR linker script puts the stack in that space.
+The Makefile uses `FROST_MARCH_EXTENSIONS` to make this decision even when
+`APP_TUNE_FLAGS` overrides `-march`. The custom `vec_perf_bench` linker
+script places some code in the reservation and requires at least 64 KiB of
+stack space.
+
+Vector loads and stores support misaligned accesses in cached DDR. Low BRAM,
+device windows and Svpbmt NC/IO mappings require natural alignment. DDR
+mapped as NC or IO also requires an alias. On VCU118, these DDR mappings
+raise an access fault even for aligned accesses. With `MEM_CONFIG=bram`, use
+a `.ddr_*` section or the heap for vector data that needs misaligned access.
+Select the tier with `FROST_COCOTB_MEM_CONFIG=ddr` in simulation or `--ddr`
+on the FPGA loader. Several interrupt and trap tests force
 `MEM_CONFIG=ddr` in their Makefiles, and apps with their own linker scripts,
 such as `opensbi_smoke`, keep a fixed layout.
 
@@ -168,7 +172,9 @@ these instruction-copy writes before completing.
 | NS16550 | `0x40001000` | 16550-compatible UART registers, `0x40001000` to `0x4000101C` |
 | CLINT | `0x40010000` | SiFive CLINT-compatible alias of MSIP, `mtimecmp`, and `mtime`, for Linux |
 | DMA test engine | `0x40020000` | Coherent DMA copy and fill engine |
-| Memory error unit | `0x40021000` | Counts and addresses of DDR ECC errors and DDR error responses |
+| Memory error unit | `0x40021000` | DDR ECC counts and last reported addresses, AXI read and write error counts, and the direction, response and ID of the last AXI error |
+| RJ-45 NIC (VCU118) | `0x40022000` | 4 KiB page for 1G Ethernet control, descriptor rings, and counters, APLIC source 2 |
+| Flash boot (VCU118) | `0x40023000` | SPI flash, boot status and boot SRAM registers through `0x40023014` |
 | SYSRESET | `0x4002F000` | Stores at this address with both low byte strobes set and low 16 bits `0x7777` request CPU reset, including doubleword stores; upper data bits are ignored and reads return zero |
 | NIC | `0x40030000` | 10G Ethernet control, descriptor rings, and counters |
 | IMSIC | `0x48000000` | 2 MiB device window; M/S pages at +0/+0x100000 with 4 KiB hart stride and 63 identities |
@@ -197,11 +203,14 @@ use their own linker scripts on the same memory map.
 ## Libraries
 
 Each header in [lib/include/](lib/include/) documents its API. The runtime is
-freestanding: add the matching `lib/src/*.c` file to `SRC_C` for `uart`,
-`string`, `ctype`, `stdlib`, `memory`, `sprintf`, and `fix`. The other headers
-need no source file, except as noted for `tomasulo_profile.h`. `stdlib.c`
-calls into `ctype.c`, `memory.c` and `sprintf.c` call into `string.c`, and
-`strdup` needs `memory.c`.
+freestanding. Add the matching `lib/src/*.c` file to `SRC_C` for `uart`,
+`string`, `ctype`, `stdlib`, `memory`, `sprintf`, and `fix`. For
+`perf_capture.h`, link `perf_capture.c`, `tomasulo_profile_cache.c` and
+`uart.c` as in [copy_pair](apps/copy_pair/Makefile). See
+`tomasulo_profile.h` for the profiling library's source requirements. The
+remaining headers are self-contained. `stdlib.c` calls into `ctype.c`,
+`memory.c` and `sprintf.c` call into `string.c`, and `strdup` needs
+`memory.c`.
 
 | Header | Purpose |
 |--------|---------|
@@ -308,6 +317,7 @@ can be debugged and where each one first stops.
 | `cbo_zero_test/` | Zicboz `cbo.zero`: the 64-byte block containing an unaligned `rs1` in cached DDR and low BRAM, neighbours untouched, younger loads and stores in program order, LR/SC reservation invalidation in both cached sectors with successful no-zero controls, the CBZE gate across adjacent environment-CSR writes and privilege returns, forbidden lower-privilege CSR accesses with exact fault PCs, and store access and page faults with `mtval` = `rs1` |
 | `cf_ext_test/` | Compressed double-precision FP loads and stores (Zcd) |
 | `clint_test/` | SiFive CLINT alias: writes reach the native timer registers, and a timer interrupt armed through the alias fires |
+| `copy_pair/` | Paired cached-DDR copy, write, read, stride and chase measurements with optional continuous or periodic DMA. |
 | `coremark/` | EEMBC CoreMark, built without the C extension by default; see its [README](apps/coremark/README.md) and [Spike tools](apps/coremark/iss/README.md) |
 | `coremark_pro/` | All nine EEMBC CoreMark-PRO workloads, loaded as `coremark_pro_<workload>`; the heap and large datasets live in DDR. `COREMARK_PRO_CACHE_COUNTERS=1` prints the cache counters' deltas over the timed region as one `FROST_CACHE_COUNTERS` line |
 | `csr_rmw_test/` | Old and new values for `csrrw`/`csrrs`/`csrrc`, including the same-register `mscratch` swap that OpenSBI's trap entry uses |
@@ -324,6 +334,7 @@ can be debugged and where each one first stops.
 | `device_shield_test/` | With the hardware's L2 reset sweep (`SIM_FAST_MAINT=0`), a device store at the ROB head waits under the interrupt shield for cached-DDR stores held by the sweep and a device read for later stores' cache misses, a timer interrupt due during the store's wait is taken once, the data reads back intact, and 1,024 device stores back to back with interrupts off stay within the shield check's per-access bound; `-DSTALL_EXTERNAL_WINDOW` sends the store to the external AXI4-Lite window, which the bench never answers, for the shield check's negative probe |
 | `dma_torture/` | DMA test engine against the CPU caches: visibility, ordering, atomics and evictions racing engine writes, the completion interrupt, abort and reuse |
 | `drain_trapframe_test/` | Trap-frame stores to DDR must survive the L1D evicting their line during a timer interrupt |
+| `dram_timing/` | DDR pointer chases, row hits and conflicts, per-hop timing samples and bank parallelism. |
 | `ecc_scrub_test/` | In simulation, eight atomic no-op writes preserve a patterned line and cause exactly one DDR writeback after eviction; a clean read causes none |
 | `fencei_bench/` | `fence.i` and refetch cost for JIT-style code generation in cached DDR |
 | `fencei_jit_bench/` | `fence.i` and refetch cost in a JIT-style write, `fence.i` and call loop: patch size sweep, straight-line and one-line-per-hop layouts, and a small patch inside a hot unmodified region |
@@ -340,7 +351,6 @@ can be debugged and where each one first stops.
 | `vec_state_test/` | Vector state: with `VEC_VLEN` set, `mstatus.VS` reset to Off, vector CSR and memory accesses illegal while it is Off, `vlenb`, `vl` and `vtype` reset values, `vstart` width, `vxrm`/`vxsat`/`vcsr` aliasing, VS Dirty and SD on writes but not on reads, the `sstatus.VS` view, illegal writes to `vl`, `vtype` and `vlenb`, and `vill`, low-BRAM alignment, and unmapped access-fault checks on vector memory forms; with `VEC_VLEN=0`, a core without the vector unit |
 | `vec_vsetvl_test/` | `vsetvli`, `vsetivli` and `vsetvl` across `VLEN` 128, 256 and 512: `rd`, `vl`, `vtype` and `vstart` against a reference model, `vl`-preserving forms, `VS` Dirty, and the `VS`-Off trap |
 | `vec_arith_test/` | Single-width vector integer arithmetic, logical, shift, min/max, compare, mask-scalar (`vmv.x.s`, `vcpop.m`, `vfirst.m`) and Zvbb instructions checked by algebraic identities |
-| `vec_alloc_fault_test/` | Full-core completion and precise illegal-instruction traps for allocation-faulted `VARITH`, `VARITH_C`, `VARITH_F`, `VTOX`, and `VTOF` instructions under reset `vill`, nonzero `vstart`, SEW 8, and reserved `frm` |
 | `vec_csr_order_test/` | CSR reads, write-after-write clears, rounding-mode snapshots, and status-bit updates ordered against queued vector work |
 | `vec_order_test/` | Vector stores followed by instruction fences, translation fences, and the SoC DMA START doorbell; concurrent DMA copies and vector loads/stores on shared and separate lines, including DMA reads started on cold sectors before a younger vector store |
 | `vec_mem_test/` | Unit-stride, whole-register and mask vector loads and stores across `VLEN` 128, 256 and 512 in cached DDR: all widths and legal EMULs across sector, line and page boundaries, masking, `vstart`, tail undisturbed, zero-active pointers, `mstatus.VS`, head legality, ordering after older scalar stores, holds on younger overlapping scalar loads and stores, and fence/atomic waits, Zicbom/Zicboz, Sv39 `MPRV` faults and demand-paging resumption, speculative squashes, misaligned scalar interleaving, and timer interrupts |
@@ -366,13 +376,14 @@ can be debugged and where each one first stops.
 | `vec_common/` | Shared by the vector bring-up programs below: the check and trap-recording helpers in `vec_test.h` (UART output on FROST, HTIF console on Spike with `-DVT_SPIKE`), and the Spike start-up, linker script and makefile in `spike/` |
 | `vec_smoke/` | `vsetvli`, `vsetivli` and `vsetvl` for every SEW and LMUL, reserved `vtype` setting `vill`, `vstart`, `vxrm`, `vxsat` and `vcsr`, `mstatus.VS` states, and read-only vector CSRs trapping |
 | `vec_ldst/` | Unit-stride, mask, whole-register, strided, indexed and segment loads and stores, fault-only-first, masked forms, and precise faults reporting `vstart` and `mtval` |
-| `vec_string/` | Vector `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strchr` and `strcpy` for lengths 0 to 300, including strings that end at the last mapped byte; `-DVT_QUICK` steps lengths by 7 for simulation |
-| `vec_string_sweep/` | Complete string-correctness sweep using the shared `vec_string` routines, partitioned for regular CI; includes every early offset through 80, seven fill values, and overlap lengths 63/64/65 at every displacement |
+| `vec_string/` | Vector `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strchr` and `strcpy`, including strings at the end of a mapped page. `-DVT_QUICK` steps the main copy, fill and string loops by 7. The page-end string loop goes up to 200, move and compare use their own length schedules, and directed boundary cases extend to 513 bytes. |
+| `vec_string_sweep/` | String-correctness sweep using the shared `vec_string` routines, partitioned for regular CI. Includes every early offset through 80, seven fill values and 63-, 64- and 65-byte `memmove` calls at 21 displacements. |
 | `vec_dot_int/` | int8, uint8, mixed-sign, int16, int32 and int64 dot products and per-lane multiply-accumulate with tail-undisturbed policy |
 | `vec_dot_fp/` | float32 and float64 dot products bit-exact against a scalar model, and float16 with Zvfh or, with `-DVT_NO_ZVFH`, through conversions only |
 | `vec_crypto/` | AES-128 and AES-256 key schedule, encryption and decryption, AES-GCM, and a SHA-256 block, against published answers and a scalar implementation |
 | `vec_zvbb/` | Zvbb and Zvbc: `vandn`, rotates, bit and byte reversal, count leading and trailing zeros, population count, `vwsll`, and carry-less multiply |
 | `vec_perf_bench/` | [Vector/scalar performance suite](apps/vec_perf_bench/README.md): memory and strings, integer and FP dots, reductions, axpy, GEMV/GEMM, small-model inference and crypto, plus the original engine instruction probes, at VLEN 128/256/512 in cached DDR |
+| `vec_perf_bench_shapes/` | FP32 GEMM and softmax methods checked against scalar reference results and compared by cycle count at VLEN 128, 256 and 512. |
 | `vec_stream_bench/` | Streaming vector memory benchmark in cached DDR: 256- and 4096-byte copies at `m1` (one register, and two registers per iteration), `m4` and `m8`, and 64- and 1024-element i32 add strips (two loads, an add and a store per strip), each timed after a warming run against a scalar loop. The interval has no completion fence; every destination byte is checked after the final counter read |
 | `fs_off_test/` | F/D, Zfhmin and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction; FP dirty state and halfword store forwarding |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
@@ -467,7 +478,7 @@ can be debugged and where each one first stops.
 | `smc_torture/` | Random code mutation under trained predictors: leaf functions in DDR are trained, then patched in place or regenerated in a new layout, and after each `fence.i` an interpreter checks them; `-DSMC_SEED=<n>` varies the stream |
 | `smode_test/` | S-mode: delegation, `sret`, TSR/TVM/TW, `fence.i` in S and U, supervisor CSRs, counter permissions, CSR existence (illegal CSRs, writable machine HPM counter 3, zero-only counter 31, and user-alias permissions), and interrupts |
 | `spanning_test/` | 32-bit instructions that straddle a fetch-word boundary |
-| `sprintf_test/` | All 344 `sprintf`/`snprintf` checks against constant expected strings; the 2M-cycle simulation budget covers the measured 1.23M cycles in BRAM and DDR |
+| `sprintf_test/` | 344 `sprintf` and `snprintf` checks for output, return values, truncation, buffer guards and `%n` stores. Some floating-point checks allow one character to differ by one. The simulation budget is 2 million cycles. |
 | `sstc_test/` | Sstc: `menvcfg.STCE`, `stimecmp` access rules, and an S-mode timer interrupt through `stimecmp`; also the writable `menvcfg` and `senvcfg` bits |
 | `hpm_perf_event_test/` | Profiling events on `mhpmcounter3`-`10`: codes `0x100 + index` match the profiling counters over a region with `PERF_COUNTERS=1`, MINH filters them, non-selectable codes read zero, and without the counters they read zero and count nothing |
 | `sscofpmf_test/` | Sscofpmf: `mhpmevent` OF/MINH/SINH/UINH fields, OF and `mip.LCOFIP` on a counter wrap, LCOFI taken in M and delegated to S, `scountovf` filtering by `mcounteren`, per-privilege counting of instructions and cycles, pending-clear races through `mip` and delegated `sip`, and interrupt priority after enabling a pending SSI through `mie`/`sie` |

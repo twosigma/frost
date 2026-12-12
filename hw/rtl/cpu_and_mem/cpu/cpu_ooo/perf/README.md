@@ -24,13 +24,13 @@ TLB, while counter 6 leaves out DTLB misses answered by the S1 cache. Selectors
 prefetch misses (counter 5), where an L2 miss is a line the coherence home reads
 from memory. The refill events take the `fill` and `fill_prefetch` fields of
 `cache_perf_pkg::cache_instance_perf_events_t`, registered once more in
-`cpu_ooo`. Each instance has 18 packed bits, with `fill` at bit 17 and
-`fill_prefetch` at bit 16. The three instances and the eight write-event
-bits form a 62-bit hierarchy; the fetch-stall bit makes the CPU bus 63 bits.
+`cpu_ooo`. Each cache instance has 18 packed bits, with `fill` at bit 17 and
+`fill_prefetch` at bit 16. Three instances and the 27-bit L2 write bundle
+form an 81-bit hierarchy. With the fetch-stall flag the CPU bus is 82 bits.
 Privilege filtering uses the mode when the CSR logic samples these pulses.
-With `PERF_COUNTERS=1`, every HPM counter also counts any single-pulse
-profiling event, selected by code `0x100 + index` (see
-[Profiling events on the HPM counters](#profiling-events-on-the-hpm-counters)).
+With `PERF_COUNTERS=1`, every HPM counter also accepts `0x100 + index`
+for events in
+[`PerfHpmEventSelectable`](#profiling-events-on-the-hpm-counters).
 Linux `perf` accesses
 them through the OpenSBI PMU mapping; the [Linux counter guide](../../../../../../linux/README.md#counters-and-mcounteren)
 describes their event selectors, enables and user aliases. The custom
@@ -63,9 +63,9 @@ scores only between runs built with the same setting and snapshot placement.
 | `mperfcount` | `0xFC2` | R | Number of counters (141; 0 without `PERF_COUNTERS`) |
 
 Every counter is 64 bits wide and free-running, and only reset clears it.
-Each cycle a counter adds 0 or 1, except a `sum` counter, which adds a value
-such as an occupancy. Each increment passes through a register in its block,
-so a live total lags its events by a cycle; snapshot deltas are exact.
+Most event and cycle counters add 0 or 1. L1D access, hit and hit-under-miss
+can add up to 3. A sum counter adds a count such as occupancy. Each increment
+passes through its block's register before reaching the live total.
 
 Reads return a snapshot, never a live value, so take a snapshot first:
 
@@ -232,21 +232,22 @@ several room checks fail at once.
 
 ### Wrapper 42–51: ROB head-wait
 
-Source: `reorder_buffer.sv` `o_perf_events`. All count cycles in which the ROB
-head is valid but not done and no full flush is active. Counters 43–49
-partition 42 by the head's class, in priority order: branch, AMO or LR,
-store, then RS type.
+The counters read `o_perf_events` from `reorder_buffer.sv`. Counter 42 counts cycles with
+a valid unfinished ROB head and no full flush. Counters 43–49 recognize the
+classes below in priority order by branch, AMO or LR, store, then RS type.
+A head wait outside those classes, such as an `RS_NONE` `vcpop.m`, contributes
+only to 42.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
 | 42 | 0 | `HEAD_WAIT_TOTAL` | cycle | The ROB head is valid but not done (waiting for its result) |
 | 43 | 1 | `HEAD_WAIT_INT` | cycle | …and the head is an INT-RS operation (not a branch, store, or AMO) |
 | 44 | 2 | `HEAD_WAIT_BRANCH` | cycle | …and the head is a branch or jump |
-| 45 | 3 | `HEAD_WAIT_MUL` | cycle | …and the head is a MUL-RS operation (multiply or divide) |
+| 45 | 3 | `HEAD_WAIT_MUL` | cycle | …and the head uses MUL_RS, including multiply, divide and `vset*` |
 | 46 | 4 | `HEAD_WAIT_MEM_LOAD` | cycle | …and the head is a load (INT or FP): a MEM-RS operation that is not a store or AMO |
 | 47 | 5 | `HEAD_WAIT_MEM_STORE` | cycle | …and the head is a store (including FP stores and SC) |
 | 48 | 6 | `HEAD_WAIT_MEM_AMO` | cycle | …and the head is an AMO or LR |
-| 49 | 7 | `HEAD_WAIT_FP` | cycle | …and the head is an FP compute operation (FP RS) |
+| 49 | 7 | `HEAD_WAIT_FP` | cycle | …and the head uses FP_RS, including `VARITH_F` |
 | 50 | 8 | (reserved) | n/a | Reads 0 |
 | 51 | 9 | (reserved) | n/a | Reads 0 |
 
@@ -282,15 +283,15 @@ Sources: `store_queue.sv`, `load_queue.sv`.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
-| 63 | 21 | `MEM_DISAMBIGUATION_WAIT` | cycle | A load's SQ check is valid but not all older store addresses are known yet |
-| 64 | 22 | `SQ_COMMITTED_PENDING` | cycle | The SQ holds committed stores not yet written to memory |
-| 65 | 23 | `SQ_MEM_WRITE_FIRE` | event | The SQ launched a store write to memory |
+| 63 | 21 | `MEM_DISAMBIGUATION_WAIT` | cycle | A valid SQ probe sees the registered all-addresses-known flag low. The flag clears after a cycle without capture, so a first probe can count even when all older addresses are known. |
+| 64 | 22 | `SQ_COMMITTED_PENDING` | cycle | The committed-store drain is pending, including write-buffer and L1D records, SC and an active cached SQ launch |
+| 65 | 23 | `SQ_MEM_WRITE_FIRE` | event | The SQ launches a write, including an absorbed write. Counter 75 counts write-buffer drains onto the memory port. |
 | 66 | 24 | `LQ_MEM_READ_FIRE` | event | The LQ launched a load read on the memory port |
 
-### Wrapper 67–75: occupancy sums
+### Wrapper 67–75: occupancy and write-buffer drains
 
-Each adds the structure's current entry count every cycle. Average occupancy
-is the delta divided by the elapsed cycles.
+Counters 67–74 add each structure's entry count every cycle. Divide the
+delta by elapsed cycles for average occupancy. Counter 75 counts drains.
 
 | Idx | Local | Name | Type | Adds each cycle |
 |-----|-------|------|------|-----------------|
@@ -302,20 +303,20 @@ is the delta divided by the elapsed cycles.
 | 72 | 30 | `MEM_RS_OCCUPANCY_SUM` | sum | MEM RS entry count |
 | 73 | 31 | `FP_RS_OCCUPANCY_SUM` | sum | FP RS entry count, plus the wrapper's one-entry FP dispatch buffer |
 | 74 | 32 | `WBUF_OCCUPANCY_SUM` | sum | Post-commit write buffer (`store_wbuf`) entry count; 0 without the buffer |
-| 75 | 33 | `WBUF_DRAIN_WRITE` | event | The write buffer drains a dword write onto the data-memory port (an absorbed SQ store, counter 65, uses no port cycle) |
+| 75 | 33 | `WBUF_DRAIN_WRITE` | event | The write buffer drains a plain dword write or one cached `cbo.zero` block write onto the data-memory port. Reads 0 without the buffer. |
 
 ### Wrapper 76–83: L0 cache, widen-commit, head-load split
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
 | 76 | 34 | `LQ_L0_HIT` | event | A load completed through the L0 cache |
-| 77 | 35 | `LQ_L0_FILL` | event | An L0 line was filled from a memory response |
+| 77 | 35 | `LQ_L0_FILL` | event | A memory response is offered to the L0 for a fill. A simultaneous store update takes the write port and can displace the fill. |
 | 78 | 36 | `HEAD_AND_NEXT_DONE` | cycle | Commit fired while the entry behind the head was also valid and done; an upper bound on 2-wide retirement |
 | 79 | 37 | `HEAD_WAIT_LOAD_OUTSTANDING` | cycle | `HEAD_WAIT_MEM_LOAD` while the LQ owes any memory response (not necessarily the head load's) |
 | 80 | 38 | `HEAD_WAIT_LOAD_NO_OUTSTANDING` | cycle | `HEAD_WAIT_MEM_LOAD` with no memory response in flight (split by 84–88) |
 | 81 | 39 | `HEAD_PLUS_ONE_DONE` | cycle | The entry behind the head is valid and done, whether or not commit fires (no full flush active). 81 − 78 measures finished work waiting behind a stalled head |
-| 82 | 40 | `COMMIT_2_OPPORTUNITY` | event | The full 2-wide commit gate passed: commit firing, head+1 done, hazard exclusions clear |
-| 83 | 41 | `COMMIT_2_FIRE_ACTUAL` | event | A 2-wide commit fired: 82 gated by the slot-2 accept input, which `cpu_ooo` holds high except while a debug single step is armed, so outside single-step 83 = 82 |
+| 82 | 40 | `COMMIT_2_OPPORTUNITY` | event | Both entries pass the two-wide readiness and hazard checks before the final slot-2 permission |
+| 83 | 41 | `COMMIT_2_FIRE_ACTUAL` | event | Both entries retire. Requires 82's gate, two-wide commit enabled, debug single-step disarmed, and no result for head+1 held by the ALU adapter. |
 
 The L0 hit rate is roughly 76 / (76 + 66); counter 66 also counts device, LR,
 and AMO reads, which never use the L0. 79 + 80 = 46.
@@ -329,7 +330,7 @@ sub-buckets of 80, and 90, 92 and 93 partition 86.
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
 | 84 | 42 | `HEAD_LOAD_ADDR_PENDING` | cycle | The head load is in the LQ but its address is not computed yet (waiting on rs1 or MEM_RS) |
-| 85 | 43 | `HEAD_LOAD_SQ_DISAMBIG` | cycle | The address is known, but the load waits on SQ disambiguation |
+| 85 | 43 | `HEAD_LOAD_SQ_DISAMBIG` | cycle | The staged head load has its address ready, no data or request in flight, and a valid probe with the registered all-addresses-known flag low |
 | 86 | 44 | `HEAD_LOAD_BUS_BLOCKED` | cycle | Ready to issue, but blocked by the bus, arbitration, or the pipeline (split by 90, 92 and 93) |
 | 87 | 45 | `HEAD_LOAD_CDB_WAIT` | cycle | The data is in the LQ, waiting to enter the CDB stage |
 | 88 | 46 | `HEAD_LOAD_POST_LQ` | cycle | The LQ entry is already freed; the result is in the CDB pipeline on its way to the ROB |
@@ -371,11 +372,14 @@ and done, and they partition the hazard-blocked gap:
 
 ### Cache hierarchy 106–140: cache traffic, fetch stalls, miss occupancy, concurrency, L2 write costs
 
-L1I events come from `frost_cache`, L1D events from `coherence_l1d`, and L2
-events and write costs from `coherence_home`. The fetch-miss stall comes from
-`fetch_provider.sv`. Each bundle is registered at its source, so it lags the
-cache or fetch state it observes by a cycle, on top of the counter's own
-increment register. Totals and snapshot deltas are unaffected.
+L1I events come from `frost_cache`, L1D events from `coherence_l1d`, L2
+events from `coherence_home`, and the fetch-miss stall from `fetch_provider`.
+The L1D passes its events through a sample register and an output register.
+A merged load with no earlier lookup counts a hit if the row answers it
+and a miss if it attaches. Those pulses wait for an unused main-access
+cycle, with misses first. Hit-under-miss for a deferred hit uses the
+outstanding count sampled at emission. L2 event bundles also cross any
+configured link stages before reaching the CPU counters.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
@@ -383,27 +387,27 @@ increment register. Totals and snapshot deltas are unaffected.
 | 107 | 1 | `L1I_HIT` | event | An L1I access hits at the tag stage |
 | 108 | 2 | `L1I_MISS` | event | An L1I access misses at the tag stage |
 | 109 | 3 | `L1I_WRITEBACK` | event | A counted miss evicts a dirty L1I victim (counted with the miss, not when the writeback leaves). The L1I is read-only, so this is normally 0 |
-| 110 | 4 | `L1D_ACCESS` | event | The L1D's first permission lookup for a CPU read or the first store in a record, a read that the L1D's hit path answers, acceptance of each additional scalar store into a combining record, or the definitive local/home classification of a selected SC. Retries, probes and maintenance do not count |
-| 111 | 5 | `L1D_HIT` | event | An L1D access finds its sector with enough permission, S or M for a read and M for a store, AMO or selected SC, the hit path answers a read, or a scalar store combines into a buffered record. Combining counts as a buffer hit even before permission arrives. An SC reservation failure on M counts as a hit |
-| 112 | 6 | `L1D_MISS` | event | An L1D access without enough permission. An AMO or selected SC counts when classified for home acquisition |
+| 110 | 4 | `L1D_ACCESS` | event | A CPU read's first permission lookup, a merged load with no earlier lookup, an answer from the hit path, or the definitive local or home classification of an SC. For stores, counts the first lookup of a record and each later write the L1D combines into it. |
+| 111 | 5 | `L1D_HIT` | event | S or M permission for a read, M permission for a store, AMO or SC, a merge answered from the row, a hit-path answer, or a write combined into a record. An SC reservation failure on M counts as a hit. |
+| 112 | 6 | `L1D_MISS` | event | An access without enough permission or a first-time merge that attaches to an outstanding read. An AMO or selected SC counts when classified for home acquisition. |
 | 113 | 7 | `L1D_WRITEBACK` | event | A dirty L1D victim is frozen for its PutM, the L1D's dirty-sector writeback message, counted when the writeback starts rather than with the miss. Maintenance writebacks do not count |
 | 114 | 8 | `L2_ACCESS` | event | The L2 home's first lookup for a demand or prefetch request, or a lookup for a PutM other than maintenance |
 | 115 | 9 | `L2_HIT` | event | An L2 access hits at the tag stage |
 | 116 | 10 | `L2_MISS` | event | An L2 access misses at the tag stage |
-| 117 | 11 | `L2_WRITEBACK` | event | Memory accepts an L2 victim write, counted when the writeback leaves |
+| 117 | 11 | `L2_WRITEBACK` | event | Memory accepts a write from an L2 writeback slot, including dirty-block writes from `cbo.clean` and `cbo.flush` |
 | 118 | 12 | `L1I_FETCH_MISS_STALL` | cycle | Fetch is in the cached tier, its window is not ready, and an L1I miss is outstanding (any miss, including a next-line prefetch). Pipeline stalls, low-BRAM fetch, fills discarded by `fence.i`, and prefetch misses behind a ready window do not count |
 | 119 | 13 | `L1D_MISS_CYCLES_SUM` | sum | The number of L1D misses outstanding this cycle: read slots waiting on a miss, acquired store records, the head store waiting to acquire after a miss, and a home SC waiting for its grant or result (`miss_outstanding`, `cache_perf_pkg::MissOutstandingBits` wide, at most 12) |
-| 120 | 14 | `L2_MISS_CYCLES_SUM` | sum | The number of occupied L2 home fills this cycle, including prefetch fills, at most `L2_NUM_MSHR` |
+| 120 | 14 | `L2_MISS_CYCLES_SUM` | sum | Occupied non-CMO home fills this cycle, including prefetch fills and installed fills waiting for their seats to clear |
 | 121 | 15 | `L1I_HIT_UNDER_MISS` | event | An L1I hit resolved while at least one L1I miss was outstanding |
 | 122 | 16 | `L1D_HIT_UNDER_MISS` | event | Same, L1D |
 | 123 | 17 | `L2_HIT_UNDER_MISS` | event | Always 0: the L2 coherence home does not report hits under a miss |
-| 124 | 18 | `L1D_SLOT_FULL_STALL` | cycle | An L1D read or store tag miss cannot acquire its required endpoint or writeback capacity, waits for an acquisition of the same line, or is blocked by atomic or drain work. With multiple endpoints, ordinary loads count when endpoints 1 through `MISSES-1` are full, even if endpoint 0 and both writeback slots are free. Counted per lookup, not per cycle of the wait |
+| 124 | 18 | `L1D_SLOT_FULL_STALL` | cycle | At a read or head-store tag miss, the selected class's endpoint, writeback or conflict check reports contention. A head store can count because endpoint 0 is busy even if it borrows a load endpoint immediately. With multiple endpoints, ordinary loads check endpoints 1 through `MISSES-1`. Counts per lookup and excludes look-ahead stores. |
 | 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A demand lookup cannot proceed and neither allocates nor joins a fill. Blocked tag hits count, and this can overlap `L2_CONFLICT_STALL` |
 | 126 | 20 | `L1D_CONFLICT_STALL` | cycle | The L1D is idle with no probe, grant or atomic write to serve, and its pending store waits because the store's sector is still in a writeback slot |
 | 127 | 21 | `L2_CONFLICT_STALL` | cycle | An L2 home lookup is blocked by work already in progress |
 | 128 | 22 | `L1D_MISS_OVERLAP_CYCLES` | cycle | Two or more L1D misses were outstanding |
-| 129 | 23 | `L2_MISS_OVERLAP_CYCLES` | cycle | Two or more L2 fills were in progress |
-| 130 | 24 | `L2_WRITE_FILL` | event | A DMA write missed in the L2 and took a fill that fetches its line from DDR to merge into |
+| 129 | 23 | `L2_MISS_OVERLAP_CYCLES` | cycle | At least two non-CMO home fills are occupied |
+| 130 | 24 | `L2_WRITE_FILL` | event | The L2 home allocates a DMA-write fill |
 | 131 | 25 | `L2_WRITE_FILL_CYCLES_SUM` | sum | The number of L2 fills held by those DMA write misses this cycle (a subset of 120) |
 | 132 | 26 | `L2_WRITE_READ_WAIT` | event | Not implemented by the L2 coherence home; reads 0 |
 | 133 | 27 | `L2_WRITE_READ_WAIT_CYCLES` | cycle | Not implemented by the L2 coherence home; reads 0 |
@@ -427,26 +431,27 @@ given cycle. Once every accepted request has resolved, the totals satisfy
 the identity exactly. The L1D and L2 emit `ACCESS` with `HIT` or `MISS` in
 the same cycle. The hit rate is `HIT / ACCESS`.
 
-Maintenance traffic and coherence probes are not accesses: the reset tag
-sweep, the L1I invalidate-all walk, and
-probes add nothing to `ACCESS`, `HIT`, or `MISS`, and `WRITEBACK` excludes
-maintenance writebacks. L1I accesses, hits, and misses, and the L2 traffic
-they cause, include next-line prefetches; `L1I_FETCH_MISS_STALL` counts only
-cycles in which the fetch window is also not ready. The L1D's maintenance
-PutMs are excluded from the L2 access, hit and miss counts as well.
+The reset tag sweep, L1I invalidate-all and coherence probes skip the access,
+hit and miss counters. The L2 also skips maintenance lookups, including
+maintenance PutMs. The L1D omits maintenance writebacks from its writeback
+count. The L2 counts accepted writes from its writeback slots, including
+dirty blocks written for cache maintenance. L1I accesses, hits and misses
+and the L2 traffic they cause include next-line prefetches.
+`L1I_FETCH_MISS_STALL` requires a fetch window waiting for data.
 
-L1D access and hit increments can be two or three when a scalar combines or
-the hit path answers a read during a tag lookup. Each accepted scalar
-contributes one access; combining contributes a hit without allocating another
-miss. The first scalar in a record contributes its lookup's hit or miss, except
-that when a `cbo.zero` or a full-line store pair acquires a 64-byte block with
-`GetMZero`, the lower record's lookup counts the block miss and `TwinOp`
-installs the upper sector under it without a second miss or permission
-request; its own array lookup is not counted (scalars that combined into the
-upper record still count an access and a hit each). A read
-that the hit path answers contributes an access and a hit, and the controller's
-shadow lookup of it adds nothing. Hit-under-miss includes every source
-independently.
+The L1D counts the first write in a store record at its first permission
+lookup. Each later write combined into the record contributes an access
+and a buffer hit. With the post-commit write buffer, the writes the L1D
+sees are drains. A drain containing bytes from several scalar stores
+contributes one write for this accounting. A `GetMZero` allocation for a
+64-byte zero or full-line store pair counts the lower record's lookup.
+`TwinOp` installs the upper sector under the same acquisition and adds
+no lookup event. Later writes combined by the L1D still count.
+
+A read answered by the hit path contributes an access and a hit. Its
+shadow lookup adds no event. L1D access, hit and hit-under-miss can each
+add up to three when the main event, store combining and hit path all
+contribute.
 
 L1D `miss_outstanding` counts unresolved logical misses: read slots whose
 first lookup missed and whose result is not ready, acquired store records until
@@ -455,10 +460,10 @@ SC waiting for its grant or result. Read misses
 count even while waiting for an L1D request endpoint. Counter
 119 sums this count; 128 counts cycles with at least two such misses.
 
-L2 `miss_outstanding` counts occupied home fill controls, from allocation
-until release. It includes installed fills waiting for their waiter seats
-to clear. Multiple requests can share one fill. Counter 120 sums this
-occupancy; 129 counts cycles with at least two occupied fills.
+L2 `miss_outstanding` counts occupied non-CMO fill controls from allocation
+until release, including prefetch fills and installed fills waiting for
+their seats to clear. Multiple requests can share one fill. Counter 120
+sums this occupancy. Counter 129 counts cycles with at least two such fills.
 
 Dividing each sum by its miss count gives different measures:
 
@@ -496,18 +501,17 @@ behaviour: `mcountinhibit`, MINH/SINH/UINH filtering, overflow and LCOFI. The
 fixed events and selectors 3-10 and 16-21 keep their meaning, and any counter
 can take any selectable code, so up to eight profiling events count at once.
 
-Only events that add 0 or 1 per cycle are selectable
-(`riscv_pkg::PerfHpmEventSelectable`, 107 of the 141 indices). These stay
-`mperf`-only, and their codes select zero like any other unsupported value
-(the event field reads 0 and the counter does not count):
+The `riscv_pkg::PerfHpmEventSelectable` mask enables 107 of the 141 profiling
+indices. Unsupported codes select zero and disable HPM counting.
 
-| Idx | Why |
+| Idx | Exclusion |
 |-----|-----|
-| 12, 13, 50, 51, 61, 62, 74, 75, 89, 91, 104 | Reserved (read 0) |
-| 67-73, 119, 120, 131 | Occupancy and miss-cycle sums, which add a count per cycle |
+| 12, 13, 50, 51, 61, 62, 89, 91, 104 | Reserved (read 0) |
+| 67–74, 119, 120, 131 | Occupancy and miss-cycle sums, which add a count per cycle |
+| 75 | Write-buffer drain event, available through `mperf` only |
 | 110, 111, 122 | L1D access, hit and hit-under-miss, which add up to 3 per cycle |
-| 123, 132, 133 | Not implemented (always 0) |
-| 134-140 | L2 write-back and DMA counters: not routed to the HPM counters |
+| 123, 132, 133 | Always read 0 for the CPU cache hierarchy |
+| 134–140 | L2 writeback, prefetch and DMA events, available through `mperf` only |
 
 Frequently used codes:
 
@@ -533,11 +537,11 @@ Frequently used codes:
 Each HPM counter has a one-bit event multiplexer in the aggregator, indexed
 by its stored `Idx`, that picks bit 0 of the profiling counter's registered
 increment and registers the result; `csr_file` samples that pulse like any
-other HPM event. An HPM counter therefore sees each event two cycles after the
-profiling counter does, every selectable event alike, and region totals
-agree. The privilege filter uses the hart's mode when `csr_file` samples the
-pulse, which is two to four cycles after the event, so an event just before a
-privilege change can count in the later mode. Without `PERF_COUNTERS`, these
+other HPM event. The HPM count updates two cycles after the profiling
+counter adds that increment. Privilege filtering uses the mode when
+`csr_file` samples the pulse, so an event just before a privilege change
+can count in the later mode. Source-side sampling, queued merge events
+and the L2 link stages can delay the pulse. Without `PERF_COUNTERS`, these
 codes read 0 and count nothing, and nothing traps. `hpm_perf_event_test`
 checks the HPM deltas against the snapshot deltas with and without the
 counters.

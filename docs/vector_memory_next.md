@@ -1,23 +1,18 @@
 # Vector memory path: next designs
 
-Pipeline sector production in `vec_vmu`, then add paired 64-byte transfers
-within one authorized command. Follow with full-line store allocation and a
-conservative read-only L1D probe filter. Vector-read prefetch training is a
-separate improvement for cold streams. These designs preserve scalar request
-schedules and the vector performance gate at VLEN 128, 256 and 512.
+The initial baseline and prerequisite plan describe
+`6d8b088c5ffbc43fd0db256f3288e5bef6649828`. Main includes the two-context VMU,
+head preparation and translation reuse, two retired descriptor entries, and
+checked-sector coalescing. Pipelined sector production and streaming store
+gather are implemented. The remaining proposals cover paired 64-byte
+transfers within one authorized command, full-line store allocation, a
+conservative read-only L1D probe filter, and vector-read prefetch training
+for cold streams. These designs preserve scalar request schedules and the
+vector performance gate at VLEN 128, 256 and 512.
 
-This study is scoped to `origin/main` at
-`6d8b088c5ffbc43fd0db256f3288e5bef6649828`. The concurrent-context,
-head-preparation, translation-reuse, admission-overlap and checked-sector
-coalescing changes described below are **unmerged prerequisites**, not features
-of that revision. The proposed order assumes they are integrated and measured
-first. This document changes no RTL and adds no new cycle figures (the
-implemented section-1 outcome noted below summarizes
-[load-to-store forwarding](vector_load_store_forwarding.md), section 4).
+## Pinned baseline and integrated prerequisites
 
-## Current implementation and prerequisites
-
-The current cached path is:
+The cached path uses these components.
 
 ```text
 ROB head / vec_head_mmu -> descriptor handoff -> vec_vmu
@@ -58,32 +53,27 @@ use of it, and U releases the home transaction. Reads respond after G; writes
 respond after U. An ingress identity remains occupied through the later of
 its response and U.
 
-Integrate the following prerequisite changes with their verification before
-using them as the baseline for the designs in this study:
+Main includes the following prerequisite changes for the remaining designs.
 
-| Prerequisite | Behavior required at integration |
+| Prerequisite | Behavior on main |
 |---|---|
-| Concurrent VMU contexts and request queue | Two independent command contexts and a two-entry payload queue share the existing six sector identities. Carry the register-group mask in the descriptor. Release a store's source-register reservation after final capture, while retaining its VMT ownership through acknowledgement. |
-| Head preparation and translation reuse | Prepare an authorized head span while older vector work drains, with arithmetic read/write reservations, cancellation and stale-walk-response checks. Retain the older committed-store guard before walks and the translation-reuse invalidation rules. |
-| Admission overlap | The unmerged implementation already provides two retired descriptor entries, reserves credit before arming the head, retains retired descriptors across younger flushes, and keeps a private preparation record. Ordinary unmasked, zero-`vstart` spans derive bounds directly from `vl` and EEW. A descriptor selection change invalidates the cached conflict verdict. Treat this as prerequisite integration, with no assumed cycle saving. |
-| Checked-sector coalescing | The unmerged implementation groups aligned stride-8 word loads and fault-only-first loads within one checked 32-byte cached sector per command. It waits for the group's writes before starting the next sector. Cross-sector overlap remains open. |
+| Concurrent VMU contexts and request queue | Two independent command contexts and a two-entry payload queue share six sector identities. The descriptor carries its register-group mask. A store releases its source-register reservation after final capture and retains VMT ownership through acknowledgement. |
+| Head preparation and translation reuse | The head prepares an authorized span while older vector work drains, with arithmetic read/write reservations, cancellation and stale-walk-response checks. Walks respect the older committed-store guard, and translation reuse observes invalidation. |
+| Admission overlap | The queue has two retired descriptor entries. Admission reserves credit before arming the head, keeps retired descriptors across younger flushes, and keeps preparation state private. Ordinary unmasked, zero-`vstart` spans derive bounds directly from `vl` and EEW. A descriptor selection change invalidates the cached conflict verdict. |
+| Checked-sector coalescing | The head groups eligible aligned stride-8 word loads and fault-only-first loads within one checked 32-byte cached sector per command. It waits for the group's writes before starting the next sector. |
 
-These changes have different ownership and completion rules from the current
-single-context implementation. Their integration must retain the head's
-architectural authorization, precise partial faults, uncached/device ordering,
-and VMT holds. None permits data access from speculative preparation.
+The remaining designs must preserve head authorization, precise partial faults,
+uncached/device ordering and VMT holds. Speculative preparation still leaves
+data accesses to the authorized path.
 
 ## Measurements needed before implementation
 
 Use the tracked [paired benchmark contract](../sw/apps/vec_perf_bench/README.md)
-and [workload source](../sw/apps/vec_perf_bench/workloads.c). The suite contains
-53 workloads at each width, or 159 comparisons. At the pinned main revision,
-[known_slower.json](../sw/apps/vec_perf_bench/known_slower.json) contains
-114 exceptions: 42, 37 and 35 at VLEN 128, 256 and 512. Read that list again on
-the integrated baseline; these counts are not an allowance to restore removed
-exceptions. The archived
-[baseline.json](../sw/apps/vec_perf_bench/baseline.json) records the initial
-ratchet measurements, not current post-integration performance.
+and [workload source](../sw/apps/vec_perf_bench/workloads.c). The pinned suite
+contains 53 workloads at each width, or 159 comparisons. Its
+`known_slower.json` contains 114 exceptions, with 42, 37 and 35 at VLEN 128,
+256 and 512. Use the integrated baseline's exception list for new comparisons.
+The archived `baseline.json` records the initial ratchet measurements.
 
 Each paired measurement warms both implementations, uses the same compiled
 measurement function, and charges a final `fence rw,rw`. Setup and drain are
@@ -92,7 +82,7 @@ memory bandwidth. Preserve its scalar algorithm, inputs and integer-count
 comparison. Remove an exception only on a measured strict win; add none for
 these optimizations.
 
-After the prerequisites land, collect fresh paired results and profiles at all
+Collect fresh paired results and profiles on the integrated baseline at all
 widths, including any integrated FP changes. Measure head admission,
 descriptor wait reasons, translation waits, sector-production stalls, accepted
 requests, responses, VRF writes, context occupancy and final drain. Distinguish
@@ -110,10 +100,11 @@ establish either, and line pairing can subsume sector-pipeline savings.
 
 ## 1. Feed the existing outstanding sector slots faster
 
-Pipeline unit-stride sector address, mask and allocation stages so the next
-sector is prepared while the current one allocates or gathers. An initial
-target is one load sector per cycle and one single-word store sector per two
-cycles, conditional on free IDs and downstream acceptance. A full sector
+The original plan called for pipelining unit-stride sector address, mask and
+allocation stages so the next sector is prepared while the current one
+allocates or gathers. Its initial target was one load sector per cycle and
+one single-word store sector per two cycles, conditional on free IDs and
+downstream acceptance. A full sector
 assembled from two 128-bit VRF words still needs four gather cycles with the
 existing read/capture protocol. Unaligned sectors may need more words.
 Preserve first-request latency and the single-sector bypass. Backpressure
@@ -140,7 +131,7 @@ With load-to-store forwarding in place, a row model of the unit and the home
 calibrated on traces ([load-to-store forwarding](vector_load_store_forwarding.md),
 section 3) finds the saving hidden almost everywhere: the home serves the
 hart line client one sector transaction at a time, reads 4 to 5 cycles apart
-and writes 5 apart, and today's issue rate already matches that except for
+and writes 5 apart, and the earlier issue rate already matches that except for
 the two-word store sectors at VLEN 128. It estimates 12 to 15 cycles on the
 VLEN 128 copies and memset and nothing at VLEN 256 and 512, including the
 m1/512 copy. Combining pipelined sector production with streaming store gather
@@ -337,10 +328,10 @@ credit needed by demand traffic.
 
 | Design | Paired workloads and limits |
 |---|---|
-| Faster sector issue | `memcpy_256`, `memmove_256`, `memcpy_m8_word_256`, `memset_256` and multi-sector dot/elementwise commands; with forwarding, the home's service hides the saving except at VLEN 128 (section 1). Aligned m1/128 and m1/256 commands have one sector. `stride2_i32_n64` uses element descriptors on the pinned baseline; the prerequisite coalesces aligned stride-8 word loads within a sector, leaving cross-sector overlap open. |
+| Faster sector issue (implemented) | `memcpy_256`, `memmove_256`, `memcpy_m8_word_256`, `memset_256` and multi-sector dot/elementwise commands; with forwarding, the home's service hides the saving except at VLEN 128 (section 1). Aligned m1/128 and m1/256 commands have one sector. `stride2_i32_n64` uses element descriptors on the pinned baseline. Main coalesces aligned stride-8 word loads within a sector, leaving cross-sector overlap open. |
 | Line transfers | Full m1/512 portions of `memcpy_m1_word_256`, dots, axpy, GEMV, softmax and layer normalization; m8 memory routines follow the larger-LMUL extension. `gemm_f32_8x8x8` uses eight FP32 columns, only 32 bytes even at VLEN 512. Half-precision and widening dots need their actual VL/EEW counts. |
 | No-read allocation | Cold variants of eligible copies, `add_i32_n64`, `saxpy_f32_n64`, `axpy_f64_n64` and output passes of `softmax_poly6_f32_n64` and `layernorm_f32_n64`. A read-before-write destination may already be resident. Read-only dots have no destination-fill saving. |
-| Probe filter / prefetch | Eligible vector reads in those kernels, plus `memcmp_equal_256`, `memcmp_last_256`, `strlen_255`, `strchr_miss_255`, `strchr_last_255` and `strcpy_255`. Fault-only-first loads are element-serial on the pinned baseline; prerequisite sector coalescing groups aligned loads but still waits at sector boundaries. |
+| Probe filter / prefetch | Eligible vector reads in those kernels, plus `memcmp_equal_256`, `memcmp_last_256`, `strlen_255`, `strchr_miss_255`, `strchr_last_255` and `strcpy_255`. Fault-only-first loads are element-serial on the pinned baseline. Main groups eligible aligned loads and waits at sector boundaries. |
 
 `memcmp_first_256`, `strlen_empty`, `strcpy_empty`, `memcpy_8` and single-block
 crypto remain startup/early-exit controls. Ordered reductions and arithmetic
@@ -348,13 +339,13 @@ execution have independent costs. Do not scale an entire kernel by a copy
 speedup. Larger-LMUL eligibility calculations below do not establish a new
 paired workload or a measured result.
 
-First integrate and measure the prerequisites, including FP changes that
-affect the same consumers. Then qualify sector production without a
-first-sector penalty. Introduce the line adapter, protocol and its consumers
-as one usable path with conservative eligibility fallback. Follow with
-no-read allocation so eliminated reads can be measured separately. Evaluate
-read filtering and prefetch training against probe-absence and cold-stream
-evidence; write filtering requires its own scalar-coherence argument.
+Measure the integrated baseline, including sector production, streaming gather
+and FP changes that affect the same consumers. Introduce the line adapter,
+protocol and its consumers as one usable path with conservative eligibility
+fallback. Follow with no-read allocation so eliminated reads can be measured
+separately. Evaluate read filtering and prefetch training against
+probe-absence and cold-stream evidence. Write filtering requires its own
+scalar-coherence argument.
 
 Each step must pass the paired gate on its own. Register or payload
 restructuring must preserve cycles or land with a measured benefit and its
@@ -393,15 +384,14 @@ Existing checks on the pinned revision include `vec_vmu`, `vec_head_mmu`,
 The [formal registry](../tests/test_run_formal.py) and
 [simulation registry](../tests/test_run_cocotb.py) define their scope.
 
-The following prerequisite checks are absent from the pinned revision.
-Retain them when integrating the corresponding implementations; these names
-describe required integration coverage, not available main targets:
+The following checks cover the integrated prerequisites on main. Retain them
+when implementing the remaining designs.
 
-| Prerequisite coverage | Required checks at integration |
+| Prerequisite coverage | Checks on main |
 |---|---|
 | Preparation, reuse and run holds | `vec_head_prepare`, `vec_unit_prepare`; `test_vec_head_mmu_run_hold_mutations.py`, `test_vec_head_mmu_lemma_mutations.py`, `test_vec_head_mmu_reuse_mutations.py`, `test_vec_head_prepare_mutations.py` and `test_vec_unit_prepare_mutations.py`. |
 | Contexts, completion and VRF arbitration | `vec_vmu_ctx`, `vec_scalar_boundary`, `vec_vrf_read_arbiter`; `test_vec_vmu_mutations.py`, `test_vec_vmt_mutations.py`, `test_vec_vrf_read_arbiter_mutations.py` and `test_vec_scalar_boundary_mutations.py`; composed `vec_unit_memorder_v128/v256/v512` benches. |
-| Admission credit and descriptor selection | `vec_unit_admit_formal.sv` with `vec_mem_admit_bindings.ys`, plus `test_vec_mem_admit_mutations.py`. Check reserved credits, publication authorization, generation ownership, selection changes and retired descriptors across flushes. |
+| Admission credit and descriptor selection | The admission tasks in `vec_unit_prepare` use `vec_unit_admit_formal.sv` with `vec_mem_admit_bindings.ys`. `test_vec_mem_admit_mutations.py` checks reserved credits, publication authorization, generation ownership, selection changes and retired descriptors across flushes. |
 | Checked-sector grouping | `vec_sector` and `test_vec_sector_mutations.py`. Retain precise fault-only-first, stride-8 grouping and sector-boundary completion checks. |
 
 Mutation files belong under `tests/`; proof files belong under `formal/`.
@@ -423,18 +413,29 @@ counts and correctness alongside cycles.
 
 ## Reproducible calculations
 
-From the repository root, this calculation reads only the tracked benchmark
-files and reproduces the pinned revision's workload/exception counts and the
-aligned m1/m2 sector/line table. It does not predict cycle savings. Rerun it
-after integration to obtain that revision's exception counts.
+From the repository root, this calculation reads the benchmark files from the
+pinned commit and reproduces its workload and exception counts and the aligned
+m1/m2 sector and line table. Set `revision = "HEAD"` to report the checked-out
+commit's counts.
 
 ```python
 import json
-from pathlib import Path
+import subprocess
 
-bench = Path("sw/apps/vec_perf_bench")
-pairs = json.loads((bench / "baseline.json").read_text())["measurements_by_vlen"]
-exceptions = json.loads((bench / "known_slower.json").read_text())
+revision = "6d8b088c5ffbc43fd0db256f3288e5bef6649828"
+bench = "sw/apps/vec_perf_bench"
+
+
+def read_benchmark_json(filename):
+    return json.loads(
+        subprocess.check_output(
+            ["git", "show", f"{revision}:{bench}/{filename}"], text=True
+        )
+    )
+
+
+pairs = read_benchmark_json("baseline.json")["measurements_by_vlen"]
+exceptions = read_benchmark_json("known_slower.json")
 for width in (128, 256, 512):
     key = str(width)
     coverage = []

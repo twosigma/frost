@@ -16,9 +16,10 @@ the completion indication and nonzero flag publication remain registered.
 
 A dependent instruction may enter while a finished producer's results drain
 when both instructions are unmasked, same-width FP32/64 add, subtract, multiply
-or fused arithmetic. Each destination must have a one-register write mask,
-`vstart` must be zero, and the consumer's active length must not exceed the
-producer's. These conditions ensure every requested forwarded element exists.
+or fused arithmetic. Each destination must have a one-register write mask.
+Both instructions must have `vstart=0` and a nonzero `vl` that fits in one
+register at the selected element width. The consumer's `vl` must be at most
+the producer's.
 Multi-register masks, longer consumers, conversions, widening, narrowing,
 reductions, comparisons, broadcasts, slides, divides and estimates keep the
 existing dependency interlocks. Ordinary independent overlap remains available.

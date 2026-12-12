@@ -28,7 +28,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `CACHE_NORMAL_MEMORY` | 0; 1 in FROST | Allow L0 caching of Normal write-through memory (excluding the debug data page) |
 | `DEPTH` | `riscv_pkg::LqDepth` (8) | Queue entries |
 | `L0_CACHE_DEPTH` | `riscv_pkg::LqL0Depth` (128) | L0 entries (see [L0 cache](#l0-cache)) |
-| `L0_STORE_INDEX_IN` | 0; 1 in the core | The store port's hashed index bits come from the SQ (`i_cache_invalidate_index_lo`) instead of from the store address |
+| `L0_STORE_INDEX_IN` | 0; 1 in the core | The store source supplies the hashed index through `i_cache_invalidate_index_lo`. It comes from the SQ for direct writes and the write buffer for its drains. |
 | `L0_STORE_DEFER` | 0; 1 in the core with Normal caching | The L0 writes a store one cycle after its launch (see [L0 cache](#l0-cache)) |
 | `ENABLE_L0_FAST_PATH` | 1 | Complete loads from the L0 |
 | `ENABLE_SQ_FORWARD_FAST_PATH` | 0; 1 in the core | Complete loads by store-to-load forwarding. With 0, a load that overlaps an older store waits for it to drain |
@@ -252,20 +252,25 @@ encodes the held, unheld-miss and unheld-hit outcomes in two bits. Qualified
 fault release and replacement join the final hold and hit selection.
 
 The staging register (`sq_check_*`) holds the selected load while the SQ
-checks it. Disambiguation is conservative: a load reads memory only when every
-older store address is known and none overlaps it. The SQ answers in the next
-cycle. If the newest overlapping older store covers every byte and has its
-data, the load extracts its bytes from that store's aligned-dword image with
-its own `load_unit`; if it covers only part of the load or has no data yet,
-the load waits and probes again; with no overlap, the load completes from the
-L0 or launches.
+and the optional post-commit write buffer check for older stores in
+parallel. With probe launch enabled an eligible cached load can start the
+read during the check. The next cycle's verdict keeps it only if all
+older store addresses are known and there is no conflicting write. The
+SQ result takes precedence if it matches. If the youngest matching SQ
+store covers the load and its data is ready, the load extracts its bytes
+with its own `load_unit`. If the SQ reports no match, the youngest
+buffered match can forward when it is a plain store covering the load's
+bytes. A partial or disjoint same-dword buffer match, a matching zero
+or an overlapping store entering the buffer can require the load to
+check again. Without a match the load can use an L0 hit or read memory.
 Forwarding also needs every older store address known, because an older store
 with an unknown address could overlap the load and be newer than the store
 the SQ picked. The
 [store queue](../store_queue/README.md#store-to-load-forwarding) documents
 which stores count. Device loads, LRs and AMOs never forward.
 
-A load staged while the SQ is empty skips the probe. The staging register
+A load staged with both the SQ and write buffer empty skips the probe.
+With no write buffer, this check uses the SQ alone. The staging register
 can take the next load in the cycle the current one launches; a probe costs
 one more cycle. The fixed-latency local-BRAM fixture permits a launch each
 cycle, whereas the AXI Normal path keeps its one owner through the response.
@@ -288,13 +293,14 @@ The SQ's forwarding result register captures under
 terms and without the cached-region commit interlock (`sq_commit_check_block`).
 On a cycle with no
 capture the register reads "addresses not known, no match", so each result is
-visible for exactly one cycle. The LQ uses it only through `sq_can_issue`
-(which also gates the L0 hit) and `sq_do_forward`, and both require:
+visible for exactly one cycle. The verdict for a cached read already in
+flight checks the registered SQ results directly. The normal issue and L0
+hit path (`sq_can_issue`) and the forwarding path (`sq_do_forward`) require:
 
-- `sq_check_phase2`, which only the fully gated `o_sq_check_valid` sets, or an
-  empty SQ on a cycle when nothing is captured. A full flush resets it, and a
-  partial flush that kills the staged load clears it, so a result captured on
-  either cycle is never used.
+- `sq_check_phase2`, which only the fully gated `o_sq_check_valid` sets, or
+  an empty SQ and write buffer on a cycle when nothing is captured. A full
+  flush or a partial flush that kills the staged load clears the phase bit
+  and discards the result.
 - `!sq_commit_interlock`, which applies the commit interlock again where the
   result is used.
 
@@ -329,11 +335,12 @@ itself is drained the same way, and the load, no longer issued, is staged
 again. If an older load takes the stage on the launch edge, the read is
 dropped on that edge and the load stays unissued.
 
-The verdict covers every older store the read might not see. The probe reads
-the SQ in the cycle whose edge launches the read, and a store stays in the SQ
-until its cached write completes, after the L1D took it into its store
-buffer. In `cpu_ooo`, buffered cached `store_ack` (`i_cached_write_inflight &&
-i_cached_write_done`) is decoupled from `i_mem_bus_busy` and router
+The verdict covers older stores the read might miss. The SQ and optional
+write buffer both capture on the probe edge. A store remains in the SQ
+until the buffer acknowledges absorption or, on the direct path, the L1D
+accepts the write. The buffer remains visible to probes until the L1D
+acknowledges its drain. In `cpu_ooo`, buffered cached `store_ack`
+(`i_cached_write_inflight && i_cached_write_done`) is decoupled from `i_mem_bus_busy` and router
 `write_port_busy` so an unrelated cached load can launch on the `store_ack`
 cycle (atomic writes continue to hold `i_cached_write_inflight` without
 `i_cached_write_done`). A store that pushed into the L1D on the prior cycle is
@@ -342,15 +349,15 @@ covered on that `store_ack` cycle by the registered `push_prev_q` branch of
 match, as for any launch. A store in the SQ during the probe that overlaps the
 load makes the verdict forward or block.
 
-The L1D also requires that no load reach it for a block whose cbo.zero waits
-for its second record: the cbo.zero's push records only its lower sector, and
-the upper one (the twin) follows once the store buffer has a free record. The
-phase-2 launch waits behind the cbo.zero in the SQ, which keeps it until the
-twin is recorded, but the launch during the probe precedes the verdict. So no
-load launches during its probe from the cycle a cbo.zero's block
-invalidation comes with its lower record's push until the cycle of its
-twin's push, nor in the cycle of any block invalidation (a cbo.zero, or a
-cbo.clean, cbo.flush or cbo.inval as it frees). The other store-side
+A cached `cbo.zero` initially matches through the SQ. After absorption it
+matches the entire 64-byte block in the write buffer until the L1D has
+acknowledged the upper record. On the direct path the SQ retains it until
+that acknowledgement. The L1D installs the two sector records separately.
+The phase-2 check respects the pending zero and the same-sector holds.
+The probe launch precedes the verdict, so a separate hold blocks that
+launch from the lower record's push through the upper record's push. It
+also blocks probe launches on a block invalidation from `cbo.zero`,
+`cbo.flush` or `cbo.inval`. The other store-side
 operations need no hold of their own: an AMO older than the load keeps it
 from launching (`older_amo_write_pending`); an SC, store or Zicbom operation
 in the SQ that overlaps the load's dword or block makes the verdict drop the
@@ -523,9 +530,10 @@ page offset in up to eight pages takes eight entries instead of one: dependent
 loads that walk the same offset across pages, or one 64-byte line per page,
 hit the L0 instead of falling to the L1D. Each address register that reaches
 the L0 (the staged load, each cached slot and the fast snapshot, the AMO
-write) has a three-bit register beside it with the hashed bits, and the SQ
-registers the store's bits with its write address, so no hash logic sits on
-the lookup, fill or store paths.
+write) has a three-bit register beside it with the hashed bits. The SQ
+registers them with a direct write address and the write buffer registers
+them with a drain address. The L0 lookup, fill and store paths take those
+registered bits.
 
 The hash has one known limit. A walk whose stride is one page plus one dword
 (for example a column of a matrix padded to 513 dwords per row) puts every
@@ -558,27 +566,26 @@ replace newer L0 store data. Each invalidation source has its own port:
 
 | Source | Granule | When |
 |--------|---------|------|
-| SQ store write | Dword | At launch, suppress same-cycle hits; update selected bytes for eligible Normal memory, otherwise invalidate |
-| SQ cached cbo.zero | 64-byte block (eight entries, tag-blind) | At launch, suppress same-cycle hits in the block and invalidate it; an in-flight load of the block fills no L0 entry |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores update the enabled bytes on a hit and can allocate with a full-dword write. Stores without write-through permission clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
 | AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |
 | DMA write | 32-byte line (four entries, tag-blind) | On the coherence port's invalidation edge; a same-cycle hit is suppressed |
 
 A Normal write-through store updates a matching dword using its byte enables.
-The wrapper qualifies the byte enables with the SQ's registered write-through
-permission. A standalone LQ with `STORE_STRB_PMA_CHECKED=0` checks the
-invalidate address itself.
-A full-dword store may allocate a new entry; a partial miss cannot allocate
-unknown bytes. Store updates take the RAM port ahead of a simultaneous read
+The wrapper qualifies the byte enables with the registered write-through
+permission from the SQ on direct writes and from the buffer on drains.
+A standalone LQ with `STORE_STRB_PMA_CHECKED=0` checks the invalidate address
+itself. A full-dword store can allocate a new entry. A partial miss leaves
+the entry invalid to avoid allocating unknown bytes. Store updates take the RAM port ahead of a simultaneous read
 fill, while AMO and DMA invalidation take priority over both.
 
-An L0 hit waits for a free memory port unless the wrapper explicitly asserts
-`i_l0_hit_allowed`. FROST permits hits and SQ-probe load launches during an
-older store's response wait after its L0 update, and during a plain cached
-store drain (excluding SC and `cbo.zero`), because plain cached stores target
-the coherent tier rather than the L0 or uncached bus. Uncached store launches,
-AMO activity and recovery still block it. SQ disambiguation still applies to
-every hit.
+With `PREPARE_LOAD_WHILE_BUSY`, the LQ can prepare an SQ check while the
+port is busy. With Normal caching, the wrapper can allow an eligible L0
+hit during a buffered Normal write, a plain cached drain or a store's
+response wait. SQ disambiguation still applies. Every memory read launch,
+including a probe launch, requires a free port. A write absorbed by the
+write buffer uses no memory-port cycle.
 
 The L0 survives pipeline flushes: committed stores invalidate or update their
 dword, and filtered successful loads fill with what memory returned, so a
@@ -649,9 +656,11 @@ replicates the word across the beat.
 A flush that cleared `AMO_WRITE_ACTIVE` after the write launched would orphan
 the write, and the AMO would then execute a second time. The trap unit
 therefore holds interrupts while an AMO occupies the ROB head
-(`trap_unit.i_amo_at_head`); exceptions stay enabled, because an AMO faults
-before it touches memory. A simulation check reports any full flush that
-reaches an active AMO write. A flush that arrives earlier, including in
+(`trap_unit.i_amo_at_head`). Synchronous exceptions remain enabled.
+Address faults stop the access before launch. With `MEM_RESPONSE_ERRORS`,
+a failed read suppresses the AMO write. A failed read or uncached write
+raises a store/AMO access fault (cause 7). A simulation check reports any
+full flush that reaches an active AMO write. A flush that arrives earlier, including in
 `AMO_COMPUTE`, cancels the AMO without writing memory. `AMO_COMPUTE` has already freed the
 response slot. A cached AMO holds either the L1D service engine or its home
 lock through write installation and ownership release. CPU protection also
@@ -703,10 +712,13 @@ Address faults complete through the exception path without arming ownership.
 Simulation assertions check the captured exception's ROB tag at trap entry.
 An atomic fault can release its context only after local or home ownership ends. LR
 records its exact physical address and W/D size with a 32-byte reservation set. An ordinary
-store or AMO write to that set, or a matching cut, clears the reservation. A
-successful cached SC clears it when its tagged write completes. Other SCs
-clear it at commit (`i_sc_clear_reservation`). The delayed-response
-suppression flag prevents an invalidated LR from recreating it.
+store or AMO write to that set, or a matching cut, clears the reservation.
+A successful cached SC clears it when its tagged write completes. A precise
+uncached SC that passes the reservation check clears it on the SQ write
+snoop before B and retirement. An SC returning failure clears it at commit
+(`i_sc_clear_reservation`), as does an uncached SC on the legacy path.
+The delayed-response suppression flag prevents an invalidated LR from
+recreating the reservation.
 
 The local cut hold blocks L0 hits, forwarding and memory-read launch during
 capture. Returned-load observations remain replayable after their LQ rows

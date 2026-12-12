@@ -48,7 +48,7 @@ walker (`mmu/ptw`), and these glue submodules from [`cpu_ooo/`](cpu_ooo/):
 | `ooo_register_files` | `register_files/` | INT and FP architectural register files, two write ports each for two-wide commit, and a bypass that forwards a same-cycle commit to dispatch; with `EXTRA_READ_PORT` (set when `MISALIGNED_HW` or `VECTOR` is enabled), one more read port on each file for the misaligned-access engine and head-executed vector memory base reads |
 | `commit_actions` | `commit/` | Register writes at commit, the delayed CSR writeback, the misaligned-access engine's load result on port 0, the retire valid, and the instret increment |
 | `branch_resolution` | `branch_recovery/` | Resolves conditional branches and JALRs from INT_RS with `branch_jump_unit` and reports them to the ROB, ignoring a branch whose checkpoint was reused. A JAL resolves when the ROB allocates it |
-| `early_misprediction_recovery` | `branch_recovery/` | Redirects fetch and restores the RAT one cycle after a checkpointed conditional branch or enabled JALR resolves as mispredicted, or after a staged mispredicted JAL launches once older branches and JALRs resolve |
+| `early_misprediction_recovery` | `branch_recovery/` | Redirects fetch and restores the RAT one cycle after a checkpointed conditional branch or enabled JALR resolves as mispredicted. A staged mispredicted JAL can also launch recovery while behind the ROB head. |
 | `misprediction_flush_controller` | `branch_recovery/` | Commit-time mispredictions, full and partial flush priority, checkpoint restore and free. Fetch samples the combined flush on the same edge as the individual recovery pulses |
 | `tage_history` | `branch_recovery/` | Path and direction history recovery, conditional-branch and JALR lookup snapshots, JAL history snapshots when `EarlyJalRecovery` is set, and training at commit |
 | `ex_comb_synthesizer` | `recovery/` | Builds IF's redirect, BTB-update, and RAS-restore bus from early recovery, commit-time recovery, and correct-branch commits, in that priority |
@@ -237,9 +237,10 @@ branch in any position of the 64-bit window steers `o_pc` on the F0 launch edge
 with zero fetch bubble, and F1 truncates parcels after the predicted branch.
 A JAL that misses both the fast BTB and the backing BTB mispredicts once;
 recovery trains both tables so its next execution hits. With `EarlyJalRecovery`
-set, a mispredicted JAL stages at allocation and launches early recovery once
-older branches and JALRs resolve and no checkpointed branch or JALR issues;
-otherwise it recovers at commit.
+set, a mispredicted JAL stages at allocation. It can launch early recovery
+while behind the ROB head, after older branches and JALRs resolve and the
+recovery payload is free. A mispredicted JAL that reaches the head before
+launch recovers at commit.
 
 BTB tags are fetch PCs, with no ASID or translation mode. F1 validates every
 taken fast-BTB hit against the fetched window's real instruction boundaries,
@@ -509,8 +510,11 @@ CSR's result is written back. A slot-2 partner would slip past that hold. The
 predecode puts CSR accesses in one serializing class with the other native
 SYSTEM instructions (all but the may-be-operations), MISC-MEM, and AMO
 instructions, and that class never leads a pair.
-These instructions also retire alone at the ROB head, which keeps them out of
-slot 2. FP-compute instructions stay out of slot 2 to keep FP
+Retirement checks the two oldest ROB entries even if they came from separate
+fetch bundles. PAUSE, legal WRS hints and completed cache-block operations
+can retire with their neighbor. Atomics and the serialized operations that
+use the ROB's head-only machinery retire alone. FP-compute instructions stay
+out of slot 2 to keep FP
 reservation-station back-pressure off the slot-1 dispatch path, and vector
 instructions so that at most one reaches the ROB per cycle; the next bundle
 takes them as slot 1.
@@ -1168,15 +1172,13 @@ extra cycles to mask, count or scan and combine the 64-bit blocks.
 An early partial flush pauses off-head scalar writeback for its cycle. The
 vector unit removes younger work at the edge and retains an older result for
 the next grant, keeping the circular age comparison outside CDB selection.
-Allocation faults retain the completion path for the `RS_NONE` vector classes
-that can fault at allocation: FP scalar-operand arithmetic (`VARITH_F`), crypto
-element groups (`VARITH_C`), integer scalar results (`VTOX`) and FP scalar
-results (`VTOF`). The ROB records the allocation exception but waits for CDB
-completion before taking it. The vector unit's operand read or head service
-supplies that completion; the recorded exception prevents architectural
-retirement and VIQ insertion. `VARITH` and `VARITH_X` (including vector-vector
-FP) complete through the integer reservation station even when allocation has
-already recorded a fault.
+The ROB records an allocation fault and waits for completion before taking
+the exception. The fault clears the VIQ consumer flag. FP scalar-operand
+arithmetic (`VARITH_F`) captures its scalar through FP_RS and completes on
+CDB slot 4. Crypto element groups (`VARITH_C`) use the vector unit's head
+service, and `VTOX` and `VTOF` use off-head service. `VARITH` and
+`VARITH_X`, including vector-vector FP, complete through the integer
+reservation station even when allocation has recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
@@ -2039,8 +2041,9 @@ the one before it until a barrier, each branch entry gets one branch update whos
 misprediction flag matches the prediction the entry was allocated with, and
 the other port rules listed in the [formal guide](../../../../formal/README.md).
 The proof is bounded: it checks six cycles from reset, and it holds early
-misprediction recovery off. CI allows 60 minutes for the bounded check and
-5 minutes for cover, with 10 minutes for setup in the 75-minute job.
+misprediction recovery off. The bounded check has a 60-minute timeout and
+cover has a 5-minute timeout. Both share the 240-minute
+`Payload twin and retire` CI job with `rs_payload_twin_bmc_commit_2`.
 Retirement order across early recovery, and across longer sequences, rests
 on the simulation check alone.
 
