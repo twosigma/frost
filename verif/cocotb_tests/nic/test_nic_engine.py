@@ -45,7 +45,9 @@ from cocotb_tests.nic.test_nic_top import (
     ABI_RX_CSUM,
     CNT_RX_BYTES,
     CNT_RX_FRAMES,
+    CNT_TX_ABORTED,
     CNT_TX_BYTES,
+    CNT_TX_DESC_ERR,
     CNT_TX_FRAMES,
     COUNTERS,
     COUNTERS_EXT,
@@ -283,6 +285,14 @@ class _EngineBench:
     async def rd64(self, offset: int) -> int:
         return await self.regs.read(offset)
 
+    async def tx_counters(self) -> tuple[int, int, int, int]:
+        return (
+            await self.rd64(_counter_offset(CNT_TX_FRAMES)),
+            await self.rd64(_counter_offset(CNT_TX_BYTES)),
+            await self.rd64(_counter_offset(CNT_TX_DESC_ERR)),
+            await self.rd64(_counter_offset(CNT_TX_ABORTED)),
+        )
+
     async def wait_status(self, mask: int, want: int, limit: int = 500) -> int:
         for _ in range(limit):
             st = await self.rd(STATUS)
@@ -328,10 +338,6 @@ class _EngineBench:
 _PLAIN = STATION + OTHER + b"\x88\xb5" + bytes(range(1, 51))
 _INVALID = 0x1000
 _TX_TIMEOUT_PS = 32768 * CORE_PS
-
-
-class _TxMismatchError(AssertionError):
-    """A known TX result, raised only after the setup and control checks pass."""
 
 
 class _TxDescriptorBench(_EngineBench):
@@ -396,10 +402,8 @@ class _TxDescriptorBench(_EngineBench):
             if int(tx.admit.value):
                 slot = len(self.pending)
                 words = int(tx.df_word0.value), int(tx.df_word1.value)
-                assert words == self.posted[slot], (
-                    f"undecided: slot {slot} fetched {words}"
-                )
-                assert not int(tx.in_frame_q.value), "undecided: already in a frame"
+                assert words == self.posted[slot], f"slot {slot} fetched {words}"
+                assert not int(tx.in_frame_q.value), "already in a frame"
                 self.pending.append(int(tx.param_pending_q.value))
                 dut._log.info(
                     "Admit %d words=%#x,%#x param_pending_q=%d valid_data=%d",
@@ -538,6 +542,7 @@ async def test_tx_param_valid_first(dut: Any) -> None:
     assert await bench.publish(DONE, DONE, DONE) == IRQ_TX
     assert bench.pending == [0, 1, 0] and bench.segmented == [1, 0]
     assert bench.desc_errors == bench.segment_errors == 0
+    assert await bench.tx_counters() == (3, len(pkt.frame) + len(_PLAIN), 0, 0)
     assert bench.mac.tx_frames == [
         (segment, pkt.csum_request(), False) for segment in pkt.segments()
     ] + [(_PLAIN, 0, False)]
@@ -605,36 +610,26 @@ async def test_tx_inconsistent_ipv4_header(dut: Any) -> None:
     bench.stop()
 
 
-@cocotb.xfail(
-    raises=_TxMismatchError,
-    reason="TX frames and bytes exclude completed descriptors with ERR.",
-)
 @cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
 async def test_tx_descriptor_error_counters(dut: Any) -> None:
     """Count a completed 64-byte LAST without FIRST, then a clean frame."""
     bench = _TxDescriptorBench(dut)
     await bench.start()
 
-    async def counters() -> tuple[int, int, int]:
-        return await bench.rd64(0x0B0), await bench.rd64(0x0B8), await bench.rd64(0x0C0)
-
-    assert await counters() == (0, 0, 0), "undecided: TX counters not clear"
+    assert await bench.tx_counters() == (0, 0, 0, 0)
     bench.frame(flags=LAST)
     assert await bench.publish(DONE | ERR) == IRQ_TX | IRQ_DESC_ERR
     assert not bench.mac.tx_frames and bench.pending == [0] and not bench.segmented
     assert bench.desc_errors == 1 and bench.segment_errors == 0
-    bad = await counters()
-    assert bad[2] == 1
+    bad = await bench.tx_counters()
     await _plain_control(bench)
-    good = await counters()
+    good = await bench.tx_counters()
     dut._log.info(
-        "TX (frames, bytes, descriptor errors) after ERR=%s after clean=%s", bad, good
+        "TX (frames, bytes, errors, aborts) after ERR=%s after clean=%s", bad, good
     )
     bench.stop()
-    assert good == (bad[0] + 1, bad[1] + 64, 1)
-    if bad == (0, 0, 1):
-        raise _TxMismatchError("DONE|ERR omitted from TX completions and buffer bytes")
-    assert bad == (1, 64, 1)
+    assert bad == (1, 64, 1, 0)
+    assert good == (2, 128, 1, 0)
 
 
 @cocotb.test()
@@ -750,4 +745,5 @@ async def sideband_controls_counters_and_reset(dut: Any) -> None:
     assert any(abort for _, _, abort in bench.mac.tx_frames), (
         "aborted TX frame did not assert o_mac_tx_tuser"
     )
+    assert await bench.tx_counters() == (2, len(good_seg) + 64, 0, 1)
     bench.stop()

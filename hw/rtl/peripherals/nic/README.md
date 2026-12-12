@@ -483,8 +483,12 @@ The 33-bit management bus keeps its layout and drives its FCS field to zero;
 `0x0139` is the SecureOn password low word and is not polled. See the
 [DP83867IS register map](https://www.ti.com/lit/ds/symlink/dp83867is.pdf).
 
-The TX engine counters track descriptor completions and their buffer bytes, including parameter
-descriptors in `tx_frames`. A scatter-gather frame uses several descriptors, and a segmented frame
+Each successful TX status write response increments `tx_frames` and adds the
+descriptor's declared length to `tx_bytes`, even for DONE|ERR and DONE|ERR|ABORT.
+PARAM contributes one completion and zero bytes. A failed status write
+contributes neither. The additional counters classify an error as `tx_aborted`
+if ABORT is set or `tx_desc_err` otherwise.
+A scatter-gather frame uses several descriptors, and a segmented frame
 can produce several wire frames from one descriptor chain. These counters therefore differ from
 the Linux driver's packet counters. The GMII preamble counter counts a first byte other than
 `0x55` or a clean SFD, a later preamble byte other than `0x55` or a clean SFD,
@@ -655,9 +659,9 @@ final scan.
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |
 | `nic_dma_stress` | Two rounds of 15 queued 1518- and 64-byte loopback frames per mode, each overlapping a 4 KiB DMA copy, in plain and burst modes, in both memory tiers; DMA must be busy at the first RX completion, every frame byte and copied word is checked, and MAC RX overflow must stay zero |
 
-Two cases have expected failures. The engine excludes DONE|ERR from TX
-frames and bytes. With both MAC clocks stopped after link-up, LINK retains carrier
-and signals a new rise after each reset. The corresponding control cases must pass.
+One case has an expected failure. With both MAC clocks stopped after link-up,
+LINK retains carrier and signals a new rise after each reset. The control with
+running clocks must pass.
 
 The rate applications measure CPU cycles with `rdcycle`. Their bytes/cycle values use those
 counts; displayed Gb/s values use the fixed reference frequency printed in the output.

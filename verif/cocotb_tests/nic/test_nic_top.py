@@ -91,7 +91,7 @@ CNT_RX_FRAMES, CNT_RX_BYTES, CNT_RX_FILTERED, CNT_TX_FRAMES, CNT_TX_BYTES = (
     7,
 )
 CNT_RX_MAC_OVERFLOW, CNT_RX_MAC_BAD_FRAME, CNT_RX_MAC_BAD_FCS = 10, 11, 12
-CNT_TX_ABORTED, CNT_TX_MAC_DROP = 9, 14
+CNT_TX_DESC_ERR, CNT_TX_ABORTED, CNT_TX_MAC_DROP = 8, 9, 14
 CNT_RX_MAC_OVERFLOW_NO_DESC = 25
 
 RX_RING, TX_RING = 0x8010_0000, 0x8011_0000
@@ -963,6 +963,11 @@ async def test_dma_error_responses(dut: Any) -> None:
         desc_status(nic.mem, TX_RING, 3) == DONE
         and desc_status(nic.mem, TX_RING, 4) == DONE
     )
+    # All five status writes succeeded, including the descriptor with a failed buffer read.
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_FRAMES) == 5
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_BYTES) == sum(map(len, frames + more))
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_DESC_ERR) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_ABORTED) == 0
     nic.stop()
 
 

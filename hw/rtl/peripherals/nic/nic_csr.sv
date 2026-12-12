@@ -211,9 +211,8 @@ module nic_csr #(
       !rx_abort;
   assign tx_abort = i_tx_complete && i_tx_complete_flags[nic_pkg::FlagAbort];
   assign tx_err = i_tx_complete && i_tx_complete_flags[nic_pkg::FlagErr] && !tx_abort;
-  logic rx_clean, tx_clean;
+  logic rx_clean;
   assign rx_clean = i_rx_complete && !rx_abort && !rx_err && !rx_trunc;
-  assign tx_clean = i_tx_complete && !tx_abort && !tx_err;
   logic mac_overflow_event;
   assign mac_overflow_event = i_mac_totals[0] != rx_overflow_seen_q;
 
@@ -399,7 +398,9 @@ module nic_csr #(
       if (rx_trunc) cnt_q[nic_pkg::CntRxTruncated] <= cnt_q[nic_pkg::CntRxTruncated] + 64'd1;
       if (rx_err) cnt_q[nic_pkg::CntRxDescErr] <= cnt_q[nic_pkg::CntRxDescErr] + 64'd1;
       if (rx_abort) cnt_q[nic_pkg::CntRxAborted] <= cnt_q[nic_pkg::CntRxAborted] + 64'd1;
-      if (tx_clean) begin
+      // Each acknowledged DONE write counts once with its descriptor length,
+      // including errors and aborts. A parameter descriptor contributes zero bytes.
+      if (i_tx_complete) begin
         cnt_q[nic_pkg::CntTxFrames] <= cnt_q[nic_pkg::CntTxFrames] + 64'd1;
         cnt_q[nic_pkg::CntTxBytes]  <= cnt_q[nic_pkg::CntTxBytes] + 64'(i_tx_complete_bytes);
       end
