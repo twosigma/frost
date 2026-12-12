@@ -353,7 +353,7 @@ class _PeriodicStarvationError(AssertionError):
 @cocotb.test(expect_error=_PeriodicStarvationError)
 @cocotb.parametrize(waiting=["TX", "RX"])
 async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
-    """D13: a ready opportunity every third cycle should serve both engines."""
+    """A ready opportunity every third cycle should serve both engines."""
     await _setup(dut)
     bound = 4096
     writes = waiting == "TX"

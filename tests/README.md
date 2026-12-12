@@ -78,14 +78,19 @@ fixing the defect. The 4,096-cycle windows are test bounds.
 `ma_engine` checks a split SD with a successful lower write and a failed
 upper write. The engine stays busy and reports the error until reset, whether
 the hart stops on the failed response, stops one cycle later or keeps running.
+When both writes fail after both requests have issued, the first error
+sets the fatal flag and the second response leaves it set.
 
 `cpu_debug_slice_cross_page` places the debug slice at `0x17fe0`. With Normal
 caching enabled, byte reads at `0x17fff` and `0x18003` must keep their addresses,
-size 0 and cache bits `0010`. With the default base, `cpu_writethrough_adapter`
-checks that the latter byte still permits an aligned dword fill.
+size 0 and cache bits `0010`. Halfword, word and dword reads on the second
+page also retain their addresses and sizes with cache bits `0010`.
+With the default base, `cpu_writethrough_adapter` checks that a byte read
+at `0x18003` still permits an aligned dword fill.
 `cpu_top_writethrough` reads the last debug byte and checks that a failed
-store to it raises a precise store access fault. To exercise a second debug
-page, run `FROST_VERILATOR_EXTRA_ARGS=-DFROST_CPU_DEBUG_BASE=98272 ./scripts/frost.py cocotb cpu_top_writethrough`.
+store to it raises a precise store access fault with `o_fatal_error` clear.
+To exercise a second debug page, run
+`FROST_VERILATOR_EXTRA_ARGS=-DFROST_CPU_DEBUG_BASE=98272 ./scripts/frost.py cocotb cpu_top_writethrough`.
 
 ## Fast checks
 

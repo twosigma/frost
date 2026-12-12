@@ -6605,7 +6605,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_debug_slice_cross_page": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_debug_slice",
         hdl_toplevel_module="cpu_uncached_adapter",
-        description="Narrow debug byte reads on both pages of a relocated slice with Normal caching enabled",
+        description="Debug read widths across a page boundary with Normal caching enabled",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",

@@ -63,6 +63,7 @@ async def debug_slice_last_byte_is_precise(dut: Any) -> None:
     assert values[last] == 0xA5
     assert values[0x40000010] == 7 and values[0x40000018] == fault_pc
     assert 0x40000008 not in values
+    assert not int(dut.o_fatal_error.value)
     assert any(
         (kind, addr, size, cache) == ("read", next_page, 3, 14)
         for _, kind, addr, size, cache, _ in s.transactions
