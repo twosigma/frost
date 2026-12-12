@@ -361,6 +361,11 @@ module vec_fp_exec #(
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
   assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_live_q &&
       (!broadcast_pending_q || broadcast_grant);
+  // Across an equal-width register boundary, each data port advances
+  // exactly one word. Keep the general address stage for mixed widths
+  // and for a context whose ports may already be preparing another head.
+  wire step_registers = LANES * 64 <= VLEN && aw == dw && bw == dw && !mask_dest &&
+      !forwardable_q[context_q];
   assign final_stream = state == STREAM && stream_step && following_idx >= limit_q;
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready &&
@@ -655,7 +660,7 @@ module vec_fp_exec #(
         STREAM:
         if (stream_step) begin
           if (final_stream) state <= IDLE;
-          else if (group_end) state <= ADDRESS;
+          else if (group_end) state <= step_registers ? READ : ADDRESS;
           else if (!operands_ready) state <= EXTRACT;
         end
         BCAST_FORMAT: begin
@@ -900,6 +905,10 @@ module vec_fp_exec #(
       STREAM:
       if (stream_step) begin
         idx_q <= following_idx;
+        if (group_end && step_registers && !final_stream) begin
+          source_idx_q <= following_idx;
+          for (int r = 0; r < 3; r++) raddr_q[r] <= raddr_q[r] + 5'd1;
+        end
         for (int l = 0; l < LANES; l++) begin
           stream_active_q[l] <= lane_active(following_idx + 16'(l), 16'd0);
         end
@@ -1036,6 +1045,11 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
+      if (state == READ && stream_q) begin
+        assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));
+        assert (raddr_q[1] == vs1 + 5'(bbyte >> ByteBits));
+        assert (raddr_q[2] == (mask_dest ? vd : vd + 5'(dbyte >> ByteBits)));
+      end
       if (state == STREAM) begin
         assert (lane_ready_q == lane_readies);
         assert (order_ok_q == (lane_latency == 0 || lane_latency >= return_remaining_q));

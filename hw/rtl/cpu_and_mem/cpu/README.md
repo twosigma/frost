@@ -1738,6 +1738,10 @@ tags and results pass through another register before write formatting.
 A per-lane metadata calendar selects each fixed-latency result. The executor
 reserves strictly increasing return positions, preserving FIFO order across
 mixed units and formats while equal-latency streams keep one beat per cycle.
+When an equal-width FP stream finishes a register and its ports are free
+of operand preparation, the final beat advances all three data addresses
+for the next register read. Mixed widths use the general address stage.
+
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 `vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
 behind packed arithmetic writes. The final formatting edge can admit an
