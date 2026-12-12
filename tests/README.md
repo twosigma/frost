@@ -926,15 +926,20 @@ module deactivation. It also drives the hart's fatal-stop input: the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
 acknowledge, and a `resumereq` that clears the acknowledge and starts nothing.
-`debug_conformance` drives DMI over JTAG on `platform_top` with a BRAM program
-at `BOOT_ADDR=0x1000`. It checks halt priority, narrow register reads, busy
-accesses to `abstractcs` and the program buffer, `command` readback,
-unsupported options on a running hart, and `dpc` on a halt out of reset
-against RISC-V External Debug 0.13.2. Each known mismatch has an
-`expect_error=KnownMismatchError` marker. Remove that marker when fixing the
-case. An unexpected value, a setup failure or a newly conforming result fails
+`debug_conformance` checks RISC-V External Debug 0.13.2 over JTAG on
+`platform_top` with a BRAM program at `BOOT_ADDR=0x1000`. It checks the
+generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
+delays a DMI reply, and `dmstatus` while the debug module is inactive.
+Hart checks cover halt priority, narrow register reads, busy accesses to
+`abstractcs` and the program buffer, `command` readback, unsupported options
+on a running hart, and `dpc` on a halt out of reset. After the hart stores
+to `progbuf7`, the test compares DMI readback with what the hart loads and
+executes. Each known mismatch has an `expect_error=KnownMismatchError`
+marker. Remove that marker when fixing the case. An unexpected value,
+a setup failure or a newly conforming result fails
 the marked test. A separate control checks the countdown with and without
-a data read while busy. Set `FROST_DMI_TRACE=1` to log each DMI scan.
+a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads and writes.
+The transport reset test logs its raw scan results directly.
 `debug_fatal_stop` and `debug_fatal_stop_with_engine` run `memerr_test` through
 the JTAG debug module without and with the misaligned-access engine. A hart the
 debugger halted, and a running hart, stop on a real cached writeback error. The

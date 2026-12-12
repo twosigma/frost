@@ -6259,7 +6259,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_conformance",
         hdl_toplevel_module="platform_top",
         description=(
-            "RISC-V Debug 0.13.2 halt, abstract command and reset PC checks over JTAG"
+            "RISC-V Debug 0.13.2 JTAG transport, module status, halt, reset PC, "
+            "abstract command and program buffer checks"
         ),
         verilator_extra_args=(
             "--assert",

@@ -28,6 +28,7 @@ from cocotb_tests.debug.jtag_dtm import (
     CMDERR_HALT_RESUME,
     CMDERR_NONE,
     CMDERR_NOT_SUPPORTED,
+    CSR_MSTATUS,
     DCSR_CAUSE_HALTREQ,
     DCSR_CAUSE_MASK,
     DCSR_CAUSE_SHIFT,
@@ -41,21 +42,34 @@ from cocotb_tests.debug.jtag_dtm import (
     DMCONTROL_HALTREQ,
     DMCONTROL_NDMRESET,
     DMCONTROL_RESUMEREQ,
+    DMI_OP_READ,
+    DMI_OP_WRITE,
+    DMI_STATUS_BUSY,
+    DMI_STATUS_OK,
     DMSTATUS_ALLHALTED,
     DMSTATUS_ALLHAVERESET,
     DMSTATUS_ALLRUNNING,
     DMSTATUS_ALLUNAVAIL,
+    DMSTATUS_AUTHENTICATED,
+    DMSTATUS_IMPEBREAK,
+    DTMCS_DMIHARDRESET,
+    DTMCS_DMIRESET,
     INSN_EBREAK,
+    INSN_FENCE_I,
+    INSN_NOP,
     DebugModule,
     Dtm,
     JtagDriver,
     addi,
+    load,
+    store,
 )
-from encoders.instruction_encode import enc_b, enc_j
+from encoders.instruction_encode import Opcode, UType, enc_b, enc_j
 
 BOOT_ADDR = 0x1000
 READ_X5 = 0x0032_1005
 POSTEXEC_ONLY = 0x0004_0000
+DM_PROGBUF7 = DM_PROGBUF0 + 7
 
 
 class KnownMismatchError(AssertionError):
@@ -69,8 +83,8 @@ def _check(field: str, actual: int, expected: int, *, known: int) -> None:
     assert actual == expected, message
 
 
-async def _start(dut: Any, *, halt: bool = True) -> DebugModule:
-    """Boot a marker instruction and a self-loop, then connect the debugger."""
+async def _start_dtm(dut: Any, *, hold_reset: bool = False) -> Dtm:
+    """Load a marker and a self-loop, then reset the TAP to select IDCODE."""
     jtag = JtagDriver(dut, half_period=1)
     dut.i_instr_mem_en.value = 0
     dut.i_instr_mem_we.value = 0
@@ -87,11 +101,18 @@ async def _start(dut: Any, *, halt: bool = True) -> DebugModule:
     await program_bram_image(
         dut, [(BOOT_ADDR, addi(5, 0, 0x5A)), (BOOT_ADDR + 4, enc_j(0, 0))]
     )
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
+    if not hold_reset:
+        await FallingEdge(dut.i_clk)
+        dut.i_rst.value = 0
     await jtag.reset()
-    dm = DebugModule(Dtm(jtag, idle_cycles=3))
-    dm.dtm.trace = os.environ.get("FROST_DMI_TRACE") == "1"
+    dtm = Dtm(jtag, idle_cycles=3)
+    dtm.trace = os.environ.get("FROST_DMI_TRACE") == "1"
+    return dtm
+
+
+async def _start(dut: Any, *, halt: bool = True) -> DebugModule:
+    """Connect the debugger to a running hart and optionally halt it."""
+    dm = DebugModule(await _start_dtm(dut))
     await dm.activate()
     status = await dm.wait_status(DMSTATUS_ALLRUNNING)
     assert not status & (DMSTATUS_ALLHALTED | DMSTATUS_ALLUNAVAIL)
@@ -232,6 +253,141 @@ async def test_l6_unsupported_option_while_running(dut: Any) -> None:
         f"running cmderr={running} plain running={plain} postincrement halted={halted}"
     )
     _check("L6 cmderr", running, CMDERR_NOT_SUPPORTED, known=CMDERR_HALT_RESUME)
+
+
+@cocotb.test(expect_error=KnownMismatchError)
+async def test_l7_dmihardreset_forgets_request(dut: Any) -> None:
+    """L7 (§6.1.4) frees the DTM before the outstanding response arrives."""
+    dtm = await _start_dtm(dut, hold_reset=True)
+    # System reset delays the response. Use single scans so retries cannot
+    # hide busy, and access only dmcontrol during reset (§3.2).
+    first, _, _ = await dtm.dmi_scan(DMI_OP_READ, DM_DMCONTROL, 0)
+    assert first == DMI_STATUS_OK
+    before = await dtm.dtmcs_write(DTMCS_DMIHARDRESET)
+    cleared = await dtm.dtmcs_read()
+    assert (before >> 10) & 3 == DMI_STATUS_OK
+    assert cleared & 0xF == 1 and (cleared >> 10) & 3 == DMI_STATUS_OK
+    status, _, _ = await dtm.dmi_scan(DMI_OP_WRITE, DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    sticky = (await dtm.dtmcs_read() >> 10) & 3
+    cocotb.log.info(
+        f"L7 rst=1 read dmcontrol capture={first} dtmcs={before:#010x} "
+        f"dtmcs<={DTMCS_DMIHARDRESET:#010x} dtmcs={cleared:#010x} "
+        f"dmcontrol<=1 capture={status} dmistat={sticky}"
+    )
+    assert sticky == status
+
+    # Let the DM answer, clear sticky status and see whether the write ran.
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await dtm.jtag.idle(16)
+    await dtm.dtmcs_write(DTMCS_DMIRESET)
+    control = await dtm.read(DM_DMCONTROL)
+    await dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    active = await dtm.read(DM_DMCONTROL)
+    cocotb.log.info(f"L7 rst=0 dmcontrol={control:#x} dmcontrol<=1 read={active:#x}")
+    assert active == DMCONTROL_DMACTIVE and dtm.busy_retries == 0
+    assert control == (DMCONTROL_DMACTIVE if status == DMI_STATUS_OK else 0)
+    _check("L7 DMI capture", status, DMI_STATUS_OK, known=DMI_STATUS_BUSY)
+
+
+@cocotb.test(expect_error=KnownMismatchError)
+async def test_l9_inactive_dmstatus(dut: Any) -> None:
+    """L9 (§§3.12.1, 3.12.2) retains version and authenticated with dmactive low."""
+    dm = await _start(dut, halt=False)
+    await dm.dtm.write(DM_DMCONTROL, 0)
+    await ClockCycles(dut.i_clk, 8)
+    control = await dm.dtm.read(DM_DMCONTROL)
+    assert control == 0
+    inactive = await dm.dmstatus()
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    active = await dm.dmstatus()
+    cocotb.log.info(
+        f"L9 dmcontrol={control:#x} dmstatus={inactive:#010x} "
+        f"dmcontrol<=1 dmstatus={active:#010x}"
+    )
+    fields = DMSTATUS_AUTHENTICATED | 0xF
+    expected = DMSTATUS_AUTHENTICATED | 2
+    assert active & fields == expected
+    _check("L9 authenticated/version", inactive & fields, expected, known=0)
+
+
+@cocotb.test(expect_error=KnownMismatchError)
+async def test_l10_idcode_manufacturer(dut: Any) -> None:
+    """L10 (§6.1.3) requires a JEP106 manufacturer ID on the generic TAP."""
+    dtm = await _start_dtm(dut)
+    # Shift the default DR first, before any instruction scan.
+    idcode = await dtm.jtag.scan_dr(0, 32)
+    manufacturer = (idcode >> 1) & 0x7FF
+    identity = manufacturer & 0x7F
+    cocotb.log.info(
+        f"L10 reset IDCODE={idcode:#010x} ManufId={manufacturer:#05x} "
+        f"bank={manufacturer >> 7} identity={identity}"
+    )
+    assert idcode & 1
+    assert idcode == await dtm.idcode()
+    if idcode == 0x1F05_7001:
+        raise KnownMismatchError("L10 IDCODE 0x1f057001 has JEP106 identity 0")
+    assert 1 <= identity <= 126, f"invalid JEP106 identity {identity}"
+
+
+async def _store_ebreak(dm: DebugModule, initial: int) -> int:
+    """Replace progbuf7 relative to the PC and read it via the hart and DMI."""
+    await dm.write_gpr(6, INSN_EBREAK)
+    await dm.write_gpr(7, 0)
+    await dm.dtm.write(DM_PROGBUF7, initial)
+    await dm.write_progbuf(
+        [
+            UType.encode(0, 5, Opcode.AUIPC),
+            store(6, 5, 4, 28),
+            INSN_FENCE_I,
+            load(7, 5, 4, 28),
+            INSN_EBREAK,
+        ]
+    )
+    assert await dm.dtm.read(DM_PROGBUF7) == initial
+    err = await dm.command(POSTEXEC_ONLY)
+    loaded = await dm.read_gpr(7)
+    word = await dm.dtm.read(DM_PROGBUF7)
+    cocotb.log.info(
+        f"L11 progbuf7<={initial:#010x} command<={POSTEXEC_ONLY:#010x} "
+        f"cmderr={err} x7={loaded:#010x} progbuf7={word:#010x}"
+    )
+    assert loaded == INSN_EBREAK
+    return word
+
+
+@cocotb.test(expect_error=KnownMismatchError)
+async def test_l11_progbuf_store_readback(dut: Any) -> None:
+    """L11 (§§3.7, 3.12.12) exposes the executable program buffer over DMI."""
+    dm = await _start(dut)
+    assert (await dm.abstractcs() >> 24) & 0x1F == 8
+    assert await dm.dmstatus() & DMSTATUS_IMPEBREAK
+    assert not (await dm.read_csr(CSR_MSTATUS)) & (1 << 17), "MPRV set"
+    nop_readback = await _store_ebreak(dm, INSN_NOP)
+
+    # Repeat with an observable instruction at word 7, then change only word 0.
+    increment = addi(8, 8, 1)
+    await dm.write_gpr(8, 0x42)
+    addi_readback = await _store_ebreak(dm, increment)
+    assert await dm.read_gpr(8) == 0x42
+    jump = enc_j(0, 28)
+    await dm.dtm.write(DM_PROGBUF0, jump)
+    await dm.command(POSTEXEC_ONLY)
+    x8 = await dm.read_gpr(8)
+    after_jump = await dm.dtm.read(DM_PROGBUF7)
+    # A DMI rewrite of word 7 makes the same jump execute the increment.
+    await dm.dtm.write(DM_PROGBUF7, increment)
+    await dm.command(POSTEXEC_ONLY)
+    control = await dm.read_gpr(8)
+    cocotb.log.info(
+        f"L11 progbuf0<={jump:#010x} x8=0x42->{x8:#x} progbuf7={after_jump:#010x} "
+        f"progbuf7<={increment:#010x} x8={control:#x}"
+    )
+    assert x8 == 0x42 and control == 0x43
+    readbacks = (nop_readback, addi_readback, after_jump)
+    if readbacks == (INSN_NOP, increment, increment):
+        raise KnownMismatchError("L11 DMI retained both original progbuf7 words")
+    assert readbacks == (INSN_EBREAK,) * 3
 
 
 @cocotb.test(expect_error=KnownMismatchError)
