@@ -70,7 +70,13 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-bmc_mode: abc bmc3 -g
+# Glucose timed out on the default and probe-launch AIGs after the SQ
+# observation ports were added. Keep the same 12 frames, inputs, properties
+# and time budgets with BMC3's CaDiCaL backend for those two tasks.
+bmc: abc bmc3 -c
+bmc_no_prepare_busy: abc bmc3 -g
+bmc_probe_launch: abc bmc3 -c
+bmc_core_config: abc bmc3 -g
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 
