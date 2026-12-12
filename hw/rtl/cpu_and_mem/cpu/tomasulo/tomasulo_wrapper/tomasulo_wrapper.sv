@@ -5519,7 +5519,10 @@ module tomasulo_wrapper #(
     assign l0_inv_valid = wbuf_drain_write ||
         (sq_cache_invalidate_valid &&
          !(sq_wr_en && !direct_q && gather_store));
-    assign l0_inv_addr = wbuf_drain_write ? o_sq_mem_write_addr : sq_cache_invalidate_addr;
+    // The router already selects the drain address when draining and
+    // sq_wr_addr otherwise. The SQ also uses sq_wr_addr for invalidation,
+    // including a maintenance operation without a data write.
+    assign l0_inv_addr = o_sq_mem_write_addr;
     assign l0_inv_index_lo = wbuf_drain_write ? wbuf_drain_index_lo :
         sq_cache_invalidate_index_lo;
     assign l0_inv_block = wbuf_drain_write ? o_coherent_write_zero : sq_cache_invalidate_block;
