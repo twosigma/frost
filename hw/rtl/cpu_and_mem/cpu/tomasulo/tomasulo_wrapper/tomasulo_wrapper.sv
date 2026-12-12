@@ -1691,8 +1691,8 @@ module tomasulo_wrapper #(
   // The SQ's own forwarding result, and the write buffer's beside it.
   riscv_pkg::sq_forward_result_t sq_forward_sq, wbuf_forward;
 
-  // The SQ's registered write port. With STORE_WBUF the write buffer takes it
-  // and drives the o_sq_mem_write_* port; otherwise they are the same.
+  // The SQ's registered write port. With STORE_WBUF the wrapper can
+  // route it through the coalescing buffer or directly to o_sq_mem_write_*.
   logic sq_wr_en;
   logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
@@ -5406,7 +5406,60 @@ module tomasulo_wrapper #(
   // Post-commit write buffer
   // ===========================================================================
   if (STORE_WBUF) begin : gen_store_wbuf
+    // A short burst cannot hide the registered gather/drain latency at
+    // FENCE. Vector memory also needs older scalar stores to become visible
+    // before it can run. Use the previous nonempty interval to predict when
+    // to send stores straight to the L1D and when to gather a scalar stream.
+    // Count one buffer's worth of dwords, saturating at capacity.
+    localparam int unsigned Beats = 4 * riscv_pkg::StoreWbufDepth;
+    localparam int unsigned BeatW = $clog2(Beats + 1);
+    logic [BeatW-1:0] beats_q;
+    logic vector_q, direct_q;
+    logic buffer_write, buffer_ready, buffer_done, buffer_error, buffer_next_same;
     logic wbuf_empty;
+    wire gather_store = sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;
+    wire fence = commit_bus_q_valid && commit_bus_q.is_fence;
+    // No request can launch on the old credit and take the new route.
+    // A younger allocated store can conservatively defer the switch.
+    wire drained = sq_empty_exact && sq_committed_empty && !sq_wr_en && wbuf_empty;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        direct_q <= 1'b0;
+        vector_q <= 1'b0;
+        beats_q  <= '0;
+      end else if (fence) begin
+        if (drained && beats_q != '0) direct_q <= vector_q || beats_q < BeatW'(Beats);
+        vector_q <= 1'b0;
+        beats_q  <= '0;
+      end else begin
+        if (o_vcfg_commit.valid || !i_vmem_quiet) vector_q <= 1'b1;
+        if (sq_wr_en && gather_store && beats_q < BeatW'(Beats)) beats_q <= beats_q + 1'b1;
+      end
+    end
+
+    // With no drain the buffer already passes through the SQ payload. Route
+    // valid, credit, lookahead and completion as a unit, including errors.
+    // No absorbed acknowledgement or buffer forward is possible in direct mode.
+    assign o_sq_mem_write_en = buffer_write || (direct_q && sq_wr_en);
+    assign o_coherent_next_same = direct_q ? sq_wr_next_same : buffer_next_same;
+    assign sq_wr_done = direct_q ? i_sq_mem_write_done : buffer_done;
+    assign sq_wr_error = direct_q ? i_sq_mem_write_error : buffer_error;
+    assign sq_store_ready = direct_q ? i_coherent_store_ready : buffer_ready;
+
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && direct_q) begin
+        p_bypass_idle : assert (wbuf_empty && !buffer_write && !buffer_done && !wbuf_forward.match);
+        p_bypass_ack : assert (o_sq_mem_write_en == sq_wr_en && sq_wr_done == i_sq_mem_write_done);
+        if (sq_wr_en)
+          p_direct_payload :
+          assert ({o_sq_mem_write_addr, o_sq_mem_write_data, o_sq_mem_write_byte_en,
+                   o_coherent_write_zero, o_coherent_write_sc, o_coherent_sq_write_tag} ==
+                  {sq_wr_addr, sq_wr_data, sq_wr_byte_en, sq_wr_zero, sq_wr_sc, sq_wr_tag});
+      end
+    end
+`endif
+
     logic [$clog2(riscv_pkg::StoreWbufDepth+1)-1:0] wbuf_count_raw;
     logic [2:0] wbuf_drain_index_lo;
     logic wbuf_drain_writethrough;
@@ -5415,7 +5468,8 @@ module tomasulo_wrapper #(
     ) u_wbuf (
         .i_clk,
         .i_rst_n,
-        .i_sq_write_en        (sq_wr_en),
+        .i_fence              (fence),
+        .i_sq_write_en        (sq_wr_en && !direct_q),
         .i_sq_write_addr      (sq_wr_addr),
         .i_sq_write_data      (sq_wr_data),
         .i_sq_write_byte_en   (sq_wr_byte_en),
@@ -5428,13 +5482,13 @@ module tomasulo_wrapper #(
         .i_sq_write_more      (sq_wr_more),
         .i_sq_write_tag       (sq_wr_tag),
         .i_sq_waits_drain     (sq_waits_drain),
-        .o_sq_write_done      (sq_wr_done),
-        .o_sq_write_error     (sq_wr_error),
-        .o_sq_store_ready     (sq_store_ready),
+        .o_sq_write_done      (buffer_done),
+        .o_sq_write_error     (buffer_error),
+        .o_sq_store_ready     (buffer_ready),
         .o_sq_store_pending   (sq_store_pending),
         .i_l1d_store_ready    (i_coherent_store_ready),
         .i_l1d_store_pending  (i_coherent_store_pending),
-        .o_write_en           (o_sq_mem_write_en),
+        .o_write_en           (buffer_write),
         .o_write_addr         (o_sq_mem_write_addr),
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),
@@ -5445,10 +5499,10 @@ module tomasulo_wrapper #(
         .o_write_sc           (o_coherent_write_sc),
         .o_write_zero         (o_coherent_write_zero),
         .o_write_more         (o_coherent_write_more),
-        .o_next_same          (o_coherent_next_same),
+        .o_next_same          (buffer_next_same),
         .o_write_tag          (o_coherent_sq_write_tag),
-        .i_write_done         (i_sq_mem_write_done),
-        .i_write_error        (i_sq_mem_write_error),
+        .i_write_done         (i_sq_mem_write_done && !direct_q),
+        .i_write_error        (i_sq_mem_write_error && !direct_q),
         .i_check_capture_valid(sq_check_capture_valid),
         .i_check_addr         (sq_check_addr),
         .i_check_size         (sq_check_size),
@@ -5465,11 +5519,10 @@ module tomasulo_wrapper #(
     // reaches the L0 when it drains.
     assign l0_inv_valid = wbuf_drain_write ||
         (sq_cache_invalidate_valid &&
-         !(sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio));
-    // The port's address: a drain's, or else the SQ's write address, which
-    // is also its invalidation address (store_queue o_cache_invalidate_addr).
-    // A select on wbuf_drain_write would return this address in both cases
-    // and cost a LUT level on the drain's path into the L0 lookup.
+         !(sq_wr_en && !direct_q && gather_store));
+    // The router already selects the drain address when draining and
+    // sq_wr_addr otherwise. The SQ also uses sq_wr_addr for invalidation,
+    // including a maintenance operation without a data write.
     assign l0_inv_addr = o_sq_mem_write_addr;
     assign l0_inv_index_lo = wbuf_drain_write ? wbuf_drain_index_lo :
         sq_cache_invalidate_index_lo;
@@ -5484,8 +5537,6 @@ module tomasulo_wrapper #(
         wbuf_forward.can_forward;
     assign sq_forward.data = sq_forward_sq.match ? sq_forward_sq.data : wbuf_forward.data;
     assign lq_sq_empty = o_sq_empty && wbuf_empty;
-    logic unused_wbuf;
-    assign unused_wbuf = sq_wr_next_same;
   end else begin : gen_no_store_wbuf
     assign o_sq_mem_write_en = sq_wr_en;
     assign o_sq_mem_write_addr = sq_wr_addr;

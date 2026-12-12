@@ -1266,11 +1266,31 @@ skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
-an already-ready result bypasses that holding state. A prepared span that
+an already-ready result bypasses that holding state. The head retains the last
+legal ordinary load and store decode descriptors. Their keys include the
+operation, encoding modifiers and `vtype`. A different scalar base or vector
+register group can reuse the decode when the new group is aligned for EMUL. The head registers the scalar base register number and
+element width with the candidate, then selects the stride register at decode
+for a strided instruction. A match
+uses the first wait cycle to settle the scalar base read.
+The following decode cycle rechecks the sampled configuration and registers
+both span addresses from the read response. A newly decoded Bare span can
+also capture both addresses here when the scalar store queue has drained and
+the backend grants credit. Its first wait cycle still checks the head. A
+blocked or translated cold span retains the separate address stage.
+A Bare span with its endpoints already registered checks PMA alongside the
+page split. For a single-page span, when the store queue has drained and
+the backend grants admission, the same edge reserves the range and sets the
+head shield. Range publication and CDB completion still have separate cycles.
+Translated spans, faults and uncached fallbacks retain their page checks. Cold
+descriptors keep the extra head-check cycle. The candidate's tag comparison
+remains registered, and every instruction samples its own base and CSRs and
+repeats translation with a fresh preparation epoch. A prepared span that
 translated to cached DDR without a fault also leaves that state once
 `vec_unit` admits it (`i_span_admit`, registered): one of the two retired
 descriptor entries is free, and every older arithmetic instruction has left
-the queue. Arming reserves that entry before VMT publication; the reservation
+the queue. The last issue may grant the next cycle's credit if the commit
+registers hold no new arithmetic. Arming reserves that entry before VMT publication; the reservation
 lasts through retirement or cancellation. Only this head can consume it.
 Both retired descriptors survive younger flushes and carry their complete
 routing payload, register group and VMT index. The private head record may
@@ -1685,7 +1705,9 @@ pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain. Admission checks
 RAW, WAW and WAR against both contexts through each context's conflict with the
-VIQ head, registered on the edge that changes the head or allocates the context.
+VIQ head. Each live owner registers its conflict on allocation, on FP issue
+and on insertion into an empty queue. All other issue paths require an idle
+FP executor, so the integer group's final read cannot affect the FP check.
 Stream launches read lane readiness and the in-order return check registered a
 cycle ahead. Qualified unmasked FP32/64 arithmetic can also consume rounded
 beats from a finished producer before its writes drain. Both instructions must
@@ -1718,13 +1740,18 @@ tags and results pass through another register before write formatting.
 A per-lane metadata calendar selects each fixed-latency result. The executor
 reserves strictly increasing return positions, preserving FIFO order across
 mixed units and formats while equal-latency streams keep one beat per cycle.
+When an equal-width FP stream finishes a register and its ports are free
+of operand preparation, the final beat advances all three data addresses
+for the next register read. Mixed widths use the general address stage.
+
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 `vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
 behind packed arithmetic writes. The final formatting edge can admit an
 independent instruction while the old payload drains. Masked `vfmerge.vfm`,
 slides, mask comparisons and reductions retain sequential
-service. Reductions reuse each source snapshot and wait for each rounded
-accumulator before launching the next element. Ordered and unordered FP32/FP64
+service. Reductions reuse each source snapshot and advance the source
+index at the edge that captures each non-final rounded accumulator.
+Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
 prepends exact conversion. See [ordered accumulation](vector/README.md).
@@ -1757,7 +1784,11 @@ back to back (stalling on RAW hazards or in-flight mask-destination compares),
 and register-independent instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
 waits only while it would read or write a load's destination group or write a
-store's source group. The next VIQ head's overlaps with each memory
+store's source group. A group instruction can also issue while a single older
+retired descriptor waits for acceptance. Its register mask must have passed
+the same dependency check on the preceding cycle, and the head must have no
+reserved descriptor entry. A second waiting descriptor holds group issue.
+The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a
 completed load or captured store releases its registers without another cycle.

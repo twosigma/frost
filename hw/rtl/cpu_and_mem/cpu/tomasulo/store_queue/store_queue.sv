@@ -2029,7 +2029,7 @@ endmodule
   end
 
   // ===========================================================================
-  // Banked Address Write Selection & Classification
+  // Per-entry address write selection and classification
   // ===========================================================================
   // Precompute address classification once per address write port instead of
   // running DEPTH parallel 64-bit range checkers on sq_address.
@@ -2055,105 +2055,54 @@ endmodule
   assign upd_is_cached        = address_is_cached(i_addr_update.address);
   assign upd_normal_buf       = address_is_normal_buffered(i_addr_update.address);
 
-  // Four address write banks indexed by {half, parity}: banks 0..1 serve the
-  // lower half (entries 0..DEPTH/2-1, even/odd) using i_early_addr_update* and
-  // banks 2..3 serve the upper half (DEPTH/2..DEPTH-1, even/odd) using
-  // i_early_addr_hi*. Dual-store dispatch bundles allocate consecutive tail
-  // entries (opposite parity), so fresh slot-1 and slot-2 early updates never
-  // contend. Within each bank, MEM_RS issue wins over early slot 1, which wins
-  // over early slot 2; a losing opportunistic early update is skipped and
-  // falls back to MEM_RS issue. Keeping the early-only bank buses and entry
-  // enables lets i_addr_update_capture_valid enter a single final LUT into
-  // both bank_wr_addr and each entry's write enable.
-  (* keep = "true" *) logic [DEPTH-1:0] addr_upd_match;
-  logic [DEPTH-1:0] addr_early1_match, addr_early2_match;
-  logic [DEPTH-1:0] addr_early1_cap_oh, addr_early2_cap_oh;
-  (* keep = "true" *) logic [3:0] bank_upd_match;
-  logic [3:0] bank_upd_cap, bank_early1_cap;
-  (* keep = "true" *) logic [DEPTH-1:0] entry_early_we;
-  logic [DEPTH-1:0] entry_bank_we;
-  logic [3:0] bank_early_mmio, bank_early_cached, bank_early_nbuf;
-  logic [3:0] bank_wr_mmio, bank_wr_cached, bank_wr_nbuf;
-  (* keep = "true" *) logic [XLEN-1:0] bank_early_addr[4];
-  // Packed: native Yosys drops a parameterized primitive's output connected
-  // to an element of an unpacked array and reads the array as undefined.
-  (* keep = "true" *) logic [3:0][XLEN-1:0] bank_wr_addr;
-  always_comb begin
-    bank_upd_match  = '0;
-    bank_early1_cap = '0;
-    for (int unsigned i = 0; i < DEPTH; i++) begin
-      int unsigned b;
-      b = ((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1);
-      addr_upd_match[i] = sq_valid[i] && !sq_addr_valid[i] &&
-          (sq_rob_tag[i] == i_addr_update.rob_tag);
-      addr_early1_match[i] = sq_valid[i] && !sq_addr_valid[i] &&
-          (sq_rob_tag[i] == i_early_addr_update.rob_tag);
-      addr_early2_match[i] = sq_valid[i] && !sq_addr_valid[i] &&
-          (sq_rob_tag[i] == i_early_addr_update_2.rob_tag);
-      addr_early1_cap_oh[i] = i_early_addr_capture_valid && addr_early1_match[i];
-      addr_early2_cap_oh[i] = i_early_addr_capture_valid_2 && addr_early2_match[i];
-      if (addr_upd_match[i]) bank_upd_match[b] = 1'b1;
-      if (addr_early1_cap_oh[i]) bank_early1_cap[b] = 1'b1;
-    end
-    for (int unsigned i = 0; i < DEPTH; i++) begin
-      int unsigned b;
-      b = ((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1);
-      entry_early_we[i] = addr_early1_cap_oh[i] ||
-          (!bank_early1_cap[b] && addr_early2_cap_oh[i]);
-    end
-    bank_upd_cap = {4{i_addr_update_capture_valid}} & bank_upd_match;
-    for (int unsigned b = 0; b < 4; b++) begin
-      bank_early_addr[b] = bank_early1_cap[b] ?
-          ((b < 2) ? i_early_addr_update.address : i_early_addr_hi) :
-          ((b < 2) ? i_early_addr_update_2.address : i_early_addr_hi_2);
-      bank_early_mmio[b] = bank_early1_cap[b] ?
-          i_early_addr_update.is_mmio : i_early_addr_update_2.is_mmio;
-      bank_early_cached[b] = bank_early1_cap[b] ?
-          ((b < 2) ? early1_is_cached : early1_hi_is_cached) :
-          ((b < 2) ? early2_is_cached : early2_hi_is_cached);
-      bank_early_nbuf[b] = bank_early1_cap[b] ?
-          ((b < 2) ? early1_normal_buf : early1_hi_normal_buf) :
-          ((b < 2) ? early2_normal_buf : early2_hi_normal_buf);
-      bank_wr_mmio[b]   = bank_upd_cap[b] ? i_addr_update.is_mmio : bank_early_mmio[b];
-      bank_wr_cached[b] = bank_upd_cap[b] ? upd_is_cached : bank_early_cached[b];
-      bank_wr_nbuf[b]   = bank_upd_cap[b] ? upd_normal_buf : bank_early_nbuf[b];
-    end
-  end
-  for (genvar g_slot = 0; g_slot < DEPTH; g_slot++) begin : gen_entry_bank_we
-    localparam int unsigned Bank = ((g_slot >= (DEPTH / 2)) ? 2 : 0) + (g_slot & 1);
+  // A normal issue can coincide with two early updates. Select the source
+  // at each unresolved entry so a different store never consumes its port.
+  // For the same tag, issue takes priority over slot 1, then slot 2. A
+  // provisional capture can replace the payload but cannot make it visible.
+  logic [DEPTH-1:0] addr_we, addr_publish, addr_mmio, addr_cached, addr_nbuf;
+  // Keep the primitive outputs packed for the native Yosys reader.
+  logic [DEPTH-1:0][XLEN-1:0] addr_payload;
+  for (genvar i = 0; i < DEPTH; i++) begin : gen_addr_source
+    localparam bit High = i >= HalfDepth;
+    wire [XLEN-1:0] early1 = High ? i_early_addr_hi : i_early_addr_update.address;
+    wire [XLEN-1:0] early2 = High ? i_early_addr_hi_2 : i_early_addr_update_2.address;
+    wire unresolved = sq_valid[i] && !sq_addr_valid[i];
+    wire issue_match = unresolved && sq_rob_tag[i] == i_addr_update.rob_tag;
+    wire issue = issue_match && i_addr_update_capture_valid;
+    wire slot1 = unresolved && i_early_addr_capture_valid &&
+        sq_rob_tag[i] == i_early_addr_update.rob_tag;
+    wire slot2 = unresolved && i_early_addr_capture_valid_2 &&
+        sq_rob_tag[i] == i_early_addr_update_2.rob_tag;
+    assign addr_we[i] = issue || slot1 || slot2;
+    assign addr_publish[i] = issue ? i_addr_update.valid :
+        slot1 ? i_early_addr_update.valid : slot2 && i_early_addr_update_2.valid;
+    assign addr_mmio[i] = issue ? i_addr_update.is_mmio :
+        slot1 ? i_early_addr_update.is_mmio : i_early_addr_update_2.is_mmio;
+    assign addr_cached[i] = issue ? upd_is_cached :
+        slot1 ? (High ? early1_hi_is_cached : early1_is_cached) :
+                (High ? early2_hi_is_cached : early2_is_cached);
+    assign addr_nbuf[i] = issue ? upd_normal_buf :
+        slot1 ? (High ? early1_hi_normal_buf : early1_normal_buf) :
+                (High ? early2_hi_normal_buf : early2_normal_buf);
 `ifdef FROST_XILINX_PRIMS
-    (* dont_touch = "true" *) LUT4 #(
-        .INIT(16'hf2aa)
-    ) u_entry_bank_we (
-        .I0(entry_early_we[g_slot]),
-        .I1(bank_upd_match[Bank]),
-        .I2(addr_upd_match[g_slot]),
-        .I3(i_addr_update_capture_valid),
-        .O (entry_bank_we[g_slot])
-    );
-`else
-    assign entry_bank_we[g_slot] = (i_addr_update_capture_valid && addr_upd_match[g_slot]) ||
-        (!(i_addr_update_capture_valid && bank_upd_match[Bank]) && entry_early_we[g_slot]);
-`endif
-  end
-  for (genvar g_bank = 0; g_bank < 4; g_bank++) begin : gen_bank_wr_addr
-    for (genvar g_bit = 0; g_bit < XLEN; g_bit++) begin : gen_bit
-`ifdef FROST_XILINX_PRIMS
-      (* dont_touch = "true" *) LUT4 #(
-          .INIT(16'hcaaa)
-      ) u_bank_wr_addr (
-          .I0(bank_early_addr[g_bank][g_bit]),
-          .I1(i_addr_update.address[g_bit]),
-          .I2(bank_upd_match[g_bank]),
-          .I3(i_addr_update_capture_valid),
-          .O (bank_wr_addr[g_bank][g_bit])
+    // One LUT from the late issue capture to the payload. The two top
+    // inputs select issue together, otherwise I3 selects the early slot.
+    for (genvar j = 0; j < XLEN; j++) begin : gen_bit
+      (* dont_touch = "true" *) LUT6 #(
+          .INIT(64'hf0f0_ccaa_ccaa_ccaa)
+      ) u_addr (
+          .I0(early2[j]),
+          .I1(early1[j]),
+          .I2(i_addr_update.address[j]),
+          .I3(slot1),
+          .I4(issue_match),
+          .I5(i_addr_update_capture_valid),
+          .O (addr_payload[i][j])
       );
-`else
-      assign bank_wr_addr[g_bank][g_bit] =
-          (i_addr_update_capture_valid && bank_upd_match[g_bank]) ?
-          i_addr_update.address[g_bit] : bank_early_addr[g_bank][g_bit];
-`endif
     end
+`else
+    assign addr_payload[i] = issue ? i_addr_update.address : slot1 ? early1 : early2;
+`endif
   end
 
   // ===========================================================================
@@ -2216,21 +2165,8 @@ endmodule
       // -----------------------------------------------------------------
       // Address Updates (MEM_RS issue and early-address slots 1 & 2)
       // -----------------------------------------------------------------
-      // Bank arbitration ({half, parity}) matches the data-path write buses
-      // below so sq_addr_valid only rises for the source that owns the bank.
       for (int unsigned i = 0; i < DEPTH; i++) begin
-        if (i_addr_update.valid && addr_upd_match[i]) begin
-          sq_addr_valid[i] <= 1'b1;
-        end else if (i_early_addr_update.valid &&
-                     !bank_upd_cap[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)] &&
-                     addr_early1_match[i]) begin
-          sq_addr_valid[i] <= 1'b1;
-        end else if (i_early_addr_update_2.valid &&
-                     !bank_upd_cap[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)] &&
-                     !bank_early1_cap[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)] &&
-                     addr_early2_match[i]) begin
-          sq_addr_valid[i] <= 1'b1;
-        end
+        if (addr_publish[i]) sq_addr_valid[i] <= 1'b1;
       end
 
       // -----------------------------------------------------------------
@@ -2583,17 +2519,16 @@ endmodule
     end
 
     // -----------------------------------------------------------------
-    // Banked Address Update (MEM_RS issue > early slot 1 > early slot 2)
+    // Address payload and classification use the same source as addr_publish.
     // -----------------------------------------------------------------
     for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (entry_bank_we[i]) begin
-        sq_address[i]      <= bank_wr_addr[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)];
-        sq_is_mmio[i]      <= bank_wr_mmio[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)];
-        sq_is_cached_q[i]  <= bank_wr_cached[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)];
-        sq_normal_buf_q[i] <= bank_wr_nbuf[((i >= (DEPTH / 2)) ? 2 : 0) + (i & 1)];
+      if (addr_we[i]) begin
+        sq_address[i]      <= addr_payload[i];
+        sq_is_mmio[i]      <= addr_mmio[i];
+        sq_is_cached_q[i]  <= addr_cached[i];
+        sq_normal_buf_q[i] <= addr_nbuf[i];
       end
     end
-
   end
 
   // ===========================================================================

@@ -4090,14 +4090,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, forwarding, committed writes, recovery, "
+        description="Store-queue allocation, concurrent address updates, forwarding, committed writes, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
     "store_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
-        description="Post-commit write buffer merging, overlapping and delayed drains, "
-        "SQ cursor priority, forwarding and per-byte order against a byte model",
+        description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
+        "drains, SQ cursor priority, forwarding and per-byte order against a byte model",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -4151,7 +4151,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"FP parallel element beats, register broadcasts, aliases, restart, mixed "
-                f"widths and precise reduction/flag completion at VLEN {vlen}"
+                f"widths, sum register crossings and precise reduction/flag completion at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -4162,7 +4162,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP parallel element beats and restart with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"FP parallel beats, sum register crossings and restart with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -4614,7 +4614,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_head_controls",
             hdl_toplevel_module="vec_head_mmu",
             description=(
-                "Vector head preparation, cancelled walk ownership, flush, trap, "
+                "Vector head preparation, cached decode admission, cancelled walk ownership, flush, trap, "
                 "interrupt boundaries, head-move holds and response drain for "
                 "single elements and checked sectors"
             ),
@@ -4674,7 +4674,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_unit_offhead",
             hdl_toplevel_module="vec_unit",
             description=(
-                f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
+                f"Vector unit off-head completion, consecutive result admission, full/partial flushes, ROB wrap, "
                 f"read-port ownership, prepared handoff, commit staging, nearly full VIQ, allocation-faulted crypto head completion "
                 f"and an off-head read and a page walk held by queued memory at VLEN {vlen}"
             ),

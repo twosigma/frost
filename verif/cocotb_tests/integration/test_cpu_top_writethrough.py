@@ -46,11 +46,13 @@ async def device_read_waits_for_buffered_store(dut: Any) -> None:
             0x400000B7,  # x1 = device base
             0x00109213,  # slli x4, x1, 1 (cached DDR)
             addi(6, 0, 0x5A),
-            # Distinct cold blocks keep a younger entry buffered while the
-            # cache services the first miss and the LQ presents the read.
+            # Fill all four L1D store slots with distinct cold blocks. The
+            # fifth store stays buffered while the LQ presents the read.
             store(6, 4, 0, 3),
             store(6, 4, 64, 3),
             store(6, 4, 128, 3),
+            store(6, 4, 192, 3),
+            store(6, 4, 256, 3),
             load(7, 1, 4, 4),  # destructive byte read
             store(7, 1, 8, 0),
             0x0000006F,

@@ -92,13 +92,11 @@ Addresses arrive from the early-address pipeline or from MEM_RS issue, and
 data from MEM_RS issue, matched to entries by ROB tag. Each early-address slot
 supplies two identical address copies, one for the lower half of the queue
 (`i_early_addr_update*.address`) and one for the upper half
-(`i_early_addr_hi*`). The queue groups address writes into four banks indexed
-by `{half, parity}` (four entries per bank). Dual-store dispatch bundles
-allocate consecutive tail entries on opposite parities, so fresh slot-1 and
-slot-2 early updates never share a bank. Within a bank, MEM_RS issue takes
-priority over early slot 1, which takes priority over early slot 2; a losing
-opportunistic early update is skipped and the entry receives its address at
-MEM_RS issue. With translation on,
+(`i_early_addr_hi*`). Each unresolved entry selects its own address source.
+A MEM_RS issue and both early slots can update three different entries on the
+same edge, regardless of their ring positions. When sources target the same
+entry, MEM_RS issue wins, followed by early slot 1 and early slot 2. Only a
+valid packet from the selected source makes the address visible. With translation on,
 an early address is captured only together with a successful translation.
 
 A payload can be written before its valid bit is set when a pre-kill DMMU
@@ -233,11 +231,21 @@ handoff, the buffer and L1D preserve load ordering.
 ## Write buffer
 
 When `CACHE_NORMAL_MEMORY` and `CMO_HOME` are enabled and
-`riscv_pkg::NormalStoreWbuf` is set, the SQ write port feeds the
-post-commit [write buffer](store_wbuf.sv). The buffer coalesces committed
-cached stores and owns the cached write port to the router while draining.
-It holds bytes pending handoff to L1D, which acquires coherence
-permissions.
+`riscv_pkg::NormalStoreWbuf` is set, the wrapper can send committed stores
+through the coalescing [write buffer](store_wbuf.sv). The buffer holds
+bytes pending handoff to L1D, which acquires coherence permissions.
+
+At reset the buffer owns the cached write port. At a retired FENCE with the
+SQ and buffer empty and no committed write pending, the wrapper selects the
+route for the next interval. It uses the direct SQ path if the last interval
+had vector activity or fewer than 16 eligible stores (one buffer's worth of
+dwords). Otherwise the buffer gathers the scalar stream. An interval with
+no eligible stores preserves the selection. The direct path avoids waiting
+for the last sector to close before a fence or a vector memory operation.
+It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
+buffer sees neither a request nor a response and passes the SQ payload
+through its idle drain mux. Only buffered intervals use the following
+absorption and drain rules.
 
 - **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
   `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D
@@ -256,8 +264,13 @@ permissions.
   `o_coherent_write_zero`, and nothing follows until its done. The first write
   seals the entry, and the entry frees on the L1D's done for its last write.
   `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
-  next write. The youngest entry stays open while stores merge into it,
-  up to four idle cycles. The buffer yields for a cycle after a staged load
+  next write. The youngest entry stays open while stores still merge into it
+  (normally four idle cycles). A 32-bit mask records which bytes have
+  received byte stores in the current sector. A repeated byte gets five
+  idle cycles to allow another merge. A first write to any other byte
+  still gets four. A retired fence, a sector change, a wider write or
+  a pass-through write clears the history. Age and demand overrides are
+  unchanged. The buffer yields for a cycle after a staged load
   found the port busy (`o_mem_launch_blocked`), unless there are at least
   three entries or a forced drain. A 16-cycle wait, a load waiting on the
   buffer, or an uncached store, SC or Zicbom waiting at the SQ cursor forces
@@ -343,15 +356,19 @@ sends four identical copies of the check address (`i_sq_check_addr` and
 ## Verification
 
 The `store_wbuf` cocotb target checks merging, forwarding and per-byte order
-against a byte model with variable in-order acknowledgement delays. A directed
-case forces a drain with the SQ cursor, fills both credits, reuses a credit on
-the first completion and checks forwarding until a late final completion.
+against a byte model with variable in-order acknowledgement delays. Directed
+tests check the gather interval after repeated byte writes, a sector change
+and a retired fence. A waiting SQ cursor forces a drain even when a load is
+blocked. The test fills both credits, reuses a credit on the first completion
+and checks forwarding until a late final completion.
+
 `formal/store_wbuf.sby` checks a symbolic byte at depths 14 and 20, with
-23 assertions and 11 covers within depth 24. The environment assumes the SQ
-credit contract and allows a response to any previously launched, still
-outstanding oldest beat. It excludes pass-through writes. The
-`tomasulo_wrapper_wbuf` bench checks forwarding and drain ordering with the
-real SQ, LQ and ROB, including pass-through SC and MMIO stores.
+23 assertions and 11 covers within depth 24. The assertions include matching
+a load in the absorption cycle. The environment assumes the SQ credit contract
+and permits the oldest outstanding beat to complete after any delay. It
+excludes pass-through writes. The `tomasulo_wrapper_wbuf` bench checks
+forwarding and drain ordering with the real SQ, LQ and ROB, including
+pass-through SC and MMIO stores.
 
 The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties

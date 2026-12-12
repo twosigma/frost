@@ -216,7 +216,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench compares each result, its flags and the cycle when it becomes valid. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
@@ -1455,7 +1455,15 @@ span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
 before translation and holds prepared faults and uncached/partial fallbacks
 until the older backend drains, while an admitted fault-free cached span arms
-beside it. The composed unit bench checks that an admitted store retires
+beside it. Repeated ordinary spans exercise retained decode, configuration
+changes and cancellation. Changing the base and vector registers checks that
+the warm path reads the new operands and registers the new addresses. With
+the grant and admission credit ready, a cold single-page Bare span has three
+cycles to register its addresses and eight through retirement.
+A repeated span has two and seven cycles respectively, measured from its
+first operand wait.
+The off-head bench checks consecutive scalar-result handoffs under grant
+backpressure and partial flush. The composed unit bench checks that an admitted store retires
 while the load before it is still in flight and launches on the first idle
 cycle.
 The `vec_unit_memorder_v*` benches run retired programs of vector loads,
@@ -1468,6 +1476,9 @@ in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store, with a load of a just-stored
 sector and two stores to one sector in the same program.
+A delayed-response test fills both memory contexts and queues a third load.
+A register-disjoint add issues while that load is still waiting. Stores check
+the independent result and the sum from a second add that reads the load.
 An FP divide case holds both memory contexts live across a flush, checks CSR
 pending through the flag pulse, and verifies both the posted store's captured
 bytes and the subsequent FP result. A delayed-response case fills both
@@ -1648,7 +1659,10 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 57 (22/20/15). Checked cached-sector runs remove the
+the list now retains 55 (21/20/14). Reusing ordinary decode across aligned
+operands and overlapping admission recovers `dot_i8_n64` at VLEN 128 and
+`dot_f32_ord_n64` at VLEN 512. The 512-bit `saxpy_f32_n64` remains faster
+than scalar. Checked cached-sector runs remove the
 255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
 earlier single-warmup schema-2 counts are superseded while preserving full
 workload coverage. The
@@ -2180,6 +2194,8 @@ and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations. FP32/FP64
 ordered and unordered sums additionally check four/five clocks between dependent
 launches within each captured register group, including masked reductions.
+A register crossing adds six clocks for address generation, reading and
+operand preparation, plus one clock with `VRF_REG_DATA=1`.
 Directed sum cases cover all rounding modes, signed special values, cancellation,
 alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
 Reset during each ordered and unordered sum form cancels a pending third addition
@@ -3045,7 +3061,7 @@ They also cover two declarations that native `read_verilog` misreads: an
 array of a packed struct type loses its dimension (`tomasulo_wrapper`'s
 vector-config records), and a parameterized primitive's output connected to
 an element of an unpacked array is dropped (`coherence_read_select`'s choice
-arrays and `store_queue`'s bank write addresses with Xilinx primitives).
+arrays and `store_queue`'s per-entry write addresses with Xilinx primitives).
 Each restored spelling must fail; each corrected spelling must pass.
 FMA and JALR use the actual modules; the 16-bit test isolates both pending
 executor expressions in a small cut. The local receipt also checks the full
@@ -3156,7 +3172,8 @@ omitting the VMU from the store summary, and dropping the posted-store busy
 report before acknowledgement. ABC must report failure and save `trace.aiw`;
 SMT must fail `p_walk_after_vector_ack` and save a VCD trace. Fast checks require
 complete certificate coverage and identical models and depths for each
-bound BMC/cover pair.
+bound BMC/cover pair. The same job runs the six `vec_head_admission` and
+`vec_issue_admission` tasks.
 
 In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in

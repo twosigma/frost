@@ -43,8 +43,8 @@
  */
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
-    // The youngest entry stays open for merging until it has been idle for
-    // GATHER cycles (or another entry is behind it).
+    // The youngest entry stays open for GATHER idle cycles, plus one for
+    // a repeated byte address, or until a younger entry arrives.
     parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,
@@ -54,6 +54,8 @@ module store_wbuf #(
 ) (
     input logic i_clk,
     input logic i_rst_n,
+    // A retired fence separates independent store streams.
+    input logic i_fence,
 
     // The store queue's registered write port.
     input  logic                                                        i_sq_write_en,
@@ -234,6 +236,27 @@ module store_wbuf #(
   logic [7:0] dr_strb_q;
   logic dr_zero_q, dr_more_q, dr_buffered_q, nsame_q;
 
+  // Give a repeated byte write one extra cycle to merge with the next.
+  // A streaming copy touches each byte once, so it keeps the usual
+  // window. Age and demand still override gathering on the same edge.
+  logic [SecW-1:0] byte_sector_q;
+  logic [31:0] seen_q;
+  logic extend_gather_q;
+  wire byte_write = i_sq_write_size == riscv_pkg::MEM_SIZE_BYTE && !i_sq_write_zero;
+  wire same_sector = byte_sector_q == i_sq_write_addr[XLEN-1:5];
+  wire [31:0] byte_bit = 32'd1 << i_sq_write_addr[4:0];
+  always_ff @(posedge i_clk) begin
+    if (absorb) byte_sector_q <= i_sq_write_addr[XLEN-1:5];
+    if (!i_rst_n || i_fence) begin
+      seen_q <= '0;
+      extend_gather_q <= 1'b0;
+    end else begin
+      extend_gather_q <= absorb && byte_write && same_sector && seen_q[i_sq_write_addr[4:0]];
+      if (pass || (absorb && !byte_write)) seen_q <= '0;
+      else if (absorb) seen_q <= same_sector ? seen_q | byte_bit : byte_bit;
+    end
+  end
+
   // The head frees on its last write's done.
   wire free_head = own_done && last_fifo_q[0];
 
@@ -321,7 +344,7 @@ module store_wbuf #(
       sq_waits_q <= i_sq_waits_drain;
       absorb_done_q <= absorb;
       dr_en_q <= fire;
-      if (absorb) idle_q <= '0;
+      if (absorb || extend_gather_q) idle_q <= '0;
       else if (idle_q != IdleW'(GATHER)) idle_q <= idle_q + IdleW'(1);
       pt_inflight_q <= pt_inflight_q + {2'b0, pass} - {2'b0, pt_done};
 

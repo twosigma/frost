@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_admission_decode_prove]": {
+    "seconds": 7.331,
+    "source": "local-vector-head-decode",
+    "memory_peak_bytes": 7814586368,
+    "memory_source": "local-vector-head-decode"
+  }
+}

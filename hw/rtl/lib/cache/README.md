@@ -661,9 +661,11 @@ Read status uses per-slot masks for allocation, response transfer, lookup
 results, merges and grant completion. Completion and miss sets dominate allocation
 clears. Allocation sets dominate response clears of valid bits. A failed
 read completes on the cycle after its grant, from registers that hold its slot
-and error bit, and its waiters' waits end on the same cycle. Status outcomes
-are computed with and without allocation. The allocation pulse selects the
-outcome.
+and error bit, and its waiters' waits end on the same cycle. Each valid bit
+is the OR of its allocation and the old valid bit after response clearing.
+The allocation mask is decoded in parallel with the response. For miss,
+ready and error bits, the allocation pulse selects between outcomes computed
+with and without allocation.
 Lookup history and wait flags also compute their updates with and without
 allocation. Allocation clears lookup history and, with multiple request
 endpoints, the wait flag. These clears take priority over lookup and wait

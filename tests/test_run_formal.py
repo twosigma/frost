@@ -224,6 +224,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
+    ("vec_issue_admission", "prove"): 240,
+    ("vec_issue_admission", "cover"): 360,
+    ("vec_head_admission", "decode_prove"): 180,
+    ("vec_head_admission", "decode_cover"): 180,
+    ("vec_head_admission", "overlap_bmc"): 3600,
+    ("vec_head_admission", "overlap_cover"): 720,
     ("vec_unit_prepare", "write_port_bmc"): 12000,
     ("vec_head_prepare", "bounds_prove_v128"): 90,
     ("vec_head_prepare", "bounds_cover_v128"): 90,
@@ -906,7 +912,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_vtox.sby",
-        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, and retain older results across partial flushes",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, retain older results across partial flushes, and admit the next tag on a granted completion",
         tasks=(
             "move128_prove",
             "move128_cover",
@@ -2522,6 +2528,17 @@ FORMAL_TARGETS = [
             "vscalar_two_io_bmc",
             "vscalar_two_io_cover",
         ),
+    ),
+    FormalTarget(
+        "vec_issue_admission.sby",
+        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_head_admission.sby",
+        "Retained ordinary decode, cold and warm span addresses, two-cycle warm admission, "
+        "range reservation and retirement beside older work, cancellation, fresh epochs and bounded progress",
+        tasks=("decode_prove", "decode_cover", "overlap_bmc", "overlap_cover"),
     ),
     FormalTarget(
         "vec_head_prepare.sby",
@@ -6093,6 +6110,22 @@ SBY_TASKS = [
     ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
     (
+        "decode_prove",
+        "Retained ordinary decode, captured width and cold and warm span addresses.",
+    ),
+    (
+        "decode_cover",
+        "Reach ordinary decode hits, an alignment miss and cold address capture.",
+    ),
+    (
+        "overlap_bmc",
+        "Cached head admission safety and progress through retirement beside older work.",
+    ),
+    (
+        "overlap_cover",
+        "Reach cached load/store overlap, cancellation and admitted completion.",
+    ),
+    (
         "prepare_bmc",
         "Head preparation ownership, admission and memory order prepare_bmc.",
     ),
@@ -9496,7 +9529,8 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
         assert options["mode"] == "bmc" and cover_options["mode"] == "cover"
         assert options["depth"] == cover_options["depth"] == "75"
-        assert bmc["[engines]"] == ["abc bmc3"]
+        engine = "abc dc2; bmc3 -g" if case == "_uncached" else "abc bmc3"
+        assert bmc["[engines]"] == [engine]
         assert inputs["[engines]"] == ["abc pdr"]
         assert "mode prove" in inputs["[options]"]
         assert bmc["[script]"] == cover["[script]"]
@@ -10946,8 +10980,8 @@ TWIN_COMPARISONS = {
         ),
         registers=63,
         clock="i_clk",
-        gold_only_free=679,
-        gate_only_free=679,
+        gold_only_free=680,
+        gate_only_free=680,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
@@ -11010,7 +11044,7 @@ TWIN_COMPARISONS = {
         ),
         registers=306,
         clock="i_clk",
-        paired_free=475,
+        paired_free=474,
         gold_only_free=57,
         gate_only_free=161,
         equiv_free=40,
@@ -11033,7 +11067,7 @@ TWIN_COMPARISONS = {
         ),
         registers=347,
         clock="i_clk",
-        paired_free=493,
+        paired_free=492,
         gold_only_free=52,
         gate_only_free=180,
         equiv_free=28,
@@ -11056,7 +11090,7 @@ TWIN_COMPARISONS = {
         ),
         registers=452,
         clock="i_clk",
-        paired_free=535,
+        paired_free=534,
         gold_only_free=56,
         gate_only_free=184,
         equiv_free=3,
@@ -11079,7 +11113,7 @@ TWIN_COMPARISONS = {
         ),
         registers=446,
         clock="i_clk",
-        paired_free=535,
+        paired_free=534,
         gold_only_free=56,
         gate_only_free=184,
         equiv_free=3,
