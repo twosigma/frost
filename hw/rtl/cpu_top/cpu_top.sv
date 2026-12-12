@@ -341,11 +341,13 @@ module cpu_top #(
   cache_perf_pkg::cache_write_perf_events_t l2_write_perf_events;
   cache_perf_pkg::cache_hierarchy_perf_events_t cache_hierarchy_perf_events;
   cache_perf_pkg::cache_perf_events_t cache_perf_events;
-  logic l1i_fetch_miss_stall;
+  logic l1i_fetch_miss_stall, l2_perf_valid;
   assign cache_hierarchy_perf_events.l1d = l1d_perf_events;
   assign cache_hierarchy_perf_events.l1i = l1i_perf_events;
-  assign cache_hierarchy_perf_events.l2 = l2_perf_events;
-  assign cache_hierarchy_perf_events.l2_write = l2_write_perf_events;
+  // The link clears valid on reset while its payload keeps shifting. Ignore
+  // both L2 bundles until a new sample arrives. A zero-stage link is always valid.
+  assign cache_hierarchy_perf_events.l2 = l2_perf_valid ? l2_perf_events : '0;
+  assign cache_hierarchy_perf_events.l2_write = l2_perf_valid ? l2_write_perf_events : '0;
   assign cache_perf_events.hierarchy = cache_hierarchy_perf_events;
   assign cache_perf_events.l1i_fetch_miss_stall = l1i_fetch_miss_stall;
 
@@ -602,8 +604,8 @@ module cpu_top #(
       .i_ready  (coherent_wa_ready),
       .o_payload(coherent_wa)
   );
-  // The fatal stop both ways and the L2's events: the stop holds until reset
-  // and the events are counted, so only their arrival moves.
+  // The fatal stop holds until reset in both directions. The L2 sends one
+  // event sample per cycle, with the same link delay as the stop.
   coherence_link #(
       .WIDTH (1),
       .STAGES(LinkStages),
@@ -645,7 +647,7 @@ module cpu_top #(
       .i_valid  (1'b1),
       .o_ready  (),
       .i_payload({cm_l2_perf_events, cm_l2_write_perf_events}),
-      .o_valid  (),
+      .o_valid  (l2_perf_valid),
       .i_ready  (1'b1),
       .o_payload({l2_perf_events, l2_write_perf_events})
   );

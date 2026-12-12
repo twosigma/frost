@@ -379,7 +379,8 @@ A merged load with no earlier lookup counts a hit if the row answers it
 and a miss if it attaches. Those pulses wait for an unused main-access
 cycle, with misses first. Hit-under-miss for a deferred hit uses the
 outstanding count sampled at emission. L2 event bundles also cross any
-configured link stages before reaching the CPU counters.
+configured link stages before reaching the CPU counters. CPU reset discards
+in-flight L2 samples, including write statistics and occupancy levels.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|

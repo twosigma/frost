@@ -48,10 +48,6 @@ class A2MaintenanceStallError(Exception):
     """Event 125 counted the clean's retry as a demand stall."""
 
 
-class A3ResetAccessError(Exception):
-    """Event 114 retained one access across a two-edge reset."""
-
-
 @cocotb.test()
 async def selector_switch_lcofi(dut: Any) -> None:
     """Switch from inhibited CSR serialization to idle slot-2 dispatch."""
@@ -206,7 +202,7 @@ async def maintenance_retry(dut: Any) -> None:
     assert count == 0 and not pulses
 
 
-@cocotb.test(expect_error=A3ResetAccessError)
+@cocotb.test()
 async def reset_snapshot(dut: Any) -> None:
     """Reset for two edges immediately after a registered L2 access."""
     s = System(dut, coherence=True)
@@ -249,7 +245,8 @@ async def reset_snapshot(dut: Any) -> None:
     await s.step(reset=True)
     dut.i_rst.value = 0
     assert not int(dut.link_events.o_valid.value)
-    stale = bool(int(dut.l2_perf_events.value) & L2_ACCESS)
+    # The invalid payload can still carry the access. Only valid samples count.
+    raw_access = bool(int(dut.l2_perf_events.value) & L2_ACCESS)
 
     def check_home_idle() -> None:
         assert not int(dut.cm_l2_perf_events.value)
@@ -258,7 +255,5 @@ async def reset_snapshot(dut: Any) -> None:
     high = await s.until_write(MMIO + 8)
     low = next(value for _, addr, value in s.effects if addr == MMIO)
     count = (high << 32) | low
-    dut._log.info("invalid link access=%s L2_ACCESS snapshot=%d", stale, count)
-    if count == 1 and stale:
-        raise A3ResetAccessError("One pre-reset L2 access reached the snapshot")
+    dut._log.info("invalid link access=%s L2_ACCESS snapshot=%d", raw_access, count)
     assert count == 0
