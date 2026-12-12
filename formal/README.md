@@ -519,12 +519,20 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 The 64-byte `snapshot_prove` has a 9,000-second limit in both SBY and the
 runner. SBY took 2,950 seconds in [main CI](https://github.com/twosigma/frost/actions/runs/48847619461/job/150207785342).
 Two local runs under load took 3,675 and 4,065 seconds in SBY. The table
-rounds the slower run's full pytest duration up to 4,068 seconds.
-Each task's allowance exceeds 2.2 times its
-[largest retained measurement](../tests/fixtures/ci_formal_budgets/).
-The [Coherence grant line job](../.github/workflows/ci.yml) runs all nine
-tasks serially. Their measurements total 8,642 seconds. With 600 seconds
-for setup, the 345-minute job limit covers 2.24 times the planned duration.
+rounds the slower run's full pytest duration up to 4,068 seconds. The
+other rows use SBY elapsed time. The 32-byte `snapshot_prove_32` has a
+4,114-second limit in both SBY and the runner. Each task has at least
+2.2 times its [largest retained measurement](../tests/fixtures/ci_formal_budgets/).
+
+Two [CI jobs](../.github/workflows/ci.yml) run the nine tasks with one
+worker each. Each plan includes 600 seconds for setup. The proofs depend
+on the facts established by earlier stages, but they share no runtime
+artifacts. Both jobs must pass.
+
+| Job | Tasks | Planned seconds | Timeout in minutes |
+| --- | --- | ---: | ---: |
+| Coherence L1D grant line A | `snapshot_prove`, `zero_cover` | 4,938 | 182 |
+| Coherence L1D grant line B | `owned_prove`, `prove`, `owned_prove_32`, `snapshot_prove_32`, `prove_32`, `cover`, `hit_cover` | 4,904 | 180 |
 
 The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not

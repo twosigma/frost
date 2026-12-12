@@ -152,6 +152,8 @@
   "estimated": {
     "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout.",
     "Coherence L1D 4c": "The shard is newer than the run; half its 274-minute timeout.",
+    "Coherence L1D grant line A": "Run 48847619461, job 150207785342. The two pytest calls took 3134.31 s. Add 150 s for setup and round up.",
+    "Coherence L1D grant line B": "Run 48847619461, job 150207785342. The other seven pytest calls took 1826.19 s. Add 150 s for setup and round up.",
     "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout.",
     "Vector 1a": "The 2700 s baseline estimate plus 1418.332 s of additional local task budget above 501.915 s, scaled by the recorded hosted/local BMC ratio 12942.92 / 6140. The expanded shard has no hosted measurement.",
     "Coherence L1D 3c": "Its recorded 4130 s plus 1296 s for the new progress tasks.",
@@ -202,6 +204,8 @@
     "Coherence L1D 8c": 6652,
     "Coherence L1D 8d": 5121,
     "Coherence L1D 9a": 9150,
+    "Coherence L1D grant line A": 3285,
+    "Coherence L1D grant line B": 1977,
     "Coherence L1D heavy 1a": 2459,
     "Coherence L1D heavy 1b": 6729,
     "Coherence L1D heavy 2a": 3948,
@@ -214,7 +218,6 @@
     "Coherence core 1": 5100,
     "Coherence core 2": 5198,
     "Coherence grant history": 1589,
-    "Coherence grant line": 5113,
     "Coherence grant ownership": 1026,
     "Coherence harts 1": 6112,
     "Coherence harts heavy 1": 6363,
@@ -270,5 +273,5 @@
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430
   },
-  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). Coherence grant line uses run 48847619461 (commit 4ecfdbe2d, job 150207785342). The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }

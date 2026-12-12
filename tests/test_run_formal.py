@@ -355,7 +355,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "snapshot_prove"): 9000,
     ("coherence_l1d_grant_line", "prove"): 1500,
     ("coherence_l1d_grant_line", "owned_prove_32"): 960,
-    ("coherence_l1d_grant_line", "snapshot_prove_32"): 12720,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 4114,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 900,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
@@ -9373,6 +9373,18 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ):
             assert shard_name == "Vector 1b", node
         selected_by_shard[shard_name].append(node)
+    grant_line_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_grant_line_"
+    )
+    grant_line = {node for node in nodes if node.startswith(grant_line_prefix)}
+    grant_line_a = {
+        f"{grant_line_prefix}{task}]" for task in ("snapshot_prove", "zero_cover")
+    }
+    assert set(selected_by_shard["Coherence L1D grant line A"]) == grant_line_a
+    assert set(selected_by_shard["Coherence L1D grant line B"]) == (
+        grant_line - grant_line_a
+    )
     for task in ("prove", "cover"):
         assert any(
             node.endswith(f"[nic_tx_hold_{task}]")
