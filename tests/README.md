@@ -3266,15 +3266,20 @@ only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
 360-minute cap. Larger groups split into separate shards; the depth-20
 store-buffer task runs alone. Single-task jobs follow the same cap.
-Every formal job passes `--memory-records` so each task that
-passes appends its sampled peak memory to a JSON-lines file, uploaded as the
-`formal-memory-<job index>` artifact;
+Every formal job passes `--memory-records` to write a JSON line with the peak
+memory for each passed task. CI uploads the file as the
+`formal-memory-<job index>` artifact. The scheduler tracks each task's maximum
+concurrency (`max_overlap`) at slot claims and releases, counting failed and
+timed-out tasks while they hold slots.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
 plain sample can raise that value. Use `--accept-sampled` for tasks that
-have only plain samples. Use `--accept-overlapped` to include jobs in which
-tasks overlapped and `--allow-lower` to permit lowering a recorded value.
+have only plain samples. A record with `max_overlap` above 1 excludes the
+whole file by default. `--accept-overlapped` makes every record in that file
+eligible, including later solo tasks and exact records. A later solo task's
+lifetime bound can inherit the combined peak of earlier overlapping tasks.
+Use `--allow-lower` to permit lowering a recorded value.
 Recorded peaks let the scheduler run tasks in parallel. The
 [formal guide](../formal/README.md) gives the method and its measured error.
 `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has

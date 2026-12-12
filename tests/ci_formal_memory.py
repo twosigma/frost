@@ -20,6 +20,9 @@ time and the method that produced the number. The importer
 (``import_formal_memory.py``) turns those lines into ``memory_peak_bytes`` in
 ``tests/fixtures/ci_formal_budgets/``.
 
+The scheduler tracks ``max_overlap`` from claim to release of each task's slot.
+Every occupied slot counts, including those held by unsuccessful tasks.
+
 The job's container cannot create or reset a cgroup (``/sys/fs/cgroup`` is
 read-only), so the peak is sampled every ``SAMPLE_INTERVAL_S``:
 

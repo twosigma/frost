@@ -29,8 +29,10 @@ measurement file:
   combined peak. The records cannot tell a bound that includes earlier
   overlapping tasks from one that does not, so when any record in a file has
   ``max_overlap`` above 1, no record of that file is imported unless
-  ``--accept-overlapped`` is given. ``max_overlap`` is the highest running count
-  seen by the 0.2 s samples, so a short sibling between two samples is not seen.
+  ``--accept-overlapped`` is given. That flag makes the whole file eligible,
+  including later solo tasks and exact records. The scheduler tracks
+  ``max_overlap`` when workers claim and release tasks, including failed and
+  timed-out tasks. Older artifacts sampled overlap and may undercount it.
   A record that is only a 0.2 s sample can miss a short spike, so it is not
   imported unless ``--accept-sampled`` is given (then 1.10 for cgroup and 1.20
   for RSS records). The container-measured records already in the fixtures are
@@ -285,8 +287,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--accept-overlapped",
         action="store_true",
         help=(
-            "also import non-exact records taken while other tasks ran in the same "
-            "container (their value is the container's total, not the task's peak)"
+            "allow every record in a file that reports overlap, including exact peaks "
+            "and later solo tasks. Bounds may inherit the combined peak of earlier "
+            "overlapping tasks."
         ),
     )
     parser.add_argument("--dry-run", action="store_true")
