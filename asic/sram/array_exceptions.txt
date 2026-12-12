@@ -1,0 +1,3 @@
+cpu.hart.cpu_inst.if_stage_inst.u_backing_btb.gen_image[0].u_payload_ram.u_sram.gen_array.memory 512 62
+cpu.hart.cpu_inst.if_stage_inst.u_backing_btb.gen_image[1].u_payload_ram.u_sram.gen_array.memory 512 62
+cpu.hart.cpu_inst.if_stage_inst.u_backing_btb.u_update_ram.u_sram.gen_array.memory 512 177
