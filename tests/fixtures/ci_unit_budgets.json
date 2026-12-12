@@ -149,6 +149,7 @@
     "coherent_stream_order_probe_launch": 19,
     "commit_actions": 15,
     "cpu_axi_master": 15,
+    "cpu_cdb_progress": 379,
     "cpu_memory_fabric": 18,
     "cpu_memory_fabric_line": 19,
     "cpu_top_boundary": 521,
@@ -169,6 +170,7 @@
     "ddr_dma_reset_stopped": 569,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
+    "debug_slice_writer": 30,
     "decoded_bundle_queue": 17,
     "decoded_bundle_queue_depth2": 17,
     "decoded_bundle_queue_split_stall": 17,
@@ -250,6 +252,7 @@
     "l2_stream_prefetcher_if": 17,
     "l2tlb": 22,
     "line_port_arbiter": 20,
+    "line_port_arbiter_fixed": 30,
     "line_port_arbiter_reorder": 20,
     "line_port_axi_bridge": 14,
     "line_port_axi_bridge_128g": 15,
@@ -284,6 +287,7 @@
     "nic_pause_10g": 48,
     "nic_pause_gmii": 94,
     "nic_pause_rx_wire": 16,
+    "nic_pause_tx": 25,
     "nic_reset": 17,
     "nic_rx_engine": 17,
     "nic_rx_fifo_limit": 198,
@@ -448,9 +452,11 @@
     "vec_vmu_v512": 19,
     "vec_vrf": 23,
     "vec_vrf_3w": 23,
+    "vec_vrf_read_arbiter": 25,
     "vec_vtype_tracker": 17,
     "vec_xbar": 19,
     "vec_xbar_512": 17,
+    "walk_request_select": 25,
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
@@ -638,7 +644,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 9138,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,
@@ -1045,6 +1051,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "debug_slice_writer": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "decoded_bundle_queue": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1238,6 +1248,10 @@
       "source": "assumed"
     },
     "nic_pause_rx_wire": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_pause_tx": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -1517,11 +1531,19 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "vec_vrf_read_arbiter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "vec_vtype_tracker": {
       "bytes": 1500000000,
       "source": "assumed"
     },
     "vec_xbar": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "walk_request_select": {
       "bytes": 1500000000,
       "source": "assumed"
     },

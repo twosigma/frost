@@ -630,6 +630,24 @@ a regex for the cocotb test function; with pytest, `-k` and `-m` select
 registry targets. A seed sweep gives each run its own build directory and
 prints a command that reproduces each failing seed.
 
+The arbitration tests hold a request through sustained competition, then
+remove the competing traffic and check delivery. Reproduce a case with
+`./scripts/frost.py cocotb <target>`. Tests for known long waits expect a
+case-specific exception ending in `StarvedError` after the wait and drain checks.
+A different error or an unexpected pass fails the test. These finite traces
+measure delays at the tested interface. Core retirement and client refill
+limits can prevent a unit's traffic pattern in a complete system.
+
+| Contention | Targets |
+| --- | --- |
+| Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `coherence_home` |
+| Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
+| Result lanes, low issue indices and a head square root | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
+| Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
+| PAUSE and data frames | `nic_pause_tx` |
+| Gather reads and sector writeback | `vec_vrf_read_arbiter`, `vec_vmu_v128` |
+| Interrupt claims and mirror copies | `imsic_default`, `debug_slice_writer` |
+
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
@@ -3865,11 +3883,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
+The five jobs contain 442 benches (231 in A, 193 in B, 14 in C, 2 in D and 2 in
 E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
 three `coherence_stale_line*` cases and `directed_traps` in C, and the four
 expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
+retaining all 442 tests exactly once and leaving ample headroom below both the
 288-minute ceiling and the 2.2-times margin in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -3884,14 +3902,17 @@ benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
-pending hosted measurements. This conservative plan changes as follows:
+pending hosted measurements. The CPU result-arbitration bench uses the
+379-second allowance of the existing `directed_traps` CPU build. The five
+smaller arbitration benches allow 25–30 seconds each until hosted timings
+are available. The planned job times are below.
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes | D planned minutes | E planned minutes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 152.3 | 160.8 | 158.0 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB
@@ -3903,7 +3924,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (145 ceilings of
 1.5 GB or 2.0 GB); any unrecorded toplevel runs alone. `tests/ci_parallel_worker.py`
 samples and prints each test's cgroup and process-tree RSS peak so CI runs log
 live per-bench peaks. [ci_verilator.py](ci_verilator.py) scales concurrent

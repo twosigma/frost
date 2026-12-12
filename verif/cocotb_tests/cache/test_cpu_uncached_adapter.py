@@ -282,3 +282,49 @@ async def stalled_read_does_not_change_when_store_arrives(dut: Any) -> None:
     await b.step(resp_valid=1)
     await b.step(resp_valid=0)
     assert (await b.step())["idle"]
+
+
+class ReadStarvedError(AssertionError):
+    """A queued write wins every successful response turnover over a pending read."""
+
+
+@cocotb.test(expect_error=ReadStarvedError)
+async def test_pending_read_under_write_turnover(dut: Any) -> None:
+    """Replace the write tail on every pop, then drain with no backpressure."""
+    b = Bench(dut)
+    await b.reset()
+    store, load = 0x4000_0000, 0x4000_0040
+    s = await b.step(
+        write_enable=1,
+        write_addr=store,
+        write_device=1,
+        write_size=3,
+        write_data=123,
+        write_strb=0xFF,
+        req_ready=1,
+    )
+    assert s["write_ready"]
+    s = await b.step()
+    assert s["write_ready"] and s["req_valid"] and s["req_write"]
+    s = await b.step(
+        write_enable=0, read_enable=1, read_addr=load, read_size=3, read_device=1
+    )
+    assert s["read_ready"] and s["write_inflight"]
+    turns = 2048
+    for waited in range(turns + 2):
+        s = await b.step(read_enable=0, resp_valid=1, write_enable=int(waited < turns))
+        assert s["req_valid"] and s["write_ready"]
+        if not s["req_write"]:
+            break
+        assert s["req_addr"] == store and dut.read_pending_q.value
+        assert s["write_done"] == int(waited > 0)
+    else:
+        raise AssertionError("Read did not drain")
+    assert s["req_addr"] == load
+    s = await b.step(write_enable=0, resp_rdata=0xABCD)
+    assert s["write_done"]
+    s = await b.step(resp_valid=0, read_resp_ready=1)
+    assert s["read_valid"] and s["read_data"] == 0xABCD
+    assert (await b.step())["idle"]
+    if waited >= turns:
+        raise ReadStarvedError(f"Read lost {waited} consecutive turnovers")
