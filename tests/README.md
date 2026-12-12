@@ -33,6 +33,9 @@ The cocotb benches, models, and monitors themselves live in
 The `axil_reg_bridge` unit bench covers register writes at every strobe
 value, read-pair alignment throughout its window, independent AW/W timing,
 concurrent reads and writes, response backpressure, and reset cancellation.
+With both responses accepted immediately, `continuous_writes_starve_read`
+checks that one write wins, the waiting read is accepted on cycle 6, and
+all 1,024 writes complete.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
 backpressure, and subsystem reset during reads and writes. Both `soc_axil`
@@ -60,13 +63,10 @@ Run each target with `./scripts/frost.py cocotb <target>`. Each test below
 uses cocotb's `expect_error` with a distinct assertion type. Only the
 observed defect counts as an expected failure. A clean run of the test body
 or a different failure breaks the regression. Remove that expectation when
-fixing the defect. The 4,096-cycle windows are test bounds.
+fixing the defect.
 
 | Target | Test | Trace on `a95dd9f4b` |
 | --- | --- | --- |
-| `axil_reg_bridge` | `continuous_writes_starve_read` | With BREADY and RREADY high, AW/W/B each reach 1,024 and AR stays at zero through cycle 4,096. After writes stop, AR fires on 4,098 and R on 4,100. |
-| `nic_dma_front` | `test_periodic_stalls_starve_dma` | After eight RX grants, TX at age 8 sees two stalls and RX wins the ready cycle. TX misses 1,368 grants in 4,096 cycles. The reverse case holds RX through 1,365 grants. Each fires at +4,097 on constant ready and gets one reply. |
-| `nic_mac_cdc` | `test_stale_reset_ack_on_clock_return` | Reset with TX or RX stopped reuses generation 1. When its clock first rises 100 ps after the core samples clock-OK, the request drops after one MAC edge. READY stays low through core edge 80. Moving the edge 200 ps earlier restores progress. |
 | `ma_engine` | `test_hart_stop_masks_upper_write_error` | Split SD returns ID 0 OK, ID 1 error. Stop on ID 1 leaves busy high and fatal low. Stop one cycle later or no stop latches fatal. |
 | `cpu_debug_slice_cross_page` | `cross_page_debug_byte_widens` | With debug base `0x17fe0` and Normal caching on, byte `0x17fff` stays narrow. Byte `0x18003` issues at `0x18000` with size 3 and cache `1110`. The default slice ends at `0x17fff`. With caching off both reads stay narrow. |
 
@@ -1188,6 +1188,12 @@ The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `ni
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
+`nic_dma_front` checks that a tagged request in either direction wins during
+a 4,096-cycle stream with one ready cycle every 3, 5, 7 or 11 cycles, including
+TX at its grant limit. `nic_mac_cdc` stops either MAC clock with queued words, resets
+the subsystem, and varies the first returning edge relative to clock-OK.
+It checks fresh application, reset hold, READY, empty FIFOs, event totals
+and one new tagged transfer each way.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.

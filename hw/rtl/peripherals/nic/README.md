@@ -153,9 +153,10 @@ X3). Each MAC domain's reset comes from a handshake:
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
   `applied_valid` bit distinguishes the generation's reset value from an
-  answer. A stopped MAC can retain a valid answer across subsystem reset.
-  If the core samples clock-OK before the first returning MAC edge, it can
-  accept that old answer for the reused generation and leave READY low.
+  answer. Subsystem reset asynchronously clears the acknowledgement's
+  valid bit, even if the MAC clock is stopped. The clear releases on the
+  synchronized local reset. Reusing a generation therefore requires a
+  fresh acknowledgement even when clock-OK arrives before the first edge.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -315,10 +316,14 @@ for every request it accepts from an engine.
   cannot hold it forever.
 - It presents RX before TX, but a TX request that has watched
   `STARVATION_LIMIT` (8) RX grants goes first.
-- After the port refuses a request, the other engine's request is presented
-  next if that engine was already eligible and remains eligible. This rule
-  overrides even a saturated TX grant count. Two stalls followed by one
-  ready cycle can repeatedly grant the same side and starve its peer.
+- After a refusal, an eligible peer normally gets the next turn, even
+  when TX has reached its grant limit. If the peer wins eight consecutive
+  grants this way while the priority request stays eligible, that request
+  gets eight consecutive offers before the peer can take another turn.
+  This covers a ready opportunity at least once every eight cycles. A
+  longer stall, including a locked line, lets the peer try again. Both
+  limits use `max(2, STARVATION_LIMIT)`. A grant to the priority engine
+  or an uncontested grant clears the bypass count.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -632,8 +637,8 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
-| `nic_mac_cdc` | TX and RX clock return around the core sample of clock-OK, including a stale generation acknowledgement after subsystem reset (expected failure) |
-| `nic_dma_front` | Tagged responses, arbitration, starvation with periodic stalls (expected failure), aperture errors, drain, and the same-line order guard with its bound on waiting |
+| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
+| `nic_dma_front` | Tagged responses, arbitration, bounded service in both directions under periodic stalls, aperture errors, drain, and the same-line order guard with its bound on waiting |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |

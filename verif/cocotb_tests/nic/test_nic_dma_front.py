@@ -346,28 +346,25 @@ async def test_tx_served_within_bound_under_rx_stream(dut: Any) -> None:
     tx.stop()
 
 
-class _PeriodicStarvationError(AssertionError):
-    """The waiting engine fired only after periodic backpressure ended."""
-
-
-@cocotb.test(expect_error=_PeriodicStarvationError)
-@cocotb.parametrize(waiting=["TX", "RX"])
-async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
-    """D13: a ready opportunity every third cycle should serve both engines."""
+@cocotb.test()
+@cocotb.parametrize(waiting=["TX", "RX"], period=[3, 5, 7, 11])
+async def test_periodic_stalls_starve_dma(dut: Any, waiting: str, period: int) -> None:
+    """Check both engines when periodic ready coincides with the peer's turn."""
     await _setup(dut)
     bound = 4096
     writes = waiting == "TX"
     # Port cycle 1 accepts both writes, or just the TX read. In the latter
     # case RX loads at cycle 2 as TX fires. Saturate TX age on writes first.
     start = 1 if writes else 2
-    warmup = 2 * int(dut.STARVATION_LIMIT.value) if writes else 2
+    limit = int(dut.STARVATION_LIMIT.value)
+    warmup = 2 * limit if writes else 2
 
     def ready(cycle: int) -> bool:
         if cycle > start + bound:
             return True
         if cycle < warmup:
             return cycle % 2 == 0
-        return (cycle - warmup) % 3 == 0
+        return (cycle - warmup) % period == 0
 
     # The model counts down three intervening cycles, replying on the fourth.
     port = _PortModel(dut, latency=(3, 3), reorder=False, ready=ready)
@@ -390,7 +387,7 @@ async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
     kind = 2 if writes else 1  # TX status write or RX descriptor read
     await victim.request(BASE + LINE, kind, 7, write=writes)
     assert port.cycle == start
-    for cycle in range(start + 1, warmup + 4):
+    for cycle in range(start + 1, warmup + period + 1):
         await RisingEdge(dut.i_clk)
         if cycle > warmup:
             offer = ("RX", "TX")[int(dut.sel.value)]
@@ -418,11 +415,10 @@ async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
         grants,
         count,
     )
-    if wait > bound:
-        assert grants == sum(ready(c) for c in range(start + 1, start + bound + 1))
-        raise _PeriodicStarvationError(
-            f"{waiting} missed all {grants} grants in {bound} cycles"
-        )
+    # After 'limit' bypasses the priority side gets a run of retries.
+    # At period 11, ready is outside that run but the extra seven retries
+    # reverse the alternating offers in this continuously reloading stream.
+    assert wait <= warmup - start + period * (limit + 1), (waiting, period, wait)
 
 
 @cocotb.test()
@@ -456,7 +452,7 @@ async def test_refused_tx_under_saturated_priority_does_not_block_rx(dut: Any) -
     """A refused TX request with saturated priority does not block RX.
 
     TX's line is locked while its grant count saturates against a stream of
-    RX grants; every refused TX presentation must hand the next turn to RX.
+    RX grants. Even a run of consecutive TX retries must yield to RX.
     """
     await _setup(dut)
     port = _PortModel(dut, latency=(1, 3), reorder=False, seed=8)

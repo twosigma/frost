@@ -30,9 +30,10 @@
  *
  * The registered requests are muxed onto the port every cycle, RX first. TX
  * goes first once it has watched STARVATION_LIMIT grants go to RX while it
- * was presenting. When the port refuses a request (the sequencer holds its
- * line), the other engine's request is presented the next cycle, so a
- * locked line never blocks the other engine's traffic to a different line.
+ * was presenting. A refusal normally gives the other eligible engine a
+ * turn. Repeated grants on those turns earn the skipped engine a bounded
+ * run of retries that covers short periodic stalls.
+ * The bound lets the peer resume even if the selected line stays locked.
  * The sequencer acts only on the fire, so presenting a different request
  * after a refusal is legal.
  *
@@ -212,10 +213,12 @@ module nic_dma_front #(
   logic [WaitBits-1:0] tx_wait_q;
   logic tx_starved, prefer_tx_q, prefer_rx_q;
   assign tx_starved = avail[1] && (tx_wait_q == WaitBits'(STARVATION_LIMIT));
-  // RX first; TX when it has watched STARVATION_LIMIT RX grants or RX was
-  // just refused; and a refused TX presentation hands the next turn to RX
-  // even while TX's priority is saturated, so a TX request to a locked line
-  // never blocks RX for longer than a cycle at a time.
+  // A bypass is a grant to the peer of the priority engine after a stall.
+  // Count such grants, then reuse the counter to limit consecutive retries.
+  localparam int unsigned RetryLimit = (STARVATION_LIMIT < 2) ? 2 : STARVATION_LIMIT;
+  localparam int unsigned RetryBits = $clog2(RetryLimit);
+  logic [RetryBits-1:0] bypass_count_q;
+  logic retry_q;
   logic sel;  // 0 RX, 1 TX
   always_comb begin
     if (avail[1] && (!avail[0] || ((tx_starved || prefer_tx_q) && !prefer_rx_q))) sel = 1'b1;
@@ -330,16 +333,18 @@ module nic_dma_front #(
   // ---- state -------------------------------------------------------------------
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      ent_valid_q   <= '0;
-      ent_owner_q   <= '0;
-      rq_valid_q    <= '0;
-      present_q     <= '0;
-      err_pending_q <= '0;
-      tx_wait_q     <= '0;
-      prefer_tx_q   <= 1'b0;
-      prefer_rx_q   <= 1'b0;
-      held_for_q    <= '0;
-      veto_q        <= '0;
+      ent_valid_q    <= '0;
+      ent_owner_q    <= '0;
+      rq_valid_q     <= '0;
+      present_q      <= '0;
+      err_pending_q  <= '0;
+      tx_wait_q      <= '0;
+      prefer_tx_q    <= 1'b0;
+      prefer_rx_q    <= 1'b0;
+      bypass_count_q <= '0;
+      retry_q        <= 1'b0;
+      held_for_q     <= '0;
+      veto_q         <= '0;
     end else begin
       veto_q <= veto_n;
       for (int e = 0; e < 2; e++) begin
@@ -375,15 +380,29 @@ module nic_dma_front #(
         ent_kind_q[free_idx]  <= rq_kind_q[sel];
         ent_tag_q[free_idx]   <= rq_tag_q[sel];
       end
-      // Fairness: TX counts RX grants it watched; a refused presentation
-      // hands the next cycle to the other engine.
+      // TX counts RX grants it watched.
       if (fire && (sel == 1'b0) && avail[1]) begin
         if (tx_wait_q != WaitBits'(STARVATION_LIMIT)) tx_wait_q <= tx_wait_q + 1'b1;
       end else if (fire && (sel == 1'b1)) begin
         tx_wait_q <= '0;
       end
-      prefer_tx_q <= o_dma_req_valid && !i_dma_req_ready && (sel == 1'b0) && avail[1];
-      prefer_rx_q <= o_dma_req_valid && !i_dma_req_ready && (sel == 1'b1) && avail[0];
+      // A one-cycle handoff can give every ready cycle to the peer.
+      // After RetryLimit successful bypasses, suppress the first
+      // RetryLimit-1 handoffs. Even a locked line must then yield again.
+      prefer_tx_q <= &avail && !i_dma_req_ready && !sel && !retry_q;
+      prefer_rx_q <= &avail && !i_dma_req_ready && sel && !retry_q;
+      // When both engines are eligible, tx_starved selects the priority
+      // engine. Any grant to that engine ends the run of bypasses.
+      if (stop_q || (fire && (!(&avail) || sel == tx_starved))) begin
+        bypass_count_q <= '0;
+        retry_q        <= 1'b0;
+      end else if (fire) begin
+        if (bypass_count_q == RetryBits'(RetryLimit - 1)) retry_q <= 1'b1;
+        else bypass_count_q <= bypass_count_q + 1'b1;
+      end else if (retry_q && &avail) begin
+        bypass_count_q <= bypass_count_q - 1'b1;
+        if (bypass_count_q == RetryBits'(1)) retry_q <= 1'b0;
+      end
       // The drain withdraws every registered request (none fired: valid
       // toward the port is cleared with stop_q) and answers it with an error,
       // so every request an engine had accepted gets exactly one response.
