@@ -71,6 +71,7 @@ module axi_bridge_checker #(
   // Bridge contract, separate from generic AXI rules. Compare both
   // interfaces, including in the bridge's own clock domain after a CDC.
   localparam int unsigned BusBytes = DATA_WIDTH / 8;
+  localparam int unsigned LineOffsetMask = LINE_BYTES - 1;
   typedef logic [LINE_ADDR_WIDTH-1:0] line_addr_t;
   typedef struct packed {
     logic [ID_WIDTH-1:0] id;
@@ -138,7 +139,7 @@ module axi_bridge_checker #(
   endfunction
 
   function automatic line_addr_t line(input burst_t ax, input int unsigned beat);
-    return address(ax, beat) & ~line_addr_t'(LINE_BYTES - 1);
+    return address(ax, beat) & ~line_addr_t'(LineOffsetMask);
   endfunction
 
   function automatic logic boundary(input burst_t ax, input int unsigned beat);
