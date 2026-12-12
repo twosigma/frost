@@ -1365,10 +1365,10 @@ The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
 suppression, fatal errors, two-page translation, and
 partial-fault descriptors, including an enabled suffix whose first element
-straddles the faulting page, strided, indexed and segment element runs (one
-descriptor per cached element or segment field in order, index reads, precise
-faults with the faulting element's `vstart` and address, pointer masking and
-the VS-dirty report), and uncached element runs
+straddles the faulting page, strided, indexed and segment runs (one descriptor
+per cached element, segment field or checked sector in order, index reads,
+precise faults with the faulting element's `vstart` and address, pointer
+masking and the VS-dirty report), and uncached element runs
 (`test_uncached_all_forms_and_widths` and
 `test_uncached_faults_svpbmt_and_irq`: unit-stride, whole-register, mask,
 strided, indexed and mixed cached/uncached segment beats across widths,
@@ -4088,11 +4088,15 @@ an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.
 
-The vector head control benches exercise a head mismatch on both the first
-and later cached launch edges, recovery without a duplicate descriptor, and
-completion of an already accepted element while new work remains held. They
-drive the ROB head directly, so they define `FROST_TEST_VEC_HEAD_MISMATCH` to
-drop the system-level check that a started run never sees such a mismatch.
+The `vec_head_controls_v*` benches check both single-element loads (stride
+12 bytes) and checked 32-byte sectors (stride 8 bytes with 32-bit words).
+An interrupt between descriptors sees `vstart` one past the last completed
+element, including on the flush edge. A final sector keeps the shield up
+through retirement. A head mismatch cancels the first launch, holds a later
+launch until it can publish exactly once, and lets an accepted descriptor
+finish while new work remains held. The benches drive the ROB head directly,
+so they define `FROST_TEST_VEC_HEAD_MISMATCH` to drop the system-level check
+that a started run never sees such a mismatch.
 The five run-hold mutation checks use unrestricted transition witnesses: a
 launch advanced without its head, preparation cancellation or parking without
 the started-run guard, a recaptured index word and a store-data read during a
