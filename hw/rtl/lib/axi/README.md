@@ -224,7 +224,7 @@ in both memory configurations.
 ## AXI4-Lite registers
 
 `axil_reg_bridge` connects a 64-bit AXI4-Lite slave to a register file with
-32-bit writes, separate complete 64-bit writes, and an aligned 64-bit read
+byte-strobed 32-bit writes, separate complete 64-bit writes, and an aligned 64-bit read
 pair. `ADDR_BITS` selects the window offset width. `WIDE_OFFSETS` packs
 `WIDE_COUNT` aligned offsets, least-significant entry first.
 
@@ -236,9 +236,10 @@ the handshakes and register writes can stay live, and the register file and
 the requester take the same reset. A write with every strobe set at a
 listed wide offset asserts `o_wr64_en`. Other writes to those dwords have no
 effect. For other offsets, any upper-half strobe selects the upper word;
-otherwise the lower word is selected. Any set strobe asserts `o_wr_en`, and
-byte enables within the selected word do not mask its data. Reads align the
-offset down to eight bytes and capture `i_rd_pair` once.
+otherwise the lower word is selected. Any set strobe asserts `o_wr_en`.
+`o_wr_strb` carries the selected word's four byte strobes alongside
+`o_wr_data`. Reads align the offset down to eight bytes and capture
+`i_rd_pair` once.
 
 `axil_checker`, instantiated by the bridge, checks held-channel stability,
 responses against accepted requests, and the AXI4-Lite response encoding in

@@ -22,8 +22,9 @@
  * about every millisecond), and the error responses the cache hierarchy's
  * AXI bridge receives from DDR. Its 256-byte window at MEMORY_ERROR_BASE
  * holds 32-bit registers; the 64-bit address registers also read with one
- * 64-bit load. STATUS bits are cleared by writing ones, and the unit's
- * interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also flags a new
+ * 64-bit load. STATUS and IRQ_EN write fields occupy the low byte. STATUS
+ * bits are cleared by writing ones, and the unit's interrupt (APLIC source
+ * 5) is STATUS & IRQ_EN. STATUS also flags a new
  * CE_ADDR or UE_ADDR, so software can tell a report with an address from one
  * without.
  *

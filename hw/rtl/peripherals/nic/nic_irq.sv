@@ -45,10 +45,11 @@ module nic_irq #(
     input logic i_clk,
     input logic i_rst,
 
-    // Register writes: 32-bit lane writes decoded by window offset.
+    // Byte-strobed 32-bit writes decoded by window offset.
     input  logic        i_wr_en,
     input  logic [11:0] i_wr_offset,
     input  logic [31:0] i_wr_data,
+    input  logic [ 3:0] i_wr_strb,
     // Register values for the window's read mux.
     output logic [31:0] o_status,
     output logic [31:0] o_mask,
@@ -66,13 +67,13 @@ module nic_irq #(
     output logic o_irq
 );
   logic wr_status, wr_mask, wr_rx_coalesce, wr_tx_coalesce, wr_tick, wr_mask_set, wr_mask_clr;
-  assign wr_status      = i_wr_en && (i_wr_offset == nic_pkg::IrqStatusOffset);
-  assign wr_mask        = i_wr_en && (i_wr_offset == nic_pkg::IrqMaskOffset);
+  assign wr_status      = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqStatusOffset);
+  assign wr_mask        = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqMaskOffset);
   assign wr_rx_coalesce = i_wr_en && (i_wr_offset == nic_pkg::RxCoalesceOffset);
   assign wr_tx_coalesce = i_wr_en && (i_wr_offset == nic_pkg::TxCoalesceOffset);
   assign wr_tick        = i_wr_en && (i_wr_offset == nic_pkg::TickOffset);
-  assign wr_mask_set    = i_wr_en && (i_wr_offset == nic_pkg::IrqMaskSetOffset);
-  assign wr_mask_clr    = i_wr_en && (i_wr_offset == nic_pkg::IrqMaskClrOffset);
+  assign wr_mask_set    = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqMaskSetOffset);
+  assign wr_mask_clr    = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqMaskClrOffset);
 
   // ---- configuration registers ----------------------------------------------
   logic [nic_pkg::IrqBits-1:0] mask_q;
@@ -87,9 +88,13 @@ module nic_irq #(
       if (wr_mask) mask_q <= i_wr_data[nic_pkg::IrqBits-1:0];
       if (wr_mask_set) mask_q <= mask_q | i_wr_data[nic_pkg::IrqBits-1:0];
       if (wr_mask_clr) mask_q <= mask_q & ~i_wr_data[nic_pkg::IrqBits-1:0];
-      if (wr_rx_coalesce) rx_coalesce_q <= {8'b0, i_wr_data[23:0]};
-      if (wr_tx_coalesce) tx_coalesce_q <= {8'b0, i_wr_data[23:0]};
-      if (wr_tick) tick_q <= i_wr_data;
+      for (int lane = 0; lane < 3; lane++) begin
+        if (wr_rx_coalesce && i_wr_strb[lane]) rx_coalesce_q[8*lane+:8] <= i_wr_data[8*lane+:8];
+        if (wr_tx_coalesce && i_wr_strb[lane]) tx_coalesce_q[8*lane+:8] <= i_wr_data[8*lane+:8];
+      end
+      for (int lane = 0; lane < 4; lane++) begin
+        if (wr_tick && i_wr_strb[lane]) tick_q[8*lane+:8] <= i_wr_data[8*lane+:8];
+      end
     end
   end
 

@@ -36,7 +36,7 @@ async def register_transactions(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
-    writes: list[tuple[int, int, int]] = []
+    writes: list[tuple[int, int, int, int]] = []
     rng = random.Random(814)
 
     async def registers() -> None:
@@ -45,11 +45,21 @@ async def register_transactions(dut: Any) -> None:
             if not int(dut.i_rst.value):
                 if int(dut.o_wr_en.value):
                     writes.append(
-                        (32, int(dut.o_wr_offset.value), int(dut.o_wr_data.value))
+                        (
+                            32,
+                            int(dut.o_wr_offset.value),
+                            int(dut.o_wr_data.value),
+                            int(dut.o_wr_strb.value),
+                        )
                     )
                 if int(dut.o_wr64_en.value):
                     writes.append(
-                        (64, int(dut.o_wr_offset.value), int(dut.o_wr64_data.value))
+                        (
+                            64,
+                            int(dut.o_wr_offset.value),
+                            int(dut.o_wr64_data.value),
+                            255,
+                        )
                     )
             await Timer(1, unit="ps")
             offset = int(dut.o_rd_offset.value)
@@ -66,7 +76,7 @@ async def register_transactions(dut: Any) -> None:
         data = rng.getrandbits(64)
         expected = []
         if addr in (0x70, 0x78) and strb == 255:
-            expected = [(64, addr, data)]
+            expected = [(64, addr, data, 255)]
         elif addr & ~7 not in (0x70, 0x78) and strb:
             hi = bool(strb & 0xF0)
             expected = [
@@ -74,6 +84,7 @@ async def register_transactions(dut: Any) -> None:
                     32,
                     (addr & ~7) | (4 if hi else 0),
                     (data >> (32 if hi else 0)) & 0xFFFFFFFF,
+                    (strb >> (4 if hi else 0)) & 0xF,
                 )
             ]
         writes.clear()

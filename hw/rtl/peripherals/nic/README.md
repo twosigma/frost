@@ -548,10 +548,11 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   for more buffering; do not set it so low that
   the link pauses at idle.
 
-Use 32-bit loads and stores for the 32-bit register bank. A write updates a
-complete selected word. A byte or halfword store is replicated over the
-whole register, so a byte store of 1 to CTRL sets RESET. A 64-bit store
-writes only the upper register of its dword. A 64-bit load returns an
+Use 32-bit loads for individual registers. Byte and halfword stores
+select which bytes to update or act on. A byte store of 1 to CTRL + 1
+sets RESET. Limits and thresholds apply their usual range checks to the
+merged value. A 64-bit store writes only the upper register of its dword.
+A 64-bit load returns an
 aligned register pair; read each counter
 whole with one 64-bit load. The two extended ring-base registers are the
 exception: `axil_reg_bridge` admits only one aligned, full-strobe `sd`, passed
