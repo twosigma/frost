@@ -294,6 +294,18 @@ while the 128- and 512-bit entries remain CLI targets, and
 `tests/test_vector_reference.py` checks the program at all three vector lengths
 on both Spike and Sail.
 
+Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
+Each known discrepancy has its own expected failure. Cocotb reports
+“errored as expected” only for the recorded outcome. A timeout, a different
+response or an unexpected pass fails the test.
+
+| Target | Expected failure |
+| --- | --- |
+| `cpu_top_writethrough` | A store through an Sv39 NC or IO mapping of low BRAM retires before SLVERR. The next fence completes without a fatal error. |
+| `cpu_top_writethrough` | An IO byte load at PA `0x18003` issues an aligned eight-byte Normal read at `0x18000`. |
+| `platform_asic_bram` (CLI only) | With the ASIC parameters and SRAM macros, the load at `0x1fff8` succeeds. The PMA permits the next load at `0x20000`, but the SoC returns DECERR. |
+| `platform_no_cached_tier` (CLI only) | At `0x80000000`, a scalar load returns zero and a single-element vector load takes a load access fault. |
+
 The Zicbom programs and cluster benches run the following cases.
 
 | Registry entry | Checks |

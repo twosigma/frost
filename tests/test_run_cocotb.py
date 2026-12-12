@@ -292,6 +292,35 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("_async", "independent", (("FROST_CPU_PERIOD_PS", "7000"),)),
         )
     },
+    "platform_asic_bram": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_memory_regions",
+        hdl_toplevel_module="platform_top",
+        description="Low BRAM boundary loads with the ASIC platform defaults",
+        include_in_pytest=False,
+        extra_env=(("COCOTB_TEST_FILTER", "asic_bram_boundary$"),),
+        verilator_extra_args=(
+            # The ASIC defines exclude sc_check_armed, used by a Verilator-only check.
+            "-UVERILATOR",
+            "+define+SYNTHESIS",
+            "+define+FROST_SRAM_MACROS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GL2_CACHE_BYTES=262144",
+        ),
+    ),
+    "platform_no_cached_tier": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_memory_regions",
+        hdl_toplevel_module="platform_top",
+        description="Scalar and vector DDR loads without the cached tier",
+        include_in_pytest=False,
+        extra_env=(("COCOTB_TEST_FILTER", "ddr_without_cached_tier$"),),
+        verilator_extra_args=(
+            "-GENABLE_CACHED_TIER=0",
+            "-GMISALIGNED_HW=0",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GVECTOR=1",
+        ),
+    ),
     **{
         f"platform_dma_reset{suffix}": CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_platform_dma_reset",
@@ -6576,7 +6605,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_writethrough"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Normal read caching, narrow write-through stores, fences, reset and precise atomic errors",
+        description="Normal read caching, write-through stores, fences, reset, precise atomic errors and Svpbmt BRAM accesses",
         verilator_extra_args=(
             "-GCACHE_NORMAL_MEMORY=1",
             "-GSIM_FAST_MAINT=1",
