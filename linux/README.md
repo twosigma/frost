@@ -329,12 +329,15 @@ events are exposed only through `riscv,raw-event-to-mhpmcounters`. Three raw
 translation selectors share those counters: 16 counts page-walker busy
 cycles on counter 8, 17 counts SFENCE.VMA and SINVAL.VMA TLB invalidates on counter 7, and
 18 counts CSR-requested translation-state flushes (any `satp` access, or an `mstatus`
-write that changes MPRV, or MPP while MPRV is set) on counter 4. Walker busy
-cycles divided by the sum of L1 ITLB misses and DMMU walk requests give walker
-busy cycles per request to the second-level TLB and walker, including
-second-level TLB hits in the denominator (and excluding DTLB misses answered by
-the S1 cache). CSR-requested
-flushes can preserve ASID-tagged TLB entries. Three raw
+write that changes MPRV, or MPP while MPRV is set) on counter 4. The sum of
+L1 ITLB misses and DMMU walk requests (selectors 5 and 6) counts instruction
+and scalar data requests to the second-level TLB and walker, including
+second-level TLB hits and excluding DTLB misses answered by the S1 cache.
+Dividing walker busy cycles (selector 16) by that sum gives busy cycles per
+request when only those requesters use the walker. Vector and
+misaligned-access assist walks also add busy cycles, so the numerator can
+be positive with a zero denominator. CSR-requested flushes can preserve
+ASID-tagged TLB entries. Three raw
 cache refill selectors follow: 19 counts L1I refills (lines the L1I requests
 from the L2, including the fetch provider's next-line prefetches) on counter
 3, 20 counts L2 demand misses (lines the coherence home reads from memory for
