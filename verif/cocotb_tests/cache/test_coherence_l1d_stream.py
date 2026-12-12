@@ -14,10 +14,11 @@
 
 """Hold coherent channels independently while speculative reads share the cache."""
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import cocotb
 
+from cocotb_tests.cache.l1d_grant_watch import GrantPolicyError, GrantWatch
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.test_coherence_l1d import Private, put_ack
@@ -4197,3 +4198,207 @@ async def lr_attached_prefetch_keeps_read_debt_and_store_turn(dut: Any) -> None:
     await b.complete(pf_idx)
     await b.checked()
     assert not b.get("o_fatal")
+
+
+_GRANT_ENDPOINTS = len(getattr(getattr(cocotb, "top", None), "o_d_valid", ()))
+
+
+class Insertion(NamedTuple):
+    """Replacement inputs at the accepted GrantOp or TwinOp array update."""
+
+    cycle: int
+    way: int
+    victim: int | None
+    nru: int
+    clear: int
+    touch: int
+    promote: int
+
+
+class GrantBench(AttachedMemory):
+    """Let the test schedule G, R, W and WA while C and U keep moving."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start a fresh home, CPU scoreboard and replacement history."""
+        super().__init__(dut)
+        self.watch = GrantWatch(dut, self.tick)
+        self.stride = 32 << len(dut.array.set_q)
+        self.hold_wa = False
+        self.insertions: dict[int, Insertion] = {}
+        self.rows: dict[tuple[int, int], int] = {}
+        self.pops: list[tuple[int, int]] = []
+        self.combines = 0
+
+    async def reset(self) -> None:
+        """Wait for tag initialization, then accept all independent channels."""
+        await super().reset()
+        await self.watch.until(lambda: bool(self.get("array_ready")), 8192)
+        await self.set(i_c_ready=(1 << self.endpoints) - 1, i_read_ready=1, i_w_ready=1)
+
+    async def wait(self, name: str, value: int = 1) -> None:
+        """Include pre-edge history for single-signal setup timeouts too."""
+        await self.watch.until(lambda: self.get(name) == value)
+
+    async def tick(self, count: int = 1) -> None:
+        """Release each completed request and acknowledge only transferred puts."""
+        w = self.watch
+        for _ in range(count):
+            if not self.get("i_rst"):
+                ack = not self.hold_wa and len(w.acks) < len(w.puts)
+                await self.set(
+                    i_wa_valid=int(ack),
+                    i_wa=put_ack(self, w.puts[len(w.acks)], False) if ack else 0,
+                    i_u_valid=int(bool(w.to_release)),
+                    i_u=w.to_release[0] if w.to_release else 0,
+                )
+                w.sample()
+                assert not self.get("prefetch_accept")
+                if self.get("o_w_valid") and self.get("i_w_ready"):
+                    _, _, _, address, data, _ = w.puts[-1]
+                    assert data == self.image(address, 32), (
+                        f"Wrong PutM at {address:#x}"
+                    )
+                    self.write(address, data, 0xFFFFFFFF, home=True)
+                if self.get("array_update_phase") and self.get("update_ready"):
+                    self._insert()
+                if self.get("store_pop"):
+                    self.pops.append((w.cycle, self.get("pending_addr_q")))
+                self.combines += self.get("store_combined")
+            await super().tick()
+
+    def _insert(self) -> None:
+        """Check the selected victim and image before a checking read can refill."""
+        g = self.get
+        array = self.dut.array
+        assert g("operation_q") in (2, 9) and not g("array_hit")
+        address, way = g("update_addr_q"), g("way_q")
+        assert g("array_way") == way and g("image_q") == self.image(address, 32)
+        key = address % self.stride, way
+        victim = self.rows.get(key)
+        assert bool(g("array_state")) == (victim is not None)
+        if victim is not None:
+            assert g("array_addr") == victim
+        self.rows[key] = address
+        assert not int(array.exclude_q.value)
+        assert int(array.insert_lfsr_q.value) & 127
+        self.insertions[address] = Insertion(
+            self.watch.cycle,
+            way,
+            victim,
+            int(array.select_nru.value),
+            int(array.nru_clear_q.value),
+            g("grant_touch_q"),
+            int(array.insert_promote.value),
+        )
+
+    async def miss(
+        self, address: int, *, slot: int = 0, byte: int | None = None
+    ) -> int:
+        """Start an ordinary miss or a partial store and return its D index."""
+        index = len(self.requests)
+        if byte is None:
+            await self.issue(slot, address)
+        else:
+            await self.store(address, byte, 1)
+        await self.watch.until(lambda: len(self.requests) > index)
+        _, request = self.requests[index]
+        assert request[0] == int(byte is not None) and request[2] == address
+        return index
+
+    async def fill(self, address: int, byte: int | None = None) -> None:
+        """Install one independent cold sector and wait for its release."""
+        index = await self.miss(address, byte=byte)
+        await self.send_grant(index)
+        await self.watch.until(lambda: address in self.watch.releases)
+        assert not self.insertions[address].promote
+
+    async def hit(self, address: int) -> None:
+        """Check a resident word without supplying a refill."""
+        count = len(self.requests)
+        await self.issue(7, address)
+        await self.watch.until(lambda: 7 not in self.expected)
+        assert len(self.requests) == count
+
+    async def readback(self, *addresses: int) -> None:
+        """Check every word of each installed sector, then watch for duplicates."""
+        for address in addresses:
+            for offset in range(0, 32, 8):
+                await self.hit(address + offset)
+        await self.tick(32)
+        self.watch.drained()
+
+    async def prime(self, base: int, *, dirty: bool = False, recent: int = 0) -> None:
+        """Fill ways in order, then hit just the requested ways."""
+        for way in range(4):
+            address = base + way * 4096
+            await self.fill(address, 0x39 if dirty and way == 0 else None)
+            assert self.insertions[address].way == way
+        for way in range(4):
+            if recent >> way & 1:
+                await self.hit(base + way * 4096)
+        await self.tick(4)
+
+    async def finish(self) -> None:
+        """Drain every channel and catch late or duplicate responses."""
+        await self.set(i_w_ready=1, i_r_ready=1)
+        self.hold_wa = False
+        await self.watch.until(
+            lambda: (
+                not (
+                    self.expected
+                    or self.get("live")
+                    or self.get("wb_live")
+                    or self.get("o_pending_store")
+                    or self.get("phase_q")
+                )
+            ),
+            512,
+        )
+        await self.tick(32)
+        self.watch.drained()
+        assert len(self.requests) == len(self.watch.grants)
+        assert not self.get("rd_valid_q") and not self.get("rd_wait_q")
+
+
+@cocotb.xfail(
+    raises=GrantPolicyError,
+    reason="A G on the reply edge is visible before the registered demand hold.",
+)
+@cocotb.test(skip=_GRANT_ENDPOINTS != 2)
+async def load_g_on_probe_reply_store_waiting(dut: Any) -> None:
+    """Compare the first eligible Idle turn for two consecutive arrival times."""
+    store, load = 0x80000000, 0x80000040
+    for early in (True, False):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        head = await b.miss(store, byte=0x3C)
+        demand = await b.miss(load)
+        assert [ep for ep, _ in b.requests] == [0, 1]
+        await b.probe(0x80000300)
+        await b.send_grant(head)
+        if early:
+            await b.send_grant(demand)
+        assert b.get("o_r_valid")
+        await b.set(i_r_ready=1)
+        reply = w.cycle + 1
+        if early:
+            await b.tick()
+        else:
+            await b.send_grant(demand)
+        assert w.replies == [reply] and w.grants[-1] == (reply - int(early), load)
+        assert not w.turns and not b.get("wb_live")
+        await w.until(lambda: len(w.turns) == 2)
+        first = w.turns[0]
+        assert first.cycle == reply + 1 and first.pending == 3 and first.head == 1
+        assert first.reserved and first.free and not first.store_turn
+        order = [t.ep for t in w.turns]
+        dut._log.info("G1 at %d, R at %d, order %s", w.grants[-1][0], reply, order)
+        await b.finish()
+        assert b.installed == 1
+        await b.readback(store)
+        if order != [1, 0]:
+            assert (
+                not early and order == [0, 1] and not first.hold and not first.read_wait
+            )
+            raise GrantPolicyError("Endpoint zero preceded the coincident demand grant")
