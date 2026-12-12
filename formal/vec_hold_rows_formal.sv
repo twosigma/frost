@@ -111,7 +111,6 @@ module vec_hold_rows_formal #(
       size_c[i] = (s_valid[i] && s_ak[i]) ? size_q[i] : size_in[i];
     end
   wire [PA-1:0] upd_addr = addr_in[upd_idx];
-  wire [1:0] upd_size = size_in[upd_idx];
 
   // NC/IO classification arrives with the address, just as in both scalar queues.
   (* anyconst *) logic [D-1:0] mmio_c;
@@ -327,7 +326,6 @@ module vec_hold_rows_formal #(
       .i_upd_valid(!DIRECT_ADDR && upd_en),
       .i_upd_idx(upd_idx),
       .i_upd_addr(XLEN'(upd_addr)),
-      .i_upd_size(upd_size),
       .i_addr_flat(addr_flat),
       .i_size_flat(size_flat),
       .i_addr_valid(s_ak & s_valid),
