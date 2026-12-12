@@ -225,10 +225,10 @@ The memory error unit counts the DDR controller's corrected and uncorrectable
 ECC errors and the error responses DDR returns to the cache hierarchy's AXI
 bridge. It keeps the physical address of the latest ECC report of each kind
 and the response code and AXI id of the latest error response, and interrupts
-for the kinds `IRQ_EN` enables. The unit records an AXI error when it accepts
-the DDR response. A failed fill leaves the line out of the cache and a
-waiting demand load takes a load access fault. A failed dirty writeback
-stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
+for the kinds `IRQ_EN` enables. The unit records an AXI error when the bridge
+accepts the DDR error response. A failed fill leaves the line out of the
+cache and a waiting demand load takes a load access fault. A failed dirty
+writeback stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
 controller's ECC status and waits 262,144 CPU clocks between polls. With
 no ECC reader, `CAPS` bit 0 reads zero and only AXI error responses count.
 

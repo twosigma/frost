@@ -566,7 +566,7 @@ replace newer L0 store data. Each invalidation source has its own port:
 
 | Source | Granule | When |
 |--------|---------|------|
-| Direct SQ write or plain write-buffer drain | Dword | At the port launch, suppress the same-cycle hit. The update or clear follows a cycle later with `L0_STORE_DEFER`. |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores update the enabled bytes on a hit and can allocate with a full-dword write. Stores without write-through permission clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
 | AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |

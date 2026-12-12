@@ -210,9 +210,9 @@ instructions. `TestConfig` in
 Most applications and the architecture-test, riscv-tests and torture
 runners use `cocotb_tests/test_real_program.py`. It normally boots the
 program `COCOTB_NUM_RUNS` times with a reset between runs and checks the
-UART for the success or failure marker. The fatal-stop interrupt test boots
-once per interrupt case. SYSRESET and OpenSBI reboot tests use dedicated
-benches.
+UART for the success or failure marker. The `fatal_stop_irq` and
+`fatal_stop_irq_with_engine` tests each boot once per interrupt case.
+SYSRESET and OpenSBI reboot tests use dedicated benches.
 
 With the default shared clock, the run loop, divided-clock generator and
 UART monitor wake on edges of the same clock. With `FROST_CPU_PERIOD_PS`
