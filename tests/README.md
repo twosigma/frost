@@ -705,6 +705,15 @@ The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+`store_wbuf` checks merging, byte ordering and load forwarding while two
+drains can await delayed completions. Its two merge-rate benchmarks keep
+next-cycle acknowledgements for comparable drain counts.
+`tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
+writes and probe-cycle launches. It checks load forwarding and retries
+with stale probe data, then holds a drain response across fences, atomics,
+Zicbom, CBO.ZERO and MMIO stores.
+`cpu_top_writethrough` checks device-read acceptance at the router.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
@@ -3268,15 +3277,20 @@ only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
 360-minute cap. Larger groups split into separate shards; the depth-20
 store-buffer task runs alone. Single-task jobs follow the same cap.
-Every formal job passes `--memory-records` so each task that
-passes appends its sampled peak memory to a JSON-lines file, uploaded as the
-`formal-memory-<job index>` artifact;
+Every formal job passes `--memory-records` to write a JSON line with the peak
+memory for each passed task. CI uploads the file as the
+`formal-memory-<job index>` artifact. The scheduler tracks each task's maximum
+concurrency (`max_overlap`) at slot claims and releases, counting failed and
+timed-out tasks while they hold slots.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
 plain sample can raise that value. Use `--accept-sampled` for tasks that
-have only plain samples. Use `--accept-overlapped` to include jobs in which
-tasks overlapped and `--allow-lower` to permit lowering a recorded value.
+have only plain samples. A record with `max_overlap` above 1 excludes the
+whole file by default. `--accept-overlapped` makes every record in that file
+eligible, including later solo tasks and exact records. A later solo task's
+lifetime bound can inherit the combined peak of earlier overlapping tasks.
+Use `--allow-lower` to permit lowering a recorded value.
 Recorded peaks let the scheduler run tasks in parallel. The
 [formal guide](../formal/README.md) gives the method and its measured error.
 `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has
@@ -3932,8 +3946,9 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 436 benches, with 225 in A, 193 in B, 14 in C and two each
-in D and E. C contains the six `cpu_top_*` cases, the four
+The five jobs run 437 benches, with 227 in A, 193 in B, 13 in C and two each
+in D and E. A includes `cpu_top_writethrough` to keep the expanded coverage
+run within budget. C contains the other five `cpu_top_*` cases, the four
 `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
 benches. The shard checks require each unit bench to appear once.
@@ -3942,9 +3957,11 @@ benches. The shard checks require each unit bench to appear once.
 and each test's largest elapsed time across the three runs, rounded up to
 seconds. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
-allowance covers the split-engine crypto handoff cases. Each job also receives
-ten minutes for setup and coverage uploads, more than the observed overhead in
-any of the six jobs. The new `fetch_parcel_queue` bench has an initial
+allowance covers the split-engine crypto handoff cases and clean coverage
+runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
+Each job also receives ten minutes for setup and coverage uploads, more
+than the observed overhead in any of the six jobs. The new
+`fetch_parcel_queue` bench has an initial
 allowance of 60 seconds, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional

@@ -1,0 +1,5 @@
+{
+  "local-write-buffer-drain-timing": {
+    "description": "Complete single-task runner and container wall times on a shared host in the pinned frost image, starting 2026-12-11. The load queue ran at a95dd9f4b and the write buffer used the same base with variable in-order drain completion timing. The depth-20 run used ABC dc2 and bmc3 with CaDiCaL. No reused results. At most two concurrent verification tasks in this run."
+  }
+}
