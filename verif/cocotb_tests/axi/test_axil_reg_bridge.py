@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""AXI4-Lite register mapping, channel skew, response stalls and reset."""
+"""AXI4-Lite register mapping, channel skew, read progress, stalls and reset."""
 
 from typing import Any
 
@@ -153,3 +153,55 @@ async def register_transactions(dut: Any) -> None:
             assert not int(dut.o_axil_rvalid.value)
         await master.write(0x24, 0x1122334455667788, 240)
     monitor.cancel()
+
+
+class _ReadStarvationError(AssertionError):
+    """A continuously offered AR lost every arbitration to writes."""
+
+
+@cocotb.test(expect_error=_ReadStarvationError)
+async def continuous_writes_starve_read(dut: Any) -> None:
+    """Require AR progress within 4096 cycles with both response channels ready."""
+    AxilMaster(dut).idle()
+    dut.i_rst.value = 1
+    dut.i_rd_pair.value = 0x1234
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    dut.i_axil_awvalid.value = dut.i_axil_wvalid.value = 1
+    dut.i_axil_awaddr.value = 0x20
+    dut.i_axil_wstrb.value = 15
+    dut.i_axil_arvalid.value = 1
+    dut.i_axil_araddr.value = 0x28
+    dut.i_axil_bready.value = dut.i_axil_rready.value = 1
+
+    # Offer identical writes back to back. End each channel only on its
+    # last handshake, then allow the still-pending read to finish.
+    writes = 1024
+    bound = 4 * writes
+    aw = w = b = r = 0
+    ar_cycle = 0
+    for cycle in range(1, bound + 1 + 8):
+        await RisingEdge(dut.i_clk)
+        if int(dut.i_axil_awvalid.value) and int(dut.o_axil_awready.value):
+            aw += 1
+            if aw == writes:
+                dut.i_axil_awvalid.value = 0
+        if int(dut.i_axil_wvalid.value) and int(dut.o_axil_wready.value):
+            w += 1
+            if w == writes:
+                dut.i_axil_wvalid.value = 0
+        b += int(dut.o_axil_bvalid.value)
+        if int(dut.i_axil_arvalid.value) and int(dut.o_axil_arready.value):
+            ar_cycle = cycle
+            dut.i_axil_arvalid.value = 0
+        if int(dut.o_axil_rvalid.value):
+            assert ar_cycle and int(dut.o_axil_rdata.value) == 0x1234
+            r += 1
+            dut._log.info("AR cycle=%d R cycle=%d", ar_cycle, cycle)
+        if cycle == bound:
+            dut._log.info(f"cycle={cycle} AW={aw} W={w} B={b} AR={int(bool(ar_cycle))}")
+    assert aw == w == b == writes and r == 1
+    if ar_cycle > bound:
+        raise _ReadStarvationError(f"AR waited {ar_cycle - 1} cycles across {b} writes")

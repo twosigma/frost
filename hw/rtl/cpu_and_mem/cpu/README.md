@@ -902,11 +902,12 @@ one and waits for both responses. A load response error gives a load access
 fault whose trap value is the first byte of the lowest failed part: the
 original virtual address when the lower part failed, otherwise the upper
 part's first byte. A store response error and a hart stop are terminal at
-once, with no further request. A failed store response records the failing
-sector's physical base address using the response identity. A hart stop also
-makes an idle engine busy until reset. The registered dispatch hold samples
-the stop on the same edge as the engine, so neither dispatch slot allocates
-in that terminal state.
+once, with no further request. A failed write sets `o_fatal_error` and records
+the failing sector's physical base from the response identity until reset,
+even if the hart stops on the same edge. A hart stop alone leaves the flag
+clear and makes even an idle engine busy until reset. The registered dispatch
+hold samples the stop on the same edge as the engine, so neither dispatch
+slot allocates in that terminal state.
 `hw/rtl/lib/line_align.sv` moves the access between register order and the two
 sectors.
 

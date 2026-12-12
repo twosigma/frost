@@ -149,6 +149,7 @@
     "coherent_stream_order_probe_launch": 19,
     "commit_actions": 15,
     "cpu_axi_master": 15,
+    "cpu_debug_slice_cross_page": 45,
     "cpu_memory_fabric": 18,
     "cpu_memory_fabric_line": 19,
     "cpu_top_boundary": 521,
@@ -281,6 +282,7 @@
     "nic_dma_front": 15,
     "nic_engine": 24,
     "nic_irq": 14,
+    "nic_mac_cdc": 60,
     "nic_mac_gmii": 39,
     "nic_pause_10g": 48,
     "nic_pause_gmii": 94,
@@ -650,7 +652,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9558,
+    "Unit Tests A": 9626,
     "Unit Tests B": 9648,
     "Unit Tests C": 9613,
     "Unit Tests D": 4710,
@@ -1246,6 +1248,10 @@
       "source": "assumed"
     },
     "nic_mac_1g": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_mac_cdc": {
       "bytes": 1500000000,
       "source": "assumed"
     },

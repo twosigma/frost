@@ -1664,6 +1664,7 @@ package riscv_pkg;
   // Fits MEM_SIZE_BYTES >= 96 KiB and uses fixed physical address bits.
   localparam bit [31:0] DebugSliceBase = `FROST_CPU_DEBUG_BASE;
   localparam int unsigned DebugSliceBytes = 1024;
+  localparam bit [XLEN-1:0] DebugSliceLast = XLEN'(DebugSliceBase) + XLEN'(DebugSliceBytes) - 1'b1;
   localparam bit [31:0] DebugParkAddr = DebugSliceBase + 32'h00;
   localparam bit [31:0] DebugAbstractAddr = DebugSliceBase + 32'h08;
   localparam bit [31:0] DebugProgbufAddr = DebugSliceBase + 32'h14;
@@ -1758,11 +1759,13 @@ package riscv_pkg;
   localparam logic [19:0] ImsicLastPage  = 20'h4_81FF;
 
   // Eligible private Normal memory for the optional read-cache/write-through
-  // profile. Debug data bypasses L0 to observe transport updates immediately.
+  // profile. Both pages of a straddling debug slice must bypass L0 so that
+  // data reads observe transport updates immediately. The last byte is inclusive.
   function automatic logic pma_writethrough_ok(input logic [XLEN-1:0] addr);
     pma_writethrough_ok = PmaUncachedBytes != 0 &&
         ((addr - PmaUncachedBase) < PmaUncachedBytes) &&
-        ((addr >> 12) != (XLEN'(DebugSliceBase) >> 12));
+        ((addr >> 12) != (XLEN'(DebugSliceBase) >> 12)) &&
+        ((addr >> 12) != (DebugSliceLast >> 12));
   endfunction
 
   // Cached DDR, the same for fetch and data.

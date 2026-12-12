@@ -88,6 +88,44 @@ def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
 
 
 @cocotb.test()
+async def debug_slice_last_byte_is_precise(dut: Any) -> None:
+    """Check a precise store fault at the last debug byte and a fill on the next page."""
+    s = System(dut)
+    pkg = cocotb.packages.riscv_pkg
+    last = int(pkg.DebugSliceBase.value) + int(pkg.DebugSliceBytes.value) - 1
+    next_page = (last & ~0xFFF) + 0x1000
+    # Split the address between LUI x4 and the signed 12-bit load/store offset.
+    upper = (last + 0x800) & ~0xFFF
+    offset = last - upper
+    body = [
+        next_page | 0x237,
+        load(6, 4, 3, 4),
+        upper | 0x237,
+        load(5, 4, offset, 4),
+        store(5, 4, offset, 0),
+    ]
+    fault_pc = trap_program(s, body) + 4 * (len(body) - 1)
+    s.memory[last] = 0xA5
+    s.error_writes.add(last)
+    await s.reset()
+    assert await s.until_write(0x40000020) == last
+    values = {addr: value for _, addr, value in s.effects}
+    assert values[last] == 0xA5
+    assert values[0x40000010] == 7 and values[0x40000018] == fault_pc
+    assert 0x40000008 not in values
+    assert not int(dut.o_fatal_error.value)
+    assert any(
+        (kind, addr, size, cache) == ("read", next_page, 3, 14)
+        for _, kind, addr, size, cache, _ in s.transactions
+    )
+    assert [
+        (kind, size, cache)
+        for _, kind, addr, size, cache, _ in s.transactions
+        if addr == last
+    ] == [("read", 0, 2), ("write", 0, 2)]
+
+
+@cocotb.test()
 async def device_read_waits_for_buffered_store(dut: Any) -> None:
     """Check that a parked MMIO load leaves the device untouched until drain."""
     s = System(dut)

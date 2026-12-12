@@ -100,6 +100,38 @@ class Bench:
         await self.step(rst=0)
 
 
+async def debug_byte_requests(dut: Any) -> tuple[int, int, int]:
+    """Check both byte lanes and return the second page's request attributes."""
+    b = Bench(dut)
+    await b.reset()
+    dut._log.info("debug base=%#x", int(cocotb.packages.riscv_pkg.DebugSliceBase.value))
+
+    async def read(addr: int) -> tuple[int, int, int]:
+        s = await b.step(read_enable=1, read_addr=addr, read_size=0, read_device=0)
+        assert s["read_ready"]
+        s = await b.step(read_enable=0, req_ready=1)
+        assert s["req_valid"] and not s["req_write"]
+        issued, size, cache = s["req_addr"], s["req_size"], s["req_cache"]
+        dut._log.info(
+            f"byte {addr:#x} -> addr={issued:#x} size={size} cache={cache:04b}"
+        )
+        await b.step(req_ready=0, resp_valid=1, resp_rdata=0xA5 << (8 * (addr & 63)))
+        s = await b.step(resp_valid=0, read_resp_ready=1)
+        assert s["read_valid"] and s["read_status"] == 0
+        assert (s["read_data"] >> (8 * (addr & 7))) & 255 == 0xA5
+        assert (await b.step(read_resp_ready=0))["idle"]
+        return issued, size, cache
+
+    assert await read(0x17FFF) == (0x17FFF, 0, 2)
+    return await read(0x18003)
+
+
+@cocotb.test()
+async def strict_byte_reads_across_debug_page(dut: Any) -> None:
+    """With Normal caching off, neither page may widen a byte read."""
+    assert await debug_byte_requests(dut) == (0x18003, 0, 2)
+
+
 @cocotb.test()
 async def all_narrow_sizes_and_lanes(dut: Any) -> None:
     """Preserve each naturally aligned byte/half/word/dword transaction."""

@@ -223,7 +223,14 @@ Fences cannot pass an uncached store waiting for B. The request router drains ol
 
 `CACHE_NORMAL_MEMORY=0` is the standalone default. FROST's `platform_top` and `frost` enable it by default to avoid paying an AXI round trip for every BRAM instruction and repeated data load. It applies only to the configured Normal region named by `FROST_PMA_UNCACHED_BASE` / `..._BYTES`; it does not reclassify Device regions or route BRAM through the DDR writeback caches.
 
-With this option, data reads outside the configured debug slice's 4 KiB page fetch an aligned dword into L0. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise; an explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes; a full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Debug-page data accesses bypass this cache and remain precise.
+With this option, Normal data reads fetch an aligned dword into L0 except on
+the 4 KiB pages that contain any part of the 1 KiB debug slice. Data accesses
+on those pages bypass L0 and remain precise. Reads retain their original
+address and size. The default slice ends at `0x17fff`, so `0x18000` is
+cacheable. If `FROST_CPU_DEBUG_BASE` is `0x17fe0`, both pages from `0x17000`
+through `0x18fff` bypass L0.
+
+`L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise. An explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes. A full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data.
 
 A Normal SC that passes its reservation check updates L0 at write launch.
 SC.D can allocate a dword and SC.W merges its bytes into a matching entry.
@@ -379,6 +386,7 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
 ./scripts/frost.py cocotb cpu_top_memory_errors
 ./scripts/frost.py cocotb cpu_writethrough_adapter
+./scripts/frost.py cocotb cpu_debug_slice_cross_page
 ./scripts/frost.py cocotb load_queue_writethrough
 ./scripts/frost.py cocotb fetch_provider_direct
 ./scripts/frost.py cocotb soc_axi_slave
@@ -402,6 +410,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
+| Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | DDR alias progress | `soc_axi_slave` checks all address orders and repeated local IDs. `clusterfab_alias_two_fetch_progress` and `clusterfab_alias_redirect` check alias and fetch data through the cluster and the running hart. `memory_cdc_late_alias_core_reset` checks a cold fill during reset drain and the load after reboot |
 | DDR alias stores across reset | `memory_cdc_late_alias_core_reset` checks that a queued store updates one byte, the master discards the stale response and the rebooted hart reads the result without repeating the store |
