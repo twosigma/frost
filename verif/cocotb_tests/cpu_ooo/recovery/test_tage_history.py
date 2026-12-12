@@ -530,6 +530,155 @@ async def test_indices_advance_per_branch_packet_and_rewind_on_recovery(
     assert _write_index(dut) == (first + 1) & FTQ_MASK
 
 
+class ReusedRetiringRowError(AssertionError):
+    """Both speculative pointers and the first new owner reused the retiree's row."""
+
+
+# Expect only this precise rewind difference. A bad lookup, missing pulse,
+# history error or disagreement between the pointers must still fail the test.
+@cocotb.test(expect_error=ReusedRetiringRowError)
+@cocotb.parametrize(head=(1, FTQ_MASK), jal=(False, True), new_bank=(0, 1))
+async def test_commit_miss_reuses_retiring_row_instead_of_next(
+    dut: Any, head: int, jal: bool, new_bank: int
+) -> None:
+    """Rewind past the head and train each surviving conditional exactly once."""
+    await _setup_test(dut)
+    tag_mask = (1 << ROB_TAG_WIDTH) - 1
+    head_tag = head & tag_mask
+    reuse_tag = (head + 1) & tag_mask
+    next_row = (head + 1) & FTQ_MASK
+
+    # Retire real owners up to the desired row. Only the last is taken,
+    # leaving a 1 in each retired history to expose a missing or double push.
+    for row in range(head):
+        tag = row & tag_mask
+        taken = int(row == head - 1)
+        await _accept_branch(dut, lookup_valid=False, cf=True, pred_taken=bool(taken))
+        await _allocate(dut, tag, row)
+        older = dict(
+            valid=1,
+            tag=tag,
+            cond_branch=1,
+            cf=1,
+            taken=taken,
+            taken_cf=taken,
+            target_bits=1,
+        )
+        await _commit(dut, [older, None])
+    assert int(dut.ftq_commit_ptr.value) == head
+
+    # From here on, every conditional has a lookup and retires alone.
+    # Check even the idle edges inside the PD and allocation helpers.
+    async def watch_training() -> None:
+        while True:
+            await RisingEdge(dut.i_clk)
+            conditional = int(dut.i_commit_valid.value) & int(
+                dut.i_commit_cond_branch.value
+            )
+            await FallingEdge(dut.i_clk)
+            assert bool(dut.o_train_valid.value) == bool(conditional)
+            assert not dut.o_itt_train_valid.value
+
+    monitor = cocotb.start_soon(watch_training())
+    # Both heads resolve to PC[3:2] = 0b10. The JAL predicted PC[2] high,
+    # while the conditional predicted fall-through.
+    idx = await _accept_branch(
+        dut, lookup=LOOKUP_B, hist=1, jal=jal, cf=True, pred_taken=jal
+    )
+    assert idx == head
+    await _allocate(dut, head_tag, idx, cond=not jal, jal=jal)
+    younger = await _accept_branch(
+        dut,
+        lookup=LOOKUP_A,
+        bank=1,
+        hist=_push(1, 3) if jal else 1,
+        cf=True,
+        pred_taken=True,
+    )
+    assert younger == next_row
+    await _allocate(dut, reuse_tag, younger)
+
+    # The registered commit coincides with mispredict_recovery_pending.
+    # This asserts i_flush_full in tage_history even though flush_all is low.
+    miss = dict(
+        valid=1,
+        tag=head_tag,
+        cf=1,
+        jal=int(jal),
+        cond_branch=int(not jal),
+        taken=1,
+        taken_cf=1,
+        mispredicted=1,
+        target_bits=2,
+    )
+    dut.i_flush_full.value = 1
+    await _commit(dut, [miss, None])
+    dut.i_flush_full.value = 0
+    commit = int(dut.ftq_commit_ptr.value)
+    write = int(dut.ftq_write_ptr.value)
+    dispatch = int(dut.ftq_dispatch_ptr.value)
+    assert commit == next_row
+    if not jal:
+        train = _train(dut)
+        assert train["mispredicted"] and train["taken"]
+        assert train["bank"] == 0 and train["alt_taken"]
+        assert int(dut.o_train_lookup.value) == pack_struct(
+            TAGE_LOOKUP_FIELDS, LOOKUP_B
+        )
+
+    # The registered redirect selects retired history on the following cycle.
+    dut.i_hist_restore_arm.value = 1 << ARM_RECOVERY
+    dut.i_fetch_pc_path_bits.value = 2
+    await _settle()
+    direction = 0b10 if jal else 0b11
+    assert _lookup_hist(dut) == _push(1, 2)
+    assert int(dut.o_lookup_dir_hist.value) == direction
+    assert int(dut.o_lookup_dir_fold.value) == _fold_dir_tables(direction)
+    await _step(dut)
+    dut.i_hist_restore_arm.value = 0
+    await _settle()
+
+    # Recycle the discarded ROB tag. Bank 1 models a lookup of the same word
+    # with different history. Only the bank and lookup reach this module.
+    fresh = dict(LOOKUP_A, index1=0x12, index2=0x34, tag1=0x56, tag2=0x78)
+    first = await _accept_branch(
+        dut,
+        lookup=fresh,
+        bank=new_bank,
+        hist=_lookup_hist(dut),
+        cf=True,
+        pred_taken=True,
+    )
+    assert dut.pd_entry_pending.value and int(dut.ftq_write_ptr.value) == first
+    await _allocate(dut, reuse_tag, first)
+    live = dict(valid=1, tag=reuse_tag, cf=1, cond_branch=1, taken=1, taken_cf=1)
+    _drive_commit(dut, [live, None])
+    await _settle()
+    trained_row = int(dut.train_read_idx.value)
+    await _step(dut)
+    _clear_commit(dut)
+    await _settle()
+    train = _train(dut)
+    assert train["taken"] and not train["mispredicted"]
+    assert train["bank"] == new_bank and not train["alt_taken"]
+    assert int(dut.o_train_lookup.value) == pack_struct(TAGE_LOOKUP_FIELDS, fresh)
+    assert int(dut.ftq_commit_ptr.value) == (trained_row + 1) & FTQ_MASK
+    await _step(dut)
+    await _settle()
+    monitor.cancel()
+
+    # Defer the position check until both training identities have been tested.
+    dut._log.info(
+        "commit/write/dispatch=%s first PD/train=%s",
+        (commit, write, dispatch),
+        (first, trained_row),
+    )
+    positions = (write, dispatch, first, trained_row)
+    if positions == (head,) * 4:
+        raise ReusedRetiringRowError(f"reused row {head}, expected {next_row}")
+    assert positions == (next_row,) * 4
+
+
 @cocotb.test()
 async def test_retired_branch_trains_from_its_saved_lookup(dut: Any) -> None:
     """Commit trains with the saved lookup, bank, alternate, and outcome."""
