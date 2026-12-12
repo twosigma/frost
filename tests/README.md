@@ -1025,11 +1025,15 @@ writes out of RAM. Cached accesses use 64-byte line fills for 32-byte sectors.
 
 The following traces show cycles counted from the start of each reset.
 The bench checks the events and data independently of the cycle numbers.
+For an accepted Normal SC, the readback must use the entry allocated by
+SC.D or updated by SC.W. At `0x30000` the only AXI reads are LR.D at cycle
+50 or the priming LD and LR.W at cycles 45 and 80. A rejected write
+invalidates that dword before the fault handler can read it.
 
 | Instruction and failing response | Observed trace | Expected result |
 | --- | --- | --- |
-| Normal SC.D at `0x30000` | B at 127, cause 7 at 133, handler LD hits L0 at 159 and reads `0x99` | Read unchanged RAM value `0x1122334400000055` |
-| SC.W on the primed dword | B at 155, cause 7 at 161, handler LD hits L0 at 189 and reads `0x1122334400000099` | Read the same unchanged dword |
+| Normal SC.D at `0x30000` | B at 127, cause 7 at 133, no handler L0 hit, final read request at 165 | Read unchanged RAM value `0x1122334400000055` |
+| SC.W on the primed dword | B at 155, cause 7 at 161, no handler L0 hit, final read request at 195 | Read the same unchanged dword |
 | `vlseg2e32ff.v` at `0x80000038`, segment 1, field 0 | First two sector replies at 152 and 179, R at 219, retire at 232 | Retire with `vl=1`, both fields of segment 1 unchanged |
 | Same load, segment 0, field 0 | R at 129, trap at 143 | Cause 5 at `0x80000038` with `vstart=0` |
 | `vlseg2e32ff.v` at `0x80000034`, segment 1, field 1 | Field 0 reply at 211, R at 244, retire at 257 | Retire with `vl=1`, keeping field 0 of segment 1 |
@@ -1053,7 +1057,7 @@ for both fault-only-first loads or `vstart=1` for the indexed load.
 Both indexed stores preserve the completed first segment.
 The split-store address is a `cpu_top` output. Software has no fatal-address
 CSR. The bench also checks successful transfers and an upper-sector failure.
-Only the rejected SC readback and lower split-store address cases use
+Only the lower split-store address cases use
 cocotb `expect_error`. An unexpected pass, a timeout or a different mismatch
 fails the test.
 

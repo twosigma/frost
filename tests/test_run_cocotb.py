@@ -6565,8 +6565,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.tomasulo.load_queue.test_load_queue_writethrough"
         ),
         hdl_toplevel_module="load_queue",
-        description="Normal read-cache byte updates, SQ exclusion, stale-response filtering "
-        "and simultaneous cache-hit/read completions",
+        description="Normal read-cache byte updates, SQ exclusion, rejected SC invalidation, "
+        "stale-response filtering and simultaneous cache-hit/read completions",
         verilator_extra_args=(
             "-GCACHE_NORMAL_MEMORY=1",
             "-GCACHE_UNCACHED_DATA=0",

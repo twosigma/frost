@@ -415,9 +415,12 @@ The reservation clears at the exact write-complete edge. A failed SC drops
 its SQ entry without a write. Ungranted AMO and LR candidates yield probes.
 
 An uncached SC compares the aligned doubleword of the reservation.
-With `MEM_RESPONSE_ERRORS=1`, a successful uncached SC authorizes its SQ
-write and waits for the AXI B response before reporting success or an
-access fault. A failed SC reports failure without issuing a write. At its
+With `MEM_RESPONSE_ERRORS=1`, a reservation match authorizes the SQ write.
+The SC waits for the AXI B response before reporting success or an access
+fault. When Normal caching permits an L0 update, the wrapper saves the
+physical write address at launch. The first cycle of a faulting SQ completion
+invalidates that dword on L0 port 2. An OKAY response leaves the update in
+place. A reservation mismatch reports failure without issuing a write. At
 commit, `sc_discard` makes the SQ drop that entry.
 
 The pending table is keyed by ROB tag because MEM_RS issues SCs out of order:

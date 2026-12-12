@@ -581,39 +581,46 @@ Sv39) over 2 to 8 pages.
 With `L0_STORE_DEFER` (the core sets it with Normal caching,
 `riscv_pkg::NormalLqL0StoreDefer`) the L0 writes a store one cycle after its
 launch. The launch cycle reads and compares the store's tag and registers a
-verdict: update (a full dword, or a partial store that hits), clear (a
-same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
-leaves its state unknown) or nothing (the entry holds another dword or none).
-It is formed both with and without the cycle's fill, and the fill kill
-selects between the two at its last gate. The next cycle applies the verdict
-through the store port, so every store term at an L0 LUTRAM write port or
-valid bit comes from a register, and the store's tag hit no longer selects the
-write address of every LUTRAM bank. A lookup of the store's dword misses in
-both cycles. A pending update also answers the coherence line query, and a
-cbo.zero block clear stays in the launch cycle.
+verdict. With update permission, a full-dword store can allocate and a
+partial store can update a hit. Without permission a hit clears the entry.
+A simultaneous port 2 invalidation or fill of the store's own dword can
+also force a clear when the entry's state is uncertain.
+The L0 computes both outcomes in parallel, with and without the fill.
+The fill kill selects the verdict to register. The next cycle applies the verdict through the store port, so every store
+term at an L0 LUTRAM write port or valid bit comes from a register, and the
+store's tag hit no longer selects the write address of every LUTRAM bank. A
+lookup of the store's dword misses in both cycles. A pending update also
+answers the coherence line query, and a cbo.zero block clear stays in the
+launch cycle.
 
 A memory response fills its line with the whole beat, except on a full-flush
 cycle, when the response is being drained (apart from the partial-flush case
 below), or when a store or DMA write hit the line while the load was in
 flight. The Normal response tracker remembers overlapping stores through
 the response edge, including same-cycle invalidation, so an old read cannot
-replace newer L0 store data. Each invalidation source has its own port:
+replace newer L0 store data. Head-serialized operations share port 2.
 
 | Source | Granule | When |
 |--------|---------|------|
-| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores update the enabled bytes on a hit and can allocate with a full-dword write. Stores without write-through permission clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Rejected Normal SC | Dword | On `i_sc_fault_valid`, port 2 clears the dword at the saved physical address before the trap redirects execution. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
 | AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |
 | DMA write | 32-byte line (four entries, tag-blind) | On the coherence port's invalidation edge; a same-cycle hit is suppressed |
 
-A Normal write-through store updates a matching dword using its byte enables.
 The wrapper qualifies the byte enables with the registered write-through
-permission from the SQ on direct writes and from the buffer on drains.
+PMA from the SQ on direct writes and from the buffer on drains.
+SC.W merges into a matching dword and SC.D can allocate one before B.
+An OKAY response leaves those bytes in place. SC entries never forward,
+so the SQ holds overlapping loads until the SC completes. On a precise
+write error, the wrapper sends the SC address to port 2. The trap squashes
+any younger load that read the rejected bytes
+between the SQ completion and the invalidation.
 A standalone LQ with `STORE_STRB_PMA_CHECKED=0` checks the invalidate address
 itself. A full-dword store can allocate a new entry. A partial miss leaves
 the entry invalid to avoid allocating unknown bytes. Store updates take the RAM port ahead of a simultaneous read
-fill, while AMO and DMA invalidation take priority over both.
+fill. Port 2 and DMA invalidations take priority over both.
 
 With `PREPARE_LOAD_WHILE_BUSY`, the LQ can prepare an SQ check while the
 port is busy. With Normal caching, the wrapper can allow an eligible L0
@@ -622,9 +629,11 @@ response wait. SQ disambiguation still applies. Every memory read launch,
 including a probe launch, requires a free port. A write absorbed by the
 write buffer uses no memory-port cycle.
 
-The L0 survives pipeline flushes: committed stores invalidate or update their
+The L0 survives pipeline flushes. Committed stores invalidate or update their
 dword, and filtered successful loads fill with what memory returned, so a
-mispredict leaves no speculative store data in it. CPU reset invalidates it.
+mispredict leaves no speculative store data in the L0. A branch recovery
+cannot kill a precise SC that has launched at the ROB head. CPU reset
+invalidates the L0.
 A response that arrives with the
 partial flush that kills its load may therefore still fill. A lookup sees a
 fill only from the next cycle; forwarding the fill would put the flush logic

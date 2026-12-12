@@ -37,10 +37,6 @@ MCAUSE, MEPC, MTVAL = MMIO + 0x10, MMIO + 0x18, MMIO + 0x20
 SLVERR = 2
 
 
-# Only the observed defect is expected. Setup failures, missing responses,
-# timeouts and any other mismatch must still fail the regression.
-class RejectedScDataError(AssertionError):
-    """The store-fault handler read the rejected bytes from L0."""
 
 
 class WrongSectorError(AssertionError):
@@ -78,8 +74,14 @@ async def normal_sc(dut: Any, width: int, reject: bool) -> None:
             replies.append((s.cycle, s.b[2]))
         if int(cpu.trap_taken.value):
             traps.append(s.cycle)
-        # Ignore any speculative LD from the fall-through path.
-        if traps and int(lq.o_l0_hit.value) and int(lq.sq_check_addr_q.value) == NORMAL:
+        # On rejection, ignore the fall-through LD squashed by the trap.
+        # On success, exclude the priming LD and LR before the response.
+        readback = traps if reject else replies
+        if (
+            readback
+            and int(lq.o_l0_hit.value)
+            and int(lq.sq_check_addr_q.value) == NORMAL
+        ):
             hits.append((s.cycle, int(lq.cache_lookup_data.value)))
 
     s.before_edge = observe
@@ -90,7 +92,7 @@ async def normal_sc(dut: Any, width: int, reject: bool) -> None:
     reads = [t for t, op, a, *_ in s.transactions if op == "read" and a == NORMAL]
     dut._log.info(
         f"SC.{'D' if width == 8 else 'W'} pc={pc:#x} addr={NORMAL:#x} "
-        f"AR={reads} B={replies} trap={traps} handler L0={hits} "
+        f"AR={reads} B={replies} trap={traps} readback L0={hits} "
         f"RAM={backing:#x} LD={observed:#x}"
     )
     assert [resp for _, resp in replies] == [SLVERR if reject else 0]
@@ -106,28 +108,27 @@ async def normal_sc(dut: Any, width: int, reject: bool) -> None:
         assert DONE not in values and MMIO + 0x38 not in values
         assert (values[MCAUSE], values[MEPC], values[MTVAL]) == (7, pc, NORMAL)
         assert backing == old
-        if observed == updated:
-            assert reads and reads[-1] < replies[0][0]
-            assert hits and hits[-1][1] == observed
-            raise RejectedScDataError(
-                f"handler LD read {observed:#x}, RAM holds {backing:#x}"
-            )
+        assert all(data == old for _, data in hits)
     else:
         assert not traps and values[MMIO + 0x38] == 0
         assert backing == updated
+        # Only LR and, for SC.W, the priming LD may read AXI. The final
+        # LD must hit the dword allocated by SC.D or updated by SC.W.
+        assert len(reads) == (2 if width == 4 else 1), reads
+        assert hits and hits[-1][1] == updated
     assert observed == backing
 
 
 @cocotb.test()
 @cocotb.parametrize(width=[8, 4])
 async def accepted_normal_sc_updates_memory(dut: Any, width: int) -> None:
-    """Check the bytes changed by SC in RAM and a subsequent LD."""
+    """Check RAM and the L0 readback after SC without an AXI refill."""
     await normal_sc(dut, width, False)
 
 
-@cocotb.test(expect_error=RejectedScDataError)
+@cocotb.test()
 @cocotb.parametrize(width=[8, 4])
-async def rejected_normal_sc_visible_in_handler_ld(dut: Any, width: int) -> None:
+async def rejected_normal_sc_absent_from_handler_ld(dut: Any, width: int) -> None:
     """Check that the handler reads the pre-SC dword after SLVERR."""
     await normal_sc(dut, width, True)
 

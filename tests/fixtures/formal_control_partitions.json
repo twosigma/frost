@@ -75,6 +75,11 @@
         "bmc_core_config_amo": 75,
         "bmc_core_config_queue": 178
       },
+      "group_engines": {
+        "bmc_core_config_queue": [
+          "abc bmc3 -c"
+        ]
+      },
       "property_cells": {
         "assertions": [
           "$paramod$6bcbec0d9a9897346b6696de89d51f16f0de981f\\coherent_lq_address_store/$assert$coherent_lq_address_store.sv:84",

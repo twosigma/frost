@@ -32,7 +32,9 @@ CONTRACTS = json.loads(
 )["models"]
 
 
-def partition_suffix(cfg: sby_config.TaskConfig, contract: dict[str, Any]) -> list[str]:
+def partition_suffix(
+    task: str, cfg: sby_config.TaskConfig, contract: dict[str, Any]
+) -> list[str]:
     """Require the original model followed only by assertion selection checks."""
     sections = cfg.sections(ROOT / "formal")
     baseline = contract["original_config"]
@@ -43,7 +45,10 @@ def partition_suffix(cfg: sby_config.TaskConfig, contract: dict[str, Any]) -> li
         actual = sections[section]
         if section == "[options]":
             actual = [line for line in actual if not line.startswith("timeout ")]
-        assert actual == baseline[section], section
+        expected = baseline[section]
+        if section == "[engines]":
+            expected = contract.get("group_engines", {}).get(task, expected)
+        assert actual == expected, section
     script = sections["[script]"]
     prefix = baseline["[script]"]
     assert script[: len(prefix)] == prefix, "partition changed the original model"
@@ -81,7 +86,9 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
     }[target]
     assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
     configs = {name: source.task(name) for name in groups}
-    suffixes = {name: partition_suffix(cfg, contract) for name, cfg in configs.items()}
+    suffixes = {
+        name: partition_suffix(name, cfg, contract) for name, cfg in configs.items()
+    }
     representative = next(iter(configs.values()))
     for dest, relative in representative.files.items():
         staged = tmp_path / dest
@@ -185,4 +192,14 @@ def test_control_partition_rejects_changed_model(target: str, fault: str) -> Non
             engines=cfg.engines,
         )
     with pytest.raises(AssertionError):
-        partition_suffix(cfg, contract)
+        partition_suffix(task, cfg, contract)
+
+
+def test_queue_partition_rejects_original_engine() -> None:
+    """Catch a return to the solver that exceeds the queue task's budget."""
+    contract = CONTRACTS["load_queue"]
+    task = "bmc_core_config_queue"
+    cfg = sby_config.source(ROOT / "formal/load_queue.sby").task(task)
+    original = [line.split() for line in contract["original_config"]["[engines]"]]
+    with pytest.raises(AssertionError, match="engines"):
+        partition_suffix(task, replace(cfg, engines=original), contract)

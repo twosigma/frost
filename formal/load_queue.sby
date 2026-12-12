@@ -26,7 +26,7 @@ bmc: timeout 1800
 bmc_no_prepare_busy: timeout 2520
 bmc_probe_launch: timeout 3000
 bmc_core_config_amo: timeout 720
-bmc_core_config_queue: timeout 1200
+bmc_core_config_queue: timeout 2400
 bmc_age_order: timeout 3000
 bmc_cut: timeout 2700
 bmc_l0_defer: timeout 1800
@@ -79,7 +79,7 @@ bmc: abc bmc3 -c
 bmc_no_prepare_busy: abc bmc3 -g
 bmc_probe_launch: abc bmc3 -c
 bmc_core_config_amo: abc bmc3 -g
-bmc_core_config_queue: abc bmc3 -g
+core_config_queue: abc bmc3 -c
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 

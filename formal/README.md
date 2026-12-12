@@ -1394,9 +1394,10 @@ assertion partitions that share a prepared model.
 Each group proves its own assertions and assumes none of another group's.
 The L1D groups retain all 33 original assumptions, including the independently
 proved prefetch-conflict fact. The probe groups have no assumptions. The
-load-queue groups retain all 55 original assumptions, use Glucose and share
+load-queue groups retain all 55 original assumptions and share
 43 covers. Two of those covers exercise capture-time SQ exclusion for
 arriving and waiting loads.
+The partition test pins the engine for each group.
 The paths group is the complement of the other four L1D groups, including
 unnamed assertions. The probe flow group is the complement of `p_load_value`,
 and the load-queue `bmc_core_config_queue` group is the complement of
@@ -2097,8 +2098,10 @@ and `bmc_core_config_queue` checks the other 178 assertions, including that
 the SQ exclusion applies to the selected load at capture.
 `tests/test_formal_control_partitions.py` elaborates the unpartitioned model
 and checks the exact assertion union, with identical assumptions and covers.
-BMC3 uses CaDiCaL for `bmc` and `bmc_probe_launch` and Glucose for
-`bmc_no_prepare_busy`, `bmc_core_config_amo`, and `bmc_core_config_queue`.
+Both groups leave the SC fault address and valid bit free to drive L0
+invalidation. ABC BMC3 uses CaDiCaL for `bmc`, `bmc_probe_launch` and
+`bmc_core_config_queue`, and Glucose for `bmc_no_prepare_busy` and
+`bmc_core_config_amo`.
 
 | Target | Checks |
 | --- | --- |
@@ -2440,15 +2443,18 @@ inputs to the SQ write stage. Its two production LUT5s decide write launch
 and drain completion. The comparison follows the registered address, data,
 byte enables and metadata through the wrapper to the five L0 store inputs.
 The reference retains the portable selectors and the original LQ address
-decode. Its added witness records the permission of the sampled address.
+decode. Its witness records the write-through PMA of the sampled address,
+including for SC. This comparison covers the launch port. The later SC
+error response uses the separate L0 invalidation port.
 
 Both forms open undefined values, check initialization before and after
 flattening, and check all 12 registers on the rising edge of `i_clk`.
 Reset and full flush are free inputs. The address and permission D inputs
 are compared for every value of the cut state. Each edge therefore makes
 the permission equal the predicate of the captured address, including an
-idle, reset or flush edge. The strobe comparison uses this relation on the
-cut Q inputs. The runner checks both compiled port lists and the unused
+idle, reset or flush edge. The strobe comparison also checks zero strobes
+when the cut Q inputs pair an eligible address with low permission.
+The runner checks both compiled port lists and the unused
 function arguments and results. All 739 comparison points must prove,
 including six reached from the two SQ selectors.
 
