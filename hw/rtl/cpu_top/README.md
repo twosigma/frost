@@ -143,8 +143,8 @@ Attribute encodings follow the [Arm AXI specification](https://developer.arm.com
 ## Completion, faults and ordering
 
 The [memory error response tests](../../../tests/README.md#cpu-memory-error-responses)
-document one remaining deviation. A split store can report the other
-sector on `o_fatal_addr`.
+check rejected store-conditionals, vector element faults and the physical
+sector address reported for a failed split store.
 
 External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. The optional policy allows ordinary Normal stores to retire into the store queue before B; the queue retains their ownership until the response.
 
@@ -185,6 +185,10 @@ ownership, suppress further vector register writes, assert sticky
 new side effects. They do not fabricate a precise exception for an
 instruction that has already retired. The wrapper must handle the fatal
 indication and eventually reset the CPU. There are no automatic retries.
+
+A failed store response to the misaligned-access engine also stops the
+hart. The engine records a fatal diagnostic with the physical base of the
+failed sector on `o_fatal_addr`, in either response order for a split store.
 
 Fetch delivery and frontend backpressure use local fatal-stop registers and
 stop one edge after the incoming fatal indication. The providers sample

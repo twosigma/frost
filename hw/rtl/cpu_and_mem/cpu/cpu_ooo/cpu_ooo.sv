@@ -5430,7 +5430,6 @@ module cpu_ooo #(
     logic [4:0] ma_wb_rd;
     logic [XLEN-1:0] ma_wb_data, ma_fault_tval, ma_lc_req_addr;
     logic [ma_pkg::CauseBits-1:0] ma_fault_cause;
-    logic [riscv_pkg::PhysAddrBits-1:0] ma_fatal_addr_q;
     // Debug Mode keeps the exception, so a program-buffer access parks.
     // Vector memory misaligned traps raise vec_head_fault for the faulting ROB
     // head (HM_CDB_FAULT / HM_WAIT_TRAP) and take their architectural exception
@@ -5469,6 +5468,7 @@ module cpu_ooo #(
         .o_fault_cause(ma_fault_cause),
         .o_fault_tval(ma_fault_tval),
         .o_fatal_error(ma_fatal_error),
+        .o_fatal_addr(ma_fatal_addr_out),
         .o_rf_read_en(),
         .o_rf_read_fp(ma_rf_read_fp),
         .o_rf_read_addr(ma_rf_read_addr),
@@ -5529,11 +5529,8 @@ module cpu_ooo #(
         ma_wb_rd_q   <= ma_wb_rd_arm;
         ma_wb_data_q <= ma_wb_data_arm;
       end
-      if (ma_lc_req_valid && i_ma_line_req_ready && ma_lc_req_write_out)
-        ma_fatal_addr_q <= ma_lc_req_addr_out;
     end
     assign ma_fatal_out = ma_fatal_error;
-    assign ma_fatal_addr_out = ma_fatal_addr_q;
     // Dispatch waits from the take until the register write has landed;
     // interrupts and halts wait while the engine runs or its fault is
     // pending. Dispatch sees ma_hold_q, a flop that covers ma_hold from the

@@ -710,7 +710,7 @@ async def test_waits_for_older_vector_memory(dut: Any) -> None:
 
 @cocotb.test()
 async def test_store_error_stops_upper_request(dut: Any) -> None:
-    """A failed lower write is terminal before the upper request is accepted."""
+    """A failed lower write records its sector and blocks the upper request."""
     env = await setup(dut, seed=6)
     a = Access(va=DDR_BASE + 0x1D, nbytes=8, store=True, error_ids=(0,))
     env.access = a
@@ -725,6 +725,7 @@ async def test_store_error_stops_upper_request(dut: Any) -> None:
     for _ in range(200):
         await ReadOnly()
         if int(dut.o_fatal_error.value):
+            assert int(dut.o_fatal_addr.value) == DDR_BASE
             break
         await FallingEdge(dut.i_clk)
     else:

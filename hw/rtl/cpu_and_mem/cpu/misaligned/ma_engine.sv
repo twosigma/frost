@@ -42,11 +42,12 @@
  * A load response with an error ends the access, once every response is in,
  * with a load access fault whose trap value is the virtual address of the
  * first byte of the lowest failed part: the access's own address for the lower
- * part, the upper sector's base for the upper part. A store response with an error, and i_fatal_stop at any time,
- * are terminal at once: the engine issues no further request, raises
- * o_fatal_error for a failed write, stays busy, and never reports completion
- * or a fault again until reset. Nothing completes, faults or requests on the
- * edge that samples i_fatal_stop or receives a failed write.
+ * part, the upper sector's base for the upper part. A store response with
+ * an error, and i_fatal_stop at any time, are terminal at once: the engine
+ * issues no further request and stays busy until reset. For a failed write
+ * it raises o_fatal_error and latches the failed sector's physical base in
+ * o_fatal_addr using the response identity. Nothing completes, faults or
+ * requests on the edge that samples i_fatal_stop or receives a failed write.
  *
  * The walker port's responses must already be routed to this requester; the
  * engine also ignores a response whose VPN echo is not the page it asked for.
@@ -55,6 +56,7 @@
 module ma_engine #(
     parameter int unsigned LC_ID_BITS = 1,
     localparam int unsigned XLEN = riscv_pkg::XLEN,
+    localparam int unsigned PhysAddrBits = riscv_pkg::PhysAddrBits,
     localparam int unsigned SectorBytes = ma_pkg::SectorBytes,
     localparam int unsigned SectorBits = 8 * SectorBytes
 ) (
@@ -88,6 +90,7 @@ module ma_engine #(
     output logic [ma_pkg::CauseBits-1:0] o_fault_cause,
     output logic [XLEN-1:0] o_fault_tval,
     output logic o_fatal_error,
+    output logic [PhysAddrBits-1:0] o_fatal_addr,
 
     // Register-file read: the address is held while o_rf_read_en is set, and
     // i_rf_read_data is the register's value from the cycle after it is
@@ -275,6 +278,7 @@ module ma_engine #(
     if (i_rst) begin
       state_q <= S_IDLE;
       fatal_error_q <= 1'b0;
+      o_fatal_addr <= '0;
     end else if (i_fatal_stop) begin
       state_q <= S_FATAL;
     end else if (store_write_failed) begin
@@ -282,6 +286,12 @@ module ma_engine #(
       // and responses still outstanding are absorbed in S_FATAL.
       state_q <= S_FATAL;
       fatal_error_q <= 1'b1;
+      // Either sector can answer first. Both translations are already saved.
+      o_fatal_addr <= {
+        (i_lc_resp_id[0] ? upper_pa_q[PhysAddrBits-1:ma_pkg::SectorOffsetBits] :
+                           lower_pa_q[PhysAddrBits-1:ma_pkg::SectorOffsetBits]),
+        {ma_pkg::SectorOffsetBits{1'b0}}
+      };
     end else begin
       unique case (state_q)
         S_IDLE: if (i_start) state_q <= S_ORDER;

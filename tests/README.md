@@ -1043,8 +1043,8 @@ invalidates that dword before the fault handler can read it.
 | `vle32ff.v` at `0x8000003f`, element 0 split across lines | Upper R at 135, trap at 158 | Cause 5 at `0x80000040` with `vstart=0` |
 | `vle32ff.v` at `0x8000003b`, element 1 split across lines | Upper R at 194, retire at 208 | Retire with `vl=1` |
 | `vsoxseg2ei32.v` or `vsuxseg2ei32.v` at `0x80000ff4`, offsets 0, 8 and 16 | Field 1 of segment 1 fails, trap at 342 | Cause 7 at `0x80001000` with `vstart=1`, no segment 2 store |
-| SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000040` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
-| Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80005000` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
+| SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000020` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
+| Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80000fe0` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
 
 The vector load cases seed `v8` and `v9` before each load and read back both
 registers and `vl` at retirement or in the trap handler. They also check the
@@ -1057,9 +1057,8 @@ for both fault-only-first loads or `vstart=1` for the indexed load.
 Both indexed stores preserve the completed first segment.
 The split-store address is a `cpu_top` output. Software has no fatal-address
 CSR. The bench also checks successful transfers and an upper-sector failure.
-Only the lower split-store address cases use
-cocotb `expect_error`. An unexpected pass, a timeout or a different mismatch
-fails the test.
+The split-store cases check the physical base of the failed sector with
+Bare and Sv39 addressing. All cases must pass.
 
 #### Random power-up state
 

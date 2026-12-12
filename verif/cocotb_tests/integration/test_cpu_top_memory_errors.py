@@ -39,10 +39,6 @@ SLVERR = 2
 
 
 
-class WrongSectorError(AssertionError):
-    """The failed lower write was attributed to the upper sector."""
-
-
 async def normal_sc(dut: Any, width: int, reject: bool) -> None:
     """Read back the same dword on success or at entry to the store-fault handler."""
     s = System(dut)
@@ -447,12 +443,7 @@ async def split_store(
     assert [tag for tag, err in s.responses if err] == [failed_id]
     if upper_first:
         assert s.responses[0] == (1, 0)
-    expected = s.writes[failed_id][1]
-    if failed_id == 0 and s.fatal == sectors[1]:
-        raise WrongSectorError(
-            f"ID 0 failed at {expected:#x}, fatal recorded {s.fatal:#x}"
-        )
-    assert s.fatal == expected
+    assert s.fatal == sectors[failed_id]
 
 
 @cocotb.test()
@@ -468,9 +459,9 @@ async def upper_store_error_names_upper_sector(dut: Any) -> None:
     await split_store(dut, 1)
 
 
-@cocotb.test(expect_error=WrongSectorError)
+@cocotb.test()
 @cocotb.parametrize(upper_first=[False, True], translated=[False, True])
-async def lower_store_error_names_upper_sector(
+async def lower_store_error_names_lower_sector(
     dut: Any, upper_first: bool, translated: bool
 ) -> None:
     """Expect the lower write sector on a lower line failure in either order."""
