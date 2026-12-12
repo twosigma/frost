@@ -54,6 +54,22 @@ AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
 
+## Directed tests for known failures
+
+Run each target with `./scripts/frost.py cocotb <target>`. Each test below
+uses cocotb's `expect_error` with a distinct assertion type. Only the
+observed defect counts as an expected failure. A clean run of the test body
+or a different failure breaks the regression. Remove that expectation when
+fixing the defect. The 4,096-cycle windows are test bounds.
+
+| Target | Test | Trace on `a95dd9f4b` |
+| --- | --- | --- |
+| `axil_reg_bridge` | `continuous_writes_starve_read` | With BREADY and RREADY high, AW/W/B each reach 1,024 and AR stays at zero through cycle 4,096. After writes stop, AR fires on 4,098 and R on 4,100. |
+| `nic_dma_front` | `test_periodic_stalls_starve_dma` | After eight RX grants, TX at age 8 sees two stalls and RX wins the ready cycle. TX misses 1,368 grants in 4,096 cycles. The reverse case holds RX through 1,365 grants. Each fires at +4,097 on constant ready and gets one reply. |
+| `nic_mac_cdc` | `test_stale_reset_ack_on_clock_return` | Reset with TX or RX stopped reuses generation 1. When its clock first rises 100 ps after the core samples clock-OK, the request drops after one MAC edge. READY stays low through core edge 80. Moving the edge 200 ps earlier restores progress. |
+| `ma_engine` | `test_hart_stop_masks_upper_write_error` | Split SD returns ID 0 OK, ID 1 error. Stop on ID 1 leaves busy high and fatal low. Stop one cycle later or no stop latches fatal. |
+| `cpu_debug_slice_cross_page` | `cross_page_debug_byte_widens` | With debug base `0x17fe0` and Normal caching on, byte `0x17fff` stays narrow. Byte `0x18003` issues at `0x18000` with size 3 and cache `1110`. The default slice ends at `0x17fff`. With caching off both reads stay narrow. |
+
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
@@ -3865,11 +3881,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
+The five jobs contain 438 benches (227 in A, 193 in B, 14 in C, 2 in D and 2 in
 E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
 three `coherence_stale_line*` cases and `directed_traps` in C, and the four
 expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
+retaining all 438 tests exactly once and leaving ample headroom below both the
 288-minute ceiling and the 2.2-times margin in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -3879,7 +3895,9 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+allowance of 60 seconds, pending hosted measurements. The initial allowances
+for `cpu_debug_slice_cross_page` and `nic_mac_cdc` are 45 and 60 seconds,
+respectively, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
@@ -3891,7 +3909,7 @@ pending hosted measurements. This conservative plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 147.7 | 160.8 | 158.0 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB
@@ -3903,7 +3921,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (142 ceilings of
 1.5 GB or 2.0 GB); any unrecorded toplevel runs alone. `tests/ci_parallel_worker.py`
 samples and prints each test's cgroup and process-tree RSS peak so CI runs log
 live per-bench peaks. [ci_verilator.py](ci_verilator.py) scales concurrent

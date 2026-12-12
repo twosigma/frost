@@ -22,6 +22,7 @@ engine with the request's kind and tag.
 """
 
 import random
+from collections.abc import Callable
 from typing import Any
 
 import cocotb
@@ -46,15 +47,13 @@ class _PortModel:
         latency: tuple[int, int] = (2, 12),
         reorder: bool = True,
         seed: int = 0,
-        ready_every: int = 1,
+        ready: Callable[[int], bool] = lambda _: True,
     ) -> None:
         self._dut = dut
         self.locked: set[int] = set()
         self.latency = latency
         self.reorder = reorder
-        self.ready_every = (
-            ready_every  # ready only on cycles that are multiples of this
-        )
+        self.ready = ready
         self.rng = random.Random(seed)
         self.accepted: list[dict[str, int]] = []
         self.errors: set[int] = set()
@@ -89,7 +88,7 @@ class _PortModel:
             await Timer(1, unit="ps")
             if int(dut.o_dma_req_valid.value) == 1:
                 addr = int(dut.o_dma_req_addr.value)
-                if addr // LINE in self.locked or self.cycle % self.ready_every:
+                if addr // LINE in self.locked or not self.ready(self.cycle):
                     dut.i_dma_req_ready.value = 0
                     continue
                 dut.i_dma_req_ready.value = 1
@@ -309,7 +308,9 @@ async def test_tx_served_within_bound_under_rx_stream(dut: Any) -> None:
     bound serves TX.
     """
     await _setup(dut)
-    port = _PortModel(dut, latency=(1, 3), reorder=False, seed=4, ready_every=2)
+    port = _PortModel(
+        dut, latency=(1, 3), reorder=False, seed=4, ready=lambda cycle: cycle % 2 == 0
+    )
     bus = _ReqBus(dut)
     rx, tx = _Engine(dut, 0, bus), _Engine(dut, 1, bus)
     stop = [False]
@@ -343,6 +344,85 @@ async def test_tx_served_within_bound_under_rx_stream(dut: Any) -> None:
     port.stop()
     rx.stop()
     tx.stop()
+
+
+class _PeriodicStarvationError(AssertionError):
+    """The waiting engine fired only after periodic backpressure ended."""
+
+
+@cocotb.test(expect_error=_PeriodicStarvationError)
+@cocotb.parametrize(waiting=["TX", "RX"])
+async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
+    """D13: a ready opportunity every third cycle should serve both engines."""
+    await _setup(dut)
+    bound = 4096
+    writes = waiting == "TX"
+    # Port cycle 1 accepts both writes, or just the TX read. In the latter
+    # case RX loads at cycle 2 as TX fires. Saturate TX age on writes first.
+    start = 1 if writes else 2
+    warmup = 2 * int(dut.STARVATION_LIMIT.value) if writes else 2
+
+    def ready(cycle: int) -> bool:
+        if cycle > start + bound:
+            return True
+        if cycle < warmup:
+            return cycle % 2 == 0
+        return (cycle - warmup) % 3 == 0
+
+    # The model counts down three intervening cycles, replying on the fourth.
+    port = _PortModel(dut, latency=(3, 3), reorder=False, ready=ready)
+    bus = _ReqBus(dut)
+    victim = _Engine(dut, int(writes), bus)
+    peer = _Engine(dut, 1 - victim.side, bus)
+    if writes:
+        dut.i_req_wstrb.value = (1 << 64) - 1
+
+    async def stream() -> int:
+        count = 0
+        while port.cycle <= start + bound:
+            await peer.request(BASE, 0, count % 16, write=writes)
+            count += 1
+        return count
+
+    traffic = cocotb.start_soon(stream())
+    if not writes:
+        await FallingEdge(dut.i_clk)
+    kind = 2 if writes else 1  # TX status write or RX descriptor read
+    await victim.request(BASE + LINE, kind, 7, write=writes)
+    assert port.cycle == start
+    for cycle in range(start + 1, warmup + 4):
+        await RisingEdge(dut.i_clk)
+        if cycle > warmup:
+            offer = ("RX", "TX")[int(dut.sel.value)]
+            dut._log.info(
+                f"c{cycle - start} ready={int(dut.i_dma_req_ready.value)} "
+                f"offer={offer} id={int(dut.o_dma_req_id.value)} age={int(dut.tx_wait_q.value)} "
+                f"prefer_rx={int(dut.prefer_rx_q.value)} prefer_tx={int(dut.prefer_tx_q.value)}"
+            )
+
+    count = await traffic
+    await _idle(dut)
+    assert [(r["tag"], r["error"]) for r in peer.responses] == [
+        (i % 16, 0) for i in range(count)
+    ]
+    assert [(r["kind"], r["tag"], r["error"]) for r in victim.responses] == [
+        (kind, 7, 0)
+    ]
+    (grant,) = (r for r in port.accepted if r["addr"] == BASE + LINE)
+    wait = grant["cycle"] - start
+    grants = sum(start < r["cycle"] <= start + bound for r in port.accepted)
+    dut._log.info(
+        "%s accepted c0 fired c%d grants=%d peer replies=%d",
+        waiting,
+        wait,
+        grants,
+        count,
+    )
+    if wait > bound:
+        assert grants == sum(ready(c) for c in range(start + 1, start + bound + 1))
+        raise _PeriodicStarvationError(
+            f"{waiting} missed all {grants} grants in {bound} cycles"
+        )
 
 
 @cocotb.test()

@@ -179,7 +179,7 @@ Fences cannot pass an uncached store waiting for B. The request router drains ol
 
 `CACHE_NORMAL_MEMORY=0` is the standalone default. FROST's `platform_top` and `frost` enable it by default to avoid paying an AXI round trip for every BRAM instruction and repeated data load. It applies only to the configured Normal region named by `FROST_PMA_UNCACHED_BASE` / `..._BYTES`; it does not reclassify Device regions or route BRAM through the DDR writeback caches.
 
-With this option, data reads outside the configured debug slice's 4 KiB page fetch an aligned dword into L0. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise; an explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes; a full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Debug-page data accesses bypass this cache and remain precise.
+With this option, Normal data reads outside the 4 KiB page containing `FROST_CPU_DEBUG_BASE` fetch an aligned dword into L0. The default debug slice fits that page. If a custom slice spans two pages, reads in its second page can widen. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise. An explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes. A full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Data accesses on the debug base page bypass this cache and remain precise.
 
 Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 
@@ -324,6 +324,7 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_writethrough
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
 ./scripts/frost.py cocotb cpu_writethrough_adapter
+./scripts/frost.py cocotb cpu_debug_slice_cross_page
 ./scripts/frost.py cocotb load_queue_writethrough
 ./scripts/frost.py cocotb fetch_provider_direct
 ./scripts/frost.py cocotb soc_axi_slave
@@ -344,6 +345,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
+| Debug byte reads | `cpu_debug_slice_cross_page` checks both pages of a relocated slice. With Normal caching enabled, only the page containing the base is excluded from widening (expected failure on the second page). |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |

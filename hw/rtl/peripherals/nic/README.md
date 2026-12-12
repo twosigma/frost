@@ -22,7 +22,7 @@ driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 | `nic_mac_cdc.sv` | MAC + core | Shared core-to-MAC crossing shell: core-clock 64-bit AXI4-Stream TX/RX to 68-bit packet FIFOs and TX checksum side FIFO, `nic_mac_reset_ctrl` and `nic_domain_reset`, 802.3x pause control, status synchronizers, and event counters |
 | `nic_mac_10g.sv` | MAC + core | Pluggable 10GBASE-R MAC/PCS block (`eth10g_mac_pcs` behind `nic_mac_cdc`) with raw 64-bit PMA ports and optional raw loopback (`RAW_LOOPBACK`) |
 | `nic_mac_1g.sv` | MAC + core | Pluggable 1 Gb/s GMII MAC block behind `nic_mac_cdc` with native GMII TX/RX ports, 1G PCS status-vector diagnostics, and optional preamble error tolerance (`RX_PREAMBLE_ER_TOLERANT`) |
-| `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with a grant-counted bound, response steering, aperture refusal, and the RESET drain |
+| `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with grant-counted TX aging, response steering, aperture refusal, and the RESET drain |
 | `nic_desc_fetch.sv` | core | One ring's descriptor supply: prefetch cursor, two-line cache, eligibility fixed when the read is requested |
 | `nic_rx_engine.sv` | core | Frames from the RX FIFO into ring buffers: filter, `nic_byte_pack`, truncation, status writes |
 | `nic_tx_engine.sv` | core | Ring buffers into the TX FIFO: validation, reads through a reorder buffer, `nic_byte_unpack`, status writes |
@@ -152,8 +152,10 @@ X3). Each MAC domain's reset comes from a handshake:
   without waiting for a clock edge, so a domain whose clock is absent still
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
-  `applied_valid` bit keeps the generation's reset value from ever counting
-  as an answer.
+  `applied_valid` bit distinguishes the generation's reset value from an
+  answer. A stopped MAC can retain a valid answer across subsystem reset.
+  If the core samples clock-OK before the first returning MAC edge, it can
+  accept that old answer for the reused generation and leave READY low.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -297,8 +299,8 @@ carry `1111`. The coherent home restricts packet data miss allocations to
 way 0; descriptor and status misses may use any unpinned way. All requests
 probe private caches and can hit in any L2 way.
 
-`nic_dma_front` puts both engines on the one DMA port. Every request an
-engine hands it gets exactly one response.
+`nic_dma_front` puts both engines on the one DMA port. It owes one response
+for every request it accepts from an engine.
 
 - It has eight entries, and the port id is the entry index, so every
   accepted request has a place for its response. Each engine may hold at most
@@ -314,7 +316,9 @@ engine hands it gets exactly one response.
 - It presents RX before TX, but a TX request that has watched
   `STARVATION_LIMIT` (8) RX grants goes first.
 - After the port refuses a request, the other engine's request is presented
-  next if that engine was already eligible and remains eligible.
+  next if that engine was already eligible and remains eligible. This rule
+  overrides even a saturated TX grant count. Two stalls followed by one
+  ready cycle can repeatedly grant the same side and starve its peer.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -628,7 +632,8 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
-| `nic_dma_front` | Tagged responses, fairness, aperture errors, drain, and the same-line order guard with its bound on waiting |
+| `nic_mac_cdc` | TX and RX clock return around the core sample of clock-OK, including a stale generation acknowledgement after subsystem reset (expected failure) |
+| `nic_dma_front` | Tagged responses, arbitration, starvation with periodic stalls (expected failure), aperture errors, drain, and the same-line order guard with its bound on waiting |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |

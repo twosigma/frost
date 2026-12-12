@@ -903,6 +903,11 @@ as the engine, so neither dispatch slot allocates in that terminal state.
 `hw/rtl/lib/line_align.sv` moves the access between register order and the two
 sectors.
 
+The `ma_engine` test `test_hart_stop_masks_upper_write_error` records a
+known exception to local error reporting. If the hart stops on the same
+edge as a failed upper write response, the engine stays terminal but its
+`o_fatal_error` flag remains clear.
+
 A fatal stop holds dispatch, issue, commit, the front end, interrupt entry,
 and debug halt in every configuration, with or without the misaligned-access
 engine.
