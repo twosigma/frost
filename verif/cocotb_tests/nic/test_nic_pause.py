@@ -28,20 +28,27 @@
 
 """IEEE 802.3x flow control in nic_mac_1g and nic_mac_10g across the GMII and 10GBASE-R paths.
 
-The same tests run on both builds (nic_mac_gmii-style GMII wrap, and the 64b/66b wrap with
-independent TX and RX clocks); only the wire model differs. Received PAUSE frames are consumed
-and counted, delay only the next frame start for pause_time quanta, and are resumed by quanta 0;
-a frame in flight finishes. A pause request goes out when the RX FIFO fills past the high-water threshold, is
-refreshed at half the pause time, and is followed by a release frame when the FIFO drains.
+Check PAUSE consumption, counting, timers and threshold-driven requests on both
+builds. Measure GMII and XGMII frame boundaries separately from FIFO admission,
+timer reloads and MAC handshakes. The 10G peer also checks the raw 64b/66b stream.
 """
 
 import zlib
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
+from cocotb.handle import Force, Release
+from cocotb.triggers import (
+    ClockCycles,
+    Event,
+    FallingEdge,
+    RisingEdge,
+    Timer,
+    with_timeout,
+)
 from cocotb.utils import get_sim_time
 
 from net10g.test_integration import WireReceiver, frame_words
@@ -56,7 +63,7 @@ CTRL_RX, CTRL_TX = 1, 2
 
 
 def _gmii() -> bool:
-    return hasattr(cocotb.top, "o_gmii_txd")
+    return hasattr(getattr(cocotb, "top", None), "o_gmii_txd")
 
 
 def pause_frame(
@@ -80,6 +87,8 @@ class Link:
         self.dut = dut
         self.tx_log: list[tuple[float, bytes]] = []  # (end time ns, body without FCS)
         self.gmii = _gmii()
+        self.period = 1
+        self.trace: WireTrace | None = None
         if self.gmii:
             self.symbols: deque[int] = deque()
             cocotb.start_soon(self._gmii_wire())
@@ -125,14 +134,22 @@ class Link:
             dut.i_gmii_rx_dv.value = (symbol >> 8) & 1
             dut.i_gmii_rx_er.value = (symbol >> 9) & 1
             await RisingEdge(dut.i_rx_clk)
+            if self.trace:
+                self.trace.gmii_byte(bool(symbol & 0x100), bool(dut.o_gmii_tx_en.value))
             assert not int(dut.o_gmii_tx_er.value), "unexpected GMII transmit error"
             if int(dut.o_gmii_tx_en.value):
                 frame.append(int(dut.o_gmii_txd.value))
             elif frame:
+                assert frame[:8] == b"\x55" * 7 + b"\xd5"
                 body, fcs = bytes(frame[8:-4]), bytes(frame[-4:])
                 assert zlib.crc32(body) == int.from_bytes(fcs, "little")
                 self.tx_log.append((get_sim_time("ns"), body))
                 frame.clear()
+            if self.period > 1:
+                # Hold both peers between 125 MHz enable pulses.
+                await FallingEdge(dut.i_rx_clk)
+                dut.i_gmii_rx_clk_en.value = 0
+                await Timer(8 * (self.period - 2) + 4, unit="ns")
 
     IDLE = (0x0707070707070707, 0xFF)
 
@@ -185,10 +202,19 @@ class Bench:
         self.ready = True
         self.received: list[bytes] = []
         self.depth = int(dut.RX_FIFO_DEPTH.value)
+        self.tx_pending = Event()
+        self.hold_tail: Event | None = None
         self.link: Link
         self.tx_queue: deque[tuple[bytes, bool, int]] = deque()
 
-    async def start(self, tx_ps: int | None = None, rx_ps: int | None = None) -> None:
+    async def start(
+        self,
+        tx_ps: int | None = None,
+        rx_ps: int | None = None,
+        *,
+        read_rx: bool = True,
+        core_ps: int = 6000,
+    ) -> None:
         """Start."""
         dut = self.dut
         init: dict[str, int] = {
@@ -231,7 +257,7 @@ class Bench:
             getattr(dut, name).value = value
         # The raw PMA clock carries encoded bits; the PCS advances 32 of every 33 cycles.
         mac_ps = 8000 if _gmii() else 6206
-        Clock(dut.i_clk, 6000, unit="ps").start()
+        Clock(dut.i_clk, core_ps, unit="ps").start()
         Clock(dut.i_tx_clk, tx_ps or mac_ps, unit="ps").start()
         Clock(dut.i_rx_clk, rx_ps or mac_ps, unit="ps").start()
         await ClockCycles(dut.i_clk, 20)
@@ -251,13 +277,16 @@ class Bench:
                 f"MAC domains did not become ready: o_ready={int(dut.o_ready.value)} "
                 f"o_link={hex(int(dut.o_link.value))}"
             )
-        cocotb.start_soon(self._reader())
+        if read_rx:
+            cocotb.start_soon(self._reader())
         self.tx_task = cocotb.start_soon(self._tx_feeder())
         # Block lock (bit 0) and tx_link_ready (bit 4) take a while on 64b/66b.
         for _ in range(4000):
             if (int(dut.o_link.value) & 0x11) == 0x11:
                 break
             await ClockCycles(dut.i_clk, 1)
+        else:
+            raise AssertionError("MAC link did not become ready")
         await ClockCycles(dut.i_clk, 200)
 
     async def _reader(self) -> None:
@@ -307,6 +336,7 @@ class Bench:
     def send_tx(self, body: bytes, abort: bool = False, csum: int = 0) -> None:
         """Queue a frame for the TX FIFO."""
         self.tx_queue.append((body, abort, csum))
+        self.tx_pending.set()
 
     async def _tx_feeder(self) -> None:
         """Feed queued frames to the TX FIFO, one beat per accepted cycle."""
@@ -315,9 +345,16 @@ class Bench:
             if not self.tx_queue:
                 await FallingEdge(dut.i_clk)
                 dut.s_axis_tx_tvalid.value = 0
+                if not self.tx_queue:
+                    self.tx_pending.clear()
+                    await self.tx_pending.wait()
                 continue
             body, abort, csum = self.tx_queue.popleft()
             for offset in range(0, len(body), 8):
+                if offset == 8 and self.hold_tail is not None:
+                    await FallingEdge(dut.i_clk)
+                    dut.s_axis_tx_tvalid.value = 0
+                    await self.hold_tail.wait()
                 word = body[offset : offset + 8]
                 last = offset + 8 >= len(body)
                 while True:
@@ -333,6 +370,8 @@ class Bench:
                     await RisingEdge(dut.i_clk)
                     if accepted:
                         break
+                    # Keep the offer stable through long stalls at low wire rates.
+                    await RisingEdge(dut.s_axis_tx_tready)
 
     def total(self, index: int) -> int:
         """Total."""
@@ -899,3 +938,693 @@ async def tx_side_fifo_stays_with_frames_at_capacity(dut: Any) -> None:
     bench.tx_task = cocotb.start_soon(bench._tx_feeder())
     queue(data_frame(61, 101), 0x4566)
     await release_and_drain()
+
+
+class StationMismatchError(Exception):
+    """The wire and FIFO disagree about a unicast PAUSE."""
+
+
+class StationChange:
+    """Observe both PAUSE decisions with the host blocked through a station update."""
+
+    new = bytes.fromhex("02 aa bb cc dd ef")
+
+    def __init__(self, mac: Any, old_da: bool) -> None:
+        """Put two 64-byte markers behind a prefill packet."""
+        self.mac = mac
+        self.cdc = mac.u_cdc
+        self.old_da = old_da
+        self.target = pause_frame(8, STATION if old_da else self.new)
+        # Limit 16 holds 14 RAM beats plus two prefetched beats. Without the
+        # prefill both markers would fit, letting the filter see the target.
+        self.before = [data_frame(60, 0), data_frame(64, 1), data_frame(64, 2, OTHER)]
+        self.after = data_frame(64, 3, OTHER)
+        self.fifo: list[bytes] = []
+        self.events: list[int] = []
+        self.consumed: list[int] = []
+        self.commit_ps = 0
+        cocotb.start_soon(self._observe())
+
+    async def _observe(self) -> None:
+        cdc = self.cdc
+        frame = bytearray()
+        while True:
+            await RisingEdge(self.mac.i_rx_clk)
+            if int(cdc.pause_rx_ev.value):
+                self.events.append(int(cdc.pause_rx_interval.value))
+            if int(cdc.u_pause_rx.o_pause_ev.value):
+                self.consumed.append(int(cdc.u_pause_rx.o_pause_interval.value))
+            if int(cdc.pf_valid.value) and int(cdc.pf_ready.value):
+                word = int(cdc.pf_word.value)
+                frame.extend(word.to_bytes(9, "little")[: 1 + ((word >> 64) & 7)])
+                if word >> 67:
+                    self.fifo.append(bytes(frame))
+                    frame.clear()
+
+    def stalled(self) -> bool:
+        """Cover the first beat of the predecessor still waiting for FIFO space."""
+        cdc = self.cdc
+        return (
+            bool(cdc.pf_valid.value)
+            and not int(cdc.pf_ready.value)
+            and int(cdc.pf_word.value)
+            == (7 << 64) | int.from_bytes(self.before[-1][:8], "little")
+            and self.fifo == self.before[:2]
+        )
+
+    async def wait_stall(self) -> None:
+        """Ensure the target will have MAC storage but cannot reach the filter."""
+        for _ in range(512):
+            await FallingEdge(self.mac.i_rx_clk)
+            if self.stalled():
+                break
+        assert self.stalled(), "undecided: no stalled predecessor"
+        assert int(self.cdc.rx_limit_q.value) == 16
+        assert int(self.cdc.mac_rx_s.value) == int.from_bytes(STATION, "little")
+        rx = self.mac.u_mac_rx if _gmii() else self.mac.u_mac.mac_rx
+        assert int(rx.free_words.value) >= 8 and not int(rx.descriptors_full.value)
+
+    async def wait_target(self) -> None:
+        """Use the same commit-relative delay for either DA, including a nonmatch."""
+        for _ in range(256):
+            await RisingEdge(self.mac.i_rx_clk)
+            if int(self.cdc.u_pause_wire.commit.value):
+                break
+        else:
+            raise AssertionError("undecided: target did not commit")
+        self.commit_ps = int(get_sim_time("ps"))
+        await ClockCycles(self.mac.i_rx_clk, 12)
+        assert self.stalled()
+        assert self.events == ([8] if self.old_da else [])
+        assert bool(self.cdc.tx_paused.value) == self.old_da
+
+    async def wait_change(self) -> None:
+        """Wait for the new station to reach RX before allowing any drain."""
+        for _ in range(1024):
+            await FallingEdge(self.mac.i_rx_clk)
+            if int(self.cdc.mac_rx_s.value) == int.from_bytes(self.new, "little"):
+                assert self.stalled()
+                self.mac._log.info(
+                    "Station B in RX %d ps after commit",
+                    get_sim_time("ps") - self.commit_ps,
+                )
+                return
+        raise AssertionError("undecided: station update did not cross")
+
+    def check(self, received: list[bytes], count: int) -> None:
+        """Require intact markers and a single reception-time decision."""
+        assert count == len(self.events) == int(self.old_da)
+        assert received == self.fifo
+        assert received in (
+            self.before + [self.after],
+            self.before + [self.target, self.after],
+        )
+        delivered = self.target in received
+        assert self.consumed == ([] if delivered else [8])
+        self.mac._log.info(
+            "PAUSE DA=%s wire=%s count=%d consumed=%s FIFO/host lengths=%s",
+            self.target[:6].hex(),
+            self.events,
+            count,
+            self.consumed,
+            list(map(len, received)),
+        )
+        if delivered == self.old_da:
+            raise StationMismatchError((count, delivered))
+
+
+@cocotb.xfail(
+    raises=StationMismatchError,
+    reason="The host filter compares the station again after the stall.",
+)
+@cocotb.test(timeout_time=30, timeout_unit="us")
+@cocotb.parametrize(old_da=[True, False])
+async def pause_station_change_while_rx_stalled(dut: Any, old_da: bool) -> None:
+    """Classify at reception even when host beat zero sees a new station."""
+    bench = Bench(dut)
+    await bench.start()
+    await bench.configure(CTRL_RX, limit=16)
+    bench.ready = False
+    case = StationChange(dut, old_da)
+    for body in case.before:
+        bench.link.send(body)
+    await case.wait_stall()
+    bench.link.send(case.target)
+    await case.wait_target()
+    await FallingEdge(dut.i_clk)
+    dut.i_station_mac.value = int.from_bytes(case.new, "little")
+    await case.wait_change()
+    bench.link.send(case.after)
+    bench.ready = True
+    await bench.drain_link()
+    await ClockCycles(dut.i_clk, 128)
+    assert bench.total(OVERFLOW) == 0
+    case.check(bench.received, bench.total(RX_PAUSE))
+
+
+class WireTrace:
+    """Time frame boundaries in enabled bytes on a common TX/RX clock phase."""
+
+    def __init__(self, bench: Bench, period: int) -> None:
+        """Attach after configuration so byte zero precedes the first stimulus."""
+        self.bench = bench
+        self.dut = bench.dut
+        self.cdc = self.dut.u_cdc
+        self.mac = self.dut.u_mac_tx if _gmii() else self.dut.u_mac.mac_tx
+        self.period = period
+        self.width = 1 if _gmii() else 8
+        self.now = 0
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+        self.rx_ends: list[int] = []
+        self.rx_end = Event()
+        self.fifo_first: list[int] = []
+        self.mac_first: list[int] = []
+        self.mac_last: list[int] = []
+        self.staged: list[int] = []
+        self.reloads: list[int] = []
+        self.blocked: int | None = None
+        self.accepted: list[int] = []
+        self.full: list[int] = []
+        self.rx_dv = self.tx_en = False
+        bench.link.period = period
+        bench.link.trace = self
+        if not _gmii():
+            cocotb.start_soon(self._xgmii())
+        cocotb.start_soon(self._fifo())
+        cocotb.start_soon(self._reload())
+        cocotb.start_soon(self._watchdog())
+
+    async def _watchdog(self) -> None:
+        await Timer(
+            1_000_000 + 140_000 * (8 * self.period if _gmii() else 0.8), unit="ns"
+        )
+        raise AssertionError("wire time did not advance")
+
+    async def _fifo(self) -> None:
+        # A first beat can enter an empty output stage even between enables.
+        while True:
+            await RisingEdge(self.cdc.f_csum_pop)
+            time = self.now
+            await RisingEdge(self.dut.i_tx_clk)
+            if int(self.cdc.f_csum_pop.value):
+                self.fifo_first.append(time)
+
+    async def _reload(self) -> None:
+        while True:
+            await RisingEdge(self.cdc.tx_pause_ev)
+            self.staged.append(self.now - self.width)
+            self.reloads.append(int(self.cdc.u_pause_tx.refresh_q.value) * self.width)
+
+    def gmii_byte(self, dv: bool, en: bool) -> None:
+        """Timestamp the first preamble byte and the boundary just after FCS."""
+        if self.rx_dv and not dv:
+            self.rx_ends.append(self.now)
+            self.rx_end.set()
+        if en and not self.tx_en:
+            self.starts.append(self.now)
+        if self.tx_en and not en:
+            self.ends.append(self.now)
+        self.rx_dv, self.tx_en = dv, en
+        self._tick()
+
+    def _symbols(self, data: int, ctrl: int, rx: bool) -> None:
+        for lane in range(8):
+            if ctrl & (1 << lane):
+                code = (data >> (lane * 8)) & 255
+                if code == 0xFD:
+                    (self.rx_ends if rx else self.ends).append(self.now + lane)
+                    if rx:
+                        self.rx_end.set()
+                elif not rx and code == 0xFB:
+                    self.starts.append(self.now + lane)
+
+    async def _xgmii(self) -> None:
+        # Project RX /T/ onto TX word time. Gearbox bubbles carry no MAC bytes.
+        pcs = self.dut.u_mac
+        while True:
+            await RisingEdge(self.dut.i_tx_clk)
+            if int(pcs.o_rx_xgmii_valid.value):
+                self._symbols(
+                    int(pcs.o_rx_xgmii_data.value), int(pcs.o_rx_xgmii_ctrl.value), True
+                )
+            if int(pcs.o_tx_word_tick.value):
+                self._symbols(
+                    int(pcs.rs_tx_data.value), int(pcs.rs_tx_ctrl.value), False
+                )
+                self._tick()
+
+    def _tick(self) -> None:
+        cdc = self.cdc
+        if int(self.mac.buffer_full.value) == 3 and not self.full:
+            self.full.append(self.now)
+        if int(cdc.t_ready.value) and int(cdc.t_valid.value):
+            if len(self.mac_first) == len(self.mac_last):
+                self.mac_first.append(self.now)
+            if int(self.dut.mac_tx_tlast.value):
+                self.mac_last.append(self.now)
+                if int(self.dut.mac_tx_tkeep.value) == 3:
+                    self.accepted.append(self.now)
+        gen = cdc.u_pause_tx
+        if (
+            self.blocked is None
+            and int(gen.pause_sent_q.value)
+            and int(gen.pend_pause.value)
+            and not int(gen.f_at_start_q.value)
+        ):
+            self.blocked = self.now
+        self.now += self.width
+        assert self.now <= 131072, "trial exceeded enabled-byte budget"
+
+    async def until(self, done: Callable[[], bool], budget: int = 32768) -> None:
+        """Wait for a condition with a separate bound in enabled bytes."""
+        limit = self.now + budget
+        while not done():
+            assert self.now <= limit, f"undecided: no progress by byte {limit}"
+            await Timer(8000 * self.period if _gmii() else 6206, unit="ps")
+
+    async def check_wire(self, expected: list[bytes]) -> None:
+        """Compare raw wire packets with every observed start and end."""
+        log = self.bench.link.tx_log
+        await self.until(lambda: len(log) >= len(expected))
+        await self.until(lambda: self.now >= self.ends[len(expected) - 1] + 32)
+        assert [body for _, body in log] == expected
+        assert len(self.starts) == len(self.ends) == len(expected)
+        assert [end - start for start, end in zip(self.starts, self.ends)] == [
+            len(body) + 12 for body in expected
+        ]
+        assert self.bench.total(OVERFLOW) == 0
+        assert self.bench.total(RX_PAUSE) == len(self.rx_ends)
+        assert (
+            len(self.mac_first)
+            == len(self.mac_last)
+            == len(self.fifo_first)
+            == len(expected)
+        )
+        assert not int(self.dut.m_axis_rx_tvalid.value)
+
+    async def honour(self, quanta: int) -> int:
+        """Cover a single validated PAUSE event, CDC transfer and timer load."""
+        await self.rx_end.wait()
+        # Allow 256 destination clocks plus 32 enabled byte times after FCS.
+        budget_ps = (256 + 32 * self.period) * 8000 if _gmii() else 260 * 6206
+        return await with_timeout(self._load(quanta), budget_ps, "ps")
+
+    async def _load(self, quanta: int) -> int:
+        await RisingEdge(self.cdc.pause_rx_ev)
+        assert len(self.rx_ends) == 1
+        rx = self.now
+        await RisingEdge(self.cdc.pause_ev_tx)
+        event = self.now
+        assert int(self.cdc.pause_interval_tx.value) == quanta
+        await RisingEdge(self.cdc.tx_paused)
+        assert int(self.cdc.u_pause_tx.timer_q.value) * self.width == 64 * quanta
+        start = self.now
+        self.dut._log.info(
+            "period=%d RX FCS=%s rx_event=%d tx_event=%d loaded=%d bytes at %d",
+            self.period,
+            self.rx_ends,
+            rx,
+            event,
+            quanta * 64,
+            start,
+        )
+        return start
+
+    async def expiry(self, start: int, quanta: int) -> int:
+        """Count only enabled bytes from the timer load through its last tick."""
+        await FallingEdge(self.cdc.tx_paused)
+        expiry = self.now
+        assert expiry - start >= quanta * 64
+        return expiry
+
+
+async def _timed(dut: Any, period: int, interval: int = 0) -> WireTrace:
+    bench = Bench(dut)
+    await bench.start(read_rx=False, core_ps=8000 if _gmii() else 6206)
+    if interval:
+        await bench.configure(CTRL_TX, 16, 8, interval, 64)
+    else:
+        await bench.configure(CTRL_RX)
+    await FallingEdge(dut.i_tx_clk)
+    assert int(dut.u_cdc.cfg_ctrl.value) == (CTRL_TX if interval else CTRL_RX)
+    return WireTrace(bench, period)
+
+
+PERIODS = [1, 10, 100] if _gmii() else [1]
+
+
+class ShortPauseError(Exception):
+    """The wire interval following an in-flight frame is too short."""
+
+
+async def _busy_tx(dut: Any, period: int, pause: bool) -> int:
+    trace = await _timed(dut, period)
+    bench = trace.bench
+    frames = [data_frame(1500, 1), data_frame(60, 2)]
+    bench.send_tx(frames[0])
+    await trace.until(lambda: bool(trace.starts))
+    if pause:
+        bench.link.send(pause_frame(8))
+        loaded = await trace.honour(8)
+        assert int(trace.cdc.tx_paused.value)
+        assert not trace.ends and len(trace.fifo_first) == 1
+    else:
+        await trace.until(lambda: trace.now >= trace.starts[0] + 128)
+    bench.send_tx(frames[1])
+    expiry = await trace.expiry(loaded, 8) if pause else None
+    await trace.check_wire(frames)
+    if pause:
+        assert trace.ends[0] - loaded > 1024, "undecided: PAUSE too late in A"
+    assert len(trace.rx_ends) == int(pause)
+    gap = trace.starts[1] - trace.ends[0]
+    dut._log.info(
+        "period=%d pause=%s FIFO=%s MAC=%s expiry=%s starts=%s FCS=%s gap=%d",
+        period,
+        pause,
+        trace.fifo_first,
+        trace.mac_first,
+        expiry,
+        trace.starts,
+        trace.ends,
+        gap,
+    )
+    return gap
+
+
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS)
+async def busy_tx_without_pause(dut: Any, period: int) -> None:
+    """Measure the ordinary interframe gap with B queued during A."""
+    assert 12 <= await _busy_tx(dut, period, False) <= 20
+
+
+@cocotb.xfail(
+    raises=ShortPauseError,
+    reason="The PAUSE timer counts down during the frame already on the wire.",
+)
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS)
+async def pause_interval_after_busy_tx(dut: Any, period: int) -> None:
+    """Annex 31B Figure 31B-2 waits for the current transmission to finish."""
+    gap = await _busy_tx(dut, period, True)
+    if gap < 8 * 64:
+        raise ShortPauseError(gap)
+
+
+class LateStartError(Exception):
+    """A new frame started beyond the PAUSE response deadline."""
+
+
+@cocotb.xfail(
+    raises=LateStartError,
+    reason="A FIFO beat admitted before the timer closes can start a late frame.",
+)
+@cocotb.test()
+@cocotb.parametrize(
+    period=PERIODS,
+    case=["queued", "event"] if _gmii() else ["staged", "event", "jumbo", "jumboevent"],
+)
+async def pause_last_start_deadline(dut: Any, period: int, case: str) -> None:
+    """Check every GMII/XGMII start during PAUSE against the Annex 31B.3.7 budget."""
+    trace = await _timed(dut, period)
+    bench, cdc = trace.bench, trace.cdc
+    third = not _gmii() and case in ("staged", "event")
+    on_event = case.endswith("event")
+    frames = [data_frame(8192 if case.startswith("jumbo") else 1500, 1)]
+    if third:
+        frames.append(data_frame(1500, 2))
+    frames.append(data_frame(60, len(frames) + 1))
+    for body in frames[:-1]:
+        bench.send_tx(body)
+    await trace.until(lambda: len(trace.starts) == len(frames) - 1)
+    if third:
+        bench.hold_tail = Event()
+    elif not on_event:
+        bench.send_tx(frames[-1])
+        await trace.until(lambda: bool(trace.full))
+        assert int(trace.mac.buffer_full.value) == 3
+    bench.link.send(pause_frame(256))
+    load = cocotb.start_soon(trace.honour(256))
+    if third or on_event:
+        # With aligned clocks the FIFO takes one edge less than the event
+        # mailbox from commit. Delay by one to offer on the load edge itself.
+        await RisingEdge(cdc.pause_rx_ev if on_event else cdc.u_pause_wire.commit)
+        bench.send_tx(frames[-1])
+        await RisingEdge(cdc.pause_ev_tx)
+        await FallingEdge(dut.i_tx_clk)
+        assert int(cdc.pause_ev_tx.value) and not int(cdc.tx_paused.value)
+        dut._log.info(
+            "%s event edge: FIFO first=%d stage=%d banks=%d MAC=%s",
+            case,
+            int(cdc.f_csum_pop.value),
+            int(cdc.t_valid.value),
+            int(trace.mac.buffer_full.value),
+            trace.mac_first,
+        )
+        assert len(trace.mac_first) == len(frames) - 1
+        if on_event:
+            assert not int(cdc.t_valid.value) and int(cdc.f_csum_pop.value), (
+                "undecided: missed simultaneous first beat"
+            )
+        else:
+            assert int(cdc.t_valid.value) and not int(cdc.u_pause_tx.f_at_start_q.value)
+            assert int(dut.mac_tx_tdata.value) == int.from_bytes(
+                frames[-1][:8], "little"
+            )
+    loaded = await load
+    end = trace.rx_ends[0]
+    assert int(cdc.tx_paused.value)
+    assert len(trace.fifo_first) == len(frames)
+    if third:
+        assert bench.hold_tail is not None
+        await trace.until(lambda: trace.now >= end + 64 * 64)
+        assert int(trace.mac.write_length.value) == 8 and not int(cdc.f_valid.value)
+        bench.hold_tail.set()
+    expiry = await trace.expiry(loaded, 256)
+    await trace.check_wire(frames)
+    budget = (128 if period == 1 else 72) if _gmii() else 3840
+    remaining = trace.ends[-2] - end
+    required = 128 if _gmii() else (0 if third else 3840)
+    assert remaining > required, "undecided: PAUSE too late"
+    assert len(trace.rx_ends) == 1
+    deltas = [time - end for time in trace.starts if end <= time < expiry]
+    dut._log.info(
+        "period=%d %s FIFO=%s MAC=%s full=%s expiry=%d starts=%s FCS=%s remaining=%d deltas=%s budget=%d",
+        period,
+        case,
+        trace.fifo_first,
+        trace.mac_first,
+        trace.full,
+        expiry,
+        trace.starts,
+        trace.ends,
+        remaining,
+        deltas,
+        budget,
+    )
+    late = [delta - budget for delta in deltas if delta > budget]
+    if late:
+        raise LateStartError(late)
+
+
+async def _stall_refresh(trace: WireTrace) -> None:
+    """Hold the second B2 offer for eight enabled ticks at the MAC input."""
+    mac, cdc = trace.mac, trace.cdc
+    await trace.until(lambda: len(trace.staged) >= 2, 65536)
+    assert len(trace.accepted) == 1, "undecided: missed refresh offer"
+    word = int(cdc.t_word.value)
+    assert word >> 64 & 15 == 9
+    # Force the shared READY at its source so neither side counts a transfer.
+    mac.s_axis_tready.value = Force(0)
+    try:
+        ticks = 0
+        opportunities = 0
+        while ticks < 8:
+            await RisingEdge(trace.dut.i_tx_clk)
+            assert int(cdc.t_valid.value) and int(cdc.t_word.value) == word
+            assert not int(cdc.t_ready.value)
+            ticks += int(trace.dut.tx_tick.value)
+            if int(mac.i_enable.value) and not (
+                int(mac.buffer_full.value) >> int(mac.write_buffer.value) & 1
+            ):
+                opportunities += 1
+    finally:
+        await FallingEdge(trace.dut.i_tx_clk)
+        mac.s_axis_tready.value = Release()
+    assert opportunities and len(trace.accepted) == 1
+
+
+class RefreshGapError(Exception):
+    """An idle peer would expire before receiving the refresh FCS."""
+
+
+async def _refresh(dut: Any, period: int, interval: int, size: int) -> None:
+    trace = await _timed(dut, period, interval)
+    bench, cdc = trace.bench, trace.cdc
+    half = interval * 32
+    assert int(cdc.high_water_eff_q.value) == 16 and int(cdc.low_water_eff_q.value) == 8
+    data = []
+    if size == 9216:
+        # Start demand with one jumbo transmitting and the other bank filling.
+        data = [data_frame(size, i) for i in (1, 2)]
+        for body in data:
+            bench.send_tx(body)
+        await trace.until(
+            lambda: (
+                len(trace.mac_first) == 2 and int(trace.mac.write_length.value) >= 64
+            )
+        )
+        assert int(trace.mac.buffer_full.value) == 1 and len(trace.starts) == 1
+    incoming = [data_frame(64, i) for i in range(4)]
+    for body in incoming:
+        bench.link.send(body)
+    await RisingEdge(cdc.want_pause)
+    if size == 9216:
+        # At 10G the FIFO feeds the writer more slowly than the wire drains A.
+        # Both banks are busy here, but only GMII can finish B before A ends.
+        assert (
+            int(trace.mac.buffer_full.value) == 1
+            and int(trace.mac.write_buffer.value) == 1
+        )
+        dut._log.info(
+            "Jumbo demand at %d, second bank holds %d bytes",
+            trace.now,
+            int(trace.mac.write_length.value),
+        )
+    if size:
+        # The next data frame must be in progress at the first refresh.
+        if size == 1500 and interval >= 4:
+            await trace.until(lambda: bool(trace.staged))
+            await trace.until(lambda: trace.now >= trace.staged[0] + half - 128)
+        data.append(data_frame(size, 3))
+        bench.send_tx(data[-1])
+        await _stall_refresh(trace)
+        assert trace.blocked is not None, "undecided: refresh missed the data frame"
+        assert trace.staged[0] + half <= trace.blocked < trace.staged[1]
+        assert len(trace.fifo_first) == len(data)
+        if size == 9216 and _gmii():
+            assert trace.full and trace.full[0] < trace.ends[0], (
+                "undecided: both jumbo banks never full"
+            )
+
+    def requests() -> list[int]:
+        return [
+            i for i, (_, frame) in enumerate(bench.link.tx_log) if frame[:6] == PAUSE_DA
+        ]
+
+    await trace.until(lambda: len(requests()) >= 3, 65536)
+    assert int(cdc.want_pause_s.value) and int(cdc.rx_occupancy.value) >= 16
+    reader = cocotb.start_soon(bench._reader())
+    await trace.until(lambda: len(bench.received) == 4)
+    reader.cancel()
+    assert bench.received == incoming
+    await trace.until(lambda: not int(cdc.want_pause_s.value))
+    assert int(cdc.rx_occupancy.value) <= 8
+    await trace.until(lambda: bench.link.tx_log[requests()[-1]][1][16:18] == bytes(2))
+    silent_until = trace.ends[-1] + 2 * half + 256
+    await trace.until(lambda: trace.now >= silent_until)
+    bodies = [body for _, body in bench.link.tx_log]
+    indices = requests()
+    assert len(trace.starts) == len(trace.ends) == len(bodies)
+    assert (
+        len(indices)
+        == bench.total(TX_PAUSE)
+        == len(trace.staged)
+        == len(trace.accepted)
+    )
+    assert bench.total(OVERFLOW) == 0
+    assert len(trace.rx_ends) == len(incoming)
+    assert [end - start for start, end in zip(trace.starts, trace.ends)] == [
+        len(body) + 12 for body in bodies
+    ]
+    assert [body for body in bodies if body[:6] != PAUSE_DA] == data
+    for index in indices[:-1]:
+        _check_pause_body(bodies[index], interval)
+    assert indices[-1] == len(bodies) - 1
+    _check_pause_body(bodies[-1], 0)
+    assert trace.reloads[:-1] == [half] * (len(indices) - 1)
+    if size:
+        assert indices[:2] == [len(data) - 1, len(data) + 1]
+        assert trace.accepted[1] - trace.staged[1] >= 8 * trace.width
+
+    def gaps(times: list[int]) -> list[int]:
+        return [b - a for a, b in zip(times, times[1:])]
+
+    fcs = [trace.ends[i] for i in indices]
+    wire = gaps(fcs[:-1])
+    dut._log.info(
+        "period=%d interval=%d data=%d FIFO=%s full=%s blocked=%s staged=%s accepted=%s FCS=%s stage_gaps=%s wire_gaps=%s half=%d",
+        period,
+        interval,
+        size,
+        trace.fifo_first,
+        trace.full,
+        trace.blocked,
+        trace.staged,
+        trace.accepted,
+        fcs,
+        gaps(trace.staged[:-1]),
+        wire,
+        half,
+    )
+    if max(wire) > 2 * half:
+        raise RefreshGapError(max(wire) - 2 * half)
+
+
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS, interval=[2, 3, 256])
+async def pause_refresh_idle(dut: Any, period: int, interval: int) -> None:
+    """Require a refresh before an idle peer expires."""
+    await _refresh(dut, period, interval, 0)
+
+
+@cocotb.xfail(
+    raises=RefreshGapError,
+    reason="A minimum PAUSE plus preamble and gap exceeds one quantum.",
+)
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS)
+async def pause_refresh_one_quantum(dut: Any, period: int) -> None:
+    """Measure the shortest requested interval with the transmitter free."""
+    await _refresh(dut, period, 1, 0)
+
+
+@cocotb.xfail(
+    raises=RefreshGapError,
+    reason="Waiting for a data boundary can exceed the peer's PAUSE interval.",
+)
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS, interval=[1, 2, 3])
+async def pause_refresh_wire_spacing(dut: Any, period: int, interval: int) -> None:
+    """Cross a refresh deadline under load and stall the next PAUSE's last beat."""
+    await _refresh(dut, period, interval, 9216 if interval == 2 else 1500)
+
+
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS)
+async def pause_refresh_under_load(dut: Any, period: int) -> None:
+    """Check that a long interval covers the data frame and backpressure."""
+    await _refresh(dut, period, 256, 1500)
+
+
+# Bracket the crossover for these launch phases at each full-rate interface.
+REFRESH_LIMIT = {1500: 91, 9216: 289} if _gmii() else {1500: 114, 9216: 354}
+
+
+@cocotb.xfail(
+    raises=RefreshGapError,
+    reason="One fewer quantum leaves the peer unpaused before the refresh.",
+)
+@cocotb.test()
+@cocotb.parametrize(size=[1500, 9216])
+async def pause_refresh_boundary_below(dut: Any, size: int) -> None:
+    """Measure the last gap immediately below the observed crossover."""
+    await _refresh(dut, 1, REFRESH_LIMIT[size] - 1, size)
+
+
+@cocotb.test()
+@cocotb.parametrize(size=[1500, 9216])
+async def pause_refresh_boundary(dut: Any, size: int) -> None:
+    """Check the first interval that covers the measured busy transmitter."""
+    await _refresh(dut, 1, REFRESH_LIMIT[size], size)

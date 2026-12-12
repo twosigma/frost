@@ -6358,7 +6358,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_mac_gmii": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_gmii",
         hdl_toplevel_module="nic_mac_1g",
-        description="GMII framing, rate enables, CRC errors and receive backpressure",
+        description="GMII framing, rate enables, signal loss, CRC errors and receive backpressure",
     ),
     "nic_rx_fifo_limit": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_rx_fifo_limit",
@@ -6405,14 +6405,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_pause_gmii": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_1g",
-        verilator_extra_args=("-GRX_FIFO_DEPTH=2048",),
-        description="802.3x pause on the GMII path: consume, honour, pause refresh and release",
+        verilator_extra_args=(
+            "-GRX_FIFO_DEPTH=2048",
+            "../verif/cocotb_tests/nic/pause_ready.vlt",
+        ),
+        description="802.3x pause on the GMII path: wire timing, station updates, refresh and release",
     ),
     "nic_pause_10g": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_10g",
-        verilator_extra_args=("-GRAW_LOOPBACK=0", "-GRX_FIFO_DEPTH=2048"),
-        description="802.3x pause on the 10GBASE-R path: consume, honour, pause refresh and release",
+        verilator_extra_args=(
+            "-GRAW_LOOPBACK=0",
+            "-GRX_FIFO_DEPTH=2048",
+            "../verif/cocotb_tests/nic/pause_ready.vlt",
+        ),
+        description="802.3x pause on the 10GBASE-R path: wire timing, station updates, refresh and release",
     ),
     "nic_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_engine",
@@ -6427,7 +6434,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_top",
         description=(
             "10G NIC registers, diagnostic slots, descriptor-starved overflow, "
-            "DMA allocation hints, and frame traffic"
+            "PAUSE across station changes, DMA allocation hints, and frame traffic"
         ),
     ),
     "nic_top_64g": CocotbRunConfig(
