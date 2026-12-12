@@ -370,9 +370,15 @@ only on the last segment, CWR only on the first, and the checksum field set to t
 pseudo-header sum plus the segment's TCP length. The software must write that field as
 the pseudo-header sum without the length. The MAC's checksum
 insertion, requested for every segment, then completes the TCP checksum over the segment.
-Headers up to 160 bytes are supported. A frame the stage cannot segment (MSS or payload 0,
-an oversize or inconsistent header, a frame shorter than its headers) is dropped; one whose
-payload differs from the declared length is padded with zeros or has the excess discarded.
+The stage requires nonzero MSS and declared payload, at most 160 bytes of headers
+and at least 20 bytes of TCP header. The IP header begins at byte 14, or 18 with
+VLAN. For IPv4 the version must be 4 and the L4 offset must match the end of the
+header given by IHL (20 to 60 bytes in four-byte steps). For IPv6 the L4 offset
+must allow at least 40 bytes for the IP header. Software must supply the correct
+VLAN and IP type, TCP header length and any IPv6 extension header lengths.
+
+The stage drops frames that fail these checks or end before the declared headers.
+If the payload differs from the declared length, the stage pads it with zeros or discards the excess.
 Either raises DESC_ERR. A segmented frame is the one place where a frame's status (DONE, the buffers
 were read) is written before every segment has left; the segments follow in order.
 
@@ -634,7 +640,7 @@ final scan.
 | `nic_dma_front` | Tagged responses, fairness, aperture errors, drain, and the same-line order guard with its bound on waiting |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
-| `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
+| `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
 | `nic_pause_gmii`, `nic_pause_10g` | Pause reception through blocked RX and MAC overflow, timer duration, generation, refresh, release, and publication of the interval with its completed-frame event |
 | `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters |
@@ -649,8 +655,7 @@ final scan.
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |
 | `nic_dma_stress` | Two rounds of 15 queued 1518- and 64-byte loopback frames per mode, each overlapping a 4 KiB DMA copy, in plain and burst modes, in both memory tiers; DMA must be busy at the first RX completion, every frame byte and copied word is checked, and MAC RX overflow must stay zero |
 
-Three cases have expected failures. The engine segments an input declaring
-a 22-byte IPv4 header and excludes DONE|ERR from TX
+Two cases have expected failures. The engine excludes DONE|ERR from TX
 frames and bytes. With both MAC clocks stopped after link-up, LINK retains carrier
 and signals a new rise after each reset. The corresponding control cases must pass.
 

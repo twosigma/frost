@@ -587,9 +587,6 @@ async def test_tx_ipv4_segment_control(dut: Any) -> None:
     bench.stop()
 
 
-@cocotb.xfail(
-    raises=_TxMismatchError, reason="The segmenter accepts a 22-byte IPv4 header."
-)
 @cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
 async def test_tx_inconsistent_ipv4_header(dut: Any) -> None:
     """An impossible IPv4 length must drop the frame even when totals agree."""
@@ -600,27 +597,12 @@ async def test_tx_inconsistent_ipv4_header(dut: Any) -> None:
     assert len(pkt.frame) == 36 + 20 + 64 == 120
     bench.param(64, 32, l4off2=18)
     bench.frame(pkt.frame)
-    irq = await bench.publish(DONE, DONE)
-    assert bench.pending == [0, 1] and bench.segmented == [1], (
-        "undecided: no segmented input"
-    )
-    frames = bench.mac.tx_frames.copy()
+    assert await bench.publish(DONE, DONE) == IRQ_TX | IRQ_DESC_ERR
+    assert bench.pending == [0, 1] and bench.segmented == [1]
+    assert not bench.mac.tx_frames
+    assert bench.desc_errors == bench.segment_errors == 1
     await _plain_control(bench)
     bench.stop()
-    if len(frames) == 2:
-        assert irq == IRQ_TX and bench.desc_errors == bench.segment_errors == 0
-        assert [(len(f), c) for f, c, _ in frames] == [(88, 0x825)] * 2
-        assert b"".join(f[56:] for f, _, _ in frames) == pkt.frame[56:]
-        # The sequence field has moved to byte 40, four bytes past the declared L4.
-        seq = [int.from_bytes(frame[40:44], "big") for frame, _, _ in frames]
-        dut._log.info("TCP sequence at 36+4: %08x -> %08x", *seq)
-        assert seq[0] == int.from_bytes(pkt.frame[40:44], "big")
-        assert seq[1] == (seq[0] + 32) & 0xFFFFFFFF
-        raise _TxMismatchError("Patched two segments at L4=36 without DESC_ERR")
-    assert not frames and irq & IRQ_DESC_ERR, (
-        "inconsistent IPv4 header escaped without a drop and DESC_ERR"
-    )
-    assert bench.desc_errors == bench.segment_errors == 1
 
 
 @cocotb.xfail(
