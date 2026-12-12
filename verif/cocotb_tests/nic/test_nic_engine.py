@@ -544,10 +544,6 @@ async def test_tx_param_valid_first(dut: Any) -> None:
     bench.stop()
 
 
-@cocotb.xfail(
-    raises=_TxMismatchError,
-    reason="A rejected FIRST leaves PARAM pending for the next frame.",
-)
 @cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
 async def test_tx_param_rejected_first(dut: Any) -> None:
     """PARAM applies to the next FIRST even if its buffer is rejected."""
@@ -557,23 +553,10 @@ async def test_tx_param_rejected_first(dut: Any) -> None:
     bench.post(_INVALID, FIRST | LAST | 64)
     bench.frame()
     assert await bench.publish(DONE, DONE | ERR, DONE) == IRQ_TX | IRQ_DESC_ERR
-    assert bench.pending[:2] == [0, 1], "undecided: rejected FIRST did not follow PARAM"
-    frames = bench.mac.tx_frames
-    bench.stop()
-    if len(frames) == 2:
-        assert bench.pending[2] == 1 and bench.segmented == [1]
-        assert bench.desc_errors == 2 and bench.segment_errors == 1
-        assert [(len(f), c) for f, c, _ in frames] == [(1054, 0x823)] * 2
-        payload = b"".join(frame[54:] for frame, _, _ in frames)
-        assert payload == _PLAIN[54:] + bytes(1990)
-        raise _TxMismatchError(
-            "PARAM reached the independent FIRST and added 1990 zero bytes"
-        )
-    assert bench.pending[2] == 0 and bench.segmented == [0], (
-        "PARAM reached the independent FIRST"
-    )
+    assert bench.pending == [0, 1, 0] and bench.segmented == [0]
     assert bench.desc_errors == 1 and bench.segment_errors == 0
-    assert frames == [(_PLAIN, 0, False)]
+    assert bench.mac.tx_frames == [(_PLAIN, 0, False)]
+    bench.stop()
 
 
 async def _plain_control(bench: _TxDescriptorBench) -> None:

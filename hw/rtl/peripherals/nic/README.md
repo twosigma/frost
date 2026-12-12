@@ -359,7 +359,8 @@ minus its headers, at most 65535). Its length word holds, above bit 18, `[25:19]
 offset / 2, `[29:26]` the transport header length / 4, `[30]` set for IPv6 and `[31]` set when a
 VLAN tag precedes the IP header (in the extended layout these are word 2 and word 0 is the
 low half of the address field). The parameter descriptor completes like any descriptor, with DONE and no
-error, and applies to the next frame only.
+error. The next FIRST consumes the parameters even if the engine rejects that
+descriptor. A later frame needs its own PARAM to request segmentation.
 
 `nic_tx_segment` cuts that frame, which arrives as one stream of headers then payload, into
 segments of at most MSS payload bytes. Each gets a copy of the headers with Linux's
@@ -648,8 +649,8 @@ final scan.
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |
 | `nic_dma_stress` | Two rounds of 15 queued 1518- and 64-byte loopback frames per mode, each overlapping a 4 KiB DMA copy, in plain and burst modes, in both memory tiers; DMA must be busy at the first RX completion, every frame byte and copied word is checked, and MAC RX overflow must stay zero |
 
-Four cases have expected failures. The engine retains PARAM after a rejected FIRST,
-segments an input declaring a 22-byte IPv4 header and excludes DONE|ERR from TX
+Three cases have expected failures. The engine segments an input declaring
+a 22-byte IPv4 header and excludes DONE|ERR from TX
 frames and bytes. With both MAC clocks stopped after link-up, LINK retains carrier
 and signals a new rise after each reset. The corresponding control cases must pass.
 
