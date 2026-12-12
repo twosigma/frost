@@ -177,8 +177,10 @@ The ROB marks a Zicbom op done at issue wherever its block lies: cached DDR,
 low BRAM or a device window. The write outputs are registered,
 including `is_mmio` and `is_cached` flags that let the memory router steer the
 write without decoding the address again. `o_mem_write_buffered` identifies
-an ordinary Normal store that has already retired; this distinguishes its
-late fatal AXI error from a precise SC/AMO failure. On direct writes the SQ
+an ordinary Normal store that permits concurrent L0 hits. The wrapper uses
+the registered write-through permission and SC flag to identify retired
+uncached stores for AXI error handling. This includes NC and IO mappings
+of write-through memory, which exclude concurrent L0 hits. On direct writes the SQ
 supplies the L0 address and registers its write-through PMA with it. The L0 clears the dword or updates
 its selected bytes for eligible Normal memory. Cached writes absorbed by
 the buffer update or invalidate L0 at the buffer's drain launch.

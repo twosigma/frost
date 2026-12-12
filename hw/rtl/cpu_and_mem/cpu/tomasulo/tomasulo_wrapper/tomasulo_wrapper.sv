@@ -1692,7 +1692,7 @@ module tomasulo_wrapper #(
   riscv_pkg::sq_forward_result_t sq_forward_sq, wbuf_forward;
 
   // The SQ's registered write port. With STORE_WBUF the write buffer takes it
-  // and drives the o_sq_mem_write_* port; otherwise they are the same.
+  // and drives the router port. The SQ's buffered flag permits L0 overlap.
   logic sq_wr_en;
   logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
@@ -1736,6 +1736,13 @@ module tomasulo_wrapper #(
   // The L0 store strobes' write-through permission, registered with the
   // router port's beat: the drain's from the buffer, else the SQ's.
   logic l0_store_writethrough;
+  logic normal_write_buffered;
+
+  // Late errors follow the same physical write-through policy as store
+  // retirement. An NC or IO mapping disables L0 overlap, but the store
+  // still retired before B. SC always waits for its own response.
+  assign o_sq_mem_write_buffered = MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY &&
+      l0_store_writethrough && !o_coherent_write_sc;
 
   // ===========================================================================
   // Atomics Wiring (LR/SC/AMO support)
@@ -4582,7 +4589,7 @@ module tomasulo_wrapper #(
       // rather than the L0/uncached bus and remain in SQ disambiguation until
       // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+          !((o_sq_mem_write_en && !normal_write_buffered &&
              !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
             o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
@@ -5439,7 +5446,7 @@ module tomasulo_wrapper #(
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),
         .o_write_size         (o_sq_mem_write_size),
-        .o_write_buffered     (o_sq_mem_write_buffered),
+        .o_write_buffered     (normal_write_buffered),
         .o_write_is_mmio      (o_sq_mem_write_is_mmio),
         .o_write_is_cached    (o_sq_mem_write_is_cached),
         .o_write_sc           (o_coherent_write_sc),
@@ -5488,7 +5495,7 @@ module tomasulo_wrapper #(
     assign o_sq_mem_write_data = sq_wr_data;
     assign o_sq_mem_write_byte_en = sq_wr_byte_en;
     assign o_sq_mem_write_size = sq_wr_size;
-    assign o_sq_mem_write_buffered = sq_wr_buffered;
+    assign normal_write_buffered = sq_wr_buffered;
     assign o_sq_mem_write_is_mmio = sq_wr_is_mmio;
     assign o_sq_mem_write_is_cached = sq_wr_is_cached;
     assign o_coherent_write_sc = sq_wr_sc;

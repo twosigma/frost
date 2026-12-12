@@ -65,8 +65,7 @@ def _bram_mapping(s: System, pbmt: int) -> list[int]:
     ]
 
 
-# Retired NC/IO BRAM stores lose SLVERR without raising the fatal flag.
-@cocotb.test(expect_error=PbmtMismatchError)
+@cocotb.test()
 @cocotb.parametrize(pbmt=[1, 2])
 async def retired_pbmt_store_error(dut: Any, pbmt: int) -> None:
     """Require a late SW failure to stop the hart before a post-fence marker."""
@@ -92,36 +91,29 @@ async def retired_pbmt_store_error(dut: Any, pbmt: int) -> None:
         if s.completed_writes == [(s.cycle, 0x18000)]:
             assert dut.i_axi_bresp.value == 2
         if dut.o_fatal_error.value:
-            assert dut.o_fatal_addr.value == 0x18000
-            return
-        if s.effects and s.effects[-1][1] in (0x40000008, 0x40000020):
             break
+        assert all(addr == 0x18000 for _, addr, _ in s.effects), s.effects
     else:
-        raise AssertionError("Neither fatal stop, trap report nor post-fence marker")
-    values = {addr: value for _, addr, value in s.effects}
-    if 0x40000008 in values:
-        [(response, addr)] = s.completed_writes
-        assert addr == 0x18000 and values == {0x18000: 0x5A, 0x40000008: 0xEE}
-        assert len(retired) == 1 and retired[0] < response < s.cycle
-        [(size, cache)] = [
-            (size, cache)
-            for _, kind, pa, size, cache, _ in s.transactions
-            if kind == "write" and pa == addr
-        ]
-        assert size == 2
-        dut._log.info(
-            "PBMT=%d SW PC=%#x PA=%#x AWCACHE=%#x retired=%d SLVERR=%d marker=%d fatal=0",
-            pbmt,
-            pc,
-            addr,
-            cache,
-            retired[0],
-            response,
-            s.cycle,
-        )
-        raise PbmtMismatchError("FENCE passed a retired store's SLVERR")
-    assert not retired and values[0x40000010] == 7
-    assert values[0x40000018] == pc and values[0x40000020] == 0x200000
+        raise AssertionError("No fatal stop after a retired store failed")
+
+    [(response, addr)] = s.completed_writes
+    assert addr == 0x18000 and dut.o_fatal_addr.value == addr
+    assert len(retired) == 1 and retired[0] < response <= s.cycle
+    dut._log.info(
+        "PBMT=%d SW PC=%#x PA=%#x retired=%d SLVERR=%d fatal=%d",
+        pbmt,
+        pc,
+        addr,
+        retired[0],
+        response,
+        s.cycle,
+    )
+    for _ in range(200):
+        await s.step()
+        assert dut.o_fatal_error.value and dut.o_fatal_addr.value == addr
+    assert [(pa, value) for _, pa, value in s.effects] == [(addr, 0x5A)]
+    writes = [(pa, size) for _, kind, pa, size, *_ in s.transactions if kind == "write"]
+    assert writes == [(addr, 2)]
 
 
 # A PBMT=IO byte load reaches AXI as an aligned Normal doubleword.
