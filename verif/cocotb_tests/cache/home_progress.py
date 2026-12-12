@@ -57,7 +57,6 @@ class HomeHistory:
         self.allocations: list[tuple[int, int, int]] = []
         self.miss: int | None = None
         self.retries: list[tuple[int, int, int, int]] = []
-        self.transfers: list[tuple[int, str, int]] = []
 
     def sample(self, cycle: int) -> None:
         """Check all channels just before the rising edge."""
@@ -78,27 +77,23 @@ class HomeHistory:
             assert tid not in self.live and all(r.q != q for r in self.live.values())
             self.live[tid] = Request(op, q, tid, addr, cycle)
             self.history.append(self.live[tid])
-            self.transfers.append((cycle, "D", int(packet.value)))
         if h.o_g_valid.value and h.i_g_ready.value:
             op, q, tid, addr, _, error = unpack(int(h.o_g.value), (3, 9, 6, p, 256, 1))
             r = self.live[tid]
             assert (q, addr, op, error) == (r.q, r.addr, GRANTS[r.op], 0)
             assert r.grant is None
             r.grant = cycle
-            self.transfers.append((cycle, "G", int(h.o_g.value)))
         if h.i_c_valid.value and h.o_c_ready.value:
             q, tid, addr, status, _ = unpack(int(h.i_c.value), (9, 6, p, 2, 1))
             r = self.live[tid]
             assert (q, addr, status) == (r.q, r.addr, 0)
             assert r.grant is not None and r.done is None
             r.done = cycle
-            self.transfers.append((cycle, "C", int(h.i_c.value)))
         if h.o_u_valid.value and h.i_u_ready.value:
             q, tid, addr = unpack(int(h.o_u.value), (9, 6, p))
             r = self.live.pop(tid)
             assert (q, addr) == (r.q, r.addr) and r.done is not None
             r.release = cycle
-            self.transfers.append((cycle, "U", int(h.o_u.value)))
 
         if h.o_p_valid.value and h.i_p_ready.value:
             _, tid, epoch, addr, *_ = unpack(
@@ -106,7 +101,6 @@ class HomeHistory:
             )
             assert tid not in self.probes
             self.probes[tid] = epoch, addr
-            self.transfers.append((cycle, "P", int(h.o_p.value)))
         if h.i_r_valid.value and h.o_r_ready.value:
             reply = unpack(
                 int(h.i_r.value), (2, 6, 1, 1, p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
@@ -115,7 +109,6 @@ class HomeHistory:
             absorbed, slot, put_epoch, _, error = reply[9:]
             assert not hart and not error and op in (0, 1)
             assert self.probes.pop(tid) == (epoch, addr)
-            self.transfers.append((cycle, "R", int(h.i_r.value)))
             if absorbed:
                 assert slot not in self.puts
                 self.puts[slot] = put_epoch, addr, 1, tid
@@ -167,77 +160,6 @@ class HomeHistory:
             or int(self.home.fill_live_q.value)
         )
 
-    def interval(self, start: int, end: int) -> tuple[Any, ...]:
-        """Compare the exact packet schedule and retry decisions between turns."""
-        return (
-            [
-                (c - start, name, packet)
-                for c, name, packet in self.transfers
-                if start <= c < end
-            ],
-            [
-                (c - start, tid, mask, pins)
-                for c, tid, mask, pins in self.retries
-                if start <= c < end
-            ],
-        )
-
-
-class StreamingWayZeroStarvationError(Exception):
-    """Younger sector hits renew way zero's pins on every retry of a cold read."""
-
-
-def registers(scope: Any, names: str) -> tuple[str, ...]:
-    """Sample selected packed registers or unpacked arrays without walking RAMs."""
-    return tuple(str(getattr(scope, name).value) for name in names.split())
-
-
-def rotation_state(tier: Any) -> tuple[Any, ...]:
-    """Compare control at the same input turn, including pending work and arbiters."""
-    h = tier.home
-    t = h.completions
-    return (
-        registers(tier.demands, "held_ports_q later_q payload_q fast_taken_q"),
-        registers(
-            t,
-            "live issued_q handed_q parked_q ready_q pin_valid_q way_q predecessors_q "
-            "work_valid work_selected_slots_q work_next_q work_buffer_q "
-            "buffer_live_q buffer_ready_q buffer_index_q grant_next_q grant_selected_q "
-            "grant_slot_q release_valid",
-        ),
-        registers(
-            h,
-            "engine_idle engine_tid engine_addr engine_result engine_accepted_q "
-            "memory_next_q forward_later_q fill_live_q wb_valid_q "
-            "i_d_valid o_p_valid i_p_ready i_r_valid o_g_valid i_c_valid o_u_valid",
-        ),
-        registers(
-            h.array,
-            "phase_q set_q tag_q count_q token_q read_turn_q read_valid_q "
-            "read_open_q read_token_q write_valid_q plru_q o_resp_way o_resp_hit",
-        ),
-        tuple(
-            registers(
-                h.gen_engine[i].service,
-                "phase_q probe_phase_q lookup_sent_q "
-                "read_sent_q read_done_q result_taken_q quick_q",
-            )
-            for i in range(len(h.engine_idle))
-        ),
-        tuple(
-            registers(arb, "next_q selected_ports_q payload_q")
-            for arb in (
-                h.tag_arbiter,
-                h.read_arbiter,
-                h.probe_arbiter,
-                h.update_arbiter,
-                h.ack_arbiter,
-                t.release_arbiter,
-                tier.completions,
-            )
-        ),
-    )
-
 
 async def rotating_way_zero_hits(
     b: Any, *, holders: int, hold_latest: bool = False, bound: int = BOUND
@@ -271,8 +193,6 @@ async def rotating_way_zero_hits(
         addr = base + (32 if slot % 2 == 0 else 0)
         pending.append((slot, await b.submit(addr, slot)))
 
-    turns: dict[tuple[Any, ...], list[tuple[int, int, int]]] = {}
-    repeat = None
     deadline = target.start + bound
     while b.cycle < deadline and target.release is None:
         slot, old = pending[0]
@@ -280,62 +200,37 @@ async def rotating_way_zero_hits(
         if old.release is None or deadline - b.cycle < 3:
             await b.step()
             continue
-        # The offered sector and ID repeat at this point. Include the other
-        # pending IDs, the responder's remaining delays and the hardware state.
-        if slot == 1 and len(log.allocations) == 1 and repeat is None:
-            state = (
-                tuple(
-                    (
-                        s,
-                        r.addr,
-                        r.q,
-                        r.tid,
-                        r.grant is not None,
-                        r.done is not None,
-                        r.release is not None,
-                    )
-                    for s, r in pending
-                ),
-                tuple(sorted(log.probes.items())),
-                rotation_state(b.tier),
-                b.responder_state(),
-            )
-            occurrences = turns.setdefault(state, [])
-            occurrences.append((b.cycle, len(log.retries), len(log.history)))
-            if len(occurrences) == 3:
-                repeat = occurrences.copy()
-                b.dut._log.info(
-                    "same state at (cycle, retries, D count) %s live=%#x pins=%#x",
-                    repeat,
-                    int(log.home.completions.live.value),
-                    int(log.home.completions.pin_valid_q.value),
-                )
         pending.popleft()
         pending.append((slot, await b.submit(old.addr, slot)))
 
     elapsed = b.cycle - target.start
     assert elapsed <= bound
-    stalled = target.release is None
-    before_stop = len(log.allocations)
-    retries = log.retries.copy()
     b.dut._log.info(
-        "stream D cycle=%d tid=%d wait=%d/%d retries=%d allocations=%d "
-        "(cycle, tid, mask, pins) %s ... %s",
+        "stream D cycle=%d tid=%d wait=%d/%d retries=%d first=%s allocations=%s",
         target.start,
         target.tid,
         elapsed,
         bound,
-        len(retries),
-        before_stop - 1,
-        retries[:3],
-        retries[-3:],
+        len(log.retries),
+        log.retries[:3],
+        log.allocations,
     )
-    stop = b.cycle
+    # The initial miss must actually encounter a pinned way zero. A later
+    # hit renews that pin, so this same TID must use a spare way and finish
+    # while the alternating hits are still running.
+    assert log.retries
+    _, tid, mask, pins = log.retries[0]
+    assert tid == target.tid and mask == 0xF and pins
+    assert target.release is not None, "streaming miss starved under rotating pins"
+    assert len(log.allocations) == 2
+    allocated, addr, way = log.allocations[1]
+    assert addr == miss and 0 < way < 4
+    assert target.grant is not None and allocated < target.grant
+    assert any(r.start > target.start and r.release is not None for r in log.history)
     b.hold_latest = False
     await b.wait_for(log.drained, "drain with hits stopped")
     await b.step(8)
-    assert log.drained() and target.release is not None
-    assert [(addr, way) for _, addr, way in log.allocations] == [(base, 0), (miss, 0)]
+    assert log.drained() and len(log.allocations) == 2
     assert [addr for _, _, addr in log.returned] == [base, miss]
     assert all(
         r.release is not None and r.release - r.start < 128
@@ -343,24 +238,11 @@ async def rotating_way_zero_hits(
         if r != target
     )
     b.dut._log.info(
-        "stop=%d, miss allocation=%d G=%d C=%d U=%d, %d hits released",
-        stop,
-        log.allocations[-1][0],
+        "miss allocation=%d way=%d G=%d C=%d U=%d, %d hits released",
+        allocated,
+        way,
         target.grant,
         target.done,
         target.release,
         len(log.history) - 2,
     )
-    if stalled:
-        # A timeout alone cannot establish starvation. Insist on two
-        # identical intervals with fresh hit service and new failed retries.
-        assert repeat is not None and before_stop == 1
-        one, two, three = repeat
-        assert all(z - y == y - x > 0 for x, y, z in zip(one, two, three, strict=True))
-        assert log.interval(one[0], two[0]) == log.interval(two[0], three[0])
-        assert all(
-            tid == target.tid and mask == 0xF and pins for _, tid, mask, pins in retries
-        )
-        raise StreamingWayZeroStarvationError(
-            f"no allocation in {elapsed} cycles, period {two[0] - one[0]}"
-        )

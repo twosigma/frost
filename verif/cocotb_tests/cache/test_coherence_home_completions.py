@@ -173,14 +173,17 @@ async def same_sector_waits_for_release_while_other_lines_progress(dut: Any) -> 
     await b.tick(10)
     assert b.get("o_u_valid") and b.get("o_u") == held
     assert b.get("o_exclude") == 4 and not b.get("o_work_valid")
+    assert b.get("o_put_issued")
     await b.release(first)
     assert b.get("o_exclude") == 0
+    assert b.get("o_put_busy") and not b.get("o_put_issued")
     second = await b.dispatch()
-    assert second[0] == 2
+    assert second[0] == 2 and b.get("o_put_issued")
     await b.result(second, 0xBEEF)
     await b.grant(second, 0xBEEF)
     await b.complete(second)
     await b.release(second)
+    assert not b.get("o_put_busy") and not b.get("o_put_issued")
     await b.admit(0, 0x80000100)
     reused = await b.dispatch()
     assert reused[0] == 0
@@ -237,6 +240,7 @@ async def single_cycle_reset_with_every_channel_offered(dut: Any) -> None:
 
     assert not b.get("o_work_valid") and not b.get("o_g_valid")
     assert not b.get("o_u_valid") and not b.get("o_put_busy")
+    assert not b.get("o_put_issued") and not b.get("o_work_repinned")
     assert not b.get("o_accepted") and not b.get("released_q")
     assert not b.get("buffer_live_q") and not b.get("buffer_owned_q")
     await b.tick(4)

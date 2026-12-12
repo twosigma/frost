@@ -27,8 +27,6 @@ from cocotb_tests.cache.home_progress import (
     GET_S,
     HomeHistory,
     Request,
-    StreamingWayZeroStarvationError,
-    registers,
     rotating_way_zero_hits,
 )
 from cocotb_tests.cache.test_coherence_cluster_fill_cycle import FillCycle
@@ -37,11 +35,6 @@ from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import Home, unpack
 
 X, Y, A, B, EXTRA, V, Z = (BASE + n for n in (0, 64, 128, 192, 256, 1024, 1088))
-FILL_READY = 8
-
-
-class CleanBlockFillDeadlockError(Exception):
-    """Both fills retain DMA seats behind loads blocked by the CMO's frozen put."""
 
 
 class ProgressBench(FillCycle):
@@ -50,7 +43,6 @@ class ProgressBench(FillCycle):
     def __init__(self, dut: Any) -> None:
         """Use the home bench's packet layout and geometry without driving its ports."""
         super().__init__(dut)
-        self.tier = dut
         self.port = Home(dut.home)
         self.log = HomeHistory(dut.home)
         self.completions: deque[int] = deque()
@@ -58,6 +50,7 @@ class ProgressBench(FillCycle):
         self.loads: dict[int, int] = {}
         self.cmo_done: list[int] = []
         self.cmo_retries = 0
+        self.evictions: list[tuple[int, int]] = []
         self.memory = {addr: addr for addr in (A, B, EXTRA, V, Z)}
         self.memory[BASE + self.port.conflict_stride] = 0xC01D
         self.port.memory = self.memory
@@ -85,18 +78,6 @@ class ProgressBench(FillCycle):
                 )
             await self.edge()
 
-    def responder_state(self) -> tuple[Any, ...]:
-        """Include the real hart's probe state and the agent's queued C packets."""
-        return (
-            self.hold_latest,
-            tuple(self.completions),
-            registers(
-                self.dut.hart,
-                "phase_q operation_q probe_valid_q probe_q reply_q "
-                "read_probe_count_q local_turn_q wb_live live",
-            ),
-        )
-
     async def edge(self) -> None:
         """Check even edges stepped by the inherited reset and store drivers."""
         if not self.get("i_rst"):
@@ -104,6 +85,12 @@ class ProgressBench(FillCycle):
             h = self.dut.home
             if h.retry_valid.value and h.lookup_cmo_q.value and not h.retry_park.value:
                 self.cmo_retries += 1
+            if self.get("w_valid") and self.get("w_ready"):
+                put = unpack(self.get("put"), (1, 1, 1, self.p, 256, 1))
+                self.evictions.append((put[3], put[4]))
+                if put[3] == X:
+                    assert h.put_busy.value and not h.put_issued.value
+                    self.dut._log.info("cycle %d W(X) beside waiting CMO", self.cycle)
             if self.get("o_read_valid"):
                 addr = self.loads.pop(self.get("o_read_id"))
                 assert not self.get("o_read_error") and self.get("o_read_data") == addr
@@ -145,17 +132,9 @@ class ProgressBench(FillCycle):
             if int(h.fill_live_q.value) >> f & 1
         }
 
-    def blocked_x(self) -> bool:
-        """Identify the stalled ordinary W selected before the second eviction."""
-        return bool(
-            self.get("w_valid")
-            and not self.get("w_ready")
-            and unpack(self.get("put"), (1, 1, 1, self.p, 256, 1))[3] == X
-        )
 
-
-async def clean_with_waiters(dut: Any, both: bool) -> None:
-    """Return both memory reads only after X and Y have frozen in that order."""
+async def clean_with_waiters(dut: Any, both: bool, *, hold_write: bool = False) -> None:
+    """Delay both memory reads through two evictions while CleanBlock retries."""
     b = ProgressBench(dut)
     await b.reset()
     h, log = dut.home, b.log
@@ -193,31 +172,25 @@ async def clean_with_waiters(dut: Any, both: bool) -> None:
     assert (clean.op, clean.addr) == (CLEAN_BLOCK, X)
     dut._log.info("cycle %d CleanBlock(X) D tid=%d", clean.start, clean.tid)
 
+    # With no external W hold the first dirty slot can now drain while
+    # the other load hits. Also reproduce both full slots by holding W
+    # until both grants arrive, or until the control's recall absorbs X.
+    if hold_write:
+        await b.set(i_hold_write=1)
     for slot, addr in enumerate((V, Z), 2):
         hit = await b.load(addr, slot)
         await b.wait_for(lambda: hit.release is not None, "resident load release")
-        await b.wait_for(b.blocked_x, "X selected on W")
-        assert (
-            addr not in log.memory.values()
-            and b.hget("wb_live").bit_count() == slot - 1
-        )
-        dut._log.info(
-            "cycle %d U(%#x) W(X) blocked wb_live=%#x",
-            hit.release,
-            addr,
-            b.hget("wb_live"),
-        )
-    # Both victims really contain private dirty data, even though only X
-    # can be seen on the W port while the selected put is stalled.
-    frozen = unpack(b.hget("wb"), (b.p + 260, b.p + 260))
-    assert {unpack(w, (1, 1, 1, b.p, 256, 1))[3:5] for w in frozen} == {
-        (X, 0x11),
-        (Y, 0x22),
-    }
-    assert (
-        h.put_busy.value
-        and int(h.completions.put_sector_live_q.value) == 1 << clean.tid
-    )
+        assert addr not in log.memory.values()
+        if hold_write:
+            assert b.hget("wb_live").bit_count() == slot - 1
+    if hold_write:
+        frozen = unpack(b.hget("wb"), (b.p + 260, b.p + 260))
+        assert {unpack(w, (1, 1, 1, b.p, 256, 1))[3:5] for w in frozen} == {
+            (X, 0x11),
+            (Y, 0x22),
+        }
+    else:
+        assert b.evictions[0] == (X, 0x11)
     if full and both:
         await b.submit(EXTRA, 2)
         assert not h.completions.main_free.value
@@ -238,12 +211,21 @@ async def clean_with_waiters(dut: Any, both: bool) -> None:
     )
     retries = b.cmo_retries
     for elapsed in range(1, BOUND + 1):
+        if hold_write and b.get("i_hold_write"):
+            if both and all(r.grant is not None for r in primaries):
+                assert b.hget("wb_live") == 3 and b.hget("ep_grant_valid")
+                await b.set(i_hold_write=0)
+            elif not both and (X, 1) in log.acks:
+                await b.set(i_hold_write=0)
         await b.step()
         assert len(log.history) == admissions
         if log.drained() and b.cmo_done and not b.loads and not b.hget("wb_live"):
             await b.step(8)
             assert log.drained() and len(log.history) == admissions
-            assert sorted(log.acks) == [(X, 1), (Y, 0)] and not b.completions
+            absorbed = hold_write and not both
+            assert sorted(log.acks) == [(X, int(absorbed)), (Y, 0)]
+            assert b.evictions == ([(Y, 0x22)] if absorbed else [(X, 0x11), (Y, 0x22)])
+            assert not b.completions
             [(write_cycle, _, addr)] = [
                 entry for entry in log.returned if entry[1] >= 16
             ]
@@ -272,44 +254,34 @@ async def clean_with_waiters(dut: Any, both: bool) -> None:
                 b.seats(),
                 log.memory,
             )
-    # Only this closed wait cycle is an expected failure. An unmet setup
-    # condition, a different timeout or a protocol error must fail the run.
-    assert both and len(log.live) == remaining and not b.cmo_done
-    assert sorted(addr for _, _, addr in log.returned) == [X, Y, A, B, V, Z]
-    assert not h.o_mem_req_valid.value
-    assert all(r.grant is not None and r.done is None for r in primaries)
-    assert all(r.grant is None for r in log.live.values() if r not in primaries)
-    assert (
-        h.put_busy.value
-        and int(h.completions.put_sector_live_q.value) == 1 << clean.tid
-    )
-    assert b.hget("ep_grant_valid") == sum(1 << (r.q >> 1) for r in primaries)
-    assert b.blocked_x() and b.hget("wb_live") == 3 and not b.hget("wb_free")
-    assert b.seats() == {r.addr: 1 << r.tid for r in waiters}
-    assert all(int(h.fill_phase_q[f].value) == FILL_READY for f in range(2))
-    assert not (
-        log.probes or log.memory or log.acks or log.puts or b.responses or b.completions
-    )
-    assert b.cmo_retries - retries > 1 and not h.o_p_valid.value
-    dut._log.info("cycle %d waiting transactions %s", b.cycle, list(log.live.values()))
-    raise CleanBlockFillDeadlockError(
-        f"{remaining} TIDs still live after {BOUND} cycles, W(X) blocked"
-    )
+    raise AssertionError(f"CleanBlock stalled after {BOUND} cycles: {log.live}")
 
 
 @cocotb.test()
 async def clean_block_with_one_dma_waiter(dut: Any) -> None:
-    """Without B's waiter the free fill must recall X and break the cycle."""
+    """Run the one-waiter control with all channels free."""
     await clean_with_waiters(dut, both=False)
 
 
-@cocotb.test(expect_error=CleanBlockFillDeadlockError)
+@cocotb.test()
+async def clean_block_absorbs_a_held_put(dut: Any) -> None:
+    """Without B's waiter the free fill can recall X even with W held."""
+    await clean_with_waiters(dut, both=False, hold_write=True)
+
+
+@cocotb.test()
+async def clean_block_with_two_frozen_puts(dut: Any) -> None:
+    """Release W with both grants and both write-back slots occupied."""
+    await clean_with_waiters(dut, both=True, hold_write=True)
+
+
+@cocotb.test()
 async def cmo_waits_for_fills_held_by_blocked_load_grants(dut: Any) -> None:
     """Two DMA seats must allow CleanBlock and every predecessor to drain."""
     await clean_with_waiters(dut, both=True)
 
 
-@cocotb.test(expect_error=StreamingWayZeroStarvationError)
+@cocotb.test()
 async def streaming_miss_under_rotating_way0_hits(dut: Any) -> None:
     """Release each resident hit on the next sector's G with the real L1D."""
     b = ProgressBench(dut)
@@ -318,7 +290,7 @@ async def streaming_miss_under_rotating_way0_hits(dut: Any) -> None:
     await rotating_way_zero_hits(b, holders=2, hold_latest=True)
 
 
-@cocotb.test(expect_error=StreamingWayZeroStarvationError)
+@cocotb.test()
 async def streaming_miss_under_queued_hits(dut: Any) -> None:
     """Queue alternating hits with immediate C and the real L1D probe timing."""
     b = ProgressBench(dut)

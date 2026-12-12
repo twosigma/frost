@@ -23,8 +23,6 @@ from cocotb.triggers import Timer
 from cocotb_tests.cache.home_progress import (
     HomeHistory,
     Request,
-    StreamingWayZeroStarvationError,
-    registers,
     rotating_way_zero_hits,
 )
 from cocotb_tests.cache.test_coherence_home import Home
@@ -92,7 +90,6 @@ class IngressBench:
             assert request.addr == addr and request.grant is not None
             assert not d.o_coherent_resp_error.value
             assert int(d.o_coherent_resp_rdata.value) == self.data[addr]
-            self.log.transfers.append((self.cycle, "response", slot))
             if addr == self.log.miss:
                 d._log.info("cycle %d external response id=%d", self.cycle, slot)
 
@@ -140,48 +137,13 @@ class IngressBench:
         assert r.addr == addr and (r.q >> 1) & 15 == slot
         return r
 
-    def responder_state(self) -> tuple[Any, ...]:
-        """Include ingress credits, arbitration, owed responses and probe timing."""
-        ingress = self.tier.gen_dma_ingress.ingress
-        hart: tuple[Any, ...]
-        if self.cluster:
-            b = self.cluster
-            assert not (b._r_queue or b._b_queue)
-            hart = tuple((due - b.cycle, packet) for due, packet in b._r_replies)
-        else:
-            # System.step pulses AR/AW/W ready every 5/7/3 clocks. Match
-            # the phase of those inputs even while AXI has no work.
-            s = self.system
-            assert not (s.r or s.b or s.reads or s.replies or s.aw or s.w)
-            hart = (
-                s.cycle % 105,
-                registers(
-                    self.dut.hart.gen_coherent_tier.hart_cache.l1d,
-                    "phase_q operation_q probe_valid_q probe_q reply_q "
-                    "read_probe_count_q local_turn_q wb_live live",
-                ),
-            )
-        return (
-            registers(
-                ingress,
-                "phase_q packet_q tid_q responded_q occupied_q head_q tail_q "
-                "queue_q count_q queued_q response_slot_q o_resp_valid o_resp_id",
-            ),
-            registers(ingress.completion_arbiter, "next_q selected_ports_q payload_q"),
-            registers(self.tier.dma_pause, "outstanding_q quiet_q"),
-            tuple(sorted(self.log.owed.items())),
-            hart,
-        )
 
-
-@cocotb.test(expect_error=StreamingWayZeroStarvationError)
+@cocotb.test()
 async def streaming_miss_with_dma_ingress(dut: Any) -> None:
     """Return one response per ID even with a continuous queue of resident hits."""
     b = IngressBench(dut)
     await b.reset()
     if b.cluster:
-        # Allow two full rotations including the ingress FIFO pointers.
         await rotating_way_zero_hits(b, holders=2, bound=4096)
     else:
-        # Include the longer period of the independent AXI ready schedule.
         await rotating_way_zero_hits(b, holders=4, bound=6144)

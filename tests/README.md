@@ -383,7 +383,9 @@ and within a set. Two DMA reads with an intervening clean,
 flush or invalidate check that the later reader leaves the fill's way
 available to the management request. Streaming cases check way-0 miss placement,
 CPU line residency, dirty hits in other ways and progress after a pinned
-way is released, including a live prefetch fill in another way. Prefetch
+way is released, including a live prefetch fill in another way. A masked
+DMA write uses a spare way after a new hit pins way 0. Reusing its slot
+must restore the original streaming preference. Prefetch
 cases check the completion slots
 kept for prefetches, the no-fill flag, prefetch fills, the fill reserve and
 the last way and write-back slot, and PutM and replacement beside live
@@ -456,23 +458,29 @@ reader observes the younger store's data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
 
+`coherence_cbo_zero_misses` and `coherence_cbo_zero_links` queue an upper
+DMA read behind a look-ahead GetMZero with a dirty eviction pending, across
+zero and two link stages. W must transfer while the reader waits, and the
+reader must return zeros after Release. With 32-byte home lines,
+`coherence_cbo_zero_equal_lines` queues the read behind the upper record's
+separate acquisition. The control waits for eviction and installation first.
+
 `coherence_home_progress` checks CleanBlock behind two load fills with DMA
-waiters and two frozen dirty evictions. The `_full` variant fills a six-slot
-main partition before returning the reads. Both allow 1,024 cycles after
-the last memory reply. Removing one DMA waiter must let the cluster drain.
-The two-waiter case expects `CleanBlockFillDeadlockError` only when the
-forwarded grants, waiter seats and masked PutM still block one another.
+waiters. The `_full` variant fills a six-slot main partition before returning
+the reads. Both require a drain within 1,024 cycles of the last load reply.
+The two-reader tests check ordinary PutM service both with free-running W
+and with W held until both grants and both dirty victims are live. The
+one-reader control runs freely and again with W held for recall to check
+absorption. In every case
+the clean must persist the dirty data before GrantAck.
 
 The same benches rotate hits to the two sectors of way 0 around an accepted
-streaming DMA miss for 1,024 cycles. `frost_cluster_memory` runs the production
-DMA ingress with a single outstanding probe and a 24-cycle reply delay.
-The opt-in `coherence_home_progress_cpu` runs the ingress and the hart
-together during WFI. Their respective 4,096- and 6,144-cycle windows allow
-the ingress and responder timing to repeat. `StreamingWayZeroStarvationError`
-requires matching control state and packet schedules over two periods,
-continued retries of the miss and successful drain after the hits stop.
-Both expected errors are specific cocotb `expect_error` checks. A different
-failure or an unexpected success fails the regression.
+streaming DMA miss. It must first retry, allocate once in a spare way and
+release during traffic within 1,024 cycles. `frost_cluster_memory` repeats
+the check with production DMA ingress, a single outstanding probe and a
+24-cycle reply delay. The opt-in `coherence_home_progress_cpu` runs the
+ingress and the hart together during WFI. They allow 4,096 and 6,144 cycles
+respectively and check one correct external response per request.
 
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.

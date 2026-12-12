@@ -5472,12 +5472,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Line-scope cbo.zero with three L1D endpoints and look-ahead, "
         "including upper-sector DMA progress before and after a dirty eviction",
     ),
+    "coherence_cbo_zero_links": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINK_STAGES=2"),
+        python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Line-scope cbo.zero and upper-sector DMA progress across two link stages",
+    ),
     "coherence_cbo_zero_equal_lines": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINE_BYTES=32"),
         python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Line-scope cbo.zero with 32-byte home lines: two zero-filled lines "
-        "per block",
+        "per block and a DMA read queued behind the separate upper acquisition",
     ),
     "coherence_cbo_mgmt": CocotbRunConfig(
         verilator_extra_args=("--assert",),
