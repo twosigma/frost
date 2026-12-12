@@ -22,9 +22,13 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 
 MSTATUS_MIE = 1 << 3
+MIE_MEIE = 1 << 11
 MIE_MTIE = 1 << 7
+MIE_SSIE = 1 << 1
 INTERRUPT_MTIP = 0b010
+MCAUSE_MEI = (1 << 63) | 11
 MCAUSE_MTI = (1 << 63) | 7
+SCAUSE_SSI = (1 << 63) | 1
 EXC_MEM_REPLAY = 24  # riscv_pkg::ExcMemReplay
 PRIV_U = 0
 PRIV_M = 3
@@ -158,6 +162,96 @@ async def test_timer_interrupt_still_traps_without_mret(dut: Any) -> None:
     # Machine timer interrupt: interrupt bit at XLEN-1 (bit 63), code 7.
     assert int(dut.o_trap_cause.value) == (1 << 63) | 7
     assert int(dut.o_trap_target.value) == 0x1000
+
+
+async def _timer_cycle(dut: Any, meip: int) -> tuple[int, int, int, int] | None:
+    """Keep MTIP high and sample the settled trap decision before its rising edge."""
+    dut.i_interrupts.value = INTERRUPT_MTIP | (meip << 2)
+    await FallingEdge(dut.i_clk)
+    entry = None
+    dut._log.info(
+        "MEIP=%d MTIP=1 SSIP=%d held_M=%d eligible_M=%d armed_M=%d armed_S=%d take=%d",
+        meip,
+        int(dut.i_s_pending.value),
+        int(dut.m_int_sel.value),
+        int(dut.m_int_eligible.value),
+        int(dut.m_take_armed_q.value),
+        int(dut.s_take_armed_q.value),
+        int(dut.o_trap_taken.value),
+    )
+    if int(dut.o_trap_taken.value):
+        entry = (
+            int(dut.o_trap_save_m.value),
+            int(dut.o_trap_save_s.value),
+            int(dut.o_trap_cause.value),
+            int(dut.o_trap_target.value),
+        )
+        dut._log.info("save_M=%d save_S=%d cause=%#x target=%#x", *entry)
+    await RisingEdge(dut.i_clk)
+    return entry
+
+
+class TimerStarvationError(AssertionError):
+    """The timer traps only after the external interrupt stops toggling."""
+
+
+@cocotb.test()
+@cocotb.xfail(
+    reason="IRQREV 2. Alternating MEIP starves MTIP",
+    raises=TimerStarvationError,
+)
+async def test_alternating_meip_cannot_starve_mtip(dut: Any) -> None:
+    """A continuously eligible M interrupt must make progress as MEIP changes."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await _reset(dut)
+    dut.i_mie.value = MIE_MEIE | MIE_MTIE
+    for meip in (1, 0):
+        assert await _timer_cycle(dut, meip) is None
+    dut.i_mstatus.value = MSTATUS_MIE
+    dut.i_mstatus_mie_direct.value = 1
+    for meip in (1, 0) * 8:
+        entry = await _timer_cycle(dut, meip)
+        if entry is not None:
+            assert entry in ((1, 0, MCAUSE_MTI, 0x1000), (1, 0, MCAUSE_MEI, 0x1000))
+            return
+
+    # Check the very same pending timer can trap once MEIP stops changing.
+    for _ in range(4):
+        entry = await _timer_cycle(dut, 0)
+        if entry is not None:
+            assert entry == (1, 0, MCAUSE_MTI, 0x1000)
+            raise TimerStarvationError("no trap in 16 cycles until MEIP stopped")
+    raise AssertionError("MTIP failed even with MEIP held low")
+
+
+class SupervisorBeforeMachineError(AssertionError):
+    """A supervisor interrupt took priority over a pending machine interrupt."""
+
+
+@cocotb.test()
+@cocotb.xfail(
+    reason="IRQREV 3. Withdrawing MEIP lets SSIP precede live MTIP",
+    raises=SupervisorBeforeMachineError,
+)
+async def test_withdrawn_meip_preserves_mtip_priority_over_ssip(dut: Any) -> None:
+    """The first trap from U must still target M after MEIP falls."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await _reset(dut)
+    dut.i_priv.value = PRIV_U
+    dut.i_mie.value = MIE_MEIE | MIE_MTIE | MIE_SSIE
+    dut.i_mideleg_s.value = 1
+    dut.i_s_pending.value = 1
+    for _ in range(2):
+        assert await _timer_cycle(dut, 1) is None
+    # Allow time to reselect MTIP, but no S entry in the meantime.
+    for _ in range(4):
+        entry = await _timer_cycle(dut, 0)
+        if entry is not None:
+            if entry == (0, 1, SCAUSE_SSI, 0x5000):
+                raise SupervisorBeforeMachineError("SSIP taken before live MTIP")
+            assert entry == (1, 0, MCAUSE_MTI, 0x1000)
+            return
+    raise AssertionError("no interrupt after MEIP fell")
 
 
 @cocotb.test()

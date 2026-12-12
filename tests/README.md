@@ -44,6 +44,14 @@ streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
 `EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`.
 
+The IRQREV regressions use `@cocotb.xfail` to match one named
+failure per finding. `soc_axil` and its asynchronous variants check byte and
+halfword stores to `mtimecmp` and `mtime` across the CLINT and native aliases.
+`trap_unit` checks interrupt progress with alternating MEIP and machine
+priority over delegated SSIP when MEIP falls while MTIP stays high.
+An unexpected pass or a different error fails the run. Remove the matching
+`@cocotb.xfail` decorator when fixing each finding.
+
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
