@@ -831,10 +831,13 @@ module vec_unit #(
   assign pop = pop_grp || pop_non_grp;
   // Read the next entry alongside the current issue. Empty-queue insertion
   // and simultaneous replacement of the last entry use the arriving masks.
-  // The FP contexts register their conflicts with the head from the same
-  // selection (i_fp_next_*).
-  logic head_from_push;
+  logic head_from_push, fp_head_from_push;
   assign head_from_push = push && (count_q == 0 || (count_q == 1 && pop));
+  // Only an FP issue can advance the head with a live or newly allocated
+  // FP owner. Every other issue requires fp_idle. Keep the integer group's
+  // last-read hazard out of the FP conflict registers. An empty-queue push
+  // must still update them while an earlier FP instruction drains.
+  assign fp_head_from_push = push && (count_q == 0 || (count_q == 1 && pop_fp_exec));
   always_ff @(posedge i_clk) begin
     if (head_from_push) begin
       head_rw_mask_q <= push_rd_mask | push_wr_mask;
@@ -943,10 +946,10 @@ module vec_unit #(
       .o_fp_ready         (eng_fp_ready),
       .i_fp_rw_mask       (e_rw_mask),
       .i_fp_wr_mask       (e_wr_mask),
-      .i_fp_next_a        (head_from_push),
+      .i_fp_next_a        (fp_head_from_push),
       .i_fp_next_a_rw_mask(push_rd_mask | push_wr_mask),
       .i_fp_next_a_wr_mask(push_wr_mask),
-      .i_fp_next_b        (pop),
+      .i_fp_next_b        (pop_fp_exec),
       .i_fp_next_b_rw_mask(viq_rw_mask_q[following_head]),
       .i_fp_next_b_wr_mask(viq_wr_mask_q[following_head]),
       .o_wr_mask          (eng_wr_mask),
@@ -1840,6 +1843,8 @@ module vec_unit #(
       else $error("vec_unit: commit arrived for tag still in alloc_q (%0d)", alloc_q_tag);
       assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec}))
       else $error("vec_unit: multiple engine issue pulses active at once");
+      assert (u_engine.fp_idle || (pop == pop_fp_exec && head_from_push == fp_head_from_push))
+      else $error("vec_unit: FP conflict query missed a head change with the FP unit busy");
       assert (backend_push_d1_q || backend_vload_d1_q ||
               ((backend_wr_mask_live & ~backend_wr_mask_q) == 32'd0))
       else

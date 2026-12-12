@@ -1703,7 +1703,9 @@ pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain. Admission checks
 RAW, WAW and WAR against both contexts through each context's conflict with the
-VIQ head, registered on the edge that changes the head or allocates the context.
+VIQ head. Each live owner registers its conflict on allocation, on FP issue
+and on insertion into an empty queue. All other issue paths require an idle
+FP executor, so the integer group's final read cannot affect the FP check.
 Stream launches read lane readiness and the in-order return check registered a
 cycle ahead. Qualified unmasked FP32/64 arithmetic can also consume rounded
 beats from a finished producer before its writes drain. Both instructions must
