@@ -4523,6 +4523,43 @@ async def borrowed_ep3_two_lower_load_grants(dut: Any) -> None:
         raise GrantPolicyError("A second demand won despite the borrowed store's turn")
 
 
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def same_way_two_puts_before_wa(dut: Any) -> None:
+    """Freeze two successive Modified occupants of way zero before either WA."""
+    a, second, third = 0x80000000, 0x80004000, 0x80005000
+    for stall_w in (False, True):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(a, dirty=True)
+        assert b.image(a, 32) != b.image(a, 32, home=True)
+        b.hold_wa = True
+        await b.set(i_w_ready=int(not stall_w))
+        await b.fill(second, 0xA5)
+        assert b.get("wb_live").bit_count() == 1 and b.get("wb_free")
+        assert len(w.puts) == int(not stall_w)
+        if stall_w:
+            assert w.held is not None
+        await b.fill(third, 0x5A)
+        assert b.get("wb_live") == 3 and not b.get("wb_free") and not w.acks
+        assert b.insertions[second].victim == a and b.insertions[third].victim == second
+        assert b.insertions[second].way == b.insertions[third].way == 0
+        assert b.rows[0, 0] == third
+        await b.set(i_w_ready=1)
+        await w.until(lambda: len(w.puts) == 2)
+        assert [p[3] for p in w.puts] == [a, second] and w.puts[0][1] != w.puts[1][1]
+        dut._log.info(
+            "W held %s, both slots live, PutM (slot, address, data) %s",
+            stall_w,
+            [(p[1], hex(p[3]), p[4].to_bytes(32, "little").hex()) for p in w.puts],
+        )
+        await b.finish()
+        assert w.acks == [a, second]
+        for address in (a, second):
+            assert b.image(address, 32, home=True) == b.image(address, 32)
+        await b.readback(third)
+
+
 @cocotb.xfail(
     raises=GrantPolicyError,
     reason="Re-entering low endpoints repeatedly take the slot freed by each WA.",
