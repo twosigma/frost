@@ -8,7 +8,8 @@ cover_no_prepare_busy_depth14 queue no_prepare_busy std_cfg d14_cover
 bmc_probe_launch queue bmc_mode probe_launch probe_only
 cover_probe_launch queue probe_launch probe_only smt_mode
 cover_probe_launch_depth14 queue probe_launch probe_only d14_cover
-bmc_core_config queue bmc_mode core_config
+bmc_core_config_amo queue bmc_mode core_config core_config_amo
+bmc_core_config_queue queue bmc_mode core_config core_config_queue
 cover_core_config queue core_config d14_cover
 bmc_age_order age_order smt_mode
 prove_pre_match smt_mode
@@ -19,12 +20,13 @@ bmc_cut cutq smt_mode
 bmc_l0_defer queue l0_defer smt_mode
 
 [options]
-# Allowances are about 2.2 times each task's time on a development host
-# (formal/README.md); the Load queue CI job holds their sum.
+# Each allowance covers at least 2.2 times the task's recorded runtime.
+# The Load queue CI shards budget measured runtimes (formal/README.md).
 bmc: timeout 1800
 bmc_no_prepare_busy: timeout 2400
 bmc_probe_launch: timeout 3000
-bmc_core_config: timeout 2400
+bmc_core_config_amo: timeout 720
+bmc_core_config_queue: timeout 1200
 bmc_age_order: timeout 3000
 bmc_cut: timeout 2700
 bmc_l0_defer: timeout 1800
@@ -140,6 +142,12 @@ bmc_mode: techmap
 bmc_mode: opt -fast -keepdc
 bmc_mode: setundef -anyseq
 bmc_mode: opt_clean
+
+# Split the core-configuration assertions after building the common model.
+core_config_amo: chformal -assert -remove t:$check r:FLAVOR=assert %i load_queue/p_amo_* %d
+core_config_amo: select -assert-count 75 t:$check r:FLAVOR=assert %i
+core_config_queue: chformal -assert -remove load_queue/p_amo_*
+core_config_queue: select -assert-count 177 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
