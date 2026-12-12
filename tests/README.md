@@ -668,6 +668,15 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+`store_wbuf` checks merging, byte ordering and load forwarding while two
+drains can await delayed completions. Its two merge-rate benchmarks keep
+next-cycle acknowledgements for comparable drain counts.
+`tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
+writes and probe-cycle launches. It checks load forwarding and retries
+with stale probe data, then holds a drain response across fences, atomics,
+Zicbom, CBO.ZERO and MMIO stores.
+`cpu_top_writethrough` checks device-read acceptance at the router.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
@@ -3865,20 +3874,23 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
-E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
-three `coherence_stale_line*` cases and `directed_traps` in C, and the four
-expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
-288-minute ceiling and the 2.2-times margin in every job.
+The five jobs run each of the 437 benches exactly once (227 in A, 193 in B,
+13 in C, 2 in D and 2 in E). A includes `cpu_top_writethrough` to keep its
+expanded coverage run within budget. C keeps the other five `cpu_top_*` cases,
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
+`directed_traps`. D and E split the four expanded VLEN 256/512 vector FP
+execution benches. Each plan stays below the 288-minute ceiling and each
+job's timeout covers at least 2.2 times its planned duration.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
 seconds. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
-allowance covers the split-engine crypto handoff cases. Each job also receives
-ten minutes for setup and coverage uploads, more than the observed overhead in
-any of the six jobs. The new `fetch_parcel_queue` bench has an initial
+allowance covers the split-engine crypto handoff cases and clean coverage
+runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
+Each job also receives ten minutes for setup and coverage uploads, more
+than the observed overhead in any of the six jobs. The new
+`fetch_parcel_queue` bench has an initial
 allowance of 60 seconds, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
@@ -3891,7 +3903,7 @@ pending hosted measurements. This conservative plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 159.3 | 160.8 | 149.4 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB

@@ -259,7 +259,8 @@ permission or line state.
   (until four idle cycles). The buffer yields the port for a cycle after a
   staged load found it busy (`load_queue` `o_mem_launch_blocked`), unless it
   holds three or more entries, its drain entry has waited 16 cycles, or a load
-  waits on it; the last two drain even an open youngest entry. Each drain
+  waits on it, or the SQ cursor needs a drain. Age, a load waiting for data
+  and the SQ cursor can all force an open youngest entry to drain. Each drain
   write invalidates or updates its L0 dword, with its L0 index bits and its
   write-through permission registered with the beat, as the SQ registers
   them with its own writes.
@@ -341,13 +342,17 @@ sends four identical copies of the check address (`i_sq_check_addr` and
 
 ## Verification
 
-The `store_wbuf` cocotb target checks the buffer against a byte model
-(merging, the L1D contract, forwarding and per-byte order), and
-`formal/store_wbuf.sby` checks those properties for a symbolic byte with
-bounded depths 14 and 20 and seven covers within depth 24. Its 17 assertions
-include matching a load in the absorption cycle. The standalone environment
-assumes the SQ credit contract and next-cycle L1D drain acknowledgement;
-pass-through writes and the composed wrapper are outside that proof.
+The `store_wbuf` cocotb target checks merging, forwarding and per-byte order
+against a byte model with variable in-order acknowledgement delays. A directed
+case forces a drain with the SQ cursor, fills both credits, reuses a credit on
+the first completion and checks forwarding until a late final completion.
+`formal/store_wbuf.sby` checks a symbolic byte at depths 14 and 20, with
+23 assertions and 11 covers within depth 24. The environment assumes the SQ
+credit contract and allows a response to any previously launched, still
+outstanding oldest beat. It excludes pass-through writes. The
+`tomasulo_wrapper_wbuf` bench checks forwarding and drain ordering with the
+real SQ, LQ and ROB, including pass-through SC and MMIO stores.
+
 The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,
