@@ -299,6 +299,13 @@ module axil_reg_bridge #(
       cover (o_axil_rvalid && !i_axil_rready);
     end
     if (f_past_valid) cover (i_rst && $past(o_axil_bvalid || o_axil_rvalid));
+    // A waiting AR wins the next idle decision even against another write.
+    if (f_past_valid && !i_rst && !$past(i_rst))
+      cover ($past(
+          f_past_valid && !i_rst && o_axil_bvalid && i_axil_bready && i_axil_arvalid, 2
+      ) && $past(
+          i_axil_awvalid || i_axil_wvalid
+      ) && o_axil_arready);
   end
 `endif
 endmodule

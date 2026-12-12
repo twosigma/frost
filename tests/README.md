@@ -38,7 +38,7 @@ concurrent reads and writes, response backpressure, and reset cancellation.
 Each byte offset sees delays of zero through three cycles. The AXI4-Lite
 peer checks for withdrawn, changed and duplicate responses between accesses
 as well as during them.
-With both responses accepted immediately, `continuous_writes_starve_read`
+With both responses accepted immediately, `continuous_writes_allow_pending_read`
 checks that one write wins, the waiting read is accepted on cycle 6, and
 all 1,024 writes complete.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both

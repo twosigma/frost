@@ -6321,7 +6321,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_dma_front",
         hdl_toplevel_module="nic_dma_front",
         description=(
-            "NIC DMA reset history, response steering and bounded arbitration under periodic stalls"
+            "NIC DMA reset history, response steering and arbitration with ready at least "
+            "once every G cycles (1 <= G <= 64): continuously eligible TX and RX fire "
+            "within 65G and 58G cycles respectively, both within 57G once they have priority"
         ),
     ),
     "nic_byte_pack": CocotbRunConfig(

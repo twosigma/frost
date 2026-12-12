@@ -31,9 +31,9 @@
  * The registered requests are muxed onto the port every cycle, RX first. TX
  * goes first once it has watched STARVATION_LIMIT grants go to RX while it
  * was presenting. A refusal normally gives the other eligible engine a
- * turn. Repeated grants on those turns earn the skipped engine a bounded
- * run of retries that covers short periodic stalls.
- * The bound lets the peer resume even if the selected line stays locked.
+ * turn. Repeated grants on those turns earn the priority engine a run of
+ * retries. Each failed run lengthens the next, up to HOLD_LIMIT handoffs
+ * suppressed at the default settings. A locked line still yields to its peer.
  * The sequencer acts only on the fire, so presenting a different request
  * after a refusal is legal.
  *
@@ -216,8 +216,13 @@ module nic_dma_front #(
   // A bypass is a grant to the peer of the priority engine after a stall.
   // Count such grants, then reuse the counter to limit consecutive retries.
   localparam int unsigned RetryLimit = (STARVATION_LIMIT < 2) ? 2 : STARVATION_LIMIT;
-  localparam int unsigned RetryBits = $clog2(RetryLimit);
-  logic [RetryBits-1:0] bypass_count_q;
+  localparam int unsigned RetryCap = (HOLD_LIMIT > RetryLimit - 1) ? HOLD_LIMIT : RetryLimit - 1;
+  localparam int unsigned RetryBits = $clog2(RetryCap + 1);
+  localparam logic [RetryBits-1:0] FirstRetry = RetryBits'(RetryLimit - 1);
+  logic [RetryBits-1:0] bypass_count_q, retry_len_q;
+  logic [RetryBits:0] longer_retry;
+  // Grow by half, rounded up. Keep the carry until after saturation.
+  assign longer_retry = {1'b0, retry_len_q} + (({1'b0, retry_len_q} + 1'b1) >> 1);
   logic retry_q;
   logic sel;  // 0 RX, 1 TX
   always_comb begin
@@ -342,6 +347,7 @@ module nic_dma_front #(
       prefer_tx_q    <= 1'b0;
       prefer_rx_q    <= 1'b0;
       bypass_count_q <= '0;
+      retry_len_q    <= FirstRetry;
       retry_q        <= 1'b0;
       held_for_q     <= '0;
       veto_q         <= '0;
@@ -387,21 +393,29 @@ module nic_dma_front #(
         tx_wait_q <= '0;
       end
       // A one-cycle handoff can give every ready cycle to the peer.
-      // After RetryLimit successful bypasses, suppress the first
-      // RetryLimit-1 handoffs. Even a locked line must then yield again.
+      // After RetryLimit bypass grants, keep offering the priority request.
+      // Count only contested stalls. A peer reloading its request cannot
+      // consume a retry or clear the history of earlier failed runs.
       prefer_tx_q <= &avail && !i_dma_req_ready && !sel && !retry_q;
       prefer_rx_q <= &avail && !i_dma_req_ready && sel && !retry_q;
       // When both engines are eligible, tx_starved selects the priority
       // engine. Any grant to that engine ends the run of bypasses.
       if (stop_q || (fire && (!(&avail) || sel == tx_starved))) begin
         bypass_count_q <= '0;
+        retry_len_q    <= FirstRetry;
         retry_q        <= 1'b0;
       end else if (fire) begin
-        if (bypass_count_q == RetryBits'(RetryLimit - 1)) retry_q <= 1'b1;
-        else bypass_count_q <= bypass_count_q + 1'b1;
+        if (bypass_count_q == FirstRetry) begin
+          bypass_count_q <= retry_len_q;
+          retry_q        <= 1'b1;
+        end else bypass_count_q <= bypass_count_q + 1'b1;
       end else if (retry_q && &avail) begin
         bypass_count_q <= bypass_count_q - 1'b1;
-        if (bypass_count_q == RetryBits'(1)) retry_q <= 1'b0;
+        if (bypass_count_q == RetryBits'(1)) begin
+          retry_q <= 1'b0;
+          retry_len_q <= longer_retry > (RetryBits+1)'(RetryCap) ?
+              RetryBits'(RetryCap) : longer_retry[RetryBits-1:0];
+        end
       end
       // The drain withdraws every registered request (none fired: valid
       // toward the port is cleared with stop_q) and answers it with an error,
@@ -415,6 +429,33 @@ module nic_dma_front #(
       end
     end
   end
+
+`ifdef FORMAL
+  // Sample the causes at the edge and check the resulting offer directly.
+  // At RetryLimit=2 the last suppressed handoff can first affect cycle 9.
+  logic f_valid_q = 1'b0;
+  logic f_start_q, f_suppressed_q, f_last_q;
+  logic [RetryBits-1:0] f_len_q;
+  always_ff @(posedge i_clk) begin
+    f_valid_q      <= !i_rst;
+    f_start_q      <= fire && &avail && sel != tx_starved && bypass_count_q == FirstRetry;
+    f_suppressed_q <= retry_q && &avail && !i_dma_req_ready;
+    f_last_q       <= bypass_count_q == RetryBits'(1);
+    f_len_q        <= retry_len_q;
+  end
+  always_comb begin
+    if (f_valid_q && !i_rst) begin
+      if (f_start_q) p_start_retry : assert (retry_q && bypass_count_q == f_len_q);
+      if (retry_q && &avail) p_retry_priority : assert (sel == tx_starved);
+      if (f_suppressed_q) begin
+        if (&avail) p_suppress_handoff : assert (sel == tx_starved);
+        if (f_last_q && f_len_q < RetryBits'(RetryCap))
+          p_grow_retry : assert (retry_len_q > f_len_q);
+        c_retry_grant : cover (f_last_q && &avail && fire && sel == tx_starved);
+      end
+    end
+  end
+`endif
 
 `ifndef SYNTHESIS
 `ifndef FORMAL

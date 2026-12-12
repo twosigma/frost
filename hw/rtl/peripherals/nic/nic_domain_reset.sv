@@ -45,11 +45,7 @@ module nic_domain_reset #(
 );
   localparam int unsigned CountBits = $clog2(HOLD_CYCLES + 1);
 
-  // core_arst also drives the asynchronous clear of the acknowledgement.
-  /* verilator lint_off SYNCASYNCNET */
-  logic core_arst;
-  /* verilator lint_on SYNCASYNCNET */
-  logic req_arst;
+  logic core_arst, req_arst;
   cdc_reset_sync sync_core (
       .i_clk (i_clk),
       .i_arst(i_core_rst_async),

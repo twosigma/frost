@@ -145,7 +145,7 @@ async def register_transactions(dut: Any) -> None:
 
 
 @cocotb.test()
-async def continuous_writes_starve_read(dut: Any) -> None:
+async def continuous_writes_allow_pending_read(dut: Any) -> None:
     """Require the waiting AR between the first and second writes."""
     AxilMaster(dut).idle()
     dut.i_rst.value = 1

@@ -104,8 +104,8 @@ async def _check_recovery(dut: Any) -> None:
 
 @cocotb.test()
 @cocotb.parametrize(domain=["tx", "rx"])
-async def test_stale_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
-    """Require fresh reset acknowledgement, empty FIFOs and rebased event counts."""
+async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
+    """Require a fresh generation-1 acknowledgement after hard reset."""
     for signal in dut:
         if signal._name.startswith(("i_", "s_axis_")):
             signal.value = 0

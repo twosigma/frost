@@ -316,14 +316,22 @@ for every request it accepts from an engine.
   cannot hold it forever.
 - It presents RX before TX, but a TX request that has watched
   `STARVATION_LIMIT` (8) RX grants goes first.
-- After a refusal, an eligible peer normally gets the next turn, even
-  when TX has reached its grant limit. If the peer wins eight consecutive
-  grants this way while the priority request stays eligible, that request
-  gets eight consecutive offers before the peer can take another turn.
-  This covers a ready opportunity at least once every eight cycles. A
-  longer stall, including a locked line, lets the peer try again. Both
-  limits use `max(2, STARVATION_LIMIT)`. A grant to the priority engine
-  or an uncontested grant clears the bypass count.
+- After a refusal, an eligible peer normally gets the next turn. Each
+  group of eight grants to that peer while both engines are eligible
+  gives the priority request a run of consecutive offers. The first run
+  suppresses seven handoffs. If all those offers are refused, the next
+  run grows by half, rounded up. The runs suppress 7, 11, 17, 26, 39, 59
+  and then 64 handoffs. The peer gets another turn after each run if
+  the line stays locked. Only a priority grant, an uncontested grant,
+  stop or reset clears this history.
+- With these defaults, suppose the port is ready at least once in every
+  `G` consecutive cycles, `1 <= G <= 64`. A request that stays eligible
+  (buffered, free entry, no same-line veto, no stop or reset) fires
+  within `57G` cycles of having priority. At most seven groups of eight
+  peer grants precede a run that covers the next ready opportunity.
+  From first eligibility allow `65G` cycles for TX, including up to eight
+  RX grants to gain priority, or `58G` for RX, including one grant to
+  an already aged TX. Longer gaps have no service guarantee.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -640,7 +648,7 @@ final scan.
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
-| `nic_dma_front` | Tagged responses, arbitration, bounded service in both directions under periodic stalls, aperture errors, drain, and the same-line order guard with its bound on waiting |
+| `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. With ready at least once every G cycles (1 ≤ G ≤ 64), continuously eligible TX and RX fire within 65G and 58G cycles respectively, both within 57G once they have priority |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
