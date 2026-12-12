@@ -689,7 +689,7 @@ module coherence_l1d #(
       perf_outstanding += cache_perf_pkg::MissOutstandingBits'(
           rd_valid_q[slot] && !rd_ready_q[slot] && perf_read_miss_q[slot]);
     perf_outstanding += cache_perf_pkg::MissOutstandingBits'(
-        atomic_q && atomic_sc_q && sc_home_q && !atomic_granted_q && !o_sc_result_valid);
+        atomic_q && atomic_sc_q && sc_home_q && !atomic_granted_q && !(request_live && done_q));
   end
   // A merged load counts as its own access: a hit when the lookup's row
   // answers it, a miss when it attaches. Each event is captured with its

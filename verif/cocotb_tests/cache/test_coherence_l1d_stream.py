@@ -526,11 +526,7 @@ class AttachedMemory(StreamPrivate):
         return reply
 
 
-class B1FailedSCError(AssertionError):
-    """Event 119 resumes counting a failed SC after its result."""
-
-
-@cocotb.test(expect_error=B1FailedSCError)
+@cocotb.test()
 async def failed_sc_miss_cycles(dut: Any) -> None:
     """Stop counting a home SC at its failed result even when U is delayed."""
     b = AttachedMemory(dut)
@@ -590,8 +586,6 @@ async def failed_sc_miss_cycles(dut: Any) -> None:
     )
     assert (before, result, outstanding()) == (1, 0, 0)
     assert not b.get("live") and not b.get("o_fatal") and len(b.requests) == 1
-    if held == [1] * 6:
-        raise B1FailedSCError("Event 119 counted the consumed SC through release")
     assert held == [0] * 6
 
 

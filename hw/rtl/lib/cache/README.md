@@ -839,7 +839,8 @@ to S requires permission and counts as a miss. AMOs on Modified sectors count
 as hits; other AMOs count as permission misses. Repeated lookups, probes,
 speculative lookups and maintenance do not add demand events. Outstanding misses include unresolved
 read misses, acquired store records, the head store waiting to acquire after
-a miss, and an SC classified for home acquisition. L2 events
+a miss, and a home SC until its result is presented. A failed SC waiting
+for endpoint release has already resolved. L2 events
 count shared demand lookups, the L1D's speculative GetS lookups, prefetch
 lookups and non-maintenance PutM lookups. Private writeback events include
 speculative fills that evict dirty sectors. Its fill count, prefetch fills
