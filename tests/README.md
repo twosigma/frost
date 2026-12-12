@@ -909,6 +909,11 @@ Its simulation budget is three million cycles.
 The `mtimer_stress` budget is two million cycles for all 20,000 iterations
 of its memory and ALU loop.
 
+The table covers applications collected by pytest that run once because
+the registry sets `rerun_after_reset=False` or `COCOTB_NUM_RUNS=1`.
+Standalone benches such as [`cpu_top_memory_errors`](#cpu-memory-error-responses)
+reset the CPU themselves for each case.
+
 | Entries that run once | Reason |
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
@@ -1008,6 +1013,49 @@ permissions, atomic-access faults and superpage offsets.
 Warm-buffer checks cover one-cycle load/store/SC/LR/AMO routing, successive
 tags and payloads, LQ look-ahead, permission changes, invalidation and remapping.
 A partial flush overlaps a killed S1 resolution with an older bypass.
+
+#### CPU memory error responses
+
+Run the [standalone AXI bench](../verif/cocotb_tests/integration/test_cpu_top_memory_errors.py)
+with `./scripts/frost.py cocotb cpu_top_memory_errors --random-seed 1`.
+This explicit target adds `VECTOR=1` and `MISALIGNED_HW=1` to the
+`cpu_top_writethrough` configuration. It runs outside pytest collection.
+The AXI slave returns SLVERR for one selected address. It leaves rejected
+writes out of RAM. Cached accesses use 64-byte line fills for 32-byte sectors.
+
+The following traces show cycles counted from the start of each reset.
+The bench checks the events and data independently of the cycle numbers.
+
+| Instruction and failing response | Observed trace | Expected result |
+| --- | --- | --- |
+| Normal SC.D at `0x30000` | B at 127, cause 7 at 133, handler LD hits L0 at 159 and reads `0x99` | Read unchanged RAM value `0x1122334400000055` |
+| SC.W on the primed dword | B at 155, cause 7 at 161, handler LD hits L0 at 189 and reads `0x1122334400000099` | Read the same unchanged dword |
+| `vlseg2e32ff.v` at `0x80000038`, segment 1, field 0 | First two sector replies at 152 and 179, R at 219, retire at 232 | Retire with `vl=1`, both fields of segment 1 unchanged |
+| Same load, segment 0, field 0 | R at 129, trap at 143 | Cause 5 at `0x80000038` with `vstart=0` |
+| `vlseg2e32ff.v` at `0x80000034`, segment 1, field 1 | Field 0 reply at 211, R at 244, retire at 257 | Retire with `vl=1`, keeping field 0 of segment 1 |
+| `vlseg2e32ff.v` at `0x8000003b`, segment 0, field 1 split across lines | Upper R at 189, trap at 204 | Cause 5 at `0x80000040` with `vstart=0`, keeping field 0 |
+| `vluxei32.v` at `0x8000003c`, offsets 0 and 4 | R at 234, trap at 248 | Cause 5 at `0x80000040` with `vstart=1` |
+| `vluxei32.v` at `0x8000003b`, element 1 split across lines | Upper R at 239, trap at 254 | Cause 5 at `0x80000040` with `vstart=1` |
+| `vle32ff.v` at `0x8000003f`, element 0 split across lines | Upper R at 135, trap at 158 | Cause 5 at `0x80000040` with `vstart=0` |
+| `vle32ff.v` at `0x8000003b`, element 1 split across lines | Upper R at 194, retire at 208 | Retire with `vl=1` |
+| `vsoxseg2ei32.v` or `vsuxseg2ei32.v` at `0x80000ff4`, offsets 0, 8 and 16 | Field 1 of segment 1 fails, trap at 342 | Cause 7 at `0x80001000` with `vstart=1`, no segment 2 store |
+| SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000040` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
+| Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80005000` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
+
+The vector load cases seed `v8` and `v9` before each load and read back both
+registers and `vl` at retirement or in the trap handler. They also check the
+VMU byte enables on failure. A failed field keeps its original bytes, even
+on a split access, and earlier fields of the same segment stay written.
+The bench repeats the `vle32ff.v`, `vlseg2e32ff.v` and `vluxei32.v` splits
+with a word starting at `0x80000fff`. Successful loads retire with `vl=2`.
+An error on the upper line traps with `mtval=0x80001000` and `vstart=0`
+for both fault-only-first loads or `vstart=1` for the indexed load.
+Both indexed stores preserve the completed first segment.
+The split-store address is a `cpu_top` output. Software has no fatal-address
+CSR. The bench also checks successful transfers and an upper-sector failure.
+Only the rejected SC readback and lower split-store address cases use
+cocotb `expect_error`. An unexpected pass, a timeout or a different mismatch
+fails the test.
 
 #### Random power-up state
 
@@ -1423,12 +1471,14 @@ The VLEN 256 memory and ordering programs run in the Vector programs, memory and
 for negative tests; the program still checks all three architectural results.
 The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
-suppression, fatal errors, two-page translation, and
-partial-fault descriptors, including an enabled suffix whose first element
-straddles the faulting page, strided, indexed and segment runs (one descriptor
-per cached element, segment field or checked sector in order, index reads,
-precise faults with the faulting element's `vstart` and address, pointer
-masking and the VS-dirty report), and uncached element runs
+suppression, fatal errors on retired and partial spans, two-page translation,
+split element responses in both orders across sectors, lines and pages,
+cached field faults and partial-fault descriptors, including an enabled
+suffix whose first element straddles the faulting page, strided, indexed
+and segment runs (one descriptor per cached element, segment field or
+checked sector in order, index reads, precise faults with the faulting
+element's `vstart` and the address of the failing part, pointer masking and
+the VS-dirty report), and uncached element runs
 (`test_uncached_all_forms_and_widths` and
 `test_uncached_faults_svpbmt_and_irq`: unit-stride, whole-register, mask,
 strided, indexed and mixed cached/uncached segment beats across widths,

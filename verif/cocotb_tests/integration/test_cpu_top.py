@@ -315,12 +315,15 @@ def csr(rd: int, rs: int, number: int, operation: int = 1) -> int:
     return (number << 20) | (rs << 15) | (operation << 12) | (rd << 7) | 0x73
 
 
-def trap_program(s: System, body: list[int]) -> int:
-    """Set mtvec and report architectural mcause, mepc and mtval through MMIO."""
+def trap_program(
+    s: System, body: list[int], *, trap_prefix: tuple[int, ...] = ()
+) -> int:
+    """Set mtvec and run optional handler instructions before reporting the trap CSRs."""
     setup = [0x00000517, addi(10, 10, 0x100), csr(0, 10, 0x305), 0x400000B7]
     s.program(setup + body + [addi(2, 0, 0xEE), store(2, 1, 8, 0), 0x0000006F])
     s.program(
         [
+            *trap_prefix,
             csr(7, 0, 0x342, 2),
             store(7, 1, 0x10, 3),
             csr(8, 0, 0x341, 2),
