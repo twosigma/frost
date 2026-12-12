@@ -4402,3 +4402,88 @@ async def load_g_on_probe_reply_store_waiting(dut: Any) -> None:
                 not early and order == [0, 1] and not first.hold and not first.read_wait
             )
             raise GrantPolicyError("Endpoint zero preceded the coincident demand grant")
+
+
+async def _borrow_third(
+    b: GrantBench, loads: list[int], head: int, borrowed: int
+) -> int:
+    """Leave two demand endpoints below a younger store, with every G withheld."""
+    initial = int.from_bytes(bytes(range(32)), "little")
+    b.write(borrowed, initial, 0xFFFFFFFF, home=True)
+    b.write(borrowed, initial, 0xFFFFFFFF)
+    start = await b.miss(loads[0])
+    await b.miss(loads[1], slot=1)
+    await b.miss(head, byte=0x3C)
+    await b.miss(borrowed, byte=0xA5)
+    assert [ep for ep, _ in b.requests[start:]] == [1, 2, 0, 3]
+    assert b.get("ld_store_q") & 8
+    return start
+
+
+async def _queue_behind_reply(b: GrantBench, start: int) -> int:
+    """Release the head, queue all three grants and give the hold a full clock."""
+    await b.send_grant(start + 2)
+    await b.watch.until(lambda: not (b.get("live") & 1))
+    assert b.get("store_grant_head_q") == 8
+    await b.probe(0x80100000)
+    for index in (start + 3, start, start + 1):
+        await b.send_grant(index)
+    await b.tick()
+    assert b.get("demand_load_grant_hold_q") and b.get("o_r_valid")
+    assert b.get("ep_grant_valid") == 14 and b.get("wb_free")
+    await b.set(i_r_ready=1)
+    await b.tick()
+    assert b.watch.replies == [b.watch.cycle]
+    return b.watch.cycle
+
+
+@cocotb.xfail(
+    raises=GrantPolicyError,
+    reason="A store turn lifts the hold on endpoint 3 but endpoint 2 still wins by index.",
+)
+@cocotb.test(skip=_GRANT_ENDPOINTS not in (4, 8))
+async def borrowed_ep3_two_lower_load_grants(dut: Any) -> None:
+    """Check the second grant turn with a held probe or an overlapping store."""
+    b = GrantBench(dut)
+    w = b.watch
+    await b.reset()
+    head, borrowed = 0x80000000, 0x800000A0
+    loads = [0x80000140, 0x800001E0]
+    start = await _borrow_third(b, loads, head, borrowed)
+    late_store = b.endpoints == 8
+    if late_store:
+        await b.send_grant(start + 3)
+        await b.send_grant(start + 2)
+        await w.until(lambda: len(w.turns) == 1)
+        assert w.turns[0].ep == 0
+        await b.send_grant(start)
+        await b.send_grant(start + 1)
+        assert b.get("operation_q") == 2 and b.get("grant_ep_q") == 0
+        await w.until(lambda: b.get("store_grant_head_q") == 8)
+        reopened = w.cycle
+        await w.until(lambda: len(w.turns) == 2)
+        assert b.get("o_store_ready")
+        await b.tick()
+        assert b.get("grant_ep_q") == 1 and b.get("operation_q") == 2
+        await b.set(i_address=borrowed + 31, i_write_data=0x5A << 56, i_write_mask=0x80)
+        b.write(borrowed + 31, 0x5A, 1)
+        await b.tick()
+        await b.set(i_write_mask=0)
+        assert b.combines == 1
+    else:
+        reopened = await _queue_behind_reply(b, start)
+    await w.until(lambda: len(w.turns) == 4)
+    first, second, last = w.turns[1:]
+    assert first.head == 8 and first.pending == 14 and first.free
+    assert second.head == 8 and second.free and second.pending == 12
+    assert second.store_turn and second.offered & 8 and last.cycle - reopened <= 256
+    await b.finish()
+    assert [addr for _, addr in b.pops] == [head, borrowed]
+    await b.readback(head, borrowed)
+    data = b.image(borrowed, 32).to_bytes(32, "little")
+    assert data == bytes([0xA5, *range(1, 31), 0x5A if late_store else 31])
+    order = [first.ep, second.ep, last.ep]
+    dut._log.info("Reopened at %d, order %s, B = %s", reopened, order, data.hex())
+    if order != [1, 3, 2]:
+        assert order == [1, 2, 3] and second.offered == 12
+        raise GrantPolicyError("A second demand won despite the borrowed store's turn")
