@@ -7268,6 +7268,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "overflow/filtering, SRET attribution and privilege masks"
         ),
     ),
+    "perf_held_jalr_link": CocotbRunConfig(
+        python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_held_jalr_link",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Second-slot commit opportunity and retirement with a held JALR link",
+        include_in_pytest=False,
+        verilator_extra_args=("-GSPLIT_RS_DISPATCH=1", "-GPERF_COUNTERS=1"),
+    ),
+    "perf_vector_and_store_accounting": CocotbRunConfig(
+        python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_vector_and_store_accounting",
+        hdl_toplevel_module="frost",
+        description="Vector head waits, committed store drain, and write-buffer PMU events",
+        include_in_pytest=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GVECTOR=1",
+            "-GVECTOR_ADVERTISE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GDDR_MODEL_BYTES=65536",
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=0",
+            "-GDDR_MODEL_REORDER=0",
+        ),
+        extra_env=(("FROST_FULL_VISIBILITY", "1"),),
+    ),
     "ooo_pipeline_control": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.pipeline_control.test_ooo_pipeline_control",
         hdl_toplevel_module="ooo_pipeline_control",
