@@ -30,12 +30,12 @@ that transaction's arithmetic flags. FP16 retains its original latency. Active
 lane flags still accumulate once into their owning instruction; masked slots
 never launch. Reset discards all valid markers.
 
-The executor's ordered reduction controller and rounding sequence remain
-unchanged by this sequence. FP32/FP64 sums use the dedicated ordered adder,
-with four or five stages and a four-to-five-cycle recurrence (see the
-[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md));
-FP16 sums and the min/max reductions use lane 0's arithmetic, including the
-replacement core.
+The shared-arithmetic and overlap checkpoints use lane 0 for sequential FP
+reductions with the existing rounding order and seed handling. A later change
+adds the dedicated FP32/FP64 ordered-sum adders with four or five stages and a
+four-to-five-cycle recurrence. FP16 sums still use lane 0's `vec_fma`, and
+min/max reductions use its `vec_fp_misc`. See the
+[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
 
 Check the new adapter directly against SoftFloat at both widths, including
 mixed formats, signs, rounding modes, bubbles and reset, in addition to the

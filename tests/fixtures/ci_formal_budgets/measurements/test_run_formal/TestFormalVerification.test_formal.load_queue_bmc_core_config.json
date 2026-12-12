@@ -1,6 +1,0 @@
-{
-  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config]": {
-    "seconds": 699.51,
-    "source": "local-current-main"
-  }
-}

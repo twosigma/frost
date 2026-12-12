@@ -50,11 +50,11 @@ supported widening or narrowing pair. A scalar-arithmetic adapter is a separate
 candidate if the measured cost of the existing lanes warrants it; no latency
 benefit is assumed from replication alone.
 
-The two-lane checkpoint first expands independent element arithmetic and
-conversions. Keep the existing serial path for ordered reductions, comparisons
-that update packed mask bytes, scalar moves, merges and slides. Ordered sums
-retain the exact accumulator dependency, rounding sequence and seed behavior;
-FP32/FP64 sums use the dedicated ordered adder described in the
+The two-lane checkpoint expands independent element arithmetic and conversions.
+It retains the serial path for reductions, comparisons that update packed mask
+bytes, scalar moves, merges and slides. FP reductions use lane 0 sequentially,
+with the existing rounding order and seed handling. The dedicated FP32/FP64
+ordered-sum adders came later. See the
 [ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
 
 A future full-width checkpoint would extend unordered reductions to the lane bank.
