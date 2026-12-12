@@ -541,7 +541,7 @@ def test_coverage_report_regenerates_all_makefile_generated_sources(
         pytest.skip("cocotb-config is not on PATH")
 
     required_sources = _probe_makefile_coverage_generated_sources(builds, tmp_path)
-    assert {"vcu118_ddr_cone.sv", "riscv_pkg.sv"} <= required_sources
+    assert {"vcu118_ddr_cone.sv", "x3_ddr_cone.sv", "riscv_pkg.sv"} <= required_sources
 
     regen_dir = tmp_path / "regen_sim_build"
     env = {

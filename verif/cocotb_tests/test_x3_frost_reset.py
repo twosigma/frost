@@ -1,0 +1,486 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Exercise X3 release and restart with independent clock and calibration loss."""
+
+from typing import Any
+
+import cocotb
+from cocotb.triggers import Timer
+
+from cocotb_tests.x3_board import (
+    CHANNELS,
+    COUNT,
+    DIV,
+    GTY,
+    ON_OFF,
+    PERIOD_PS,
+    POLL,
+    STATUS,
+    WORDS,
+    Sample,
+    X3Board,
+)
+
+
+class RestartOrderError(Exception):
+    """The requesters did not wait for a new sweep."""
+
+
+class AxiResetError(Exception):
+    """An old offer survived interconnect reset."""
+
+
+class ShortResetError(Exception):
+    """A sampled calibration drop did not meet the FROST hold time."""
+
+
+class LostPollError(Exception):
+    """After a lost R the reader failed to issue another poll."""
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_cold_handoff(dut: Any) -> None:
+    """Positive control for sweep accounting, polling and the S01 write peer."""
+    b = X3Board(dut)
+    await b.boot()
+    await b.loader_write("JAW")
+    b.stall.clear()
+    await b.advance(2 * POLL)
+    assert not b.j.busy.value and b.accepted.count("JB") == 1
+    assert b.polls >= 2 and b.cpu.i_ecc_present.value
+    dut._log.info(
+        "div=%d scrub=%s B=%s ECC reads=%s polls=%d JTAG=%s",
+        DIV,
+        b.addresses,
+        b.responses,
+        b.reads,
+        b.polls,
+        [ch for ch in b.accepted if ch.startswith("J")],
+    )
+
+
+async def _interrupt(
+    b: X3Board, form: str, *, ready: bool = False
+) -> tuple[Sample, list[Sample], tuple[int, ...]]:
+    """Interrupt the source and count reset samples in the recipient domains."""
+    assert b.sample().fabric and b.d.mem_ok.value and b.sample().calibrated
+    counts = b.reset_counts()
+    before = b.edges()
+    if form == "stopped":
+        await Timer(4 * PERIOD_PS, unit="ps")
+    await b.supervisor(False)
+    await b.calibration(False)
+    fall = b.sample()
+    assert not fall.fabric and not fall.core
+    if form == "running":
+        for _ in range(68):
+            sample = await b.tick()
+            assert not sample.fabric and not sample.core
+    elif form == "stopped":
+        await Timer(80, unit="ns")
+        assert b.edges()[2] - before[2] >= 26
+    else:
+        assert form == "between"
+        await Timer(PERIOD_PS // 8, unit="ps")
+    assert not b.accepted and not b.dut.cpu_clock_locked.value
+    if form != "running":
+        assert b.sample() == fall
+    await b.supervisor(True)
+    if form == "stopped":
+        await Timer(4 * PERIOD_PS, unit="ps")
+    if form != "running":
+        assert b.edges()[:2] == before[:2], "unexpected edge during source pulse"
+    # GTY lock cannot actually rise in a gap. Its supervisor's good
+    # indication returns there, but o_locked still waits for two edges.
+    b.stall.clear()
+    if ready:
+        await b.calibration(True)
+    resumed = []
+    lock = []
+    for _ in range(12):
+        lock.append(bool(b.dut.cpu_clock_locked.value))
+        resumed.append(await b.tick())
+    assert lock[:3] == [not GTY, not GTY, True]
+    # Count the raw stimulus separately from the visible reset. The
+    # fabric is free to extend reset after the source is good again.
+    while not all(s.fabric for s in resumed[-4:]):
+        resumed.append(await b.tick())
+    assert bool(b.d.mem_ok.value) == bool(b.dut.mem_ok_synced.value) == ready
+    low = tuple(end - start for end, start in zip(b.reset_counts(), counts))
+    assert low[0] >= (68 if form == "running" else 0) + 2 * GTY
+    if form == "stopped":
+        assert low[2] >= 26
+    if not ready:
+        assert not b.accepted
+    return fall, resumed, low
+
+
+async def _in_sweep(b: X3Board) -> None:
+    """Stop with exactly one acknowledged word and both next offers pending."""
+    await b.prepare()
+    await b.calibration(True)
+    for _ in range(12):
+        await b.tick()
+        if b.b:
+            break
+    b.stall.update(("AW", "W"))
+    await b.tick()
+    assert b.addresses == b.responses == [0] and b.beats == 1
+    assert b.sample().valid == ("AW", "W") and b.init.o_busy.value
+    assert int(b.d.S00_AXI_awaddr.value) == 64 and not b.d.jtag_aresetn.value
+
+
+async def _rejoin(dut: Any, form: str, phase: int, booted: bool) -> None:
+    b = X3Board(dut)
+    if booted:
+        await b.boot()
+        await b.loader_write("JAW")
+        b.stall.add("R")
+        for _ in range(2 * POLL):
+            await b.tick()
+            if b.r == STATUS:
+                break
+        assert b.r == STATUS and b.ecc.addr_done_q.value and b.polls > 0
+    else:
+        await _in_sweep(b)
+    await b.align(phase)
+    if booted:
+        assert b.j.awvalid.value and not b.j.awready.value and b.cpu.i_rst_n.value
+    fall, resumed, low = await _interrupt(b, form)
+    early_loader = fall.loader or any(
+        s.loader and (not s.fabric or s.busy) for s in resumed
+    )
+    old_core = any(s.core for s in resumed)
+    stale = [s.valid for s in resumed if s.fabric and s.valid]
+    old_poll = bool(b.ecc.addr_done_q.value)
+    await b.calibration(True)
+    early = False
+    for _ in range(64):
+        if b.responses != WORDS and (
+            b.cpu.i_rst_n.value or b.d.jtag_aresetn.value or b.init.o_done.value
+        ):
+            early = True
+        await b.tick()
+    trace = (
+        f"div={DIV} {form} phase={phase} booted={booted} "
+        f"low(cpu,/4,ui,init,reader,loader,overlap)={low} JTAG@fall={int(fall.loader)} "
+        f"resume(core,cal,JTAG)={[(int(s.core), int(s.calibrated), int(s.loader)) for s in resumed[:4]]} "
+        f"stale={stale[:2]} pending poll={int(old_poll)} AW={b.addresses} B={b.responses} "
+        f"early={int(early)} polls={b.polls} S01={[ch for ch in b.accepted if ch.startswith('J')]}"
+    )
+    dut._log.info(trace)
+    fresh = b.addresses == b.responses == WORDS and b.beats == 4
+    released = b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
+    old_jtag = any(ch.startswith("J") for ch in b.accepted)
+    if GTY or form == "running":
+        # Do not let the known loader lag mask any other regression when
+        # the initializer and reader actually sample the reset.
+        assert fresh and released and b.polls and not old_poll
+        assert not early and not old_core and not old_jtag
+        assert all(ch.startswith("J") for pins in stale for ch in pins)
+    if (
+        early_loader
+        or old_core
+        or early
+        or old_poll
+        or stale
+        or old_jtag
+        or not fresh
+        or not released
+        or not b.polls
+    ):
+        raise RestartOrderError(trace)
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(phase=(0, 1, 2, 3))
+async def test_running_sweep_restart(dut: Any, phase: int) -> None:
+    """Running clocks let the interrupted initializer sample reset."""
+    await _rejoin(dut, "running", phase, False)
+
+
+# Only raw MMCM lock can leave the initializer without a reset edge.
+@cocotb.test(
+    expect_error=() if GTY else RestartOrderError, timeout_time=10, timeout_unit="us"
+)
+@cocotb.parametrize(form=("stopped", "between"), phase=(0, 1, 2, 3))
+async def test_interrupted_sweep(dut: Any, form: str, phase: int) -> None:
+    """A fresh sweep must start at zero after the source returns."""
+    await _rejoin(dut, form, phase, False)
+
+
+# The loader lacks asynchronous assertion, and MMCM lock can also preserve DONE.
+@cocotb.test(expect_error=RestartOrderError, timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(form=("running", "stopped", "between"), phase=(0, 1, 2, 3))
+async def test_booted_restart(dut: Any, form: str, phase: int) -> None:
+    """Interrupt a stalled loader and an ECC poll with the CPU released."""
+    await _rejoin(dut, form, phase, True)
+
+
+async def _stall(b: X3Board, channel: str) -> None:
+    """Withhold only the requested READY and prove the offer was stalled."""
+    if channel in ("AW", "W"):
+        await b.prepare()
+        b.stall.add(channel)
+        await b.calibration(True)
+        await b.advance(12)
+        assert (len(b.aw), b.w) == ((0, 4) if channel == "AW" else (4, 0))
+        assert not b.responses and not b.b
+    elif channel == "AR":
+        await b.boot()
+        b.stall.add("AR")
+        await b.advance(2 * POLL)
+        assert int(b.d.ECC_AXI_araddr.value) == STATUS and b.r is None
+    else:
+        await b.boot()
+        await b.loader_write(channel)
+    await b.align(0)
+    assert b.sample().valid == (channel,)
+    ready = (
+        b.d.S00_AXI_awready,
+        b.d.S00_AXI_wready,
+        b.d.ECC_AXI_arready,
+        b.j.awready,
+        b.j.wready,
+    )
+    assert [name for name, pin in zip(CHANNELS, ready) if not pin.value] == [channel]
+    count = len(b.accepted)
+    await b.advance(4)
+    assert b.phase == 0
+    assert b.sample().valid == (channel,) and channel not in b.accepted[count:]
+
+
+# The writer and reader reset synchronously. The loader has a delayed reset pin.
+@cocotb.test(expect_error=AxiResetError, timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(channel=CHANNELS, form=("between", "stopped", "running"))
+async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
+    """Check the reset interval and the first edge with READY high on each port."""
+    b = X3Board(dut)
+    await _stall(b, channel)
+    fall, resumed, low = await _interrupt(b, form, ready=True)
+    # IHI 0022H A3.1.2 permits a new VALID to rise *after* the first
+    # rising edge with ARESETn high. It cannot already be sampled there.
+    first = next(
+        i
+        for i, s in enumerate(resumed)
+        if s.fabric and (not channel.startswith("J") or i % 4 == 0)
+    )
+    during = set(fall.valid)
+    for s in resumed[:first]:
+        if not s.fabric:
+            during.update(s.valid)
+    old = channel in resumed[first].valid
+    assert (channel in resumed[first].taken) == old, (
+        "READY must be high on the first active edge"
+    )
+    await b.advance(32)
+    # A response must be earned by a complete new request. In particular
+    # never pair a resumed half-write with a half discarded at reset.
+    assert len(b.responses) <= min(len(b.addresses), b.beats)
+    assert "JB" not in b.accepted
+    if form == "running":
+        assert min(low[:3]) >= 16 and low[-1] > 0
+    trace = (
+        f"div={DIV} {channel} {form} VALID@reset={sorted(during)} "
+        f"low(cpu,/4,ui,init,reader,loader,overlap)={low} PG247>=16={min(low[:3]) >= 16} "
+        f"first active edge={first + 1} VALID={resumed[first].valid} "
+        f"old accepted={old} post={b.accepted[:10]}"
+    )
+    dut._log.info(trace)
+    if GTY or form == "running":
+        assert b.addresses == b.responses == WORDS and b.polls
+        if form == "running" or not channel.startswith("J"):
+            assert not old
+    if during or old:
+        raise AxiResetError(trace)
+    assert b.responses == b.addresses == WORDS and b.polls
+
+
+async def _dip(dut: Any, width: int, phase: int) -> None:
+    b = X3Board(dut)
+    await b.boot()
+    # Skip only the long idle part of the startup delay. The observer
+    # clocks the real two-stage sampler and the terminal count in the
+    # subsystem, with the BRAM loader idle throughout.
+    probe = b.cpu.programming
+    assert probe.rst_n_div4.value and not probe.programming_reset_n.value
+    assert len(probe.programming_reset_counter) == 16
+    probe.programming_reset_counter.value = 0xFFFE
+    await b.advance(8)
+    await b.align(phase)
+    assert probe.programming_reset_n.value
+    raw, core, sampled, effective = [], [], [], []
+    for edge in range(width + 40):
+        if edge in (0, width):
+            await b.calibration(edge == width)
+        assert b.phase == (phase + edge) % 4
+        raw.append(int(b.d.mem_ok.value))
+        slow = b.phase == 0
+        timer = bool(probe.programming_reset_n.value)
+        s = await b.tick()
+        assert s.fabric and not s.busy and s.loader
+        core.append(int(s.core))
+        effective.append(int(s.core and timer))
+        if slow:
+            sampled.append(int(s.core))
+    assert raw == [0] * width + [1] * 40
+    assert core[-1] and sampled[-1] and b.responses == WORDS
+    count, divided = core.count(0), sampled.count(0)
+    assert bool(probe.programming_reset_n.value) == (divided == 0)
+    # A sampled low can restart the timer *after* a gap. A second reset
+    # cannot extend the first one retroactively.
+    start = effective.index(0) if count else len(effective)
+    end = next(
+        (n for n in range(start, len(effective)) if effective[n]), len(effective)
+    )
+    slow_low = sum((phase + n) % 4 == 0 for n in range(start, end))
+    trace = (
+        f"div={DIV} phase={phase} mem_ok low={width} "
+        f"i_rst_n={''.join(map(str, core[: width + 6]))} "
+        f"low(main,/4)={count}/{divided} timer restarted={bool(divided)} "
+        f"first combined reset={end - start}/{slow_low} loader stayed released"
+    )
+    dut._log.info(trace)
+    if width == 20:
+        assert count >= 20 and divided >= 5
+    if count and (end - start < 20 or slow_low < 5):
+        raise ShortResetError(trace)
+
+
+# The synchronized calibration qualifier feeds i_rst_n without a minimum hold.
+@cocotb.test(expect_error=ShortResetError, timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(width=(1, 2, 3, 4), phase=(0, 1, 2, 3))
+async def test_short_calibration_dip(dut: Any, width: int, phase: int) -> None:
+    """Check both domains before the subsystem's programming timer can intervene."""
+    await _dip(dut, width, phase)
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(phase=(0, 1, 2, 3))
+async def test_long_calibration_dip(dut: Any, phase: int) -> None:
+    """The minimum-length pulse must span five CPU/4 edges."""
+    await _dip(dut, 20, phase)
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(point=("stalled", "split", "final_b"))
+async def test_sweep_recalibration(dut: Any, point: str) -> None:
+    """Drop calibration with lock held and lose any controller-side pending work."""
+    b = X3Board(dut)
+    await b.prepare()
+    if point != "final_b":
+        b.stall.add("W")
+        if point == "stalled":
+            b.stall.add("AW")
+    await b.calibration(True)
+    if point == "final_b":
+        for _ in range(16):
+            await b.tick()
+            if len(b.responses) == 3:
+                break
+        assert b.responses == WORDS[:-1] and list(b.b) == [192]
+        # Present the last reply, then lose it before the handshake edge.
+        await b.calibration(True)
+        assert b.d.S00_AXI_bvalid.value and b.d.S00_AXI_bready.value
+    else:
+        await b.advance(12)
+        assert b.d.S00_AXI_wvalid.value and not b.d.S00_AXI_wready.value
+        assert list(b.aw) == ([] if point == "stalled" else WORDS)
+        assert not b.beats
+    assert b.init.started_q.value and not b.init.o_done.value
+    await b.calibration(False, lose_pending=True)
+    b.stall.clear()
+    assert not b.b and not b.aw
+    await b.advance(24)
+    assert not b.dut.mem_ok_synced.value and b.d.cpu_aresetn.value
+    assert not b.cpu.i_rst_n.value and not b.d.jtag_aresetn.value
+    if point != "final_b":
+        assert b.d.S00_AXI_wvalid.value
+    await b.calibration(True)
+    for _ in range(64):
+        if b.responses != WORDS:
+            assert (
+                not b.init.o_done.value
+                and not b.cpu.i_rst_n.value
+                and not b.d.jtag_aresetn.value
+            )
+        await b.tick()
+    if point == "stalled":
+        assert b.addresses == b.responses == WORDS and b.beats == 4
+        assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value and b.polls
+    else:
+        assert b.responses == (WORDS[:-1] if point == "final_b" else [])
+        assert not b.init.o_done.value and not b.reads
+    dut._log.info(
+        "%s recalibrated AW=%s W=%d B=%s done=%d",
+        point,
+        b.addresses,
+        b.beats,
+        b.responses,
+        int(b.init.o_done.value),
+    )
+
+
+async def _reader_recalibration(dut: Any, lost: bool) -> None:
+    """Pause an accepted status read after one poll, then restore the slave."""
+    b = X3Board(dut)
+    await b.boot()
+    b.stall.add("R")
+    for _ in range(2 * POLL):
+        await b.tick()
+        if b.r == STATUS:
+            break
+    assert b.polls == 1 and b.r == STATUS and b.ecc.addr_done_q.value
+    assert b.reads == [ON_OFF, STATUS, COUNT, STATUS]
+    await b.calibration(False, lose_pending=lost)
+    b.stall.clear()
+    assert b.r == (None if lost else STATUS)
+    await b.advance(24)
+    assert not b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
+    assert b.d.cpu_aresetn.value and b.init.o_done.value
+    reads, polls = len(b.reads), b.polls
+    await b.calibration(True)
+    for _ in range(8 * POLL):
+        assert b.d.ECC_AXI_arready.value and b.d.cpu_aresetn.value
+        await b.tick()
+    assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value and b.responses == WORDS
+    dut._log.info(
+        "STATUS R lost=%s after %d clocks new AR=%d polls=%d->%d",
+        lost,
+        8 * POLL,
+        len(b.reads) - reads,
+        polls,
+        b.polls,
+    )
+    if b.polls == polls:
+        assert lost and not b.d.ECC_AXI_rvalid.value
+        assert len(b.reads) == reads and b.ecc.addr_done_q.value
+        raise LostPollError(
+            f"div={DIV} lost STATUS R, {8 * POLL} clocks with ARREADY=1, "
+            f"addr_done=1 new AR=0 polls={polls}->{b.polls}"
+        )
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_retained_poll(dut: Any) -> None:
+    """A response retained through calibration loss lets the reader keep polling."""
+    await _reader_recalibration(dut, False)
+
+
+# The poller waits indefinitely for a reply discarded by the modeled slave.
+@cocotb.test(expect_error=LostPollError, timeout_time=10, timeout_unit="us")
+async def test_reader_recalibration(dut: Any) -> None:
+    """Lose the status R and require a new poll after recalibration."""
+    await _reader_recalibration(dut, True)

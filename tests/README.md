@@ -3373,6 +3373,33 @@ clock, CPU state on the first two resumed CPU edges, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
+The board reset benches use the physical tops with clock and DDR peers and a
+four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
+and lock loss and sweeps calibration bounces at all four CPU/4 phases.
+`x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
+`x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
+and restart clocks with pending writes and ECC reads, check the resets
+and AXI offers at the interconnect, and test recalibration. The X3 peer
+shortens the poll interval to 16 cycles. A passive copy of the subsystem's
+programming reset flops checks the first uninterrupted reset interval.
+The models can withdraw calibration and discard pending replies.
+They test the board's response if this happens
+and make no prediction about generated DDR IP. Expected failures match
+specific reset or polling violations. Missing setup and timeouts fail the run.
+
+`frost_reset_release` checks the reset pipelines in FROST. Its explicit
+external-DDR variants `frost_reset_release_x3` and
+`frost_reset_release_vcu118` exercise the 30- and 31-bit apertures with
+the core held during scrub responses. BRAM programs then demand a line,
+dirty it and force its eviction. The X3 variant also replays short pulses
+directly at FROST, checking the first BRAM byte delivered to the UART
+with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
+a write-back DECERR under backpressure in separate boots without an ECC
+reader. These two additional full-system builds are opt-in because each
+requires a separate compilation of FROST. Initial local runs including
+compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
+`./scripts/frost.py cocotb <name>`.
+
 `ddr_reset_distribution` and `ddr_reset_distribution_async` check the external
 DDR reset with common and independent CPU clocks. Both entries enable RTL
 assertions. They pulse fabric reset with the SoC clock stopped and repeat
@@ -3901,7 +3928,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 436 benches, with 225 in A, 193 in B, 14 in C and two each
+The five jobs run 440 benches, with 229 in A, 193 in B, 14 in C and two each
 in D and E. C contains the six `cpu_top_*` cases, the four
 `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
@@ -3914,7 +3941,9 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+allowance of 60 seconds, pending hosted measurements. The four X3 reset
+benches allow 40 seconds each and the expanded VCU118 reset bench allows
+36 seconds pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820

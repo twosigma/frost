@@ -355,7 +355,7 @@
     "tomasulo_wrapper_split_rs": 144,
     "trap_unit": 17,
     "vcu118_ddr_init": 15,
-    "vcu118_ddr_init_reset": 16,
+    "vcu118_ddr_init_reset": 36,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
@@ -455,6 +455,10 @@
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
     "x3_ecc_reader": 15,
+    "x3_frost_reset": 40,
+    "x3_frost_reset_div2": 40,
+    "x3_frost_reset_div3": 40,
+    "x3_frost_reset_div4": 40,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
@@ -638,7 +642,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 8907,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,
@@ -1526,6 +1530,10 @@
       "source": "assumed"
     },
     "x3_ddr_init": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "x3_frost": {
       "bytes": 1500000000,
       "source": "assumed"
     },
