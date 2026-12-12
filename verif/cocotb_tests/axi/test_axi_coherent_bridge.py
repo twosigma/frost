@@ -14,15 +14,13 @@
 
 """Test axi_coherent_bridge against a model of cpu_top's coherent ingress.
 
-AxiMaster drives bursts of every type, size, alignment and strobe pattern;
-LineIngress applies a write when it accepts it, answers out of order, and
-checks the ingress's preconditions on every line request. A byte reference
-memory, updated in AW order, checks every lane of every R beat and the
-memory the writes leave. Error bursts must send no line request and answer
-their code on B or on every R beat.
+AxiMaster drives bursts of every type, size and alignment. The scoreboard
+predicts ordered segments and every response offer from accepted AXI inputs.
+A separate byte reference updated in AW order checks the final memory image.
+Malformed strobes have a dedicated test. Locally rejected bursts must send
+no line request and answer their code on B or on every R beat.
 """
 
-import random
 from typing import Any
 
 import cocotb
@@ -45,7 +43,9 @@ from cocotb_tests.axi.axi_models import (
     beat_addresses,
     beat_lanes,
     burst_is_legal,
+    bus_rng,
 )
+from cocotb_tests.axi.bridge_scoreboard import BridgeScoreboard
 
 REGION_BASE = 0x8000_0000
 REGION_BYTES = 0x4000_0000
@@ -60,7 +60,7 @@ class _Bench:
         self, dut: Any, seed: int, ingress_ready: float, master_ready: float
     ) -> None:
         self.dut = dut
-        self.rng = random.Random(seed)
+        self.rng = bus_rng(seed)
         self.bus = len(dut.i_axi_wdata) // 8
         self.max_size = self.bus.bit_length() - 1
         self.ids = 1 << len(dut.i_axi_awid)
@@ -79,9 +79,24 @@ class _Bench:
             self.rng,
             ingress_ready,
         )
+        self.score = BridgeScoreboard(
+            dut, self.bus, self.ingress.region, self.ingress.error_lines
+        )
         self.master = AxiMaster(
             dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.rng, master_ready
         )
+
+    def initialize(self, addr: int, count: int) -> None:
+        """Install nonzero sentinels in all three images before issuing traffic."""
+        for a in range(addr, addr + count):
+            value = self.rng.randrange(1, 256)
+            self.mem[a] = self.ref[a] = self.score.image[a] = value
+
+    def cancel_master(self) -> None:
+        """Abandon live work at reset after checking the old epoch."""
+        self.master._task.cancel()
+        assert not self.master.violations, self.master.violations[:5]
+        assert not self.ingress.violations, self.ingress.violations[:5]
 
     def write(
         self,
@@ -101,18 +116,9 @@ class _Bench:
             for lane in beat_lanes(beat_addr, size, self.bus):
                 if rng.random() < strobe_bias:
                     strb |= 1 << lane
-            # Strobes outside the beat's lanes must be ignored.
-            if rng.random() < 0.2:
-                strb |= rng.getrandbits(self.bus)
             beats.append((data, strb & ((1 << self.bus) - 1)))
-        clean = [
-            (data, strb & _lane_mask(beat_addr, size, self.bus))
-            for (data, strb), beat_addr in zip(
-                beats, beat_addresses(addr, length, size, burst)
-            )
-        ]
         if _in_region(addr) and burst_is_legal(addr, length, size, burst, self.bus):
-            apply_write(self.ref, addr, length, size, burst, clean, self.bus)
+            apply_write(self.ref, addr, length, size, burst, beats, self.bus)
         wid = rng.randrange(self.ids) if wid is None else wid
         return self.master.write(wid, addr, length, size, burst, beats)
 
@@ -162,34 +168,29 @@ class _Bench:
         return addr, length, size, burst
 
     async def check_clean(self, limit: int = 400) -> None:
-        """Fail on any protocol violation either model saw, or a home record left live.
-
-        A coherent home retires a read after both its response and its
-        Release, which can follow the read's last beat.
-        """
-        records = getattr(self.ingress, "pending", None)
+        """Wait for every obligation and then watch eight quiet edges for extras."""
+        quiet = 0
         for _ in range(limit):
-            if not records:
-                break
             await RisingEdge(self.dut.i_clk)
-        assert not records, f"{len(records)} home records did not retire"
-        assert not self.master.violations, self.master.violations[:5]
-        assert not self.ingress.violations, self.ingress.violations[:5]
+            assert not self.master.violations, self.master.violations[:5]
+            assert not self.ingress.violations, self.ingress.violations[:5]
+            if self.master.busy() or self.score.busy() or self.ingress.busy():
+                quiet = 0
+            else:
+                quiet += 1
+                if quiet == 8:
+                    return
+        raise AssertionError(
+            f"bridge did not drain: master={self.master.busy()}, "
+            f"scoreboard={self.score.busy()}, outstanding={self.ingress.outstanding}"
+        )
 
     def check_memory(self) -> None:
-        """Check that the ingress's memory equals the reference at every written byte."""
-        for addr, want in self.ref.items():
-            got = self.mem.get(addr, 0)
-            assert got == want, (
-                f"memory byte {addr:#x}: got {got:#04x} want {want:#04x}"
-            )
-
-
-def _lane_mask(addr: int, size: int, bus: int) -> int:
-    mask = 0
-    for lane in beat_lanes(addr, size, bus):
-        mask |= 1 << lane
-    return mask
+        """Check the union, including bytes written only by the observed side."""
+        for addr in self.mem.keys() | self.ref.keys():
+            got = self.mem.get(addr)
+            want = self.ref.get(addr)
+            assert got == want, f"memory byte {addr:#x}: got {got} want {want}"
 
 
 def _in_region(addr: int) -> bool:
@@ -254,10 +255,7 @@ async def cache_hints_follow_queued_bursts(dut: Any) -> None:
                     cache=cache,
                 )
             else:
-                for offset in range(4 * bench.bus):
-                    value = bench.rng.randrange(1, 256)
-                    bench.ref[addr + offset] = value
-                    bench.mem[addr + offset] = value
+                bench.initialize(addr, 4 * bench.bus)
                 txn = bench.master.read(
                     index % bench.ids, addr, 3, bench.max_size, INCR, cache=cache
                 )
@@ -318,6 +316,7 @@ async def test_random_bursts(dut: Any) -> None:
     """INCR, WRAP and FIXED bursts of every size, overlapping, then read back."""
     bench = await _start(dut, seed=2)
     pages = [REGION_BASE + 0x40000 + n * PAGE_BYTES for n in range(3)]
+    bench.initialize(pages[0], len(pages) * PAGE_BYTES)
     for round_ in range(3):
         writes = [
             bench.write(*bench.random_burst(bench.rng.choice(pages))) for _ in range(40)
@@ -333,6 +332,44 @@ async def test_random_bursts(dut: Any) -> None:
         dut._log.info(f"round {round_}: {len(bench.ingress.log)} line requests so far")
     bench.check_memory()
     await bench.check_clean()
+
+
+@cocotb.test()
+async def test_out_of_lane_strobes_are_masked(dut: Any) -> None:
+    """Malformed WSTRB is clipped, and empty segments cause no effect."""
+    b = await _start(dut, seed=23)
+    page = REGION_BASE + 0x60000
+    b.initialize(page, PAGE_BYTES)
+    # Byte lane 1 is the only legal lane. The second segment contains
+    # only invalid strobes and the third uses a legal empty strobe.
+    writes = []
+    for n, mask in enumerate((7, 5, 0)):
+        addr = page + 32 * n + 1
+        writes.append(b.master.write(0, addr, 0, 0, INCR, [(0xDEADBEEF, mask)]))
+    b.ref[page + 1] = 0xBE
+    await _wait(dut, writes)
+    assert all(txn.resp == OKAY for txn in writes)
+    await b.check_clean()
+    assert [(a, m) for _, _, a, m, _ in b.ingress.log] == [(page, 2)]
+    b.check_memory()
+
+    # Keep randomized malformed traffic, including shortened first beats,
+    # lane changes, and repeated updates within a segment.
+    writes.clear()
+    for kind, offset in ((FIXED, 7), (INCR, 31), (WRAP, 24)):
+        for size in range(b.max_size):
+            addr = page + 256 + (offset if kind != WRAP else 8 * (1 << size))
+            beats = []
+            for a in beat_addresses(addr, 15, size, kind):
+                data = b.rng.getrandbits(8 * b.bus)
+                stray = (a + b.bus // 2) % b.bus
+                beats.append((data, b.rng.getrandbits(b.bus) | (1 << stray)))
+            writes.append(b.master.write(0, addr, 15, size, kind, beats))
+            apply_write(b.ref, addr, 15, size, kind, beats, b.bus)
+    await _wait(dut, writes)
+    assert all(txn.resp == OKAY for txn in writes)
+    await b.check_clean()
+    b.check_memory()
 
 
 @cocotb.test()
@@ -399,25 +436,75 @@ async def test_order_under_backpressure(dut: Any) -> None:
     """B returns in AW order and R in AR order, whatever the ids and stalls."""
     bench = await _start(dut, seed=5, ingress_ready=0.5, master_ready=0.15)
     pages = [REGION_BASE + 0x100000 + n * PAGE_BYTES for n in range(4)]
+    # Disjoint images make every R byte deterministic. Equal IDs and
+    # lengths carry different outcomes, followed by randomized traffic.
+    read_base = pages[0] + 8 * PAGE_BYTES
+    bench.initialize(read_base, 4 * PAGE_BYTES)
+    directed = read_base + 5 * PAGE_BYTES
+    bench.initialize(directed, 256)
+    bench.ingress.error_lines.add(directed + 512)
     writes = [
-        bench.write(*bench.random_burst(bench.rng.choice(pages))) for _ in range(30)
+        bench.write(directed + offset, 1, bench.max_size, INCR, 1.0, wid=1)
+        for offset in (384, 512, 640)
     ]
     reads = [
-        bench.read(*bench.random_burst(bench.rng.choice(pages))) for _ in range(30)
+        bench.read(directed + offset, 1, bench.max_size, INCR, rid=1)
+        for offset in (0, 128)
     ]
+    writes.extend(
+        bench.write(*bench.random_burst(bench.rng.choice(pages))) for _ in range(30)
+    )
+    reads.extend(
+        bench.read(*bench.random_burst(read_base + bench.rng.randrange(4) * PAGE_BYTES))
+        for _ in range(30)
+    )
+
+    # Record the wires independently of the master's per-ID queues. Compare
+    # the stream to the original stimulus, including every intermediate R.
+    b_fires: list[tuple[int, int]] = []
+    r_fires: list[tuple[int, int, int]] = []
+
+    async def observe() -> None:
+        while True:
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_axi_bvalid.value) and int(dut.i_axi_bready.value):
+                b_fires.append((int(dut.o_axi_bid.value), int(dut.o_axi_bresp.value)))
+            if int(dut.o_axi_rvalid.value) and int(dut.i_axi_rready.value):
+                r_fires.append(
+                    (
+                        int(dut.o_axi_rid.value),
+                        int(dut.o_axi_rresp.value),
+                        int(dut.o_axi_rlast.value),
+                    )
+                )
+
+    observer = cocotb.start_soon(observe())
     await _wait(dut, writes + reads)
-    done_writes = [txn for kind, txn in bench.master.completions if kind == "w"]
-    done_reads = [txn for kind, txn in bench.master.completions if kind == "r"]
-    assert [id(txn) for txn in done_writes] == [id(txn) for txn in writes], (
-        "B did not return in AW order"
-    )
-    assert [id(txn) for txn in done_reads] == [id(txn) for txn in reads], (
-        "R did not return in AR order"
-    )
-    # Line writes left in AW and beat order.
-    write_lines = [entry for entry in bench.ingress.log if entry[1]]
-    assert write_lines, "no line writes"
     await bench.check_clean()
+    observer.cancel()
+    assert b_fires == [
+        (txn.id, SLVERR if n == 1 else OKAY) for n, txn in enumerate(writes)
+    ]
+    assert r_fires == [
+        (read.id, OKAY, int(n == read.length))
+        for read in reads
+        for n in range(read.length + 1)
+    ]
+    assert len(bench.master.completions) == len(writes) + len(reads)
+    for n, txn in enumerate(writes):
+        assert txn.resp == (SLVERR if n == 1 else OKAY)
+    for read in reads:
+        bench.check_read(read)
+    bench.check_memory()
+    # Independent fixture for the prefix. Two aligned narrow beats share
+    # one segment. Two 32-byte beats occupy two complete lines.
+    prefix = [
+        (directed + offset + delta, (1 << min(32, 2 * bench.bus)) - 1)
+        for offset in (384, 512, 640)
+        for delta in range(0, 2 * bench.bus, 32)
+    ]
+    lines = [(a, mask) for _, write, a, mask, _ in bench.ingress.log if write]
+    assert lines[: len(prefix)] == prefix
 
 
 @cocotb.test()
@@ -451,7 +538,7 @@ async def _reset_mid_traffic(dut: Any, reset_cycles: int) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 1
-    bench.master._task.cancel()
+    bench.cancel_master()
     for _ in range(reset_cycles):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)

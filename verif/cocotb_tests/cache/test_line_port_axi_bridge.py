@@ -24,11 +24,14 @@ clears pending work.
 """
 
 from collections import deque
+from dataclasses import dataclass
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+
+from cocotb_tests.axi.axi_models import bus_rng
 
 CLOCK_PERIOD_NS = 10
 # The bridge's width below the L2: one 64-byte line per beat (the registry
@@ -66,7 +69,9 @@ class _AxiSlave:
         self.read_cycles: list[int] = []  # the cycle each AR beat was accepted
         self.r_done: list[tuple[int, int]] = []  # (cycle, id) of each R handshake
         self.r_delay = 4  # cycles from an AR handshake to its R
-        self._b: deque[int] = deque()  # write ids waiting for B
+        self.b_delay = 1
+        self.b_done: list[tuple[int, int]] = []
+        self._b: deque[tuple[int, int]] = deque()  # (due cycle, ID)
         self._r: deque[tuple[int, int, int]] = deque()  # (due cycle, id, data)
         self.violations: list[str] = []
         self.cycle = 0
@@ -100,11 +105,23 @@ class _AxiSlave:
             dut.i_axi_awready.value = int(awready)
             dut.i_axi_wready.value = int(wready)
             dut.i_axi_arready.value = int(arready)
-            b_id = self._b[0] if self._b else None
+            # Allow a reset driven at this same falling edge to settle before
+            # offering either response. CPU reset alone leaves AXI running.
+            await Timer(1, unit="ps")
+            active = not int(dut.i_axi_rst.value)
+            b_id = (
+                self._b[0][1]
+                if active and self._b and self._b[0][0] <= self.cycle
+                else None
+            )
             dut.i_axi_bvalid.value = int(b_id is not None)
             dut.i_axi_bid.value = b_id or 0
             dut.i_axi_bresp.value = 0
-            r = self._r[0] if self._r and self._r[0][0] <= self.cycle else None
+            r = (
+                self._r[0]
+                if active and self._r and self._r[0][0] <= self.cycle
+                else None
+            )
             dut.i_axi_rvalid.value = int(r is not None)
             dut.i_axi_rid.value = r[1] if r else 0
             dut.i_axi_rdata.value = r[2] if r else 0
@@ -128,13 +145,33 @@ class _AxiSlave:
             aw = (int(dut.o_axi_awid.value), int(dut.o_axi_awaddr.value))
             w = (int(dut.o_axi_wdata.value), int(dut.o_axi_wstrb.value))
             ar = (int(dut.o_axi_arid.value), int(dut.o_axi_araddr.value))
-            aw_payload = (*aw, int(dut.o_axi_awcache.value))
-            ar_payload = (*ar, int(dut.o_axi_arcache.value))
+            aw_payload = (
+                *aw,
+                int(dut.o_axi_awcache.value),
+                int(dut.o_axi_awlen.value),
+                int(dut.o_axi_awsize.value),
+                int(dut.o_axi_awburst.value),
+            )
+            ar_payload = (
+                *ar,
+                int(dut.o_axi_arcache.value),
+                int(dut.o_axi_arlen.value),
+                int(dut.o_axi_arsize.value),
+                int(dut.o_axi_arburst.value),
+            )
+            w_payload = (*w, int(dut.o_axi_wlast.value))
+            for valid, payload in ((awvalid, aw_payload), (arvalid, ar_payload)):
+                if valid:
+                    assert payload[1] % LINE_BYTES == 0 and payload[3:] == (0, 6, 1), (
+                        payload
+                    )
+            if wvalid:
+                assert w_payload[-1] == 1, "missing WLAST"
             self._check_held("aw", awvalid, aw_payload)
-            self._check_held("w", wvalid, w)
+            self._check_held("w", wvalid, w_payload)
             self._check_held("ar", arvalid, ar_payload)
             self._held["aw"] = aw_payload if awvalid and not awready else None
-            self._held["w"] = w if wvalid and not wready else None
+            self._held["w"] = w_payload if wvalid and not wready else None
             self._held["ar"] = ar_payload if arvalid and not arready else None
             if awvalid and awready:
                 self.aw.append(aw)
@@ -147,6 +184,7 @@ class _AxiSlave:
                 self._r.append((self.cycle + self.r_delay, rid, self.read_line(addr)))
             if b_id is not None and int(dut.o_axi_bready.value):
                 self._b.popleft()
+                self.b_done.append((self.cycle, b_id))
             if r is not None and int(dut.o_axi_rready.value):
                 self._r.popleft()
                 self.r_done.append((self.cycle, r[1]))
@@ -157,31 +195,153 @@ class _AxiSlave:
                     if (strb >> b) & 1:
                         self.mem[addr + b] = (data >> (8 * b)) & 0xFF
                 self.performed.append((addr, data, strb))
-                self._b.append(wid)
+                self._b.append((self.cycle + self.b_delay, wid))
 
     def stop(self) -> None:
         """Stop the slave."""
         self._task.cancel()
 
 
+@dataclass
+class _Request:
+    epoch: int
+    ident: int
+    write: bool
+    offset: int
+    cache: int
+    data: int
+    mask: int
+    pending: set[str]
+
+
 class _ResponseLog:
-    """Record every line-port response pulse as (cycle, id, rdata)."""
+    """Follow each accepted line through split AXI issue and CPU publication."""
 
     def __init__(self, dut: Any) -> None:
         self._dut = dut
         self.cycle = 0
-        self.responses: list[tuple[int, int, int]] = []  # (cycle, id, rdata)
+        self.epoch = 0
+        self.live: dict[int, _Request] = {}
+        self.issue: dict[str, _Request] = {}
+        self.publish: dict[bool, _Request] = {}
+        self.image: dict[int, int] = {}
+        self.responses: list[tuple[int, int, int]] = []
         self._task = cocotb.start_soon(self._run())
 
+    def _accept_line(self) -> None:
+        d = self._dut
+        write = bool(d.i_req_write.value)
+        ident = int(d.i_req_id.value)
+        assert ident not in self.live
+        assert all(req.ident != ident for req in self.publish.values())
+        req = _Request(
+            self.epoch,
+            ident,
+            write,
+            int(d.i_req_addr.value) - BASE_ADDR,
+            int(d.i_req_cache.value),
+            int(d.i_req_wdata.value),
+            int(d.i_req_wstrb.value),
+            {"aw", "w"} if write else {"ar"},
+        )
+        self.live[ident] = req
+        for ch in req.pending:
+            assert ch not in self.issue
+            self.issue[ch] = req
+
+    def _check_issue(self, ch: str) -> None:
+        d = self._dut
+        valid = int(getattr(d, f"o_axi_{ch}valid").value)
+        assert valid == (ch in self.issue), (self.cycle, ch, self.issue)
+        if not valid:
+            return
+        req = self.issue[ch]
+        if ch == "w":
+            assert int(d.o_axi_wstrb.value) == req.mask
+            assert int(d.o_axi_wdata.value) == req.data
+        else:
+            addr = tuple(
+                int(getattr(d, f"o_axi_{ch}{f}").value) for f in ("id", "addr", "cache")
+            )
+            assert addr == (req.ident, req.offset, req.cache)
+        if int(getattr(d, f"i_axi_{ch}ready").value):
+            del self.issue[ch]
+            req.pending.remove(ch)
+            if not req.pending:
+                if req.write:
+                    for n in range(LINE_BYTES):
+                        if req.mask & (1 << n):
+                            self.image[req.offset + n] = (req.data >> (8 * n)) & 255
+                else:
+                    req.data = sum(
+                        self.image.get(req.offset + n, 0) << (8 * n)
+                        for n in range(LINE_BYTES)
+                    )
+
+    def _reply(self, ch: str) -> None:
+        d = self._dut
+        if not int(getattr(d, f"i_axi_{ch}valid").value):
+            return
+        ident = int(getattr(d, f"i_axi_{ch}id").value)
+        req = self.live[ident]
+        assert not req.pending and req.write == (ch == "b")
+        if int(getattr(d, f"o_axi_{ch}ready").value):
+            del self.live[ident]
+            if req.epoch == self.epoch:
+                assert req.write not in self.publish
+                self.publish[req.write] = req
+
     async def _run(self) -> None:
-        dut = self._dut
+        d = self._dut
         while True:
-            await FallingEdge(dut.i_clk)
+            await FallingEdge(d.i_clk)
             self.cycle += 1
-            if int(dut.o_resp_valid.value):
-                self.responses.append(
-                    (self.cycle, int(dut.o_resp_id.value), int(dut.o_resp_rdata.value))
+            # The slave gates this cycle's offers after reset settles.
+            # Sample the pins at the accepting edge, before flop updates.
+            await RisingEdge(d.i_clk)
+            cpu_reset = int(d.i_rst.value)
+            if cpu_reset:
+                self.epoch += 1
+                self.publish.clear()
+            if int(d.i_axi_rst.value):
+                assert not int(d.i_axi_bvalid.value) and not int(d.i_axi_rvalid.value)
+                assert not int(d.o_req_ready.value)
+                self.issue.clear()
+                self.live.clear()
+                self.publish.clear()
+                continue
+            if cpu_reset or any(req.epoch != self.epoch for req in self.live.values()):
+                assert not int(d.o_req_ready.value), (
+                    f"cycle {self.cycle}: line admission before stale AXI debt drained: {self.live}"
                 )
+            if not cpu_reset:
+                # R has priority at the registered, single response port.
+                assert int(d.o_resp_valid.value) == bool(self.publish), (
+                    self.cycle,
+                    self.publish,
+                )
+                if self.publish:
+                    req = self.publish.pop(min(self.publish))
+                    assert int(d.o_resp_id.value) == req.ident and not int(
+                        d.o_resp_error.value
+                    )
+                    data = int(d.o_resp_rdata.value)
+                    if not req.write:
+                        assert data == req.data
+                    self.responses.append((self.cycle, req.ident, data))
+            self._reply("r")
+            self._reply("b")
+            for ch in ("ar", "aw", "w"):
+                self._check_issue(ch)
+            if int(d.i_req_valid.value) and int(d.o_req_ready.value):
+                self._accept_line()
+
+    async def drain(self) -> None:
+        """Reject duplicates and any forgotten line, beat or response."""
+        for _ in range(8):
+            await RisingEdge(self._dut.i_clk)
+        await FallingEdge(self._dut.i_clk)
+        assert not self.live and not self.issue and not self.publish
 
     async def wait_for(self, req_id: int, after: int) -> int:
         """Wait for a response with req_id later than cycle `after`; return rdata."""
@@ -268,7 +428,7 @@ async def _cycles(dut: Any, n: int) -> None:
 @cocotb.test()
 async def cache_attributes_hold_across_independent_stalls(dut: Any) -> None:
     """Each address channel holds its accepted request's cache attribute."""
-    slave, _ = await _start(dut)
+    slave, log = await _start(dut)
     slave.awready = False
     slave.arready = False
     await _fire(dut, write=True, addr=BASE_ADDR, req_id=0, wdata=7, cache=15)
@@ -284,6 +444,7 @@ async def cache_attributes_hold_across_independent_stalls(dut: Any) -> None:
     slave.awready = True
     slave.arready = True
     await _cycles(dut, 40)
+    await log.drain()
     assert not slave.violations, slave.violations
 
 
@@ -313,6 +474,7 @@ async def test_reset_between_aw_and_w_keeps_writes_paired(dut: Any) -> None:
     await log.wait_for(2, after=reset_end)
     await _cycles(dut, 8)
 
+    assert [rid for cycle, rid, _ in log.responses if cycle > reset_end] == [2]
     assert not slave.violations, "; ".join(slave.violations)
     assert slave.performed == [
         (first[0] - BASE_ADDR, first[1], FULL_STRB),
@@ -322,6 +484,8 @@ async def test_reset_between_aw_and_w_keeps_writes_paired(dut: Any) -> None:
     assert all(rid != 1 for cycle, rid, _ in log.responses if cycle > reset_end), (
         "the stale response of the write interrupted by the reset reached the line port"
     )
+    await log.drain()
+    assert not slave.violations, slave.violations
     slave.stop()
     log.stop()
 
@@ -346,11 +510,14 @@ async def test_reset_between_w_and_aw_keeps_writes_paired(dut: Any) -> None:
     await log.wait_for(4, after=reset_end)
     await _cycles(dut, 8)
 
+    assert [rid for cycle, rid, _ in log.responses if cycle > reset_end] == [4]
     assert not slave.violations, "; ".join(slave.violations)
     assert slave.performed == [
         (first[0] - BASE_ADDR, first[1], FULL_STRB),
         (second[0] - BASE_ADDR, second[1], FULL_STRB),
     ], f"writes paired wrongly: {[(hex(a), hex(d)) for a, d, _ in slave.performed]}"
+    await log.drain()
+    assert not slave.violations, slave.violations
     slave.stop()
     log.stop()
 
@@ -399,6 +566,8 @@ async def test_unaccepted_write_and_read_complete_across_reset(dut: Any) -> None
     await _fire(dut, write=False, addr=wr[0], req_id=9)
     assert await log.wait_for(9, after=reset_end) == wr[1]
     assert not slave.violations, "; ".join(slave.violations)
+    await log.drain()
+    assert not slave.violations, slave.violations
     slave.stop()
     log.stop()
 
@@ -445,6 +614,8 @@ async def test_reused_id_waits_for_the_stale_response(dut: Any) -> None:
     assert [(rid, d) for _, rid, d in after_reset] == [(3, new[1])], (
         f"unexpected line-port responses after the reset: {after_reset}"
     )
+    await log.drain()
+    assert not slave.violations, slave.violations
     slave.stop()
     log.stop()
 
@@ -497,6 +668,8 @@ async def test_axi_reset_withdraws_held_beats(dut: Any) -> None:
     await _fire(dut, write=False, addr=after[0], req_id=6)
     assert await log.wait_for(6, after=reset_end) == after[1]
     assert not slave.violations, "; ".join(slave.violations)
+    await log.drain()
+    assert not slave.violations, slave.violations
     slave.stop()
     log.stop()
 
@@ -529,5 +702,70 @@ async def test_wide_axi_addresses_do_not_alias(dut: Any) -> None:
 
     assert [addr for _, addr in slave.reads] == [addr - BASE_ADDR for addr, _ in lines]
     assert not slave.violations, "; ".join(slave.violations)
+    await log.drain()
+    assert not slave.violations, slave.violations
     slave.stop()
     log.stop()
+
+
+@cocotb.test()
+async def adjacent_ddr_replies_and_read_priority(dut: Any) -> None:
+    """Consume and replace R and B, including a B held behind consecutive R beats."""
+    slave, log = await _start(dut)
+    rng = bus_rng(91)
+    slave.r_delay = 1
+    await _fire(dut, write=True, addr=BASE_ADDR, req_id=0, wdata=_pattern(42))
+    await log.wait_for(0, after=0)
+    await _fire(dut, write=False, addr=BASE_ADDR, req_id=1)
+    assert await log.wait_for(1, after=0) == _pattern(42)
+    assert slave.r_done[0][0] == slave.read_cycles[0] + 1
+
+    # The first pair queues up the two channels for a common deadline.
+    # Younger requests have independent short delays and become eligible
+    # before the heads. Once released both FIFOs can serve a beat per cycle.
+    after = log.cycle
+    first_delay = rng.randint(44, 64)
+    for n in range(8):
+        slave.b_delay = first_delay if not n else rng.randint(1, 9)
+        await _fire(
+            dut,
+            write=True,
+            addr=BASE_ADDR + (n + 1) * LINE_BYTES,
+            req_id=2 * n,
+            wdata=_pattern(n),
+        )
+        await RisingEdge(dut.i_clk)
+        slave.r_delay = first_delay - 2 if not n else rng.randint(1, 9)
+        await _fire(dut, write=False, addr=BASE_ADDR + n * LINE_BYTES, req_id=2 * n + 1)
+        await RisingEdge(dut.i_clk)
+    await log.wait_for(14, after=after)
+    await log.drain()
+    assert not slave.violations, slave.violations
+    reads = [c for c, _ in slave.r_done[1:]]
+    writes = [c for c, _ in slave.b_done[1:]]
+    assert len(reads) == len(writes) == 8
+    assert reads[0] == writes[0] and writes[1] > reads[-1]
+    assert all(b == a + 1 for a, b in zip(reads, reads[1:]))
+    assert all(b == a + 1 for a, b in zip(writes[1:], writes[2:]))
+    assert len([c for c, _, _ in log.responses if c > after]) == 16
+    dut._log.info("DDR handshake cycles R=%s B=%s", reads, writes)
+
+
+@cocotb.test()
+async def axi_reset_cancels_due_responses(dut: Any) -> None:
+    """Reset both domains on the edge where queued R and B would first be valid."""
+    slave, log = await _start(dut)
+    slave.b_delay = 3
+    slave.r_delay = 1
+    await _fire(dut, write=True, addr=BASE_ADDR, req_id=0, wdata=_pattern(10))
+    await _fire(dut, write=False, addr=BASE_ADDR + LINE_BYTES, req_id=1)
+    await FallingEdge(dut.i_clk)
+    assert slave._r and slave._b
+    dut.i_rst.value = 1
+    dut.i_axi_rst.value = 1
+    await _cycles(dut, RESET_CYCLES)
+    dut.i_axi_rst.value = 0
+    dut.i_rst.value = 0
+    await log.drain()
+    assert not slave.violations and not log.responses
+    assert not slave.b_done and not slave.r_done
