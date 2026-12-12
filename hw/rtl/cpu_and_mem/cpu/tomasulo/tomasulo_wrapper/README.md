@@ -407,7 +407,8 @@ status. The CPU arms interrupt/debug protection before
 request presentation. Local Modified classification or home CheckSC checks
 the reservation; the conditional write rechecks it. A successful cached SC retires before its tagged SQ write;
 that write blocks younger retirement and drain completion until it finishes.
-The reservation clears at the exact write-complete edge. A failed SC drops
+The reservation stays valid during the registered SC write-done pulse and
+clears on the following rising edge when the load queue samples the pulse. A failed SC drops
 its SQ entry without a write. Ungranted AMO and LR candidates yield probes.
 
 An uncached SC compares the aligned doubleword of the reservation.

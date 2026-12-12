@@ -148,3 +148,116 @@ class Trace:
         if self.s.cycle >= min(deadline, self.start + 262144):
             raise AssertionError(self.dump(f"timeout {why}"))
         await self.s.step()
+
+
+def atomic(op: int, rd: int, rs1: int, rs2: int, size: int, order: int = 0) -> int:
+    """Encode one RV64A operation with aq and rl in bits 1 and 0 of order."""
+    return (
+        (op << 27)
+        | (order << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (size << 12)
+        | (rd << 7)
+        | 0x2F
+    )
+
+
+class Install(NamedTuple):
+    """A masked AtomicWriteOp accepted by the L1D array."""
+
+    cycle: int
+    tag: int
+    addr: int
+    mask: int
+    image: int
+    local: bool
+
+
+class CoherentTrace(Trace):
+    """Drive independent DMA offers and consume all response pulses by ID."""
+
+    def __init__(self, s: "System", delay: int) -> None:
+        """Begin with no outstanding requests or installs."""
+        super().__init__(s, delay)
+        self.offered: tuple[int, int, int, int] | None = None
+        self.inflight: dict[int, tuple[int, int, int]] = {}
+        self.accepted: list[tuple[int, int, int, int]] = []
+        self.responses: list[tuple[int, int, int]] = []
+        self.installs: list[Install] = []
+        self.done: list[tuple[int, int]] = []
+        self.selections: list[tuple[int, int, int, int]] = []
+
+    def offer(self, addr: int, data: int = 0, mask: int = 0) -> None:
+        """Present one 32-byte sector until accepted, allocating a free transaction ID."""
+        assert self.offered is None and addr % 32 == 0
+        d = self.d
+        ident = next(i for i in range(16) if i not in self.inflight)
+        self.offered = (ident, addr, data, mask)
+        d.i_coherent_req_id.value = ident
+        d.i_coherent_req_write.value = int(bool(mask))
+        d.i_coherent_req_addr.value = addr
+        d.i_coherent_req_wdata.value = data
+        d.i_coherent_req_wstrb.value = mask
+        d.i_coherent_req_valid.value = 1
+
+    def sample(self) -> None:
+        """Separate grant, write merge, array acceptance and registered SC done."""
+        c, n = self.cache, self.s.cycle
+        if int(c.i_sc_valid.value) and int(c.o_sc_ready.value):
+            tag, addr, size = signals(c, "i_sc_tag i_sc_address i_sc_size")
+            self.selections.append((n, tag, addr, size))
+            self.log(f"SC #{tag} {addr:x}/{size}")
+        if (
+            int(c.array.update_fire.value) and int(c.operation_q.value) == 5
+        ):  # AtomicWriteOp
+            assert int(c.phase_q.value) == 5  # Update
+            tag, addr, mask, local = signals(
+                c, "atomic_tag_q atomic_addr_q atomic_mask_q atomic_local_q"
+            )
+            row, enabled, image = signals(
+                c.array, "i_update_addr i_update_mask i_update_data"
+            )
+            assert row // 32 == addr // 32 and mask and enabled & mask == mask
+            self.installs.append(Install(n, tag, addr, mask, image, bool(local)))
+            self.log(f"install #{tag} {addr:x}/{mask:x} data={image:x} local={local}")
+        if int(c.o_sc_write_done.value):
+            tag = int(c.o_sc_write_tag.value)
+            self.done.append((n, tag))
+            self.log(f"done #{tag}")
+        super().sample()
+
+    async def tick(self, deadline: int, why: str) -> None:
+        """Retire the held offer only after the sampled edge."""
+        s = self.s
+        await super().tick(deadline, why)
+        if len(s.coherent_requests) > len(self.accepted):
+            assert self.offered is not None
+            ident, addr, data, mask = self.offered
+            assert (
+                s.coherent_requests[-1] == (ident, addr) and ident not in self.inflight
+            )
+            self.inflight[ident] = (addr, data, mask)
+            self.accepted.append((s.cycle, addr, data, mask))
+            self.log(f"DMA{ident} {addr:x}/{mask:x}={data:x}")
+            self.offered = None
+            self.d.i_coherent_req_valid.value = 0
+        if len(s.coherent_responses) > len(self.responses):
+            ident, result, error = s.coherent_responses[-1]
+            addr, data, mask = self.inflight.pop(ident)
+            assert not error, self.dump("DMA response error")
+            self.responses.append((s.cycle, addr, result))
+            self.last_response = f"DMA{ident} {addr:x} result={result:x}"
+            self.log(self.last_response)
+
+    async def drain(self, deadline: int) -> None:
+        """Finish a stalled offer and collect the last accepted response."""
+        while self.offered or self.inflight:
+            await self.tick(deadline, "DMA drain")
+
+    async def dma(self, addr: int, data: int = 0, mask: int = 0) -> int:
+        """Run a serialized setup or readback operation through response."""
+        assert not self.inflight
+        self.offer(addr, data, mask)
+        await self.drain(self.s.cycle + 4096)
+        return self.responses[-1][2]

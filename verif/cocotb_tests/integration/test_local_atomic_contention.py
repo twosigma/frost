@@ -18,6 +18,15 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.integration.memory_order import (
+    DELAYS,
+    NOP,
+    SPIN,
+    CoherentTrace,
+    atomic,
+    put,
+    signals,
+)
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
 from cocotb_tests.integration.test_cpu_top import addi, csr, load, store, trap_program
 
@@ -123,3 +132,99 @@ async def sc_retires_with_held_probe_grant_and_control_entry(dut: Any) -> None:
         assert {5, 6, 13} <= overlap_phases, overlap_phases
         assert s.coherent_responses == [(3, 99, 0)]
         assert not int(cache.o_atomic_live.value)
+
+
+def _sc_state(t: CoherentTrace) -> tuple[int, ...]:
+    """Sample write completion, reservation validity and queued SCs."""
+    return (
+        *signals(t.cache, "atomic_written_q o_sc_write_done"),
+        int(t.wrapper.sc_clear_reservation.value),
+        *signals(t.lq, "reservation_clear_q o_reservation_valid"),
+        int(t.sq.o_committed_empty.value),
+        int(t.cache.atomic_sc_selected.value),
+        (int(t.sq.sq_valid.value) & int(t.sq.sq_is_sc.value)).bit_count(),
+    )
+
+
+@cocotb.test()
+async def lrsc_install_vs_done_edge(dut: Any) -> None:
+    """Compare array acceptance, registered done and the LQ clear for two queued SCs."""
+    addr = 0x81000000
+    for local in (True, False):
+        for nops in range(3):
+            for delay in DELAYS:
+                s = System(dut)
+                put(s, addr, 8)
+                setup = literal(10, addr) + [addi(11, 0, 9), addi(12, 0, 10)]
+                if local:
+                    setup += [addi(7, 0, 8), store(7, 10, 0, 3), 0x0FF0000F]
+                pc = s.boot + 4 * len(setup)
+                s.program(
+                    setup
+                    + [atomic(2, 5, 10, 0, 3), atomic(3, 6, 10, 11, 3)]
+                    + [NOP] * nops
+                    + [atomic(3, 7, 10, 12, 3), SPIN]
+                )
+                await s.reset()
+                t = CoherentTrace(s, delay)
+                c = t.cache
+                samples: dict[int, list[tuple[int, ...]]] = {}
+                edge = None
+                grant = False
+                overlap = False
+
+                def observe() -> None:
+                    nonlocal edge, grant, overlap
+                    if int(c.grant_install.value) and int(c.acquisition_sc_q.value):
+                        grant = True
+                    state = _sc_state(t)
+                    overlap |= state[-1] == 2
+                    if signals(c, "operation_q phase_q update_ready") == (5, 6, 1):
+                        assert edge is None
+                        edge = s.cycle
+                    if (t.installs and s.cycle == t.installs[0].cycle) or (
+                        edge and s.cycle in (edge, edge + 1)
+                    ):
+                        samples[s.cycle] = [state]
+
+                t.monitor = observe
+                end = pc + 8 + 4 * nops
+                while not t.done or not any(r.pc == end for r in t.commits):
+                    await t.tick(t.start + 8192, "two SCs")
+                    if s.cycle in samples:
+                        samples[s.cycle].append(_sc_state(t))
+                for _ in range(128):
+                    await t.tick(t.start + 8192 + 128, "quiet tail")
+                t.monitor = None
+                final = await t.dma(addr)
+                seq = [r for r in t.commits if r.pc in (pc, pc + 4, end)]
+                dut._log.info(
+                    "queued SC B=%#x initial=8 local=%s grant=%s overlap=%s nops=%d delay=%d "
+                    "pre/post(written,done,clear,clear_q,valid,empty,selected,queued)=%s %s",
+                    addr,
+                    local,
+                    grant,
+                    overlap,
+                    nops,
+                    delay,
+                    samples,
+                    list(t.events),
+                )
+                assert [(r.rd, r.value) for r in seq] == [(5, 8), (6, 0), (7, 1)]
+                assert len(t.installs) == 1 and final == 9 and grant != local
+                install = t.installs[0]
+                assert install[1:] == (seq[1].tag, addr, 0xFF, 9, local)
+                assert (
+                    edge is not None
+                    and install.cycle < edge
+                    and t.done == [(edge + 1, seq[1].tag)]
+                )
+                assert [tag for _, tag, _, _ in t.selections] == [seq[1].tag]
+                assert seq[2].cycle > edge + 1
+                assert samples[install.cycle][0][4] == 1
+                assert samples[edge][0][:5] == (0, 0, 0, 0, 1)
+                assert (
+                    samples[edge][1][:5] == samples[edge + 1][0][:5] == (1, 1, 1, 0, 1)
+                )
+                assert samples[edge + 1][1][1:5] == (0, 0, 1, 0)
+                assert overlap
