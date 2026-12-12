@@ -107,14 +107,8 @@ def special(rng: random.Random, exp: int, frac: int) -> int:
     return s | (rng.randrange(1, emax) << frac) | rng.getrandbits(frac)
 
 
-@cocotb.test()
-async def test_vec_fma_softfloat(dut: Any) -> None:
-    """Random operations against SoftFloat, back to back."""
-    width = len(dut.i_a)
-    frac = {16: 10, 32: 23, 64: 52}[width]
-    exp = width - 1 - frac
-    fns = functions(width)
-    rng = random.Random(2036 + width)
+async def reset_fma(dut: Any) -> None:
+    """Start the clock, reset the pipeline and leave its inputs idle."""
     Clock(dut.i_clk, 2, unit="ns").start()
     for sig in (
         "i_valid",
@@ -132,6 +126,17 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+
+
+@cocotb.test()
+async def test_vec_fma_softfloat(dut: Any) -> None:
+    """Random operations against SoftFloat, back to back."""
+    width = len(dut.i_a)
+    frac = {16: 10, 32: 23, 64: 52}[width]
+    exp = width - 1 - frac
+    fns = functions(width)
+    rng = random.Random(2036 + width)
+    await reset_fma(dut)
 
     count = 60000
     pending: dict[int, tuple[int, int, int, int, int, int, int, int, int, int]] = {}

@@ -2171,8 +2171,13 @@ mixes arithmetic and conversion returns, including widened arithmetic reentry,
 and checks exact results, flags and consecutive launches. All nine widening
 operations draw their inputs and accumulator at the actual operand widths,
 and each launches at both source widths and every rounding mode.
-The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
-FP32/64 FMA tests exercise separate reference cores.
+`vec_fma16` runs 60,000 randomized Berkeley SoftFloat comparisons on the
+retained FP16 lane arithmetic. Its directed SEW=16 `vfmacc` cases compare
+result bits and all five flags in every rounding mode with one rounding of
+the exact rational product plus addend. Cocotb names each case by its old
+destination bits and rounding mode and marks each known mismatch as an
+expected failure. The standalone FP32/64 FMA tests exercise separate reference
+cores.
 `vec_fp_contexts`
 checks register hazards, qualified forwarding, pending writes, owner reuse on
 the final write, and ordered per-instruction completion against a queue model.

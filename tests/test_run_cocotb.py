@@ -4354,9 +4354,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "vec_fma16": CocotbRunConfig(
-        python_test_module="cocotb_tests.vector.test_vec_fma",
+        python_test_module=(
+            "cocotb_tests.vector.test_vec_fma,cocotb_tests.vector.test_vec_fma16"
+        ),
         hdl_toplevel_module="vec_fma",
-        description="Vector FP16 fused multiply-add, bit for bit against Berkeley SoftFloat",
+        description=(
+            "Vector FP16 FMA against Berkeley SoftFloat, plus directed vfmacc results "
+            "and flags in every rounding mode against an exact rational reference"
+        ),
         verilator_extra_args=("-GEXP=5", "-GFRAC=10"),
     ),
     "vec_fma32": CocotbRunConfig(
