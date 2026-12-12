@@ -349,6 +349,16 @@ class MergeCount(StreamPrivate):
         self.completed.clear()
         self.completion_accepted.clear()
 
+    async def sample_hits(self, cycles: int) -> list[tuple[int, int]]:
+        """Collect occupancy and hit-under-miss for each controller hit pulse."""
+        hits = []
+        for _ in range(cycles):
+            await self.tick()
+            events = self.get("o_perf_events")
+            if events >> self.PERF_HIT & 1:
+                hits.append(((events >> 3) & 31, (events >> 2) & 1))
+        return hits
+
 
 class AttachedMemory(StreamPrivate):
     """Check every response against byte memory sampled in program order."""
@@ -589,11 +599,7 @@ async def failed_sc_miss_cycles(dut: Any) -> None:
     assert held == [0] * 6
 
 
-class B2MergedHitsError(AssertionError):
-    """Event 122 loses the miss context of serialized hits."""
-
-
-@cocotb.test(expect_error=B2MergedHitsError)
+@cocotb.test()
 async def merged_hits_under_miss(dut: Any) -> None:
     """Attribute all six hits to the unresolved miss at their shared lookup."""
     b = MergeCount(dut)
@@ -621,12 +627,7 @@ async def merged_hits_under_miss(dut: Any) -> None:
     # Transfer G on the row's answer edge for service as the next operation.
     await b.send_grant(0)
     assert b.get("ep_grant_valid") & b.get("ep_grant_ready") == 1 << ep
-    hits = []
-    for _ in range(12):
-        await b.tick()
-        events = b.get("o_perf_events")
-        if events >> b.PERF_HIT & 1:
-            hits.append(((events >> 3) & 31, (events >> 2) & 1))
+    hits = await b.sample_hits(12)
     await b.release(0)
     assert sorted(b.responses) == [(0, b.word(miss), 0)] + [
         (slot, b.word(resident), 0) for slot in range(1, 7)
@@ -634,9 +635,37 @@ async def merged_hits_under_miss(dut: Any) -> None:
     assert b.lookups == before + 1 and not b.path_hits and len(b.requests) == 1
     assert b.events == [7, 6, 1] and len(hits) == 6 and not b.get("o_fatal")
     dut._log.info("Six hits (outstanding, hit_under_miss) = %s", hits)
-    if hits == [(1, 1)] * 3 + [(0, 0)] * 3:
-        raise B2MergedHitsError("Event 122 counted only three of six hits")
     assert sum(under for _, under in hits) == 6
+    assert (0, 1) in hits  # The miss has drained before the final hit pulse.
+
+
+@cocotb.test()
+async def merged_hits_before_miss(dut: Any) -> None:
+    """Keep a later miss from reclassifying deferred hits."""
+    b = MergeCount(dut)
+    await b.reset()
+    resident, miss = 0x80000040, 0x80000000
+    await b.issue(0, resident)
+    await b.drain(1)
+    b.clear_counts()
+    await b.probe(0x80000080)
+    for slot in range(1, 7):
+        await b.issue(slot, resident)
+    await b.issue(7, miss)
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.wait("read_hit")
+    assert (1 << b.get("selected_read_q")) | b.get("merge_hit_slots") == 0x7E
+    assert not b.get("perf_outstanding")
+    hits = await b.sample_hits(12)
+    dut._log.info("Hits preceding miss (outstanding, hit_under_miss) = %s", hits)
+    assert len(hits) == 6 and (1, 0) in hits and not any(under for _, under in hits)
+    await b.drain(7)
+    assert sorted(b.responses) == [
+        (slot, b.word(resident), 0) for slot in range(1, 7)
+    ] + [(7, b.word(miss), 0)]
+    assert b.events == [7, 6, 1] and not b.path_hits and len(b.requests) == 1
+    assert not b.get("o_fatal")
 
 
 @cocotb.test()
@@ -765,6 +794,7 @@ async def reset_discards_captured_merge_credits(dut: Any) -> None:
     await b.reset()
     assert not b.get("perf_merge_hit_q") and not b.get("perf_merge_miss_q")
     assert not b.get("perf_owed_hit_q") and not b.get("perf_owed_miss_q")
+    assert not b.get("perf_owed_under_q")
     b.clear_counts()
     for slot in range(3):
         await b.issue(slot, base + 8 * slot)

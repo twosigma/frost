@@ -377,9 +377,10 @@ events from `coherence_home`, and the fetch-miss stall from `fetch_provider`.
 The L1D passes its events through a sample register and an output register.
 A merged load with no earlier lookup counts a hit if the row answers it
 and a miss if it attaches. Those pulses wait for an unused main-access
-cycle, with misses first. Hit-under-miss for a deferred hit uses the
-outstanding count sampled at emission. L2 event bundles also cross any
-configured link stages before reaching the CPU counters.
+cycle, with misses first. Each merged hit uses the outstanding count at
+the shared lookup for hit-under-miss. The count reported alongside a
+deferred pulse can change between lookup and emission. L2 event bundles
+also cross any configured link stages before reaching the CPU counters.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
@@ -399,7 +400,7 @@ configured link stages before reaching the CPU counters.
 | 119 | 13 | `L1D_MISS_CYCLES_SUM` | sum | The number of L1D misses outstanding this cycle: read slots waiting on a miss, acquired store records, the head store waiting to acquire after a miss, and a home SC waiting for its grant or result (`miss_outstanding`, `cache_perf_pkg::MissOutstandingBits` wide, at most 12) |
 | 120 | 14 | `L2_MISS_CYCLES_SUM` | sum | Occupied non-CMO home fills this cycle, including prefetch fills and installed fills waiting for their seats to clear |
 | 121 | 15 | `L1I_HIT_UNDER_MISS` | event | An L1I hit resolved while at least one L1I miss was outstanding |
-| 122 | 16 | `L1D_HIT_UNDER_MISS` | event | Same, L1D |
+| 122 | 16 | `L1D_HIT_UNDER_MISS` | event | An L1D hit resolved while at least one L1D miss was outstanding. Each merged load answered by that lookup counts separately. |
 | 123 | 17 | `L2_HIT_UNDER_MISS` | event | Always 0: the L2 coherence home does not report hits under a miss |
 | 124 | 18 | `L1D_SLOT_FULL_STALL` | cycle | At a read or head-store tag miss, the selected class's endpoint, writeback or conflict check reports contention. A head store can count because endpoint 0 is busy even if it borrows a load endpoint immediately. With multiple endpoints, ordinary loads check endpoints 1 through `MISSES-1`. Counts per lookup and excludes look-ahead stores. |
 | 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A demand lookup cannot proceed and neither allocates nor joins a fill. Blocked tag hits count, and this can overlap `L2_CONFLICT_STALL` |

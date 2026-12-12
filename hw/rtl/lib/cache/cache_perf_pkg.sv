@@ -47,12 +47,11 @@ package cache_perf_pkg;
     logic hit;
     logic miss;
     logic writeback;
-    // Non-maintenance miss-status slots in use this cycle (a level, not a
-    // pulse): the aggregator integrates it into the *_MISS_CYCLES_SUM
-    // counters.
+    // Current miss occupancy. The aggregator sums unresolved logical misses
+    // at L1D and occupied non-maintenance fill controls at L2.
     logic [MissOutstandingBits-1:0] miss_outstanding;
-    // A hit resolved while at least one miss was outstanding (the count as
-    // the hit leaves the write stage).
+    // A hit resolved while a miss was outstanding. Deferred L1D hits carry
+    // the shared lookup's classification through serialization.
     logic hit_under_miss;
     // Tag-stage decisions that stall. slot_full_stall: an allocation with no
     // free miss-status slot, or no free writeback slot (every allocation in

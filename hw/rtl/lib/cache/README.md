@@ -823,11 +823,12 @@ first permission lookup; a read that the hit path answers counts as an access
 and a hit when it is answered, and its shadow lookup adds nothing. A merged
 load without an earlier lookup counts as an access at its merge: a hit when
 the row answers it, a miss when it attaches. Its events wait for a cycle
-without another access event. Merge identities, lookup arbitration and miss
-context pass through one observation stage before the event serializer. A
-captured identity is independent of later slot reuse; slot history is updated
-at capture, and reset clears both captured and owed events. The stage delays
-the whole event stream together, including hit-under-miss classification.
+without another access event. The serializer captures merge identities and
+the outstanding count together. It tracks how many deferred hits resolved
+under a miss at that lookup and emits those hits first among deferred hits.
+A later miss or completion leaves their classification unchanged. The
+outstanding count continues to sample each cycle independently. Slot reuse
+preserves captured events, and reset clears both captured and owed events.
 The first write in a record counts at its first permission lookup. Each
 additional write combined by the L1D counts as an access and a buffer hit
 on acceptance, even before permission arrives. With the post-commit

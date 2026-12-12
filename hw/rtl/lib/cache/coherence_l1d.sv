@@ -700,8 +700,9 @@ module coherence_l1d #(
   logic [7:0] perf_merge_new, perf_merge_hit_new, perf_merge_miss_new;
   logic [7:0] perf_merge_hit_q, perf_merge_miss_q;
   logic [3:0] perf_owed_hit_q, perf_owed_miss_q, perf_merge_hits, perf_merge_misses;
+  logic [3:0] perf_owed_under_q, perf_merge_under;
   cache_perf_pkg::cache_instance_perf_events_t perf_raw, perf_sample_q;
-  logic perf_emit_hit, perf_emit_miss;
+  logic perf_emit_hit, perf_emit_miss, perf_emit_under;
   assign perf_merge_new =
       (merge_hit_slots | merge_attach_slots | path_attach_slots) & ~perf_read_seen_q;
   assign perf_merge_hit_new = merge_hit_slots & ~perf_read_seen_q;
@@ -714,24 +715,28 @@ module coherence_l1d #(
       perf_merge_misses += 4'(perf_merge_miss_q[slot]);
     end
   end
-  // Arbitration and outstanding-miss context share the capture stage with
-  // merged events. The whole event stream is delayed by one cycle, including
-  // hit-under-miss classification. A lookup takes the single access output;
-  // otherwise an owed miss, then an owed hit, takes it.
+  // The merge mask and outstanding count describe the same lookup. Track
+  // the subset of owed hits resolved under a miss, even after it completes.
+  // A lookup has priority over owed misses, then owed hits. Within hits,
+  // drain the subset first. Each such pulse debits both counts.
+  assign perf_merge_under = perf_sample_q.miss_outstanding != 0 ? perf_merge_hits : 4'd0;
   assign perf_emit_miss = !perf_sample_q.access && perf_owed_miss_q != 0;
   assign perf_emit_hit = !perf_sample_q.access && perf_owed_miss_q == 0 &&
       perf_owed_hit_q != 0;
+  assign perf_emit_under = perf_emit_hit && perf_owed_under_q != 0;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       perf_merge_hit_q <= '0;
       perf_merge_miss_q <= '0;
       perf_owed_hit_q <= '0;
       perf_owed_miss_q <= '0;
+      perf_owed_under_q <= '0;
     end else begin
       perf_merge_hit_q <= perf_merge_hit_new;
       perf_merge_miss_q <= perf_merge_miss_new;
       perf_owed_hit_q <= perf_owed_hit_q + perf_merge_hits - 4'(perf_emit_hit);
       perf_owed_miss_q <= perf_owed_miss_q + perf_merge_misses - 4'(perf_emit_miss);
+      perf_owed_under_q <= perf_owed_under_q + perf_merge_under - 4'(perf_emit_under);
     end
   end
 `ifndef SYNTHESIS
@@ -743,7 +748,8 @@ module coherence_l1d #(
       // 15 for each class; arrivals being captured at this edge belong to
       // the next recurrence, not this sum.
       p_perf_owed_bound : assert (5'(perf_owed_hit_q) + 5'(perf_merge_hits) <= 5'd15 &&
-          5'(perf_owed_miss_q) + 5'(perf_merge_misses) <= 5'd15);
+          5'(perf_owed_miss_q) + 5'(perf_merge_misses) <= 5'd15 &&
+          perf_owed_under_q <= perf_owed_hit_q);
     end
 `endif
 `endif
@@ -815,8 +821,7 @@ module coherence_l1d #(
       o_perf_events.access <= perf_sample_q.access || perf_emit_hit || perf_emit_miss;
       o_perf_events.hit <= perf_sample_q.hit || perf_emit_hit;
       o_perf_events.miss <= perf_sample_q.miss || perf_emit_miss;
-      o_perf_events.hit_under_miss <= (perf_sample_q.hit || perf_emit_hit) &&
-          perf_sample_q.miss_outstanding != 0;
+      o_perf_events.hit_under_miss <= perf_sample_q.hit_under_miss || perf_emit_under;
     end
   end
 `ifdef FORMAL
@@ -825,14 +830,17 @@ module coherence_l1d #(
   // serializer followed by one register. Inputs may be arbitrary events.
   cache_perf_pkg::cache_instance_perf_events_t perf_ref_q, perf_ref_delay_q;
   logic [3:0] perf_ref_hit_q, perf_ref_miss_q, perf_ref_add_hit, perf_ref_add_miss;
-  logic [4:0] perf_ref_hit_sum_q, perf_ref_miss_sum_q;
+  logic [3:0] perf_ref_under_q, perf_ref_add_under;
+  logic [4:0] perf_ref_hit_sum_q, perf_ref_miss_sum_q, perf_ref_under_sum_q;
   logic perf_ref_emit_hit, perf_ref_emit_miss;
   always_comb begin
     perf_ref_add_hit = '0;
     perf_ref_add_miss = '0;
+    perf_ref_add_under = '0;
     for (int slot = 0; slot < 8; slot++) begin
       perf_ref_add_hit += 4'(perf_merge_hit_new[slot]);
       perf_ref_add_miss += 4'(perf_merge_miss_new[slot]);
+      perf_ref_add_under += 4'(perf_merge_hit_new[slot] && perf_raw.miss_outstanding != 0);
     end
   end
   assign perf_ref_emit_miss = !perf_raw.access && perf_ref_miss_q != 0;
@@ -845,25 +853,31 @@ module coherence_l1d #(
       perf_ref_delay_q <= '0;
       perf_ref_hit_q <= '0;
       perf_ref_miss_q <= '0;
+      perf_ref_under_q <= '0;
       perf_ref_hit_sum_q <= '0;
       perf_ref_miss_sum_q <= '0;
+      perf_ref_under_sum_q <= '0;
     end else begin
       perf_ref_q <= perf_raw;
       perf_ref_q.access <= perf_raw.access || perf_ref_emit_hit || perf_ref_emit_miss;
       perf_ref_q.hit <= perf_raw.hit || perf_ref_emit_hit;
       perf_ref_q.miss <= perf_raw.miss || perf_ref_emit_miss;
-      perf_ref_q.hit_under_miss <= (perf_raw.hit || perf_ref_emit_hit) &&
-          perf_raw.miss_outstanding != 0;
+      perf_ref_q.hit_under_miss <= perf_raw.hit_under_miss ||
+          (perf_ref_emit_hit && perf_ref_under_q != 0);
       perf_ref_delay_q <= perf_ref_q;
       perf_ref_hit_q <= perf_ref_hit_q + perf_ref_add_hit - 4'(perf_ref_emit_hit);
       perf_ref_miss_q <= perf_ref_miss_q + perf_ref_add_miss - 4'(perf_ref_emit_miss);
+      perf_ref_under_q <= perf_ref_under_q + perf_ref_add_under -
+          4'(perf_ref_emit_hit && perf_ref_under_q != 0);
       perf_ref_hit_sum_q <= 5'(perf_ref_hit_q) + 5'(perf_ref_add_hit);
       perf_ref_miss_sum_q <= 5'(perf_ref_miss_q) + 5'(perf_ref_add_miss);
+      perf_ref_under_sum_q <= 5'(perf_ref_under_q) + 5'(perf_ref_add_under);
     end
     if (f_past_valid) begin
       p_perf_retime_events : assert (o_perf_events == perf_ref_delay_q);
       p_perf_retime_hit_bound : assert (5'(perf_owed_hit_q) + 5'(perf_merge_hits) ==
-          perf_ref_hit_sum_q);
+          perf_ref_hit_sum_q && 5'(perf_owed_under_q) + 5'(perf_merge_under) ==
+          perf_ref_under_sum_q);
       p_perf_retime_miss_bound : assert (5'(perf_owed_miss_q) + 5'(perf_merge_misses) ==
           perf_ref_miss_sum_q);
       p_perf_retime_masks : assert ({perf_merge_hit_q, perf_merge_miss_q} ==
@@ -879,10 +893,11 @@ module coherence_l1d #(
       assert (!(o_perf_events.hit && o_perf_events.miss));
       p_bounded_miss_outstanding : assert (o_perf_events.miss_outstanding <= 12);
       if ($past(i_rst)) assert (o_perf_events == '0);
-      if (o_perf_events.hit_under_miss) begin
-        assert (o_perf_events.hit);
-        assert (o_perf_events.miss_outstanding != 0);
-      end
+      if (o_perf_events.hit_under_miss) assert (o_perf_events.hit);
+      // Only direct hits resolve in the cycle described by this occupancy sample.
+      assert (o_perf_events.hit_under_miss == (o_perf_events.hit &&
+          ($past(perf_emit_hit) ? $past(perf_owed_under_q) != 0 :
+           o_perf_events.miss_outstanding != 0)));
       if (o_perf_events.store_combined_under_miss) begin
         assert (o_perf_events.store_combined);
         assert (o_perf_events.miss_outstanding != 0);

@@ -33,7 +33,8 @@ class Private:
         self.acknowledged = 0
         self.installed = 0
         self.cycles = 0
-        self.perf_owed = [0, 0]
+        self.perf_hits: list[bool] = []
+        self.perf_misses = 0
         self.perf_previous = 0
 
     def get(self, name: str) -> int:
@@ -47,40 +48,36 @@ class Private:
         await Timer(1, unit="ns")
 
     def perf_reference(self) -> int:
-        """Model the original direct serializer, then delay its complete output.
+        """Model the direct serializer, then delay its complete output.
 
-        Mask with the current slot generation's seen flags only at capture.
-        The Python credits have no slot identity and survive slot reuse; reset
-        discards both those credits and the delayed output.
+        Keep one miss-context bit per deferred hit. Slot reuse preserves
+        these bits. Reset discards them along with the delayed output.
         """
         if self.get("i_rst"):
-            self.perf_owed = [0, 0]
+            self.perf_hits.clear()
+            self.perf_misses = 0
             self.perf_previous = 0
             return 0
         raw = self.get("perf_raw")
         access, hit = (raw >> 11) & 1, (raw >> 10) & 1
         outstanding = (raw >> 3) & 31
-        emit = [0, 0]
-        if not access:
-            if self.perf_owed[1]:
-                emit[1] = 1
-            elif self.perf_owed[0]:
-                emit[0] = 1
+        emit_miss = not access and self.perf_misses != 0
+        emit_hit = not access and not emit_miss and bool(self.perf_hits)
+        emit_under = emit_hit and any(self.perf_hits)
         unseen = ~self.get("perf_read_seen_q") & 255
-        for index, value in enumerate(
-            (
-                self.get("merge_hit_slots"),
-                self.get("merge_attach_slots") | self.get("path_attach_slots"),
-            )
-        ):
-            self.perf_owed[index] += (value & unseen).bit_count()
-            assert self.perf_owed[index] <= 15, "Original pre-debit credit bound"
-            self.perf_owed[index] -= emit[index]
+        hits = self.get("merge_hit_slots") & unseen
+        attached = self.get("merge_attach_slots") | self.get("path_attach_slots")
+        self.perf_hits.extend([bool(outstanding)] * hits.bit_count())
+        self.perf_misses += (attached & unseen).bit_count()
+        assert len(self.perf_hits) <= 15 and self.perf_misses <= 15, "Pre-debit bound"
+        if emit_hit:
+            self.perf_hits.remove(emit_under)
+        self.perf_misses -= emit_miss
         result = raw & ~((1 << 11) | (1 << 10) | (1 << 9) | (1 << 2))
-        result |= (access | emit[0] | emit[1]) << 11
-        result |= (hit | emit[0]) << 10
-        result |= (((raw >> 9) & 1) | emit[1]) << 9
-        result |= int(bool(hit | emit[0]) and bool(outstanding)) << 2
+        result |= (access | emit_hit | emit_miss) << 11
+        result |= (hit | emit_hit) << 10
+        result |= (((raw >> 9) & 1) | emit_miss) << 9
+        result |= int((hit and outstanding != 0) or emit_under) << 2
         expected, self.perf_previous = self.perf_previous, result
         return expected
 
