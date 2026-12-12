@@ -1746,8 +1746,9 @@ Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 behind packed arithmetic writes. The final formatting edge can admit an
 independent instruction while the old payload drains. Masked `vfmerge.vfm`,
 slides, mask comparisons and reductions retain sequential
-service. Reductions reuse each source snapshot and wait for each rounded
-accumulator before launching the next element. Ordered and unordered FP32/FP64
+service. Reductions reuse each source snapshot and advance the source
+index at the edge that captures each non-final rounded accumulator.
+Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
 prepends exact conversion. See [ordered accumulation](vector/README.md).

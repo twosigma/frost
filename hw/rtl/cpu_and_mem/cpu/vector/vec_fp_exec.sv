@@ -422,6 +422,9 @@ module vec_fp_exec #(
 
   logic ordered_valid, ordered_launch, ordered_continue, serial_start;
   logic ordered_feedback;
+  // A non-final reduction has no element write to retire. Advance the
+  // source index with the accumulator, including at a register boundary.
+  wire reduction_more = reduce_op && following_idx < limit_q;
   logic [63:0] ordered_result, ordered_next_a_q;
   logic [4:0] ordered_flags;
   logic ordered_next_active_q, ordered_more_q;
@@ -642,11 +645,13 @@ module vec_fp_exec #(
         OPERANDS: state <= stream_q ? STREAM : LAUNCH;
         LAUNCH: state <= (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
-        if (lane_valid && !ordered_continue)
-          state <= reduce_op && following_idx < limit_q ? ADVANCE : FORMAT;
+        if (lane_valid && !ordered_continue) begin
+          if (reduction_more) state <= group_end ? ADDRESS : EXTRACT;
+          else state <= FORMAT;
+        end
         FORMAT: state <= WRITE;
         WRITE: state <= reduce_op ? IDLE : ADVANCE;
-        ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
+        ADVANCE: state <= ADDRESS;
         STREAM:
         if (stream_step) begin
           if (final_stream) state <= IDLE;
@@ -737,7 +742,7 @@ module vec_fp_exec #(
   // Operands are captured in EXTRACT for beat_idx and on each STREAM step for
   // following_idx once forwarded operands are ready. The byte offsets of the
   // next capture are registered on the edge before it: fast_accept, SNAP
-  // (first_snapshot_q), CAPTURE and ADVANCE precede EXTRACT; EXTRACT and
+  // (first_snapshot_q), CAPTURE and WAIT_RESULT precede EXTRACT; EXTRACT and
   // OPERANDS precede STREAM without moving idx_q; a ready STREAM step advances
   // idx_q and loads the following beat's offsets, while a stall back to EXTRACT
   // retains the current following_idx offsets as the next EXTRACT beat_idx.
@@ -745,7 +750,7 @@ module vec_fp_exec #(
   logic [15:0] capture_next_idx;
   always_comb begin
     if (state == SNAP || state == CAPTURE) capture_next_idx = beat_idx;
-    else if (state == ADVANCE) capture_next_idx = following_idx & ~(16'(LANES - 1));
+    else if (state == WAIT_RESULT) capture_next_idx = following_idx & ~(16'(LANES - 1));
     else if (state == EXTRACT) capture_next_idx = following_idx;
     else capture_next_idx = following_idx + 16'(LANES);
   end
@@ -758,7 +763,7 @@ module vec_fp_exec #(
           ByteBits'(16'(l) << prepare_sew_q)
         };
       end
-    end else if (state == SNAP || state == CAPTURE || state == ADVANCE ||
+    end else if (state == SNAP || state == CAPTURE || state == WAIT_RESULT ||
                  (state == EXTRACT && (!stream_q || operands_ready)) ||
                  (state == STREAM && stream_step && operands_ready)) begin
       for (int l = 0; l < LANES; l++) begin
@@ -776,11 +781,12 @@ module vec_fp_exec #(
     end
   end
 
-  // idx_done_q is idx_q >= limit_q, registered on every edge that moves either.
+  // idx_done_q tracks idx_q >= limit_q. A reduction moves only when
+  // following_idx < limit_q, so its index advance leaves this bit clear.
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
     else if (state == SNAP && scalar_move) idx_done_q <= idx_q >= vl_q;
-    else if (ordered_continue || stream_step || state == ADVANCE)
+    else if (stream_step || state == ADVANCE)
       idx_done_q <= following_idx >= limit_q;
   end
 
@@ -864,9 +870,11 @@ module vec_fp_exec #(
       end
       WAIT_RESULT:
       if (lane_valid) begin
-        if (ordered_continue) begin
+        if (reduction_more) begin
           idx_q <= following_idx;
           source_idx_q <= following_idx;
+        end
+        if (ordered_continue) begin
           a_q <= ordered_next_a_q;
           active_q <= ordered_next_active_q;
           write_q <= following_idx + 16'd1 == limit_q;

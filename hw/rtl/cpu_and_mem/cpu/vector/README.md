@@ -41,8 +41,10 @@ conversion. FP16 sums, the other reductions and all other arithmetic use
 and for `vfwredosum` and `vfwredusum`. The unordered forms use the same
 sequential evaluation and rounding as the ordered forms. It forwards each rounded result
 directly to the next same-width step within the current source-register snapshot.
-At register boundaries it
-returns to the existing read sequence. The next source and continuation
+A non-final reduction advances the source index on the edge that accepts
+the rounded result. At a register boundary it goes directly to the read
+sequence. Within a snapshot a serial reduction goes directly to operand
+extraction. The next source and continuation
 decision are registered while the current add is in flight, which needs at
 least two adder clocks; the adder has four or five (thirteen or fourteen
 when widening). Masked elements
