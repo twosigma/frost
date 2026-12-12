@@ -138,7 +138,7 @@ dimensions for a build even when the checkout's LEFs have changed.
 | --- | --- |
 | Top module | `platform_top`, with `ENABLE_CACHED_TIER=1` and `USE_BEHAVIORAL_DDR=0`, so the cached tier ends at the DDR AXI port, and `L2_CACHE_BYTES=262144`, a 256 KiB L2 where the X3's holds 2 MiB, which keeps the die and the memory that the flow's stages need smaller ([The whole flow](#the-whole-flow)); other parameters keep their defaults |
 | Defines | `SYNTHESIS`, and `FROST_SRAM_MACROS` for the [SRAM macros](#sram-macros); not `FROST_XILINX_PRIMS`, so every block uses its portable version |
-| Memories | Supported RAM wrapper shapes are SRAM macros. `SYNTH_MOCK_LARGE_MEMORIES=1`: memories over 4,096 bits without a matching macro keep one row; smaller ones become flip-flops |
+| Memories | Supported RAM wrapper shapes use SRAM macros. Unsupported 2RW shapes fail. With `SYNTH_MOCK_LARGE_MEMORIES=1`, inferred memories still over 4,096 bits after coarse synthesis keep one row and smaller ones become flip-flops |
 | Die size | `DIE_AREA`: 5.13 by 8.105 mm; `CORE_AREA` leaves 15 um on each side. The core fits the macro placement |
 | Macro placement | [`macro_placement.tcl`](macro_placement.tcl) (`MACRO_PLACEMENT_TCL`) |
 | Pin placement | `PLACE_PINS_ARGS`: the die's left and right edges only, which pass the logic band |
@@ -170,14 +170,12 @@ do. Under it, the RAM wrappers in
 port, for `sdp_block_ram`, `sdp_block_ram_dc`, `sdp_block_ram_dc_init`,
 `sdp_ram_byte_en`, and `sdp_packed_tag_uram`; and
 [`frost_sram_2rw`](sram/frost_sram_2rw.sv), with two read and write ports on
-their own clocks, for `tdp_bram_dc_byte_en`. A memory of more than 4,096
-bits whose depth and width are multiples of a macro's, with write-mask lanes
-that the macro can build, becomes a grid of that macro: its high address
-bits select a row of macros, and each column holds a slice of the word.
-Other memories stay behavioral arrays, which synthesis builds from
-flip-flops, or mocks above 4,096 bits. Without the define, the wrappers'
-code is unchanged, and the FPGA build and the other simulations never read
-these modules.
+their own clocks, for `tdp_bram_dc_byte_en`. The 1W1R wrapper tiles an array
+larger than 4,096 bits when the depth, width and write-mask granularity
+fit. High address bits select a row and each column holds a slice of the
+word. Other 1W1R shapes remain behavioral arrays. A 2RW memory must have
+at least 12 address bits, 64-bit data and byte enables. Other shapes
+trigger `$fatal`.
 
 | Macro | Words x bits | Write mask | Size (um) | Read (ns) | Minimum period (ns) | Instances | Memories |
 | --- | --- | --- | --- | ---: | ---: | ---: | --- |
@@ -263,17 +261,21 @@ differ from the block RAMs they replace in these cases:
   simulation's fast maintenance (`SIM_FAST_MAINT`) clears those macros'
   models directly.
 
-The registry's `sram_macros_*` benches build each wrapper with the
-parameters of one of the design's memories and the macros' Verilog models,
-check the grid of macros, and compare random reads and writes with a model
-of the wrapper, including reads of the word being written where the macros
-hold writes; the instruction memory's banks take writes on a clock a
-quarter of the read clock's rate, as on the X3. The `*_sram_macros`
-programs run `isa_test`, `ddr_test`, `ddr_exec_test`, and `nic_loopback` on
-the SoC built from the macros. In
-both, the X that a model drives for undefined read data becomes a random
-value, as does a macro's read of the word that it writes in the same cycle,
-so a user that depended on one would fail.
+The registry's `sram_macros_*` benches check tiling and compare random
+accesses with a wrapper model, including forwarded reads and quarter-rate
+instruction writes. `sram_macros_btb_payload` covers the legacy 256 × 36
+shape. The present BTB uses arrays. The `*_sram_macros` programs run
+`isa_test`, `ddr_test`, `ddr_exec_test` and `nic_loopback` on the SoC with
+the SRAM models.
+
+Collision detection has limits. Only 1W1R macros with `COMMON_CLOCK`
+inject X on a same-address read and write, and forwarding can override
+that X. `sdp_block_ram_dc_init` sets the parameter to zero even for the
+MAC buffers on a common clock. The 2RW wrapper also lacks that check.
+The models' collision warnings are disabled. Separate falling-edge
+processes can return data after the temporary X at a rising edge.
+Randomizing X values therefore cannot catch every collision. The MAC RX
+check separately rejects consumption of a word fetched on a write edge.
 
 The standalone [Ethernet benches](../tests/net10g/README.md) also run their
 TX, RX, and MAC/PCS integration cases with `FROST_SRAM_MACROS`, including
@@ -317,7 +319,11 @@ delay at the largest load. It skips DRC and LVS, which need Magic and
 Netgen. Each macro has a supply ring on metal3 and metal4 and its pins on
 its edges. The 4,096 by 64 macros can take over an hour to generate and
 need several gigabytes of memory each, on one thread. Generating all shapes
-concurrently increases memory pressure; use `--jobs` to limit concurrency.
+concurrently increases memory pressure. Use `--jobs` to limit concurrency.
+Duplicate names are rejected. A failed or killed compiler fails the
+command, even if another macro succeeded. Each worker validates and
+stages all three views before swapping that macro's directory atomically.
+Successful macros stay installed if a different worker fails.
 OpenRAM could not route the pins of a 512 by 128 macro to its edges, so the
 L1s' data uses 64-bit macros, four to a way's 256-bit line. A macro holds at most 8,192
 words, 512 rows of 16, so each of the instruction memory's 16,384-word

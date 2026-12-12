@@ -106,7 +106,8 @@ place or fit the macros that elaboration found; a selector group that matches
 no macro stops that script with the group's name. Separate cases elaborate the
 home and L1D arrays and the predictor memories.
 
-`test_asic_flow.py` checks retries,
+`test_asic_sram.py` checks macro generation, including signal exits and
+publication of complete view sets. `test_asic_flow.py` checks retries,
 input and clock changes, interrupted runs and reporting. It evaluates the SDC with a small connectivity model. The
 I/O-reference cases cover merged and renamed registers, different
 library pin names, dual-clock memories, multiple

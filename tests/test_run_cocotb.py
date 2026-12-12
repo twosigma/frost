@@ -5057,7 +5057,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (
                 "sram_macros_l1d_tags",
                 "sdp_block_ram",
-                "L1D tag array of one way",
+                "L1D tag or hit-copy array of one way",
                 "1x1",
                 ("-GADDR_WIDTH=10", "-GDATA_WIDTH=20"),
             ),
@@ -5071,14 +5071,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (
                 "sram_macros_btb_payload",
                 "sdp_block_ram",
-                "BTB slot-2 payload table",
+                "Legacy 256 x 36 BTB payload shape",
                 "1x1",
                 ("-GADDR_WIDTH=8", "-GDATA_WIDTH=36"),
             ),
             (
                 "sram_macros_nic_fifo",
                 "sdp_block_ram_dc",
-                "NIC FIFO storage",
+                "NIC transmit FIFO or one receive FIFO tile",
                 "1x1",
                 ("-GADDR_WIDTH=9", "-GDATA_WIDTH=68"),
             ),
