@@ -3402,6 +3402,23 @@ and the hart's translated Svpbmt non-cacheable loads and stores.
 `ddr_dma_reset_stopped` exercises those paths through `frost` with a
 reset pulse entirely inside a clock stop and checks the first resumed edges.
 
+`./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` runs a
+command-line-only `platform_top` test with a 1.3 ns CPU clock, a 3 ns SoC
+clock and external DDR. A non-cacheable Sv39 leaf sends a byte load to
+`0xC000_0000` (AXI ID 32). With no reset it must fetch the cold line at
+`0x8000_0000` and deliver `0xa5`. A CPU-only reset during local state 6 must
+drain the aborted reply without publishing it and allow the rebooted hart
+to repeat the load.
+
+The [queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
+shows the expected failure when the reset ends while the read is still
+in the AR FIFO. The SoC clears the abort before starting the alias. Its
+cold fill waits behind the boot fetch, which the master cannot accept
+until ID 32 returns. Only this stall at 4,096 CPU cycles is marked as an
+expected failure. Bad data, missing stimulus and other timeouts fail
+normally. Once the queued read drains and the hart restarts, cocotb flags
+the unexpected pass so the `expect_error` marker can be removed.
+
 ## Coverage
 
 `FROST_COVERAGE=1` builds simulations that use `tests/Makefile` with
