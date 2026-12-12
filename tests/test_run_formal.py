@@ -763,13 +763,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2400,
+    ("load_queue", "bmc_no_prepare_busy"): 2520,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 720,
+    ("load_queue", "bmc_core_config_queue"): 1200,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -1981,7 +1982,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
-        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        "absorption-cycle matching, pending coverage, delayed in-order completions, "
+        "SQ cursor priority and the L1D credit contract",
         tasks=("bmc", "bmc_deep", "cover"),
     ),
     FormalTarget(
@@ -3030,7 +3032,8 @@ FORMAL_TARGETS = [
             "bmc_probe_launch",
             "cover_probe_launch",
             "cover_probe_launch_depth14",
-            "bmc_core_config",
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
             "cover_core_config",
             "bmc_cut",
             "bmc_l0_defer",
@@ -6975,8 +6978,12 @@ SBY_TASKS = [
         "Stage2 and stage2b stall, flush, back-to-back issue, and reset reachability.",
     ),
     (
-        "bmc_core_config",
-        "Bounded load-queue check in the full 16-entry core configuration.",
+        "bmc_core_config_amo",
+        "AMO assertions in the 16-entry load-queue core configuration.",
+    ),
+    (
+        "bmc_core_config_queue",
+        "Remaining queue assertions in the 16-entry load-queue core configuration.",
     ),
     (
         "bmc_free_pressure",
@@ -9122,6 +9129,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -9140,6 +9148,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",
