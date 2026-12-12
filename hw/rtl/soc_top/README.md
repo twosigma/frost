@@ -4,10 +4,15 @@
 
 `soc_axi_slave` receives the CPU's full physical-address AXI master. Cached DDR addresses go to the board DDR port after base subtraction. That private port is five ID bits wide and uses whole-line beats; requests that cannot be represented there are rejected instead of truncating an ID or address. Other requests pass through a local request/response interface. Each local access executes once, with response buffering independent of AXI backpressure. `LOCAL_USER_ENABLE=1` carries the captured AWUSER field with local writes. The default value is zero and the local user output is zero. A request rejected by the decoder or an instruction fetch to device memory produces no peripheral side effect.
 
-The `soc_axi_slave` bench records two expected failures of the AXI4 rule
-against combinational paths on one interface. On the CPU port, ARADDR can
-change ARREADY when DDR is stalled, and AWVALID can change WREADY when
-the local port is ready.
+The CPU port accepts AW, W and AR independently. AWREADY reflects the
+address slot. WREADY and ARREADY come from separate one-entry
+[fall-through buffers](../lib/axi/README.md#axi_mux). A write beat can
+arrive before its address. A local write can still issue on the edge that
+accepts both, and DDR writes still use the registered AW. A ready DDR
+port can take one read per cycle, including while a local read waits in
+its own slot. A stalled DDR address stays in the AR buffer. Fabric reset
+discards buffered requests and responses at the clock edge. CPU request
+READYs rise after the first active edge following release.
 
 Local instruction reads select the instruction BRAM copy using AxPROT[2].
 Data reads select the data copy. Programming writes both copies through the

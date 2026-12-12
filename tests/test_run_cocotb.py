@@ -6754,8 +6754,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_soc_axi_slave",
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
-        description="FROST AXI decode, READY paths, narrow lanes and concurrent "
-        "read/write ownership under errors and backpressure",
+        description="FROST AXI decode, READY isolation, W before AW, narrow lanes, "
+        "DDR read throughput and concurrent channels under errors and stalls",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -6921,9 +6921,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_axi_mux",
         hdl_toplevel_module="axi_mux_test_harness",
         description=(
-            "Three AXI4 masters through the mux, W ordering, B and R routing, reset "
-            "with simultaneous AW, W and AR offers, data-first receiver progress "
-            "and same-interface READY paths"
+            "Three AXI4 masters through the mux, W before AW acceptance, burst "
+            "ordering, response routing, reset with simultaneous offers, full "
+            "rate and READY isolation"
         ),
     ),
     "x3_ddr_init": CocotbRunConfig(

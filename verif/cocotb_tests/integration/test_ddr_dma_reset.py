@@ -110,6 +110,14 @@ class DmaPath:
                 int((soc.reg_axil_wdata_q if ch == "w" else soc.reg_axil_addr_q).value),
                 int((soc.reg_axil_wstrb_q if ch == "w" else soc.reg_axil_prot_q).value),
             )
+        # Upstream AW and W can be accepted together. In that case the
+        # outstanding W is held by the mux at the bridge boundary.
+        result["bridge_w"] = (
+            int(self.bridge.i_axi_wvalid.value),
+            int(self.bridge.o_axi_wready.value),
+            int(self.bridge.i_axi_wdata.value),
+            int(self.bridge.i_axi_wstrb.value),
+        )
         return result
 
     def state(self) -> dict[str, int]:
@@ -340,14 +348,19 @@ async def alias_reset(dut: Any, channel: str) -> None:
         offer = p.presentation()
         if channel in ("ar", "aw") and offer["alias_" + channel][0]:
             break
-        if channel == "w_after_aw" and offer["alias_w"][0] and not offer["alias_aw"][0]:
+        if (
+            channel == "w_after_aw"
+            and offer["bridge_w"][0]
+            and not int(p.bridge.i_axi_awvalid.value)
+        ):
+            assert p.state()["mux_w"] == 1
             break
         if channel in ("wait_r", "wait_b") and int(
             p.soc.gen_cached_tier.alias_wait.value
         ):
             write_pending = bool(int(p.soc.local_write.value))
             if write_pending == (channel == "wait_b") and not any(
-                offer["alias_" + ch][0] for ch in ("ar", "aw", "w")
+                offer[ch][0] for ch in ("alias_ar", "alias_aw", "alias_w", "bridge_w")
             ):
                 break
     else:

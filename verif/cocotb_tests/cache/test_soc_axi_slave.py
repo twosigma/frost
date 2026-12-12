@@ -20,7 +20,7 @@ import random
 import cocotb
 from cocotb.triggers import Timer
 
-from cocotb_tests.axi.axi_models import ReadyPathError, check_ready_path
+from cocotb_tests.axi.axi_models import check_ready_path
 
 
 class Bench:
@@ -115,10 +115,6 @@ class Bench:
         raise AssertionError("address was never accepted")
 
 
-@cocotb.xfail(
-    reason="AXIREV L2 decoder ARADDR to ARREADY and AWVALID to WREADY",
-    raises=ReadyPathError,
-)
 @cocotb.test()
 @cocotb.parametrize(
     (("source", "ready"), (("awvalid", "wready"), ("araddr", "arready")))
@@ -155,7 +151,10 @@ async def narrow_lanes_complete_once_on_response(dut: Any) -> None:
         await b.step(axi_awuser=size & 1)
         await b.address("aw", 32, addr, size)
         await b.step(axi_awuser=1 - (size & 1))
-        await b.step(axi_wvalid=1, axi_wdata=data, axi_wstrb=strb)
+        s = await b.step(axi_wvalid=1, axi_wdata=data, axi_wstrb=strb)
+        assert s["axi_wready"] and s["local_valid"]
+        # The decoder now owns the beat, including its original byte lanes.
+        await b.step(axi_wvalid=0, axi_wdata=0, axi_wstrb=0)
         for _ in range(5):
             s = await b.step()
             assert s["local_valid"] and not s["axi_bvalid"]
@@ -168,8 +167,8 @@ async def narrow_lanes_complete_once_on_response(dut: Any) -> None:
             assert s["local_wdata"] == data >> 448
             assert s["local_wstrb"] == strb >> 56
         s = await b.step(local_ready=1)
-        assert s["axi_wready"]
-        await b.step(axi_wvalid=0, local_ready=0)
+        assert s["local_valid"] and not s["axi_wready"]
+        await b.step(local_ready=0)
         for _ in range(7):
             assert not (await b.step())["axi_bvalid"]
         s = await b.step(local_resp_valid=1, local_resp_status=2)
@@ -202,7 +201,9 @@ async def stalled_local_write_cannot_be_replaced_by_later_read(dut: Any) -> None
     b = Bench(dut)
     await b.reset()
     await b.address("aw", 32, 0x40000000, 2)
-    await b.step(axi_wvalid=1, axi_wstrb=15, axi_wdata=0x1234)
+    s = await b.step(axi_wvalid=1, axi_wstrb=15, axi_wdata=0x1234)
+    assert s["axi_wready"]
+    await b.step(axi_wvalid=0, axi_wdata=0)
     await b.address("ar", 34, 0x1000, 3)
     for _ in range(5):
         s = await b.step()
@@ -372,3 +373,92 @@ async def concurrent_local_channels_keep_every_request_and_response(dut: Any) ->
             break
     assert aw == ar == w == completed_r == completed_b == count
     assert b.local_count == 2 * count
+
+
+@cocotb.test()
+async def data_first_and_stalled_ddr_read(dut: Any) -> None:
+    """Capture W before AW and keep the DDR AR stable across a local write."""
+    b = Bench(dut)
+    await b.reset()
+    s = await b.step(
+        axi_arvalid=1,
+        axi_araddr=0x80001000,
+        axi_arid=15,
+        axi_arsize=6,
+        axi_wvalid=1,
+        axi_wdata=0x1234 << 64,
+        axi_wstrb=3 << 8,
+    )
+    assert s["axi_arready"] and s["ddr_axi_arvalid"]
+    assert s["axi_wready"] and not s["local_valid"]
+    s = await b.step(
+        axi_arvalid=0,
+        axi_araddr=0,
+        axi_arid=0,
+        axi_arsize=0,
+        axi_wvalid=0,
+        axi_wdata=0,
+        axi_wstrb=0,
+        local_ready=1,
+        axi_awvalid=1,
+        axi_awaddr=0x1008,
+        axi_awsize=1,
+        axi_awuser=1,
+    )
+    assert not s["axi_arready"] and not s["axi_wready"]
+    assert s["axi_awready"] and s["local_valid"] and s["local_write"]
+    assert s["local_wdata"] == 0x1234 and s["local_wstrb"] == 3 and s["local_user"]
+    s = await b.step(axi_awvalid=0, local_resp_valid=1, axi_bready=1, ddr_axi_arready=1)
+    assert s["axi_bvalid"] and s["ddr_axi_arvalid"]
+    assert s["ddr_axi_araddr"] == 0x1000 and s["ddr_axi_arid"] == 15
+    for n in range(8):
+        s = await b.step(
+            local_resp_valid=0,
+            axi_arvalid=1,
+            axi_arid=n,
+            axi_arsize=6,
+            axi_araddr=0x80002000 + 64 * n,
+        )
+        assert s["axi_arready"] and s["ddr_axi_arvalid"]
+        assert s["ddr_axi_arid"] == n and s["ddr_axi_araddr"] == 0x2000 + 64 * n
+    assert b.local_count == 1
+
+
+@cocotb.test()
+async def next_w_during_stalled_ddr_aw(dut: Any) -> None:
+    """Hold the second W until the first write's late DDR AW transfers."""
+    b = Bench(dut)
+    await b.reset()
+    s = await b.step(
+        axi_awvalid=1,
+        axi_awaddr=0x80001000,
+        axi_awsize=6,
+        axi_awid=7,
+        axi_wvalid=1,
+        axi_wdata=0xAA,
+        axi_wstrb=1,
+    )
+    assert s["axi_awready"] and s["axi_wready"]
+    s = await b.step(
+        axi_awvalid=0,
+        axi_wdata=0xBB,
+        ddr_axi_wready=1,
+    )
+    assert s["ddr_axi_awvalid"] and s["ddr_axi_wvalid"]
+    assert s["ddr_axi_wdata"] == 0xAA and not s["axi_wready"]
+    s = await b.step()
+    assert s["axi_wready"] and not s["ddr_axi_wvalid"]
+    s = await b.step(axi_wvalid=0, axi_wdata=0, ddr_axi_awready=1)
+    assert s["ddr_axi_awvalid"] and not s["ddr_axi_wvalid"]
+    s = await b.step(
+        axi_awvalid=1,
+        axi_awaddr=0x1000,
+        axi_awsize=0,
+        axi_awid=33,
+        local_ready=1,
+    )
+    assert s["axi_awready"] and s["local_valid"] and s["local_write"]
+    assert s["local_wdata"] == 0xBB and s["local_wstrb"] == 1
+    assert not s["local_error"] and not s["ddr_axi_wvalid"]
+    s = await b.step(axi_awvalid=0, local_resp_valid=1, axi_bready=1)
+    assert s["axi_bvalid"] and s["axi_bid"] == 33 and b.local_count == 1

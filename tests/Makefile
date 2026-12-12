@@ -535,6 +535,7 @@ VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_mux_test_harness)
 # AXI4 N:1 mux unit bench (three ports, each named separately)
 COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux_test_harness.sv
 VERILOG_SOURCES :=
@@ -569,6 +570,7 @@ VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),soc_axi_slave)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
         $(ROOT)/hw/rtl/soc_top/soc_axi_slave.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),cpu_axi_master)
