@@ -142,6 +142,12 @@ Attribute encodings follow the [Arm AXI specification](https://developer.arm.com
 
 ## Completion, faults and ordering
 
+The [memory error response tests](../../../tests/README.md#cpu-memory-error-responses)
+document three known deviations from the intended behavior below. A rejected
+Normal SC can leave its data visible in L0, a cached vector element error can
+stop a load before retirement, and a split store can report the other sector's
+physical address on `o_fatal_addr`.
+
 External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. The optional policy allows ordinary Normal stores to retire into the store queue before B; the queue retains their ownership until the response.
 
 Misaligned loads, stores and atomics trap in the CPU before issuing an AXI
@@ -329,6 +335,7 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_strict_map
 ./scripts/frost.py cocotb cpu_top_writethrough
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
+./scripts/frost.py cocotb cpu_top_memory_errors
 ./scripts/frost.py cocotb cpu_writethrough_adapter
 ./scripts/frost.py cocotb load_queue_writethrough
 ./scripts/frost.py cocotb fetch_provider_direct
