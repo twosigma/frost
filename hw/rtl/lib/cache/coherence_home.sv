@@ -219,8 +219,10 @@ module coherence_home #(
   logic [ TokenBits-1:0] array_req_token;
 `ifndef SYNTHESIS
   logic f_array_busy_q, f_other_tag_valid, f_direct_array_ready;
+  logic put_busy;
 `endif
-  coh_d_t work;
+  coh_d_t work, engine_work;
+  logic work_repinned;
   logic [5:0] work_tid;
   logic [ResultBits-1:0] work_buffer;
   logic [BufferBits-1:0] image_index;
@@ -235,7 +237,7 @@ module coherence_home #(
   logic [WAYS-1:0] completion_exclude, array_exclude;
   logic [WAYS-1:0] streaming_exclude;
   (* keep = "true" *) logic [WAYS-1:0] owner_exclude;
-  logic put_busy;
+  logic put_issued;
   coh_w_t incoming_put, selected_put_q;
   logic put_selected_q, put_key_match, put_blocked;
   coh_r_t reply;
@@ -583,6 +585,7 @@ module coherence_home #(
       .o_work_buffer(work_buffer),
       .o_work_error(work_error),
       .o_work_counted(work_counted),
+      .o_work_repinned(work_repinned),
       .o_work_nofill(work_nofill),
       .o_work_addr(work_addr_out),
       .o_work_prefetch(work_prefetch),
@@ -616,7 +619,12 @@ module coherence_home #(
       .i_query_addr(array_query),
       .o_exclude(completion_exclude),
       .i_next_put_addr(held_put_next),
+`ifndef SYNTHESIS
       .o_put_busy(put_busy),
+`else
+      .o_put_busy(),
+`endif
+      .o_put_issued(put_issued),
       .i_result_valid(result_valid && run),
       .o_result_ready(result_ready),
       .o_result_match(result_match),
@@ -653,6 +661,13 @@ module coherence_home #(
       .o_u
   );
 
+  // Sample the placement policy at dispatch, before tag selection. A new
+  // way-zero hit in the set after a failed lookup lets the retry use normal
+  // replacement. All completion, fill and put exclusions still apply.
+  always_comb begin
+    engine_work = work;
+    engine_work.non_alloc = work.non_alloc && !work_repinned;
+  end
   for (genvar engine = 0; engine < RESULTS; engine++) begin : gen_engine
     logic engine_lookup_ready;
     coherence_home_engine #(
@@ -664,7 +679,7 @@ module coherence_home #(
         .i_rst,
         .i_stop(!run),
         .i_work_valid(work_valid && work_buffer == ResultBits'(engine)),
-        .i_work(work),
+        .i_work(engine_work),
         .i_tid(work_tid),
         .i_work_error(work_error),
         .o_idle(engine_idle[engine]),
@@ -1571,7 +1586,10 @@ module coherence_home #(
   assign put_held_blocked = put_owner_q || (fill_allocated_q && put_query_q) ||
       (victim_allocated_q && put_victim_q);
   assign put_blocked = put_held_blocked || (put_victim_match && decision_fill);
-  assign w_ready_early = run && put_selected_q && !put_busy && !put_held_blocked &&
+  // A waiting slot owns no service yet. W may even win beside dispatch:
+  // the put blocks the later tag decision through WA. An issued slot masks
+  // W throughout probe service, and a parked fill has its own block lock.
+  assign w_ready_early = run && put_selected_q && !put_issued && !put_held_blocked &&
       !put_busy_q[selected_put_q.put_id];
   // One kept LUT of six kept signals, with decision_fill written out, so the
   // readiness reaches the L1D from a fixed depth.
@@ -1582,12 +1600,14 @@ module coherence_home #(
 `ifdef FORMAL
   always_comb
     if (sim_reset_seen_q && !i_rst)
-      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+      assert ((!put_issued || put_busy) && o_w_ready ==
+          (run && put_selected_q && put_key_match && !put_issued &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
 `else
   always @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst)
-      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+      assert ((!put_issued || put_busy) && o_w_ready ==
+          (run && put_selected_q && put_key_match && !put_issued &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
 `endif
 `endif

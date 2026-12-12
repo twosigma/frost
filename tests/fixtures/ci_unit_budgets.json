@@ -75,6 +75,7 @@
     "coherence_cbo_mgmt_misses": 20,
     "coherence_cbo_zero": 17,
     "coherence_cbo_zero_equal_lines": 17,
+    "coherence_cbo_zero_links": 17,
     "coherence_cbo_zero_misses": 17,
     "coherence_cluster": 19,
     "coherence_cluster_fast_tag": 19,
@@ -113,6 +114,8 @@
     "coherence_home_completions_fast_tag": 41,
     "coherence_home_equal": 111,
     "coherence_home_fast_tag": 112,
+    "coherence_home_progress": 180,
+    "coherence_home_progress_full": 180,
     "coherence_home_rowread": 114,
     "coherence_l1d": 33,
     "coherence_l1d_store_stream": 33,
@@ -183,6 +186,8 @@
     "dtm_core": 15,
     "early_misprediction_recovery": 15,
     "ex_comb_synthesizer": 15,
+    "fence_i_pair_drain": 20,
+    "fence_pair_drain": 500,
     "fetch_parcel_queue": 60,
     "fetch_provider": 24,
     "fetch_provider_direct": 25,
@@ -652,9 +657,9 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9626,
+    "Unit Tests A": 9598,
     "Unit Tests B": 9648,
-    "Unit Tests C": 9613,
+    "Unit Tests C": 9673,
     "Unit Tests D": 4710,
     "Unit Tests E": 6029
   },

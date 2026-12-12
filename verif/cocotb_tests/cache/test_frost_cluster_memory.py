@@ -15,6 +15,7 @@
 """Exercise frost_cluster_memory's real D fast path, DMA, line client and prefetcher."""
 
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 import cocotb
@@ -51,6 +52,7 @@ class ClusterMemoryBench:
         self.p = len(dut.i_coherent_req_addr)
         self.line = len(dut.i_axi_rdata) // 8
         self.cycle = 0
+        self.before_edge: Callable[[], None] | None = None
         self.axi_read_delay = 3
         self.axi_write_delay = 3
         self.probe_delay = 1
@@ -218,6 +220,8 @@ class ClusterMemoryBench:
             )
 
             # Sample handshakes before rising edge.
+            if self.before_edge is not None:
+                self.before_edge()
             if r_item is not None and self.get("o_axi_rready"):
                 self._r_queue.remove(r_item)
             if b_item is not None and self.get("o_axi_bready"):
