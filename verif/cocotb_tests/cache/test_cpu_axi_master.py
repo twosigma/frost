@@ -14,12 +14,12 @@
 
 """Exercise the CPU's AXI port using only its external handshakes."""
 
-import os
-import random
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.axi.axi_models import bus_rng
 
 
 ADDRESS_FIELDS = (
@@ -119,12 +119,9 @@ class Bench:
 
     def _responses(self, result: dict[str, int], inject_unowned_r: bool) -> None:
         d = self.dut
-        # Idle and the visible response both describe the pre-edge set.
-        # Publishing a ready response retires its ID on this edge.
-        if not int(d.i_axi_rst.value):
-            assert result["idle"] == (not self.live)
-        self._publish(result)
         if int(d.i_axi_rst.value):
+            # The response flops clear on this edge. Their old values can
+            # predate this bench, including at randomized power-up.
             self.live.clear()
             self.stale.clear()
             self.issue.clear()
@@ -135,6 +132,9 @@ class Bench:
             self.selected = None
             self.prefer_write = False
             return
+        # Check idle before retiring a visible response, even on CPU-only reset.
+        assert result["idle"] == (not self.live)
+        self._publish(result)
         if self.stale:
             assert not result["req_ready"]
         if not int(d.i_rst.value):
@@ -412,7 +412,7 @@ async def errors_out_of_order_and_response_backpressure(dut: Any) -> None:
         )
     await b.step()
     order = list(range(12))
-    random.Random(os.environ.get("FROST_DDR_MODEL_SEED") or 82).shuffle(order)
+    bus_rng(82).shuffle(order)
     for ident in order:
         status = (0, 2, 3)[ident % 3]
         if ident & 1:
@@ -488,7 +488,7 @@ async def cpu_reset_preserves_beats_and_drains_old_epoch(dut: Any) -> None:
 
 @cocotb.test()
 async def reset_discards_buffered_response_without_waiting_twice(dut: Any) -> None:
-    """Check that a reply already buffered at reset is not an outstanding fabric request."""
+    """Drop buffered replies on CPU reset and when a new bench resets the fabric."""
     b = Bench(dut)
     await b.reset()
     await b.step(axi_arready=1, resp_ready=0)
@@ -500,6 +500,13 @@ async def reset_discards_buffered_response_without_waiting_twice(dut: Any) -> No
     await b.step(rst=0)
     s = await b.step()
     assert s["idle"] and s["req_ready"] and not s["resp_valid"]
+
+    # Leave another reply stalled, as an interrupted test might.
+    await b.request(3, 0x1008, 3)
+    await b.step()
+    await b.read_response(3, 0xAB)
+    assert (await b.step())["resp_valid"]
+    await Bench(dut).reset()
 
 
 @cocotb.test()

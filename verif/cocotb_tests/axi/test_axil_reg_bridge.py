@@ -14,14 +14,13 @@
 
 """AXI4-Lite register mapping, channel skew, response stalls and reset."""
 
-import os
-import random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.axi.axi_models import bus_rng
 from cocotb_tests.axi.axil_model import AxilMaster
 
 
@@ -38,7 +37,7 @@ async def register_transactions(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     writes: list[tuple[int, int, int]] = []
-    rng = random.Random(os.environ.get("FROST_DDR_MODEL_SEED") or 814)
+    rng = bus_rng(814)
 
     async def registers() -> None:
         while True:

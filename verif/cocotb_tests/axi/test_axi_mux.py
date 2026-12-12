@@ -598,7 +598,10 @@ async def test_bridge_id_reservation_and_independent_delays(dut: Any) -> None:
     assert len(slave.violations) == 1 and "reused live ID 3" in slave.violations[0]
     master.ready_bias = 1
     await _wait(dut, [first], limit=100)
+    # The first B retired only one reservation. The second AW is still live.
     master._w_queue.append(delayed)
-    await _wait(dut, [second], limit=100)
-    assert first.resp == OKAY and second.resp == OKAY
-    assert not master.violations and len(slave.violations) == 1
+    third = master.write(3, 0x5000, 0, 3, INCR, [(3, 255)])
+    await _wait(dut, [second, third], limit=100)
+    assert first.resp == second.resp == third.resp == OKAY
+    assert len(slave.violations) == 2 and "reused live ID 3" in slave.violations[1]
+    assert not master.violations and not slave.busy()

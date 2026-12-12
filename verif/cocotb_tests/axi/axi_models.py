@@ -464,8 +464,13 @@ class LineIngress:
         self._task = cocotb.start_soon(self._run())
 
     def busy(self) -> bool:
-        """Include both a blocked request and all scheduled replies."""
-        return bool(self.outstanding or self._due or self._held)
+        """Include blocked requests and replies still scheduled or on the pins."""
+        return bool(
+            self.outstanding
+            or self._due
+            or self._held
+            or int(self._dut.i_line_resp_valid.value)
+        )
 
     def read_line(self, addr: int) -> int:
         """Return the 32-byte line at addr from the model's memory."""
@@ -599,7 +604,7 @@ class AxiSlaveMemory:
         self.reorder = reorder
         self.interleave = interleave
         self.unique_ids = unique_ids
-        self._live: set[int] = set()
+        self._live: dict[int, int] = {}
         self.b_fires: list[tuple[int, int]] = []
         self.r_fires: list[tuple[int, int, int]] = []  # cycle, ID, LAST
         self.w_fires: list[tuple[int, int, int, int]] = []  # cycle, data, strb, LAST
@@ -680,9 +685,17 @@ class AxiSlaveMemory:
 
     def _reserve(self, ident: int) -> None:
         if self.unique_ids:
-            if ident in self._live:
+            count = self._live.get(ident, 0)
+            if count:
                 self.violations.append(f"cycle {self.cycle}: reused live ID {ident}")
-            self._live.add(ident)
+            # A duplicate still owns a response after the first one retires.
+            self._live[ident] = count + 1
+
+    def _release(self, ident: int) -> None:
+        if self.unique_ids:
+            self._live[ident] -= 1
+            if not self._live[ident]:
+                del self._live[ident]
 
     def _pick(self, entries: list[Any]) -> Any:
         if self.reorder:
@@ -795,14 +808,14 @@ class AxiSlaveMemory:
                 self._start_read(ar)
             if self._b_cur is not None and int(self._sig(out, "bready").value):
                 self.b_fires.append((self.cycle, self._b_cur[0]))
-                self._live.discard(self._b_cur[0])
+                self._release(self._b_cur[0])
                 self._b_cur = None
             if self._r_cur is not None and int(self._sig(out, "rready").value):
                 _, rid, beats = self._r_cur
                 _, _, last = beats.pop(0)
                 self.r_fires.append((self.cycle, rid, last))
                 if last:
-                    self._live.discard(rid)
+                    self._release(rid)
                     self._r.remove(self._r_cur)
                     self._r_cur = None
                 elif self.interleave:
