@@ -18,6 +18,8 @@
 // reference queues. PORT identifies the interface in every diagnostic.
 // MAX_PENDING_AW bounds accepted addresses still awaiting data at this
 // connection (zero for an unbounded stand-alone bus). It is not an AXI limit.
+// SUPPORT_EXCLUSIVE permits EXOKAY for monitored exclusive accesses.
+// +axi_check_drain=1 requires all transfers to finish before simulation ends.
 module axi_checker #(
     parameter int unsigned ADDR_WIDTH = 64,
     parameter int unsigned DATA_WIDTH = 256,
@@ -171,26 +173,44 @@ module axi_checker #(
         violation($sformatf("unknown %sDATA byte %0d", channel, b));
   endtask
 
-  // A7.2.4 pairs all implemented attributes except QoS. An exclusive
-  // read may stand alone. A new read replaces the monitor for that ID.
+  // A new exclusive read replaces the monitor for that ID. A7.2.4
+  // compares all implemented address attributes except QoS.
   task automatic record_address(input address_t ax, input logic write);
     address_t saved;
-    logic matched, success, can_exokay;
+    read_t pending;
+    logic paired, matched, success, can_exokay;
+    paired = 1'b0;
     matched = 1'b0;
     can_exokay = 1'b0;
     if (ax.lock) begin
+      // A7.2.2 requires completion before the first AW offer. Inspect
+      // the read queue before retiring even a final R on this edge.
+      if (write) begin
+        for (int n = 0; n < reads.size(); n++) begin
+          pending = reads[n];
+          if (pending.ax.lock && pending.ax.id == ax.id)
+            violation($sformatf("exclusive AW id %h before exclusive read completed", ax.id));
+        end
+      end
       for (int n = exclusives.size() - 1; n >= 0; n--) begin
         {success, saved} = exclusives[n];
         if (saved.id == ax.id) begin
+          paired = 1'b1;
           saved.qos = ax.qos;
           matched = saved == ax;
           can_exokay = matched && success;
           exclusives.delete(n);
         end
       end
-      if (write && !matched)
-        violation($sformatf(
-                  "exclusive AW id %h addr %h without matching completed read", ax.id, ax.addr));
+      if (write && !paired)
+        $warning("axi_checker %0d: unpaired exclusive AW id %h addr %h", PORT, ax.id, ax.addr);
+      else if (write && !matched)
+        $warning(
+            "axi_checker %0d: exclusive AW attributes differ from AR id %h addr %h",
+            PORT,
+            ax.id,
+            ax.addr
+        );
     end
     if (write) addresses.push_back({can_exokay, ax});
   endtask

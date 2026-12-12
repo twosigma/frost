@@ -119,8 +119,8 @@ class Bench:
 @cocotb.parametrize(
     (("source", "ready"), (("awvalid", "wready"), ("araddr", "arready")))
 )
-async def axirev_l2_decoder_ready(dut: Any, source: str, ready: str) -> None:
-    """AXIREV L2. Probe CPU READY paths with empty address slots."""
+async def decoder_ready_isolation(dut: Any, source: str, ready: str) -> None:
+    """Probe CPU READY paths with empty address slots."""
     await Bench(dut).reset()
     if source == "awvalid":
         dut.i_local_ready.value = 1

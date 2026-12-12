@@ -226,8 +226,8 @@ class WriteDataWaitError(AssertionError):
 
 
 @cocotb.test()
-async def axirev_l1_wvalid_before_awready(dut: Any) -> None:
-    """AXIREV L1. A receiver can wait for write data before accepting AW."""
+async def test_wvalid_before_awready(dut: Any) -> None:
+    """A receiver can wait for write data before accepting AW."""
     await _reset_directed(dut)
     dut.i_up0_awvalid.value = 1
     dut.i_up0_awaddr.value = 0x1000
@@ -290,8 +290,8 @@ async def axirev_l1_wvalid_before_awready(dut: Any) -> None:
         ),
     )
 )
-async def axirev_l2_mux_ready(dut: Any, source: str, ready: str) -> None:
-    """AXIREV L2. Probe each mux channel for a same-interface READY path."""
+async def test_mux_ready_isolation(dut: Any, source: str, ready: str) -> None:
+    """Probe each mux channel for a same-interface READY path."""
     await _reset_directed(dut)
     dut.i_dn_awready.value = 1
     dut.i_dn_arready.value = 1

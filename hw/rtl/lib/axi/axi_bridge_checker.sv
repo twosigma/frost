@@ -263,6 +263,8 @@ module axi_bridge_checker #(
     if (matches_found != 1) violation($sformatf("unmatched line reply %h", i_line_resp_id));
   endtask
 
+  // The bridge presents B as soon as the head burst's final W and all
+  // its line replies have transferred, independently of BREADY.
   task automatic check_b;
     int count;
     logic last;
@@ -271,12 +273,17 @@ module axi_bridge_checker #(
     code  = 0;
     last  = 1'b0;
     while (count < writes.size() && !last) begin
-      if (!writes[count].done) violation("B before all line replies");
+      if (!writes[count].done) begin
+        if (o_axi_bvalid) violation("B before all line replies");
+        return;
+      end
       code |= writes[count].status;
       last = writes[count].last;
       count++;
     end
-    if (!last || aw.size() == 0) violation("B before completed write burst");
+    if (!last || aw.size() == 0) begin
+      if (o_axi_bvalid) violation("B before completed write burst");
+    end else if (!o_axi_bvalid) violation("available B withheld");
     else begin
       if (o_axi_bid !== aw[0].id || o_axi_bresp !== code)
         violation(
@@ -329,8 +336,12 @@ module axi_bridge_checker #(
       r_beat   = 0;
       assembly = '0;
     end else if (armed) begin
-      if (o_axi_bvalid) check_b();
+      if (o_axi_bvalid || writes.size() != 0) check_b();
       if (o_axi_rvalid) check_r();
+      // A returned head line is visible immediately. Rejected reads
+      // have no line reply to time the internal error segment against.
+      else if (reads.size() != 0 && reads[0].sent && reads[0].done)
+        violation("available R withheld");
       if (i_line_resp_valid) response();
       if (o_line_req_valid) request();
       if (i_axi_wvalid && o_axi_wready) accept_write();

@@ -1836,16 +1836,6 @@ module axi_coherent_bridge #(
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
-  // An available response must be visible even if its receiver waits
-  // for VALID before raising READY.
-  always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && ((b_ready_head && !o_axi_bvalid) ||
-                                   (r_beat_ready && !o_axi_rvalid)))
-`ifdef FROST_SIM_ASSERTIONS
-      assert (1'b0) else
-`endif
-      $error("axi_checker bridge: available response withheld");
-  end
   axi_bridge_checker #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .DATA_WIDTH(DATA_WIDTH),

@@ -204,9 +204,12 @@ the system bench's runtime control. Synthesis and formal omit the checks.
   and active bytes of successful RDATA.
 * Every offered address must have legal burst geometry and an assigned
   AxCACHE encoding. Exclusive bursts must be aligned to their power-of-two
-  span, at most 128 bytes and 16 beats. Exclusive AW requires a completed
-  matching exclusive read. The implemented pairing fields follow
-  [Arm IHI 0022H A7.2.4](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/IHI0022H_amba_axi_protocol_spec.pdf#page=97).
+  span, at most 128 bytes and 16 beats. An exclusive AW offered while
+  an exclusive read of the same ID is still in flight is an error, even
+  on the final R handshake. See [Arm IHI 0022H A7.2.2 and A7.2.4](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/IHI0022H_amba_axi_protocol_spec.pdf#page=96).
+  A missing pair or mismatched attributes produce a warning, following
+  [AMD PG101](https://docs.amd.com/r/en-US/pg101-axi-protocol-checker/AXI-Protocol-Checks-and-Descriptions)
+  (`AXI_RECM_EXCL_PAIR` and `AXI_RECM_EXCL_MATCH`). AxQOS may differ.
   FROST warns on every accepted exclusive and rejects EXOKAY. A standalone
   checker with `SUPPORT_EXCLUSIVE=1` permits EXOKAY on exclusive reads and
   their paired writes only if the read returned EXOKAY. It also rejects
@@ -239,7 +242,11 @@ their registers on both clock edges.
 The bridge monitor checks the stronger local order across IDs in each
 direction, line addresses, strobed bytes, error mapping, B after all written
 line replies and R data against the matching reply. It observes the
-bridge clock after any CDC. The isolated `axi_coherent_bridge` bench also sets
+bridge clock after any CDC. From accepted beats and line replies it
+predicts when the head write is complete and when the head read's line
+has returned. The bridge must then present BVALID or RVALID regardless
+of READY. Rejected reads have no line reply to establish their timing.
+The isolated `axi_coherent_bridge` bench also sets
 `+axi_check_memory=1` to check readback of written bytes at line issue
 order. This requires a single writer and the bench's line memory semantics.
 In a shared system the hart can change memory independently.
@@ -257,7 +264,7 @@ In a shared system the hart can change memory independently.
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |
 | `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, response stalls and reset abandonment on each channel |
 | `axi_checker` | Cold-start history, causal stalls on all five channels, leading W bursts, narrow lanes, 256 beats, queue turnover, interleaved IDs and exclusive pairing |
-| `python3 tests/axi_checker_negative.py` in the frost image | Isolated invalid traces require the specific checker diagnostic. With `--four-state`, Icarus Verilog and vvp exercise unknown signals separately. |
+| `pytest -v -rs tests/test_axi_checker_negative.py` | Fast Python Tests runs the Verilator cases in the frost image. Each trace checks the first error or the expected warning and exit status. The four-state cases skip in that image and run when Icarus Verilog supplies both `iverilog` and `vvp` on PATH. |
 
 Unbounded formal safety tasks check the bridge (`axi_coherent_bridge`: AXI4 slave
 rules, B and R order and codes, each line write carrying exactly the bytes
