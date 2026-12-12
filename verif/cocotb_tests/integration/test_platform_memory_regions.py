@@ -23,10 +23,6 @@ from cocotb_tests.integration.test_platform_dma_reset import _start_dma
 from encoders.instruction_encode import enc_csr, enc_i, enc_i_load, enc_lui, enc_s
 
 
-class RegionMismatchError(AssertionError):
-    """Match only the known access result, leaving setup and timeouts fatal."""
-
-
 async def _run_loads(
     dut: Any, program: list[int]
 ) -> tuple[list[tuple[int, int]], tuple[int, int, int]]:
@@ -55,8 +51,7 @@ async def _run_loads(
     raise AssertionError(f"No trap or terminating ECALL, reads={reads}")
 
 
-# The ASIC platform backs only the lower 128 KiB of the 256 KiB BRAM PMA.
-@cocotb.test(expect_error=RegionMismatchError)
+@cocotb.test()
 async def asic_bram_boundary(dut: Any) -> None:
     """Load the doublewords immediately below and at the 128 KiB boundary."""
     program = [
@@ -66,12 +61,8 @@ async def asic_bram_boundary(dut: Any) -> None:
         enc_i_load(0, 5, 3, 7),
     ]
     reads, trap = await _run_loads(dut, program)
-    assert reads[0] == (0x1FFF8, 0)
-    if reads[1:] == [(0x20000, 3)] and trap == (5, 12, 0x20000):
-        raise RegionMismatchError(
-            "PMA admitted LD at 0x20000 but the SoC returned DECERR"
-        )
-    assert reads[1:] == [(0x20000, 0)] and trap == (11, 16, 0)
+    assert reads == [(0x1FFF8, 0), (0x20000, 0)]
+    assert trap == (11, 16, 0)
 
 
 def _ddr_program(instruction: int) -> list[int]:
