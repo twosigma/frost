@@ -549,6 +549,38 @@ async def test_hpm_profiling_event_codes(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_hpm_profiling_selector_boundary(dut: Any) -> None:
+    """Only a pulse routed for the current event can increment its counter."""
+    s = await setup(dut)
+    dispatch, l1i = 0x100, 0x100 + 106
+    await s.access(0x328, dispatch, 1)  # HPM8 keeps counting through HPM3 writes.
+    for old, new, expected in (
+        (0, dispatch, 1),  # The inactive mux also points at index zero.
+        (3, dispatch, 1),
+        (MINH | dispatch, l1i, 1),
+        (dispatch, l1i, 1),
+        (OF | dispatch, dispatch, 2),  # Clearing OF preserves the route.
+    ):
+        await s.access(0x323, old, 1)
+        await s.access(0xB03, 0, 1)
+        await s.access(0xB08, 0, 1)
+        # The aggregator routes this dispatch on the selector write edge.
+        await s.step(
+            raw_valid=1,
+            raw_is_csr=1,
+            raw_address=0x323,
+            raw_op=1,
+            raw_value=new,
+            dispatch_event=1,
+        )
+        # The first pulse routed with the new index must count immediately.
+        await s.idle(dispatch_event=int(new == dispatch), cache_access=int(new == l1i))
+        await s.idle(4, dispatch_event=0, cache_access=0)
+        assert await s.access(0xB03) == expected, (old, new)
+        assert await s.access(0xB08) == 1 + int(new == dispatch)
+
+
+@cocotb.test()
 async def test_hpm_cache_refill_events_take_cycle_privilege(dut: Any) -> None:
     """Refill events filter by the privilege of their cycle, counter 3's included."""
     s = await setup(dut)

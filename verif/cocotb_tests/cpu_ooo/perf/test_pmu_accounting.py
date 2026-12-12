@@ -33,7 +33,7 @@ MPERF_SEL = 0x7C0
 MPERF_CTL = 0x7C1
 MPERF_DATA = 0xFC0
 MPERF_DATAH = 0xFC1
-MINH, OF, LCOFI = 1 << 62, 1 << 63, 1 << 13
+MINH, LCOFI = 1 << 62, 1 << 13
 MASK64 = (1 << 64) - 1
 MMIO, CACHED = 0x40000000, 0x80000000
 FENCE = 0x0FF0000F
@@ -44,10 +44,6 @@ L2_ACCESS = 1 << 11
 L2_SLOT_FULL = 1 << 1
 
 
-class A1SelectorOverflowError(Exception):
-    """The inhibited selector's last pulse overflowed HPM3."""
-
-
 class A2MaintenanceStallError(Exception):
     """Event 125 counted the clean's retry as a demand stall."""
 
@@ -56,7 +52,7 @@ class A3ResetAccessError(Exception):
     """Event 114 retained one access across a two-edge reset."""
 
 
-@cocotb.test(expect_error=A1SelectorOverflowError)
+@cocotb.test()
 async def selector_switch_lcofi(dut: Any) -> None:
     """Switch from inhibited CSR serialization to idle slot-2 dispatch."""
     s = System(dut, coherence=True)
@@ -119,10 +115,7 @@ async def selector_switch_lcofi(dut: Any) -> None:
         event,
         pending,
     )
-    result = count, event, pending & LCOFI
-    if result == (0, OF | 0x120, LCOFI) and pulses == [switch + 1]:
-        raise A1SelectorOverflowError("One pulse after the switch set OF and LCOFIP")
-    assert result == (MASK64, 0x120, 0)
+    assert (count, event, pending & LCOFI) == (MASK64, 0x120, 0)
 
 
 def measure_cbo(selector: int, setup: list[int], measured: list[int]) -> list[int]:

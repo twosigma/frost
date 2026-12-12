@@ -536,9 +536,14 @@ Frequently used codes:
 
 Each HPM counter has a one-bit event multiplexer in the aggregator, indexed
 by its stored `Idx`, that picks bit 0 of the profiling counter's registered
-increment and registers the result; `csr_file` samples that pulse like any
-other HPM event. The HPM count updates two cycles after the profiling
-counter adds that increment. Privilege filtering uses the mode when
+increment and registers the result. The same profiling event must be
+selected both when the aggregator routes the pulse and when `csr_file`
+samples it one cycle later. Changing the event discards the pulse routed
+on the write edge. An increment already sampled by `csr_file` still adds
+on the next edge. Rewriting the same event preserves the route.
+
+The HPM count updates two cycles after the profiling counter adds that
+increment. Privilege filtering uses the mode when
 `csr_file` samples the pulse, so an event just before a privilege change
 can count in the later mode. Source-side sampling, queued merge events
 and the L2 link stages can delay the pulse. Without `PERF_COUNTERS`, these

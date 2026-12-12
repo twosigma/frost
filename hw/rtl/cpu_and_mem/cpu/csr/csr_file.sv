@@ -98,7 +98,8 @@
   events on the HPM counters"), for the indices in
   riscv_pkg::PerfHpmEventSelectable. o_hpm_perf_event_select gives the
   aggregator each counter's index, and i_hpm_perf_event returns the selected
-  pulse, registered there. Without PERF_COUNTERS these codes, like other
+  pulse, registered there. The pulse must still match the selected
+  profiling event at sampling. Without PERF_COUNTERS these codes, like other
   unsupported values, read zero and count nothing. A profiling event takes
   the hart's privilege when csr_file samples it.
 
@@ -1387,10 +1388,12 @@ module csr_file #(
   // Counters 4, 7 and 8 switch to their translation event and counters 3, 5
   // and 6 to their cache refill event when hpm_alt is set. hpm_perf selects
   // the registered profiling event pulse instead, on any counter.
+  logic [NumHpm-1:0] hpm_perf_valid_q;
   logic [NumHpm-1:0][1:0] hpm_event_count, hpm_fixed_count;
   always_comb begin
     for (int k = 0; k < int'(NumHpm); k++) begin
-      hpm_event_count[k] = hpm_perf[k] ? {1'b0, i_hpm_perf_event[k]} : hpm_fixed_count[k];
+      hpm_event_count[k] = hpm_perf[k] ?
+          {1'b0, hpm_perf_valid_q[k] && i_hpm_perf_event[k]} : hpm_fixed_count[k];
     end
   end
   assign hpm_fixed_count[3-HpmFirst] = hpm_alt[3-HpmFirst] ?
@@ -1471,6 +1474,7 @@ module csr_file #(
       hpm_alt <= '0;
       hpm_perf <= '0;
       hpm_perf_idx <= '0;
+      hpm_perf_valid_q <= '0;
       hpm_of <= '0;
       hpm_minh <= '0;
       hpm_sinh <= '0;
@@ -1478,6 +1482,11 @@ module csr_file #(
       hpm_lcof_request_q <= 1'b0;
     end else begin
       for (int k = 0; k < int'(NumHpm); k++) begin
+        // The aggregator registers a pulse using the pre-write index. Accept
+        // it next cycle only if this counter already selected that profiling
+        // event. Index zero also drives the mux while profiling is deselected.
+        hpm_perf_valid_q[k] <= hpm_perf[k] &&
+            (!mhpmevent_write[k] || (mhpmevent_new_value[k][7:0] == hpm_perf_idx[k]));
         hpm_count_q[k] <= (mcountinhibit_hpm[k] || mhpmcounter_write[k] || !hpm_select[k] ||
                            hpm_mode_inhibit[k]) ? 2'd0 : hpm_event_count[k];
         mhpmcounter[k] <= mhpmcounter_write[k] ? mhpmcounter_new_value[k] :
@@ -4287,6 +4296,8 @@ module csr_file #(
   end
   for (genvar n = HpmFirst; n <= HpmLast; n++) begin : gen_f_sscofpmf
     localparam int unsigned K = n - HpmFirst;
+    logic [8:0] f_selector_q;
+    wire [1:0] f_perf_count = {1'b0, hpm_perf_valid_q[K] && i_hpm_perf_event[K]};
     // Reconstruct the decision from sampled controls and event privilege;
     // copying the DUT's inhibit wire could hide an over-inhibited mode.
     wire f_inhibited_ref =
@@ -4294,41 +4305,42 @@ module csr_file #(
         (f_q_hpm_sinh[K] && (f_q_hpm_event_priv[K] == riscv_pkg::PrivS)) ||
         (f_q_hpm_uinh[K] && (f_q_hpm_event_priv[K] == riscv_pkg::PrivU));
     always @(posedge i_clk) begin
+      f_selector_q <= mhpmevent[K][8:0];
       if (!i_rst) begin
-        // VSINH, VUINH, WPRI and the event field above the selector value
-        // read zero; the event field reads n or zero.
+        // VSINH, VUINH, WPRI and the event field above the selector read zero.
         assert (mhpmevent[K][59:9] == '0);
         assert (mhpmevent[K][8:0] == (hpm_perf[K] ? {1'b1, hpm_perf_idx[K]} :
                                       {1'b0, hpm_alt[K] ? HpmAltSelectors[8*K+:8] :
                                        hpm_select[K] ? 8'(n) : 8'd0}));
-        // Each counter's event input, written out per counter number: its
-        // own event, or its alternate while hpm_alt is set.
+        // Check the routed pulse or the fixed and alternate inputs by number.
         if (n == 3)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] ==
                   (hpm_alt[K] ? {1'b0, i_l1i_refill} : i_branch_retired_count));
         if (n == 4)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == (hpm_alt[K] ? {1'b0, csr_translation_flush_req_q} :
                                          i_branch_mispredict_count));
         if (n == 5)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_l2_prefetch_miss : i_itlb_miss});
         if (n == 6)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_l2_demand_miss : i_dtlb_miss});
         if (n == 7)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_sfence_tlb_flush : i_l1d_miss});
         if (n == 8)
-          assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+          assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == {1'b0, hpm_alt[K] ? i_walk_busy : i_sq_full_stall});
-        if (n == 9) assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+        if (n == 9) assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == 2'd1);
-        if (n == 10) assert (hpm_perf[K] ? (hpm_event_count[K] == {1'b0, i_hpm_perf_event[K]}) :
+        if (n == 10) assert (hpm_perf[K] ? (hpm_event_count[K] == f_perf_count) :
                   hpm_event_count[K] == i_instruction_retired_count);
       end
       if (f_hpm_q_valid && !i_rst) begin
+        // Compare the stored selectors independently of the write decode.
+        if (hpm_perf[K]) assert (hpm_perf_valid_q[K] == (f_selector_q == mhpmevent[K][8:0]));
         // OF is sticky: only an mhpmevent write clears it.
         if (!f_q_mhpmevent_write[K]) assert (!f_q_hpm_of[K] || hpm_of[K]);
         // A wrap sets OF on its edge unless an mhpmevent write installs OF.
