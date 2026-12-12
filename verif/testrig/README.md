@@ -115,8 +115,15 @@ or a directory containing `.S` files, including subdirectories. Every replay
 file must contain at least one `.4byte` or `.2byte` instruction. All requested
 traces and instructions must be compared, and each implementation must
 return every injected instruction. Generated runs require the requested
-number of tests for each selected template; a filter or architecture that
-selects no runnable templates fails. Explicit test counts and instruction
+number of tests for each selected template. The default scalar architecture
+and filter require all 20 template names exactly once. Each block must
+compare real instructions, though individual size-zero cases are allowed.
+A filter or architecture that selects no runnable templates fails. FROST
+and Sail must both exit cleanly after the engine disconnects. The runner
+checks the fresh `frost.xml` for an executed `test_rvfi_dii` pass.
+A failed peer or invalid report returns status 2, keeping it distinct
+from the expected status 1 of an injected vector mismatch.
+Explicit test counts and instruction
 limits must be positive, including counts for every generator option.
 
 Replay paths are relative to the command's working directory. The examples

@@ -84,28 +84,42 @@ def _strip_pytest_reporting_flags(args: list[str]) -> list[str]:
     return cleaned
 
 
-def _parse_collected_nodes(stdout: str) -> list[str]:
-    """Extract pytest node IDs from ``pytest --collect-only -q`` output."""
-    nodes = [line.strip() for line in stdout.splitlines() if "::" in line]
-    return nodes
-
-
 def _collect_pytest_nodes(
     pytest_args: list[str], env: dict[str, str]
 ) -> tuple[int, list[str], str]:
-    """Run pytest --collect-only -q and return (returncode, nodeids, output)."""
+    """Ask pytest for its exact selection. Workers must collect the same IDs."""
     collect_args = _strip_pytest_reporting_flags(pytest_args)
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", *collect_args, "--collect-only", "-q"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    combined = (result.stdout or "") + (result.stderr or "")
-    return result.returncode, _parse_collected_nodes(result.stdout or ""), combined
+    with tempfile.TemporaryDirectory(prefix="frost_collection_") as tmp:
+        path = Path(tmp) / "nodes.json"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                *collect_args,
+                "--collect-only",
+                "-q",
+                "-p",
+                "ci_parallel_worker",
+            ],
+            cwd=ROOT,
+            env={
+                **env,
+                "FROST_PARALLEL_COLLECTION": str(path),
+                "PYTHONPATH": f"{TESTS}:{env.get('PYTHONPATH', '')}",
+            },
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        if result.returncode:
+            return result.returncode, [], combined
+        nodes = json.loads(path.read_text())
+        if not nodes or len(nodes) != len(set(nodes)):
+            return 1, [], combined + "Missing or duplicate pytest IDs\n"
+        return 0, nodes, combined
 
 
 def _formal_duration_estimates() -> dict[str, float]:
@@ -413,6 +427,49 @@ def _print_summary(
     print("Summary: " + (", ".join(parts) or "no tasks"), flush=True)
 
 
+def check_completions(
+    mode: str,
+    nodes: list[str],
+    records: list[dict[str, Any]],
+    memory_records: str | None,
+) -> None:
+    """Match every collected node with one outcome and any required evidence."""
+    passed = [r["nodeid"] for r in records if r["outcome"] == "passed"]
+    skipped = [r["nodeid"] for r in records if r["outcome"] == "skipped"]
+    if not nodes or Counter(passed + skipped) != Counter(nodes):
+        raise ValueError("pytest results do not match the selection")
+    if mode == "cocotb":
+        allowed: set[str] = set()
+        if os.environ.get("FROST_COCOTB_MEM_CONFIG") == "ddr":
+            from test_run_cocotb import DDR_TIER_EXCLUDE
+
+            allowed = {n for n in nodes if _node_test_name(n) in DDR_TIER_EXCLUDE}
+        if not passed or set(skipped) != allowed:
+            raise ValueError(f"No executed tests or unexpected Cocotb skips: {skipped}")
+    elif memory_records:
+        from ci_formal_memory import load_records
+        from ci_reuse import FORMAL_NODE
+
+        # Only test_formal reports marker-backed skips. Mutation controls and
+        # the SBY installation check always need a fresh measurement.
+        if skipped:
+            report = Path(os.environ.get("FROST_REUSE_REPORT", "ci-reuse-report.jsonl"))
+            reused = [
+                row["test"]
+                for line in report.read_text().splitlines()
+                if (row := json.loads(line))["status"] == "reused"
+                and row["kind"] == "formal"
+                and row["key"]
+            ]
+            tasks = [m[1] for node in skipped if (m := FORMAL_NODE.fullmatch(node))]
+            if len(tasks) != len(skipped) or Counter(tasks) != Counter(reused):
+                raise ValueError(f"Unexpected formal skips: {skipped}")
+        path = Path(memory_records)
+        measured = load_records(path) if path.exists() else []
+        if Counter(r["task"] for r in measured) != Counter(passed):
+            raise ValueError("Memory records do not match freshly passed formal tasks")
+
+
 def run_pytest_parallel(
     mode: str,
     workers: int,
@@ -429,11 +486,14 @@ def run_pytest_parallel(
     """
     pytest_args = _extract_pytest_args(command)
     workers = max(1, workers)
+    if mode == "formal" and memory_records and shutil.which("sby") is None:
+        print("ERROR: CI formal jobs require sby", file=sys.stderr)
+        return 1
     if mode == "formal" and memory_budget_bytes is None:
         memory_budget_bytes = DEFAULT_FORMAL_MEMORY_BUDGET_BYTES
     if memory_budget_bytes is not None and memory_budget_bytes <= 0:
         memory_budget_bytes = None
-    if workers == 1 and not report_json and not memory_records:
+    if mode == "formal" and workers == 1 and not report_json and not memory_records:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *pytest_args], cwd=ROOT
         )
@@ -530,6 +590,7 @@ def run_pytest_parallel(
                 "max_scheduled_bytes": 0,
                 "max_concurrent_workers": 0,
             }
+            (queue_dir / "nodes.json").write_text(json.dumps(nodes))
             (queue_dir / "queue.json").write_text(json.dumps(initial_state))
             (queue_dir / "results.jsonl").write_text("")
 
@@ -722,6 +783,11 @@ def run_pytest_parallel(
                     flush=True,
                 )
             if failed or missing or bad_workers or reader_errors or parse_errors:
+                return 1
+            try:
+                check_completions(mode, nodes, records, memory_records)
+            except (OSError, ValueError) as error:
+                print(f"ERROR: {error}", file=sys.stderr)
                 return 1
             return 0
     finally:

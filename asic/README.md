@@ -677,7 +677,10 @@ own workflow, [`.github/workflows/asic.yml`](../.github/workflows/asic.yml):
 `./asic/orfs.py run --target floorplan --memory-limit 75%`. A pull request's
 run checks the commit that merges its head into `main`. The job's step
 summary shows `summary.md`, and its `asic-flow-results` artifact holds the
-logs, reports, and summary. Recent passing run steps took up to 3 h 20 m,
+logs, reports, and summary. A successful run requires nonempty synthesis
+and floorplan metrics, synthesis statistics, the flow log, elapsed times
+and summary. On failure the workflow keeps partial diagnostics.
+Recent passing run steps took up to 3 h 20 m,
 most of it in Yosys, which runs on one thread. A newer completed `CI` run on
 `main` does not cancel a run in progress: the run finishes and the most
 recently queued run waits behind it (GitHub keeps one pending run, so an

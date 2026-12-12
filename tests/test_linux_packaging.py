@@ -3421,3 +3421,46 @@ def test_crypto_selftest_keys_driver_sets_to_kernel_release() -> None:
     assert "aes-riscv64" in script
     assert "crc32-cryptoapi" in script
     assert "tcrypt mode=35" in script
+
+
+@pytest.mark.parametrize(
+    "status,extra,success",
+    [
+        (0, "", True),
+        (124, "", True),
+        (139, "", False),
+        (137, "", False),
+        (124, "FROST_NET10G_MODULE_FAIL", False),
+        (0, "FROST_SUPM_PROBE_FAIL", False),
+        (124, "Kernel panic - not syncing", False),
+    ],
+)
+def test_qemu_ci_rejects_crashes_after_login(
+    tmp_path: Path, status: int, extra: str, success: bool
+) -> None:
+    """Run the workflow's boot function with a fake timeout command."""
+    source = CI_WORKFLOW.read_text()
+    boot = source[
+        source.index("boot() {") : source.index("boot default /tmp/qemu-bundled.log")
+    ]
+    result = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+        timeout() {
+            echo FROST_NET10G_MODULE_PASS FROST_MEMERR_MODULE_PASS
+            echo FROST_USERSPACE_STRESS_PASS FROST_SUPM_PROBE_PASS
+            echo buildroot login:
+            echo "$EXTRA"
+            return "$STATUS"
+        }
+        """
+            + boot
+            + "boot default boot.log 256M",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "STATUS": str(status), "EXTRA": extra},
+        check=False,
+    )
+    assert (result.returncode == 0) == success

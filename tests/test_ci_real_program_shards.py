@@ -51,7 +51,7 @@ from ci_verilator import (
     job_matrix,
     toggle_job_minutes,
 )
-from real_program_limits import real_program_cycle_limit
+from real_program_limits import real_program_cycle_limit, real_program_runs
 from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
@@ -406,16 +406,60 @@ def test_registered_programs_have_one_ci_shard(
     real_program_shards: list[ProgramShard],
 ) -> None:
     """Require one CI selection for each supported program tier."""
-    # Fixed-layout programs and tier-independent builds run on the BRAM axis.
+    # Review omissions independently of the runner's prefix-based skip list.
+    # These fixed-layout, already DDR-focused or tier-independent builds run
+    # once on the BRAM axis. The generated string sweep also fixes its layout.
     bram_axis_only = {
+        "branch_pred_test_fetch_fuzz",
+        "c_ext_test_fetch_fuzz",
+        "cache_counters_openocd",
+        "call_stress_fetch_fuzz",
         "cbo_zero_bench",
         "cbo_zero_pages_board",
         "cbo_zero_pages_board_ddr",
-    } | {
-        name
-        for name in REAL_PROGRAM_TESTS
-        if _is_opensbi(name) or name.endswith("_sram_macros")
-    }
+        "ddr_atomic_test",
+        "ddr_atomic_test_equal_lines",
+        "ddr_atomic_test_link1",
+        "ddr_bench",
+        "ddr_bench_link1",
+        "ddr_exec_test",
+        "ddr_exec_test_equal_lines",
+        "ddr_exec_test_sram_macros",
+        "ddr_heap_test",
+        "ddr_hpm_refill_test",
+        "ddr_mlp_test",
+        "ddr_mlp_test_link1",
+        "ddr_reset_distribution",
+        "ddr_reset_distribution_async",
+        "ddr_smc_test",
+        "ddr_test",
+        "ddr_test_equal_lines",
+        "ddr_test_sram_macros",
+        "device_shield_test",
+        "ecc_scrub_test",
+        "fencei_jit_bench",
+        "hello_world_fetch_fuzz",
+        "hw_debug_check_openocd",
+        "isa_test_sram_macros",
+        "itlb_test_fetch_fuzz",
+        "nic_loopback_sram_macros",
+        "odd_halfword_pred_test_fetch_fuzz",
+        "opensbi_reset_cold",
+        "opensbi_reset_warm",
+        "opensbi_smoke",
+        "opensbi_smoke_no_misaligned_hw",
+        "rvfi_memory",
+        "rvfi_memory_l1i32",
+        "served_window_resteer_fetch_fuzz",
+        "vec_perf_bench_shapes_v128",
+        "vec_perf_bench_shapes_v256",
+        "vec_perf_bench_shapes_v512",
+        "vec_perf_bench_v128",
+        "vec_perf_bench_v256",
+        "vec_perf_bench_v512",
+        "walk_past_test_fetch_fuzz",
+    } | {part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)}
+    assert DDR_TIER_EXCLUDE <= bram_axis_only <= set(REAL_PROGRAM_TESTS)
     crypto_irq_split = {
         "vec_crypto_irq_test_v128_sha512",
         "vec_crypto_irq_test_v128_aes_sha256",
@@ -442,9 +486,7 @@ def test_registered_programs_have_one_ci_shard(
                 for shard in real_program_shards
                 if shard.tier == tier and name in shard.cases
             ]
-            expected = (
-                0 if tier == "ddr" and name in bram_axis_only | DDR_TIER_EXCLUDE else 1
-            )
+            expected = 0 if tier == "ddr" and name in bram_axis_only else 1
             if len(matches) != expected:
                 errors.append((name, tier, matches, expected))
             if name in (
@@ -1016,3 +1058,57 @@ def test_shard_time_limits_stay_within_github_and_policy(
             for tier in ("bram", "ddr")
         ]
     ), exceptions
+
+
+def test_home_service_counters_have_an_enabled_ci_owner() -> None:
+    """The bench switch, RTL parameter and required XML cases must travel together."""
+    from ci_sim_plan import registry_tests
+
+    owners = [
+        config
+        for row in job_matrix(coverage_only=False)["include"]
+        if row["shard"]["name"].startswith("Unit Tests")
+        for name in registry_tests(row)
+        if (config := TEST_REGISTRY[name]).hdl_toplevel_module == "coherence_home"
+        and dict(config.extra_env).get("FROST_TEST_SERVICE_COUNTERS") == "1"
+        and "-GPERF_COUNTERS=1" in config.verilator_extra_args
+    ]
+    assert len(owners) == 1
+    assert owners[0].python_test_module == "cocotb_tests.cache.test_coherence_home"
+    assert dict(owners[0].extra_env)["COCOTB_TEST_FILTER"] == "service_counter_"
+    assert set(owners[0].required_cases) == {
+        "service_counter_windows",
+        "service_counter_dma_sources",
+        "service_counter_clean_recall",
+    }
+
+
+@pytest.mark.parametrize("second", ["", "<skipped/>", "<failure/>", "<error/>"])
+def test_required_simulation_results(tmp_path: Path, second: str) -> None:
+    """Require every selected function to run and pass."""
+    from test_run_cocotb import check_simulation_report
+
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="one"/><testcase name="two">'
+        f"{second}</testcase></testsuite>"
+    )
+    if not second:
+        check_simulation_report(path, ("one", "two"))
+    else:
+        with pytest.raises(RuntimeError):
+            check_simulation_report(path, ("one", "two"))
+    with pytest.raises(RuntimeError):
+        check_simulation_report(path, ("one", "missing"))
+
+
+def test_real_program_boot_count() -> None:
+    """Boots must be positive, including the per-interrupt override."""
+    assert real_program_runs() == 2
+    assert real_program_runs(1) == 1
+    assert real_program_runs(0, irq_cases=4) == 4
+    for count in (0, -1):
+        with pytest.raises(ValueError, match="at least one boot"):
+            real_program_runs(count)
+        with pytest.raises(ValueError, match="at least one boot"):
+            real_program_runs(2, irq_cases=count)

@@ -1107,3 +1107,60 @@ def test_empty_selection_is_rejected(
     """An empty command or test-name list fails instead of reporting success."""
     assert ci_parallel.main([mode, "--workers", "2", *separator]) != 0
     assert "no " in capsys.readouterr().err
+
+
+def test_skip_only_and_duplicate_completions_are_errors(tmp_path: Path) -> None:
+    """Require one completion per ID and actual execution."""
+    skipped = {"nodeid": "t::test_control", "outcome": "skipped"}
+    passed = {"nodeid": "t::test_control", "outcome": "passed"}
+    with pytest.raises(ValueError):
+        ci_parallel.check_completions("cocotb", [skipped["nodeid"]], [skipped], None)
+    with pytest.raises(ValueError):
+        ci_parallel.check_completions(
+            "cocotb", [passed["nodeid"]], [passed, passed], None
+        )
+    with pytest.raises(ValueError, match="Memory records"):
+        ci_parallel.check_completions(
+            "formal", [passed["nodeid"]], [passed], str(tmp_path / "absent")
+        )
+
+
+def test_only_formal_marker_skips_waive_measurements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation controls cannot claim a proof's reuse decision."""
+    report = tmp_path / "reuse.jsonl"
+    monkeypatch.setenv("FROST_REUSE_REPORT", str(report))
+    report.write_text(
+        json.dumps(
+            {"kind": "formal", "test": "foo_bmc", "key": "key", "status": "reused"}
+        )
+    )
+    for node in (
+        "test_mutation.py::test_reject",
+        "tests/test_run_formal.py::TestFormalVerification::test_formal[foo_bmc]",
+    ):
+        record = {"nodeid": node, "outcome": "skipped"}
+        if "mutation" in node:
+            with pytest.raises(ValueError, match="Unexpected formal"):
+                ci_parallel.check_completions(
+                    "formal", [node], [record], str(tmp_path / "absent")
+                )
+        else:
+            ci_parallel.check_completions(
+                "formal", [node], [record], str(tmp_path / "absent")
+            )
+
+
+def test_recorded_formal_run_needs_sby(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fail before collecting even a shard made entirely of mutation controls."""
+    monkeypatch.setattr(ci_parallel.shutil, "which", lambda command: None)
+    assert (
+        ci_parallel.run_pytest_parallel(
+            "formal", 1, ["pytest", "tests"], memory_records="memory.jsonl"
+        )
+        == 1
+    )
+    assert "require sby" in capsys.readouterr().err

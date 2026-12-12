@@ -468,6 +468,7 @@ def test_cocotb_runner_removes_every_program_memory_symlink(
         None,
         "invalid XML",
         "<testsuites/>",
+        "<testsuites><testsuite><testcase><skipped/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase><failure/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase><error/></testcase></testsuite></testsuites>",
     ),
@@ -1241,7 +1242,15 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["test-riscv-benchmarks"]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
-    for entry in job["strategy"]["matrix"]["include"]:
+    entries = job["strategy"]["matrix"]["include"]
+    assert sorted(
+        (entry["mem_config"], name)
+        for entry in entries
+        for name in entry["benchmarks"].split()
+    ) == sorted(
+        (tier, name) for tier in ("bram", "ddr") for name in test_riscv_tests.BENCHMARKS
+    )
+    for entry in entries:
         names = entry["benchmarks"].split()
         longest = max(
             test_riscv_tests.BENCHMARK_TIMEOUT_SECONDS.get(
@@ -1253,3 +1262,26 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
         assert entry["timeout_minutes"] * 60 >= longest + 300, entry
         if len(names) > 1:
             assert "mm" not in names
+
+
+def test_failed_clean_cannot_reuse_stale_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A successful preceding build is no reason to proceed after a failed clean."""
+    monkeypatch.setattr(test_riscv_tests, "RISCV_TESTS_APP_DIR", tmp_path)
+    (tmp_path / "sw.elf").write_bytes(b"previous benchmark")
+    (tmp_path / "Makefile").write_text("clean:\n\tfalse\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        test_riscv_tests.compile_benchmark("multiply")
+
+
+def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
+    """A mixed bench can pass only with evidence of the applicable case."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="active"/><testcase name="inactive">'
+        "<skipped/></testcase></testsuite>"
+    )
+    test_run_cocotb.check_simulation_report(path, ("active",))
+    with pytest.raises(RuntimeError):
+        test_run_cocotb.check_simulation_report(path, ("inactive",))

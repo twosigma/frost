@@ -375,7 +375,8 @@ vector lengths, TestRIG's comparison of each instruction with the Sail
 RISC-V model, unit benches for the CPU and SoC
 blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
 strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
-benches, and QEMU boots of the Linux images, and it merges the coverage of the
+benches, the VS Code extension and serial bridge tests, and QEMU boots of
+the Linux images. It merges the coverage of the
 simulations that contribute most to it, cover points included, into one report. On
 `main`, the OpenROAD ASIC flow runs in its own workflow after `CI` finishes (so
 a newer push to `main` does not cancel it and it does not compete with `CI` for
@@ -391,8 +392,9 @@ comparisons share up to 128 measured shards with up to four workers each.
 Ordinary runs share one execution queue capped at six runners; the separate
 weekly queue has two, bounding total frontend usage at eight runners even when
 main, pull requests and weekly work overlap. Each run retains its image through
-the workflow lifetime and removes it after its consumers finish. A selection
-without RTL changes creates no shards. See the
+the workflow lifetime and removes it after its consumers finish. Changes to the reader commands, shared
+inputs or comparison workflows trigger all five views. A verified diff with
+no relevant change creates no shards. See the
 [comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
 model and resource limits.
 

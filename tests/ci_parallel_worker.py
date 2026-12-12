@@ -421,6 +421,9 @@ class _ParallelWorkerPlugin:
         if session.config.option.collectonly:
             return True
 
+        expected = json.loads((self.queue_dir / "nodes.json").read_text())
+        if sorted(item.nodeid for item in session.items) != sorted(expected):
+            raise pytest.UsageError("worker collection differs from the queue")
         items_by_id = {item.nodeid: item for item in session.items}
         while True:
             claimed = self._claim_next()
@@ -541,3 +544,9 @@ def pytest_configure(config: Any) -> None:
             _ParallelWorkerPlugin(Path(queue_dir), worker_id),
             name="frost_ci_parallel_worker",
         )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Export selected IDs without scraping terminal output or warning text."""
+    if path := os.environ.get("FROST_PARALLEL_COLLECTION"):
+        Path(path).write_text(json.dumps([item.nodeid for item in session.items]))

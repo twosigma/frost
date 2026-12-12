@@ -114,6 +114,7 @@
     "coherence_home_equal": 111,
     "coherence_home_fast_tag": 112,
     "coherence_home_rowread": 114,
+    "coherence_home_service_counters": 120,
     "coherence_l1d": 33,
     "coherence_l1d_store_stream": 33,
     "coherence_l1d_stream_1": 32,
@@ -638,7 +639,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 8865,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,
