@@ -617,13 +617,15 @@ prefetch decision edge, a zero twin still pending in the store buffer, a demand
 attaching to a prefetch, snapshot retention followed by clean/flush/regrant,
 and same-sector writeback exclusion alongside a different-sector load. LR and
 AMO histories check the old returned value, installed sector and subsequent
-local read; the AMO also checks its write. The SC history combines a retained
-snapshot, a dirty eviction and probe absorption. Both absorbed-W settings
-require an actually presented, unaccepted W offer; the two-stage link variant
-also requires its withdrawal. That variant stalls W ingress until the probe
-absorbs the offered record, before an empty link can accept it. The test
-harness otherwise leaves this optional stall disabled. Successful SC installation,
-atomic write and readback all have byte checks.
+local read. The AMO also checks its write. The SC history combines a retained
+DMA snapshot, a dirty eviction and probe absorption. The DMA result lets the
+SC issue, but the snapshot still blocks a same-sector writeback until Release.
+The driver delays DMA Done until the hart accepts the SC probe, so the dirty
+offer cannot transfer while the SC is still queued. Both link configurations
+require an unaccepted W offer, absorption and DMA Release. The two-stage
+variant also requires withdrawal and stalls W ingress until absorption so an
+empty link cannot accept the offer first. The direct link leaves W connected.
+Successful SC installation, atomic write and readback all have byte checks.
 
 The borrowed-pair history runs the Cartesian product of one/four L1D ways,
 32/64-byte home lines and zero/two link stages. Every upper way is dirtied with
