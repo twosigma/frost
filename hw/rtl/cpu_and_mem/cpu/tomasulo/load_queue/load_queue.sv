@@ -4405,6 +4405,10 @@ module load_queue #(
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) reset_seen_q <= 1'b1;
     if (reset_seen_q) begin
+`ifndef FORMAL
+      if ($past(!i_rst_n || i_flush_all))
+        p_sq_exclusion_match_cleared : assert (addr_update_pre_match_q == '0);
+`endif
       p_sq_check_pending_copies_match : assert (sq_check_pending_copy == {3{sq_check_pending}});
       p_sq_check_payload_en_copies_match :
       assert ({sq_check_payload_en_b, sq_check_payload_en_c, sq_check_payload_en_d} ==
@@ -4412,25 +4416,21 @@ module load_queue #(
     end
   end
 `endif
-  logic sq_check_no_older_store_next;
-  logic sq_check_phase2_next;
+  logic sq_check_no_older_store_next, sq_check_phase2_next;
   logic sq_check_flushed;
   assign sq_check_flushed = i_flush_en && sq_check_pending && (flush_all_entries || is_younger(
       sq_check_rob_tag_q, i_flush_tag, i_rob_head_tag
   ));
 
-  // Capture/replace and partial-flush clear cannot coincide because capture
-  // requires !i_flush_en. Full flush may allow payload capture but resets all
-  // SQ-check control bits on the edge. Use independent next-state expressions
-  // for timing.
+  // Capture requires !i_flush_en. A full flush can still capture payload
+  // but resets all control bits. Keep their next-state paths independent.
   logic sq_check_stage_clears;
   assign sq_check_stage_clears = sq_check_pending &&
       (!sq_check_entry_valid || cache_hit_fast_path || sq_do_forward ||
        launch_mem_issue || probe_settle || misalign_bypass_fire || older_amo_write_pending);
 
-  // Prepare exclusions one edge before address delivery. At 322.265625 MHz
-  // neither a live SQ scan nor a dependent lookup after the age/priority
-  // mux fits here. Check the arriving address in parallel with selection.
+  // Prepare exclusions one edge early. A live SQ scan or a lookup after the
+  // age/priority mux is too late, so check the arriving address in parallel.
   logic [DEPTH-1:0] plain_ld;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_plain_ld
     assign plain_ld[entry] = !lq_is_fp[entry] && !lq_is_amo[entry] && !lq_is_lr[entry] &&
@@ -7880,6 +7880,8 @@ endmodule : load_queue
 // live slots therefore only removes dependencies, including after recovery.
 // An invalid load row rearms every column before reuse. No tag-age scan,
 // commit comparison, allocation enable or speculative drain credit is needed.
+// The clear masks have no reset. The caller must drive i_match to zero on
+// the first cycle after reset or a full flush to ignore the previous masks.
 module lq_sq_exclusion #(
     parameter int unsigned DEPTH = riscv_pkg::LqDepth,
     parameter int unsigned STORES = riscv_pkg::SqDepth

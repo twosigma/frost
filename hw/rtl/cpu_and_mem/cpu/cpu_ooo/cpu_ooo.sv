@@ -1754,10 +1754,28 @@ module cpu_ooo #(
           (decoded_packet.is_jump_and_link_register && !decoded_packet.btb_predicted_taken) ||
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
            !decoded_packet_2.btb_predicted_taken);
+
+      // Check the same complete buses that drive the split shadow select.
+      localparam int unsigned ShadowWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
+      logic [ShadowWidth-1:0] shadow_next, shadow_next_go, shadow_next_hold;
+      assign shadow_next = {
+        pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
+        producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
+        producer_ctrl_next_2, producer_ctrl_next
+      };
+      assign shadow_next_go = {
+        copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
+        producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
+      };
+      assign shadow_next_hold = {
+        copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
+        producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
+      };
+
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
-          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3),
+          .SHADOW_WIDTH(ShadowWidth),
           .SPLIT_SHADOW_STALL(1'b1),
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
@@ -1771,27 +1789,9 @@ module cpu_ooo #(
             copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc,
             producer_ctrl_2, producer_ctrl
           }),
-          .i_shadow_next({
-            pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
-            producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
-            producer_ctrl_next_2, producer_ctrl_next
-          }),
-          .i_shadow_next_go({
-            copy_ld_go,
-            producer_vec_exc_next_go,
-            producer_s2_vec_next_go,
-            producer_vlc_next_go,
-            producer_ctrl_next_go_2,
-            producer_ctrl_next_go
-          }),
-          .i_shadow_next_hold({
-            copy_ld_hold,
-            producer_vec_exc_next_hold,
-            producer_s2_vec_next_hold,
-            producer_vlc_next_hold,
-            producer_ctrl_next_hold_2,
-            producer_ctrl_next_hold
-          }),
+          .i_shadow_next(shadow_next),
+          .i_shadow_next_go(shadow_next_go),
+          .i_shadow_next_hold(shadow_next_hold),
           .i_stall_early(frontend_stall_without_pa_hold),
           .i_stall_late(fetch_pa_hold_copy),
           .i_stall_flush(flush_pipeline),
@@ -1833,24 +1833,10 @@ module cpu_ooo #(
                   (fetch_pa_hold_copy == {riscv_pkg::FetchPaHoldCopies{fetch_pa_hold}}));
         end
         if (reset_seen_q && !i_rst && !$isunknown(
-                {
-                  pipeline_ctrl.stall,
-                  producer_s2_vec_next,
-                  producer_s2_vec_next_go,
-                  producer_s2_vec_next_hold,
-                  producer_ctrl_next,
-                  producer_ctrl_next_2,
-                  producer_ctrl_next_go,
-                  producer_ctrl_next_go_2,
-                  producer_ctrl_next_hold,
-                  producer_ctrl_next_hold_2
-                }
+                {pipeline_ctrl.stall, shadow_next, shadow_next_go, shadow_next_hold}
             )) begin
           p_queue_shadow_outcomes_exact :
-          assert ({producer_s2_vec_next, producer_ctrl_next_2, producer_ctrl_next} ==
-                  (pipeline_ctrl.stall ?
-                   {producer_s2_vec_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold} :
-                   {producer_s2_vec_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go}));
+          assert (shadow_next == (pipeline_ctrl.stall ? shadow_next_hold : shadow_next_go));
         end
       end
 `endif

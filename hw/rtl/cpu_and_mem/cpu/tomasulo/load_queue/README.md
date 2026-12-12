@@ -287,6 +287,8 @@ partial flush.
 
 One cycle before address delivery, `lq_sq_exclusion` registers two sets
 of absent store address values per load, for bits `[6:3]` and `{[8:7],[5:4]}`.
+These registers have no reset. The LQ clears its address pre-match on reset
+and full flush so `i_match` is zero on the following cycle.
 An unknown address, a block operation, SC, MMIO or a misaligned store
 blocks both sets. An absent value in either set proves a different beat.
 Two stores matching different groups can force an unnecessary full probe.

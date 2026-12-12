@@ -24,8 +24,10 @@ import pytest
 from sby_config import stage_proof
 
 MUTATION_TIMEOUTS_S = {
-    "test_probe_zero_hold_removed_rejected": 300,
-    "test_probe_zero_hold_flush_clear_rejected": 300,
+    # Both fail at frame 5. The limit also covers model preparation and
+    # witness replay, which a shorter search depth does not reduce.
+    "test_probe_zero_hold_removed_rejected": 660,
+    "test_probe_zero_hold_flush_clear_rejected": 660,
     "test_probe_sampled_one_cycle_late_rejected": 660,
     "test_c2b_sector_hold_push_prev_removed_rejected": 600,
 }
