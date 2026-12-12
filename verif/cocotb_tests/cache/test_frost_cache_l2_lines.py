@@ -28,7 +28,7 @@ from collections.abc import Iterable
 from typing import Any
 
 import cocotb
-from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, with_timeout
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.cache.test_frost_cache import (
     BASE_ADDR,
@@ -920,27 +920,34 @@ async def _prepare_dirty_victim(dut: Any, model: ReferenceModel, a: int) -> None
 async def component_install_before_victim_acceptance(dut: Any) -> None:
     """Check both halves at victim capture, physical row reuse and downstream acceptance."""
     budget = 2048 * CLOCK_PERIOD_NS
-    await with_timeout(_setup(dut), budget, "ns")
+    await cocotb.triggers.with_timeout(_setup(dut), budget, "ns")
     mon = AxiMonitor(dut)
     model = ReferenceModel()
     geom = cache_geometry(dut)
     x = VICTIM_BASE + 3 * L2_LINE_BYTES
     y = x + geom.l2_way_bytes
-    await with_timeout(_prepare_dirty_victim(dut, model, x), budget, "ns")
+    await cocotb.triggers.with_timeout(
+        _prepare_dirty_victim(dut, model, x), budget, "ns"
+    )
     image = model.read_line(x) | (model.read_line(x + LINE_BYTES) << 256)
     replacement = _two_halves(170)[2]
     _ddr_put_line(dut, model, y, replacement)
+    # The cache model already includes the store. Commit it to the backing
+    # image only at B, even if the behavioral DDR updates its words earlier.
+    backing = {x: _two_halves(130)[2], y: replacement}
+    assert _ddr_get_line(dut, x) == backing[x] != image
     way = _l2_ways_state(dut, x).index((True, True, x // geom.l2_way_bytes))
     index = geom.l2_set(x)
     row = way * (geom.l2_way_bytes // L2_LINE_BYTES) + index
     l2 = _l2(dut)
+    l1d = dut.cache_hierarchy.hart_cache.l1_cache
     ram = l2.gen_data_array.data_array.gen_ultra_storage.memory[row]
     assert int(ram.value) == image
     assert not int(l2.wb_valid.value) and not int(l2.mshr_valid.value)
     latency = int(dut.L2_DATA_WRITE_LATENCY.value)
     full = (1 << L2_LINE_BYTES) - 1
     edges: dict[str, int] = {}
-    pending: dict[int, str] = {}
+    pending: dict[int, tuple[str, int]] = {}
     wb = -1
 
     def record(event: str) -> None:
@@ -954,6 +961,15 @@ async def component_install_before_victim_acceptance(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             await ReadOnly()
             assert not int(dut.o_fatal_error.value)
+            if (
+                int(l1d.i_up_req_valid.value)
+                and int(l1d.i_up_req_probe.value)
+                and int(l1d.o_up_req_ready.value)
+            ):
+                probe = int(l1d.i_up_req_addr.value)
+                if probe & -L2_LINE_BYTES == x:
+                    assert edges["B"] < mon.cycle
+                record(f"probe {probe:#x}")
             if int(l2.w_allocs_wb.value):
                 assert int(l2.w_victim_line.value) == x >> 6
                 assert int(l2.w_line_q.value) == y >> 6
@@ -1001,21 +1017,22 @@ async def component_install_before_victim_acceptance(dut: Any) -> None:
                 if event == "refetch":
                     assert edges["B"] < mon.cycle
                 record(event)
-                pending[ident] = event
+                pending[ident] = event, addr
                 dut._log.info("L2 request id=%d addr=%#x", ident, addr)
             if int(dut.stack_down_resp_valid.value):
                 assert not int(dut.i_down_response_error.value)
-                event = pending.pop(int(dut.stack_down_resp_id.value))
+                event, line = pending.pop(int(dut.stack_down_resp_id.value))
                 if event == "write":
                     assert int(l2.resp_is_wb.value)
+                    backing[line] = image
                     record("B")
                 else:
-                    assert int(dut.stack_down_resp_rdata.value) == (
-                        image if event == "refetch" else replacement
-                    )
+                    assert int(dut.stack_down_resp_rdata.value) == backing[line]
                     record(event + " return")
             if int(dut.axi_bvalid.value):
                 assert not int(dut.axi_bresp.value)
+                if int(dut.axi_bready.value):
+                    record("AXI B")
             for port in ("wup", "iup"):
                 if int(getattr(dut, f"o_{port}_resp_valid").value):
                     assert not int(getattr(dut, f"o_{port}_resp_error").value)
@@ -1059,7 +1076,7 @@ async def component_install_before_victim_acceptance(dut: Any) -> None:
         while not (slots := _l2_slots_for(dut, x)):
             await FallingEdge(dut.i_clk)
         assert len(slots) == 1 and int(l2.mshr_wb_wait_q[slots[0][0]].value) == 1 << wb
-        assert "write" not in edges and _ddr_get_line(dut, x) == _two_halves(130)[2]
+        assert "write" not in edges and _ddr_get_line(dut, x) == backing[x]
 
     async def drain() -> None:
         assert (await iup.wait_for(1))[1] == model.read_line(x + LINE_BYTES)
@@ -1069,22 +1086,36 @@ async def component_install_before_victim_acceptance(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
 
     try:
-        await with_timeout(install(), 1024 * CLOCK_PERIOD_NS, "ns")
+        await cocotb.triggers.with_timeout(install(), 1024 * CLOCK_PERIOD_NS, "ns")
     finally:
         await _hold(dut, 0)
-    await with_timeout(drain(), budget, "ns")
+    await cocotb.triggers.with_timeout(drain(), budget, "ns")
     await _settle(dut, 64)
-    assert edges["visible"] < edges["write"] < edges["B"] < edges["refetch"]
+    assert (
+        edges["visible"]
+        < edges["write"]
+        < edges["AXI B"]
+        < edges["B"]
+        < edges["refetch"]
+        < edges["refetch return"]
+        < edges["iup response 1"]
+    )
     assert (
         not pending and not any(wup.pending.values()) and not any(iup.pending.values())
     )
     assert len(mon.writes_of(x, mark)) == len(mon.reads_of(x, mark)) == 1
-    assert _ddr_get_line(dut, x) == image
+    [(aw, ident, offset)] = [entry for entry in mon.writes if entry[0] > mark]
+    assert offset == x - BASE_ADDR and aw < edges["AXI B"]
+    assert [data for c, data in mon.write_data if c > mark] == [image]
+    assert [entry for entry in mon.write_done if entry[0] > mark] == [
+        (edges["AXI B"], ident)
+    ]
+    assert not mon.violations and not mon.outstanding_reads
+    assert _ddr_get_line(dut, x) == backing[x] == image
     dut._log.info("L2 X=%#x Y=%#x set=%d way=%d wb=%d %s", x, y, index, way, wb, edges)
     monitor.cancel()
     wup.stop()
     iup.stop()
-    mon.assert_clean()
     mon.stop()
 
 
