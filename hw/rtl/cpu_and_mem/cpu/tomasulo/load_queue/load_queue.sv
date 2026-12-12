@@ -283,6 +283,9 @@ module load_queue #(
     input logic [63:0] i_cache_store_data = '0,
     input logic [7:0] i_cache_store_strb = '0,
     input logic i_l0_hit_allowed = 1'b0,
+    // A precise Normal SC failed after updating L0 at launch.
+    input logic i_sc_fault_valid = 1'b0,
+    input logic [riscv_pkg::XLEN-1:0] i_sc_fault_addr = '0,
     // Vector low-BRAM store invalidation (VECTOR=1): shares L0 port 2 and
     // reservation invalidation with AMOs; both serialize at the ROB head.
     input logic i_vec_inval_valid = 1'b0,
@@ -1137,29 +1140,20 @@ module load_queue #(
   end
   assign coh_reservation_inval = i_coh_inval_valid && reservation_valid &&
       (i_coh_inval_addr[XLEN-1:CohLineLsb] == reservation_addr[XLEN-1:CohLineLsb]);
-  // Head-serialized L0 port-2 and reservation invalidation: an AMO write, or
-  // (with VECTOR=1) a vector store to low BRAM. Both run at the ROB head with
-  // committed stores drained, so they never overlap each other or SQ drains.
-  logic l0_inval2_valid;
-  logic [XLEN-1:0] l0_inval2_addr;
-  // L0 index bits [2:0] of l0_inval2_addr, selected with it. The AMO's come
-  // registered beside its address; the vector store's fold from its
-  // registered address in the same LUT as the select (one per bit).
-  logic [2:0] l0_inval2_index_lo;
-  if (VECTOR) begin : gen_vec_inval2
-    assign l0_inval2_valid = amo_cache_inv || i_vec_inval_valid;
-    assign l0_inval2_addr  = i_vec_inval_valid ? i_vec_inval_addr : amo_write_addr_q;
-    assign l0_inval2_index_lo = i_vec_inval_valid ?
-        l0_index_lo(i_vec_inval_addr[5:3], i_vec_inval_addr[(3+L0IndexWidth)+:3]) : amo_l0_lo_q;
-  end else begin : gen_no_vec_inval2
-    assign l0_inval2_valid = amo_cache_inv;
-    assign l0_inval2_addr  = amo_write_addr_q;
-    assign l0_inval2_index_lo = amo_l0_lo_q;
-  end
-  // The hart's AMO write or vector low-BRAM store cancels a reservation in its
-  // reservation set, as a scalar store does through i_reservation_snoop_invalidate.
+  // Port 2 serves one ROB-head instruction at a time. A rejected SC clears
+  // the dword even though L0 survives the trap flush. Its launch already
+  // snooped the reservation, so only AMO and vector writes need a snoop here.
+  wire vec_inval = VECTOR && i_vec_inval_valid;
+  wire sc_inval = CACHE_NORMAL_MEMORY && MEM_RESPONSE_ERRORS && i_sc_fault_valid;
+  wire l0_inval2_valid = amo_cache_inv || vec_inval || sc_inval;
+  wire [XLEN-1:0] l0_inval2_addr = sc_inval ? i_sc_fault_addr :
+      vec_inval ? i_vec_inval_addr : amo_write_addr_q;
+  wire [2:0] l0_inval2_index_lo = sc_inval ?
+      l0_index_lo(i_sc_fault_addr[5:3], i_sc_fault_addr[(3+L0IndexWidth)+:3]) :
+      vec_inval ? l0_index_lo(i_vec_inval_addr[5:3], i_vec_inval_addr[(3+L0IndexWidth)+:3]) :
+      amo_l0_lo_q;
   logic amo_reservation_inval;
-  assign amo_reservation_inval = l0_inval2_valid && reservation_valid &&
+  assign amo_reservation_inval = (amo_cache_inv || vec_inval) && reservation_valid &&
       ((l0_inval2_addr[XLEN-1:5] == reservation_addr[XLEN-1:5]));
   logic reservation_clear;
   assign reservation_clear = i_sc_clear_reservation || i_reservation_snoop_invalidate ||
@@ -3169,8 +3163,7 @@ module load_queue #(
       .i_fill_addr (cache_fill_addr),
       .i_fill_data (cache_fill_data),
 
-      // SQ launch and AMO completion use separate invalidate ports for timing.
-      // AMO serialization makes them exclusive; the cache does not require it.
+      // SQ launches and head-serialized invalidations use separate ports.
 `endif
       .i_invalidate_valid(i_cache_invalidate_valid),
       .i_invalidate_addr(i_cache_invalidate_addr),
@@ -3185,8 +3178,8 @@ module load_queue #(
       .i_invalidate2_valid(l0_inval2_valid),
       .i_invalidate2_addr(l0_inval2_addr),
 
-      // SQ writes suppress same-cycle hits. AMO completion needs only sequential
-      // invalidation because head serialization blocks younger loads.
+      // SQ writes suppress same-cycle hits. Port 2 clears on the edge.
+      // Any younger speculative load behind a faulting SC is squashed.
       .i_lookup_invalidate_valid(i_cache_invalidate_valid),
       .i_lookup_invalidate_addr (i_cache_invalidate_addr),
       .i_lookup_invalidate_block(i_cache_invalidate_block),
@@ -3211,13 +3204,15 @@ module load_queue #(
       .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
 
-  // AMO serialization (ROB head + SQ committed-empty) guarantees these
-  // two invalidation sources are mutually exclusive.
+  // Head serialization and the drained SQ keep the invalidations exclusive.
 `ifndef SYNTHESIS
 `ifndef FORMAL
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !(i_cache_invalidate_valid && amo_cache_inv))
   else $error("BUG: SQ and AMO cache invalidation fired simultaneously");
+  assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
+      !(sc_inval && (amo_cache_inv || vec_inval || i_cache_invalidate_valid)))
+  else $error("BUG: rejected SC collided with another L0 invalidation");
 `endif
 `endif
 

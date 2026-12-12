@@ -1835,6 +1835,24 @@ module tomasulo_wrapper #(
   riscv_pkg::fu_complete_t sc_resolution;
   riscv_pkg::fu_complete_t uncached_store_complete;
   logic uncached_store_result_ready;
+  // A Normal SC installs its bytes at launch like any write-through store.
+  // It launches alone at the ROB head, with older stores drained. Keep its
+  // physical address until the SQ reports the precise response. On error,
+  // clear the dword on L0 port 2 before the fault reaches the ROB. A held
+  // completion needs only one invalidation.
+  logic normal_sc_pending_q;
+  logic [riscv_pkg::XLEN-1:0] normal_sc_addr_q;
+  wire normal_sc_launch = CACHE_NORMAL_MEMORY && MEM_RESPONSE_ERRORS &&
+      sq_wr_en && sq_wr_sc && sq_cache_store_writethrough;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || full_flush_all) normal_sc_pending_q <= 1'b0;
+    else if (normal_sc_launch) normal_sc_pending_q <= 1'b1;
+    else if (uncached_store_complete.valid) normal_sc_pending_q <= 1'b0;
+    if (normal_sc_launch) normal_sc_addr_q <= sq_wr_addr;
+  end
+  wire normal_sc_rejected = normal_sc_pending_q && uncached_store_complete.valid &&
+      uncached_store_complete.exception;
+
   logic uncached_sc_success;
   logic coh_sc_hold, coh_sc_head_addr_valid, coh_sc_head_is_cached, coh_sc_fire_success;
   // Resolve the reservation at the head, but do not announce successful
@@ -4636,7 +4654,7 @@ module tomasulo_wrapper #(
       .i_cache_store_strb(sq_cache_store_writethrough ? o_sq_mem_write_byte_en : '0),
 `else
       // The router port's write beat (a drain or the SQ's own write) with its
-      // registered write-through permission (the proof above checks the
+      // registered write-through PMA (the proof above checks the
       // STORE_WBUF=0 wiring, where both come from the SQ).
       .i_cache_invalidate_valid(l0_inv_valid),
       .i_cache_invalidate_addr(l0_inv_addr),
@@ -4651,6 +4669,8 @@ module tomasulo_wrapper #(
   );
   store_queue u_sq (
 `else
+      .i_sc_fault_valid(normal_sc_rejected),
+      .i_sc_fault_addr(normal_sc_addr_q),
       .i_vec_inval_valid(i_vec_inval_valid),
       .i_vec_inval_addr(i_vec_inval_addr),
       // DMA coherence (lq_coherence_port)

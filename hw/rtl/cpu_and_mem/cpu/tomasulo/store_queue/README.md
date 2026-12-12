@@ -179,9 +179,12 @@ including `is_mmio` and `is_cached` flags that let the memory router steer the
 write without decoding the address again. `o_mem_write_buffered` identifies
 an ordinary Normal store that has already retired; this distinguishes its
 late fatal AXI error from a precise SC/AMO failure. On direct writes the SQ
-supplies the L0 address and registers its write-through PMA with it. The L0 clears the dword or updates
-its selected bytes for eligible Normal memory. Cached writes absorbed by
-the buffer update or invalidate L0 at the buffer's drain launch.
+registers the write-through PMA with the address. Normal SC uses the same
+L0 byte strobes as an ordinary store. With `PRECISE_UNCACHED=1` it launches
+alone at the ROB head. The wrapper saves its physical address until the SQ
+reports completion and invalidates that L0 dword if the response failed.
+Cached writes absorbed by the buffer update or invalidate L0 at the buffer's
+drain launch.
 
 With `PRECISE_UNCACHED=0`, plain BRAM stores complete one
 cycle after launch with up to two writes in flight. In `cpu_top`, every

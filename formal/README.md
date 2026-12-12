@@ -2422,15 +2422,18 @@ inputs to the SQ write stage. Its two production LUT5s decide write launch
 and drain completion. The comparison follows the registered address, data,
 byte enables and metadata through the wrapper to the five L0 store inputs.
 The reference retains the portable selectors and the original LQ address
-decode. Its added witness records the permission of the sampled address.
+decode. Its witness records the write-through PMA of the sampled address,
+including for SC. This comparison covers the launch port. The later SC
+error response uses the separate L0 invalidation port.
 
 Both forms open undefined values, check initialization before and after
 flattening, and check all 12 registers on the rising edge of `i_clk`.
 Reset and full flush are free inputs. The address and permission D inputs
 are compared for every value of the cut state. Each edge therefore makes
 the permission equal the predicate of the captured address, including an
-idle, reset or flush edge. The strobe comparison uses this relation on the
-cut Q inputs. The runner checks both compiled port lists and the unused
+idle, reset or flush edge. The strobe comparison also checks zero strobes
+when the cut Q inputs pair an eligible address with low permission.
+The runner checks both compiled port lists and the unused
 function arguments and results. All 739 comparison points must prove,
 including six reached from the two SQ selectors.
 
