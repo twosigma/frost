@@ -94,11 +94,15 @@ docker ps --all --quiet --filter label=org.frost.asic-flow | xargs --no-run-if-e
 2. The pinned ORFS image runs the flow with [`config.mk`](config.mk).
    Each stage gets a completion marker only after all its Make goals
    succeed. The wrapper also checks the stage database and constraints.
+   Synthesis requires the SRAM inventory saved during elaboration. A
+   floorplan retry keeps it. A missing or empty inventory requires a new
+   synthesis run.
    Finishing requires the final DEF, Verilog, SPEF, GDS and per-clock report.
 3. The wrapper combines the verified stages' metrics and the outcome of
    the run in `asic/build/summary.md`. It collects `make elapsed` separately
-   and includes the table on success. A failed run leaves its step logs
-   for diagnosis. Save them before retrying.
+   and keeps the table and `elapsed.txt` only while all required outputs
+   through the requested target still pass verification. A failed run leaves
+   its step logs for diagnosis. Save them before retrying.
 
 Stages run in order from `synth` through `floorplan`, `place`, `cts`, `grt`
 (global routing), `route` (detailed routing) and `finish`. A normal run
@@ -107,7 +111,9 @@ to RTL, headers, file lists, generated inputs, SRAM views, synthesis hooks,
 constraints or `config.mk` restart synthesis. Placement and power hook
 changes restart floorplanning. Editing the final report hook reruns
 finishing. Rerunning a stage invalidates its old outputs and those of
-later stages. Specifying an earlier `--target` also discards checkpoints
+later stages. These include `route.guide` from global routing and the
+`cts_*.webp` images drawn during finishing.
+Specifying an earlier `--target` also discards checkpoints
 after that target, even if the requested stages are already current.
 
 `--from` skips preparation and forces every stage from the named one
@@ -125,12 +131,12 @@ dimensions for a build even when the checkout's LEFs have changed.
 | --- | --- |
 | `build.json`, `.frost-complete-*` | Clock periods, input fingerprints, macro sizes, target, flow status and stage completion records |
 | `summary.md` | Run status and periods, synthesis and final metrics, stage and final per-clock timing, detailed router marker count, step times and process peaks, SRAMs and mocked memories |
-| `elapsed.txt` | The output of `make elapsed` for a successful run |
+| `elapsed.txt` | The output of `make elapsed` for a verified, complete run |
 | `paths_<stage>.md` | The setup report of `paths` for one stage |
 | `orfs.log` | Preparation and flow output, reset on a normal run and appended on resume |
 | `logs/nangate45/frost/base/` | A log and a metrics file for each step |
 | `reports/nangate45/frost/base/` | Timing, DRC, and congestion reports, including `6_clock_slack.rpt` and the path tables of `paths` |
-| `results/nangate45/frost/base/` | The netlists and OpenROAD databases of each stage, `6_final.gds`, and `6_final.spef` |
+| `results/nangate45/frost/base/` | The SRAM inventory `1_1_expected_srams.txt`, netlists and OpenROAD databases of each stage, `6_final.gds`, and `6_final.spef` |
 
 ## Design
 
@@ -293,17 +299,25 @@ stalls, wraparound, rotated frames, and reset. Their clocks exercise the
 macro models' falling-edge writes and delayed reads.
 
 Fast Python runs `tests/test_asic_macro_placement.py` with the default
-clock mode and the frost image's Yosys 0.70. It runs the canonicalization
-hook, checks the fetch buffer, runs `proc` and `memory_collect`,
-checks the counts above and tests placement and
-disjointness with a Tcl stub. Only the BTB's two 512 × 62 payload images
-and 512 × 177 update RAM may fall back to large wrapper arrays.
+clock mode and the frost image's Yosys 0.70. It checks the fetch buffer
+and independently walks the JSON hierarchy after `proc` and
+`memory_collect`. It checks the synthesis inventory and the counts above,
+then tests placement and disjointness with a Tcl stub.
 
-The ASIC job independently maps the design with ORFS's Yosys 0.68 and
-runs OpenROAD. After PDN generation it checks the linked block types and
-counts, even if macro placement was skipped, and verifies the large
-wrapper exceptions against the synthesis log. It checks every block's
-`vdd` → `VDD` and `gnd` → `VSS` connections before checking both grids.
+The ASIC job uses ORFS's Yosys 0.68. Immediately after elaboration,
+[`canonicalize.tcl`](canonicalize.tcl) records each SRAM instance path
+and master in `1_1_expected_srams.txt`, before optimization or memory
+reduction. Changing the cache parameters regenerates the inventory.
+Elaboration fails if no SRAMs exist. It also records paths and dimensions
+for wrapper arrays larger than 4,096 bits. Only the BTB's two 512 × 62
+payload images and 512 × 177 update RAM are allowed by
+[`array_exceptions.txt`](sram/array_exceptions.txt).
+
+After PDN generation, [`check_power_grid.tcl`](check_power_grid.tcl)
+matches every OpenROAD block to its expected path and master, even if
+macro placement was skipped. It verifies the arrays against the synthesis
+log and every block's `vdd` → `VDD` and `gnd` → `VSS` connections before
+checking both grids.
 
 [`openram.py`](openram.py) generates the macros:
 

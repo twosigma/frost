@@ -103,17 +103,21 @@ checks land and an entry for a block that gained one fails as stale.
 sources, defines and parameters in Yosys without running the flow. Allow a
 few minutes for this check. It fails when a RAM wrapper's memory of more
 than 4,096 bits becomes an array where an SRAM macro is expected, naming the
-memory (the BTB's two 512-row payload images and its update memory, which
-have no macro, are listed in the test), when a macro's instance
+memory (the BTB's two 512-row payload images and its update memory are
+listed in [`array_exceptions.txt`](../asic/sram/array_exceptions.txt)),
+when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
 place or fit the macros that elaboration found; a selector group that matches
 no macro stops that script with the group's name. Separate cases elaborate the
 home and L1D arrays and the predictor memories. The platform test runs
 the canonicalization hook and checks that all 512 cached fetch words
-survive before ORFS reduces large inferred memories. The post-PDN hook is
-also exercised against missing and mistyped blocks, unexpected or missing
-large wrapper arrays, and missing or incorrect supply bindings.
+survive before ORFS reduces large inferred memories. It compares the
+hook's SRAM inventory with an independent walk of the Yosys JSON
+hierarchy. The placement and post-PDN tests use those same instances.
+The post-PDN cases include missing L1I data columns, renamed or duplicate
+blocks, swapped masters with unchanged counts, unexpected or missing
+large wrapper arrays, and incorrect or missing supply bindings.
 
 `test_asic_sram.py` checks macro generation, including signal exits and
 publication of complete view sets. `test_asic_flow.py` checks retries,

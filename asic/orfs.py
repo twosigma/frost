@@ -781,6 +781,7 @@ def make_variables(
 # def2stream.py can likewise write a GDS before returning an error count.
 # Require an independent completion record and the stage's actual outputs.
 CLOCK_REPORT = "6_clock_slack.rpt"
+SRAM_INVENTORY = "1_1_expected_srams.txt"
 
 
 def make_goals(first: str | None, last: str) -> list[str]:
@@ -822,6 +823,10 @@ def missing_output(build: Path, stage: str) -> Path | None:
     marker = build / f".frost-complete-{stage}"
     if not marker.is_file():
         return marker
+    if stage == "synth":
+        inventory = results / SRAM_INVENTORY
+        if not inventory.is_file() or not inventory.read_text().startswith("macro "):
+            return inventory
     base = results / STAGE_DATABASES[stage]
     extensions = [".odb", ".sdc"]
     if stage == "finish":
@@ -842,6 +847,11 @@ def missing_output(build: Path, stage: str) -> Path | None:
 
 def output_stage(name: str) -> str | None:
     """Identify the ORFS stage owning a log, report or database."""
+    # save_images.tcl draws the clock trees during the final report.
+    if name.startswith("cts_") and name.endswith(".webp"):
+        return "finish"
+    if name == "route.guide":
+        return "grt"
     # Both routing stages are numbered 5. Keep global routing's database
     # and constraints for a detailed routing resume.
     for stage, prefixes in (
@@ -888,7 +898,7 @@ def input_fingerprints(build: Path) -> dict[str, str]:
     synth = [
         path
         for path in (root / "hw/rtl").rglob("*")
-        if path.suffix in {".f", ".sv", ".v", ".vh", ".svh"}
+        if path.suffix in {".f", ".sv", ".v", ".vh", ".svh"} and path.is_file()
     ]
     synth.extend(
         (
@@ -896,11 +906,16 @@ def input_fingerprints(build: Path) -> dict[str, str]:
             asic / "config.mk",
             asic / "constraint.sdc",
             asic / "canonicalize.tcl",
+            asic / "sram/array_exceptions.txt",
         )
     )
-    synth.extend((asic / "sram").glob("*.sv*"))
+    synth.extend(path for path in (asic / "sram").glob("*.sv*") if path.is_file())
     for extension in ("lib", "lef"):
-        synth.extend((asic / "sram/macros").glob(f"*/*.{extension}"))
+        synth.extend(
+            path
+            for path in (asic / "sram/macros").glob(f"*/*.{extension}")
+            if path.is_file()
+        )
 
     def digest(files: Iterable[Path], base: Path) -> str:
         result = hashlib.sha256()
@@ -1542,7 +1557,12 @@ def summarize(*, uid: int, gid: int, signals: _Signals | None = None) -> int:
     try:
         record = Build.read(BUILD_DIRECTORY)
         elapsed_path = BUILD_DIRECTORY / "elapsed.txt"
-        if record and record.status == 0 and elapsed.returncode == 0:
+        if (
+            record
+            and elapsed.returncode == 0
+            and record.completed(BUILD_DIRECTORY, record.inputs)
+            > STAGES.index(record.target)
+        ):
             elapsed_path.write_text(elapsed.stdout + elapsed.stderr)
         else:
             elapsed_path.unlink(missing_ok=True)

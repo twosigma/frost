@@ -15,6 +15,65 @@
 # Yosys commands that ORFS runs after elaborating the design
 # (SYNTH_CANONICALIZE_TCL).
 
+# Save an independent inventory from the elaborated hierarchy, before
+# flattening, memory reduction and dead logic removal. In Yosys, =* %C
+# selects instances of defined modules, including Liberty black boxes.
+# Dump just those instances and the arrays in the RAM wrappers.
+proc frost_write_inventory { top filename } {
+  set hierarchy [tee -q -s result.string dump -m =* %C */m:gen_array.memory]
+  set children {}
+  set memories {}
+  foreach line [split $hierarchy "\n"] {
+    if { [regexp {^module (\S+)$} $line -> module] } {
+      continue
+    }
+    if { [regexp {^  cell (\S+) \\(\S+)$} $line -> master name] } {
+      dict lappend children $module [list $name $master]
+    } elseif { [regexp {^  memory (?:width (\d+) )?size (\d+) \\gen_array\.memory$} $line -> width rows] } {
+      if { $width eq "" } { set width 1 }
+      if { $width * $rows > 4096 } {
+        dict set memories $module [list $rows $width]
+      }
+    }
+  }
+  # Walk each occurrence of a parameterized module, even when several
+  # banks instantiate the same definition. Match Yosys's dotted paths.
+  set pending [list [list "\\$top" ""]]
+  set macros {}
+  set arrays {}
+  while { [llength $pending] } {
+    lassign [lindex $pending end] module prefix
+    set pending [lrange $pending 0 end-1]
+    if { [dict exists $memories $module] } {
+      lappend arrays "${prefix}gen_array.memory [dict get $memories $module]"
+    }
+    if { ![dict exists $children $module] } { continue }
+    foreach child [dict get $children $module] {
+      lassign $child name master
+      if { [regexp {^\\(sram_\w+)$} $master -> macro] } {
+        lappend macros "macro $prefix$name $macro"
+      } else {
+        lappend pending [list $master "$prefix$name."]
+      }
+    }
+  }
+  if { ![llength $macros] } { error "no SRAM macros in elaborated $top" }
+
+  # A newly inferred array could itself be a missing macro. Require the
+  # approved exceptions to match the elaborated paths and dimensions.
+  set file [open [file dirname [info script]]/sram/array_exceptions.txt r]
+  set allowed [split [string trim [read $file]] "\n"]
+  close $file
+  if { [lsort $arrays] ne [lsort $allowed] } {
+    error "large wrapper arrays differ from approved exceptions: $arrays"
+  }
+  set file [open $filename w]
+  foreach line [lsort $macros] { puts $file $line }
+  foreach line [lsort $arrays] { puts $file "array $line" }
+  close $file
+}
+frost_write_inventory $::env(DESIGN_NAME) $::env(RESULTS_DIR)/1_1_expected_srams.txt
+
 # Keep the 10G RX parser's state encoding, as tests/test_run_yosys.py does:
 # FSM recoding would expand its symbolic transitions into a table.
 setattr -set fsm_encoding {"none"} *eth10g_mac_rx*/w:state

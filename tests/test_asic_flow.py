@@ -1179,6 +1179,7 @@ def _write_synthesized_build(
     """Leave a successful build through target, ready for a checked resume."""
     results = build / orfs.FLOW_SUBDIRECTORY.format(kind="results")
     results.mkdir(parents=True, exist_ok=True)
+    (results / orfs.SRAM_INVENTORY).write_text("macro top.u_macro sram_test\n")
     constraints = (
         "current_design platform_top\n"
         f"create_clock -name core_clk -period {core_period} [get_ports {{i_clk}}]\n"
@@ -2596,11 +2597,59 @@ def test_zero_exit_still_requires_completed_outputs(
     assert "failed (status 1)" in (orfs.BUILD_DIRECTORY / "summary.md").read_text()
 
 
+def test_floorplan_resume_requires_synthesis_inventory(tmp_path: Path) -> None:
+    """The expected SRAMs survive floorplan retries but must exist to resume."""
+    _write_synthesized_build(tmp_path, "3.103", target="floorplan")
+    results = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+    inventory = results / orfs.SRAM_INVENTORY
+    orfs.invalidate_from(tmp_path, orfs.STAGES.index("floorplan"))
+    assert orfs.missing_output(tmp_path, "synth") is None
+    inventory.write_text("")
+    assert orfs.missing_output(tmp_path, "synth") == inventory
+    inventory.unlink()
+    assert orfs.missing_output(tmp_path, "synth") == inventory
+
+
+def test_invalidation_removes_images_and_guide_at_their_own_stages(
+    tmp_path: Path,
+) -> None:
+    """Clock tree images come from finish and the route guide from global routing."""
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    reports = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="reports")
+    results = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+    images = [reports / f"cts_default_core_clk{part}.webp" for part in ("", "_layout")]
+    cts = reports / "cts_metrics.rpt"
+    guide = results / "route.guide"
+    for path in [cts, guide, *images]:
+        path.touch()
+    orfs.invalidate_from(tmp_path, orfs.STAGES.index("finish"))
+    assert not any(image.exists() for image in images)
+    assert cts.exists() and guide.exists()
+    orfs.invalidate_from(tmp_path, orfs.STAGES.index("grt"))
+    assert cts.exists() and not guide.exists()
+
+
+def test_summary_removes_elapsed_if_target_is_now_incomplete(fake_docker: Path) -> None:
+    """Deleting a required output invalidates both copies of the elapsed times."""
+    build = orfs.BUILD_DIRECTORY
+    elapsed = build / "elapsed.txt"
+    summary = build / "summary.md"
+    assert orfs.main(["summary"]) == 0
+    assert elapsed.exists() and "## Elapsed time" in summary.read_text()
+    results = build / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+    (results / "4_cts.odb").unlink()
+    assert orfs.main(["summary"]) == 0
+    assert not elapsed.exists()
+    text = summary.read_text()
+    assert "incomplete" in text and "## Elapsed time" not in text
+
+
 @pytest.mark.parametrize(
     ("relative", "completed"),
     [
         ("hw/rtl/lib/cache/coherence_l2_index.svh", 0),
         ("asic/canonicalize.tcl", 0),
+        ("asic/sram/array_exceptions.txt", 0),
         ("asic/config.mk", 0),
         ("asic/sram_power.tcl", 1),
         ("asic/check_power_grid.tcl", 1),
@@ -2616,6 +2665,7 @@ def test_resume_detects_input_changes(
     for filename in (
         relative,
         "asic/canonicalize.tcl",
+        "asic/sram/array_exceptions.txt",
         "asic/config.mk",
         "asic/constraint.sdc",
         "asic/macro_placement.tcl",
@@ -2631,6 +2681,8 @@ def test_resume_detects_input_changes(
     monkeypatch.setattr(orfs, "BUILD_DIRECTORY", build)
     _write_synthesized_build(build, "3.103", target="finish")
     record = orfs.Build.read(build)
+    (root / "hw/rtl/archive.svh").mkdir(parents=True)
+    (root / "asic/sram/archive.sv").mkdir()
     assert record and record.completed(build, orfs.input_fingerprints(build)) == 7
     (root / relative).write_text("edited")
     os.utime(root / relative, (1, 1))
