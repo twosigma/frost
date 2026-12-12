@@ -62,15 +62,15 @@ same change.
 With the vector floating-point datapath and the vector memory changes
 (overlapped admission, load-to-store forwarding, and pipelined sector
 production with streaming store gather), plus checked cached-sector runs,
-the set retained 58 entries (`22/20/16` by VLEN). Reusing ordinary decode
+the set retained 57 entries (`22/20/15` by VLEN). Reusing ordinary decode
 across aligned operand registers and overlapping admission recovers
-`dot_i8_n64` at VLEN 128 (267 vector cycles against 286 scalar). At VLEN 512,
-`dot_f32_ord_n64` takes 486 vector cycles against 487 scalar and
-`saxpy_f32_n64` takes 363 against 368. The list now has 55 entries
-(`21/20/14` by VLEN). Sector runs recover
+`dot_i8_n64` at VLEN 128 (267 vector cycles against 286 scalar) and
+`dot_f32_ord_n64` at VLEN 512 (486 against 487). The list now has 55
+entries (`21/20/14` by VLEN). Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
-prior vector floating-point and integer recoveries.
+prior vector floating-point and integer recoveries. At VLEN 512,
+`saxpy_f32_n64` improves from 370 to 363 vector cycles against 375 scalar.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
@@ -253,5 +253,4 @@ Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached D
 same fixed memory/start settings and coverage disabled, downloading their shared
 4-thread models from `build-sim-models`. The simulator limit
 includes the numerical checks. Method descriptions, numerical checks,
-`known_slower.json` entries, and CI allowances are recorded in
-[SHAPES.md](SHAPES.md).
+and CI allowances are recorded in [SHAPES.md](SHAPES.md).

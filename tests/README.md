@@ -1604,7 +1604,8 @@ The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 measurements so predictor and cache state come from the measured kernel itself;
 the list now retains 55 (21/20/14). Reusing ordinary decode across aligned
 operands and overlapping admission recovers `dot_i8_n64` at VLEN 128 and
-`dot_f32_ord_n64` and `saxpy_f32_n64` at VLEN 512. Checked cached-sector runs remove the
+`dot_f32_ord_n64` at VLEN 512. The 512-bit `saxpy_f32_n64` remains faster
+than scalar. Checked cached-sector runs remove the
 255-byte strlen, strcpy and strchr miss/last exceptions at every VLEN. The
 earlier single-warmup schema-2 counts are superseded while preserving full
 workload coverage. The
