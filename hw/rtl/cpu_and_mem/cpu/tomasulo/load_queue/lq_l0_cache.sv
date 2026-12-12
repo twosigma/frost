@@ -81,10 +81,11 @@ module lq_l0_cache #(
 
     // Fill (write on memory response)
     input logic                              i_fill_valid,
-    // For the RAM write enables only: the fill's write without a late kill,
-    // and the kill (a store to the response's dword, or a coherent cut or
-    // DMA invalidation of its line). i_fill_write && !i_fill_kill equals
-    // i_fill_valid.
+    // The fill's write without its late kill, and the kill (a store to the
+    // response's dword, or a coherent cut or DMA invalidation of its line),
+    // for the RAM write enables, the valid bits and the deferred store's
+    // verdict, which apply the kill late. i_fill_write && !i_fill_kill
+    // equals i_fill_valid.
     input logic                              i_fill_write,
     input logic                              i_fill_kill,
     input logic [                  XLEN-1:0] i_fill_addr,
@@ -252,21 +253,31 @@ module lq_l0_cache #(
     // empty; an AMO invalidation, or a fill of the store's own dword, leaves
     // it unknown (clear); another dword's fill replaces it; the previous
     // store's update leaves its own dword and a clear leaves none.
+    // The LQ drives i_fill_valid with i_fill_write && !i_fill_kill.
+    // Compute both outcomes in parallel so the late response comparison
+    // only selects which verdict to register.
     wire st_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
     wire st_full = &i_store_strb;
     wire st_partial = (|i_store_strb) && !st_full;
-    wire fill_now = i_fill_valid && !s_update;
+    wire fill_now = i_fill_write && !s_update;
     wire line_same = i_invalidate_line_valid && (line_index == inv_index[IndexWidth-1:2]);
     wire inv2_same = i_invalidate2_valid && (inv2_index == inv_index);
     wire fill_same = fill_now && (fill_index == inv_index);
     wire fill_same_dword = fill_same && (fill_tag == inv_tag);
     wire update_same = s_update && (s_index == inv_index);
     wire clear_same = s_clear && (s_index == inv_index);
-    wire unknown = inv2_same || fill_same_dword;
-    wire hit = !line_same && !unknown && !fill_same &&
+    wire hit_nofill = !line_same && !inv2_same &&
         (update_same ? (s_tag == inv_tag) : (!clear_same && valid[inv_index] && inv_tag_match));
-    wire update_d = st_launch && !line_same && !inv2_same && (st_full || (st_partial && hit));
-    wire clear_d = st_launch && !update_d && (unknown || hit);
+    wire hit_fill = hit_nofill && !fill_same;
+    (* keep = "true" *) logic update_nofill, update_fill, clear_nofill, clear_fill;
+    assign update_nofill = st_launch && !line_same && !inv2_same &&
+        (st_full || (st_partial && hit_nofill));
+    assign update_fill = st_launch && !line_same && !inv2_same &&
+        (st_full || (st_partial && hit_fill));
+    assign clear_nofill = st_launch && !update_nofill && (inv2_same || hit_nofill);
+    assign clear_fill = st_launch && !update_fill && (inv2_same || fill_same_dword || hit_fill);
+    wire update_d = i_fill_kill ? update_nofill : update_fill;
+    wire clear_d = i_fill_kill ? clear_nofill : clear_fill;
     logic update_q, clear_q;
     logic [IndexWidth-1:0] index_q;
     logic [TagWidth-1:0] tag_q;
@@ -341,8 +352,8 @@ module lq_l0_cache #(
       (STORE_DEFER && s_update && (s_index[IndexWidth-1:2] == query_line_index));
   wire ram_write = store_update || i_fill_valid;
   // The data and tag RAMs take the write through i_fill_write and the kill,
-  // which enters each write enable's last gate; the valid bits and
-  // invalidation checks keep i_fill_valid.
+  // which enters each write enable's last gate. coherent_l0_flags uses
+  // both per eight-entry group. Invalidation checks use i_fill_valid.
   wire fill_ram_write = i_fill_write && !i_fill_kill;
   wire ram_write_en = store_update || fill_ram_write;
   wire [IndexWidth-1:0] ram_index = store_update ? s_index : fill_index;
