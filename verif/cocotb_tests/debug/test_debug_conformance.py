@@ -44,7 +44,6 @@ from cocotb_tests.debug.jtag_dtm import (
     DMCONTROL_RESUMEREQ,
     DMI_OP_READ,
     DMI_OP_WRITE,
-    DMI_STATUS_BUSY,
     DMI_STATUS_OK,
     DMSTATUS_ALLHALTED,
     DMSTATUS_ALLHAVERESET,
@@ -70,17 +69,6 @@ BOOT_ADDR = 0x1000
 READ_X5 = 0x0032_1005
 POSTEXEC_ONLY = 0x0004_0000
 DM_PROGBUF7 = DM_PROGBUF0 + 7
-
-
-class KnownMismatchError(AssertionError):
-    """Only the reproduced result satisfies a test's expect_error marker."""
-
-
-def _check(field: str, actual: int, expected: int, *, known: int) -> None:
-    message = f"{field}={actual:#x}, expected {expected:#x}"
-    if actual == known:
-        raise KnownMismatchError(message)
-    assert actual == expected, message
 
 
 async def _start_dtm(dut: Any, *, hold_reset: bool = False) -> Dtm:
@@ -121,7 +109,7 @@ async def _start(dut: Any, *, halt: bool = True) -> DebugModule:
     return dm
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l1_halt_overrides_resume(dut: Any) -> None:
     """L1 (§3.12.2) ignores resumereq when haltreq is also set."""
     dm = await _start(dut)
@@ -139,10 +127,10 @@ async def test_l1_halt_overrides_resume(dut: Any) -> None:
         f"L1 dmstatus={before:#010x} dmcontrol<={control:#010x} "
         f"dmstatus={status:#010x} resumeack={(status & ack) >> 16:#04b}"
     )
-    _check("L1 resumeack", (status & ack) >> 16, 0, known=0b11)
+    assert (status & ack) >> 16 == 0
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l2_narrow_read_preserves_data1(dut: Any) -> None:
     """L2 (§3.6 Table 3.1 and §3.6.1.1) limits a 32-bit read to data0."""
     dm = await _start(dut)
@@ -159,7 +147,7 @@ async def test_l2_narrow_read_preserves_data1(dut: Any) -> None:
         f"data0={lo:#010x} data1={hi:#010x}"
     )
     assert lo == 0x5566_7788
-    _check("L2 data1", hi, 0xDEAD_BEEF, known=0x1122_3344)
+    assert hi == 0xDEAD_BEEF
 
 
 async def _start_countdown(dm: DebugModule) -> None:
@@ -203,37 +191,37 @@ async def test_countdown_controls(dut: Any) -> None:
     assert await _finish_countdown(dm) == CMDERR_BUSY
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l3_abstractcs_write_while_busy(dut: Any) -> None:
     """L3 (§3.12.6) reports a busy error even for a write of zero."""
     dm = await _start(dut)
     await _start_countdown(dm)
     await dm.dtm.write(DM_ABSTRACTCS, 0)
     cocotb.log.info("L3 abstractcs<=0")
-    _check("L3 cmderr", await _finish_countdown(dm), CMDERR_BUSY, known=CMDERR_NONE)
+    assert await _finish_countdown(dm) == CMDERR_BUSY
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l4_progbuf_read_while_busy(dut: Any) -> None:
     """L4 (§§3.12.6, 3.12.12) reports a busy error on program buffer reads."""
     dm = await _start(dut)
     await _start_countdown(dm)
     word = await dm.dtm.read(DM_PROGBUF0)
     cocotb.log.info(f"L4 progbuf0={word:#010x}")
-    _check("L4 cmderr", await _finish_countdown(dm), CMDERR_BUSY, known=CMDERR_NONE)
+    assert await _finish_countdown(dm) == CMDERR_BUSY
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l5_command_reads_zero(dut: Any) -> None:
     """L5 (§3.12.7 and Table 1.2) reads both write-only fields as zero."""
     dm = await _start(dut)
     err = await dm.command(READ_X5)
     value = await dm.dtm.read(DM_COMMAND)
     cocotb.log.info(f"L5 command<={READ_X5:#010x} cmderr={err} command={value:#010x}")
-    _check("L5 command", value, 0, known=READ_X5)
+    assert value == 0
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l6_unsupported_option_while_running(dut: Any) -> None:
     """L6 (§§3.6, 3.12.6) reports an unsupported option in either hart state."""
     dm = await _start(dut, halt=False)
@@ -252,10 +240,10 @@ async def test_l6_unsupported_option_while_running(dut: Any) -> None:
         f"L6 dmstatus={status:#010x} command<={postincrement:#010x} "
         f"running cmderr={running} plain running={plain} postincrement halted={halted}"
     )
-    _check("L6 cmderr", running, CMDERR_NOT_SUPPORTED, known=CMDERR_HALT_RESUME)
+    assert running == CMDERR_NOT_SUPPORTED
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l7_dmihardreset_forgets_request(dut: Any) -> None:
     """L7 (§6.1.4) frees the DTM before the outstanding response arrives."""
     dtm = await _start_dtm(dut, hold_reset=True)
@@ -286,11 +274,11 @@ async def test_l7_dmihardreset_forgets_request(dut: Any) -> None:
     active = await dtm.read(DM_DMCONTROL)
     cocotb.log.info(f"L7 rst=0 dmcontrol={control:#x} dmcontrol<=1 read={active:#x}")
     assert active == DMCONTROL_DMACTIVE and dtm.busy_retries == 0
-    assert control == (DMCONTROL_DMACTIVE if status == DMI_STATUS_OK else 0)
-    _check("L7 DMI capture", status, DMI_STATUS_OK, known=DMI_STATUS_BUSY)
+    assert control == DMCONTROL_DMACTIVE
+    assert status == DMI_STATUS_OK
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l9_inactive_dmstatus(dut: Any) -> None:
     """L9 (§§3.12.1, 3.12.2) retains version and authenticated with dmactive low."""
     dm = await _start(dut, halt=False)
@@ -308,10 +296,10 @@ async def test_l9_inactive_dmstatus(dut: Any) -> None:
     fields = DMSTATUS_AUTHENTICATED | 0xF
     expected = DMSTATUS_AUTHENTICATED | 2
     assert active & fields == expected
-    _check("L9 authenticated/version", inactive & fields, expected, known=0)
+    assert inactive & fields == expected
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l10_idcode_manufacturer(dut: Any) -> None:
     """L10 (§6.1.3) requires a JEP106 manufacturer ID on the generic TAP."""
     dtm = await _start_dtm(dut)
@@ -325,8 +313,6 @@ async def test_l10_idcode_manufacturer(dut: Any) -> None:
     )
     assert idcode & 1
     assert idcode == await dtm.idcode()
-    if idcode == 0x1F05_7001:
-        raise KnownMismatchError("L10 IDCODE 0x1f057001 has JEP106 identity 0")
     assert 1 <= identity <= 126, f"invalid JEP106 identity {identity}"
 
 
@@ -356,7 +342,7 @@ async def _store_ebreak(dm: DebugModule, initial: int) -> int:
     return word
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_l11_progbuf_store_readback(dut: Any) -> None:
     """L11 (§§3.7, 3.12.12) exposes the executable program buffer over DMI."""
     dm = await _start(dut)
@@ -385,12 +371,10 @@ async def test_l11_progbuf_store_readback(dut: Any) -> None:
     )
     assert x8 == 0x42 and control == 0x43
     readbacks = (nop_readback, addi_readback, after_jump)
-    if readbacks == (INSN_NOP, increment, increment):
-        raise KnownMismatchError("L11 DMI retained both original progbuf7 words")
     assert readbacks == (INSN_EBREAK,) * 3
 
 
-@cocotb.test(expect_error=KnownMismatchError)
+@cocotb.test()
 async def test_halt_out_of_reset_dpc(dut: Any) -> None:
     """Reset (§§3.2, 4.5, 4.8.2) must halt before executing at BOOT_ADDR."""
     dm = await _start(dut)
@@ -417,4 +401,4 @@ async def test_halt_out_of_reset_dpc(dut: Any) -> None:
         f"dmstatus={status:#010x} dcsr.cause={cause} dpc={dpc:#x}"
     )
     assert cause == DCSR_CAUSE_HALTREQ
-    _check("reset dpc", dpc, BOOT_ADDR, known=0)
+    assert dpc == BOOT_ADDR

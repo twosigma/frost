@@ -1818,7 +1818,7 @@ module frost_rvfi_platform #(
     assign o_jtag_tdo = 1'b0;
   end
 
-  logic dmi_req_valid, dmi_resp_valid;
+  logic dmi_req_valid, dmi_resp_valid, dmi_cancel;
   logic [1:0] dmi_req_op, dmi_resp_op;
   logic [6:0] dmi_req_addr;
   logic [31:0] dmi_req_data, dmi_resp_data;
@@ -1837,6 +1837,7 @@ module frost_rvfi_platform #(
       .o_tdo_dmi(dtm_tdo_dmi),
       .i_clk(i_clk),
       .o_dmi_req_valid(dmi_req_valid),
+      .o_dmi_cancel(dmi_cancel),
       .o_dmi_req_op(dmi_req_op),
       .o_dmi_req_addr(dmi_req_addr),
       .o_dmi_req_data(dmi_req_data),
@@ -1905,6 +1906,7 @@ module frost_rvfi_platform #(
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_dmi_req_valid(dmi_req_valid),
+      .i_dmi_cancel(dmi_cancel),
       .i_dmi_req_op(dmi_req_op),
       .i_dmi_req_addr(dmi_req_addr),
       .i_dmi_req_data(dmi_req_data),
@@ -1923,6 +1925,10 @@ module frost_rvfi_platform #(
       .i_go_taken(dbg_go_taken),
       .i_core_in_reset(rst_core),
       .o_ndmreset(dbg_ndmreset),
+      .i_store_valid(dbg_debug_mode && dbg_bram_store),
+      .i_store_addr(dbg_bram_store_addr[31:3]),
+      .i_store_data(data_memory_write_data),
+      .i_store_strb(dbg_bram_store_strb),
       .o_slice_req_valid(dm_slice_req_valid),
       .o_slice_word_addr(dm_slice_word_addr),
       .o_slice_data(dm_slice_data),
@@ -2329,6 +2335,21 @@ module frost_rvfi_platform #(
   end
   assign unc_resp_ok = unc_resp_valid && (unc_resp_status == 2'b00);
 
+  // Keep packed DMA port arrays at module scope so Yosys read_verilog
+  // resolves the width of each port select in the cached-tier generate.
+  localparam int unsigned DmaPorts = 3;
+  localparam int unsigned DmaAxiAddrBits = 64;
+  localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
+  localparam int unsigned DmaUpIdBits = 3;
+  logic [DmaPorts-1:0][DmaUpIdBits-1:0] up_awid, up_bid, up_arid, up_rid;
+  logic [DmaPorts-1:0][DmaAxiAddrBits-1:0] up_awaddr, up_araddr;
+  logic [DmaPorts-1:0][7:0] up_awlen, up_arlen;
+  logic [DmaPorts-1:0][2:0] up_awsize, up_arsize, up_awprot, up_arprot;
+  logic [DmaPorts-1:0][1:0] up_awburst, up_arburst, up_bresp, up_rresp;
+  logic [DmaPorts-1:0][3:0] up_awcache, up_arcache, up_awqos, up_arqos;
+  logic [DmaPorts-1:0][DmaAxiDataBits-1:0] up_wdata, up_rdata;
+  logic [DmaPorts-1:0][DmaAxiDataBits/8-1:0] up_wstrb;
+
   // Cached requests pass through the hierarchy and AXI bridge. The
   // behavioral DDR model initializes from sw_ddr.mem and retains data across
   // CPU resets. Hardware exports AXI to the board's DDR controller.
@@ -2337,10 +2358,6 @@ module frost_rvfi_platform #(
     // shared home through dma_bridge. The ingress bridge zero-extends its
     // line transaction IDs.
     localparam int unsigned AliasPort = 2;
-    localparam int unsigned DmaPorts = 3;
-    localparam int unsigned DmaAxiAddrBits = 64;
-    localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
-    localparam int unsigned DmaUpIdBits = 3;
     localparam int unsigned DmaDownIdBits = DmaUpIdBits + $clog2(DmaPorts);
     localparam int unsigned DmaLineIdBits = 3;
     logic dma_req_valid, dma_req_ready, dma_req_write;
@@ -2362,14 +2379,6 @@ module frost_rvfi_platform #(
     logic [DmaPorts-1:0] up_awvalid, up_awready, up_awlock, up_wvalid, up_wready, up_wlast;
     logic [DmaPorts-1:0] up_bvalid, up_bready, up_arvalid, up_arready, up_arlock;
     logic [DmaPorts-1:0] up_rvalid, up_rready, up_rlast;
-    logic [DmaPorts-1:0][DmaUpIdBits-1:0] up_awid, up_bid, up_arid, up_rid;
-    logic [DmaPorts-1:0][DmaAxiAddrBits-1:0] up_awaddr, up_araddr;
-    logic [DmaPorts-1:0][7:0] up_awlen, up_arlen;
-    logic [DmaPorts-1:0][2:0] up_awsize, up_arsize, up_awprot, up_arprot;
-    logic [DmaPorts-1:0][1:0] up_awburst, up_arburst, up_bresp, up_rresp;
-    logic [DmaPorts-1:0][3:0] up_awcache, up_arcache, up_awqos, up_arqos;
-    logic [DmaPorts-1:0][DmaAxiDataBits-1:0] up_wdata, up_rdata;
-    logic [DmaPorts-1:0][DmaAxiDataBits/8-1:0] up_wstrb;
     logic dn_awvalid, dn_awready, dn_awlock, dn_wvalid, dn_wready, dn_wlast;
     logic dn_bvalid, dn_bready, dn_arvalid, dn_arready, dn_arlock, dn_rvalid, dn_rready, dn_rlast;
     logic [DmaDownIdBits-1:0] dn_awid, dn_bid, dn_arid, dn_rid;

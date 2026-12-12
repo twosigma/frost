@@ -6240,7 +6240,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
         description=(
-            "Debug transport requests, sticky status, and reset during a request"
+            "Debug transport requests, sticky status, hard reset and replacement requests"
         ),
     ),
     "debug_fetch_barrier": CocotbRunConfig(
@@ -6252,7 +6252,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_module": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
-        description=("DMI reset, registered GO, slice stalls and dirty-word priority"),
+        description=(
+            "DMI reset and cancellation, registered GO, busy errors, "
+            "slice stalls, dirty-word priority and program-buffer store lanes"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "debug_conformance": CocotbRunConfig(

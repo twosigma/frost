@@ -5724,7 +5724,8 @@ module cpu_ooo #(
       resume_commit_2_q       <= 1'b0;
       resume_commit_q         <= 1'b0;
       resume_wfi_q            <= 1'b0;
-      interrupt_resume_prev_q <= '0;
+      // A halt out of reset saves the first fetch PC before any retirement.
+      interrupt_resume_prev_q <= i_boot_addr;
     end else begin
       resume_take_q           <= trap_or_xret_taken;
       resume_commit_2_q       <= rob_commit_2_valid_raw;
@@ -5772,7 +5773,7 @@ module cpu_ooo #(
   // Reference resume-PC register with the same update priority.
   logic [XLEN-1:0] resume_pc_reference_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) resume_pc_reference_q <= '0;
+    if (i_rst) resume_pc_reference_q <= i_boot_addr;
     else if (trap_or_xret_taken)
       resume_pc_reference_q <= trap_taken ? trap_entry_target :
                                mret_start_is_dret ? csr_dpc :

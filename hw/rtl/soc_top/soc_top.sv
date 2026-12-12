@@ -1065,7 +1065,7 @@ module soc_top #(
     assign o_jtag_tdo = 1'b0;
   end
 
-  logic dmi_req_valid, dmi_resp_valid;
+  logic dmi_req_valid, dmi_resp_valid, dmi_cancel;
   logic [1:0] dmi_req_op, dmi_resp_op;
   logic [6:0] dmi_req_addr;
   logic [31:0] dmi_req_data, dmi_resp_data;
@@ -1084,6 +1084,7 @@ module soc_top #(
       .o_tdo_dmi(dtm_tdo_dmi),
       .i_clk(core_clk),
       .o_dmi_req_valid(dmi_req_valid),
+      .o_dmi_cancel(dmi_cancel),
       .o_dmi_req_op(dmi_req_op),
       .o_dmi_req_addr(dmi_req_addr),
       .o_dmi_req_data(dmi_req_data),
@@ -1149,6 +1150,12 @@ module soc_top #(
   logic dm_soc_valid;
   logic [MemByteAddrWidth-1:2] dm_soc_addr;
   logic [31:0] dm_soc_data;
+  // Snoop only actual Debug-Mode BRAM writes. Send the whole beat so
+  // strobes can update either or both program-buffer words in the DM.
+  logic dm_store_idle, dm_store_valid;
+  logic [31:3] dm_store_addr;
+  logic [63:0] dm_store_data;
+  logic [ 7:0] dm_store_strb;
   if (ASYNC_CPU_CLOCK) begin : gen_debug_slice_cdc
     logic waiting_q, request_valid;
     logic [MemByteAddrWidth+29:0] request_data;
@@ -1174,7 +1181,34 @@ module soc_top #(
     end
     assign dm_soc_valid = request_valid && !waiting_q;
     assign {dm_soc_addr, dm_soc_data} = request_data;
+    // The local bus waits for this acknowledgement alongside the
+    // instruction mirror. Only one debug store can be in flight.
+    cdc_mailbox #(
+        .WIDTH(29 + 64 + 8)
+    ) stores (
+        .i_src_clk  (i_clk),
+        .i_src_rst  (debug_soc_rst),
+        .i_src_data ({dbg_bram_store_addr[31:3], data_memory_write_data, dbg_bram_store_strb}),
+        .i_src_valid(store_debug_mode && dbg_bram_store),
+        .o_src_ready(),
+        .o_src_idle (dm_store_idle),
+        .i_dst_clk  (core_clk),
+        .i_dst_rst  (debug_cpu_rst),
+        .o_dst_data ({dm_store_addr, dm_store_data, dm_store_strb}),
+        .o_dst_valid(dm_store_valid),
+        .i_dst_ready(1'b1)
+    );
   end else begin : gen_debug_slice_direct
+    // Break the path from local arbitration to the program-buffer flops.
+    // The store reaches the DM before its response can drain at the hart.
+    assign dm_store_idle = 1'b1;
+    always_ff @(posedge i_clk) begin
+      if (debug_soc_rst) dm_store_valid <= 1'b0;
+      else dm_store_valid <= store_debug_mode && dbg_bram_store;
+      dm_store_addr <= dbg_bram_store_addr[31:3];
+      dm_store_data <= data_memory_write_data;
+      dm_store_strb <= dbg_bram_store_strb;
+    end
     assign dm_request_ready = slice_req_ready && !mirror_now_valid;
     assign dm_all_done = slice_all_done;
     assign dm_soc_valid = dm_slice_req_valid;
@@ -1209,6 +1243,7 @@ module soc_top #(
       .i_clk(core_clk),
       .i_rst(debug_cpu_rst),
       .i_dmi_req_valid(dmi_req_valid),
+      .i_dmi_cancel(dmi_cancel),
       .i_dmi_req_op(dmi_req_op),
       .i_dmi_req_addr(dmi_req_addr),
       .i_dmi_req_data(dmi_req_data),
@@ -1229,6 +1264,10 @@ module soc_top #(
       .i_core_in_reset(ASYNC_CPU_CLOCK ? o_cpu_rst : rst_core),
       .i_hart_fatal_stop(i_dbg_fatal_stop),
       .o_ndmreset(dbg_ndmreset),
+      .i_store_valid(dm_store_valid),
+      .i_store_addr(dm_store_addr),
+      .i_store_data(dm_store_data),
+      .i_store_strb(dm_store_strb),
       .o_slice_req_valid(dm_slice_req_valid),
       .o_slice_word_addr(dm_slice_word_addr),
       .o_slice_data(dm_slice_data),
@@ -1366,9 +1405,10 @@ module soc_top #(
   logic local_req_write, local_req_error;
   // debug_soc_rst drops the mirror's slice writes, so a store stops waiting for them.
   wire debug_store_room = !ASYNC_CPU_CLOCK || !store_debug_mode || debug_soc_rst ||
-      (slice_req_ready && !mirror_hold_valid_q);
+      (slice_req_ready && !mirror_hold_valid_q && dm_store_idle);
   wire debug_store_done = !ASYNC_CPU_CLOCK || !local_debug_q || !local_write ||
-      debug_soc_rst || local_mirror_aborted_q || (slice_all_done && !mirror_hold_valid_q);
+      debug_soc_rst || local_mirror_aborted_q ||
+      (slice_all_done && !mirror_hold_valid_q && dm_store_idle);
   logic [riscv_pkg::PhysAddrBits-1:0] local_req_addr;
   logic [2:0] local_req_size, local_req_prot;
   logic [63:0] local_req_wdata;

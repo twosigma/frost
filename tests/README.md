@@ -920,12 +920,18 @@ early recovery.
 withdrawal, acknowledgement without replay, and reset in each request phase.
 Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
-`debug_module` checks DMI replies and registered command/resume GO requests,
-including waiting for slice completion, stable targets, acknowledgement, reset and
-module deactivation. It also drives the hart's fatal-stop input: the unavailable
+`dtm_core` checks sticky status and hard reset with outstanding requests,
+including a coincident reply and a replacement queued while the core is held.
+`debug_module` checks DMI replies, cancellation of a pending write, byte
+enables across program-buffer words, attempts to clear errors while busy,
+halt priority with a prior resume acknowledgement and a full-width `ddata`
+write following a narrow read. The registered GO tests check slice completion,
+stable targets, acknowledgement, reset and module deactivation. The bench
+also drives the hart's fatal-stop input and checks the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
-acknowledge, and a `resumereq` that clears the acknowledge and starts nothing.
+acknowledgement, and a lone `resumereq` that clears the acknowledgement
+and starts nothing.
 `debug_conformance` checks RISC-V External Debug 0.13.2 over JTAG on
 `platform_top` with a BRAM program at `BOOT_ADDR=0x1000`. It checks the
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
@@ -934,10 +940,7 @@ Hart checks cover halt priority, narrow register reads, busy accesses to
 `abstractcs` and the program buffer, `command` readback, unsupported options
 on a running hart, and `dpc` on a halt out of reset. After the hart stores
 to `progbuf7`, the test compares DMI readback with what the hart loads and
-executes. Each known mismatch has an `expect_error=KnownMismatchError`
-marker. Remove that marker when fixing the case. An unexpected value,
-a setup failure or a newly conforming result fails
-the marked test. A separate control checks the countdown with and without
+executes. A separate control checks the countdown with and without
 a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads and writes.
 The transport reset test logs its raw scan results directly.
 `debug_fatal_stop` and `debug_fatal_stop_with_engine` run `memerr_test` through
