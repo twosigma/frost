@@ -437,6 +437,7 @@ can be debugged and where each one first stops.
 | `print_clock_speed/` | Prints the `FPGA_CPU_CLK_FREQ` it was built with |
 | `probe_zero_twin/` | Sweeps loads to the upper sector of a `cbo.zero` block while the L1D store buffer holds its pending twin record |
 | `ptw_bus_fault_test/` | Injects a DDR read error on level-1 and level-0 page tables and checks exact fault cause, VA, and recovery after repair |
+| `bus_error_test/` | Uses simulated DDR read errors to check fetch, misaligned and vector page walks, plus L2 prefetch error counters and a subsequent demand fault |
 | `ptw_coherence_test/` | Sv39 walks must see page tables still dirty in the L1D, without `sfence.vma` |
 | `ptw_recovery_test/` | Taken branches and `sfence.vma` discarding speculative page-table walks across varied resolution cycles |
 | `raytrace/` | Ray tracer in 64-bit fixed-point arithmetic, the demonstration image's first program (a sunset scene with a glossy red and a glossy blue sphere, in `scene_sunset.inc`, 8 bits a color channel): streams a coarse pass and then each pixel row to the UART and checks the frame's CRC-32 against the value `host_reference.c` computes on the host; `RAYTRACE_SIZE=small` (24x12, the default) or `full` (76x44) |
