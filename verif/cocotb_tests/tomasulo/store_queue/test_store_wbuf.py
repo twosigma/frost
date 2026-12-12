@@ -377,7 +377,7 @@ async def run_stream(
 
 @cocotb.test()
 async def test_byte_reuse_window(dut: Any) -> None:
-    """Allow an extra idle cycle only after a sector's worth of byte stores."""
+    """Only repeated bytes within a sector and fence interval get an extra cycle."""
     Clock(dut.i_clk, 10, unit="ns").start()
     await reset(dut)
     dut.i_l1d_store_ready.value = 1
@@ -404,8 +404,12 @@ async def test_byte_reuse_window(dut: Any) -> None:
         dut.i_write_done.value = 0
         assert int(dut.o_empty.value)
 
-    for i in range(32):
-        await isolated_store(BASE + i, 0, 5)
+    await isolated_store(BASE, 0, 5)
+    await isolated_store(BASE + 8, 0, 5)
+    await isolated_store(BASE, 0, 6)
+    for i in range(1, 32):
+        if i != 8:
+            await isolated_store(BASE + i, 0, 5)
     await isolated_store(BASE, 0, 6)
     await isolated_store(BASE + 31, 0, 6)
     await isolated_store(BASE + 4096, 0, 5)

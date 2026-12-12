@@ -44,7 +44,7 @@
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
     // The youngest entry stays open for GATHER idle cycles, plus one for
-    // sustained byte reuse, or until a younger entry arrives.
+    // a repeated byte address, or until a younger entry arrives.
     parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,
@@ -236,26 +236,24 @@ module store_wbuf #(
   logic [7:0] dr_strb_q;
   logic dr_zero_q, dr_more_q, dr_buffered_q, nsame_q;
 
-  // Between fences, more byte writes than bytes in one sector guarantee reuse. Allow
-  // another idle cycle for the next store in this read/modify/write
-  // stream. Age and demand still override gathering on the same edge.
+  // Give a repeated byte write one extra cycle to merge with the next.
+  // A streaming copy touches each byte once, so it keeps the usual
+  // window. Age and demand still override gathering on the same edge.
   logic [SecW-1:0] byte_sector_q;
-  logic [5:0] byte_run_q;
+  logic [31:0] seen_q;
   logic extend_gather_q;
   wire byte_write = i_sq_write_size == riscv_pkg::MEM_SIZE_BYTE && !i_sq_write_zero;
   wire same_sector = byte_sector_q == i_sq_write_addr[XLEN-1:5];
+  wire [31:0] byte_bit = 32'd1 << i_sq_write_addr[4:0];
   always_ff @(posedge i_clk) begin
     if (absorb) byte_sector_q <= i_sq_write_addr[XLEN-1:5];
     if (!i_rst_n || i_fence) begin
-      byte_run_q <= '0;
+      seen_q <= '0;
       extend_gather_q <= 1'b0;
     end else begin
-      extend_gather_q <= absorb && byte_write && same_sector && byte_run_q[5];
-      if (pass || (absorb && !byte_write)) byte_run_q <= '0;
-      else if (absorb) begin
-        if (!same_sector || byte_run_q == '0) byte_run_q <= 6'd1;
-        else if (!byte_run_q[5]) byte_run_q <= byte_run_q + 1'b1;
-      end
+      extend_gather_q <= absorb && byte_write && same_sector && seen_q[i_sq_write_addr[4:0]];
+      if (pass || (absorb && !byte_write)) seen_q <= '0;
+      else if (absorb) seen_q <= same_sector ? seen_q | byte_bit : byte_bit;
     end
   end
 
