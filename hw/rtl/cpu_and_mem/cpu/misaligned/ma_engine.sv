@@ -271,17 +271,18 @@ module ma_engine #(
   logic store_write_failed;
   assign store_write_failed = in_memory_phase && store_q && i_lc_resp_valid && i_lc_resp_error;
 
+  // Record a failed write even when a hart stop arrives on the same edge.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) fatal_error_q <= 1'b0;
+    else if (store_write_failed) fatal_error_q <= 1'b1;
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state_q <= S_IDLE;
-      fatal_error_q <= 1'b0;
-    end else if (i_fatal_stop) begin
+    end else if (i_fatal_stop || store_write_failed) begin
+      // No further request is issued. S_FATAL absorbs outstanding responses.
       state_q <= S_FATAL;
-    end else if (store_write_failed) begin
-      // A failed write is terminal at once: no further request is issued,
-      // and responses still outstanding are absorbed in S_FATAL.
-      state_q <= S_FATAL;
-      fatal_error_q <= 1'b1;
     end else begin
       unique case (state_q)
         S_IDLE: if (i_start) state_q <= S_ORDER;
@@ -474,6 +475,8 @@ module ma_engine #(
     if (f_past_valid) begin
       p_lc_req_state : assert (lc_req_q == ((state_q == S_ISSUE_LO) || (state_q == S_ISSUE_HI)));
       p_lc_hi_state : assert (lc_hi_q == (state_q == S_ISSUE_HI));
+      p_fatal_error_exact :
+      assert (o_fatal_error == $past(!i_rst && (o_fatal_error || store_write_failed)));
     end
   end
 

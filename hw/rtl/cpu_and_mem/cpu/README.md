@@ -897,16 +897,13 @@ one and waits for both responses. A load response error gives a load access
 fault whose trap value is the first byte of the lowest failed part: the
 original virtual address when the lower part failed, otherwise the upper
 part's first byte. A store response error and a hart stop are terminal at
-once, with no further request. A hart stop also makes an idle engine busy
-until reset. The registered dispatch hold samples the stop on the same edge
+once, with no further request. A failed write sets `o_fatal_error` until
+reset even if the hart stops on the same edge. A hart stop alone leaves
+the flag clear and makes even an idle engine busy until reset.
+The registered dispatch hold samples the stop on the same edge
 as the engine, so neither dispatch slot allocates in that terminal state.
 `hw/rtl/lib/line_align.sv` moves the access between register order and the two
 sectors.
-
-The `ma_engine` test `test_hart_stop_masks_upper_write_error` records a
-known exception to local error reporting. If the hart stops on the same
-edge as a failed upper write response, the engine stays terminal but its
-`o_fatal_error` flag remains clear.
 
 A fatal stop holds dispatch, issue, commit, the front end, interrupt entry,
 and debug halt in every configuration, with or without the misaligned-access

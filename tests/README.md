@@ -67,8 +67,13 @@ fixing the defect. The 4,096-cycle windows are test bounds.
 | `axil_reg_bridge` | `continuous_writes_starve_read` | With BREADY and RREADY high, AW/W/B each reach 1,024 and AR stays at zero through cycle 4,096. After writes stop, AR fires on 4,098 and R on 4,100. |
 | `nic_dma_front` | `test_periodic_stalls_starve_dma` | After eight RX grants, TX at age 8 sees two stalls and RX wins the ready cycle. TX misses 1,368 grants in 4,096 cycles. The reverse case holds RX through 1,365 grants. Each fires at +4,097 on constant ready and gets one reply. |
 | `nic_mac_cdc` | `test_stale_reset_ack_on_clock_return` | Reset with TX or RX stopped reuses generation 1. When its clock first rises 100 ps after the core samples clock-OK, the request drops after one MAC edge. READY stays low through core edge 80. Moving the edge 200 ps earlier restores progress. |
-| `ma_engine` | `test_hart_stop_masks_upper_write_error` | Split SD returns ID 0 OK, ID 1 error. Stop on ID 1 leaves busy high and fatal low. Stop one cycle later or no stop latches fatal. |
 | `cpu_debug_slice_cross_page` | `cross_page_debug_byte_widens` | With debug base `0x17fe0` and Normal caching on, byte `0x17fff` stays narrow. Byte `0x18003` issues at `0x18000` with size 3 and cache `1110`. The default slice ends at `0x17fff`. With caching off both reads stay narrow. |
+
+## CPU error and debug access regressions
+
+`ma_engine` checks a split SD with a successful lower write and a failed
+upper write. The engine stays busy and reports the error until reset, whether
+the hart stops on the failed response, stops one cycle later or keeps running.
 
 ## Fast checks
 

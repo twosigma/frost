@@ -2786,8 +2786,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ma_engine.sby",
-        "Misaligned-access engine: unbounded equality of request controls and issue-state "
-        "decodes from reset. Bounded checks cover translation before requests, lower sector "
+        "Unbounded checks of misaligned-access request controls against issue-state "
+        "decodes and of sticky write error reporting through hart stops. "
+        "Bounded checks cover translation before requests, lower sector "
         "first, unique request identities, completion, faults, write-back and terminal stops",
         tasks=("bmc", "cover", "prove"),
     ),
