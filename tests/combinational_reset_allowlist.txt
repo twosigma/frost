@@ -6,7 +6,6 @@ hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_load
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_read_pulse
 hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv: if (i_pipeline_ctrl.reset)
 hw/rtl/cpu_and_mem/debug/debug_module.sv: dm_rst
-hw/rtl/cpu_and_mem/debug/debug_module.sv: dmi_req_valid
 hw/rtl/cpu_and_mem/debug/debug_slice_writer.sv: o_req_ready
 hw/rtl/cpu_and_mem/fetch_provider.sv: grp_install[p][g]
 hw/rtl/cpu_and_mem/imem_predecode.sv: port_a_write_even

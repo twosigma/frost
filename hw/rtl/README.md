@@ -101,7 +101,7 @@ entry.
 | Region | Address | Size | Contents |
 |--------|---------|------|----------|
 | ROM | `0x0000_0000` | 95 KiB | Code and read-only data (low BRAM) |
-| DEBUG | `0x0001_7C00` | 1 KiB | Debug-module execution slice (see [Debug](#debug)); reserved by every linker script that uses low BRAM and written only by the debug module |
+| DEBUG | `0x0001_7C00` | 1 KiB | Debug-module execution slice (see [Debug](#debug)); reserved by every linker script that uses low BRAM. The hart can also write the program buffer in Debug Mode |
 | RAM | `0x0001_8000` | 160 KiB | Data, BSS, and stack (low BRAM) |
 | MMIO | `0x4000_0000` | 196 KiB | Device registers (table below) |
 | APLIC | `0x4400_0000` | 4 MiB | AIA direct and MSI delivery, M and S domains of 32 KiB each |
@@ -361,15 +361,30 @@ The debug module in `cpu_and_mem/debug/` implements the RISC-V Debug Spec
 0.13.2: a debugger can halt, inspect, patch, single-step, and resume the hart
 over JTAG. In simulation and the portable synthesis targets, the transport is
 a generic TAP with a five-bit IR on `frost`'s `i_jtag_*` pins
-(`DEBUG_JTAG_TAP=1`). Board builds drive it instead from two BSCANE2 USER
-chains on the FPGA's own TAP (`boards/`, with the OpenOCD configuration in
-`fpga/debug/`).
+(`DEBUG_JTAG_TAP=1`). Its default IDCODE is `0x1F057093` with the Xilinx
+JEP106 manufacturer field (bank 0, identity `0x49`). Set `jtag_tap.IDCODE`
+to the implementing manufacturer's part ID for other targets. On Xilinx
+FPGAs the transport uses two BSCANE2 USER chains on the FPGA's own TAP.
+See the OpenOCD configurations in `fpga/debug/`.
 
 Halt and single-step requests use the trap machinery, which drains stores and
 protects atomic operations and device reads. Debug Mode saves `dpc` and
 `dcsr`, masks interrupts, and runs the module's commands from the reserved
-low-BRAM debug slice. The module supports abstract GPR access and an 8-word
-program buffer. Debugger memory accesses run through that buffer; there is no
+low-BRAM debug slice. If a write sets both `haltreq` and `resumereq`, the
+module ignores the resume request and leaves the resume acknowledgement
+alone. A halt requested across reset release saves the boot address in `dpc`.
+
+The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
+that preserve `data1`, and an eight-word program buffer. The write-only
+`command` register reads as zero. The module retains the last command for
+autoexec. Unsupported commands and options report `cmderr` 2 even on a
+running hart. A supported command needs a halted, parked hart.
+
+While a command runs, writes to `abstractcs`, `abstractauto` or `command`,
+and reads or writes of data or program-buffer words set `cmderr` to 1 if
+it was clear. These writes have no other effect. Poll `abstractcs.busy`
+until clear before clearing error bits by writing ones.
+Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
 The Debug Module registers GO and its target after the instruction slice is
@@ -382,24 +397,32 @@ The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
 `dmactive`, a pending halt request, and the program buffer do not survive it.
 Debug Spec 0.13.2 (section 3.2) resets the module only at power-up and while
-`dmactive` is 0; FROST treats these resets as power-up. `ndmreset` and SYSRESET reset only
-the core. A DMI access that arrives while the system reset is held waits, with
-the DTM reporting busy, and is handled when the reset ends, with `dmactive` 0.
+`dmactive` is 0. FROST treats these resets as power-up. Inactive `dmstatus`
+still reports version 2, authenticated and implicit `ebreak`. `ndmreset`
+and SYSRESET reset only the core.
+
+A DMI request arriving during system reset waits for release. Writing
+`dtmcs.dmireset` clears sticky status and keeps the request. Writing
+`dtmcs.dmihardreset` also abandons the request immediately, so a new scan
+can start without the old reply. The transport holds the old payload until
+the core acknowledges cancellation and can buffer one replacement during
+that handshake. Cancellation discards a reply racing with hard reset.
+A write that already took effect stays in effect.
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,
 `anyrunning`, `allhalted` and `anyhalted` read 0, also for a hart that was
 already in Debug Mode when the stop arrived. `haltsum0` reads 0. The hart
 refuses halt and step requests after the stop, in every configuration. An
-abstract command written while the hart is unavailable is not started and sets
-`cmderr` 4; a command in flight when the stop arrives ends the same way, so
-`abstractcs.busy` clears. A `resumereq` write clears the resume acknowledge and
-starts no resume; a resume in flight when the stop arrives ends with the
-acknowledge still 0. `haltreq` remains the
-level the debugger wrote, so a set `haltreq` halts the hart once the reset has
-cleared the stop. The resets that clear the hart's stop end the report: the
-system reset, `ndmreset`, SYSRESET and the DDR or fabric reset; clearing
-`dmactive` does not. Inspecting a hart after a fatal stop is not supported
+otherwise supported abstract command written while the hart is unavailable
+sets `cmderr` 4 without starting. A command in flight when the stop arrives
+ends the same way, so `abstractcs.busy` clears. A `resumereq` write without
+`haltreq` clears the resume acknowledge and starts no resume. A resume
+in flight when the stop arrives ends with the acknowledgement still 0.
+`haltreq` remains at the level the debugger wrote, so a set `haltreq`
+halts the hart once the reset has cleared the stop. System reset, `ndmreset`,
+SYSRESET and the DDR or fabric reset clear the stop. Clearing `dmactive`
+leaves the hart stopped. Inspecting a hart after a fatal stop is not supported
 (see the roadmap).
 
 A debugger write of the SYSRESET key executes through the program buffer and
@@ -409,10 +432,12 @@ parks again and completes the command.
 `debug_slice_writer` writes the module's words into the slice through the
 BRAM programming port. It also mirrors Debug-Mode stores to the low BRAM's
 code region into the instruction copy, so software breakpoints and debugger
-writes to BRAM code are fetched. FENCE.I waits for the mirror completion
-before invalidating fetch state. With asynchronous CPU and SoC clocks, the
-store response waits for the mirror, so the committed-store drain supplies
-that ordering. For code in DDR, OpenOCD executes `fence.i`; refills obtain
+writes to BRAM code are fetched. A hart store into the program buffer also
+updates the corresponding bytes of `progbuf0` through `progbuf7` for DMI
+readback. FENCE.I waits for the mirror before invalidating fetch state.
+With asynchronous CPU and SoC clocks, the store response waits for both
+the mirror and the debug module's copy. The committed-store drain then
+supplies that ordering. For code in DDR, OpenOCD executes `fence.i`; refills obtain
 the patch through the home probe. Debug CSRs and `dret` are illegal outside Debug
 Mode.
 

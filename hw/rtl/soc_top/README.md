@@ -32,7 +32,12 @@ An occupied slot holds its address until the slice writer accepts it. The held
 address is selected only while the slot is valid. The debug module
 computes dirty-word updates for both debug-request acceptance outcomes. Request
 readiness selects the result after reseeding, word clearing and command writes.
-Writes to program-buffer and abstract-command words take priority over clearing.
+DMI writes to program-buffer words and command updates to abstract words
+take priority over clearing. The Debug Module also merges Debug-Mode BRAM
+stores into its program-buffer words using the aligned address, data and
+byte enables. The store has already updated data BRAM, so this merge
+does not request another slice write. With separate clocks the local bus
+waits for both the instruction mirror and the store acknowledgement.
 The slice writer counts accepted requests with per-bit carry predicates.
 An accepted request toggles each bit whose lower bits are all ones.
 Request readiness qualifies the carry predicates. Request validity selects
@@ -100,6 +105,7 @@ programming port and UART use `i_clk_div4`, derived from `i_clk`.
 | Writable machine timer | A held 64-bit snapshot with synchronized request and acknowledgement toggles |
 | MSI stores | A FIFO of address/data pairs before the CPU-clocked IMSIC decoder; CPU stores reserve space before execution, and APLIC delivery waits for space |
 | Debug slice programming | A held request handshake acknowledged after the slice writer completes its BRAM writes |
+| Debug-Mode BRAM stores | A mailbox returns the store beat and byte enables to the CPU-clocked Debug Module for program-buffer readback |
 | Retirement diagnostics | Coherent snapshots of the latest PCs, IRQ status and accumulated retirement activity |
 | System and fabric reset | Asynchronous assertion and release only after both domains clock their reset chains |
 
@@ -140,9 +146,11 @@ BRAM and DDR storage survive, but dirty cache lines are discarded, just as
 with `ndmreset`. The CPU restarts at its boot address; software must arrange
 any writeback and image restoration needed to boot again. OpenSBI uses the
 register through `syscon-reboot` for cold and warm SBI reset requests.
-The separate power-on request clears debug transport ownership and the
-pending DMI request. Its CPU side uses `i_cpu_clk` in this configuration;
-its TCK side asserts asynchronously and can release independently. The
+A transport hard reset cancels a pending DMI access even while the external
+reset holds the module inactive. The separate power-on request clears debug
+transport ownership and the pending DMI request. Its CPU side uses
+`i_cpu_clk` in this configuration. Its TCK side asserts asynchronously
+and can release independently. The
 CPU clock runs while power-on reset is held. The [RTL guide](../README.md#build-and-simulation)
 describes the power-on contract.
 

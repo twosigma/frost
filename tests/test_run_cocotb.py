@@ -6286,7 +6286,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
         description=(
-            "Debug transport requests, sticky status, and reset during a request"
+            "Debug transport requests, sticky status, hard reset and replacement requests"
         ),
     ),
     "debug_fetch_barrier": CocotbRunConfig(
@@ -6298,8 +6298,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_module": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
-        description=("DMI reset, registered GO, slice stalls and dirty-word priority"),
+        description=(
+            "DMI reset and cancellation, registered GO, busy errors, "
+            "slice stalls, dirty-word priority and program-buffer store lanes"
+        ),
         verilator_extra_args=("--assert",),
+    ),
+    "debug_conformance": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_conformance",
+        hdl_toplevel_module="platform_top",
+        description=(
+            "RISC-V Debug 0.13.2 JTAG transport, module status, halt, reset PC, "
+            "abstract command and program buffer checks"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "+define+FROST_SIM_ASSERTIONS",
+            '"-GBOOT_ADDR=64\'h1000"',
+            "-GENABLE_CACHED_TIER=0",
+        ),
     ),
     "hang_triage": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_hang_triage",
@@ -8321,6 +8338,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "cpu_top_early_jal_ras_flush",
         "cpu_top_strict_map",
         "cpu_top_writethrough_custom_map",
+        "debug_conformance",
         "directed_traps",
         "platform_dma_reset",
         "platform_dma_reset_async",

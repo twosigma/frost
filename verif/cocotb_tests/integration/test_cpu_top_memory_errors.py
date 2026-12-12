@@ -37,8 +37,6 @@ MCAUSE, MEPC, MTVAL = MMIO + 0x10, MMIO + 0x18, MMIO + 0x20
 SLVERR = 2
 
 
-
-
 async def normal_sc(dut: Any, width: int, reject: bool) -> None:
     """Read back the same dword on success or at entry to the store-fault handler."""
     s = System(dut)

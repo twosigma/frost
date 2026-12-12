@@ -1007,12 +1007,29 @@ early recovery.
 withdrawal, acknowledgement without replay, and reset in each request phase.
 Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
-`debug_module` checks DMI replies and registered command/resume GO requests,
-including waiting for slice completion, stable targets, acknowledgement, reset and
-module deactivation. It also drives the hart's fatal-stop input: the unavailable
+`dtm_core` checks sticky status and hard reset with outstanding requests,
+including a coincident reply and a replacement queued while the core is held.
+`debug_module` checks DMI replies, cancellation of a pending write, byte
+enables across program-buffer words, attempts to clear errors while busy,
+halt priority with a prior resume acknowledgement and a full-width `ddata`
+write following a narrow read. The registered GO tests check slice completion,
+stable targets, acknowledgement, reset and module deactivation. The bench
+also drives the hart's fatal-stop input and checks the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
-acknowledge, and a `resumereq` that clears the acknowledge and starts nothing.
+acknowledgement, and a lone `resumereq` that clears the acknowledgement
+and starts nothing.
+`debug_conformance` checks RISC-V External Debug 0.13.2 over JTAG on
+`platform_top` with a BRAM program at `BOOT_ADDR=0x1000`. It checks the
+generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
+delays a DMI reply, and `dmstatus` while the debug module is inactive.
+Hart checks cover halt priority, narrow register reads, busy accesses to
+`abstractcs` and the program buffer, `command` readback, unsupported options
+on a running hart, and `dpc` on a halt out of reset. After the hart stores
+to `progbuf7`, the test compares DMI readback with what the hart loads and
+executes. A separate control checks the countdown with and without
+a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads and writes.
+The transport reset test logs its raw scan results directly.
 `debug_fatal_stop` and `debug_fatal_stop_with_engine` run `memerr_test` through
 the JTAG debug module without and with the misaligned-access engine. A hart the
 debugger halted, and a running hart, stop on a real cached writeback error. The
@@ -4109,12 +4126,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 437 benches, with 227 in A, 193 in B, 13 in C and two each
+The five jobs run 438 benches, with 227 in A, 193 in B, 14 in C and two each
 in D and E. A includes `cpu_top_writethrough` to keep the expanded coverage
 run within budget. C contains the other five `cpu_top_*` cases, the four
-`platform_*_reset*` cases, the three `coherence_stale_line*` cases and
-`directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
-benches. The shard checks require each unit bench to appear once.
+`platform_*_reset*` cases, the three `coherence_stale_line*` cases,
+`debug_conformance` and `directed_traps`. D and E split the four VLEN 256 and
+512 vector FP executor benches. The shard checks require each unit bench
+to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
@@ -4125,7 +4143,8 @@ runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead in any of the six jobs. The new
 `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+allowance of 60 seconds, pending hosted measurements. `debug_conformance`
+allows 600 seconds, based on the other `platform_top` builds. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
