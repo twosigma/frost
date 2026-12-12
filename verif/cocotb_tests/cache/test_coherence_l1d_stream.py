@@ -4487,3 +4487,129 @@ async def borrowed_ep3_two_lower_load_grants(dut: Any) -> None:
     if order != [1, 3, 2]:
         assert order == [1, 2, 3] and second.offered == 12
         raise GrantPolicyError("A second demand won despite the borrowed store's turn")
+
+
+@cocotb.xfail(
+    raises=GrantPolicyError,
+    reason="Re-entering low endpoints repeatedly take the slot freed by each WA.",
+)
+@cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
+async def borrowed_head_recurrent_wb_gaps(dut: Any) -> None:
+    """Replenish lower load endpoints through eight periodic WA opportunities."""
+    b = GrantBench(dut)
+    w = b.watch
+    await b.reset()
+    victims = [0x80000000 + 64 * i for i in range(16)]
+    loads = [address + 0x4000 for address in victims]
+    for address in victims:
+        await b.prime(address, dirty=True)
+    prior, head, borrowed = 0x80000020, 0x80010060, 0x800100A0
+    await b.prime(prior, dirty=True)
+    b.hold_wa = True
+    await b.fill(prior + 0x4000, 0x5A)
+    assert [p[3] for p in w.puts] == [prior]
+    start = await _borrow_third(b, loads, head, borrowed)
+    reply = await _queue_behind_reply(b, start)
+    assert b.get("wb_live").bit_count() == 1 and not b.get("wb_reserved_q")
+    assert b.get("wb_free") and b.get("store_grant_head_q") == 8
+    first_turn = len(w.turns)
+    pos = len(b.requests)
+    slots = {loads[0]: 0, loads[1]: 1}
+    released = len(w.releases)
+    reentered: list[int] = []
+    outstanding_probe = False
+    probe = pack(
+        (2, 0),
+        (6, 19),
+        (1, 0),
+        (b.p, 0x80200000),
+        (2, 2),
+        (2, 0),
+        (9, 0),
+        (5, 0),
+        (3, 3),
+    )
+    for elapsed in range(1, 1025):
+        # Recycle a CPU ID only once its endpoint has released. D can share
+        # the edge with an incoming G or a probe, even with no victim credit.
+        if elapsed <= 512 and released < len(w.releases):
+            previous = w.releases[released]
+            released += 1
+            if previous in slots and len(slots) < len(loads):
+                slot = slots[previous]
+                assert slot not in b.expected
+                address = loads[len(slots)]
+                slots[address] = slot
+                b.expected[slot] = b.image(address, 8)
+                await b.set(
+                    i_read_valid=1,
+                    i_address=address,
+                    i_read_id=slot,
+                    i_read_kind=0,
+                    i_read_size=3,
+                )
+        if elapsed <= 512 and elapsed % 16 == 0 and not outstanding_probe:
+            await b.set(i_p_valid=1, i_p=probe)
+            outstanding_probe = True
+        take = b.get("i_p_valid") and b.get("o_p_ready")
+        if b.get("o_r_valid") and b.get("i_r_ready"):
+            assert outstanding_probe
+            outstanding_probe = False
+        if b.get("wb_live") == 3 and b.get("ep_accept") & 6:
+            reentered.append(elapsed)
+        b.hold_wa = elapsed <= 512 and elapsed % 64 != 0
+        if pos < len(b.requests):
+            await b.send_grant(pos)
+            pos += 1
+        else:
+            await b.tick()
+        assert w.cycle == reply + elapsed
+        if take:
+            await b.set(i_p_valid=0)
+        await b.set(i_read_valid=0)
+        if elapsed <= 512 and elapsed % 64 == 0:
+            assert len(w.acks) == elapsed // 64 and b.get("wb_free")
+            dut._log.info(
+                "R+%d WA %#x, head %x, grants %x, dirty sets left %d",
+                elapsed,
+                w.acks[-1],
+                b.get("store_grant_head_q"),
+                b.get("ep_grant_valid"),
+                len(victims) + 1 - len(w.puts),
+            )
+        if (
+            elapsed > 512
+            and not outstanding_probe
+            and not b.expected
+            and not b.get("live")
+            and not b.get("wb_live")
+        ):
+            break
+    else:
+        raise AssertionError(f"Did not drain after releasing WA: {list(w.history)}")
+    await b.finish()
+    assert len(w.replies) == 33
+    assert b.pops[-1][1] == borrowed and b.pops[-2][1] == head
+    assert (
+        set(w.acks) == {prior, *victims[: len(slots)]} and len(w.acks) == len(slots) + 1
+    )
+    assert all(b.insertions[loads[i]].victim == victims[i] for i in range(len(slots)))
+    assert reentered
+    delay = b.insertions[borrowed].cycle - reply
+    dut._log.info(
+        "R %d, turns %s, re-entry with both slots busy %s, %d probes, B update +%d pop +%d C +%d",
+        reply,
+        [(t.cycle - reply, t.ep) for t in w.turns[first_turn:]],
+        reentered,
+        len(w.replies) - 1,
+        delay,
+        b.pops[-1][0] - reply,
+        w.completions[borrowed] - reply,
+    )
+    await b.readback(head, borrowed)
+    if delay > 512:
+        during = [t for t in w.turns[first_turn:] if t.cycle <= reply + 512]
+        assert len(during) == 8 and len(reentered) == 8
+        assert all(t.ep in (1, 2) and t.head == 8 and t.free for t in during)
+        assert all(t.store_turn and t.offered & 8 for t in during[1:])
+        raise GrantPolicyError(f"Borrowed store installed {delay} cycles after R")

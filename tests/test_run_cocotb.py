@@ -5245,6 +5245,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_read_stream",
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation",
     ),
+    "coherence_l1d_grant_pressure": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
+        hdl_toplevel_module="coherence_l1d",
+        extra_env=(("COCOTB_TEST_FILTER", "borrowed_head_recurrent_wb_gaps$"),),
+        description="A borrowed head store competes with dirty load victims across 32 sets",
+    ),
     "coherence_l1d_stream_1": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",

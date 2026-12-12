@@ -464,6 +464,10 @@ held sector coverage, probe-driven reacquisition, frozen writeback conflicts
 and fatal acquisition errors. Stream cases witness registered LR/AMO cancellation
 at hint acceptance, complete atomic drain through U, and check used or empty
 read opportunities between grants. Held probe replies preserve unused credit.
+The two-, four- and eight-endpoint cases also check grant order. The
+`coherence_l1d_grant_pressure` bench primes dirty victims in 16 separate sets
+and tracks a borrowed store while loads, probes and periodic write-back
+acknowledgements continue.
 The composed stream bench checks reservation suppression when a cut overtakes
 an attached LR response. The `coherent_cut` bench delays old load responses
 across acceptance, acknowledgement and installation of partial stores, then
@@ -3901,7 +3905,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 436 benches, with 225 in A, 193 in B, 14 in C and two each
+The five jobs run 437 benches, with 226 in A, 193 in B, 14 in C and two each
 in D and E. C contains the six `cpu_top_*` cases, the four
 `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
@@ -3913,7 +3917,9 @@ seconds. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
-any of the six jobs. The new `fetch_parcel_queue` bench has an initial
+any of the six jobs. The `coherence_l1d_grant_pressure` bench has an
+initial allowance of 60 seconds.
+The new `fetch_parcel_queue` bench has an initial
 allowance of 60 seconds, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
