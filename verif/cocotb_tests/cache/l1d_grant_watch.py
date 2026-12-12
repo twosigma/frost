@@ -205,6 +205,73 @@ class GrantWatch:
             assert slot not in self.frozen
             self.frozen[slot] = g("freeze")
 
+    async def lr_window(
+        self, early: bool, transfer: Callable[[], Awaitable[None]]
+    ) -> bool:
+        """Compare credit at the LR lookup and at endpoint 0's reservation edge."""
+        g = self.get
+
+        def credit() -> tuple[int, ...]:
+            return (
+                g("load_grant_waiting"),
+                g("wb_live"),
+                g("wb_free"),
+                g("ep0_wb_ok"),
+                g("ep_accept") & 1,
+            )
+
+        await self.until(
+            lambda: (
+                g("phase_q") == 2
+                and g("operation_q") == 0
+                and g("selected_kind_q") == 1
+                and bool(self.hart.array.select_valid.value)
+            )
+        )
+        assert not g("array_valid") and g("live") == 2
+        assert self.demands == {1: (0, 0x80000120)}
+        if early:
+            await transfer()
+        else:
+            await self.tick()
+        assert g("phase_q") == 2 and g("array_valid") and not g("array_hit")
+        assert g("lookup_addr_q") == 0x800001C0 and g("selected_kind_q") == 1
+        lookup = credit()
+        live = g("wb_live")
+        assert live.bit_count() == 1 and not g("wb_reserved_q")
+        assert lookup == (int(early), live, 1, int(not early), 0)
+        decision = self.cycle + 1
+        if early:
+            await self.tick()
+        else:
+            await transfer()
+        assert self.grants[-1] == (decision - int(early), 0x80000120)
+        before = credit()
+        assert before[:4] == (1, live, 1, 0)
+        assert not g("wb_reserved_q")
+        await self.tick()
+        assert g("wb_live") == live and not self.acks
+        after = (g("wb_reserved_q"), g("wb_free"), g("load_grant_waiting"))
+        self.hart._log.info(
+            "G at %d, LR decision %d, (waiting, live, free, ok, accept0) "
+            "at lookup %s, next edge %s -> (reserved, free, waiting) %s",
+            self.grants[-1][0],
+            decision,
+            lookup,
+            before,
+            after,
+        )
+        if early:
+            assert self.turns[-1].cycle == decision + 1 and self.turns[-1].ep == 1
+        if after[0]:
+            assert before[4] and after == (1, 0, 1)
+            assert g("phase_q") == 0 and not g("grant_valid")
+            assert not (live & (1 << g("reserved_wb_q")))
+            assert not early
+            return True
+        assert not before[4] and after[1]
+        return False
+
     def drained(self) -> None:
         """Require a completion and release for each grant and both slots free."""
         g = self.get

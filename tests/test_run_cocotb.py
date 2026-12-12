@@ -5380,6 +5380,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="The hart's line client: sector reads see dirty L1D data, masked "
         "sector writes replace L1D copies, two identities in flight, mixed with L1D traffic",
     ),
+    "coherence_cluster_lr_credit": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=4",
+            "-GL1D_CACHE_BYTES=128",
+            "-GL1D_WAYS=1",
+            "-GHOME_CACHE_BYTES=2048",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_cluster",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        extra_env=(("COCOTB_TEST_FILTER", "lr_last_wb_credit_on_load_arrival$"),),
+        description="LR acquisition and a load grant compete for the last L1D write-back slot",
+    ),
     "coherence_cluster_misses": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_cluster",
