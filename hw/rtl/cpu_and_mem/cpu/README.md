@@ -803,12 +803,15 @@ access or a PMA leaf there faults as before); an NC or IO leaf over it is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
 the DMMU classifies the op MMIO, the load queue's PMA check accepts the window
 for MMIO entries. NC/IO loads over the DDR alias or low BRAM issue at the
-ROB head and bypass L0, L1D and store forwarding. The router selects
-parking, committed-store draining and interrupt shielding by the physical
-device quadrant, so these memory loads do not wait for committed stores to
-drain. An interrupt or debug halt can flush an accepted load and cause it
-to perform another read after resumption. All such targets are idempotent
-memory. Both scalar queues hold NC/IO accesses behind every older live vector memory
+ROB head and bypass L0, L1D and store forwarding. IO is non-idempotent
+even when backed by RAM. The DMMU selects the IO bit with the translated
+PPN, including on a direct DTLB hit. The LQ carries that bit in the read
+kind. The router parks IO loads until older committed stores drain and
+the [interrupt shield](tomasulo/load_queue/README.md#device-read-interrupt-shield)
+is active. An interrupt or debug halt can cancel a parked request before
+acceptance. After acceptance, the trap unit waits for the IO load to retire.
+NC memory reads can issue immediately and replay on return from a trap or
+debug halt. Both scalar queues hold NC/IO accesses behind every older live vector memory
 owner, including a cached backing range with a different PPN. Younger vector
 entries do not hold an older scalar access.
 Alias stores retire after their bus response; NC/IO low-BRAM stores

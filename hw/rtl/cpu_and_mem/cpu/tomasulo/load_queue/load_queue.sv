@@ -120,6 +120,9 @@ module load_queue #(
     // Address Update (from MEM_RS issue path: base + imm, pre-computed)
     // =========================================================================
     input riscv_pkg::lq_addr_update_t i_addr_update,
+    // Only a translated IO leaf sets this bit. Physical devices are decoded
+    // by address in the router. NC still uses i_addr_update.is_mmio.
+    input logic i_addr_update_pbmt_io = 1'b0,
     // The vector memory table (idle: every entry dead), for range-ordering
     // holds: an entry does not issue while an older live vector memory
     // instruction overlaps it or has an unknown range (vec_hold_rows)
@@ -521,6 +524,7 @@ module load_queue #(
   logic [DEPTH-1:0] lq_addr_valid;
   logic [DEPTH-1:0] lq_sign_ext;
   logic [DEPTH-1:0] lq_is_mmio;
+  logic [DEPTH-1:0] lq_pbmt_io;
   logic [DEPTH-1:0] lq_issued;
   logic [DEPTH-1:0] lq_data_valid;
   // Transport faults complete through the ordinary staged CDB path. A bad
@@ -735,6 +739,7 @@ module load_queue #(
   logic sq_check_is_fp_q;
   logic sq_check_sign_ext_q;
   logic sq_check_is_mmio_q;
+  logic sq_check_pbmt_io_q;
   logic sq_check_is_lr_q;
   logic sq_check_is_amo_q;
   // Base-type copy of the staged data_fault_kind_e (bit-addressable for the
@@ -2381,7 +2386,12 @@ module load_queue #(
       sq_check_is_cached_region && sq_check_rob_tag_q == i_rob_head_tag && i_sq_committed_empty &&
       !coherent_address_fault && !i_flush_all && !i_flush_en;
   assign o_coherent_arm_tag = sq_check_rob_tag_q;
-  assign o_coherent_read_kind = sq_check_is_amo_q ? 2'd2 : sq_check_is_lr_q ? 2'd1 : 2'd0;
+  // Only PBMT=IO changes the replay policy for RAM. The shared MMIO bit
+  // keeps both NC and IO uncached and head-only. The IO bit travels with
+  // the request metadata and never gates issue, cache lookup or forwarding.
+  assign o_coherent_read_kind = sq_check_pbmt_io_q ? riscv_pkg::LqReadDevice :
+      sq_check_is_amo_q ? riscv_pkg::LqReadAmo :
+      sq_check_is_lr_q ? riscv_pkg::LqReadLr : riscv_pkg::LqReadLoad;
   assign o_coherent_read_tag = sq_check_rob_tag_q;
   assign o_coherent_write_tag = lq_rob_tag[amo_entry_idx];
 
@@ -5042,6 +5052,7 @@ module load_queue #(
   always_ff @(posedge i_clk) begin
     if (lq_addr_update_we) begin
       lq_is_mmio[lq_addr_update_idx] <= i_addr_update.is_mmio;
+      lq_pbmt_io[lq_addr_update_idx] <= i_addr_update_pbmt_io;
       lq_fault_kind[lq_addr_update_idx] <= i_addr_update.fault_kind;
     end
   end
@@ -5053,6 +5064,7 @@ module load_queue #(
   logic issue_mem_is_fp;
   logic issue_mem_sign_ext;
   logic issue_mem_is_mmio;
+  logic issue_mem_pbmt_io;
   logic issue_mem_is_lr;
   logic issue_mem_is_amo;
   riscv_pkg::data_fault_kind_e issue_mem_fault_kind;
@@ -5081,6 +5093,8 @@ module load_queue #(
                                                     : lq_sign_ext[issue_mem_stored_idx];
   assign issue_mem_is_mmio = issue_mem_from_update ? i_addr_update.is_mmio
                                                    : lq_is_mmio[issue_mem_stored_idx];
+  assign issue_mem_pbmt_io = issue_mem_from_update ? i_addr_update_pbmt_io
+                                                   : lq_pbmt_io[issue_mem_stored_idx];
   assign issue_mem_is_lr = issue_mem_from_update ? lq_is_lr[update_issue_payload_idx]
                                                  : lq_is_lr[issue_mem_stored_idx];
   assign issue_mem_is_amo = issue_mem_from_update ? lq_is_amo[update_issue_payload_idx]
@@ -5212,6 +5226,16 @@ module load_queue #(
 
   FDRE #(
       .INIT(1'b0)
+  ) sq_check_pbmt_io_ff (
+      .C (i_clk),
+      .CE(sq_check_payload_en),
+      .D (issue_mem_pbmt_io),
+      .Q (sq_check_pbmt_io_q),
+      .R (1'b0)
+  );
+
+  FDRE #(
+      .INIT(1'b0)
   ) sq_check_is_lr_ff (
       .C (i_clk),
       .CE(sq_check_payload_en),
@@ -5254,6 +5278,7 @@ module load_queue #(
       sq_check_is_fp_q      <= sq_check_is_fp_next;
       sq_check_sign_ext_q   <= sq_check_sign_ext_next;
       sq_check_is_mmio_q    <= sq_check_is_mmio_next;
+      sq_check_pbmt_io_q    <= issue_mem_pbmt_io;
       sq_check_is_lr_q      <= sq_check_is_lr_next;
       sq_check_is_amo_q     <= sq_check_is_amo_next;
       sq_check_fault_kind_q <= sq_check_fault_kind_next;
@@ -6785,10 +6810,9 @@ module load_queue #(
     end
   end
 
-  // MMIO handoff requires ROB head. The router drains committed stores
-  // before accepting the device read.
+  // Only the ROB head may hand off MMIO on either launch path.
   always_comb begin
-    if (i_rst_n && launch_mem_issue && sq_check_is_mmio_q) begin
+    if (i_rst_n && (launch_mem_issue || probe_launch_fire) && sq_check_is_mmio_q) begin
       p_mmio_handoff_only_when_head : assert (sq_check_rob_tag_q == i_rob_head_tag);
     end
   end

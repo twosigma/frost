@@ -2610,6 +2610,7 @@ module cpu_ooo #(
   logic lq_mem_request_valid;
   logic cached_read_held;
   logic lq_device_request_pending;
+  logic router_data_mem_read_enable;
   logic uncached_store_pending;
 
   // AMO memory interface
@@ -3647,6 +3648,24 @@ module cpu_ooo #(
 `else
         $error("cpu_ooo: drained held LQ request remained write-blocked");
 `endif
+      // The walker aliases IO over DDR or faults. Check the resulting L1D
+      // input contract here, where cached enable and kind meet. The scalar
+      // router also accepts IO over RAM without a peripheral read pulse.
+      if (o_data_mem_cached_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: device read kind reached the cached L1D port");
+`else
+        $error("cpu_ooo: device read kind reached the cached L1D port");
+`endif
+      if (router_data_mem_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice &&
+          !device_read_shield_q)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`else
+        $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`endif
       // Device-read interrupt shield (trap_unit.i_device_read_at_head or
       // vec_head_shield for head-executed vector device reads): a device read
       // must never happen before a shield is up.
@@ -4430,7 +4449,6 @@ module cpu_ooo #(
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_per_byte_wr_en;
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_bram_byte_wr_en;
   logic router_data_mem_bram_write_any;
-  logic router_data_mem_read_enable;
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;

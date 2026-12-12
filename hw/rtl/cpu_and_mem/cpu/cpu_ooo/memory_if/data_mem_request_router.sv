@@ -19,9 +19,9 @@
  * store queue (SQ) writes, atomic-unit (AMO) writes, and load queue (LQ)
  * reads, in that priority.
  *
- * Low-BRAM and cached loads are accepted in the cycle they arrive unless a
- * write holds the port or a flush is active. A device-quadrant load always
- * waits first in a one-entry request register and is accepted only from
+ * Cached, ordinary low-BRAM and NC memory loads can be accepted in the
+ * cycle they arrive. Physical devices and PBMT=IO mappings over memory always
+ * wait first in a one-entry request register and are accepted only from
  * there, once the port is free, every committed store has drained, and the
  * request is armed behind cpu_ooo's device-read interrupt shield
  * (device_accept_armed_q). Arming only adds a precondition: the flush,
@@ -195,8 +195,8 @@ module data_mem_request_router #(
     // The request register's valid bit, fed back into the LQ's bus-busy gate.
     // It stays high through the accept cycle.
     output logic                                     o_lq_mem_request_valid,
-    // High while a device-quadrant request is held. cpu_ooo raises its
-    // device-read interrupt shield from it.
+    // High while a device or PBMT=IO request is held and allowed to start.
+    // cpu_ooo raises its device-read interrupt shield from it.
     output logic                                     o_device_request_pending,
     // cpu_ooo: an interrupt take is armed and the shield is down. The held
     // device request stays parked and unpending, so it neither raises the
@@ -321,10 +321,16 @@ module data_mem_request_router #(
     assign o_coherent_write_atomic = o_coherent_write_sc || amo_cached_write_launch;
     assign o_coherent_write_tag = sq_mem_write_en ? i_coherent_sq_tag : i_coherent_amo_tag;
   end
-  // The live device-quadrant decode forces capture. Acceptance and MMIO
-  // effects use only the held address.
-  assign lq_live_request_requires_park = riscv_pkg::pma_device_quadrant(lq_mem_read_addr);
-  assign lq_pending_request_requires_drain = riscv_pkg::pma_device_quadrant(lq_mem_request_addr);
+  // An IO leaf makes even RAM non-idempotent. Use the LQ's effective
+  // device kind as well as the physical decode. The held kind follows the
+  // held address through stalls, so a change on the live port cannot drop
+  // the shield before acceptance. NC memory uses the ordinary load kind.
+  logic lq_pending_physical_device;
+  assign lq_pending_physical_device = riscv_pkg::pma_device_quadrant(lq_mem_request_addr);
+  assign lq_live_request_requires_park = riscv_pkg::pma_device_quadrant(lq_mem_read_addr) ||
+      i_coherent_read_kind == riscv_pkg::LqReadDevice;
+  assign lq_pending_request_requires_drain = lq_pending_physical_device ||
+      coherent_kind_q == riscv_pkg::LqReadDevice;
 
   // -------------------------------------------------------------------------
   // Tier decode.
@@ -390,9 +396,8 @@ module data_mem_request_router #(
   assign sq_bram_write = sq_mem_write_en && !sq_mem_write_is_mmio && !sq_mem_write_is_cached;
   assign amo_bram_write = amo_mem_write_en && !amo_mem_write_is_cached;
 
-  // Low-BRAM and cached reads can be accepted live. Device-quadrant reads
-  // never are, even with every blocker open: they are captured into the
-  // request register first and accepted only from there.
+  // Physical device and PBMT=IO reads must first pass through the
+  // request register. NC memory retains the live acceptance path.
   assign lq_live_read_accepted =
       !i_flush_all && !write_port_busy && lq_mem_read_en &&
       !lq_live_request_requires_park &&
@@ -435,8 +440,9 @@ module data_mem_request_router #(
       (lq_pending_read_accepted ||
        (!i_flush_all && !write_port_busy && !lq_live_request_requires_park &&
         (lq_live_is_cached || i_uncached_read_request_ready)));
-  assign lq_pending_mmio_read_accepted =
-      lq_pending_read_accepted && lq_pending_request_requires_drain;
+  // Physical MMIO strobes select a peripheral in the fixed-latency fixture.
+  // A shielded read of RAM must still take its data from memory.
+  assign lq_pending_mmio_read_accepted = lq_pending_read_accepted && lq_pending_physical_device;
 
   always_comb begin
     o_data_mem_read_enable = lq_mem_read_accepted;
@@ -536,7 +542,7 @@ module data_mem_request_router #(
     end
   end
 
-  // The pending indication uses only the held valid bit and address, and the
+  // The pending indication uses the held valid bit, address and kind, and the
   // registered interrupt hold from cpu_ooo.
   assign o_device_request_pending = lq_mem_request_valid && lq_pending_request_requires_drain &&
       !i_device_start_hold;
@@ -575,8 +581,8 @@ module data_mem_request_router #(
   // canceling the request before accept with no response owed. From N+2 on
   // the trap unit takes no interrupt, so no flush can land between the
   // accept and the load's commit. Exceptions stay enabled, as with the AMO
-  // shield: the load is at the ROB head, and a device load that faults
-  // completes with its exception inside the LQ, without a router handoff.
+  // shield. Address faults complete inside the LQ without a handoff. An
+  // error response on an accepted read can still raise a precise exception.
   always_ff @(posedge i_clk) begin
     if (i_rst || i_flush_all) begin
       device_accept_armed_q <= 1'b0;
@@ -704,11 +710,12 @@ module data_mem_request_router #(
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
 
+  // Keep physical device witnesses independent of the PBMT=IO RAM covers.
   logic f_device_park_seen;
   always @(posedge i_clk) begin
     if (i_rst || i_flush_all) begin
       f_device_park_seen <= 1'b0;
-    end else if (lq_mem_request_valid && lq_pending_request_requires_drain &&
+    end else if (lq_mem_request_valid && lq_pending_physical_device &&
                  !i_sq_committed_empty) begin
       f_device_park_seen <= 1'b1;
     end
@@ -719,10 +726,22 @@ module data_mem_request_router #(
   always @(posedge i_clk) begin
     if (i_rst || i_flush_all) begin
       f_device_hold_seen <= 1'b0;
-    end else if (lq_mem_request_valid && lq_pending_request_requires_drain &&
+    end else if (lq_mem_request_valid && lq_pending_physical_device &&
                  i_device_start_hold) begin
       f_device_hold_seen <= 1'b1;
     end
+  end
+
+  // Witness a held IO request to RAM with all other gates open. Clear the
+  // history at acceptance so a second request cannot satisfy its cover.
+  wire f_io_memory_pending = lq_mem_request_valid && !lq_pending_physical_device &&
+      coherent_kind_q == riscv_pkg::LqReadDevice &&
+      (lq_mem_request_addr == XLEN'(4) || riscv_pkg::pma_pbmt_alias_ok(lq_mem_request_addr));
+  logic f_io_hold_seen;
+  always @(posedge i_clk) begin
+    if (i_rst || i_flush_all || lq_mem_read_accepted) f_io_hold_seen <= 1'b0;
+    else if (f_io_memory_pending && i_device_start_hold && lq_pending_read_shielded)
+      f_io_hold_seen <= 1'b1;
   end
 
   // The LQ must not launch a second read while the request register is valid;
@@ -734,8 +753,8 @@ module data_mem_request_router #(
   end
 
   // The accept equations; the FROST_XILINX_PRIMS LUT implements the same
-  // pending accept. Live low-BRAM and cached requests keep their bypass, but a
-  // live device request has no effect until its address is in the register.
+  // pending accept. A device or PBMT=IO request has no effect until its
+  // address and kind are in the register.
   always_comb begin
     if (!i_rst) begin
       p_live_read_accept_equivalent :
@@ -774,6 +793,13 @@ module data_mem_request_router #(
       p_mmio_valid_is_accept : assert (o_mmio_load_valid == lq_pending_mmio_read_accepted);
       p_mmio_pulse_is_accept : assert (o_mmio_read_pulse == lq_pending_mmio_read_accepted);
       p_mmio_addr_is_held : assert (o_mmio_load_addr == lq_mem_request_addr);
+      p_mmio_effect_only_at_physical_device :
+      assert (o_mmio_read_pulse ==
+              (lq_mem_read_accepted && riscv_pkg::pma_device_quadrant(lq_mem_request_addr_eff)));
+      if (lq_mem_read_accepted && o_coherent_read_kind == riscv_pkg::LqReadDevice) begin
+        p_effective_device_accept_is_protected :
+        assert (lq_mem_request_valid && device_accept_armed_q && i_sq_committed_empty);
+      end
       if (!lq_mem_request_valid && lq_mem_read_en && lq_live_request_requires_park) begin
         p_live_device_handoff_not_accepted : assert (!lq_mem_read_accepted);
         p_live_device_handoff_has_no_read_effect :
@@ -826,9 +852,11 @@ module data_mem_request_router #(
       if ($past(!i_flush_all && lq_mem_request_valid && !lq_mem_read_accepted)) begin
         p_blocked_request_remains_pending : assert (lq_mem_request_valid);
         p_blocked_request_addr_stable : assert (lq_mem_request_addr == $past(lq_mem_request_addr));
+        p_blocked_request_kind_stable : assert (coherent_kind_q == $past(coherent_kind_q));
       end
       if ($past(!lq_mem_request_valid)) begin
         p_empty_hold_shadows_live_addr : assert (lq_mem_request_addr == $past(lq_mem_read_addr));
+        p_empty_hold_shadows_live_kind : assert (coherent_kind_q == $past(i_coherent_read_kind));
       end
       if ($past(
               !i_flush_all && !lq_mem_request_valid && lq_mem_read_en &&
@@ -905,42 +933,56 @@ module data_mem_request_router #(
           i_rst
       ) && $past(
           lq_mem_request_valid && !write_port_busy && i_sq_committed_empty &&
-                   device_request_pending_q && lq_pending_request_requires_drain
+                   device_request_pending_q && lq_pending_physical_device
       ) && lq_mem_request_valid && lq_pending_read_accepted);
       cover_device_drain_closes_after_capture :
       cover (f_past_valid && !$past(
           i_rst || i_flush_all
       ) && $past(
           !lq_mem_request_valid && lq_mem_read_en &&
-                   lq_live_request_requires_park && i_sq_committed_empty
+                   riscv_pkg::pma_device_quadrant(lq_mem_read_addr) && i_sq_committed_empty
       ) && lq_mem_request_valid && !i_sq_committed_empty && !lq_pending_read_accepted);
       cover_device_handoff_canceled_by_flush :
       cover (f_past_valid && i_flush_all && $past(
           !i_rst && !i_flush_all && !lq_mem_request_valid &&
-                   lq_mem_read_en && lq_live_request_requires_park
+                   lq_mem_read_en && riscv_pkg::pma_device_quadrant(lq_mem_read_addr)
       ));
       cover_device_park :
-      cover (lq_mem_request_valid && lq_pending_request_requires_drain &&
+      cover (lq_mem_request_valid && lq_pending_physical_device &&
              !i_sq_committed_empty && !write_port_busy);
       cover_device_park_release :
       cover (f_device_park_seen && lq_pending_read_accepted &&
-             lq_pending_request_requires_drain && i_sq_committed_empty);
+             lq_pending_physical_device && i_sq_committed_empty);
       cover_device_shield_arms_then_accepts :
       cover (f_past_valid && !$past(
           i_rst
-      ) && device_accept_armed_q && lq_pending_read_accepted && lq_pending_request_requires_drain);
+      ) && device_accept_armed_q && lq_pending_read_accepted && lq_pending_physical_device);
       // The first pending cycle is inert even with every other blocker open:
       // that cycle is what raises cpu_ooo's shield register.
       cover_device_held_on_first_pending_cycle :
-      cover (lq_mem_request_valid && lq_pending_request_requires_drain &&
+      cover (lq_mem_request_valid && lq_pending_physical_device &&
              i_sq_committed_empty && !write_port_busy && !device_request_pending_q &&
              !lq_pending_read_accepted);
       // A request held for an armed interrupt take is accepted once the hold
       // lifts.
       cover_device_hold_then_accept :
-      cover (f_device_hold_seen && lq_pending_read_accepted && lq_pending_request_requires_drain);
+      cover (f_device_hold_seen && lq_pending_read_accepted && lq_pending_physical_device);
+      cover_io_hold_then_accept :
+      cover (f_io_hold_seen && f_io_memory_pending && !i_device_start_hold &&
+             lq_pending_read_accepted && !o_mmio_read_pulse);
+      cover_io_flush_cancels_held :
+      cover (f_past_valid && !lq_mem_request_valid && $past(
+          !i_rst && i_flush_all && f_io_memory_pending && i_device_start_hold &&
+          !o_data_mem_read_enable && !o_mmio_read_pulse
+      ));
+      cover_io_low_bram_accept :
+      cover (lq_pending_read_accepted && coherent_kind_q == riscv_pkg::LqReadDevice &&
+             lq_mem_request_addr == XLEN'(4) && !o_mmio_read_pulse);
+      cover_io_alias_accept :
+      cover (lq_pending_read_accepted && coherent_kind_q == riscv_pkg::LqReadDevice &&
+             riscv_pkg::pma_pbmt_alias_ok(lq_mem_request_addr) && !o_mmio_read_pulse);
       cover_write_and_drain_park :
-      cover (lq_mem_request_valid && lq_pending_request_requires_drain &&
+      cover (lq_mem_request_valid && lq_pending_physical_device &&
              !i_sq_committed_empty && write_port_busy);
     end
   end
