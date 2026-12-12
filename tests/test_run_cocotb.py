@@ -4150,7 +4150,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"FP parallel element beats, register broadcasts, aliases, restart, mixed "
-                f"widths and precise reduction/flag completion at VLEN {vlen}"
+                f"widths, sum register crossings and precise reduction/flag completion at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -4161,7 +4161,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP parallel element beats and restart with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"FP parallel beats, sum register crossings and restart with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )

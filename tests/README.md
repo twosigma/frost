@@ -2135,6 +2135,8 @@ and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations. FP32/FP64
 ordered and unordered sums additionally check four/five clocks between dependent
 launches within each captured register group, including masked reductions.
+A register crossing adds six clocks for address generation, reading and
+operand preparation, plus one clock with `VRF_REG_DATA=1`.
 Directed sum cases cover all rounding modes, signed special values, cancellation,
 alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
 Reset during each ordered and unordered sum form cancels a pending third addition
