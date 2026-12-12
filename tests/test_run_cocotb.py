@@ -6781,7 +6781,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         description=(
             "CPU client arbitration, queued payload ownership under AXI backpressure, "
-            "response routing, and reset cancellation versus AXI draining"
+            "response routing, reset cancellation, and fills during alias drain"
         ),
     ),
     "cpu_memory_fabric_line": CocotbRunConfig(
@@ -6810,7 +6810,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
-            "hart/DMA/line-client transitions, G/U routing, and prefetcher training"
+            "hart/DMA/line-client transitions, alias drain, G/U routing, and prefetcher training"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
@@ -7593,7 +7593,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
 TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
     TEST_REGISTRY["platform_dma_reset_async"],
     python_test_module="cocotb_tests.integration.test_memory_cdc_late_alias_core_reset",
-    description="Cold DDR alias reads with and without CPU reset (queued AR stall expected)",
+    description="Cold DDR alias reads with no reset or CPU reset during queued and active reads",
     extra_env=(("FROST_CPU_PERIOD_PS", "1300"),),
     include_in_pytest=False,
 )

@@ -97,6 +97,14 @@ DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
 With independent clocks, each domain leaves reset only after both clocks
 have advanced their reset chains. The two domains can leave reset on
 different edges.
+
+An alias already waiting on the coherent bridge when the CPU resets can
+complete with an aborted reply. A read still in the memory AR FIFO can
+reach the slave after the abort clears and start a fresh coherent access.
+For that case the [CPU fabric](../cpu_top/README.md) allows the home to
+fetch the line during reset drain. The master discards the old alias
+reply in either case.
+
 MSI writes that execute while `soc_cpu_rst` is asserted complete without
 posting an interrupt. Presented AXI transactions can execute after reset
 release and have device side effects, as specified by the CPU's reset-drain

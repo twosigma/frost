@@ -150,6 +150,7 @@ class Bench:
             "rst": 1,
             "axi_rst": 1,
             "req_valid": 0,
+            "req_drain": 0,
             "req_write": 0,
             "req_addr": 0,
             "req_size": 0,
@@ -369,6 +370,27 @@ async def cpu_reset_preserves_beats_and_drains_old_epoch(dut: Any) -> None:
     s = await b.step(req_valid=0)
     assert not s["resp_valid"], "pre-reset completion reached the restarted CPU"
     assert s["req_ready"] and s["idle"]
+
+
+@cocotb.test()
+async def drain_cannot_reuse_a_stale_id(dut: Any) -> None:
+    """Only marked requests on free IDs can run during a CPU reset drain."""
+    b = Bench(dut)
+    await b.reset()
+    await b.request(5, 0x80000000, 6)
+    await b.step(axi_arready=1)
+    await b.step(rst=1)
+    assert not (await b.step(rst=0, req_id=6))["req_ready"]
+    assert not (await b.step(req_drain=1, req_id=5))["req_ready"]
+    await b.request(6, 0x80000040, 6)
+    assert (await b.step(req_drain=0))["axi_arid"] == 6
+    await b.read_response(6, 0xCAFE)
+    s = await b.step()
+    assert s["resp_valid"] and s["resp_id"] == 6 and s["resp_rdata"] == 0xCAFE
+    assert not s["idle"] and not s["req_ready"]
+    await b.read_response(5, 0xBAD)
+    s = await b.step()
+    assert s["idle"] and s["req_ready"] and not s["resp_valid"]
 
 
 @cocotb.test()

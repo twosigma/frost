@@ -3428,14 +3428,14 @@ clock and external DDR. A non-cacheable Sv39 leaf sends a byte load to
 drain the aborted reply without publishing it and allow the rebooted hart
 to repeat the load.
 
-The [queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
-shows the expected failure when the reset ends while the read is still
-in the AR FIFO. The SoC clears the abort before starting the alias. Its
-cold fill waits behind the boot fetch, which the master cannot accept
-until ID 32 returns. Only this stall at 4,096 CPU cycles is marked as an
-expected failure. Bad data, missing stimulus and other timeouts fail
-normally. Once the queued read drains and the hart restarts, cocotb flags
-the unexpected pass so the `expect_error` marker can be removed.
+The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
+shows how the boot fetch once blocked the cold fill. In this case reset
+ends with the read still in the AR FIFO. The SoC clears the abort before
+starting the alias. The test requires a DDR fill and its `0xa5` data
+while ID 32 is stale. The master must discard the old alias reply before
+issuing the reboot fetch. The new hart must repeat the page walk and
+receive `0xa5` from the now resident line within the 4,096-cycle test
+window. The test checks both coherent reads and the single DDR line fill.
 
 ## Coverage
 

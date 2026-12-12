@@ -32,10 +32,6 @@ BYTE = 0xA5
 ResetPoint = Literal["none", "queued", "active"]
 
 
-class LateAliasStallError(RuntimeError):
-    """The stale ID blocks the cold fill needed to return that very ID."""
-
-
 async def _crossing(dut: Any, reset: ResetPoint) -> None:
     """Pulse only i_rst and follow the old AR from the FIFO to local state 6."""
     soc = dut.soc
@@ -152,7 +148,8 @@ async def _read(dut: Any, reset: ResetPoint) -> None:
     live = not old_pending
     replied = False
     coherent_reads = 0
-    blocked_cycles = 0
+    drain_fill_id = None
+    drain_fill_returned = False
     for cycle in range(1, LIMIT + 1):
         await RisingEdge(dut.i_cpu_clk)
         assert not int(dut.cpu_axi_rst.value) and not int(dut.i_ddr_axi_rst.value)
@@ -166,16 +163,17 @@ async def _read(dut: Any, reset: ResetPoint) -> None:
         if int(fabric.i_cache_valid.value) and int(fabric.i_cache_addr.value) == TARGET:
             assert not int(fabric.i_cache_write.value)
             ready = int(fabric.o_cache_ready.value)
-            if not blocked_cycles:
-                dut._log.info(
-                    "%s C%d fill addr=%#x ready=%d", reset, cycle, TARGET, ready
-                )
-            blocked_cycles = 0 if ready else blocked_cycles + 1
-        else:
-            blocked_cycles = 0
+            if ready:
+                dut._log.info("%s C%d home fill addr=%#x", reset, cycle, TARGET)
         if int(dut.axi_arvalid.value) and int(dut.axi_arready.value):
             ident = int(dut.axi_arid.value)
             addr = int(dut.axi_araddr.value)
+            if reset == "queued" and old_pending:
+                assert int(master.stale_q.value) == 1 << 32
+                assert coherent_reads == 1 and drain_fill_id is None
+                assert ident < 32 and addr == TARGET and int(dut.axi_arsize.value) == 6
+                drain_fill_id = ident
+                dut._log.info("queued C%d fill AR id=%d", cycle, ident)
             if ident in (34, 35) and addr == 0:
                 assert not old_pending
                 boot_id = ident
@@ -185,6 +183,11 @@ async def _read(dut: Any, reset: ResetPoint) -> None:
         if int(dut.axi_rvalid.value) and int(dut.axi_rready.value):
             ident = int(dut.axi_rid.value)
             assert int(dut.axi_rlast.value) and not int(dut.axi_rresp.value)
+            if old_pending and ident == drain_fill_id:
+                assert not drain_fill_returned and int(master.o_read_resp_capture.value)
+                assert int(dut.axi_rdata.value) & 0xFF == BYTE
+                drain_fill_returned = True
+                dut._log.info("queued C%d fill R id=%d", cycle, ident)
             if ident == boot_id:
                 dut._log.info("%s C%d reboot fetch R id=%d", reset, cycle, ident)
                 boot_id = None
@@ -198,6 +201,8 @@ async def _read(dut: Any, reset: ResetPoint) -> None:
                 if old_pending:
                     assert int(master.stale_q.value) & (1 << 32)
                     assert not int(master.o_read_resp_capture.value)
+                    if reset == "queued":
+                        assert drain_fill_returned
                     old_pending = False
                 else:
                     assert (
@@ -209,57 +214,25 @@ async def _read(dut: Any, reset: ResetPoint) -> None:
             assert int(fabric.o_data_resp_ok.value)
             assert int(fabric.o_data_resp_data.value) & 0xFF == BYTE
             assert not ram.violations and not ram.writes
-            assert coherent_reads >= 1 and ram.reads[-1][1] == 0
-            dut._log.info("%s C%d published byte=%#x", reset, cycle, BYTE)
+            if reset == "queued":
+                # The old read filled the line after reset. The rebooted
+                # hart repeats its page walk, then hits that line in L2.
+                assert coherent_reads == 2
+                assert [addr for _, addr, *_ in ram.reads] == [0x1000, 0, 0x1000]
+            else:
+                assert coherent_reads >= 1 and ram.reads[-1][1] == 0
+            dut._log.info(
+                "%s C%d published byte=%#x DDR=%s", reset, cycle, BYTE, ram.reads
+            )
             await crossing
             return
 
     await crossing
-    if reset != "queued" or not old_pending:
-        raise AssertionError(f"No live load completion after {LIMIT} CPU cycles")
-    _check_stall(dut, ram, coherent_reads, blocked_cycles)
-    raise LateAliasStallError(f"No ID 32 reply after {LIMIT} CPU cycles")
-
-
-def _check_stall(
-    dut: Any, ram: AxiSlaveMemory, coherent_reads: int, blocked_cycles: int
-) -> None:
-    # Only the observed cycle of dependencies is an expected failure. Missing
-    # stimulus, different timeouts, protocol errors and bad data fail normally.
-    fabric = dut.cpu.cluster_memory.memory_fabric
-    master = fabric.master
-    tier = dut.soc.gen_cached_tier
-    dut._log.info(
-        "queued C%d state=%d abort=%d stale=%#x stale_any=%d master_ready=%d "
-        "pending=%d queued_id=%d queued_addr=%#x cache_valid=%d cache_ready=%d "
-        "cache_addr=%#x blocked_cycles=%d DDR_ready=%d DDR_reads=%s violations=%s",
-        LIMIT,
-        int(dut.soc.local_state_q.value),
-        int(tier.alias_aborted_q.value),
-        int(master.stale_q.value),
-        int(master.stale_any_q.value),
-        int(fabric.master_ready.value),
-        int(fabric.pending_q.value),
-        int(fabric.queued_id.value),
-        int(fabric.queued_addr.value),
-        int(fabric.i_cache_valid.value),
-        int(fabric.o_cache_ready.value),
-        int(fabric.i_cache_addr.value),
-        blocked_cycles,
-        int(dut.i_ddr_axi_arready.value),
-        ram.reads,
-        ram.violations,
+    raise AssertionError(
+        f"No live load completion after {LIMIT} CPU cycles, "
+        f"old_pending={old_pending}, stale={int(master.stale_q.value):#x}, "
+        f"coherent_reads={coherent_reads}, fill_returned={drain_fill_returned}"
     )
-    assert not int(dut.cpu_rst.value) and not int(dut.soc.rst_core.value)
-    assert int(tier.alias_wait.value) and not int(tier.alias_aborted_q.value)
-    assert not int(dut.soc.alias_done.value) and not int(dut.axi_rvalid.value)
-    assert int(master.stale_q.value) == 1 << 32 and int(master.stale_any_q.value)
-    assert not int(fabric.master_ready.value) and int(fabric.pending_q.value)
-    assert int(fabric.queued_id.value) in (34, 35) and not int(fabric.queued_addr.value)
-    assert coherent_reads == 1 and blocked_cycles > LIMIT // 2
-    assert int(dut.i_ddr_axi_arready.value) and not int(dut.o_ddr_axi_arvalid.value)
-    assert [addr for _, addr, *_ in ram.reads] == [0x1000]
-    assert not ram.writes and not ram.violations
 
 
 @cocotb.test(timeout_time=20, timeout_unit="us")
@@ -274,7 +247,7 @@ async def reset_during_alias(dut: Any) -> None:
     await _read(dut, "active")
 
 
-@cocotb.test(timeout_time=20, timeout_unit="us", expect_error=LateAliasStallError)
+@cocotb.test(timeout_time=20, timeout_unit="us")
 async def memory_cdc_late_alias_core_reset(dut: Any) -> None:
     """Drain the read still queued at release and repeat it after reboot."""
     await _read(dut, "queued")
