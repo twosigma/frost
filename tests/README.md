@@ -421,10 +421,10 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-The coherence home progress cases for the two cluster configurations run
-in Cocotb Unit Tests A. The cluster stress and fill cycle cases run in B.
-The stale-line reuse cases and the three `ddr_dma_reset*` benches also run in B;
-see the [unit-bench shard budgets](#unit-bench-shard-budgets).
+Both coherence home progress configurations and the three stale-line reuse
+cases run in Cocotb Unit Tests C. The cluster stress and fill cycle cases
+and the three `ddr_dma_reset*` benches run in B.
+See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches a whole installed prefix of the CPU store stream, and check CPU
