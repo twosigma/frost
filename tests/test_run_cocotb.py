@@ -6419,7 +6419,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_engine",
         description=(
             "Standalone NIC engine over core-clock AXI4-Stream and MAC sidebands, "
-            "including descriptor and status errors and TX readiness loss"
+            "including descriptor and status retries and TX readiness loss"
         ),
     ),
     "nic_top": CocotbRunConfig(
@@ -6427,7 +6427,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_top",
         description=(
             "10G NIC registers, diagnostic slots, descriptor-starved overflow, "
-            "DMA allocation hints, and wire data after a failed TX read"
+            "DMA allocation hints, and wire checks for frames dropped on TX read errors"
         ),
     ),
     "nic_top_64g": CocotbRunConfig(

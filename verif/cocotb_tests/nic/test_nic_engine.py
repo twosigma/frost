@@ -357,7 +357,7 @@ async def axis_loopback_all_keep_lanes(dut: Any) -> None:
         assert got == frame, (length, got[:16], frame[:16])
         total_bytes += length
 
-    # Status writes apply on request acceptance; counters increment when B returns.
+    # Status writes apply on request acceptance. Completion counters wait for B.
     await bench.cycles(30)
     assert await bench.rd64(_counter_offset(CNT_TX_FRAMES)) == len(lengths)
     assert await bench.rd64(_counter_offset(CNT_RX_FRAMES)) == len(lengths)
@@ -515,7 +515,9 @@ class _RingBench(_EngineBench):
                 error = int(eng.i_resp_error.value)
                 self.dut._log.info("DMA kind=%d error=%d", kind, error)
                 if kind == KIND_STATUS:
-                    self.dut._log.info("saved flags=%d", int(eng.dd_flags_q.value))
+                    self.dut._log.info(
+                        "saved flags=%d", int(eng.o_complete_flags.value)
+                    )
                 if error:
                     self.failed_kinds.append(kind)
             if int(eng.o_complete.value):
@@ -546,10 +548,6 @@ class _RingBench(_EngineBench):
         return irq, errors, frames
 
 
-class _SilentRingError(AssertionError):
-    """A failed descriptor fetch left the enabled ring idle with work posted."""
-
-
 async def _descriptor_read(dut: Any, tx: bool, fail: bool) -> None:
     bench = _RingBench(dut, tx)
     await bench.start()
@@ -576,30 +574,17 @@ async def _descriptor_read(dut: Any, tx: bool, fail: bool) -> None:
     assert await bench.rd(CTRL) == bench.enable and tail == 1
     assert csr & bench.idle and not (csr & ST_RESET_BUSY)
     clean = DONE if tx else DONE | 64
-    if fail and head == status == 0 and reports == (0, 0, 0):
-        assert cursor == tail and bench.dma.requests == 1 and not bench.pulses
-        assert not int(bench.engine.u_desc.o_desc_valid.value)
-        assert not int(bench.engine.u_desc.o_rd_valid.value)
-        if not tx:
-            assert int(dut.i_mac_rx_tvalid.value) and not int(dut.o_mac_rx_tready.value)
-        # Invalidation rewinds the cursor. No repost or change to memory is needed.
-        await bench.wr(CTRL, 0)
-        await bench.wr(CTRL, bench.enable)
-        assert await bench.wait_desc(bench.ring, 0) == clean
-        await bench.wait_status(bench.idle, bench.idle)
-        assert await bench.rd(bench.head) == tail
-        assert await bench.reports() == (bench.irq, 0, 1)
-        assert bench.pulses == [(64, 0)]
-        assert bench.dma.trace is not None
-        assert [
-            e.resp for e in bench.dma.trace if e.channel == "r" and e.addr == bench.ring
-        ] == [SLVERR, 0]
-        bench.stop()
-        raise _SilentRingError(
-            "No retry, completion or interrupt until disable and re-enable"
-        )
-    assert head == 1 and status == clean
-    assert reports == (bench.irq, 0, 1) and bench.pulses == [(64, 0)]
+    assert head == cursor == tail and status == clean
+    assert reports == (bench.irq | (IRQ_DESC_ERR if fail else 0), int(fail), 1)
+    assert bench.pulses == [(64, 0)]
+    assert bench.dma.trace is not None
+    assert [
+        e.resp for e in bench.dma.trace if e.channel == "r" and e.addr == bench.ring
+    ] == ([SLVERR, 0] if fail else [0])
+    if tx:
+        assert bench.mac.tx_frames == [(bench.mem.read_bytes(TX_BUF, 64), 0, False)]
+    else:
+        assert bench.mem.read_bytes(RX_BUF, 64) == STATION + bytes(64 - len(STATION))
     bench.stop()
 
 
@@ -610,16 +595,11 @@ async def test_posted_descriptor_completes(dut: Any, tx: bool) -> None:
     await _descriptor_read(dut, tx, fail=False)
 
 
-@cocotb.xfail(raises=_SilentRingError)
 @cocotb.test()
 @cocotb.parametrize(tx=[False, True])
-async def test_descriptor_read_error_silently_stalls_ring(dut: Any, tx: bool) -> None:
-    """A transient descriptor SLVERR must not strand a posted ring silently."""
+async def test_descriptor_read_error_retries_posted_slot(dut: Any, tx: bool) -> None:
+    """Report the SLVERR and complete once without a second doorbell or enable."""
     await _descriptor_read(dut, tx, fail=True)
-
-
-class _LostStatusError(AssertionError):
-    """A later DONE became visible past a missing completion with no error report."""
 
 
 async def _status_at_wrap(
@@ -647,6 +627,29 @@ async def _status_at_wrap(
     if resp:
         bench.dma.error_resp = resp
         bench.dma.error_ranges.append((last_line, last_line + LINE))
+        if bad_data:
+            # The data error must already be visible with the first B held.
+            bench.dma.hold_b = True
+            await bench.cycles(100)
+            assert bench.failed_kinds == [KIND_DATA] and not bench.pulses
+            assert await bench.reports() == (IRQ_DESC_ERR, 1, 3)
+            await bench.wr(IRQ_STATUS, IRQ_DESC_ERR)
+            bench.dma.hold_b = False
+        for _ in range(256):
+            await RisingEdge(dut.i_clk)
+            if KIND_STATUS in bench.failed_kinds:
+                break
+        else:
+            raise AssertionError("the failed status response never arrived")
+        # Hold the retry response while the next slot is admitted. The
+        # failed B alone must set DESC_ERR, without a completion or RX_DROP.
+        bench.dma.hold_b = True
+        await bench.cycles(100)
+        assert await bench.rd(bench.head) == 1
+        assert not (await bench.rd(STATUS) & bench.idle)
+        assert desc_status(bench.mem, bench.ring, 0) == 0 and not bench.pulses
+        assert await bench.reports() == (IRQ_DESC_ERR, 1 + int(bad_data), 3)
+        bench.dma.hold_b = False
     await bench.wait_desc(bench.ring, 0)
     await bench.wait_status(bench.idle, bench.idle)
     await bench.cycles(32)
@@ -654,8 +657,7 @@ async def _status_at_wrap(
     assert await bench.rd(CTRL) == bench.enable
     reports = await bench.reports()
     words = [desc_status(bench.mem, bench.ring, i) for i in (3, 0)]
-    blocked = next((i for i, word in zip((3, 0), words) if not word & DONE), None)
-    dut._log.info("HEAD=1 status[3,0]=%08x,%08x scan_stops_at=%s", *words, blocked)
+    dut._log.info("HEAD=1 status[3,0]=%08x,%08x", *words)
     bench.stop()
 
     first = (DONE if tx else DONE | 64) | (ERR if bad_data else 0)
@@ -666,28 +668,24 @@ async def _status_at_wrap(
         for e in bench.dma.trace
         if e.channel == "b" and e.addr in (last_line, bench.ring)
     ]
-    assert [(e.addr, e.strb, e.resp) for e in writes] == [
-        (last_line, 0x0F000000, resp),
-        (bench.ring, 0x00000F00, 0),
-    ]
+    expected = [(last_line, 0x0F000000, 0), (bench.ring, 0x00000F00, 0)]
+    if resp:
+        expected.insert(0, (last_line, 0x0F000000, resp))
+        assert writes[0].data == writes[1].data
+    assert [(e.addr, e.strb, e.resp) for e in writes] == expected
     assert (writes[0].data >> (24 * 8)) & 0xFFFFFFFF == first
-    assert (writes[1].data >> (8 * 8)) & 0xFFFFFFFF == second
+    assert (writes[-1].data >> (8 * 8)) & 0xFFFFFFFF == second
     assert [
         (e.addr, e.resp) for e in bench.dma.trace if e.channel == "r" and e.resp
     ] == ([(buf + LINE, SLVERR)] if bad_data else [])
     assert bench.failed_kinds == ([KIND_DATA] if bad_data else []) + (
         [KIND_STATUS] if resp else []
     )
-    if resp and words == [0, second] and reports == (bench.irq, 0, 4):
-        assert blocked == 3 and bench.pulses == [(60, 0)]
-        raise _LostStatusError(
-            "Only slot 0 completed and notified. Software is stuck at slot 3"
-        )
     assert words == [first, second]
     assert bench.pulses == [(64, (first >> 17) & 7), (60, 0)]
     assert reports == (
-        bench.irq | (IRQ_DESC_ERR if bad_data else 0),
-        int(bad_data),
+        bench.irq | (IRQ_DESC_ERR if resp or bad_data else 0),
+        int(bool(resp)) + int(bad_data),
         5 - int(bad_data),
     )
 
@@ -699,10 +697,9 @@ async def test_status_writes_complete_in_order_at_wrap(dut: Any, tx: bool) -> No
     await _status_at_wrap(dut, tx, 0)
 
 
-@cocotb.xfail(raises=_LostStatusError)
 @cocotb.test()
 @cocotb.parametrize(tx=[False, True], resp=[SLVERR, DECERR])
-async def test_status_write_error_loses_completion(
+async def test_status_write_error_retries_in_order(
     dut: Any, tx: bool, resp: int
 ) -> None:
     """A failed status B must not leave an unreported gap before the next DONE."""
@@ -715,11 +712,80 @@ async def test_tx_status_reports_payload_error(dut: Any) -> None:
     await _status_at_wrap(dut, True, 0, bad_data=True)
 
 
-@cocotb.xfail(raises=_LostStatusError)
 @cocotb.test()
-async def test_tx_status_write_error_hides_payload_error(dut: Any) -> None:
-    """Losing the DONE|ERR write must not erase every record of a failed read."""
+async def test_tx_status_retry_preserves_payload_error(dut: Any) -> None:
+    """Retry the original DONE|ERR and count both the read and write failures."""
     await _status_at_wrap(dut, True, SLVERR, bad_data=True)
+
+
+@cocotb.test()
+async def test_reset_stops_persistent_status_retries(dut: Any) -> None:
+    """Disable allows a pending write to retry. RESET drains it without replaying TX."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    bench.post(0, 64)
+    await bench.wr(TX_TAIL, 1)
+    for _ in range(256):
+        await RisingEdge(dut.i_clk)
+        if TX_RING in bench.dma.seen_addrs:
+            break
+    else:
+        raise AssertionError("no descriptor read")
+    bench.dma.single_shot = False
+    bench.dma.error_ranges.append((TX_RING, TX_RING + LINE))
+    await bench.cycles(128)
+    attempts = bench.dma.writes
+    assert attempts >= 2 and await bench.rd(TX_HEAD) == 1
+    await bench.wr(CTRL, 0)
+    await bench.cycles(128)
+    assert bench.dma.writes > attempts
+    assert not (await bench.rd(STATUS) & ST_TX_IDLE)
+    irq, errors, frames = await bench.reports()
+    assert irq == IRQ_DESC_ERR and errors >= attempts and frames == 0
+    assert desc_status(bench.mem, TX_RING, 0) == 0
+    assert bench.mac.tx_frames == [(bench.mem.read_bytes(TX_BUF, 64), 0, False)]
+
+    await bench.wr(CTRL, CTRL_RESET)
+    await bench.wait_status(ST_RESET_BUSY | ST_TX_IDLE, ST_TX_IDLE)
+    attempts = bench.dma.writes
+    await bench.cycles(64)
+    assert bench.dma.writes == attempts and await bench.rd(TX_HEAD) == 0
+    assert await bench.rd64(_counter_offset(CNT_TX_DESC_ERR)) == 0
+    assert not (await bench.rd(IRQ_STATUS) & (IRQ_TX | IRQ_DESC_ERR))
+    bench.stop()
+
+
+@cocotb.test()
+async def test_tx_read_error_closes_stalled_prefix(dut: Any) -> None:
+    """A failed continuation preserves a stalled offer and aborts only its frame."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    bench.mac.hold_tx = True
+    prefix = bytes(range(8))
+    bench.mem.write_bytes(TX_BUF, prefix)
+    post_desc(bench.mem, TX_RING, 0, TX_BUF, FIRST | len(prefix))
+    post_desc(bench.mem, TX_RING, 1, TX_BUF + LINE, LAST | LINE)
+    successor = bench.post(2, 60)
+    await bench.doorbell(1, TX_RING)
+    assert await bench.wait_desc(TX_RING, 0) == DONE
+    bench.dma.error_ranges.append((TX_BUF + LINE, TX_BUF + 2 * LINE))
+    bench.dma.error_rdata = (1 << (8 * LINE)) - 1
+    await bench.wr(TX_TAIL, 3)
+    assert await bench.wait_desc(TX_RING, 1) == DONE | ERR
+    for _ in range(16):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_mac_tx_tvalid.value) and not int(dut.o_mac_tx_tlast.value)
+        assert int(dut.o_mac_tx_tdata.value) == int.from_bytes(prefix, "little")
+    bench.mac.hold_tx = False
+    assert await bench.wait_desc(TX_RING, 2) == DONE
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert bench.failed_kinds == [KIND_DATA]
+    assert bench.mac.tx_frames == [
+        (prefix + b"\0", 0, True),
+        (bench.mem.read_bytes(successor, 60), 0, False),
+    ]
+    assert await bench.reports() == (IRQ_TX | IRQ_DESC_ERR, 1, 2)
+    bench.stop()
 
 
 class _LostFinalBeatError(AssertionError):
@@ -748,7 +814,7 @@ async def _tx_ready_at_merge(dut: Any, drop: str) -> None:
             break
     else:
         raise AssertionError("second frame did not reach the merge input")
-    assert int(tx.dd_inflight_q.value) and len(bench.mac.tx_frames) == 1
+    assert int(tx.u_completion.inflight_q.value) and len(bench.mac.tx_frames) == 1
     bench.mac.hold_tx = True
     if drop == "before":
         bench.mac.ready_bits &= ~1
@@ -769,7 +835,7 @@ async def _tx_ready_at_merge(dut: Any, drop: str) -> None:
         dut._log.info("final MAC beat stalled with first B held")
         if drop == "after":
             bench.mac.ready_bits &= ~1
-    assert int(tx.dd_inflight_q.value) and bench.dma.writes == 1
+    assert int(tx.u_completion.inflight_q.value) and bench.dma.writes == 1
     assert desc_status(bench.mem, TX_RING, 1) == 0
     bench.mac.hold_tx = False
     await RisingEdge(dut.i_clk)

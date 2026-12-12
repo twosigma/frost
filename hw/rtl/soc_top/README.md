@@ -152,7 +152,9 @@ acceptance or the reset edge shared with their receivers. With
 `ASYNC_CPU_CLOCK=1`, the paired core reset includes the DDR interconnect
 reset and resets both sides of the DMA path.
 
-Coherent read errors propagate to the NIC's failed-descriptor path.
+The [NIC](../peripherals/nic/README.md#dma-error-responses) reports coherent
+DMA errors, retries descriptor reads and status writes, and drops a TX
+frame on a failed buffer read.
 The DMA test engine aborts a failed transfer, drains its accepted response,
 sets ERROR instead of DONE, and does not write success status. Board DDR
 errors show in the memory-error counters. A fatal buffered-store

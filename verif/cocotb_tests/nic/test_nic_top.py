@@ -22,7 +22,7 @@ nic_mac_10g's raw loopback or the independent net10g 64b/66b wire model.
 RAW_LOOPBACK=1 uses aligned TX and RX clocks. RAW_LOOPBACK=0 runs the
 unrelated-clock case, reports no shared clock in PHY_STATUS, and exchanges
 frames in both directions over the wire. The wire receiver also checks
-which bytes leave the MAC after a failed TX payload read.
+that a failed TX payload read drops the frame.
 """
 
 import random
@@ -956,9 +956,8 @@ async def test_wire_rx_filter_and_tx_capture(dut: Any) -> None:
 async def test_dma_error_responses(dut: Any) -> None:
     """SLVERR on a buffer read or write fails the descriptor it serves.
 
-    A TX frame whose buffer reads fail still leaves with the zeros those reads
-    returned, so its destination address is filtered; the frames around the
-    failures are delivered intact.
+    The MAC drops the failed TX frame. The frames around both failures
+    are delivered intact.
     """
     nic = await _start(dut, 6, loopback=True)
     await nic.program_rings()
@@ -975,6 +974,8 @@ async def test_dma_error_responses(dut: Any) -> None:
     for i, f in enumerate((frames[0], frames[2])):
         assert await nic.wait_done(RX_RING, i) == DONE | len(f)
         assert nic.rx_frame(i) == f, f"RX frame {i} differs"
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FILTERED) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_DESC_ERR) == 1
     # RX descriptor 2's buffer writes fail.
     nic.port.error_ranges = [(RX_BUF + 0x8000, RX_BUF + 0xC000)]
     more = [nic.frame(n) for n in (400, 500)]
@@ -984,15 +985,12 @@ async def test_dma_error_responses(dut: Any) -> None:
     assert s & (DONE | ERR) == DONE | ERR, hex(s)
     assert await nic.wait_done(RX_RING, 3) == DONE | len(more[1])
     assert nic.rx_frame(3) == more[1]
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_DESC_ERR) == 1
     assert (
         desc_status(nic.mem, TX_RING, 3) == DONE
         and desc_status(nic.mem, TX_RING, 4) == DONE
     )
     nic.stop()
-
-
-class _FailedBytesOnWireError(AssertionError):
-    """The frame passed FCS with the data from a failed AXI read."""
 
 
 async def _tx_line_on_wire(dut: Any, fail: bool) -> None:
@@ -1035,8 +1033,6 @@ async def _tx_line_on_wire(dut: Any, fail: bool) -> None:
     assert status == DONE | (ERR if fail else 0)
     assert irq == IRQ_TX | (IRQ_DESC_ERR if fail else 0)
     assert int(dut.o_irq.value) == 1 and errors == int(fail)
-    if fail and frames == [frame[:LINE] + marker + frame[2 * LINE :]]:
-        raise _FailedBytesOnWireError("TX reported ERR but sent the failed middle line")
     assert frames == ([] if fail else [frame])
 
 
@@ -1046,9 +1042,8 @@ async def test_tx_good_payload_reaches_wire(dut: Any) -> None:
     await _tx_line_on_wire(dut, fail=False)
 
 
-@cocotb.xfail(raises=_FailedBytesOnWireError)
 @cocotb.test()
-async def test_tx_sends_failed_payload_bytes(dut: Any) -> None:
+async def test_tx_drops_frame_on_failed_payload_read(dut: Any) -> None:
     """A failed middle line must not be transmitted as valid frame data."""
     await _tx_line_on_wire(dut, fail=True)
 
