@@ -28,6 +28,9 @@ module wfi_commit_guard_formal (
     input logic i_mret_start,
     input logic i_trap_drain_wait,
     input logic i_coherent_head_protected,
+    input logic i_int_take_armed,
+    input logic i_head_is_amo,
+    input logic i_atomic_retire_hold_q,
     input logic i_step_done_set,
     input logic i_step_done_q,
     input logic i_step_armed_q,
@@ -58,6 +61,7 @@ module wfi_commit_guard_formal (
   logic hold_from_trap_mret_q = 1'b0;
   logic hold_from_step_q = 1'b0;
   logic hold_from_drain_q = 1'b0;
+  logic hold_from_atomic_q = 1'b0;
 
   typedef enum logic [1:0] {
     RetirementOpen,
@@ -77,17 +81,20 @@ module wfi_commit_guard_formal (
     else reference_window <= RetirementOpen;
   end
 
-  // Decompose cpu_ooo's registered trap_mret_commit_hold_q by its three
-  // disjoint source classes using the same clear condition (i_rst || flush_all).
+  // Track the four registered causes of the hold. Only an atomic that
+  // actually retired under an armed take can hold its successor here.
   always_ff @(posedge i_clk) begin
     if (i_rst || i_full_flush) begin
       hold_from_trap_mret_q <= 1'b0;
       hold_from_step_q      <= 1'b0;
       hold_from_drain_q     <= 1'b0;
+      hold_from_atomic_q    <= 1'b0;
     end else begin
       hold_from_trap_mret_q <= i_trap_pending || i_mret_start;
       hold_from_step_q      <= i_step_done_set || i_step_done_q;
       hold_from_drain_q     <= i_trap_drain_wait && !i_coherent_head_protected;
+      if (!i_int_take_armed) hold_from_atomic_q <= 1'b0;
+      else if (i_slot1_retires && i_head_is_amo) hold_from_atomic_q <= 1'b1;
     end
   end
 
@@ -137,8 +144,10 @@ module wfi_commit_guard_formal (
     // Inductive invariants on cpu_ooo's real hold and single-step registers.
     if (reset_seen) begin
       p_wfi_hold_decomp :
-      assert (i_trap_mret_commit_hold_q ==
-              (hold_from_trap_mret_q || hold_from_step_q || hold_from_drain_q));
+      assert (i_atomic_retire_hold_q == hold_from_atomic_q &&
+              i_trap_mret_commit_hold_q ==
+              (hold_from_trap_mret_q || hold_from_step_q || hold_from_drain_q ||
+               hold_from_atomic_q));
       p_wfi_step_done_implies_armed : assert (!i_step_done_q || i_step_armed_q);
       p_wfi_step_hold_implies_armed_or_flush :
       assert (!hold_from_step_q || i_step_armed_q || i_full_flush);
@@ -152,12 +161,14 @@ module wfi_commit_guard_formal (
     // captured this arm and its head: outside holds that intentionally preserve
     // a waiting head WFI, slot 1 was ready; unconditionally, the seeded head
     // was a legal non-discarded WFI and interrupt_resume_pc carries its PC+4.
+    // A WFI exposed behind an atomic's pending take has never waited, so
+    // the atomic hold excludes it even when wfi_preserved_hold is set.
     if (reset_seen && i_wfi_arm_q) begin
       if (!$past(wfi_preserved_hold)) p_wfi_arm_passes_slot1_gate : assert ($past(i_slot1_ready));
       p_wfi_arm_legal_not_discarded :
       assert ($past(
           i_legal_head_wfi && !i_full_flush && !i_commit_recovery && i_debug_allows_seed &&
-          !i_higher_arm_d
+          !i_higher_arm_d && !hold_from_atomic_q
       ));
       p_wfi_arm_saves_successor : assert (i_interrupt_resume_pc == $past(i_rob_trap_pc) + 64'd4);
     end
@@ -195,6 +206,13 @@ module wfi_commit_guard_formal (
       cover (i_wfi_arm_q && $past(i_early_recovery_hold) && !$past(i_slot1_ready));
       c_wfi_arm_during_early_flush :
       cover (i_wfi_arm_q && $past(early_backend_flush) && !$past(i_slot1_ready));
+      // With no higher-priority arm, the atomic hold still blocks the raw
+      // WFI seed even when the drain would allow a waiting WFI to seed.
+      c_wfi_atomic_hold_blocks_seed_during_drain :
+      cover (!i_wfi_arm_q && $past(
+          reset_seen && !i_rst && i_wfi_resume_seed && !i_higher_arm_d &&
+          hold_from_atomic_q && hold_from_drain_q
+      ));
       c_wfi_csr_commit_fire_active : cover (i_csr_commit_fire);
       c_wfi_illegal_head_no_seed :
       cover (i_valid_wfi_head && !i_legal_head_wfi && !i_wfi_resume_seed);
@@ -218,6 +236,9 @@ bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_mret_start(mret_start),
     .i_trap_drain_wait(trap_drain_wait),
     .i_coherent_head_protected(coherent_head_protected),
+    .i_int_take_armed(int_take_armed),
+    .i_head_is_amo(rob_head_is_amo),
+    .i_atomic_retire_hold_q(atomic_retire_hold_q),
     .i_step_done_set(step_done_set),
     .i_step_done_q(step_done_q),
     .i_step_armed_q(step_armed_q),

@@ -59,12 +59,13 @@ def test_local_retirement_uses_production_gate() -> None:
     begin = source.index("  logic trap_mret_commit_hold_q;")
     end = source.index(";", source.index("  assign trap_mret_commit_hold_q =", begin))
     assert tokens(source[begin : end + 1]) in proof
-    start = source.index(
-        "  always_ff @(posedge i_clk) begin\n"
-        "    if (i_rst || flush_all) trap_mret_commit_hold_causes_q"
-    )
-    excerpt = source[start : source.index("\n\n", start)]
-    assert tokens(excerpt) in proof
+    for register in ("trap_mret_commit_hold_causes_q", "atomic_retire_hold_q"):
+        start = source.index(
+            "  always_ff @(posedge i_clk) begin\n"
+            f"    if (i_rst || flush_all) {register}"
+        )
+        excerpt = source[start : source.index("\n\n", start)]
+        assert tokens(excerpt) in proof
     begin = source.index("  assign coherent_head_protected =")
     assert tokens(source[begin : source.index(";", begin) + 1]) in proof
     begin = source.index("  assign coherent_retire_hold =")
