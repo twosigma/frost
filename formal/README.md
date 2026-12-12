@@ -1389,8 +1389,9 @@ independent assertion partitions on their identical original prepared models:
 Each group proves its own assertions and assumes none of another group's.
 The L1D groups retain all 33 original assumptions, including the independently
 proved prefetch-conflict fact; the probe groups have no assumptions; the
-load-queue groups retain all 55 original assumptions and 41 covers. Covers,
-engines, input parameters and all model-building commands are unchanged.
+load-queue groups retain all 55 original assumptions and 41 covers. The
+input parameters and model-building commands are unchanged. The partition
+test pins the engine for each group.
 The paths group is the complement of the other four L1D groups, including
 unnamed assertions. The probe flow group is the complement of `p_load_value`,
 and the load-queue `bmc_core_config_queue` group is the complement of
@@ -2088,6 +2089,9 @@ words, killed-offer reuse and the free-input three-entry held offer.
 The two load-queue core-configuration BMCs use the same transition relation
 and check frames 0–11. `bmc_core_config_amo` checks the 75 `p_amo_*` assertions,
 and `bmc_core_config_queue` checks the other 177 assertions.
+ABC BMC3 uses Glucose for the AMO group. The queue group uses CaDiCaL
+to avoid a long Glucose search at frame 10. Both groups leave the SC
+fault address and valid bit free to drive L0 invalidation.
 `tests/test_formal_control_partitions.py` elaborates the original proof and
 checks the exact assertion union, with identical assumptions and covers.
 
