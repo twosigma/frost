@@ -1355,9 +1355,10 @@ memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
 `HM_WAIT_TRAP`), the head unit raises `o_vmem_head_fault`, which excludes the
 faulting vector memory op from `cpu_ooo`'s misaligned-access assist without
 relying on the interrupt shield (which stays high through `HM_WAIT_RETIRE` for
-non-faulting vector ops). For a page fault, `xtval` holds the virtual address
-of the first active byte in the faulting page. This is the second page's base
-when an element straddles into a faulting second page. If earlier whole
+non-faulting vector ops). For a page or access fault found during translation,
+`xtval` holds the virtual address of the first active byte in the faulting
+page. If an element straddles two pages and the second page faults, this
+address is the base of the second page. If earlier whole
 elements lie on a valid first page before a faulting second page, `vec_vmu`
 executes those first-page elements before a synchronous machine or supervisor
 trap records the first unexecuted element in `vstart`. The CSR file registers

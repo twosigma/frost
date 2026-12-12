@@ -237,6 +237,8 @@ class CachedAccess(System):
 SEGMENT_FF = 0x23026407  # vlseg2e32ff.v v8, (x4)
 UNIT_FF = 0x03026407  # vle32ff.v v8, (x4)
 INDEXED = 0x06A26407  # vluxei32.v v8, (x4), v10
+# Each load places a word at the last byte of the first line.
+SPLIT_LOADS = [(UNIT_FF, 63), (SEGMENT_FF, 59), (INDEXED, 59)]
 
 
 async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> None:
@@ -275,7 +277,8 @@ async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> N
     values = await s.run(pc, vector=True)
     assert s.fatal is None and not s.writes
     assert sum(err for _, err in s.responses) == int(bad_line is not None)
-    assert set(s.fills) == ({DDR} if bad_line == DDR else {DDR, DDR + 64})
+    line = base & ~63
+    assert set(s.fills) == ({line} if bad_line == line else {line, line + 64})
     # Only whole fields before the failing line can have written data.
     # A split field leaves its entire lane undisturbed, even on a trim.
     completed = len(words) if bad_line is None else max(0, bad_line - base) // 4
@@ -307,12 +310,10 @@ async def cached_vector_loads_retire_on_okay(dut: Any) -> None:
     for op, offset in (
         (SEGMENT_FF, 56),
         (SEGMENT_FF, 52),
-        (SEGMENT_FF, 59),
         (INDEXED, 60),
-        (INDEXED, 59),
         (UNIT_FF, 60),
         (UNIT_FF, 59),
-        (UNIT_FF, 63),
+        *SPLIT_LOADS,
     ):
         await vector_load(dut, op, offset, None)
 
@@ -349,11 +350,21 @@ async def indexed_load_traps_at_element_one(dut: Any) -> None:
 
 
 @cocotb.test()
-@cocotb.parametrize(op_offset=[(UNIT_FF, 63), (SEGMENT_FF, 59), (INDEXED, 59)])
+@cocotb.parametrize(op_offset=SPLIT_LOADS)
 async def split_load_traps_on_upper_line(dut: Any, op_offset: tuple[int, int]) -> None:
     """Name byte +64 when only the upper part of a word at +63 fails."""
     op, offset = op_offset
     await vector_load(dut, op, offset, DDR + 64)
+
+
+@cocotb.test()
+@cocotb.parametrize(op_offset=SPLIT_LOADS, fail_upper=[False, True])
+async def split_load_across_pages(
+    dut: Any, op_offset: tuple[int, int], fail_upper: bool
+) -> None:
+    """Split a word at the last byte of a page and check both upper-line responses."""
+    op, offset = op_offset
+    await vector_load(dut, op, 0xFC0 + offset, DDR + 0x1000 if fail_upper else None)
 
 
 @cocotb.test()

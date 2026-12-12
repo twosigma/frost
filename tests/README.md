@@ -1023,6 +1023,10 @@ The vector load cases seed `v8` and `v9` before each load and read back both
 registers and `vl` at retirement or in the trap handler. They also check the
 VMU byte enables on failure. A failed field keeps its original bytes, even
 on a split access, and earlier fields of the same segment stay written.
+The bench repeats the `vle32ff.v`, `vlseg2e32ff.v` and `vluxei32.v` splits
+with a word starting at `0x80000fff`. Successful loads retire with `vl=2`.
+An error on the upper line traps with `mtval=0x80001000` and `vstart=0`
+for both fault-only-first loads or `vstart=1` for the indexed load.
 Both indexed stores preserve the completed first segment.
 The split-store address is a `cpu_top` output. Software has no fatal-address
 CSR. The bench also checks successful transfers and an upper-sector failure.
