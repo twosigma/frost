@@ -291,6 +291,7 @@ module nic_engine #(
   logic link_change, desc_err, rx_drop;
   logic [31:0] irq_status, irq_mask, rx_coalesce, tx_coalesce, tick;
   logic rx_complete, tx_complete, rx_filtered;
+  logic rx_desc_err, tx_desc_err;
   logic [2:0] rx_complete_flags, tx_complete_flags;
   logic [15:0] rx_complete_bytes, tx_complete_bytes;
   logic [4:0] phy_status_sync, phy_status;
@@ -372,10 +373,12 @@ module nic_engine #(
       .i_phy_status(phy_status),
       .i_phy_diag(i_phy_diag),
       .o_phy_diag_ack(o_phy_diag_ack),
+      .i_rx_desc_err(rx_desc_err),
       .i_rx_complete(rx_complete),
       .i_rx_complete_flags(rx_complete_flags),
       .i_rx_complete_bytes(rx_complete_bytes),
       .i_rx_filtered(rx_filtered),
+      .i_tx_desc_err(tx_desc_err),
       .i_tx_complete(tx_complete),
       .i_tx_complete_flags(tx_complete_flags),
       .i_tx_complete_bytes(tx_complete_bytes),
@@ -460,6 +463,7 @@ module nic_engine #(
       .i_resp_tag      (resp_tag[0]),
       .i_resp_error    (resp_error[0]),
       .i_resp_rdata    (resp_rdata),
+      .o_desc_err      (rx_desc_err),
       .o_complete      (rx_complete),
       .o_complete_flags(rx_complete_flags),
       .o_complete_bytes(rx_complete_bytes),
@@ -511,6 +515,7 @@ module nic_engine #(
       .i_resp_tag      (resp_tag[1]),
       .i_resp_error    (resp_error[1]),
       .i_resp_rdata    (resp_rdata),
+      .o_desc_err      (tx_desc_err),
       .o_complete      (tx_complete),
       .o_complete_flags(tx_complete_flags),
       .o_complete_bytes(tx_complete_bytes)

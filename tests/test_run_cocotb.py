@@ -6462,8 +6462,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_engine",
         hdl_toplevel_module="nic_engine",
         description=(
-            "Standalone NIC engine over its core-clock AXI4-Stream and MAC sideband "
-            "boundary"
+            "Standalone NIC engine over core-clock AXI4-Stream and MAC sidebands, "
+            "including descriptor and status retries and TX readiness loss"
         ),
     ),
     "nic_top": CocotbRunConfig(
@@ -6471,7 +6471,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_top",
         description=(
             "10G NIC registers, diagnostic slots, descriptor-starved overflow, "
-            "DMA allocation hints, and frame traffic"
+            "DMA allocation hints, and wire checks for frames dropped on TX read errors"
         ),
     ),
     "nic_top_64g": CocotbRunConfig(

@@ -109,11 +109,13 @@ module nic_csr #(
     input  logic [nic_pkg::PhyDiagBits-1:0] i_phy_diag,
     output logic                            o_phy_diag_ack,
 
-    // Completions and drops from the engines.
+    // Error counts are independent of completion, which requires a successful status write.
+    input logic i_rx_desc_err,
     input logic i_rx_complete,
     input logic [2:0] i_rx_complete_flags,  // {ABORT, ERR, TRUNC}
     input logic [15:0] i_rx_complete_bytes,
     input logic i_rx_filtered,
+    input logic i_tx_desc_err,
     input logic i_tx_complete,
     input logic [2:0] i_tx_complete_flags,
     input logic [15:0] i_tx_complete_bytes,
@@ -276,7 +278,7 @@ module nic_csr #(
       o_reset_req <= reset_write;
       o_link_change <= carrier != carrier_q;
       carrier_q <= carrier;
-      o_desc_err    <= rx_err || rx_abort || tx_err || tx_abort || i_segment_err ||
+      o_desc_err    <= i_rx_desc_err || i_tx_desc_err || rx_abort || tx_abort || i_segment_err ||
           (rx_enable_try && !rx_enable_ok) ||
           (tx_enable_try && !tx_enable_ok);
       o_rx_drop <= i_rx_filtered || rx_err || rx_abort || mac_overflow_event;
@@ -397,13 +399,13 @@ module nic_csr #(
       end
       if (i_rx_filtered) cnt_q[nic_pkg::CntRxFiltered] <= cnt_q[nic_pkg::CntRxFiltered] + 64'd1;
       if (rx_trunc) cnt_q[nic_pkg::CntRxTruncated] <= cnt_q[nic_pkg::CntRxTruncated] + 64'd1;
-      if (rx_err) cnt_q[nic_pkg::CntRxDescErr] <= cnt_q[nic_pkg::CntRxDescErr] + 64'd1;
+      if (i_rx_desc_err) cnt_q[nic_pkg::CntRxDescErr] <= cnt_q[nic_pkg::CntRxDescErr] + 64'd1;
       if (rx_abort) cnt_q[nic_pkg::CntRxAborted] <= cnt_q[nic_pkg::CntRxAborted] + 64'd1;
       if (tx_clean) begin
         cnt_q[nic_pkg::CntTxFrames] <= cnt_q[nic_pkg::CntTxFrames] + 64'd1;
         cnt_q[nic_pkg::CntTxBytes]  <= cnt_q[nic_pkg::CntTxBytes] + 64'(i_tx_complete_bytes);
       end
-      if (tx_err) cnt_q[nic_pkg::CntTxDescErr] <= cnt_q[nic_pkg::CntTxDescErr] + 64'd1;
+      if (i_tx_desc_err) cnt_q[nic_pkg::CntTxDescErr] <= cnt_q[nic_pkg::CntTxDescErr] + 64'd1;
       if (tx_abort) cnt_q[nic_pkg::CntTxAborted] <= cnt_q[nic_pkg::CntTxAborted] + 64'd1;
     end
   end
