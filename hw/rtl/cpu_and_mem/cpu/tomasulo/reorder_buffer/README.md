@@ -238,14 +238,14 @@ the misaligned-access engine (`ma_done`).
 
 [`early_misprediction_recovery`](../../cpu_ooo/branch_recovery/early_misprediction_recovery.sv)
 starts recovery one cycle after a checkpointed conditional branch or JALR
-resolves as mispredicted, or when a staged mispredicted JAL launches once older
-branches and JALRs resolve. It marks the entry `early_recovered`
+resolves as mispredicted. A staged mispredicted JAL can launch early recovery
+while behind the ROB head, after older branches and JALRs resolve and the
+recovery payload is free. Recovery marks the entry `early_recovered`
 (`i_early_recovery_en`, `i_early_recovery_tag`) so it can retire without
 redirecting again. A JALR recovers at retirement when `EarlyJalrRecovery`
-is cleared, and a JAL recovers at retirement when `EarlyJalRecovery` is cleared
-or its staged launch is cancelled. If another recovery is active, an older JALR
-records its resolved target and misprediction in the ROB. It redirects
-at retirement if it survives until then.
+is cleared, and a JAL recovers at retirement if early recovery did not launch.
+If another recovery is active, an older JALR records its resolved target and
+misprediction in the ROB. It redirects at retirement if it survives until then.
 
 ## Serializing instructions
 
@@ -401,10 +401,12 @@ retirement, flush, or an exceptional completion.
 
 ### Atomics
 
-AMO, LR, and SC have no serializer state. The LQ issues an LR or an AMO
-only at the head with committed stores drained; `sc_pending_unit` in the
-wrapper fires an SC under the same two conditions.
-Once done, they retire normally.
+AMO, LR, and SC have no serializer state. The LQ issues an LR or AMO only
+at the head after committed stores and older vector memory operations have
+drained. `sc_pending_unit` also selects at the head, with an empty
+committed-store drain and a quiet VMT. These checks include older vector
+loads, irrespective of address. A selected cached SC completes when its
+reply and the MEM result slot are ready.
 
 ## Performance counters
 

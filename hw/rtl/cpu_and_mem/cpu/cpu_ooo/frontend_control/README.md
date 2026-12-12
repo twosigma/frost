@@ -36,7 +36,7 @@ remaining parameters have module defaults `WIDTH = 32`, `SHADOW_WIDTH = 1`,
 `SPLIT_SHADOW_STALL = 0`, and `STALL_LATE_COPIES = 1`
 (`decoded_bundle_queue.sv`); `cpu_ooo.sv` overrides all four
 (`WIDTH = 2 * $bits(decoded_packet)`,
-`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 1`,
+`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2`,
 `SPLIT_SHADOW_STALL = 1`, and
 `STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be a power of two of at least 2. Depth 0 removes the
 queue: ID feeds dispatch directly, dispatch back-pressure stalls the front
@@ -83,8 +83,10 @@ the vector unit. A simulation assertion checks all four bits against the
 shadow's instruction and decode outcome. With the unit, `vec_dispatch_legality`
 instead registers the head's full arithmetic legality from the shadow's
 instruction, and vector arithmetic waits one cycle at the head for it.
-One additional instruction-only bit selects the nonzero-vstart exception
-check. Each producer copy forms it before the queue captures its shadow.
+Two instruction-only bits accompany the legality classes. One selects the
+nonzero-`vstart` exception check for slot 1. The other marks a vector
+instruction in slot 2 so dispatch can serialize it. Each producer copy
+forms both bits before the queue captures its shadow.
 Dispatch derives the vill and arithmetic-legality classes from the registered
 operation and applies the fetch-fault and illegal-instruction overrides.
 It combines these classes with the current vector state in its existing

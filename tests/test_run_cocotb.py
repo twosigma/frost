@@ -4614,8 +4614,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_head_controls",
             hdl_toplevel_module="vec_head_mmu",
             description=(
-                "Vector head translation: private preparation, cancelled walk ownership, "
-                "flush, trap, interrupt, head-move holds and accepted-response drain"
+                "Vector head preparation, cancelled walk ownership, flush, trap, "
+                "interrupt boundaries, head-move holds and response drain for "
+                "single elements and checked sectors"
             ),
             # The bench drives the ROB head directly, including mid-run mismatches.
             verilator_extra_args=(
