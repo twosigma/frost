@@ -548,6 +548,83 @@ async def test_hpm_profiling_event_codes(dut: Any) -> None:
     await s.access(0x328, 0, 1)
 
 
+async def switch_to_l1i(
+    s: CsrPathChecker, old: int, *, inhibited: bool
+) -> tuple[int, int]:
+    """Pulse dispatch at W-1 and commit an HPM3 switch to idle L1I access at W."""
+    dut = s.dut
+    await s.access(0x323, old, 1)
+    await s.access(0x320, int(inhibited) << 3, 1)
+    assert await s.access(0x320) == int(inhibited) << 3
+    assert await s.access(0xB03) == 0
+
+    # The raw commit and the two event sources register on the same edge.
+    await s.step(
+        raw_valid=1,
+        raw_is_csr=1,
+        raw_address=0x323,
+        raw_op=1,
+        raw_value=0x16A,
+        dispatch_event=1,
+        cache_access=0,
+    )
+    agg = dut.u_perf
+    sampled = int(agg.i_hpm_perf_event_select.value) & 0xFF
+    assert int(agg.perf_event_pulse.value) & (1 | (1 << 106)) == 1
+    assert await s.step(raw_valid=0, dispatch_event=0) == old  # W
+    selected = int(agg.i_hpm_perf_event_select.value) & 0xFF
+    routed = int(agg.o_hpm_perf_event_q.value) & 1
+    await s.idle()  # W+1, CSR samples the routed pulse.
+    # Launch a read of the read-only alias at W+2. Its data is the value
+    # just after that edge, captured before W+3 by step().
+    await s.step(raw_valid=1, raw_address=0xC03, raw_op=0, raw_value=0)
+    early = await s.step(raw_valid=0)
+    assert await s.access(0x323) == 0x16A
+    if inhibited:
+        await s.access(0x320, 0, 1)
+    late = await s.access(0xB03)
+    dut._log.info(
+        "HPM3 %#x -> 0x16a inhibit=%d W-1 dispatch=1 L1I=0 "
+        "W index=%d routed=%d W+1 index=%d W+2 count=%d later CSR=%d",
+        old,
+        inhibited,
+        sampled,
+        routed,
+        selected,
+        early,
+        late,
+    )
+    return early, late
+
+
+class StaleDispatchError(AssertionError):
+    """Both switches added the dispatch pulse to the idle cache counter."""
+
+
+# The new L1I selector admits the previous index's registered dispatch pulse.
+@cocotb.test(expect_error=StaleDispatchError)
+async def cache_hpm_selector_boundary(dut: Any) -> None:
+    """Count only L1I events after switching from disabled or dispatch."""
+    counts = []
+    for old in (0, 0x100):
+        s = await setup(dut)
+        counts.append(await switch_to_l1i(s, old, inhibited=False))
+    if counts == [(1, 1), (1, 1)]:
+        raise StaleDispatchError(f"Expected zero L1I accesses, got {counts}")
+    assert counts == [(0, 0), (0, 0)]
+
+
+@cocotb.test()
+async def cache_hpm_selector_boundary_inhibited(dut: Any) -> None:
+    """Hold mcountinhibit through the switch, then count a real L1I access."""
+    for old in (0, 0x100):
+        s = await setup(dut)
+        assert await switch_to_l1i(s, old, inhibited=True) == (0, 0)
+        await s.idle(cache_access=1)
+        await s.idle(4, cache_access=0)
+        assert await s.access(0xB03) == 1
+
+
 @cocotb.test()
 async def test_hpm_cache_refill_events_take_cycle_privilege(dut: Any) -> None:
     """Refill events filter by the privilege of their cycle, counter 3's included."""
