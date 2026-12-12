@@ -7268,6 +7268,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "overflow/filtering, SRET attribution and privilege masks"
         ),
     ),
+    "pmu_accounting": CocotbRunConfig(
+        include_in_pytest=False,
+        python_test_module="cocotb_tests.cpu_ooo.perf.test_pmu_accounting",
+        hdl_toplevel_module="cpu_top",
+        description="PMU selector changes, cache maintenance and two-edge reset snapshots (CLI only)",
+        verilator_extra_args=(
+            "--assert",
+            "-GPERF_COUNTERS=1",
+            "-GENABLE_COHERENCE=1",
+            "-GMEMORY_LINK_STAGES=2",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=256",
+            "-GL2_WAYS=1",
+            "-GL2_LINE_BYTES=64",
+            "-GL2_NUM_WB=2",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "ooo_pipeline_control": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.pipeline_control.test_ooo_pipeline_control",
         hdl_toplevel_module="ooo_pipeline_control",
