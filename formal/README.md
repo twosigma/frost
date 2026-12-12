@@ -1309,18 +1309,20 @@ even when an inner SBY timeout is shorter. The margin check uses the smaller of
 the runner and SBY limits. A timed-out measurement is a lower bound and cannot
 certify a completed plan.
 
-Every formal job records each task's peak memory: it passes
-`--memory-records formal-memory-records.jsonl` to `tests/ci_parallel.py formal`,
-which appends one JSON line for each task that passed (`task`, `peak_bytes`,
-`seconds`, `method`, `exact`, `upper_bound_bytes`, the sample count and how many
-tasks overlapped) and uploads the file as the `formal-memory-<job index>`
-artifact. Tasks skipped as reused write nothing. A single-worker job keeps
-pytest's collection order while recording. The job's container cannot create a
-cgroup of its own, so `peak_bytes` is sampled every 0.2 seconds. While a task
-runs alone the sample is the container's `memory.current`, the quantity the
-container `memory.peak` records in the fixtures measure (`cgroup-sampler`);
-while tasks overlap it is the summed resident memory of the task's worker and
-everything it started (`rss-tree-sampler`). Against the container `memory.peak`
+Every formal job passes `--memory-records formal-memory-records.jsonl` to
+`tests/ci_parallel.py formal`, which appends one JSON line for each passed task
+(`task`, `peak_bytes`, `seconds`, `method`, `exact`, `upper_bound_bytes`, the
+sample count and `max_overlap`). CI uploads the file as the
+`formal-memory-<job index>` artifact. The scheduler tracks `max_overlap` at
+slot claims and releases, so it records the highest number of tasks running at
+once during each task, including itself. Failed, timed-out and skipped tasks
+count while their slots are held. A single-worker job keeps pytest's collection
+order while recording. The job's container cannot create a cgroup of its own,
+so memory is sampled every 0.2 seconds. For a task that runs alone, the worker
+uses the container's `memory.current`, the quantity the container `memory.peak`
+records in the fixtures measure (`cgroup-sampler`). For overlapping tasks,
+each worker uses the summed resident memory of itself and everything it started
+(`rss-tree-sampler`). Against the container `memory.peak`
 of the same task alone in a fresh container (twelve tasks from 0.1 to 8.3 GB)
 the container samples ranged from 0.97 to 1.00 of the peak and the resident
 sums from 0.90 to 1.27.
@@ -1342,15 +1344,15 @@ raised to at least their own sample. Plain cgroup samples receive 10% and
 plain RSS samples 20%. An adjusted plain sample can raise a task's value
 without `--accept-sampled`. The flag admits tasks that have only plain
 samples. Each records file represents one job container. `memory.peak` is a
-lifetime figure, so a task that
-ran alone after overlapping ones inherits their combined peak. When any record
-of a file has `max_overlap` above 1, none of its records is imported (they are
-listed as overlapped) unless `--accept-overlapped` is given. `max_overlap` is the
-highest running count the 0.2 s samples saw, so a short sibling between two
-samples is not counted. It never
-lowers an existing value (integer or float) without `--allow-lower`, skips
-tasks with no measurement file, and prints how many tasks gained, raised or
-kept a record and how many of the fixtures now have one. A shard can declare
+lifetime figure, so the bound for a later solo task can inherit the combined
+peak of earlier overlapping tasks. The importer excludes a whole file when
+any of its records has `max_overlap` above 1. `--accept-overlapped` makes every
+record in the file eligible, including later solo tasks and exact records.
+Older artifacts counted overlap at the 0.2 s memory samples and can undercount
+brief overlaps. The importer requires `--allow-lower` to lower an existing
+value (integer or float), skips tasks with no measurement file, and prints how
+many tasks gained, raised or kept a record and how many of the fixtures now
+have one. A shard can declare
 `workers > 1` once every task in it has a record; the shards that already do
 (for example `Coherence L1D home premises` and `Coherence grant history`) are
 unchanged.
