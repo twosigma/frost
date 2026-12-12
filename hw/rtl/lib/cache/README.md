@@ -1864,6 +1864,34 @@ last one it loaded, so a fill that can issue is loaded within `NUM_MSHR`
 fill loads. A fixed order would let low slots that keep reallocating between
 the level below's acceptances starve a fill in a high slot.
 
+### Fill installation and response fairness
+
+After a fill returns, the array write ports and the upstream response port
+each have a separate rotating miss-slot pick. Each pick holds until served
+and then starts after the slot it served. A continuously eligible slot gets
+a turn within `NUM_MSHR` picks on that port. A read miss answers its primary
+before its waiters, with a separate turn for each answer.
+
+The following bounds count lost cycles **from selection**. A fill must first
+finish merging, wait for any victim capture and same-line writeback, and win
+the installation pick. A successful read becomes eligible for the response
+pick on the edge that installs it.
+
+| Selected operation | Maximum lost cycles before service |
+| --- | --- |
+| Install a line | 3 |
+| Return a miss response with data reads launched from T | `DATA_READ_LATENCY + 2` (4 in the L1s) |
+| Return a miss response with data reads launched from W | `DATA_READ_LATENCY + 3` (9 in the generic L2) |
+
+Committed writes and returning hit data keep their scheduled cycles. After
+one loss a selected miss response takes the first cycle without hit data,
+ahead of queued acknowledgements. If a committed write or returning hit
+would cause a second loss on its port, A holds off one new tag lookup. The
+skid can still capture a request and T can still retry. T then has no
+completed decision either that cycle or the next. This frees W one cycle
+later and leaves a gap in returning hits after the data read latency.
+Neither port reserves a gap without a waiting miss.
+
 ### Probes
 
 The L1D (`NUM_PROBE > 0`) takes per-line coherence probes on its upstream
@@ -1894,8 +1922,8 @@ protocol). A fill of the line allocated before the probe's decision is never
 withheld: the probe waits for it and invalidates what it installs.
 
 Pending probe acknowledgements take the response port ahead of ordinary
-acknowledgements and hold off new read hits, so a stream of hits cannot
-starve them.
+write acknowledgements and hold off new read hits. An owed miss response
+can go first. The next miss must wait behind the probe for its first cycle.
 
 ### Maintenance
 
@@ -2293,7 +2321,7 @@ to answer.
 | `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the store-queue hints, claims at three and four records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window and DMA requests that waited for a pair's window |
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |
 | `coherence_home*` | Home service and ownership, with each accepted memory line read producing exactly one demand or prefetch refill pulse, including a held read accepted after fatal stop |
-| `frost_cache_concurrency*` | Hits and misses under outstanding misses, merge and waiter paths, a miss waiting for a way of its set, downstream writeback and fill arbitration, and `fence.i`. Two expected failures cover generic L1D progress after a fill returns. Continuous read hits can block the miss response (finding L1), and continuous partial store hits can block installation (finding L2). |
+| `frost_cache_concurrency*` | Hits and misses under outstanding misses, merge and waiter paths, a miss waiting for a way of its set, downstream writeback and fill arbitration, and `fence.i`. Continuous read and partial store hits check the generic L1D's four-cycle response and three-cycle installation wait bounds, hit throughput and returned data. |
 | `frost_cache_dma*` | Coherent reads and writes, invalidations, ordering, and concurrent CPU and walker traffic |
 | `frost_cache_l2_lines*` | 64-byte L2 lines: both halves of a line sharing one fill and a reader past the waiter seats waiting, write misses that fill and merge in either half, a writeback waiting behind its line's read fill, halves combining in one line, whole-line writebacks, DMA writes changing only their half, L2 ordering across halves, a refill waiting for its line's writeback, `fence.i` into lines the L2 lacks, reset with misses in flight, and every port's misses at once; every AXI transfer checked as one whole-line beat. The write-cost events count each write miss that fetches its line once, and no hit, merge, or read miss, and each write held behind a read of its line once, with the cycles from its first decision to the one that completes it, and no merge or waiting read |
 | `*_equal_lines` | The data-integrity, concurrency, and DMA suites with 32-byte L2 lines, equal to the L1s', as a control; also DDR load and store, fetch, atomic, DMA, page-table-walk, and `fence.i` programs on the whole system with 32-byte L2 lines and a 256-bit DDR port |

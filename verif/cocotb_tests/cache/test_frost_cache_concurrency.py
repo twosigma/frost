@@ -320,101 +320,117 @@ async def test_hit_under_miss(dut: Any) -> None:
     col.stop()
 
 
-class L1ResponseStarvationError(AssertionError):
-    """Finding L1. An installed miss can wait forever for the generic L1 response port."""
-
-
-class L2InstallStarvationError(AssertionError):
-    """Finding L2. Continuous store hits can prevent the generic L1 from installing a returned fill."""
+# One isolated miss is selected for installation at R+3 (merge, write,
+# registered pick), and for response one cycle after installation. A gap at
+# the second loss reaches W two cycles later and L1 hit data three cycles later.
+INSTALL_MAX_LOSSES = 3
+RESPONSE_MAX_LOSSES = 4
 
 
 async def _miss_under_hits(dut: Any, *, stores: bool) -> None:
-    """Keep the hit stream running for a full response timeout after the fill."""
+    """Offer a hit every cycle through the miss reply and check all accepted IDs."""
     await _setup(dut)
     l1 = dut.cache_hierarchy.hart_cache.l1_cache
     base = STORE_HITS_BASE if stores else READ_HITS_BASE
     # Rotate through three sets to avoid the two held in T and W. With
     # prefetch enabled these reads train L2 lines 0 and 1, predicting line 9.
     hot = [base + i * LINE_BYTES for i in (0, 1, 3)]
+    model = ReferenceModel(dut)
     for addr in hot:
-        await _line_transaction(dut, write=False, addr=addr)
-    await _fire(dut, "up", write=False, addr=base + 18 * LINE_BYTES, req_id=0)
+        got = await _line_transaction(dut, write=False, addr=addr)
+        assert got == model.read_line(addr)
+        if not stores:
+            # Distinguish every returning hit from its neighbors and the fill.
+            model.write_line(addr, addr, 0xFF)
+            await _line_transaction(dut, write=True, addr=addr, wdata=addr, wstrb=0xFF)
+    miss = base + 18 * LINE_BYTES
+    await _fire(dut, "up", write=False, addr=miss, req_id=0)
 
     # Repeated _fire calls would leave bubbles. Reserve ID 0 for the read miss.
     dut.i_up_req_write.value = int(stores)
     dut.i_up_req_wstrb.value = 0xFF if stores else 0
-    dut.i_up_req_wdata.value = 0x1234
-    live = {0}
-    sent = 0
-    fill = install = data = None
-    blocked = 0
-    for cycle in range(2 * RESP_TIMEOUT_CYCLES):
-        streaming = fill is None or cycle - fill < RESP_TIMEOUT_CYCLES
+    live = {0: (miss, -1)}
+    sent = stalls = 0
+    fill = install = response = None
+    for cycle in range(RESP_TIMEOUT_CYCLES):
+        # Keep pressure on for another full rotation of IDs after the reply.
+        streaming = response is None or cycle - response < NUM_IDS
         ident = 1 + sent % (NUM_IDS - 1)
-        dut.i_up_req_valid.value = int(streaming and ident not in live)
-        dut.i_up_req_addr.value = hot[sent % 3]
+        addr = hot[sent % len(hot)]
+        word = 0x1234 + sent
+        assert not streaming or ident not in live
+        dut.i_up_req_valid.value = int(streaming)
+        dut.i_up_req_addr.value = addr
         dut.i_up_req_id.value = ident
+        dut.i_up_req_wdata.value = word
         await ReadOnly()
-        fire = l1.up_req_fire.value
-        if fire:
-            live.add(ident)
+        if l1.up_req_fire.value:
+            live[ident] = (addr, cycle)
             sent += 1
-        reply = int(dut.o_up_resp_id.value) if dut.o_up_resp_valid.value else None
-        if reply is not None:
+            if stores:
+                model.write_line(addr, word, 0xFF)
+        elif streaming:
+            # A single skid stall suffices. No throttling before contention
+            # or once the miss has been served.
+            assert fill is not None and response is None
+            stalls += 1
+            assert stalls <= 1
+        if dut.o_up_resp_valid.value:
             assert not dut.o_up_resp_error.value
-            live.remove(reply)
+            reply = int(dut.o_up_resp_id.value)
+            target, accepted = live.pop(reply)
             if reply == 0:
-                assert int(dut.o_up_resp_rdata.value) == data
+                assert install is not None and l1.mshr_resp_fire.value
+                response = cycle
+            elif fill is None:
+                # Before the fill returns, check the uncontended hit latency.
+                assert cycle - accepted == (2 if stores else 3)
+            if reply == 0 or not stores:
+                assert int(dut.o_up_resp_rdata.value) == model.read_line(target)
         if l1.resp_is_fill.value:
             assert fill is None and not l1.i_down_resp_error.value
+            assert int(l1.i_down_resp_rdata.value) == model.read_line(miss)
             fill = cycle
-            data = int(l1.i_down_resp_rdata.value)
         if l1.mshr_write_fire.value:
             assert fill is not None and install is None
             install = cycle
-        if fill is not None:
-            age = cycle - fill
-            if age in (0, 3, 4) or -1 <= age - RESP_TIMEOUT_CYCLES <= 3:
-                dut._log.info(
-                    f"R+{age} fire={fire} reply={reply} fill={l1.resp_is_fill.value} "
-                    f"fw={l1.fw_valid_q.value} ack={l1.ack_pop.value} "
-                    f"tag={l1.w_writes_tag.value} data={l1.w_writes_data.value} "
-                    f"install={l1.mshr_write_fire.value} resp={l1.mshr_resp_any.value} "
-                    f"hit={l1.resp_data_now.value} return={l1.mshr_resp_fire.value}"
-                )
-            if streaming and fire and reply:
-                if stores:
-                    blocked += int(l1.fw_valid_q.value and l1.w_writes_data.value)
-                else:
-                    blocked += int(l1.mshr_resp_any.value and l1.resp_data_now.value)
+        if fill is not None and cycle >= fill + 3 and install is None:
+            assert stores and l1.fw_valid_q.value and l1.w_writes_data.value
+            assert cycle - (fill + 3) < INSTALL_MAX_LOSSES, "fill installation overdue"
+        if install is not None and cycle > install and response is None:
+            assert l1.mshr_resp_any.value
+            assert l1.ack_pop.value if stores else l1.resp_data_now.value
+            assert cycle - (install + 1) < RESPONSE_MAX_LOSSES, "miss response overdue"
         await FallingEdge(dut.i_clk)
-        if 0 not in live:
+        if not streaming and not live:
             break
     else:
-        raise AssertionError("ID 0 did not drain")
+        raise AssertionError(f"undrained IDs {live}")
 
-    # A fill can install at R+3 and respond at R+4. Expect only a continuous
-    # loss of that port followed by successful drain once the issuer stops.
-    assert fill is not None and install is not None
-    if (install if stores else cycle) < fill + RESP_TIMEOUT_CYCLES:
-        return
-    assert not live and blocked == RESP_TIMEOUT_CYCLES - (3 if stores else 4)
+    assert fill is not None and install is not None and response is not None
+    dut._log.info(
+        f"install R+{install - fill}, reply R+{response - fill}, "
+        f"{sent} hits, {stalls} stall cycles"
+    )
+    # Require actual contention at the intended port in each test.
     if stores:
-        raise L2InstallStarvationError(
-            f"Store hits blocked installation for {blocked} cycles"
-        )
-    raise L1ResponseStarvationError(f"Read hits blocked ID 0 for {blocked} cycles")
+        assert install > fill + 3
+        for addr in hot:
+            got = await _line_transaction(dut, write=False, addr=addr)
+            assert got == model.read_line(addr)
+    else:
+        assert response > install + 1
 
 
-@cocotb.test(expect_error=L1ResponseStarvationError)
+@cocotb.test()
 async def test_l1d_response_under_read_hits(dut: Any) -> None:
-    """L1. An installed miss should respond during a continuous read hit stream."""
+    """Read hits can delay a selected miss response by at most four cycles."""
     await _miss_under_hits(dut, stores=False)
 
 
-@cocotb.test(expect_error=L2InstallStarvationError)
+@cocotb.test()
 async def test_l1d_install_under_store_hits(dut: Any) -> None:
-    """L2. A returned fill should install during a continuous partial store stream."""
+    """Store hits can delay a selected fill installation by at most three cycles."""
     await _miss_under_hits(dut, stores=True)
 
 
