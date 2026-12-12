@@ -845,11 +845,14 @@ for endpoint release has already resolved. L2 events
 count shared demand lookups, the L1D's speculative GetS lookups, prefetch
 lookups and non-maintenance PutM lookups. Private writeback events include
 speculative fills that evict dirty sectors. Its fill count, prefetch fills
-included, is at most `L2_NUM_MSHR`. A prefetch that allocates nothing is not
-a slot-full stall; a blocked one is a conflict stall. A DMA write miss
-contributes a write-fill event; probe data
-merges do not contribute another demand. Events are registered at their
-source and use the cache-counter ABI.
+included, is at most `L2_NUM_MSHR`. The home counts a conflict when an
+owner blocks the requested line or keeps an otherwise eligible fill from
+replacing its victim. A PutM holding the victim can therefore count both
+a conflict and a slot-full stall on the same demand retry. A hit that can
+proceed beside a PutM to the other sector counts neither. A blocked
+prefetch counts a conflict and never a slot-full stall. A DMA write miss
+contributes a write-fill event. Probe data merges add no demand. Events
+are registered at their source and use the cache-counter ABI.
 
 The refill pulses count line reads rather than lookup misses. The L1I
 counts allocations that fetch data from below, including the fetch
