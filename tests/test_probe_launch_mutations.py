@@ -55,6 +55,15 @@ def _run_mutation(
     assert source.count(original) == 1, f"mutation target changed in {rel_target}"
 
     proof = stage_proof(proof_path, ROOT, tmp_path)
+    if task == "bmc_probe_launch":
+        # Find the named counterexample directly in SMT. ABC can exhaust the
+        # mutation timeout on a flush before the second sector arrives.
+        script = proof.read_text(encoding="utf-8")
+        engine = "bmc_mode: abc bmc3 -g"
+        assert script.count(engine) == 1
+        proof.write_text(
+            script.replace(engine, "bmc_mode: smtbmc boolector"), encoding="utf-8"
+        )
     (tmp_path / rel_target).write_text(
         source.replace(original, mutated), encoding="utf-8"
     )
