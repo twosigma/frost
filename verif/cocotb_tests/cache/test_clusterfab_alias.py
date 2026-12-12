@@ -26,32 +26,10 @@ SECTOR = 0x80000020
 LINE = 0x80000000
 FETCH = {34: 0x1000, 35: 0x1020}
 LIMIT = 4096
-MIN_STABLE = 256
-
-
-class AliasFetchNoProgress(Exception):  # noqa: N818
-    """The second BRAM fetch holds AR while the active alias needs a fill."""
-
-    def __init__(self, cycles: int) -> None:
-        """Report consecutive cycles with all four requests held."""
-        super().__init__(
-            f"{cycles} stable cycles: local=32 slot=34 AR=35 fill={LINE:#x} DDR idle"
-        )
-
-
-def fill_blocked(fabric: Any) -> bool:
-    """Check that the fabric is holding the alias line read behind the master."""
-    return (
-        bool(fabric.pending_q.value)
-        and not int(fabric.queued_write.value)
-        and int(fabric.queued_id.value) < 32
-        and int(fabric.queued_addr.value) == LINE
-        and not int(fabric.master_ready.value)
-    )
 
 
 class AliasBench(ClusterMemoryBench):
-    """Model soc_axi_slave's active local operation and one waiting AR."""
+    """Model soc_axi_slave's active local operation and two waiting ARs."""
 
     def __init__(self, dut: Any) -> None:
         """Keep the local path separate from the always-ready DDR path."""
@@ -73,7 +51,7 @@ class AliasBench(ClusterMemoryBench):
             return
         assert araddr == (ALIAS if arid == 32 else FETCH[arid])
         assert self.get("o_axi_arsize") == (3 if arid == 32 else 5)
-        assert arid not in self.accepted and len(self.local) < 2
+        assert arid not in self.accepted and len(self.local) < 3
         self.accepted.append(arid)
         self.local.append(arid)
 
@@ -115,17 +93,16 @@ class AliasBench(ClusterMemoryBench):
             i_coherent_req_id=8,
             i_coherent_req_non_alloc=1,
         )
-        fabric = self.dut.memory_fabric
         target = [32, *list(FETCH)[:fetches]]
         replies: list[int] = []
         sent = 0
         dma_taken = overlap = False
-        blocked = quiet = 0
+        quiet = 0
         for _ in range(LIMIT):
-            # soc_axi_slave.ar_ddr_ok lets DDR fills bypass a full local slot.
+            # DDR fills bypass both local address slots.
             ddr = self.get("o_axi_arid") < 32
             await self.set(
-                i_axi_arready=int(ddr or len(self.local) < 2),
+                i_axi_arready=int(ddr or len(self.local) < 3),
                 i_fetch_req_valid=int(bool(self.accepted) and sent < fetches),
                 i_fetch_req_id=sent & 1,
                 i_fetch_req_addr=FETCH[34 + (sent & 1)],
@@ -151,31 +128,14 @@ class AliasBench(ClusterMemoryBench):
                 replies.append(rid)
             assert replies == target[: len(replies)]
             assert not self.axi_writes
-            held = (
-                list(self.local) == [32, 34]
-                and self.get("o_axi_arvalid")
-                and not self.get("i_axi_arready")
-                and self.get("o_axi_arid") == 35
-                and self.get("o_axi_araddr") == FETCH[35]
-            )
-            if held and not overlap:
-                self.dut._log.info("C%d local=32 slot=34 AR=35 stalled", self.cycle)
+            if not overlap and list(self.local) == target:
                 overlap = True
-            stuck = (
-                held
-                and dma_taken
-                and not self._r_queue
-                and not self.dma_responses
-                and fill_blocked(fabric)
-            )
-            blocked = blocked + 1 if stuck else 0
-            if blocked == 1:
-                self.dut._log.info(
-                    "C%d queued fill %#x, master_ready=0", self.cycle, LINE
-                )
+                assert all(addr != LINE for _, addr in self.axi_reads)
+                assert not self.dma_responses
+                self.dut._log.info("C%d outstanding local reads %s", self.cycle, target)
             quiet = quiet + 1 if replies == target and self.get("o_axi_idle") else 0
             if quiet == 16:
-                assert dma_taken and (fetches == 1 or overlap)
+                assert dma_taken and overlap
                 assert (
                     self.accepted == target
                     and not self.local
@@ -190,28 +150,22 @@ class AliasBench(ClusterMemoryBench):
             await self.local_tick()
             if data_taken:
                 await self.set(i_data_req_valid=0)
-        # Only the sustained, fully observed wait can be an expected error.
-        assert blocked >= MIN_STABLE, (
-            f"Timed out with replies={replies}, blocked={blocked}"
-        )
-        assert sent == 2 and not warm and not replies and self.accepted == [32, 34]
-        assert all(addr != LINE for _, addr in self.axi_reads)
-        raise AliasFetchNoProgress(blocked)
+        raise AssertionError(f"Timed out with replies={replies}, local={self.local}")
 
 
 @cocotb.test()
 async def cold_alias_one_fetch(dut: Any) -> None:
-    """Check that the DDR fill bypasses the occupied local slot."""
+    """Check that the DDR fill bypasses one waiting BRAM read."""
     await AliasBench(dut).run(1)
 
 
 @cocotb.test()
 async def warm_alias_two_fetches(dut: Any) -> None:
-    """Check that a resident sector releases the slot without a DDR read."""
+    """Check that a resident sector releases both fetches without a DDR read."""
     await AliasBench(dut).run(2, warm=True)
 
 
-@cocotb.test(expect_error=AliasFetchNoProgress)
+@cocotb.test()
 async def clusterfab_alias_two_fetch_progress(dut: Any) -> None:
-    """Reproduce a second fetch holding AR ahead of the alias fill."""
+    """Check that the cold alias fill issues with both fetches queued."""
     await AliasBench(dut).run(2)

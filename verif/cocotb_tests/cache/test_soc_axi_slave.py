@@ -14,6 +14,7 @@
 
 """FROST bridge channel ownership, narrow lanes, and delayed completion."""
 
+from itertools import permutations
 from typing import Any
 import random
 
@@ -224,6 +225,93 @@ async def ddr_channels_and_response_mux_hold_ownership(dut: Any) -> None:
     await b.step(axi_bready=1)
     s = await b.step(ddr_axi_bvalid=0)
     assert s["axi_bvalid"] and s["axi_bid"] == 32 and s["axi_bresp"] == 2
+
+
+@cocotb.test()
+async def fill_bypasses_two_waiting_local_reads(dut: Any) -> None:
+    """Hold all local replies until DDR returns, in every AR order."""
+    reads = {
+        32: (0xC0000020, 3, 3),
+        34: (0x1000, 5, 7),
+        35: (0x1020, 5, 7),
+        7: (0x80000000, 6, 3),
+    }
+    for order in permutations(reads):
+        b = Bench(dut)
+        await b.reset()
+        local = [rid for rid in order if rid != 7]
+        for rid in order:
+            addr, size, prot = reads[rid]
+            s = await b.step(
+                local_ready=1,
+                ddr_axi_arready=1,
+                axi_arvalid=1,
+                axi_arid=rid,
+                axi_araddr=addr,
+                axi_arsize=size,
+                axi_arprot=prot,
+            )
+            assert s["axi_arready"], order
+            assert s["ddr_axi_arvalid"] == (rid == 7)
+            if rid == 7:
+                assert s["ddr_axi_arid"] == rid and s["ddr_axi_araddr"] == 0
+            assert s["local_valid"] == (rid == local[0])
+            if s["local_valid"]:
+                assert s["local_addr"] == addr and not s["local_error"]
+        s = await b.step(
+            axi_arvalid=0,
+            axi_rready=1,
+            ddr_axi_rvalid=1,
+            ddr_axi_rid=7,
+            ddr_axi_rdata=99,
+        )
+        assert s["ddr_axi_rready"] and s["axi_rvalid"]
+        assert s["axi_rid"] == 7 and s["axi_rdata"] == 99
+        for rid in local:
+            addr, size, prot = reads[rid]
+            if rid != local[0]:
+                s = await b.step(local_resp_valid=0)
+                assert (
+                    s["local_valid"] and not s["local_write"] and not s["local_error"]
+                )
+                assert (s["local_addr"], s["local_size"], s["local_prot"]) == (
+                    addr,
+                    size,
+                    prot,
+                )
+            s = await b.step(ddr_axi_rvalid=0, local_resp_valid=1, local_resp_rdata=rid)
+            assert s["local_resp_ready"] and s["axi_rvalid"]
+            assert s["axi_rid"] == rid and s["axi_rdata"] == rid << (8 * (addr % 64))
+        assert b.local_count == 3
+
+
+@cocotb.test()
+async def same_id_reads_stay_ordered_through_stalls_and_reset(dut: Any) -> None:
+    """Stall the head, fill the tail and hold R before allowing the next read."""
+    b = Bench(dut)
+    await b.reset()
+    for addr in (0x1000, 0x1008):
+        await b.address("ar", 32, addr, 3)
+    s = await b.step(local_ready=1)
+    assert not s["axi_arready"] and s["local_addr"] == 0x1000
+    s = await b.step(local_resp_valid=1, local_resp_rdata=1)
+    assert s["local_resp_ready"]
+    for ready in (0, 0, 1):
+        s = await b.step(local_resp_valid=0, axi_rready=ready)
+        assert not s["local_valid"]
+        assert s["axi_rvalid"] and s["axi_rid"] == 32 and s["axi_rdata"] == 1
+    # Replace the single remaining head on the edge that launches it.
+    s = await b.step(axi_arvalid=1, axi_araddr=0x1010)
+    assert s["axi_arready"] and s["local_valid"] and s["local_addr"] == 0x1008
+    s = await b.step(axi_arvalid=0, local_resp_valid=1, local_resp_rdata=2)
+    assert s["axi_rvalid"] and s["axi_rid"] == 32 and s["axi_rdata"] == 2 << 64
+    s = await b.step(
+        local_resp_valid=0, local_ready=0, axi_arvalid=1, axi_araddr=0x1018
+    )
+    assert s["axi_arready"] and s["local_valid"] and s["local_addr"] == 0x1010
+    await b.step(axi_arvalid=0, axi_rst=1)
+    s = await b.step(axi_rst=0, local_ready=1)
+    assert s["axi_arready"] and not s["local_valid"] and not s["axi_rvalid"]
 
 
 @cocotb.test()

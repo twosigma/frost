@@ -122,6 +122,12 @@ The cache is a unified physical memory domain below its private levels: a downst
 
 ID 33 and IDs above 35 are unused. An ID stays owned until its CPU-side response is consumed. Different IDs may complete out of order; each response is matched to its owner. ID values do not select cacheability, device behavior, ordering or address routing.
 
+The master holds a presented AR until the slave accepts it. On FROST, an
+uncached DDR alias read (ID 32) can need a cache fill on that same channel.
+The [SoC slave](../soc_top/README.md) can queue both BRAM fetches (IDs 34
+and 35) behind the active alias and still accept the fill. The master
+never has to withdraw a stalled address to make progress.
+
 Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
 
 The R-data payload write condition uses incoming RVALID and either buffer
@@ -333,6 +339,8 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb load_queue_writethrough
 ./scripts/frost.py cocotb fetch_provider_direct
 ./scripts/frost.py cocotb soc_axi_slave
+./scripts/frost.py cocotb clusterfab_alias_two_fetch_progress
+./scripts/frost.py cocotb clusterfab_alias_redirect
 ./scripts/frost.py cocotb ptw_errors
 ./scripts/frost.py cocotb cpu_axi_master
 ./scripts/frost.py cocotb cpu_memory_fabric
@@ -351,6 +359,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
+| DDR alias progress | `soc_axi_slave` checks all address orders and repeated local IDs. `clusterfab_alias_two_fetch_progress` and `clusterfab_alias_redirect` check alias and fetch data through the cluster and the running hart |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |

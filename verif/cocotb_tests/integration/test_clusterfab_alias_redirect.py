@@ -24,10 +24,7 @@ from cocotb_tests.cache.test_clusterfab_alias import (
     FETCH,
     LIMIT,
     LINE,
-    MIN_STABLE,
     SECTOR,
-    AliasFetchNoProgress,
-    fill_blocked,
 )
 from cocotb_tests.integration.test_ddr_dma_reset import _alias_setup
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
@@ -98,11 +95,9 @@ async def _run(dut: Any, delay: int) -> None:
     cpu = dut.cpu
     slave = dut.soc.bus_slave
     tier = dut.soc.gen_cached_tier
-    fabric = cpu.cluster_memory.memory_fabric
     pending: dict[int, int] = {}
     returned: set[int] = set()
-    redirected = ingress = held = False
-    blocked = 0
+    redirected = ingress = overlap = False
     for cycle in range(LIMIT):
         await RisingEdge(dut.i_clk)
         if (
@@ -119,6 +114,9 @@ async def _run(dut: Any, delay: int) -> None:
                 assert PRIME in returned and redirected, (
                     f"Early target fetch at C{cycle}"
                 )
+            if addr == LINE:
+                assert rid < 32 and pending.get(32) == ALIAS
+                assert (pending.get(35) == FETCH[35]) == (delay in EARLY_DELAYS)
             pending[rid] = addr
             if addr in expected:
                 dut._log.info("C%d AR id=%d addr=%#x", cycle, rid, addr)
@@ -140,48 +138,34 @@ async def _run(dut: Any, delay: int) -> None:
                 ingress = True
                 dut._log.info("C%d ingress read %#x", cycle, SECTOR)
 
-        # Observe the real slave's active owner and waiting AR. A temporary
-        # stall is normal when the fill reached DDR before the second fetch.
-        waiting = (
-            int(cpu.o_axi_arvalid.value)
-            and not int(cpu.i_axi_arready.value)
-            and int(cpu.o_axi_arid.value) == 35
-            and int(cpu.o_axi_araddr.value) == FETCH[35]
+        # Both fetches must leave AR while the alias still owns the local port.
+        if (
+            not overlap
+            and pending.get(32) == ALIAS
+            and pending.get(34) == FETCH[34]
+            and pending.get(35) == FETCH[35]
             and int(tier.alias_wait.value)
             and int(slave.local_busy_q.value)
             and int(slave.local_id_q.value) == 32
             and int(slave.ar_valid_q.value)
-            and int(slave.ar_id_q.value) == 34
-        )
-        if waiting and not held:
-            held = True
-            dut._log.info("C%d local=32 slot=34 AR=35 stalled", cycle)
-        stuck = waiting and ingress and fill_blocked(fabric)
-        if stuck:
-            assert int(dut.i_ddr_axi_arready.value) and not int(
-                dut.o_ddr_axi_arvalid.value
-            )
-            assert int(cpu.o_axi_rready.value) and not int(cpu.i_axi_rvalid.value)
-        blocked = blocked + 1 if stuck else 0
-        if blocked == 1:
-            dut._log.info("C%d queued fill %#x, master_ready=0", cycle, LINE)
+            and int(slave.ar_tail_valid_q.value)
+        ):
+            overlap = True
+            dut._log.info("C%d local=32 queued fetches=34,35", cycle)
         if int(dut.o_uart_wr_en.value):
             break
 
     assert not ram.violations, ram.violations
     assert not ram.writes
-    assert redirected and ingress and held
+    assert int(dut.o_uart_wr_en.value), (
+        f"No UART result in {LIMIT} cycles, pending={pending}"
+    )
+    assert redirected and ingress and overlap
     fills = [ar for ar in ram.reads if ar[1] == 0]
-    if int(dut.o_uart_wr_en.value):
-        byte = int(dut.o_uart_wr_data.value)
-        dut._log.info("C%d UART %#x", cycle, byte)
-        assert byte == VALUE & 0xFF
-        assert len(fills) == 1 and returned == set(expected) and not pending
-        return
-    assert blocked >= MIN_STABLE, f"No UART result in {LIMIT} cycles, pending={pending}"
-    assert pending == {32: ALIAS, 34: FETCH[34]} and returned == {PRIME}
-    assert not fills
-    raise AliasFetchNoProgress(blocked)
+    byte = int(dut.o_uart_wr_data.value)
+    dut._log.info("C%d UART %#x", cycle, byte)
+    assert byte == VALUE & 0xFF
+    assert len(fills) == 1 and returned == set(expected) and not pending
 
 
 @cocotb.test(timeout_time=50, timeout_unit="us")
@@ -191,8 +175,8 @@ async def fill_before_second_fetch(dut: Any, delay: int) -> None:
     await _run(dut, delay)
 
 
-@cocotb.test(expect_error=AliasFetchNoProgress, timeout_time=50, timeout_unit="us")
+@cocotb.test(timeout_time=50, timeout_unit="us")
 @cocotb.parametrize(delay=EARLY_DELAYS)
 async def second_fetch_before_fill(dut: Any, delay: int) -> None:
-    """Reproduce the second fetch holding AR before the fill can issue."""
+    """Check all replies when both fetches precede the fill on AR."""
     await _run(dut, delay)

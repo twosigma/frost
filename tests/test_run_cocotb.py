@@ -6773,7 +6773,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_soc_axi_slave",
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
-        description="FROST AXI decode, narrow lanes and concurrent read/write ownership under errors and backpressure",
+        description="FROST AXI decode, DDR fill progress, local read order, narrow lanes and concurrent read/write ownership under errors and backpressure",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
