@@ -11,12 +11,12 @@ The ROB's `is_varith` allocation flag is broader: it also excludes vector
 memory and scalar-result operations from two-wide commit, so it is not a
 VIQ-consumer classification.
 
-An allocation fault clears only this queue-consumer flag (`head_uses_viq_q`).
-It does not clear the completion path for any `RS_NONE` vector class that can
-fault at allocation: FP scalar-operand arithmetic (`VARITH_F`) and crypto
-element groups (`VARITH_C`) retain head service, and integer or FP scalar
-results (`VTOX`, `VTOF`) retain off-head operand read and CDB completion,
-even when dispatch has already recorded an illegal-instruction exception.
+An allocation fault clears the queue-consumer flag (`head_uses_viq_q`) and
+keeps the completion path active. FP scalar-operand arithmetic
+(`VARITH_F`) captures its scalar through FP_RS and completes on CDB slot 4.
+Of the `RS_NONE` arithmetic and scalar-result classes, crypto element
+groups (`VARITH_C`) retain head service, and integer or FP scalar results
+(`VTOX`, `VTOF`) retain off-head operand read and CDB completion.
 The ROB takes that exception only after completion; clearing those paths
 would leave the entry unfinished. The recorded exception prevents
 architectural retirement, `vstart` updates and insertion into the VIQ.
@@ -39,13 +39,14 @@ misaligned engine still wait for retired vector memory. The queue hold is
 not a memory-ordering barrier. Traps flush speculative work while retired
 VIQ entries survive. No instruction bypasses an older unretired ROB entry.
 
-Translation-changing CSRs retain the serializer's separate retired-memory
-drain: [rob_serializer.sv:100](../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv#L100)
-receives the scalar store drain combined with VMT quiet at
-[tomasulo_wrapper.sv:2681](../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv#L2681).
-Retired VMU commands already carry the physical page numbers, latched at
-[vec_vmu.sv:376](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L376);
-element-by-element translation finishes before that instruction retires.
+Translation-changing CSRs wait for the scalar store drain and the registered
+vector-memory quiet signal. The combined signal goes from
+[tomasulo_wrapper.sv:2723](../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv#L2723)
+through [reorder_buffer.sv:2497](../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv#L2497)
+to the [serializer](../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv#L100).
+The VMU captures the translated page numbers from the command payload in
+[vec_vmu.sv:714–717](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L714-L717).
+Element-by-element translation finishes before the instruction retires.
 
 ## CSR writer audit
 
@@ -75,24 +76,25 @@ to drain the engine.
 <!-- writer-table -->
 | State | Writer and ordering | RTL locations |
 | --- | --- | --- |
-| `vxsat`, alias `vcsr[0]` | Saturating add/subtract, fractional multiply and narrowing clip produce an active-element pulse. The CSR file sets the sticky bit. | [vec_fixed_lane.sv:160](../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv#L160), [vec_int_exec.sv:666](../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv#L666), [vec_engine.sv:143](../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv#L143), [vec_unit.sv:771](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L771), [csr_file.sv:1804](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1804) |
-| `fflags`, alias `fcsr[4:0]` | Active FP element flags accumulate and pulse at instruction completion. The CSR file ORs them with existing and scalar flags. | [vec_fp_exec.sv:327](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv#L327), [vec_fp_exec.sv:237](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv#L237), [vec_engine.sv:171](../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv#L171), [vec_unit.sv:773](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L773), [csr_file.sv:1466](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1466), [csr_file.sv:1498](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1498) |
-| FS in `mstatus`/`sstatus` | Vector FP flags dirty FS. Scalar FP destination retirement, including VTOF, also dirties FS; it is ordered before a following CSR. | [csr_file.sv:1631](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1631), [csr_file.sv:1670](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1670) |
-| VS in `mstatus`/`sstatus` | Saturation dirties VS after retirement. Configuration, arithmetic/load retirement, clearing vstart on scalar-result/store retirement, head-executed load writes and trap-entry vstart writes also dirty VS. | [csr_file.sv:1855](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1855), [vec_unit.sv:537](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L537), [vec_unit.sv:532](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L532), [vec_head_mmu.sv:1809](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv#L1809) |
-| SD in `mstatus`/`sstatus` | Derived from FS Dirty or VS Dirty; no independent storage. | [csr_file.sv:599](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L599), [csr_file.sv:612](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L612) |
-| `vstart` | Configuration, arithmetic/load, scalar-result and store retirement clear it. A vector memory fault, partial interrupt or debug halt writes the restart element on the edge after entry. No arithmetic completion writer exists. | [csr_file.sv:1813](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1813), [csr_file.sv:1815](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1815), [csr_file.sv:1817](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1817), [csr_file.sv:1790](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1790), [vec_head_mmu.sv:1801](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv#L1801) |
-| `vl` | Configuration retirement writes VL; fault-only-first load retirement can trim it. Both precede the next CSR window. | [csr_file.sv:1810](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1810), [csr_file.sv:1823](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1823), [vec_head_mmu.sv:1810](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv#L1810) |
-| `vtype` | Configuration retirement writes vill and the low vtype bits. | [csr_file.sv:1808](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1808), [csr_file.sv:1809](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1809) |
-| `vxrm`, `frm` | Software writes only; older VIQ entries keep snapshots. Independent frm accesses retain simultaneous flag accumulation. | [csr_file.sv:1829](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1829), [csr_file.sv:1832](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1832), [csr_file.sv:1481](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1481), [csr_file.sv:1488](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1488) |
+| `vxsat`, alias `vcsr[0]` | Saturating add/subtract, fractional multiply and narrowing clip produce an active-element pulse that sets the sticky bit. Software writes `vxsat` through either CSR. | [vec_fixed_lane.sv:185](../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv#L185), [vec_int_exec.sv:704](../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv#L704), [890](../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv#L890), [906](../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv#L906), [vec_engine.sv:172](../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv#L172), [vec_unit.sv:956](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L956), [csr_file.sv:1884](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1884), [1906–1913](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1906-L1913) |
+| `fflags`, alias `fcsr[4:0]` | Active FP element flags accumulate and pulse at instruction completion. The CSR file ORs them with existing and scalar flags. Software writes `fflags` through either CSR. | [vec_fp_contexts.sv:164–168](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv#L164-L168), [vec_fp_exec.sv:419–420](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv#L419-L420), [vec_unit.sv:958–959](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L958-L959), [csr_file.sv:1545–1549](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1545-L1549), [1557–1578](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1557-L1578) |
+| FS in `mstatus`/`sstatus` | FP flag commits, FP destination writes, and FP CSR writes dirty FS. Scalar FP destination retirement, including VTOF, is ordered before a following CSR. | [csr_file.sv:1707–1715](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1707-L1715) |
+| VS in `mstatus`/`sstatus` | Saturation, configuration, arithmetic/load retirement, clearing a nonzero `vstart` on scalar-result/store retirement, head-executed load writes and trap-entry `vstart` writes dirty VS. Vector CSR writes also dirty VS. Software can write the VS field in either status CSR. | [csr_file.sv:1922–1938](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1922-L1938), [vec_unit.sv:531–537](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv#L531-L537), [vec_head_mmu.sv:2210–2212](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv#L2210-L2212) |
+| SD in `mstatus`/`sstatus` | Derived from FS Dirty or VS Dirty. | [csr_file.sv:634–650](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L634-L650) |
+| `vstart` | Configuration, arithmetic/load, scalar-result and store retirement clear it. A vector memory fault, partial interrupt or debug halt writes the restart element on the edge after entry. Software can write `vstart` directly. | [csr_file.sv:1865–1874](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1865-L1874), [1885–1899](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1885-L1899), [vec_head_mmu.sv:2198–2208](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv#L2198-L2208) |
+| `vl` | Configuration retirement writes `vl`. Fault-only-first load retirement can trim it. Both precede the next CSR window. | [csr_file.sv:1885–1893](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1885-L1893), [1901–1903](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1901-L1903), [vec_head_mmu.sv:2213–2214](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv#L2213-L2214) |
+| `vtype` | Configuration retirement writes `vill` and the low `vtype` bits. | [csr_file.sv:1885–1893](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1885-L1893) |
+| `vxrm`, `frm` | Software writes these fields, and older VIQ entries keep snapshots. Independent `frm` accesses retain simultaneous flag accumulation. | [csr_file.sv:1906–1913](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1906-L1913), [1560–1568](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv#L1560-L1568) |
 <!-- /writer-table -->
 
-`vstart`, `vl` and `vtype` change at registered retirement or trap entry,
-before the following CSR's execution window. A vector load dirties VS at
-its head write or retirement; its later memory transfer does not add a CSR
-writer. `vxrm` and `frm` have only software writers, and their old values
-are already captured for older queued instructions. An `frm` access must
-still allow simultaneous vector flag accumulation. `mcause`, `mepc`,
-`mtval`, trap setup, interrupt enable and scratch CSRs have no vector
+Vector execution updates `vstart` at registered retirement or from saved
+restart state. Software can also write `vstart` directly and set VS through
+either status CSR. Configuration retirement updates `vl` and `vtype`, and
+fault-only-first load retirement can trim `vl`. A vector load dirties VS at
+its head write or retirement. `vxrm` and `frm` have only software writers,
+and their old values are already captured for older queued instructions.
+An `frm` access must still allow simultaneous vector flag accumulation.
+`mcause`, `mepc`, `mtval`, trap setup, interrupt enable and scratch CSRs have no vector
 completion writer. Cycle, time and performance counters keep their normal
 live-counter semantics; `minstret` follows retirement rather than vector
 completion.

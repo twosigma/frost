@@ -79,18 +79,21 @@ exceptions in M-mode until the kernel requests their delegation through FWFT.
 
 ## Memory map
 
-The board and simulation share one physical map.
+The boards and simulation share the main address ranges. VCU118 also has
+a 1G NIC and flash boot registers.
 
 | Range | Contents |
 |---|---|
-| `[0x0000_0000, 256 KiB)` | Uncached boot BRAM, outside Linux's memory node. Code runs only from its first 128 KiB. `[0x17C00, 0x18000)` is reserved for the debug module. |
-| `[0x4000_0000, 0x4003_1000)` | Native MMIO: UART, FIFOs, timer, DMA test engine, memory error unit, SYSRESET, and NIC. See the [software memory map](../sw/README.md#memory-map). |
+| `[0x0000_0000, 256 KiB)` | Boot BRAM outside Linux's memory node. FROST caches instruction fetches and ordinary loads. Stores write through to BRAM. Code runs only from the first 128 KiB. The debug module uses `[0x17C00, 0x18000)`, within the page that bypasses the data read cache. |
+| `[0x4000_0000, 0x4003_1000)` | Native MMIO for UART, FIFOs, the timer, DMA test engine, memory error unit, SYSRESET, and networking. See the [software memory map](../sw/README.md#memory-map). |
 | `[0x4000_1000, +0x100)` | ns16550a UART alias, APLIC source 1, with `reg-shift=2` and `reg-io-width=4` |
 | `[0x4001_0000, +0xC000)` | SiFive CLINT alias: `msip` at `+0`, `mtimecmp` at `+0x4000`, `mtime` at `+0xBFF8` |
 | `[0x4002_1000, +0x100)` | Memory error unit, APLIC source 5, bound by the `frost_memerr` driver ([device-tree binding](buildroot-external/board/frost/frost,memory-error.yaml)) |
+| `[0x4002_2000, +4 KiB)` | VCU118 RJ-45 1G NIC, APLIC source 2 |
+| `0x4002_3000` through `0x4002_3014` | VCU118 SPI flash, boot status and boot SRAM registers |
 | `[0x4002_F000, +4 KiB)` | SYSRESET: OpenSBI uses the DT's `syscon-reboot` node to implement cold and warm SBI SRST requests. A word store of `0x7777` resets the core domain and returns to the boot address. |
 | `[0x4003_0000, +4 KiB)` | DMA-coherent NIC, bound by the `frost_net10g` driver ([device-tree binding](buildroot-external/board/frost/frost,net10g.yaml)) |
-| `[0x4400_0000, +4 MiB)` | AIA APLIC with direct and MSI delivery, with M and S domains at `0x4400_0000` and `0x4400_8000`, each 32 KiB and each with one IDC for hart 0. Sources 1 to 5 are the UART, external pin (RJ-45 NIC on VCU118), DMA test engine, QSFP NIC, and memory error unit. OpenSBI delegates all sources to S mode and disables the M-domain node in Linux's DT. |
+| `[0x4400_0000, +4 MiB)` | AIA APLIC with direct and MSI delivery, with M and S domains at `0x4400_0000` and `0x4400_8000`, each 32 KiB and each with one IDC for hart 0. Sources 1 to 5 are the UART, external pin ORed with the optional RJ-45 NIC, DMA test engine, QSFP NIC, and memory error unit. OpenSBI delegates all sources to S mode and disables the M-domain node in Linux's DT. |
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
 | `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
@@ -153,8 +156,10 @@ APLIC domain uses an `msi-parent` link to its IMSIC node, with two interrupt
 cells per source: identity and level-high type (4). OpenSBI selects its
 `aia-imsic` IPI device and disables the machine APLIC and IMSIC nodes in the
 tree passed to Linux. Linux uses the supervisor IMSIC for IPIs and APLIC
-MSIs for wired sources. The APLIC's destination registers are locked at
-reset. Programs that leave `eidelivery` at its reset value `0x40000000`
+MSIs for wired sources. FROST locks the APLIC's machine and supervisor MSI
+base addresses at reset. Each domain can program the target registers of its
+sources to select a direct-delivery priority or an MSI identity. Programs
+that leave `eidelivery` at its reset value `0x40000000`
 continue to receive direct APLIC lines. The CLINT registers are
 dword-aligned and support 64-bit access: an `ld` reads `mtime` atomically, with no rv32-style
 hi/lo/hi loop, and an 8-byte store to `mtimecmp` lands atomically.
@@ -274,7 +279,7 @@ is an illegal instruction (`mcause` 2, `mtval` the instruction's bits).
 | `mcounteren`, `scounteren` | CY, TM, IR and HPM3..10 occupy bits 10:0; bits 31:11 read zero and ignore writes. Both reset to `0x7ff`. |
 | `mcountinhibit` (0x320) | CY (bit 0), IR (bit 2), and HPM3..10 (bits 10:3) inhibit their counters. TM and bits 31:11 read zero. |
 | `mcycle` (0xB00), `minstret` (0xB02) | Accept full 64-bit M-mode writes |
-| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); with the profiling counters, every counter also accepts `0x100 + index` (see [Profiling events through perf](#profiling-events-through-perf)); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
+| `mhpmcounter3`-`10` (0xB03-0xB0A), `mhpmevent3`-`10` (0x323-0x32A) | Writable 64-bit machine counters. An event field (bits 55:0) of N selects counter N's fixed event; counters 8, 7 and 4 also accept the translation selectors 16, 17 and 18, and counters 3, 6 and 5 the cache refill selectors 19, 20 and 21 (see below); with the profiling counters, every counter also accepts `0x100 + index` for indices in `PerfHpmEventSelectable` (see [Profiling events through perf](#profiling-events-through-perf)); any other value selects zero and disables counting. Bits 63:60 are the Sscofpmf OF, MINH, SINH and UINH bits; VSINH, VUINH and bits 57:56 read zero. |
 | `mhpmcounter11`-`31`, `mhpmevent11`-`31` | Machine-mode reads return zero and writes are ignored. |
 | `hpmcounter3`-`10` (0xC03-0xC0A) | Read-only aliases, gated by counter enables in S/U modes. |
 | `hpmcounter11`-`31` (0xC0B-0xC1F) | Read-only zero in M-mode; accesses raise illegal instruction on writes or below M-mode (`mcounteren` bits 11..31 are hardwired zero). |
@@ -357,12 +362,15 @@ transition can therefore count in the mode after the transition.
 ### Profiling events through perf
 
 A build with the profiling counters (`build.py --perf-counters`,
-`PERF_COUNTERS=1`) also counts its single-pulse profiling events on
-`mhpmcounter3`-`10`: raw selector `0x100 + index`, with the index from the
-[counter reference](../hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/README.md#profiling-events-on-the-hpm-counters),
-on any of the eight counters, with the usual overflow and privilege
-filtering. The DTB's `riscv,raw-event-to-mhpmcounters` maps the whole range
-with one masked entry (`<0x0 0x100 0xffffffff 0xffffff00 0x7f8>`), and the
+`PERF_COUNTERS=1`) counts the events in `PerfHpmEventSelectable` on any of
+`mhpmcounter3` through `mhpmcounter10`. Use raw selector `0x100 + index`,
+with the index from the
+[counter reference](../hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/README.md#profiling-events-on-the-hpm-counters).
+The L2 writeback, prefetch and DMA group at indices 134 through 140 is available only
+in the profiling bank. Unsupported indices select zero. The HPM counters
+apply the usual overflow and privilege filtering. The DTB's
+`riscv,raw-event-to-mhpmcounters` maps the whole range with one masked entry
+(`<0x0 0x100 0xffffffff 0xffffff00 0x7f8>`), and the
 generic events map onto them:
 
 | perf event | SBI event | mhpmevent | Counts |
@@ -474,9 +482,10 @@ describes. The memory error driver is not needed to mount the root: the
 hardware regression installs and loads its own build, and a DKMS install
 ([its guide](frost-memerr/README.md)) loads it at every boot.
 
-The memory error driver also rewrites lines with corrected errors and reads
-all of memory in the background to find more; [its guide](frost-memerr/README.md)
-describes both and the hardware regression's checks.
+The memory error driver queues scrubs for reported corrected-error addresses.
+Its background patrol attempts one 8-byte read per 64-byte line on online
+System RAM pages and skips unreadable lines. See the
+[driver guide](frost-memerr/README.md) for the patrol settings and checks.
 
 ## NFS root
 
@@ -492,12 +501,16 @@ passes through:
 
 | Variable | Purpose |
 |----------|---------|
-| `FROST_LINUX_NFSROOT` | Export as `<server-ip>:/<path>`. Unset, the image boots the test initramfs. |
+| `FROST_LINUX_NFSROOT` | Export as `<server-ip>:/<path>`. Leave unset for an initramfs-only boot with the generated DTB. |
 | `FROST_LINUX_IP` | Kernel `ip=` value; defaults to `dhcp` and requires `FROST_LINUX_NFSROOT` |
 | `FROST_LINUX_KERNEL` | Absolute path to a replacement kernel `Image` |
 | `FROST_LINUX_INITRD` | Absolute path to a replacement initramfs |
 | `FROST_LINUX_DTB` | Absolute path to a compiled device tree blob (`.dtb`) packed instead of generating one |
-| `FROST_LINUX_MAC` | Board MAC address; defaults to `02:11:22:33:44:55` |
+| `FROST_LINUX_MAC` | Primary 10G port's MAC address in a generated DTB, default `02:11:22:33:44:55` |
+
+The packer copies a supplied DTB unchanged. Set bootargs, MAC addresses,
+clocks and the memory node in that tree. When packing an initramfs, set
+`linux,initrd-start` and `linux,initrd-end` in `/chosen` to its packed range.
 
 For Debian, pack the root's `/boot/vmlinux-<version>` with the matching
 `/boot/initrd.img-<version>`. The hardware regression requires the pinned
@@ -505,27 +518,32 @@ release and picks the kernel and initramfs itself; see its
 [setup](../docs/debian_nfsroot.md#hardware-regression).
 
 A static IP uses `<client>::<gateway>:<netmask>:<hostname>:<device>:off`, for
-example `192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off`. Each board on a
-shared network needs its own locally administered MAC. The packer rejects
-malformed, multicast, and all-zero addresses.
+example `192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off`. Each interface on
+a shared network needs its own locally administered MAC. The packer rejects
+malformed, multicast, and all-zero addresses. For a generated VCU118 tree it
+derives the RJ-45 MAC by incrementing the primary address's last octet modulo
+256. If that produces an all-zero address it uses `00:00:00:00:00:01`.
+The default RJ-45 address is `02:11:22:33:44:56`.
 
-With both `FROST_LINUX_NFSROOT` and `FROST_LINUX_INITRD` set, the packer
-writes bootargs that select initramfs-tools' NFS boot (`boot=nfs`) and an
-NFSv3 mount over TCP:
+With a generated DTB and both `FROST_LINUX_NFSROOT` and
+`FROST_LINUX_INITRD` set, the packer writes bootargs for initramfs-tools'
+NFS boot (`boot=nfs`) and an NFSv3 mount over TCP.
 
 ```
 earlycon console=ttyS0 boot=nfs root=/dev/nfs nfsroot=<server-ip>:/<path>,vers=3,tcp,hard rw ip=<FROST_LINUX_IP>
 ```
 
-With `FROST_LINUX_NFSROOT` alone, the packer packs no initramfs and the kernel
-mounts the root itself. That needs a replacement kernel with `CONFIG_IP_PNP`,
-`CONFIG_ROOT_NFS`, the NFS client, and the NIC driver built in; Debian's
-kernel cannot do it. Both paths mount with `nolock`, so file locks are local
-to the board.
+With `FROST_LINUX_NFSROOT` alone, the packer packs no initramfs. With the
+generated DTB, the kernel mounts the root itself. That needs a replacement
+kernel with `CONFIG_IP_PNP`, `CONFIG_ROOT_NFS`, the NFS client and the NIC
+driver built in. The pinned Debian kernel uses the NIC driver as a module
+and needs the initramfs for NFS boot. Both paths mount with `nolock`, so
+file locks are local to the board.
 
-Without `FROST_LINUX_NFSROOT`, the kernel runs the initramfs's `/sbin/init`,
-so a replacement initramfs must provide it. Debian's initramfs-tools image
-starts at `/init` and works only with the NFS boot above.
+With a generated DTB and `FROST_LINUX_NFSROOT` unset, the kernel runs
+`/sbin/init` from the initramfs. A replacement initramfs must provide that
+entry point. Debian's initramfs-tools image starts at `/init` and uses the
+NFS boot above.
 
 ## Images and testing
 
@@ -539,8 +557,9 @@ Linux boots are supported on X3 and VCU118 hardware and tested under QEMU.
 RTL simulation covers
 OpenSBI and directed bare-metal tests, but not a full Linux boot. On the
 board, the [hardware regression](../fpga/README.md#hardware-regression) boots
-Debian from its NFS root, and `fpga/linux_boot_soak.py` boots the test image
-repeatedly.
+Debian from its NFS root. With the NFS and image overrides unset,
+`fpga/linux_boot_soak.py` repeatedly boots the test image on X3 and scalar
+VCU118.
 
 The NFS-root stage accepts systemd `running`, or `degraded` when all failed
 units are `session-N.scope` units with `Result=resources`, and logs the

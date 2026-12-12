@@ -12,11 +12,10 @@ skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 Most properties live in the RTL module they check, under
 `ifdef FORMAL`. The `.sv` harnesses in this directory hold the proofs that
-connect several modules or compare two instances of one. Targets elaborated
-through `read_slang` compile RTL with `SYNTHESIS` defined and `FORMAL`
-undefined unless `-D FORMAL` is passed explicitly, so inline `ifdef FORMAL`
-blocks (such as `async_fifo`'s reset-contract assumptions)
-are omitted unless requested. Because `read_slang` keeps `(* anyconst *)`
+connect several modules or compare two instances of one. `read_slang` defines
+`SYNTHESIS` by default unless the task passes `--no-synthesis-define`.
+Pass `-DFORMAL` to include the inline `ifdef FORMAL` blocks, such as
+`async_fifo`'s reset-contract assumptions. Because `read_slang` keeps `(* anyconst *)`
 as an attribute on an undriven wire and `free_undefined.ys` (`setundef -anyseq`)
 turns it into a per-cycle free input, `read_slang` harnesses that need a
 trace-constant value must sample an `(* anyseq *)` input during reset into a
@@ -139,8 +138,8 @@ existing nets without replacing any functional driver. The runner pins both
 assertion sources, the complete elaboration and observation commands, task
 options and the reference bytes. It also checks that the two compiled copies
 share every input and that their state observations cover every register bit.
-Before flattening, explicit guards require all 159 assertions, seven input or
-initial-state assumptions and 15 covers in the compiled comparison.
+Before flattening, explicit guards require all 160 assertions, seven input
+or initial-state assumptions and 15 covers in the compiled comparison.
 
 Run through the pinned Docker image:
 
@@ -149,7 +148,7 @@ Run through the pinned Docker image:
 ./scripts/frost.py formal --target trap_unit                        # every task of one target
 ./scripts/frost.py formal --target pc_tage_events --task pc_tage_events_prove  # one task of one target
 ./scripts/frost.py formal --task bmc                                # one task on every target that declares it
-./scripts/frost.py formal                                           # everything, as CI runs it
+./scripts/frost.py formal                                           # all registered SBY tasks
 ```
 
 | Task | Checks |
@@ -292,15 +291,14 @@ The cover reaches its predicate at frame 4,936. Only the observer is
 conditional on `FORMAL` and `COHERENCE_ARRAY_RESET_PROMOTE`; the
 insertion-driven sampler is the production behavior.
 
-The home's 38 tasks run across two CI jobs in
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml): 33 tasks
-(11 one-way and single-transaction tasks, 12 four-way, UltraRAM, prefetch and
-dispatch tasks, 9 `FAST_TAG_LAUNCH=1` tasks, and `coh_home_control_fast_d_bmc`)
-at `workers: 1` in `Coherence home`, and the five peak-recorded fast-D tasks
+The home's 38 tasks run in three CI jobs in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+`Coherence home` runs 16 tasks and `Coherence home overflow` runs 17, both
+with one worker. `Coherence home fast D` runs the other five
 (`coh_home_control_ultra_fast_d_bmc`, `coh_home_control64_fast_d_bmc`,
 `coh_home_control_partition_fast_d_bmc`, `coh_home_control64_fast_d_cover`, and
-`coh_home_control_partition_fast_d_cover`) in parallel (`workers: 2`) under the
-12.0 GB scheduler in `Coherence home fast D`. The four
+`coh_home_control_partition_fast_d_cover`) with two workers under the 12.0 GB
+scheduler. The four
 `coherence_home_fast_d_order` tasks run in `Coherence core 2`. Matching SBY and
 runner limits are enforced by `tests/test_run_formal.py` against
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
@@ -1337,12 +1335,14 @@ pessimistic bound (a 128 MiB burst lasting 0.1 s after a 384 MiB task, which bot
 samplers miss, is bounded by 384 MiB plus the container baseline instead of
 being recorded as 22 MB).
 
-`tests/import_formal_memory.py --run <run id>` (or a directory of the records)
-writes, per task, 1.10 times the largest over its runs of each run's exact
-peak, else its `upper_bound_bytes`, into the matching measurement file as
-`memory_peak_bytes` with a `memory_source` label. Tasks that only have plain
-samples are listed and left out unless `--accept-sampled` is given. One records
-file is one job container, and `memory.peak` is a lifetime figure, so a task that
+`tests/import_formal_memory.py --run <run id>` (or a directory of records)
+writes the largest adjusted peak for each task as `memory_peak_bytes` with a
+`memory_source` label. The default margin is 10% for exact peaks or bounds
+raised to at least their own sample. Plain cgroup samples receive 10% and
+plain RSS samples 20%. An adjusted plain sample can raise a task's value
+without `--accept-sampled`. The flag admits tasks that have only plain
+samples. Each records file represents one job container. `memory.peak` is a
+lifetime figure, so a task that
 ran alone after overlapping ones inherits their combined peak. When any record
 of a file has `max_overlap` above 1, none of its records is imported (they are
 listed as overlapped) unless `--accept-overlapped` is given. `max_overlap` is the
@@ -1369,8 +1369,10 @@ capped at 360 minutes.
 The former single-endpoint control conjunction (`coh_l1d_bmc`, 11,942.61
 seconds in CI) and other-sector kept-probe conjunction (`bmc_probe_kept_other`,
 a 10,503-second timeout) cannot fit the six-hour ceiling at 2.2 times those
-observations. They now have independent assertion partitions on their
-identical original prepared models:
+observations. The load queue's core-configuration BMC
+(`load_queue:bmc_core_config`) reached its 2,400-second CI limit after the
+load-queue L0 index hash and store write buffer. All three now have
+independent assertion partitions on their identical original prepared models:
 
 | Original proof | Independent tasks | Assertions | Depth |
 | --- | --- | --- | --- |
@@ -1381,19 +1383,24 @@ identical original prepared models:
 | `coh_l1d_bmc` | `coh_l1d_control_paths_bmc` | 80 | 40 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_flow` | 22 | 80 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_value` (`p_load_value`) | 1 | 80 |
+| `load_queue:bmc_core_config` | `bmc_core_config_amo` (`p_amo_*`) | 75 | 12 |
+| `load_queue:bmc_core_config` | `bmc_core_config_queue` | 177 | 12 |
 
 Each group proves its own assertions and assumes none of another group's.
 The L1D groups retain all 33 original assumptions, including the independently
-proved prefetch-conflict fact; the probe groups have no assumptions. Covers,
+proved prefetch-conflict fact; the probe groups have no assumptions; the
+load-queue groups retain all 55 original assumptions and 41 covers. Covers,
 engines, input parameters and all model-building commands are unchanged.
 The paths group is the complement of the other four L1D groups, including
-unnamed assertions. The probe flow group is the complement of `p_load_value`.
+unnamed assertions. The probe flow group is the complement of `p_load_value`,
+and the load-queue `bmc_core_config_queue` group is the complement of
+`p_amo_*`.
 
 `tests/test_formal_control_partitions.py` compares the resolved configurations
 with the original models recorded in
 `tests/fixtures/formal_control_partitions.json`. It elaborates each original
 model, applies the groups' actual Yosys selections, and requires their disjoint
-union to equal all 219 or 23 original assertions. It pins the original property
+union to equal all 219, 23 or 252 original assertions. It pins the original property
 cell identities and checks identical assumption and cover sets. Negative checks
 reject missing or overlapping assertions, added assumptions, changed commands
 and reduced depths.
@@ -1438,8 +1445,9 @@ The CI jobs collect `tests/test_run_formal.py`,
 `tests/test_pa_bridge_mutation.py`, `tests/test_predictor_mutations.py`,
 `tests/test_fp_forward_wake_mutations.py`,
 `tests/test_probe_launch_mutations.py`,
-`tests/test_lq_port1_amo_mutations.py`, and
-`tests/test_coherence_l1d_path_mutations.py`, plus the vector mutation suites
+`tests/test_lq_port1_amo_mutations.py`,
+`tests/test_coherence_l1d_path_mutations.py`,
+`tests/test_coherence_l1d_progress_mutations.py`, plus the vector mutation suites
 `tests/test_vec_head_mmu_run_hold_mutations.py`,
 `tests/test_vec_head_mmu_lemma_mutations.py`,
 `tests/test_vec_head_mmu_reuse_mutations.py`,
@@ -1454,25 +1462,29 @@ The CI jobs collect `tests/test_run_formal.py`,
 `tests/test_vec_vmu_fwd_mutations.py`,
 `tests/test_vec_vmu_pipe_mutations.py`, and
 `tests/test_vec_sector_mutations.py`
-through `./scripts/frost.py run pytest` with `-m formal` and a task filter
-across the `test-formal` matrix in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
-To inspect a job's selection without
-running the solver, add `--collect-only -q` and its `-k` filter. The
-`./scripts/frost.py pytest` shortcut collects only cocotb tests.
+with `-m formal` and a task filter from the `test-formal` matrix in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml). CI dispatches the
+selected cases through `tests/ci_parallel.py formal`. To inspect a job's
+selection, run `./scripts/frost.py run pytest` with the same files,
+`--collect-only -q -m formal` and its `-k` filter.
+The `./scripts/frost.py pytest` shortcut collects only cocotb tests.
 
 The CSR BMC tasks use depth 20 and the ROB BMC task uses depth 12. The hart
 maintenance composition uses ABC PDR with depth 32 and assumes 286 facts.
 An independent 8-step induction checks those facts on the same model, and
 their unbounded proof is required to establish the composition. The induction
-assumes no properties from the composition task. The maintenance covers use
-depth 160. Per-task SBY and runner timeouts live in `formal/*.sby` and
+assumes no properties from the composition task. `coh_hart_maint_cover`
+uses depth 160. The ownership cover uses 46, the four-record cover 240,
+and the free four-record and retained-snapshot covers 220. The separate
+`coherent_hart_cache_production` cover uses 200. Per-task SBY and runner
+timeouts live in `formal/*.sby` and
 `tests/test_run_formal.py`; the runner's timeout controls wall-clock allowance,
 and proof depths and engines come from each SBY file.
-`--verbose` prints solver output, and timeouts retain the last 40 captured
-log lines. SymbiYosys writes logs and any counterexample trace to
-`formal/<target>_<task>/`, which
-git ignores. Formal values are two-state, so these checks do not cover X or Z
-behavior in simulation.
+`--verbose` prints solver output, and timeouts report up to the last 40
+captured log lines. The runner removes the temporary SBY task directory,
+including its logs and counterexample traces, when the task ends. Formal
+values are two-state, so these checks do not cover X or Z behavior in
+simulation.
 
 ## Two kinds of target
 
@@ -1512,12 +1524,13 @@ initializer, port and free-state checks remain intact; no architectural output,
 state register or assumption is excluded.
 
 
-The FPGA build defines `FROST_XILINX_PRIMS`, which swaps portable logic for Xilinx
-LUT, MUXF, FDRE and CARRY8 instances. Simulation, most formal tasks and the ASIC
-flow compile only the portable branch, so nothing else would notice the two
-drifting apart. A primitive-twin target (`*_twin.sby`, plus the `xilinx` tasks in
-the older pins proofs) compares them directly. Its script reads the module twice,
-once as shipped and once with the macro defined and Yosys's `xilinx/cells_sim.v`
+The FPGA build defines `FROST_XILINX_PRIMS`, which selects Xilinx LUT, MUXF,
+FDRE and CARRY8 instances. Most simulations, most formal tasks and the ASIC
+flow compile the portable branch. Some benches, including
+`data_mem_response_mux_xilinx`, exercise the Xilinx primitives. A
+primitive-twin target (`*_twin.sby`, plus the `xilinx` tasks in the older
+pins proofs) compares the two implementations directly. Its script reads
+the module twice, once as shipped and once with the macro defined and Yosys's `xilinx/cells_sim.v`
 primitive models, flattens both (memories become registers, enable and reset
 flops are unmapped), and pairs registers and nets by name with `equiv_make`.
 Cells from the primitive models carry a `from_prim` attribute. The selection
@@ -1525,9 +1538,9 @@ Cells from the primitive models carry a `from_prim` attribute. The selection
 fixes a floor on that count so that a primitive whose output folds to a
 constant cannot silently reduce the coverage below the floor.
 
-Every in-script comparison (the 15 in-script `*_twin` targets plus
-`id_stage_kill_equiv` and `rs_issue_tag_banks`, 30 tasks in all) opens each form
-with `free_undefined.ys`. After memory mapping they give undriven bits free
+The 31 in-script comparison tasks across the 15 `*_twin` targets,
+`id_stage_kill_equiv` and `rs_issue_tag_banks` open each form with
+`free_undefined.ys`. After memory mapping they give undriven bits free
 values, keep named nets and remove unused cells. Sequential targets cut their
 register outputs into input/output pairs: each reader sees an arbitrary current
 value and each register drives a next-state comparison, with all registers on
@@ -1548,7 +1561,7 @@ comparisons hand `prim_twin_done.sv` (also opened with `free_undefined.ys`) to
 SymbiYosys after `equiv_status -assert`.
 
 The ID kill comparisons retain 1,032 paired free cells without vectors and
-1,126 with vectors. Each form also has 210 or 256 independent free cells,
+1,116 with vectors. Each form also has 210 or 256 independent free cells,
 respectively, after opening the operand classifiers' undefined values. The
 scalar-operand classification adds only independent cells; the paired cells'
 names and widths remain unchanged. Both comparisons retain the 7,375-point
@@ -1598,20 +1611,23 @@ fifteen tasks by their preparation commands, staged file map and the tokens
 of the source files containing the checks. These include the named and
 unnamed checks, their guards and the PD fetch assumptions. The registered
 task mode determines which checks the harness keeps. The runner verifies
-the staged harness source after the proof. Other twin scripts require the
-declared full comparison described above.
+the staged harness source after the proof. `rs_payload_twin` also uses a
+two-instance assertion harness. It checks wrapper outputs and valid issue
+packets to depth 5, with depth 6 for `bmc_commit_2` and `cover_cmo_request`.
+The remaining twin scripts require the declared full comparison described
+above.
 
-`tests/test_prim_twins.py` lists every `FROST_XILINX_PRIMS` block in `hw/rtl`,
-fails on one that no registered check covers, and requires each covering file
-to pass `-D FROST_XILINX_PRIMS` directly on the `read`, `read_verilog` or
-`read_slang` command that reads the covered source alongside
-`read_verilog -formal +/xilinx/cells_sim.v` in a design whose elaborated top
-retains a module from that source (or compares a stashed copy of that top in
-`equiv_make`). A source check flags literal edge controls, initialization,
-`always_ff`, `always_latch` and FD-family instances written directly in
-either arm. Macros can select state in common code, and an instance can
-contain state. The per-form state checks and compiled interface check apply
-independently of where the RTL declares the state.
+`tests/test_prim_twins.py` requires each `FROST_XILINX_PRIMS` block in
+`hw/rtl` to have a registered comparison or a reason in `NOT_COVERED` or
+`NON_LOGIC`. It rejects stale exceptions. For a covered block it checks that
+the source's `read`, `read_verilog` or `read_slang` command passes
+`-D FROST_XILINX_PRIMS`, loads `+/xilinx/cells_sim.v` with
+`read_verilog -formal`, and retains a module from that source in the elaborated
+top or the stashed top compared by `equiv_make`. For files covered by a
+`*_twin.sby` entry, it scans both macro arms for literal edge controls,
+initialization, `always_ff`, `always_latch` and FD-family instances. The
+per-form state checks and compiled interface check also see state declared
+outside those arms.
 
 CI runs these primitive-twin comparisons, the INT_RS issue-tag copy proofs
 (`rs_issue_tag_banks`, `rs_issue_tag_copies`), the tagged predictor's
@@ -2069,9 +2085,15 @@ words, killed-offer reuse and the free-input three-entry held offer.
 
 ### Load and store queues
 
+The two load-queue core-configuration BMCs use the same transition relation
+and check frames 0–11. `bmc_core_config_amo` checks the 75 `p_amo_*` assertions,
+and `bmc_core_config_queue` checks the other 177 assertions.
+`tests/test_formal_control_partitions.py` elaborates the original proof and
+checks the exact assertion union, with identical assumptions and covers.
+
 | Target | Checks |
 | --- | --- |
-| `load_queue` | Allocation and back-pressure, dependency cleanup, memory issue, router cancellation, staged AMOs, and CDB broadcast, with busy-port load preparation on and off (`*_no_prepare_busy`). Uses the module defaults (`lq_prematch_cofactors` and `lq_ram_payload` check the CPU's pre-issue compares and store forwarding) and assumes each address update follows its look-ahead, live entries hold distinct ROB tags, preissue selected-tag identity and non-coincident stage-1/stage-2 same-tag delivery (matching the producer contracts of `reservation_station`, `tomasulo_wrapper`, and `dmmu`, not separately proved here), and no allocation arrives while the registered full flags it exports are set, which `dispatch_admission` proves of dispatch. The queue checks that those flags never show room it does not have, so no allocation reaches a full queue. `bmc`, `bmc_no_prepare_busy`, `bmc_probe_launch`, `bmc_core_config` (16-entry core configuration with forwarding, L0 cache, response errors, Normal caching, registered sector match, vector holds, probe launch and preissue candidates, with `PREISSUE_READY_PICK=0`), and `bmc_age_order` (with `F_LQ_AGE_ORDER_PROOF`) run to depth 12, reaching tag-matched normal-AMO CDB completion (`cover_normal_amo_cdb_complete`) and younger-load unblock (`cover_normal_amo_younger_unblock`) inside frames 0–11. Companion depth-14 covers (`cover_depth14`, `cover_no_prepare_busy_depth14`, `cover_probe_launch_depth14`, and `cover_core_config`) witness every guarded path alongside depth-20 covers (`cover`, `cover_no_prepare_busy`, `cover_probe_launch`). `prove_cached_slots` (unbounded depth-2 induction) proves cached-slot occupancy, exhaustion hold and response invariants; per-task limits live in `formal/load_queue.sby` and `tests/test_run_formal.py`. `bmc_age_order` checks registered ROB-head-relative age order (`p_age_mature_matches_dep_head`, `p_age_mature_pair_order_dep`, `p_age_mature_pair_order_live`), first-cycle ineligibility (`p_age_no_first_cycle_eligible`), and oldest-eligible Phase A/B selection (`p_age_issue_mem_oldest_eligible`, `p_age_issue_cdb_oldest_eligible`). `cover`, `cover_no_prepare_busy`, and `cover_probe_launch` also reach non-head older-load staging eviction (`cover_nonhead_load_evicts_staged_load`), non-head oldest memory selection at a higher physical slot (`cover_oldest_higher_slot_selected`), and oldest CDB selection at a higher physical slot (`cover_cdb_oldest_higher_slot_selected`). `bmc_probe_launch` and `cover_probe_launch` enable forwarding and `PROBE_LAUNCH=1`, checking dropped-response isolation, verdict transitions, and the direct `cbo.zero` pending-twin/block-invalidation hold via `p_probe_block_inval_no_launch`, `p_probe_zero_twin_no_launch`, and sole-blocker covers. `prove_pre_match` proves the split pre-issue match registers equal a direct registered compare. `prove_port1_amo` proves by unbounded 1-step induction at `DEPTH=4`, `L0_CACHE_DEPTH=8`, `PROBE_LAUNCH=1`, and `ENABLE_SQ_FORWARD_FAST_PATH=1` under the ROB's in-order allocation, in-order retirement, and early-recovery flush contract that port-1 AMO write completion (`amo_data_wr_fire`) never coincides with an L0 cache hit (`cache_hit_fast_path`) or a store-queue forward (`sq_do_forward`), via `p_amo_port1_exclusive`. `cover_port1_amo` reaches a port-1 L0 cache hit, a port-1 AMO write while a younger address-valid load waits on `older_amo_block_q`, and a port-1 store-queue forward after that AMO write without a full flush |
+| `load_queue` | Allocation and back-pressure, dependency cleanup, memory issue, router cancellation, staged AMOs, and CDB broadcast, with busy-port load preparation on and off (`*_no_prepare_busy`). Uses the module defaults (`lq_prematch_cofactors` and `lq_ram_payload` check the CPU's pre-issue compares and store forwarding) and assumes each address update follows its look-ahead, live entries hold distinct ROB tags, preissue selected-tag identity and non-coincident stage-1/stage-2 same-tag delivery (matching the producer contracts of `reservation_station`, `tomasulo_wrapper`, and `dmmu`, not separately proved here), and no allocation arrives while the registered full flags it exports are set, which `dispatch_admission` proves of dispatch. The queue checks that those flags never show room it does not have, so no allocation reaches a full queue. `bmc`, `bmc_no_prepare_busy`, `bmc_probe_launch`, `bmc_core_config_amo` and `bmc_core_config_queue` (16-entry core configuration with forwarding, L0 cache, response errors, Normal caching, registered sector match, vector holds, probe launch and preissue candidates, with `PREISSUE_READY_PICK=0`), and `bmc_age_order` (with `F_LQ_AGE_ORDER_PROOF`) run to depth 12, reaching tag-matched normal-AMO CDB completion (`cover_normal_amo_cdb_complete`) and younger-load unblock (`cover_normal_amo_younger_unblock`) inside frames 0–11. Companion depth-14 covers (`cover_depth14`, `cover_no_prepare_busy_depth14`, `cover_probe_launch_depth14`, and `cover_core_config`) witness every guarded path alongside depth-20 covers (`cover`, `cover_no_prepare_busy`, `cover_probe_launch`). `prove_cached_slots` (unbounded depth-2 induction) proves cached-slot occupancy, exhaustion hold and response invariants; per-task limits live in `formal/load_queue.sby` and `tests/test_run_formal.py`. `bmc_age_order` checks registered ROB-head-relative age order (`p_age_mature_matches_dep_head`, `p_age_mature_pair_order_dep`, `p_age_mature_pair_order_live`), first-cycle ineligibility (`p_age_no_first_cycle_eligible`), and oldest-eligible Phase A/B selection (`p_age_issue_mem_oldest_eligible`, `p_age_issue_cdb_oldest_eligible`). `cover`, `cover_no_prepare_busy`, and `cover_probe_launch` also reach non-head older-load staging eviction (`cover_nonhead_load_evicts_staged_load`), non-head oldest memory selection at a higher physical slot (`cover_oldest_higher_slot_selected`), and oldest CDB selection at a higher physical slot (`cover_cdb_oldest_higher_slot_selected`). `bmc_probe_launch` and `cover_probe_launch` enable forwarding and `PROBE_LAUNCH=1`, checking dropped-response isolation, verdict transitions, and the direct `cbo.zero` pending-twin/block-invalidation hold via `p_probe_block_inval_no_launch`, `p_probe_zero_twin_no_launch`, and sole-blocker covers. `prove_pre_match` proves the split pre-issue match registers equal a direct registered compare. `prove_port1_amo` proves by unbounded 1-step induction at `DEPTH=4`, `L0_CACHE_DEPTH=8`, `PROBE_LAUNCH=1`, and `ENABLE_SQ_FORWARD_FAST_PATH=1` under the ROB's in-order allocation, in-order retirement, and early-recovery flush contract that port-1 AMO write completion (`amo_data_wr_fire`) never coincides with an L0 cache hit (`cache_hit_fast_path`) or a store-queue forward (`sq_do_forward`), via `p_amo_port1_exclusive`. `cover_port1_amo` reaches a port-1 L0 cache hit, a port-1 AMO write while a younger address-valid load waits on `older_amo_block_q`, and a port-1 store-queue forward after that AMO write without a full flush |
 | `load_queue_amo_compute` | AMO capture of operands and memory tier, the result of every AMO except MIN and MAX (which `load_queue` checks), kill on reset or flush, coherence blocking, and stable write data, over 4 cycles. See below |
 | `lq_alloc_mask` | The parallel first and second allocation masks equal the reference search and capacity checks at depths 4, 8, and 16 |
 | `lq_cached_flags` | Cached-slot invalidation and LR-suppression next state equals the reference priority equations |
@@ -2372,9 +2394,9 @@ seconds in a loaded run.
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
 | `divider` | Results equal RISC-V division and remainder at 8 bits, including signed, unsigned, divide by zero, overflow and W forms (`bmc_width8`). At 64 bits, `prove_width64` proves setup and recurrence control, held completion and cancellation, unbounded. Arithmetic values and a global latency bound at 64 bits are outside that proof. See below |
 | `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the reference `vec_fma` add operation at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the fifteen-register reference. This checks a bounded pipeline history, not an unbounded induction result. |
-| `fp_shim` | Busy exactly while the engine holds an operation, results only while busy and with the tag of the latest operation, a kill frees the engine on the next cycle, and no later result for an operation a flush squashed (a result in the flush cycle itself is the CDB adapter's to drop). `bmc`/`cover` and `bmc_launch_squash`/`cover_launch_squash` abstract the engine with arbitrary latency, results and flags; `real_bmc` and `real_cover` instantiate the real `fp_engine` and `fp_div_sqrt` sub-blocks. Assumes FP_RS issues only while the shim is not busy |
-| `fp_shim_pipe` | Unbounded tracker and FIFO control (`prove`/`cover`) plus bounded real-pipeline checks (`real_bmc`/`real_cover`) with the production pipeline and delayed launch squash. A forward wake names the next tail tag. A squashed tag cannot complete or wake before reuse, a live tag completes at most once, and total occupancy stays within 16. Assumes a free engine, a pipeline credit and a fresh live tag for their respective issues, and the station's bubble after a squashed engine launch. Arithmetic results are arbitrary. |
-| `vec_fp_stream` | At VLEN 128, with all three FP input widths and aligned register groups, representative streaming arithmetic, widening and narrowing conversions, broadcast, merge, both scalar slides, ordered and widening unordered sums, divide and mask-comparison encodings check that the production vector FP executor retains each accepted two-lane beat until its tagged packed write and accumulates exactly the active element flags. `prove`, `cover` and `ring_cover` use `VRF_REG_DATA=0`; `prove_reg`, `cover_reg` and `ring_cover_reg` use the production `VRF_REG_DATA=1`, including PRE2/READ2. One ownership assertion conjoins the properties, so the induction can use each as a supplement to the others: owned returns, drained idle, one flag notification with exactly the accumulated flags, a nondeterministically selected beat's exact destination, packed data and byte enables of its launched slots through the return and write registers, reset cancellation, one sum addition in flight, and an accumulator register and operand equal to the previous active element's rounded result. Its supporting conjuncts state the beat FIFO's count and pointer relations and the selected tag, and for one instruction at a time a single live context with its pending writes and flags, the instruction's ownership of every queued beat and pipelined write, its kind and registered decode, its registered end-of-instruction and ordered-sum operand choices, and the serial element in flight. Twelve covers reach concurrent beats, tagged and two-slot writeback, nonzero and zero flags, instruction reuse, reset with live work, writes from narrowing, merge and both slides, and accumulator forwarding within a register group; the ring tasks reach a full 32-entry destination ring. Each lane and the ordered-sum adder return accepted elements in order with arbitrary data, flags, readiness, readiness prediction and latency; the two lanes of a beat return together, and a sum result returns no earlier than the second clock after its launch, since the executor registers its next-step decision in between (the adder itself has four to fourteen registers). The target does not prove arithmetic or VRF data latency. Instructions issue one at a time, so overlap between instruction contexts is left to `vec_fp_contexts` and the overlap benches. The separate differential suite checks both read latencies, arithmetic and ordered rounding. Both proofs are unbounded (k-induction of depth 4). The cover tasks drop the assertion and map the FIFO memories to registers; `cover`/`cover_reg` search 40 steps, and the ring tasks search to step 100 from just below the first step that can show a full ring (77 and 86), with one unmasked FP16 multiply over eight registers and lanes that hold every result. The longest local runs took 63/19 s (`prove`/`cover`), 49/22 s (`prove_reg`/`cover_reg`) and 37/53 s for the two ring tasks; the 240/120/300 s proof/cover/ring allowances each exceed 2.2 times those runs. The dedicated 45-minute CI job budgets 1,320 s plus 600 s for setup, using 71.1% of its timeout. |
+| `fp_shim` | Busy exactly while the engine holds an operation, results only while busy and with the tag of the latest operation, a kill frees the engine on the next cycle, and no later result for an operation a flush squashed (a result in the flush cycle itself is the CDB adapter's to drop). `bmc`/`cover` and `bmc_launch_squash`/`cover_launch_squash` abstract the engine with arbitrary latency, results and flags; `real_bmc` and `real_cover` use the production `fp_engine` with `LAUNCH_SQUASH=1` and `PIPELINE=0`. The separate `fp_div_unit` is enabled in `fp_shim_pipe`. Assumes FP_RS issues only while the shim is not busy |
+| `fp_shim_pipe` | Tracker and FIFO control by induction (`prove`) and a depth-32 cover. The depth-16 `real_bmc` and `real_cover` use the production `fp_engine` and `fp_div_unit`. All four tasks use delayed launch squash and model the FMA pipeline result and flags as arbitrary. A forward wake names the next tail tag. A squashed tag cannot complete or wake before reuse, a live tag completes at most once, and total occupancy stays within 16. Assumes a free engine, a pipeline credit and a fresh live tag for their respective issues, and the station's bubble after a squashed engine launch. |
+| `vec_fp_stream` | At VLEN 128, with all three FP input widths and aligned register groups, representative streaming arithmetic, widening and narrowing conversions, broadcast, merge, both scalar slides, ordered and widening unordered sums, divide and mask-comparison encodings check that the production vector FP executor retains each accepted two-lane beat until its tagged packed write and accumulates exactly the active element flags. `prove`, `cover` and `ring_cover` use `VRF_REG_DATA=0`; `prove_reg`, `cover_reg` and `ring_cover_reg` use the production `VRF_REG_DATA=1`, including PRE2/READ2. One ownership assertion conjoins the properties, so the induction can use each as a supplement to the others: owned returns, drained idle, one flag notification with exactly the accumulated flags, a nondeterministically selected beat's exact destination, packed data and byte enables of its launched slots through the return and write registers, reset cancellation, one sum addition in flight, and an accumulator register and operand equal to the previous active element's rounded result. Its supporting conjuncts state the beat FIFO's count and pointer relations and the selected tag, and for one instruction at a time a single live context with its pending writes and flags, the instruction's ownership of every queued beat and pipelined write, its kind and registered decode, its registered end-of-instruction and ordered-sum operand choices, and the serial element in flight. Twelve covers reach concurrent beats, tagged and two-slot writeback, nonzero and zero flags, instruction reuse, reset with live work, writes from narrowing, merge and both slides, and accumulator forwarding within a register group; the ring tasks reach a full 32-entry destination ring. Each lane and the ordered-sum adder return accepted elements in order with arbitrary data, flags, readiness, readiness prediction and latency; the two lanes of a beat return together, and a sum result returns no earlier than the second clock after its launch, since the executor registers its next-step decision in between (the adder itself has four to fourteen registers). The target does not prove arithmetic or VRF data latency. Instructions issue one at a time, so overlap between instruction contexts is left to `vec_fp_contexts` and the overlap benches. The separate differential suite checks both read latencies, arithmetic and ordered rounding. Both proofs are unbounded (k-induction of depth 4). The cover tasks drop the assertion and map the FIFO memories to registers; `cover`/`cover_reg` search 40 steps, and the ring tasks search to step 100 from just below the first step that can show a full ring (77 and 86), with one unmasked FP16 multiply over eight registers and lanes that hold every result. The longest local runs took 63/19 s (`prove`/`cover`), 49/22 s (`prove_reg`/`cover_reg`) and 37/53 s for the two ring tasks; the 240/120/300 s proof/cover/ring allowances each exceed 2.2 times those runs. The six tasks' allowances sum to 1,320 s. They share the 315-minute `Vector floating-point` CI job, which reserves 600 s for setup. |
 | `fp_launch_squash` | With the engine-only shim, both launch modes match a launch-gated reference on busy, completion valid and every field of a valid completion. The engines use the multiplier's registered reduction and valid pipelines. Each cycle the four combinational tile products are arbitrary and shared for equal operand pairs. After reset the proof also checks that the launched product is valid on the engine's capture cycle. Unbounded under equal initial data state, no issue while busy and, with `LAUNCH_SQUASH=1`, a bubble after a flushed issue |
 | `fp_launch_squash_rs` | The six-entry FP station leaves a bubble after a flushed issue with the wrapper's forward wake, engine gate and pipeline credit. Induction has no environment assumptions. A cover issues a dependent three-source FMA while the engine is busy |
 | `fu_cdb_adapter` | Pass-through, hold under back-pressure with a stable payload, a clear on a grant with no new result behind it, on a full flush, or on a partial flush that squashes the held result, and no stale output after a squash. Reset is free after the first cycle, so it also arrives while a result is held; full and partial flushes may coincide and are witnessed together. A completion is never offered for a held or incoming result that a partial flush kills in that cycle, and without grant refill a grant always empties the adapter. Tasks build every configuration the core instantiates: the defaults, `bmc_registered`/`cover_registered` (`REGISTER_OUTPUT=1`, `ALLOW_GRANT_REFILL=0`: the divider, FP and vector-configuration adapters; an idle adapter presents nothing and a captured result appears on the next cycle), `bmc_no_refill`/`cover_no_refill` (`ALLOW_GRANT_REFILL=0`: the FP pipe), `bmc_precomputed`/`cover_precomputed` (`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`, `INPUT_YOUNGER_PRECOMPUTED=1`: the second ALU) and `bmc_always_granted`/`cover_always_granted` (`ALLOW_GRANT_REFILL=0`, `ALWAYS_GRANTED=1`, `INPUT_YOUNGER_PRECOMPUTED=1`: memory, keeping all existing assertions and adding `p_passthrough_exc`, `p_always_granted_held_value`, and mode-specific covers); all ten `fu_cdb_adapter` tasks run at depth 12, and `fu_cdb_adapter_payload_no_refill` builds the first ALU's. Imported caller contracts: `p_input_younger_matches_tag` and `p_valid_result_is_granted` locally restate the standalone assumptions `a_input_younger_matches_tag` and `a_always_granted`, so they serve as imported contract checks rather than independent local proofs; the corresponding upstream obligations are verified in simulation / `coherent_local_atomic` (precomputed age compare) and `mul_adapter_grant` (always-granted valid output unless full-flushed) |
@@ -2677,11 +2699,11 @@ groups; all cases remain selected exactly once.
 1. Add `ifdef FORMAL` assertions to the RTL module, or create a formal-only
    integration harness when the property spans production modules.
 2. Create an `.sby` file in `formal/` (see `trap_unit.sby` for a block-local
-   target or `if_prediction_walk_past.sby` for an integration proof). Read every
-   source whose properties must be active with `read -formal -sv`. A plain
-   `read -sv` compiles its assertions out, and a proof can then pass
-   vacuously. List every file the task reads in `[files]`, one path per
-   line: SymbiYosys copies them into the task's source directory, and CI's
+   target or `if_prediction_walk_past.sby` for an integration proof). Enable
+   each source's `ifdef FORMAL` properties using `read -formal -sv` with the
+   built-in frontend or `-DFORMAL` with `read_slang`. Enable any additional
+   harness-specific guards. List every file the task reads in `[files]`, one
+   path per line. SymbiYosys copies them into the task's source directory, and CI's
    reuse key holds these files, so a file the task reads without listing it
    is not in the key. Includes, `$readmemh` names and script reads name
    listed files without a directory. SymbiYosys gives a register without an
@@ -2988,11 +3010,12 @@ groups; all cases remain selected exactly once.
    top-level `LogSeverity::Header` numbers, script-include banners and
    end-of-script completion in `model/design.headers` against the task's parsed
    command list so output from `log -stderr` or RTL `$display` can neither
-   satisfy nor break the cross-check; the 30 headerless forms (`select`,
-   `setattr`, `connect`, `delete`, `chformal`, `chtype`, `rename`, `design`,
-   `cd`, `log`, `verilog_defines` and `read -define`), `chparam` without
-   derived AST elaboration, individual files inside `read_slang`, and pass
-   flags emit no separate header.
+   satisfy or break the cross-check. The 31 headerless forms include
+   `select`, `setattr`, `add -output`, `connect`, `delete`, `chformal`,
+   `chtype`, `rename`, `design`, `cd`, `log`, `verilog_defines` and
+   `read -define`. Commands such as `chparam` can omit a header when they
+   skip derived AST elaboration. Individual files inside `read_slang` and
+   pass flags also omit separate headers.
    The [roadmap](../ROADMAP.md#verification) says what is left.
 3. Add a `FormalTarget` entry in `tests/test_run_formal.py`, listing `prove` in
    `tasks` when the `.sby` defines it. Register any new task names in
@@ -3001,7 +3024,7 @@ groups; all cases remain selected exactly once.
 
 ```python
 FORMAL_TARGETS = [
-    FormalTarget("trap_unit.sby", "Trap unit"),
+    FormalTarget("trap_unit.sby", "Trap unit", tasks=("bmc", "cover", "prove")),
     FormalTarget("new_module.sby", "Description of new module"),  # bmc + cover only
     FormalTarget("new_proof.sby", "Unbounded proof", tasks=("bmc", "cover", "prove")),
 ]
