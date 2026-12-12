@@ -372,15 +372,13 @@ The MMU virtual address and its two-cycle packet delay use the original fields.
 ## Store-conditional resolution
 
 MEM_RS issues an SC like a store: its address and data go to the SQ. The SC
-does not complete at issue. It waits in `sc_pending_unit`. Selection requires:
-
-- its ROB entry at the head,
-- an empty committed SQ,
-- a known physical address (under data translation the data MMU supplies
-  it after issue),
-- and nothing else is using or about to use the MEM CDB slot: no LQ result, no
-  pending MEM adapter, no registered store fault, and no earlier SC result
-  awaiting consumption.
+completes after `sc_pending_unit` selects it at the ROB head. Selection
+requires a known physical address, an empty committed-store drain including
+the write buffer and L1D, and a quiet VMT. The VMT check includes retired
+vector loads even to other addresses. The MEM result slot must also be free
+of an LQ result, a pending MEM adapter result, a registered store fault and
+an earlier SC result. A cached SC that matches the reservation waits for
+atomic protection before selection.
 
 Coherent atomic candidate selection compares each source tag with the ROB head
 before selection. SC has priority over AMO. A qualified candidate carries the
