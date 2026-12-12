@@ -968,12 +968,20 @@ first rises on the edge that would take an armed delegated STI over a
 head ECALL, STI enters. MTIP participates at the next interrupt decision.
 
 The cycle after a CSR write refreshes that sample before any M or S
-interrupt can enter. If a source is pending, dispatch waits for the sample.
-An eligible interrupt keeps younger instructions out through arming and
-store drain, so an atomic operation cannot acquire its interrupt shield
-ahead of a newly enabled interrupt. A masked source alone costs one
-dispatch cycle. The refresh leaves the CSR's own retirement and the
-exception, debug and xRET take paths unchanged.
+interrupt can enter. At CSR commit the core registers a dispatch hold
+for the refresh if any source is pending. A level can first rise during
+the refresh, even after an unrelated CSR. To cover that case the core
+also reserves the cycle when a local enable is set or the CSR writes
+`mie` or `sie`, provided the hart is below M or `mstatus.MIE` is set.
+Status writes already cause a full flush. This keeps a younger atomic
+operation from acquiring its interrupt shield ahead of the interrupt.
+
+The trap unit checks the updated state during the refresh, including new
+arrivals. Only its drain request extends the hold through arming and store
+drain. Without that request the reservation costs at most one dispatch
+cycle, overlapping register writeback when the CSR has a destination.
+The refresh leaves the CSR's own retirement and the exception, debug and
+xRET take paths unchanged.
 
 The ROB samples indirect-access legality at allocation. Serialized
 select writes prevent a younger access from using stale legality. The files

@@ -411,7 +411,7 @@ module cpu_ooo #(
   (* max_fanout = 32 *) logic serializing_alloc_fire;
   logic csr_commit_fire;  // driven by commit_actions below
   logic csr_irq_update_q;
-  logic csr_irq_wait_q, csr_irq_dispatch_hold;
+  logic csr_irq_dispatch_hold_q;
   logic branch_resolved_correct;  // branch resolved correctly at execute time
   logic [riscv_pkg::CheckpointIdWidth-1:0] branch_resolved_checkpoint_id;  // its checkpoint
 
@@ -3524,7 +3524,7 @@ module cpu_ooo #(
       // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
       // with the RS router: the router's hold alone drops RS writes while
       // allowing ROB allocation.
-      .i_hold (backend_recovery_hold || ma_hold_q || csr_irq_dispatch_hold),
+      .i_hold (backend_recovery_hold || ma_hold_q || csr_irq_dispatch_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3914,23 +3914,31 @@ module cpu_ooo #(
   // CSR storage consumes the registered commit bus. On that same edge the
   // trap unit still samples the old interrupt priorities. Keep its M/S take
   // quiet for the following cycle, so a write enabling a higher source cannot
-  // enter under the old cause or vector. With no pending source, dispatch
-  // can resume on the same cycle as before.
+  // enter under the old cause or vector.
   always_ff @(posedge i_clk) begin
     if (i_rst) csr_irq_update_q <= 1'b0;
     else csr_irq_update_q <= csr_commit_fire;
   end
 
-  // The first bundle after a CSR can dispatch on the refresh cycle, before
-  // the interrupt commit hold arrives. An LR/SC or AMO could then acquire
-  // its shield ahead of an interrupt enabled by the write. Keep dispatch
-  // closed for that sample if any source is pending, and through arming and
-  // store drain only if the trap unit actually requests a wait. A masked
-  // level alone cannot keep dispatch closed. Existing owners keep running.
-  assign csr_irq_dispatch_hold = (csr_irq_update_q && interrupt_pending) || csr_irq_wait_q;
+  // Register the dispatch hold on the CSR write edge. A younger atomic
+  // could otherwise acquire its shield during the refresh, before the
+  // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
+  // A pending bit can first rise during the refresh, even after an
+  // unrelated CSR. Reserve that cycle whenever delivery is possible.
+  // Only mie and sie can enable a source with all local enables clear.
+  // In M with MIE clear, enabling interrupts requires a status write,
+  // which already flushes younger work.
+  logic csr_irq_enable_write, csr_irq_possible;
+  assign csr_irq_enable_write = (|rob_commit.csr_op[1:0]) &&
+      (rob_commit.csr_addr == riscv_pkg::CsrMie || rob_commit.csr_addr == riscv_pkg::CsrSie);
+  assign csr_irq_possible = (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct) &&
+      ((|csr_mie) || csr_irq_enable_write);
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) csr_irq_wait_q <= 1'b0;
-    else csr_irq_wait_q <= (csr_irq_update_q || csr_irq_wait_q) && trap_drain_wait;
+    if (i_rst || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
+    else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
+    // Only the trap unit can extend the hold through arming and store drain.
+    else
+      csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
   end
 
   always_ff @(posedge i_clk) begin
@@ -6604,6 +6612,11 @@ module cpu_ooo #(
       p_fence_class_quiesce_blocks_control_take :
       assert (!fence_class_quiesce || !(trap_taken || xret_taken));
       p_csr_write_excludes_control_take : assert (!(csr_commit_fire && (trap_taken || xret_taken)));
+      // Check against the updated enables, including the CSR's own write.
+      p_csr_refresh_holds_dispatch :
+      assert (!(csr_irq_update_q && !flush_all && (|csr_mie) &&
+                (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct)) ||
+              csr_irq_dispatch_hold_q);
     end
   end
 `endif

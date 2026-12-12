@@ -877,6 +877,7 @@ MTIP = 0b010  # interrupt_t = {meip, mtip, msip}
 CSR_STVEC = 0x105
 CSR_STIMECMP = 0x14D
 CSR_MIDELEG = 0x303
+CSR_MVIP = 0x309
 CSR_MENVCFG = 0x30A
 
 
@@ -1154,6 +1155,68 @@ async def test_mideleg_clear_traps_before_lr(dut: Any) -> None:
     assert csr.mideleg.value == 0 and csr.mip.value == 2
     assert bench.entries and bench.entries[0][:2] == (lr_pc, INT_SUPERVISOR_SOFTWARE)
     assert a0 == 1 and not returned
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(write=["mip", "mvip", "mie", "mscratch"])
+async def test_interrupt_first_pending_on_csr_refresh_before_lr(
+    dut: Any, write: str
+) -> None:
+    """An empty pre-write sample must not let LR.D shield a new interrupt."""
+    from encoders.instruction_encode import CSRAddress
+    from encoders.op_tables import CSRS
+    from models.memory_model import poke_dut_memory_dword
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    core = bench.core
+    poke_dut_memory_dword(dut, 0x400, 42)
+    await bench.feed(bench.addi(11, 0, 0x400))
+    await bench.feed(bench.addi(10, 0, 1))
+    await bench.feed(bench.addi(4, 0, 1 << 7))
+    await bench.write_csr(CSRAddress.MTVEC, 1, M_VECTOR)
+    if write == "mscratch":
+        await bench.write_csr(CSRAddress.MIE, 2, 1 << 7)
+    elif write != "mie":
+        await bench.write_csr(CSRAddress.MIE, 2, 2)
+    await bench.write_csr(CSRAddress.MSTATUS, 3, 0x1808)
+    await ClockCycles(bench.clk, 12)
+    assert not core.interrupt_pending.value
+
+    if write in ("mie", "mscratch"):
+        address: int = CSRAddress.MIE if write == "mie" else CSRAddress.MSCRATCH
+        await bench.feed(bench.csrrw(0, address, 4))
+        cause = INT_MACHINE_TIMER
+    else:
+        address = CSRAddress.MIP if write == "mip" else CSR_MVIP
+        await bench.feed(CSRS["csrrsi"](0, address, 2))
+        cause = INT_SUPERVISOR_SOFTWARE
+    await bench.feed(0x1005B52F)  # lr.d a0, (a1)
+    lr_pc = int(dut.o_pc.value)
+    await bench.feed(bench.mret)
+    bench.dut_if.instruction = bench.nop
+
+    for _ in range(32):
+        await FallingEdge(bench.clk)
+        if core.csr_irq_update_q.value:
+            break
+        assert not core.interrupt_pending.value
+    else:
+        raise AssertionError("CSR refresh never started")
+    assert core.u_dispatch.i_hold.value, "refresh must be reserved at CSR commit"
+    if cause == INT_MACHINE_TIMER:
+        # MTIP first rises after the write, on the first possible dispatch.
+        assert not core.interrupt_pending.value
+        dut.i_interrupts_reg.value = MTIP
+    await RisingEdge(bench.clk)
+    assert core.interrupt_pending.value and core.u_dispatch.i_hold.value
+    for _ in range(16):
+        await FallingEdge(bench.clk)
+        assert not core.trap_unit_inst.o_mret_taken.value
+        if bench.entries:
+            break
+    assert bench.entries and bench.entries[0][:2] == (lr_pc, cause)
+    assert bench.dut_if.read_register(10) == 1
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
