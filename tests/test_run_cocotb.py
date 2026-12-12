@@ -238,6 +238,18 @@ UART_LINE_CHECK: dict[str, Any] = {
 # reaches every activity floor in both BRAM boots and in the DDR boot.
 FEFUZZ_SEEDS = (1, 4, 7, 11, 13, 19, 22, 23)
 
+PLATFORM_EXTERNAL_DDR_ARGS = (
+    "--assert",
+    "+define+FROST_SIM_ASSERTIONS",
+    "-GUSE_BEHAVIORAL_DDR=0",
+    "-GENABLE_CACHED_TIER=1",
+    "-GSIM_FAST_MAINT=1",
+    "-GL2_PREFETCH=0",
+    "-GL1_CACHE_BYTES=4096",
+    "-GL1I_CACHE_BYTES=4096",
+    "-GL2_CACHE_BYTES=16384",
+)
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -301,15 +313,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 + (" and DDR-only reset between clock edges" if period_ps else "")
             ),
             verilator_extra_args=(
-                "--assert",
-                "+define+FROST_SIM_ASSERTIONS",
-                "-GUSE_BEHAVIORAL_DDR=0",
-                "-GENABLE_CACHED_TIER=1",
-                "-GSIM_FAST_MAINT=1",
-                "-GL2_PREFETCH=0",
-                "-GL1_CACHE_BYTES=4096",
-                "-GL1I_CACHE_BYTES=4096",
-                "-GL2_CACHE_BYTES=16384",
+                *PLATFORM_EXTERNAL_DDR_ARGS,
                 f"-GASYNC_CPU_CLOCK={int(period_ps != 0)}",
             ),
             extra_env=(("FROST_CPU_PERIOD_PS", str(period_ps)),),
@@ -319,21 +323,36 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("_async", "independent", 7000),
         )
     },
+    "clusterfab_alias_two_fetch_progress": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_clusterfab_alias",
+        hdl_toplevel_module="frost_cluster_memory",
+        include_in_pytest=False,
+        description="Alias read and BRAM fetch completion with a warm or cold L2 and one or two fetches",
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GFETCH_BYTES=32",
+            "-GL2_CACHE_BYTES=2048",
+            "-GL2_NUM_MSHR=4",
+            "-GL2_PREFETCH=0",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
+    "clusterfab_alias_redirect": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_clusterfab_alias_redirect",
+        hdl_toplevel_module="platform_top",
+        include_in_pytest=False,
+        description="Hart redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill",
+        verilator_extra_args=(*PLATFORM_EXTERNAL_DDR_ARGS, "-GASYNC_CPU_CLOCK=0"),
+        extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+    ),
     **{
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_ddr_dma_reset",
             hdl_toplevel_module=top,
             description=description,
             verilator_extra_args=(
-                "--assert",
-                "+define+FROST_SIM_ASSERTIONS",
-                "-GUSE_BEHAVIORAL_DDR=0",
-                "-GENABLE_CACHED_TIER=1",
-                "-GSIM_FAST_MAINT=1",
-                "-GL2_PREFETCH=0",
-                "-GL1_CACHE_BYTES=4096",
-                "-GL1I_CACHE_BYTES=4096",
-                "-GL2_CACHE_BYTES=16384",
+                *PLATFORM_EXTERNAL_DDR_ARGS,
                 f"-GMEMORY_LINK_STAGES={stages}",
             ),
             extra_env=(("FROST_DDR_RESET_LINK_STAGES", str(stages)),),

@@ -41,11 +41,11 @@ LINK_STAGES = int(os.environ.get("FROST_DDR_RESET_LINK_STAGES", "0"))
 WRAPPED = os.environ.get("COCOTB_TOPLEVEL") == "frost"
 
 
-def _alias_program() -> list[tuple[int, int]]:
+def _alias_setup(va: int, mask: int) -> list[int]:
     # M-mode fetches use BRAM. MPRV=S maps data VA 0x40000000 to DDR through
     # a non-cacheable Sv39 root leaf. With MPRV clear the same VA is UART.
-    va, value, mask, tmp = 5, 6, 7, 28
-    words = [
+    tmp = 28
+    return [
         enc_i(1, 0, 0, tmp),
         enc_i(62, tmp, 1, tmp),
         enc_csr(0x30A, tmp, 2, 0),  # menvcfg.PBMTE
@@ -63,6 +63,12 @@ def _alias_program() -> list[tuple[int, int]]:
         enc_i(-2048, tmp, 0, tmp),
         enc_lui(va, 0x40000),
         enc_csr(0x300, tmp, 2, 0),  # MPP=S, MPRV=1
+    ]
+
+
+def _alias_program() -> list[tuple[int, int]]:
+    va, value, mask = 5, 6, 7
+    words = _alias_setup(va, mask) + [
         enc_i_load(0, va, 4, value),
         enc_s(value, va, 0, 64),
         0x0FF0000F,  # fence iorw,iorw
