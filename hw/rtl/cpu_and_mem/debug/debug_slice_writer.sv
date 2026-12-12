@@ -68,7 +68,14 @@ module debug_slice_writer #(
 
   localparam int unsigned WordAddrBits = MEM_BYTE_ADDR_WIDTH - 2;
   localparam int unsigned ReqBits = 1 + WordAddrBits + 32;
+  // Keep the request/completion count difference below the wrap distance.
+  // Allow DEPTH FIFO entries, one staged request, two writes awaiting
+  // completion and up to two completion updates crossing the synchronizer.
   localparam int unsigned CountBits = 8;
+
+  if (DEPTH >= (1 << CountBits) - 5) begin : gen_invalid_depth
+    $fatal(1, "debug_slice_writer: DEPTH=%0d can make request and completion counts alias", DEPTH);
+  end
 
   // ---------------------------------------------------------------------------
   // Core domain: input stage, request FIFO push and request counter
