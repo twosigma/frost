@@ -110,11 +110,11 @@ module vec_hold_rows_formal #(
       addr_c[i] = (s_valid[i] && s_ak[i]) ? addr_q[i] : addr_in[i];
       size_c[i] = (s_valid[i] && s_ak[i]) ? size_q[i] : size_in[i];
     end
-  wire [PA-1:0] upd_addr = addr_in[upd_idx];
+  wire  [PA-1:0] upd_addr = addr_in[upd_idx];
 
   // NC/IO classification arrives with the address, just as in both scalar queues.
-  (* anyconst *) logic [D-1:0] mmio_c;
-  logic [D-1:0] s_mmio;
+  (* anyconst *)logic [ D-1:0] mmio_c;
+  logic [ D-1:0] s_mmio;
 
   // Ghost state
   logic [7:0] gseq, gh;

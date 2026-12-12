@@ -141,8 +141,8 @@ module store_wbuf #(
 
   logic [IdxW-1:0] head_q, dptr_q;
   logic [CntW-1:0] count_q;
-  wire  [IdxW-1:0] tail = head_q + IdxW'(count_q);
-  wire  [IdxW-1:0] yng = tail - IdxW'(1);
+  wire [IdxW-1:0] tail = head_q + IdxW'(count_q);
+  wire [IdxW-1:0] yng = tail - IdxW'(1);
 
   // Empty leaves a flop: the LQ's issue gate reads it beside the SQ's own
   // empty, so a flop loads the next value of |v_q (v_next below). It holds
