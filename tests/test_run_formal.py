@@ -352,7 +352,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "install_bmc"): 2880,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 780,
-    ("coherence_l1d_grant_line", "snapshot_prove"): 3120,
+    ("coherence_l1d_grant_line", "snapshot_prove"): 9000,
     ("coherence_l1d_grant_line", "prove"): 1500,
     ("coherence_l1d_grant_line", "owned_prove_32"): 960,
     ("coherence_l1d_grant_line", "snapshot_prove_32"): 12720,
@@ -17711,12 +17711,12 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 171),
-        ("snapshot_prove", 868),
-        ("prove", 340),
-        ("owned_prove_32", 267),
+        ("owned_prove", 318),
+        ("snapshot_prove", 4068),
+        ("prove", 471),
+        ("owned_prove_32", 274),
         ("snapshot_prove_32", 1870),
-        ("prove_32", 219),
+        ("prove_32", 340),
         ("cover", 349),
         ("zero_cover", 270),
         ("hit_cover", 682),

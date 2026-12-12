@@ -506,21 +506,25 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 
 | Task | Measured seconds |
 | --- | ---: |
-| `owned_prove` | 171 |
-| `snapshot_prove` | 868 |
-| `prove` | 340 |
-| `owned_prove_32` | 267 |
+| `owned_prove` | 318 |
+| `snapshot_prove` | 4,068 |
+| `prove` | 471 |
+| `owned_prove_32` | 274 |
 | `snapshot_prove_32` | 1,870 |
-| `prove_32` | 219 |
+| `prove_32` | 340 |
 | `cover` | 349 |
 | `zero_cover` | 270 |
 | `hit_cover` | 682 |
 
-Each task's allowance in `formal/coherence_l1d_grant_line.sby` and
-`tests/test_run_formal.py` exceeds 2.2 times its parallel-load measurement in
-[`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
-and all nine tasks run in the parallel `test-formal` matrix of
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+The 64-byte `snapshot_prove` has a 9,000-second limit in both SBY and the
+runner. SBY took 2,950 seconds in [main CI](https://github.com/twosigma/frost/actions/runs/48847619461/job/150207785342).
+Two local runs under load took 3,675 and 4,065 seconds in SBY. The table
+rounds the slower run's full pytest duration up to 4,068 seconds.
+Each task's allowance exceeds 2.2 times its
+[largest retained measurement](../tests/fixtures/ci_formal_budgets/).
+The [Coherence grant line job](../.github/workflows/ci.yml) runs all nine
+tasks serially. Their measurements total 8,642 seconds. With 600 seconds
+for setup, the 345-minute job limit covers 2.24 times the planned duration.
 
 The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not

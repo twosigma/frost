@@ -214,7 +214,7 @@
     "Coherence core 1": 5100,
     "Coherence core 2": 5198,
     "Coherence grant history": 1589,
-    "Coherence grant line": 3210,
+    "Coherence grant line": 5113,
     "Coherence grant ownership": 1026,
     "Coherence harts 1": 6112,
     "Coherence harts heavy 1": 6363,
@@ -270,5 +270,5 @@
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430
   },
-  "source": "Main CI run 48467437493 (commit c62e8730f): seconds from the start to the end of each job, setup included. The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). Coherence grant line uses run 48847619461 (commit 4ecfdbe2d, job 150207785342). The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }

@@ -1,0 +1,5 @@
+{
+  "local-grant-line-64-snapshot": {
+    "description": "Successful single-task pytest run of coherence_l1d_grant_line:snapshot_prove in the pinned frost image on 945c159e1 with 9000-second SBY and runner limits. SBY took 4065 seconds, the pytest call took 4065.53 seconds and the full invocation took 4067.13 seconds, rounded up to 4068."
+  }
+}
