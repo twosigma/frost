@@ -7838,6 +7838,24 @@ for _capacity_log2 in (30, 31, 32, 33, 34, 35, 37):
         )
     )
 
+for _name, _size in (
+    ("fetch_prefetch_physical_limit_carry", "2g"),
+    ("fetch_prefetch_physical_limit_carry_4g", "4g"),
+):
+    _base_config = TEST_REGISTRY[f"pa_width_test_{_size}"]
+    TEST_REGISTRY[_name] = replace(
+        _base_config,
+        python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
+        app_name="fetch_prefetch_physical_limit_carry",
+        description=f"Bare cached fetch successor at 0xffffffe0 with {_size[0]} GiB DDR",
+        rerun_after_reset=False,
+        extra_env=(
+            *_base_config.extra_env,
+            ("FROST_FULL_VISIBILITY", "1"),
+            ("COCOTB_TEST_FILTER", f"{_name}$"),
+        ),
+    )
+
 # Exercise both supported instruction-cache geometries without instruction injection.
 TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
     TEST_REGISTRY["rvfi_memory"],
