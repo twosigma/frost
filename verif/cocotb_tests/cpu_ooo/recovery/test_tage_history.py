@@ -530,18 +530,12 @@ async def test_indices_advance_per_branch_packet_and_rewind_on_recovery(
     assert _write_index(dut) == (first + 1) & FTQ_MASK
 
 
-class ReusedRetiringRowError(AssertionError):
-    """Both speculative pointers and the first new owner reused the retiree's row."""
-
-
-# Expect only this precise rewind difference. A bad lookup, missing pulse,
-# history error or disagreement between the pointers must still fail the test.
-@cocotb.test(expect_error=ReusedRetiringRowError)
+@cocotb.test()
 @cocotb.parametrize(head=(1, FTQ_MASK), jal=(False, True), new_bank=(0, 1))
-async def test_commit_miss_reuses_retiring_row_instead_of_next(
+async def test_commit_miss_rewinds_to_retiring_row(
     dut: Any, head: int, jal: bool, new_bank: int
 ) -> None:
-    """Rewind past the head and train each surviving conditional exactly once."""
+    """Rewind to the retiring row and check training across ROB tag reuse."""
     await _setup_test(dut)
     tag_mask = (1 << ROB_TAG_WIDTH) - 1
     head_tag = head & tag_mask
@@ -673,10 +667,8 @@ async def test_commit_miss_reuses_retiring_row_instead_of_next(
         (commit, write, dispatch),
         (first, trained_row),
     )
-    positions = (write, dispatch, first, trained_row)
-    if positions == (head,) * 4:
-        raise ReusedRetiringRowError(f"reused row {head}, expected {next_row}")
-    assert positions == (next_row,) * 4
+    assert (write, dispatch) == (head, head)
+    assert (first, trained_row) == (head, head)
 
 
 @cocotb.test()

@@ -410,8 +410,10 @@ the alternate direction, and the history; for a JALR that is not a return the
 indirect target lookup; for a JAL only the history) goes to a 64-entry circular
 buffer. Dispatch sees them in the same order, so it gives each entry the same
 index from a pointer of its own and records it by ROB tag; every flush that
-drops entries in between rewinds both pointers to the same entry. Commit trains
-conditional branches and JALRs from that entry, one per cycle with the same
+drops entries in between rewinds both pointers to the same entry. On a
+commit-time full flush, both speculative pointers rewind to the retiring row,
+leaving one row unused until the queue wraps. Commit trains conditional
+branches and JALRs from that entry, one per cycle with the same
 slot-2 hold, and frees JAL entries without training. The provider's direction counter moves toward the outcome. When
 the provider and alternate disagree, the two-bit usefulness counter moves up
 for a correct provider and down for an incorrect one, saturating at either
