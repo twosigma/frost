@@ -33,8 +33,6 @@ Covers:
     instruction's page-table walk until its write is acknowledged.
   - Consecutive scalar results admit the next tag on the current grant while
     preserving the stalled result and pausing admission on a partial flush.
-  - A move waiting on the last arithmetic writer reads on the first idle
-    backend cycle while the previous write mask still names its source.
 """
 
 from typing import Any
@@ -304,9 +302,6 @@ class VecUnitBench:
             "vmu_xw_addr": int(dut.vmu_xw_addr.value),
             "ov_state": int(dut.ov_state_q.value),
             "ov_pend": int(dut.ov_pend_q.value),
-            "ov_read": int(dut.ov_xr_en.value),
-            "live_writers": int(dut.backend_wr_mask_live.value),
-            "previous_writers": int(dut.backend_wr_mask_q.value),
             "ov_s2_cap": int(dut.ov_s2_cap_q.value),
             "cpush_valid": int(dut.cpush_valid_q.value),
             "count": int(dut.count_q.value),
@@ -768,19 +763,12 @@ async def test_partial_flush_every_offhead_wrap_and_cpush(dut: Any) -> None:
     assert s_cp["cpush_valid"] == 1
     assert s_cp["ov_state"] == OV_CHK
     got_chk: int | None = None
-    read_after_write = False
     for _ in range(40):
         s = await b.tick(i_grant=1)
-        if s["live_writers"] & (1 << 6):
-            assert not s["ov_read"], "move bypassed an active producer"
-        elif s["previous_writers"] & (1 << 6):
-            assert s["ov_read"], "move waited for a stale write mask"
-            read_after_write = True
         if s["comp"]["valid"]:
             assert s["comp"]["tag"] == 3
             got_chk = int(s["comp"]["value"])
             break
-    assert read_after_write, "did not exercise the last writer releasing v6"
     assert got_chk == val_chk, (
         f"older OV_CHK+cpush mismatch: {got_chk:#x} != {val_chk:#x}"
     )

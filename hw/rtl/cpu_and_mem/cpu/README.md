@@ -1165,9 +1165,6 @@ for the rest of the vector backend to empty; they retire alone in slot 1
 because `vec_unit` observes only the slot-1 commit bus for `o_vtox_commit`
 (`vtype` legality is checked at dispatch). Only `vcpop.m` and `vfirst.m` take
 extra cycles to mask, count or scan and combine the 64-bit blocks.
-The registered write mask may linger one cycle after the last write. When
-the backend is idle with no auxiliary destination held, the read can use
-that cycle. Commit, push and load handoffs retain their own interlocks.
 An early partial flush pauses off-head scalar writeback for its cycle. The
 vector unit removes younger work at the edge and retains an older result for
 the next grant, keeping the circular age comparison outside CDB selection.
