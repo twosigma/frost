@@ -230,11 +230,21 @@ visible to forwarding until then.
 ## Write buffer
 
 With the coherent hierarchy (`riscv_pkg::NormalStoreWbuf`, `tomasulo_wrapper`
-`STORE_WBUF`), the SQ's write port feeds a coalescing post-commit write buffer,
-[`store_wbuf.sv`](store_wbuf.sv), and the buffer owns the cached write port to
-the data-memory router. It extends the SQ's committed tail: its stores are
-committed and not yet written to the L1D, and it holds no coherence
-permission or line state.
+`STORE_WBUF`), the wrapper can send stores through a coalescing post-commit
+write buffer, [`store_wbuf.sv`](store_wbuf.sv). Its stores are committed and
+awaiting a write to the L1D. It holds no coherence permission or line state.
+
+At reset the buffer owns the cached write port. At a retired FENCE with the
+SQ and buffer empty and no committed write pending, the wrapper selects the
+route for the next interval. It uses the direct SQ path if the last interval
+had vector activity or fewer than 16 eligible stores (one buffer's worth of
+dwords). Otherwise the buffer gathers the scalar stream. An interval with
+no eligible stores preserves the selection. The direct path avoids waiting
+for the last sector to close before a fence or a vector memory operation.
+It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
+buffer sees neither a request nor a response and passes the SQ payload
+through its idle drain mux. Only buffered intervals use the following
+absorption and drain rules.
 
 - **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
   `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D
