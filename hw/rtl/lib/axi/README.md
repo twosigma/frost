@@ -204,7 +204,7 @@ Its body is empty in synthesis and formal builds.
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure and synchronous reset cancellation across all five channels |
 | `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR/reset cancellation |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |
-| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls, reset abandonment on each channel and read starvation under sustained writes (expected failure) |
+| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls, reset abandonment on each channel and bounded read service under sustained writes |
 | `axi_checker` | Cold-start wait-history suppression before reset and legal held-VALID stalls across all five channels |
 
 Unbounded formal safety tasks check the bridge (`axi_coherent_bridge`: AXI4 slave
@@ -248,15 +248,18 @@ otherwise the lower word is selected. Any set strobe asserts `o_wr_en`.
 `o_wr_data`. Reads align the offset down to eight bytes and capture
 `i_rd_pair` once.
 
-At each idle decision, either AWVALID or WVALID takes priority over
-ARVALID. Continuous writes can therefore postpone read acceptance even
-with both response channels ready.
+Either AWVALID or WVALID wins the first tie with ARVALID. If ARVALID is
+high when the master accepts B, the bridge selects that read at the next
+idle decision and raises ARREADY two cycles after the B handshake. Thus a
+pending read waits through at most one write response. This assumes the
+master supplies both write channels and accepts the response.
 
 `axil_checker`, instantiated by the bridge, checks held-channel stability,
 responses against accepted requests, and the AXI4-Lite response encoding in
 simulation. It accepts independent AW and W ordering. Its body is empty in
 synthesis and formal builds. `axil_reg_bridge` has formal properties for
-transaction conservation and the complete address, strobe and data mapping.
+transaction conservation, read priority after B, and the complete address,
+strobe and data mapping.
 
 ## Integrating board-level blocks
 

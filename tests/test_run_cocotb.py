@@ -6402,7 +6402,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_dma_front",
         hdl_toplevel_module="nic_dma_front",
         description=(
-            "NIC DMA reset history, response steering, arbitration and starvation under periodic stalls"
+            "NIC DMA reset history, response steering and service within 57G cycles after "
+            "either continuously eligible engine gains priority when the port accepts "
+            "whatever is offered at least once every G cycles (1 <= G <= 64)"
         ),
     ),
     "nic_byte_pack": CocotbRunConfig(
@@ -6556,7 +6558,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_mac_cdc": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_cdc",
         hdl_toplevel_module="nic_mac_cdc",
-        description="Stale reset acknowledgement on TX or RX clock return after subsystem reset (expected failure)",
+        description="Fresh reset acknowledgement, FIFO and counter recovery on TX or RX clock return",
     ),
     "nic_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_reset",
@@ -7010,8 +7012,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "axil_reg_bridge": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axil_reg_bridge",
         hdl_toplevel_module="axil_reg_bridge",
-        description="AXI4-Lite register mapping, channel skew, response continuity through "
-        "stalls, reset and read starvation under continuous writes",
+        description="AXI4-Lite register mapping, channel skew, response continuity through stalls, reset and bounded read service under continuous writes",
     ),
     "axi_register_slice": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axi_register_slice",

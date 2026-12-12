@@ -23,6 +23,7 @@ engine with the request's kind and tag.
 
 import random
 from collections.abc import Callable
+from itertools import pairwise
 from typing import Any
 
 import cocotb
@@ -346,28 +347,31 @@ async def test_tx_served_within_bound_under_rx_stream(dut: Any) -> None:
     tx.stop()
 
 
-class _PeriodicStarvationError(AssertionError):
-    """The waiting engine fired only after periodic backpressure ended."""
-
-
-@cocotb.test(expect_error=_PeriodicStarvationError)
-@cocotb.parametrize(waiting=["TX", "RX"])
-async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
-    """A ready opportunity every third cycle should serve both engines."""
+async def _check_service(
+    dut: Any,
+    waiting: str,
+    ready_after_warmup: Callable[[int, int, bool], bool],
+    max_gap: int,
+    max_runs: int,
+) -> None:
+    """Keep the peer busy for 4,096 cycles and check the first grant and all replies."""
     await _setup(dut)
-    bound = 4096
+    window = 4096
     writes = waiting == "TX"
     # Port cycle 1 accepts both writes, or just the TX read. In the latter
     # case RX loads at cycle 2 as TX fires. Saturate TX age on writes first.
     start = 1 if writes else 2
-    warmup = 2 * int(dut.STARVATION_LIMIT.value) if writes else 2
+    limit = int(dut.STARVATION_LIMIT.value)
+    warmup = 2 * limit if writes else 2
 
     def ready(cycle: int) -> bool:
-        if cycle > start + bound:
+        if cycle > start + window:
             return True
-        if cycle < warmup:
+        if cycle <= warmup:
             return cycle % 2 == 0
-        return (cycle - warmup) % 3 == 0
+        gap = cycle - port.accepted[-1]["cycle"]
+        peer_offer = int(dut.avail.value) == 3 and int(dut.sel.value) == peer.side
+        return ready_after_warmup(cycle - warmup, gap, peer_offer)
 
     # The model counts down three intervening cycles, replying on the fourth.
     port = _PortModel(dut, latency=(3, 3), reorder=False, ready=ready)
@@ -379,7 +383,7 @@ async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
 
     async def stream() -> int:
         count = 0
-        while port.cycle <= start + bound:
+        while port.cycle <= start + window:
             await peer.request(BASE, 0, count % 16, write=writes)
             count += 1
         return count
@@ -390,18 +394,11 @@ async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
     kind = 2 if writes else 1  # TX status write or RX descriptor read
     await victim.request(BASE + LINE, kind, 7, write=writes)
     assert port.cycle == start
-    for cycle in range(start + 1, warmup + 4):
-        await RisingEdge(dut.i_clk)
-        if cycle > warmup:
-            offer = ("RX", "TX")[int(dut.sel.value)]
-            dut._log.info(
-                f"c{cycle - start} ready={int(dut.i_dma_req_ready.value)} "
-                f"offer={offer} id={int(dut.o_dma_req_id.value)} age={int(dut.tx_wait_q.value)} "
-                f"prefer_rx={int(dut.prefer_rx_q.value)} prefer_tx={int(dut.prefer_tx_q.value)}"
-            )
-
     count = await traffic
     await _idle(dut)
+    port.stop()
+    victim.stop()
+    peer.stop()
     assert [(r["tag"], r["error"]) for r in peer.responses] == [
         (i % 16, 0) for i in range(count)
     ]
@@ -410,19 +407,61 @@ async def test_periodic_stalls_starve_dma(dut: Any, waiting: str) -> None:
     ]
     (grant,) = (r for r in port.accepted if r["addr"] == BASE + LINE)
     wait = grant["cycle"] - start
-    grants = sum(start < r["cycle"] <= start + bound for r in port.accepted)
+    cycles = [
+        r["cycle"] for r in port.accepted if warmup <= r["cycle"] <= grant["cycle"]
+    ]
+    # Every ready cycle while the request is eligible must be a grant.
+    # The final warmup grant gives the waiting request priority.
+    opportunities = len(cycles) - 1
+    bound = warmup - start + (max_runs * limit + 1) * max_gap
     dut._log.info(
-        "%s accepted c0 fired c%d grants=%d peer replies=%d",
+        "%s gap=%d fired c%d bound=%d opportunities=%d peer replies=%d",
         waiting,
+        max_gap,
         wait,
-        grants,
+        bound,
+        opportunities,
         count,
     )
-    if wait > bound:
-        assert grants == sum(ready(c) for c in range(start + 1, start + bound + 1))
-        raise _PeriodicStarvationError(
-            f"{waiting} missed all {grants} grants in {bound} cycles"
-        )
+    assert wait <= bound <= window, (waiting, max_gap, wait, bound)
+    assert cycles[0] == warmup
+    assert max(b - a for a, b in pairwise(cycles)) == max_gap
+    assert opportunities <= max_runs * limit + 1
+
+
+@cocotb.test()
+@cocotb.parametrize(waiting=["TX", "RX"], period=[3, 5, 7, 11])
+async def test_service_under_periodic_stalls(
+    dut: Any, waiting: str, period: int
+) -> None:
+    """Check both engines with a ready opportunity every 3, 5, 7 or 11 cycles."""
+    # At period 11 the first retry run reverses the phase of alternating offers.
+    await _check_service(
+        dut, waiting, lambda t, _gap, _peer: t % period == 0, period, 1
+    )
+
+
+@cocotb.test()
+@cocotb.parametrize(waiting=["TX", "RX"])
+async def test_service_on_31_cycle_schedule(dut: Any, waiting: str) -> None:
+    """Eight ready pulses three cycles apart, then a ten-cycle gap, independent of offers."""
+
+    def ready(elapsed: int, _gap: int, _peer: bool) -> bool:
+        return (elapsed - 3) % 31 in range(0, 24, 3)
+
+    await _check_service(dut, waiting, ready, max_gap=10, max_runs=2)
+
+
+@cocotb.test()
+@cocotb.parametrize(waiting=["TX", "RX"], max_gap=[8, 9, 10, 12, 16, 32, 48, 64])
+async def test_service_against_adversary(dut: Any, waiting: str, max_gap: int) -> None:
+    """Accept only contested peer offers after three cycles, or any offer at the deadline."""
+
+    def ready(_elapsed: int, gap: int, peer_offer: bool) -> bool:
+        return gap >= max_gap or (gap >= 3 and peer_offer)
+
+    # Seven runs suffice to reach the 64-cycle cap from seven suppressed handoffs.
+    await _check_service(dut, waiting, ready, max_gap, max_runs=7)
 
 
 @cocotb.test()
@@ -456,7 +495,7 @@ async def test_refused_tx_under_saturated_priority_does_not_block_rx(dut: Any) -
     """A refused TX request with saturated priority does not block RX.
 
     TX's line is locked while its grant count saturates against a stream of
-    RX grants; every refused TX presentation must hand the next turn to RX.
+    RX grants. Even a run of consecutive TX retries must yield to RX.
     """
     await _setup(dut)
     port = _PortModel(dut, latency=(1, 3), reorder=False, seed=8)
@@ -485,6 +524,17 @@ async def test_refused_tx_under_saturated_priority_does_not_block_rx(dut: Any) -
     assert rx_grants >= 20, (
         f"RX blocked behind a refused TX request: {rx_grants} grants in 100 cycles"
     )
+    # Keep the lock through repeated capped runs. RX needs one cycle to
+    # reload, then TX can suppress at most HOLD_LIMIT handoffs before the
+    # usual refused offer and the following RX grant.
+    cap = int(dut.HOLD_LIMIT.value)
+    last = port.accepted[-1]["cycle"]
+    for _ in range(10 * cap):
+        await FallingEdge(dut.i_clk)
+        current = port.accepted[-1]["cycle"]
+        assert current - last <= cap + 3
+        assert port.cycle - current <= cap + 3
+        last = current
     port.locked.clear()
     await tx_task
     stop[0] = True

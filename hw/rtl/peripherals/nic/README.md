@@ -154,9 +154,10 @@ X3). Each MAC domain's reset comes from a handshake:
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
   `applied_valid` bit distinguishes the generation's reset value from an
-  answer. A stopped MAC can retain a valid answer across subsystem reset.
-  If the core samples clock-OK before the first returning MAC edge, it can
-  accept that old answer for the reused generation and leave READY low.
+  answer. Subsystem reset asynchronously clears the acknowledgement's
+  valid bit, even if the MAC clock is stopped. The clear releases on the
+  synchronized local reset. Reusing a generation therefore requires a
+  fresh acknowledgement even when clock-OK arrives before the first edge.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -317,10 +318,32 @@ for every request it accepts from an engine.
   cannot hold it forever.
 - It presents RX before TX, but a TX request that has watched
   `STARVATION_LIMIT` (8) RX grants goes first.
-- After the port refuses a request, the other engine's request is presented
-  next if that engine was already eligible and remains eligible. This rule
-  overrides even a saturated TX grant count. Two stalls followed by one
-  ready cycle can repeatedly grant the same side and starve its peer.
+- After a refusal, an eligible peer normally gets the next turn. Each
+  group of eight grants to that peer while both engines are eligible
+  gives the priority request a run of consecutive offers. The first run
+  suppresses seven handoffs. If all those offers are refused, the next
+  run grows by half, rounded up. The runs suppress 7, 11, 17, 26, 39, 59
+  and then 64 handoffs. Only a priority grant, an uncontested grant,
+  stop or reset clears this history. `HOLD_LIMIT` also caps retry growth
+  and must be at least 8 so the first run can grow with the default
+  `STARVATION_LIMIT`.
+- With these defaults, the bound requires the port to accept whatever
+  request is offered on at least one cycle in every `G` consecutive
+  cycles, `1 <= G <= 64`. A request that stays eligible
+  (buffered, free entry, no same-line veto, no stop or reset) fires
+  within `57G` cycles of having priority. At most seven groups of eight
+  peer grants precede a run that covers the next ready opportunity.
+  From first eligibility, TX may wait for eight RX grants to gain
+  priority, giving a bound of `65G` cycles. RX may wait for one grant
+  to an already aged TX, giving a bound of `58G` cycles.
+- If the priority line stays locked, its peer has no service bound.
+  The peer still gets turns, but every ready cycle can coincide with
+  an offer of the locked line. With ready every second or fourth cycle,
+  the peer received zero or one grant in 2,000 cycles. With the port
+  accepting unlocked requests every cycle, the peer received about
+  8–12 grants per 100 cycles once retries reached the cap. Under the
+  same lock, fixing each run at seven suppressed handoffs allowed
+  24–27 grants per 100 cycles.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -685,8 +708,8 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
-| `nic_mac_cdc` | TX and RX clock return around the core sample of clock-OK, including a stale generation acknowledgement after subsystem reset (expected failure) |
-| `nic_dma_front` | Tagged responses, arbitration, starvation with periodic stalls (expected failure), aperture errors, drain, and the same-line order guard with its bound on waiting |
+| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
+| `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, RX checksum retries in both layouts, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |

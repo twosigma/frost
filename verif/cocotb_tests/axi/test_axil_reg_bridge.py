@@ -155,13 +155,9 @@ async def register_transactions(dut: Any) -> None:
     monitor.cancel()
 
 
-class _ReadStarvationError(AssertionError):
-    """A continuously offered AR lost every arbitration to writes."""
-
-
-@cocotb.test(expect_error=_ReadStarvationError)
-async def continuous_writes_starve_read(dut: Any) -> None:
-    """Require AR progress within 4096 cycles with both response channels ready."""
+@cocotb.test()
+async def continuous_writes_allow_pending_read(dut: Any) -> None:
+    """Require the waiting AR between the first and second writes."""
     AxilMaster(dut).idle()
     dut.i_rst.value = 1
     dut.i_rd_pair.value = 0x1234
@@ -177,7 +173,7 @@ async def continuous_writes_starve_read(dut: Any) -> None:
     dut.i_axil_bready.value = dut.i_axil_rready.value = 1
 
     # Offer identical writes back to back. End each channel only on its
-    # last handshake, then allow the still-pending read to finish.
+    # last handshake and check that the whole train drains around the read.
     writes = 1024
     bound = 4 * writes
     aw = w = b = r = 0
@@ -194,14 +190,17 @@ async def continuous_writes_starve_read(dut: Any) -> None:
                 dut.i_axil_wvalid.value = 0
         b += int(dut.o_axil_bvalid.value)
         if int(dut.i_axil_arvalid.value) and int(dut.o_axil_arready.value):
+            assert aw == w == b == 1
             ar_cycle = cycle
             dut.i_axil_arvalid.value = 0
         if int(dut.o_axil_rvalid.value):
             assert ar_cycle and int(dut.o_axil_rdata.value) == 0x1234
+            assert cycle == ar_cycle + 2
             r += 1
             dut._log.info("AR cycle=%d R cycle=%d", ar_cycle, cycle)
         if cycle == bound:
             dut._log.info(f"cycle={cycle} AW={aw} W={w} B={b} AR={int(bool(ar_cycle))}")
     assert aw == w == b == writes and r == 1
-    if ar_cycle > bound:
-        raise _ReadStarvationError(f"AR waited {ar_cycle - 1} cycles across {b} writes")
+    assert ar_cycle == 6, (
+        f"AR accepted at cycle {ar_cycle}, expected two cycles after B"
+    )

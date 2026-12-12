@@ -22,6 +22,8 @@ from cocotb.triggers import ClockCycles, FallingEdge, First, RisingEdge, Timer
 
 CORE_PS = 3104
 MAC_PS = 6400
+# One RX overflow (slot 0) and one TX drop (slot 4).
+EVENT_TOTALS = 1 | (1 << (4 * 64))
 
 
 async def _hard_reset(dut: Any) -> None:
@@ -39,13 +41,70 @@ async def _hard_reset(dut: Any) -> None:
     await ClockCycles(dut.i_clk, 64, FallingEdge)
 
 
-class _StaleResetAckError(AssertionError):
-    """A request dropped before fresh application and the MAC never became ready."""
+async def _queue_words(dut: Any, tag: int, count: int) -> None:
+    """Leave tagged words at both stalled outputs and count a MAC event each way."""
+    await FallingEdge(dut.i_clk)
+    dut.s_axis_tx_tvalid.value = dut.s_axis_tx_tlast.value = 1
+    dut.s_axis_tx_tkeep.value = 0xFF
+    dut.i_tx_csum.value = tag
+    for i in range(count):
+        dut.s_axis_tx_tdata.value = 0x1000 + tag + i
+        await RisingEdge(dut.i_clk)
+        assert int(dut.s_axis_tx_tready.value)
+        await FallingEdge(dut.i_clk)
+    dut.s_axis_tx_tvalid.value = 0
+
+    await FallingEdge(dut.i_rx_clk)
+    dut.i_mac_rx_tvalid.value = dut.i_mac_rx_tlast.value = 1
+    dut.i_mac_rx_tkeep.value = 0xFF
+    dut.i_rx_overflow.value = 1
+    for i in range(count):
+        dut.i_mac_rx_tdata.value = 0x2000 + tag + i
+        await RisingEdge(dut.i_rx_clk)
+        assert int(dut.o_mac_rx_tready.value)
+        await FallingEdge(dut.i_rx_clk)
+        dut.i_rx_overflow.value = 0
+    dut.i_mac_rx_tvalid.value = 0
+    await FallingEdge(dut.i_tx_clk)
+    dut.i_tx_drop.value = 1
+    await FallingEdge(dut.i_tx_clk)
+    dut.i_tx_drop.value = 0
+
+    await ClockCycles(dut.i_clk, 16, FallingEdge)
+    assert int(dut.o_mac_tx_tvalid.value) and int(dut.m_axis_rx_tvalid.value)
+    assert int(dut.o_mac_tx_tdata.value) == 0x1000 + tag
+    assert int(dut.m_axis_rx_tdata.value) == 0x2000 + tag
+    assert int(dut.o_mac_tx_csum_en.value) == tag & 1
+    assert int(dut.o_mac_tx_csum_start.value) == tag & 0xFE
+    assert int(dut.o_totals.value) == EVENT_TOTALS
 
 
-@cocotb.test(expect_error=_StaleResetAckError)
+async def _check_recovery(dut: Any) -> None:
+    """Consume one fresh word each way, then keep any unexpected duplicate visible."""
+    assert int(dut.o_ready.value) == 3
+    await _queue_words(dut, tag=0x25, count=1)
+    await FallingEdge(dut.i_tx_clk)
+    dut.i_mac_tx_tready.value = 1
+    await RisingEdge(dut.i_tx_clk)
+    assert int(dut.o_mac_tx_tvalid.value) and int(dut.o_mac_tx_tlast.value)
+    assert int(dut.o_mac_tx_tkeep.value) == 0xFF and not int(dut.o_mac_tx_tuser.value)
+    await FallingEdge(dut.i_tx_clk)
+    dut.i_mac_tx_tready.value = 0
+    await FallingEdge(dut.i_clk)
+    dut.m_axis_rx_tready.value = 1
+    await RisingEdge(dut.i_clk)
+    assert int(dut.m_axis_rx_tvalid.value) and int(dut.m_axis_rx_tlast.value)
+    assert int(dut.m_axis_rx_tkeep.value) == 0xFF
+    await FallingEdge(dut.i_clk)
+    dut.m_axis_rx_tready.value = 0
+    await ClockCycles(dut.i_clk, 16, FallingEdge)
+    assert not int(dut.o_mac_tx_tvalid.value) and not int(dut.m_axis_rx_tvalid.value)
+    assert int(dut.o_totals.value) == EVENT_TOTALS
+
+
+@cocotb.test()
 @cocotb.parametrize(domain=["tx", "rx"])
-async def test_stale_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
+async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
     """Require a fresh generation-1 acknowledgement after hard reset."""
     for signal in dut:
         if signal._name.startswith(("i_", "s_axis_")):
@@ -71,18 +130,19 @@ async def test_stale_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
     for phase in ("delayed_ok", "before", "after"):
         await _hard_reset(dut)
         assert int(dut.o_ready.value) == 3 and bit(dut.applied_gen)
+        # Leave data in the FIFOs behind the stalled outputs, including
+        # checksum entries distinct from the first post-reset frame.
+        await _queue_words(dut, tag=0x10, count=8)
         await FallingEdge(clk)
         clock.stop()
         ok.value = 0
         await ClockCycles(dut.i_clk, 8, FallingEdge)
         assert bit(dut.req) and not bit(dut.gen)
+        assert int(dut.o_totals.value) == EVENT_TOTALS
         await _hard_reset(dut)
         assert bit(dut.req) and bit(dut.gen) and not bit(dut.clk_ok)
-        assert (
-            int(far.o_domain_rst.value)
-            and bit(dut.applied_gen)
-            and bit(dut.applied_valid)
-        )
+        assert int(far.o_domain_rst.value) and bit(dut.applied_gen)
+        assert not bit(dut.applied_valid), "stale acknowledgement while clock stopped"
         assert not bit(dut.in_reset) and not bit(dut.o_ready)
 
         async def resume() -> None:
@@ -112,10 +172,16 @@ async def test_stale_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
                     f"in_reset={bit(dut.in_reset)} rst={rst} ready={bit(dut.o_ready)}"
                 )
             assert gen and (dropped is None or not req)
+            assert int(dut.o_totals.value) == 0, "counter jumped on clock return"
+            assert not int(dut.m_axis_rx_tvalid.value), "old RX word"
+            # The stalled TX output register clears on its first local edge.
+            if domain != "tx" or mac:
+                assert not int(dut.o_mac_tx_tvalid.value), "old TX word"
             if mac and valid and applied and fresh is None:
                 assert mac >= 8
                 fresh = mac
             if not req and dropped is None:
+                assert fresh is not None, "request dropped before fresh application"
                 dropped = mac
             if not int(far.req_arst.value) and released is None:
                 released = mac
@@ -126,8 +192,5 @@ async def test_stale_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
             if ready:
                 assert fresh is not None and not rst and not bit(dut.in_reset)
         assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_domain_rst.value)
-        if phase == "after" and dropped == 1 and fresh is None and not ready:
-            raise _StaleResetAckError(
-                f"{domain} request dropped after one edge, READY still low at c{core}"
-            )
         assert ready and fresh is not None and dropped is not None and dropped >= fresh
+        await _check_recovery(dut)

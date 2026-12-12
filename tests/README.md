@@ -38,6 +38,9 @@ concurrent reads and writes, response backpressure, and reset cancellation.
 Each byte offset sees delays of zero through three cycles. The AXI4-Lite
 peer checks for withdrawn, changed and duplicate responses between accesses
 as well as during them.
+With both responses accepted immediately, `continuous_writes_allow_pending_read`
+checks that one write wins, the waiting read is accepted on cycle 6, and
+all 1,024 writes complete.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
 backpressure, and subsystem reset during reads and writes. Both `soc_axil`
@@ -67,27 +70,14 @@ AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
 
-## Directed tests for known failures
-
-Run each target with `./scripts/frost.py cocotb <target>`. Each test below
-uses cocotb's `expect_error` with a distinct assertion type. Only the
-observed defect counts as an expected failure. A clean run of the test body
-or a different failure breaks the regression. Remove that expectation when
-fixing the defect. The 4,096-cycle windows are test bounds.
-
-| Target | Test | Trace on `a95dd9f4b` |
-| --- | --- | --- |
-| `axil_reg_bridge` | `continuous_writes_starve_read` | With BREADY and RREADY high, AW/W/B each reach 1,024 and AR stays at zero through cycle 4,096. After writes stop, AR fires on 4,098 and R on 4,100. |
-| `nic_dma_front` | `test_periodic_stalls_starve_dma` | After eight RX grants, TX at age 8 sees two stalls and RX wins the ready cycle. TX misses 1,368 grants in 4,096 cycles. The reverse case holds RX through 1,365 grants. Each fires at +4,097 on constant ready and gets one reply. |
-| `nic_mac_cdc` | `test_stale_reset_ack_on_clock_return` | Reset with TX or RX stopped reuses generation 1. When its clock first rises 100 ps after the core samples clock-OK, the request drops after one MAC edge. READY stays low through core edge 80. Moving the edge 200 ps earlier restores progress. |
-
 ## CPU error and debug access regressions
 
 `ma_engine` checks a split SD with a successful lower write and a failed
 upper write. The engine stays busy and reports the error until reset, whether
 the hart stops on the failed response, stops one cycle later or keeps running.
 When both writes fail after both requests have issued, the first error
-sets the fatal flag and the second response leaves it set.
+sets the fatal flag and saves the failed sector address. The second response
+leaves both unchanged.
 
 `cpu_debug_slice_cross_page` places the debug slice at `0x17fe0`. With Normal
 caching enabled, byte reads at `0x17fff` and `0x18003` must keep their addresses,
@@ -1372,6 +1362,16 @@ The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `ni
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
+`nic_dma_front` checks tagged requests in both directions during 4,096-cycle
+streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
+31-cycle schedule of eight ready pulses three cycles apart followed by a
+ten-cycle gap. An adversarial port favors the peer until a deadline of up
+to 64 cycles, then accepts whatever is offered. The tests measure service
+from the point when the waiting engine gains priority.
+`nic_mac_cdc` stops either MAC clock with queued words, resets
+the subsystem, and varies the first returning edge relative to clock-OK.
+It checks fresh application, reset hold, READY, empty FIFOs, event totals
+and one new tagged transfer each way.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.
