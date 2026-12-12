@@ -18,6 +18,16 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.integration.lrsc_progress import (
+    BASE,
+    COLD,
+    FORMS,
+    ORDERS,
+    PAGE,
+    Loop,
+    bnez,
+    sector,
+)
 from cocotb_tests.integration.memory_order import (
     DELAYS,
     NOP,
@@ -28,7 +38,14 @@ from cocotb_tests.integration.memory_order import (
     signals,
 )
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
-from cocotb_tests.integration.test_cpu_top import addi, csr, load, store, trap_program
+from cocotb_tests.integration.test_cpu_top import (
+    _jal_x0,
+    addi,
+    csr,
+    load,
+    store,
+    trap_program,
+)
 
 
 @cocotb.test()
@@ -228,3 +245,171 @@ async def lrsc_install_vs_done_edge(dut: Any) -> None:
                 )
                 assert samples[edge + 1][1][1:5] == (0, 0, 1, 0)
                 assert overlap
+
+
+def _split_program(s: System, loop: Loop, state: int, train: int | None) -> None:
+    """Map adjacent 4 KiB executable leaves and enter S mode with a cold SC page."""
+    setup = literal(10, loop.addr) + literal(11, COLD) + [addi(7, 0, 1)]
+    if state == 3:
+        setup += [addi(8, 0, 8), store(8, 10, 0, loop.size), 0x0FF0000F]
+    elif state == 2:
+        setup += [load(8, 10, 0, loop.size), 0x0FF0000F]
+    if train is not None:
+        # Enter at BNE once. On fall-through use a different load address
+        # and redirect to LR. The measured fall-through is still cold.
+        setup += [addi(6, 0, train), addi(12, 0, 1 - train)]
+        if not train:
+            setup += [addi(11, 11, 128)]
+        setup += [_jal_x0(loop.branch - s.boot - len(setup) * 4)]
+        s.program(
+            [
+                bnez(12, 8),
+                SPIN,
+                addi(12, 0, 0),
+                addi(11, 11, -128),
+                _jal_x0(loop.lr - loop.exit - 20),
+            ],
+            loop.exit + 4,
+        )
+    else:
+        root, middle, leaves = 0x83000000, 0x83001000, 0x83002000
+        put(s, root + 16, (middle >> 2) | 1)
+        for page in (BASE, COLD):
+            put(s, middle + ((page >> 21) & 511) * 8, ((page & ~0x1FFFFF) >> 2) | 0xC7)
+        put(s, middle + ((PAGE >> 21) & 511) * 8, (leaves >> 2) | 1)
+        for page in (PAGE - 4096, PAGE):
+            put(s, leaves + ((page >> 12) & 511) * 8, (page >> 2) | 0xCB)
+        setup += literal(13, (8 << 60) | (root >> 12)) + [csr(0, 13, 0x180), 0x12000073]
+        setup += literal(13, 0x800) + [csr(0, 13, 0x300)]
+        setup += literal(13, loop.lr) + [csr(0, 13, 0x341), 0x30200073]
+    s.program(setup)
+
+
+async def _split_trial(
+    dut: Any,
+    form: str,
+    size: int,
+    order: tuple[int, int],
+    state: int,
+    delays: tuple[int, int, int],
+    interfere: bool,
+    train: int | None = None,
+) -> None:
+    """Require a completed coherent byte write before the first SC may select."""
+    s = System(dut)
+    s.boot = 0x82000000
+    loop = Loop(s, BASE + 32 - (1 << size), size, form, order)
+    _split_program(s, loop, state, train)
+    await s.reset()
+    fetch, walk, data = delays
+    t = CoherentTrace(s, data)
+    loop.attach(t)
+    sc_delay = 128 if interfere else fetch
+
+    def latency(addr: int) -> int:
+        if addr == PAGE:
+            return 1 + sc_delay
+        if addr >> 24 == 0x83:
+            return 1 + walk
+        return 1 + (fetch if addr >> 24 == 0x82 else data)
+
+    s.read_latency = latency
+    entry = t.start
+    if train is None:
+        while not any(r.value == loop.lr and r.rd == 13 for r in t.commits):
+            await t.tick(t.start + 65536, "set loop entry")
+        entry = s.cycle
+    deadline = entry + 32768
+    if interfere:
+        while not loop.loads:
+            await t.tick(entry + 8192, "initial LR")
+        assert not t.selections and loop.loads[0].value == 8
+        lane = loop.addr % 32
+        t.offer(BASE, 40 << (8 * lane), 1 << lane)
+        while not t.responses:
+            await t.tick(entry + 8192, "intervening byte write")
+        assert not t.selections and not loop.results, t.dump("missed LR/SC interval")
+        while not loop.results:
+            await t.tick(entry + 8192, "first SC")
+        assert loop.results[0].value != 0 and not t.installs and not t.done
+        while len(loop.loads) < 2:
+            await t.tick(loop.results[0].cycle + 4096, "fresh LR")
+        deadline = loop.loads[1].cycle + 32768
+    if form not in FORMS:
+        while s.cycle < deadline and not (loop.winner and t.done):
+            await t.tick(deadline, "unconstrained observation")
+        if not (loop.winner and t.done):
+            assert not t.installs or (
+                loop.winner and t.installs[0].tag == loop.winner.tag
+            )
+            dut._log.info(
+                "%s control observation ended without a win %s", form, t.dump("end")
+            )
+            return
+    await loop.finish(t, deadline)
+    assert [r.value for r in loop.loads] == [8] + [40 if interfere else 8] * (
+        len(loop.loads) - 1
+    )
+    assert loop.value == (41 if interfere else 9)
+    final = await t.dma(BASE)
+    dut._log.info(
+        "split B=%#x initial=%064x form=%s size=%d order=%s state=%d training=%s "
+        "fetch/walk/data=%s SCdelay=%d entry=%d image=%s replace/slots/drain/selected=%s "
+        "lookups=%s retired=%s write=%s exit=%s pre-edge=%s",
+        BASE,
+        sector(loop.addr, size, 8),
+        form,
+        size,
+        order,
+        state,
+        train,
+        delays,
+        sc_delay,
+        entry,
+        [hex(i) for i in loop.image],
+        (loop.replace, loop.slots, loop.drain, loop.selected),
+        loop.states,
+        loop.results,
+        t.done,
+        loop.exited,
+        list(t.events),
+    )
+    assert final == sector(loop.addr, size, loop.value)
+    assert loop.states[0] == state
+    if train is None:
+        assert int(t.cpu.csr_priv.value) == 1
+        assert {PAGE - 64, PAGE, 0x83002040} <= {
+            a for _, op, a, *_ in s.transactions if op == "read"
+        }
+    else:
+        assert any(
+            r.pc == loop.branch and r.cycle < loop.loads[0].cycle for r in t.commits
+        )
+
+
+@cocotb.test()
+async def lrsc_retry_16_fetch_split(dut: Any) -> None:
+    """Check quiet and one-write retries across an executable page boundary."""
+    for i, form in enumerate(FORMS):
+        for j, size in enumerate((2, 3)):
+            for k, order in enumerate(ORDERS):
+                for m, delay in enumerate(DELAYS):
+                    # Rotate the line state and the three independent services.
+                    state = (0, 2, 3)[(i + j + k + m) % 3]
+                    delays = (DELAYS[(i + m) % 3], DELAYS[(k + m) % 3], delay)
+                    for interfere in (False, True):
+                        await _split_trial(
+                            dut, form, size, order, state, delays, interfere
+                        )
+    for delay in DELAYS:
+        for train in (0, 1):
+            await _split_trial(dut, "long", 3, ORDERS[1], 0, (delay,) * 3, False, train)
+
+
+@cocotb.test()
+async def lrsc_unconstrained_controls(dut: Any) -> None:
+    """Observe 17-instruction and multiply loops without a progress verdict."""
+    for form in ("seventeen", "mul"):
+        for size in (2, 3):
+            for delay in DELAYS:
+                await _split_trial(dut, form, size, ORDERS[0], 0, (delay,) * 3, False)
