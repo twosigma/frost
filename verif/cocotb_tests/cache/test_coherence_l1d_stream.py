@@ -4593,6 +4593,77 @@ async def same_set_promotion_last_zero_way0(dut: Any) -> None:
 
 @cocotb.xfail(
     raises=GrantPolicyError,
+    reason="Recycling the answered ID clears the attachment before the dirty fill's Update.",
+)
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def attached_id_reuse_dirty_install_nru(dut: Any) -> None:
+    """Replay one dirty install with ID reuse at the reply or after Update."""
+    base, first, second, other = 0x80000000, 0x80004000, 0x80005000, 0x800060A0
+    for early in (False, True):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(base, dirty=True, recent=0b1100)
+        start = len(b.responses)
+        owner = await b.miss(first)
+        await b.issue(1, first + 8)
+        await b.attached(2, 1, merged=False)
+        assert b.get("rd_wait_q") == 2 and b.get("live") == 2
+        await b.send_grant(owner)
+        await w.until(lambda: bool(b.get("grant_launch")))
+        launch = w.cycle + 1
+        await b.tick()
+        assert b.get("bypass_fill") and b.get("grant_answer_slots") == 3
+        await b.tick()
+        assert b.get("o_read_valid") and b.get("o_read_id") == 0
+        assert b.get("rd_response") and b.get("rd_result") == 1
+        await b.tick()
+        assert b.get("o_read_valid") and b.get("o_read_id") == 1
+        await b.tick()
+        assert not b.get("rd_valid_q") and not b.get("o_read_valid")
+        assert b.get("array_valid") and b.get("victim_dirty") and b.get("phase_q") == 2
+        assert w.cycle == launch + 3 and b.get("grant_demand_waiter")
+        for edge in (4, 5, 6):
+            dut._log.info(
+                "Reuse early %s, +%d phase %d wait %x waiter %d touch %d",
+                early,
+                edge,
+                b.get("phase_q"),
+                b.get("rd_wait_q"),
+                b.get("grant_demand_waiter"),
+                b.get("grant_touch_q"),
+            )
+            if edge == 5:
+                assert b.get("phase_q") == 4
+            if edge == 6:
+                assert b.get("phase_q") == 5 and b.get("update_ready")
+            if early and edge == 4:
+                await b.issue(1, other)
+            else:
+                await b.tick()
+        if not early:
+            await b.issue(1, other)
+        await w.until(lambda: len(b.requests) == owner + 2)
+        assert b.requests[-1][1][2] == other
+        await b.send_grant(owner + 1)
+        await w.until(lambda: other in w.releases)
+        await b.fill(second)
+        await b.finish()
+        assert [slot for slot, _, _ in b.responses[start:]] == [0, 1, 1, 0]
+        assert w.acks == [base]
+        x, y = b.insertions[first], b.insertions[second]
+        dut._log.info("Reuse early %s, B %s, next %s", early, x, y)
+        assert x.nru == 12 and x.way == 0 and x.cycle == launch + 6
+        if not x.touch:
+            assert early and not x.promote and y.way == 0 and y.victim == first
+            raise GrantPolicyError(
+                "Recycling the attached ID cost the fill its promotion"
+            )
+        assert x.promote and y.way == 1
+
+
+@cocotb.xfail(
+    raises=GrantPolicyError,
     reason="Re-entering low endpoints repeatedly take the slot freed by each WA.",
 )
 @cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
