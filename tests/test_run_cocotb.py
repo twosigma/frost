@@ -6657,6 +6657,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Page-table bus errors at every level, discard and successful retry",
         verilator_extra_args=("-GENABLE_RESPONSE_ERRORS=1",),
     ),
+    "ptw_relocated_ddr": CocotbRunConfig(
+        python_test_module="cocotb_tests.mmu.test_ptw_relocated_ddr",
+        hdl_toplevel_module="ptw",
+        description="Svpbmt NC and IO walks across the relocated DDR base without an alias",
+        include_in_pytest=False,
+        verilator_extra_args=('"-DFROST_PMA_CACHED_BASE=64\'h80001000"',),
+    ),
     "ma_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.misaligned.test_ma_engine",
         hdl_toplevel_module="ma_engine",
