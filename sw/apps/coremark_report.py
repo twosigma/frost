@@ -131,3 +131,13 @@ def parse_coremark_reports(
         _parse_report(log[start:end], seed_set)
         for start, end in zip(starts, [*starts[1:], len(log)])
     ]
+
+
+def parse_coremark_simulation_reports(
+    log: str, *, seed_set: str, runs: int = 1
+) -> list[CoreMarkReport]:
+    """Check the report from each single-iteration simulation."""
+    reports = parse_coremark_reports(log, seed_set=seed_set, runs=runs)
+    if any(report.iterations != 1 for report in reports):
+        raise ValueError("expected one simulated iteration")
+    return reports

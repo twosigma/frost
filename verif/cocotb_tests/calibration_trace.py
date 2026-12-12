@@ -530,6 +530,7 @@ class CalibrationTrace:
             self.state = "DONE"
             trace.close()
             self.file = None
+            # CoreMark's result is still pending when the timing window closes.
             if self.app_name != "coremark":
                 cocotb.log.info(
                     "Performance calibration: timed window finished! "

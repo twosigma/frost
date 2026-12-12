@@ -58,4 +58,5 @@ rate. The validation stage reports its verdict.
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
 seed sets, link orders, compressed code and memory tiers. Each simulation
 uses one iteration and a synthetic timer. The sweep compares the cycle
-counts of validated runs.
+counts of validated runs. These diagnostics are ineligible for benchmark
+scoring.

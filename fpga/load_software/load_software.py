@@ -205,7 +205,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_vtype_handoff_test": frozenset({"x3"}),
 }
 
-# Clock frequency in Hz; CoreMark iterations target about 10 seconds.
+# Clock frequency in Hz and default CoreMark iteration counts.
 BOARD_CONFIG = {
     # ``has_ddr``: the bitstream provides the JTAG DDR-load master and the
     # cached DDR region. A BRAM-only board sets it False and loads no DDR image.
@@ -218,7 +218,7 @@ BOARD_CONFIG = {
     },
     "vcu118": {
         "clock_freq": 200000000,
-        "coremark_iterations": 10800,
+        "coremark_iterations": 14000,
         "has_ddr": True,
         "l1i_cache_bytes": 32 * 1024,
         "l2_cache_bytes": 4 * 1024 * 1024,

@@ -1884,11 +1884,11 @@ covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
 directory. All RTL file lists, modules and included headers for this model
 are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `frost_native.vlt`, the DPI glue in
+Makefile, `main.cpp`, `coremark_report.h`, `frost_native.vlt`, the DPI glue in
 `hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
-supply the build recipe, C++ harness, signal visibility, assertion control,
-and multithreaded mtask ID normalization. Build and consume artifacts in the
-pinned frost image.
+supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
+assertion control, and multithreaded mtask ID normalization. Build and
+consume artifacts in the pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
 and reordering settings in both backends. Give every shard the build job's
 DDR settings. Native simulations use synchronous clocks and a cold reset.

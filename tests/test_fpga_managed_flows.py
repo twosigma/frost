@@ -331,26 +331,32 @@ def test_skip_build_loads_without_make(monkeypatch: pytest.MonkeyPatch) -> None:
     assert commands[0][-5:] == ["debug_target", TARGET, "", "1", "127.0.0.1:3219"]
 
 
-@pytest.mark.parametrize("iterations", [0, 12345])
+@pytest.mark.parametrize(
+    "board,iterations,expected",
+    [("x3", None, 20000), ("vcu118", None, 14000), ("x3", 0, 0), ("x3", 12345, 12345)],
+)
 def test_coremark_loader_honors_iterations(
-    monkeypatch: pytest.MonkeyPatch, iterations: int
+    monkeypatch: pytest.MonkeyPatch, board: str, iterations: int | None, expected: int
 ) -> None:
-    """Pass the requested iterations to the build and prebuilt image check."""
+    """Use the board default or the override for the build and image check."""
     monkeypatch.setattr(
-        sys, "argv", ["load_software.py", "x3", "coremark", "--build-only"]
+        sys, "argv", ["load_software.py", board, "coremark", "--build-only"]
     )
-    monkeypatch.setenv("ITERATIONS", str(iterations))
+    if iterations is None:
+        monkeypatch.delenv("ITERATIONS", raising=False)
+    else:
+        monkeypatch.setenv("ITERATIONS", str(iterations))
     monkeypatch.setenv("COREMARK_SEED_SET", "performance")
 
     def compile_app(
         app: str, path: Path, clock: int, count: int, *args: Any, **kw: Any
     ) -> bool:
         assert app == "coremark"
-        assert count == iterations
+        assert count == expected
         return True
 
     def validate(*args: Any, coremark_iterations: int, **kw: Any) -> None:
-        assert coremark_iterations == iterations
+        assert coremark_iterations == expected
 
     monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
     monkeypatch.setattr(loader, "validate_prebuilt_app", validate)

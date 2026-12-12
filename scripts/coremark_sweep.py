@@ -17,7 +17,8 @@
 """Run and archive cycle-exact CoreMark simulations in the frost Docker image.
 
 Archive the inputs needed to reproduce each run. The one-iteration runs use a
-synthetic timer and report cycle diagnostics after validation.
+synthetic timer. CoreMark/MHz from the sweep is a cycle diagnostic and is
+ineligible for benchmark scoring.
 """
 
 import argparse
@@ -35,7 +36,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from sw.apps.coremark_report import CRCS, parse_coremark_reports  # noqa: E402
+from sw.apps.coremark_report import CRCS, parse_coremark_simulation_reports  # noqa: E402
 
 SOURCES = ("core_list_join", "core_main", "core_matrix", "core_state", "core_util")
 
@@ -49,9 +50,7 @@ def parse_reports(log: str, seed_set: str, runs: int) -> list[dict]:
         "",
         log,
     )
-    for report in parse_coremark_reports(uart, seed_set=seed_set, runs=runs):
-        if report.iterations != 1:
-            raise ValueError("expected one simulated iteration")
+    for report in parse_coremark_simulation_reports(uart, seed_set=seed_set, runs=runs):
         reports.append(
             {
                 "ticks": report.ticks,

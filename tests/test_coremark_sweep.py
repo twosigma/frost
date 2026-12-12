@@ -17,7 +17,11 @@
 import pytest
 
 from scripts.coremark_sweep import SOURCES, link_orders, parse_reports
-from sw.apps.coremark_report import CRCS, VALIDATION_LINE
+from sw.apps.coremark_report import (
+    CRCS,
+    VALIDATION_LINE,
+    parse_coremark_simulation_reports,
+)
 
 
 def report(
@@ -74,6 +78,46 @@ def test_reject_bad_measurements(log: str, seeds: str, runs: int) -> None:
     """Reject missing reports, wrong CRCs, no validation line, and zero counts."""
     with pytest.raises(ValueError):
         parse_reports(log, seeds, runs)
+
+
+@pytest.mark.parametrize("seed_set", CRCS)
+def test_cocotb_checker_accepts_validated_single_iteration(seed_set: str) -> None:
+    """The cocotb checker accepts one complete report for the selected seed set."""
+    (measured,) = parse_coremark_simulation_reports(report(seed_set), seed_set=seed_set)
+    assert measured.seed_set == seed_set
+    assert measured.iterations == 1
+
+
+@pytest.mark.parametrize(
+    "log,reason",
+    [
+        pytest.param(
+            report().replace("reporting rules.", "reporting rulez."),
+            "validation success line missing or corrupt",
+            id="corrupt-validation",
+        ),
+        pytest.param(
+            report().replace(VALIDATION_LINE, "Errors detected"),
+            "did not finish successfully",
+            id="upstream-failure",
+        ),
+        pytest.param(
+            report("validation"), "unexpected CoreMark CRCs", id="wrong-seeds"
+        ),
+        pytest.param(
+            report(iterations=2),
+            "expected one simulated iteration",
+            id="two-iterations",
+        ),
+    ],
+)
+def test_cocotb_checker_rejects_invalid_runs_with_pass_marker(
+    log: str, reason: str
+) -> None:
+    """A port pass marker alone cannot make the cocotb check pass."""
+    assert "<<PASS>>" in log
+    with pytest.raises(ValueError, match=reason):
+        parse_coremark_simulation_reports(log, seed_set="performance")
 
 
 def test_ensemble_is_deterministic_and_contains_all_sources() -> None:

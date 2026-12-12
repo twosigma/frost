@@ -51,7 +51,7 @@ from typing import Any, TextIO
 
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
-from sw.apps.coremark_report import parse_coremark_reports
+from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
 from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
@@ -5628,12 +5628,10 @@ async def run_until_complete(
             if success_marker and uart_monitor.contains(success_marker):
                 if app_name == "coremark":
                     try:
-                        (report,) = parse_coremark_reports(
+                        parse_coremark_simulation_reports(
                             uart_monitor.get_output(),
                             seed_set=os.environ.get("COREMARK_SEED_SET", "performance"),
                         )
-                        if report.iterations != 1:
-                            raise ValueError("expected one simulated iteration")
                     except ValueError as error:
                         failure_reason = f"CoreMark validation failed: {error}"
                         break

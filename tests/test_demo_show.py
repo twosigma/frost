@@ -36,6 +36,8 @@ from typing import Any
 
 import pytest
 
+from test_coremark_sweep import report as coremark_report
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RAYTRACE_DIR = REPO_ROOT / "sw" / "apps" / "raytrace"
 SHOW_CPP = REPO_ROOT / "demo" / "frost_show.cpp"
@@ -162,23 +164,8 @@ def _stats_line(
     )
 
 
-COREMARK_OK = (
-    "2K performance run parameters for coremark.\r\n"
-    "CoreMark Size    : 666\r\n"
-    "Total ticks      : 660000\r\n"
-    "Iterations       : 3\r\n"
-    "seedcrc          : 0xe9f5\r\n"
-    "[0]crclist       : 0xe714\r\n"
-    "[0]crcmatrix     : 0x1fd7\r\n"
-    "[0]crcstate      : 0x8e3a\r\n"
-    "[0]crcfinal      : 0xe714\r\n"
-    "Correct operation validated. See README.md for run and reporting rules.\r\n"
-    "Total 64-bit ticks : 660000\r\n"
-    "<<PASS>>\r\n"
-)
-COREMARK_ONE_ITERATION = COREMARK_OK.replace(
-    "Iterations       : 3", "Iterations       : 1"
-).replace("660000", "213390")
+COREMARK_OK = coremark_report(iterations=3, ticks=660000).replace("\n", "\r\n")
+COREMARK_ONE_ITERATION = coremark_report(ticks=213390).replace("\n", "\r\n")
 
 
 def _digits(rgb: int) -> str:
@@ -565,7 +552,7 @@ COREMARK_VARIANTS = {
     "exit_status": (COREMARK_OK, 1),
     "fail_marker": (COREMARK_OK.replace("<<PASS>>", "<<FAIL>>"), 0),
     "wrong_crc": (COREMARK_OK.replace("0x1fd7", "0x1fd8"), 0),
-    "missing_crc": (COREMARK_OK.replace("[0]crcstate      : 0x8e3a\r\n", ""), 0),
+    "missing_crc": (COREMARK_OK.replace("[0]crcstate : 0x8e3a\r\n", ""), 0),
     "not_validated": (COREMARK_OK.replace("Correct operation validated.", "Done."), 0),
     "corrupt_validation_line": (
         COREMARK_OK.replace("reporting rules.", "reporting rulez."),
