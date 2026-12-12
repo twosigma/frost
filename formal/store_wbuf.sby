@@ -12,7 +12,8 @@ cover: mode cover
 cover: depth 24
 
 [engines]
-~cover: abc bmc3
+bmc: abc bmc3
+bmc_deep: abc dc2; bmc3 -c
 cover: smtbmc boolector
 
 [script]
@@ -20,8 +21,8 @@ read -formal -sv riscv_pkg.sv store_wbuf.sv
 hierarchy -top store_wbuf
 script free_undefined.ys
 prep -top store_wbuf
-select -assert-count 17 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-count 23 t:$check r:FLAVOR=assert %i
+select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
