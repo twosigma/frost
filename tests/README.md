@@ -47,8 +47,12 @@ to `mtimecmp` and `mtime` across the CLINT and native aliases. These narrow
 stores use `@cocotb.xfail` to match the known whole-word overwrite. An
 unexpected pass or a different error fails the run.
 
-`trap_unit` checks interrupt progress with alternating MEIP and machine
-priority over delegated SSIP when MEIP falls while MTIP stays high.
+`trap_unit` checks a steady MTIP under alternating MEIP and each of
+delegated STI, SSI and LCOFI under alternating SEIP. Withdrawing MEIP on
+the first armed cycle must deliver MTI ahead of delegated SSIP. Both M
+and S tests withdraw the external interrupt while a timer and a head
+exception compete, and with the timer alone. They check the interrupt PC
+and cause on that cycle and guard against reopening commit before entry.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
