@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -156,6 +158,71 @@ def test_parallel_runner_writes_a_record_per_passed_task(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.parametrize("timed_out", [False, True], ids=["failed", "timed-out"])
+def test_short_unsuccessful_sibling_makes_survivor_non_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timed_out: bool
+) -> None:
+    """A sibling that fails between the survivor's samples still counts as overlap."""
+    records = tmp_path / "records.jsonl"
+    monkeypatch.setenv(ci_formal_memory.RECORDS_ENV, str(records))
+    (tmp_path / "queue.json").write_text(json.dumps([TASK_A, TASK_B]))
+    survivor = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
+    sibling = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "1")
+
+    container_peak = 100
+    monkeypatch.setattr(
+        ci_parallel_worker, "_read_cgroup_peak_bytes", lambda: container_peak
+    )
+    monkeypatch.setattr(ci_parallel_worker, "_read_cgroup_current_bytes", lambda: 100)
+    monkeypatch.setattr(ci_parallel_worker, "_process_tree_rss_bytes", lambda _pid: 100)
+    # Keep only the entry and exit samples, regardless of how fast the test runs.
+    monkeypatch.setattr(
+        ci_parallel_worker._TaskMemorySampler, "_run", lambda _self: None
+    )
+
+    def run_sibling(**_kwargs: Any) -> None:
+        nonlocal container_peak
+        container_peak = 300
+        if timed_out:
+            raise subprocess.TimeoutExpired("formal", timeout=1)
+        sibling.pytest_runtest_logreport(
+            SimpleNamespace(nodeid=TASK_B, failed=True, when="call", longrepr="failed")
+        )
+
+    def session(nodeid: str, protocol: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    nodeid=nodeid,
+                    ihook=SimpleNamespace(pytest_runtest_protocol=protocol),
+                )
+            ],
+            config=SimpleNamespace(option=SimpleNamespace(collectonly=False)),
+            testsfailed=0,
+            shouldfail=False,
+            shouldstop=False,
+        )
+
+    def run_survivor(**_kwargs: Any) -> None:
+        sibling_session = session(TASK_B, run_sibling)
+        if timed_out:
+            with pytest.raises(subprocess.TimeoutExpired):
+                sibling.pytest_runtestloop(sibling_session)
+        else:
+            assert sibling.pytest_runtestloop(sibling_session)
+
+    assert survivor.pytest_runtestloop(session(TASK_A, run_survivor))
+    (record,) = ci_formal_memory.load_records(records)
+    assert record["task"] == TASK_A
+    assert record["samples"] == 2
+    assert record["max_overlap"] == 2
+    assert record["exact"] is False
+    assert record["method"] == ci_formal_memory.METHOD_RSS
+    assert record["peak_bytes"] == 100
+    assert record["upper_bound_bytes"] == 300
+    assert import_formal_memory.collect_peaks([records]) == ({}, [], [TASK_A])
+
+
 def test_import_adds_memory_and_source(tmp_path: Path) -> None:
     """A task without a peak gets the value, a source label and keeps key order."""
     directory = _fixtures(tmp_path, {TASK_A: {"seconds": 3.0, "source": "s"}})
@@ -172,7 +239,7 @@ def test_import_adds_memory_and_source(tmp_path: Path) -> None:
 def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
     tmp_path: Path,
 ) -> None:
-    """Exact peaks win; else the smallest container bound; samples need opt-in."""
+    """Take the largest exact peak or bound across runs and gate sampled-only tasks."""
     path = tmp_path / "r.jsonl"
     add = ci_formal_memory.append_record
     add(path, _record(TASK_A, 1000))
@@ -193,11 +260,12 @@ def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
 def test_collect_peaks_skips_containers_that_ever_overlapped_unless_accepted(
     tmp_path: Path,
 ) -> None:
-    """A solo task after overlapping ones inherits their lifetime bound, so none is imported."""
+    """An overlapped record excludes even earlier exact peaks and later solo bounds."""
     add = ci_formal_memory.append_record
     make = ci_formal_memory.make_record
     cgroup = ci_formal_memory.METHOD_CGROUP
     path = tmp_path / "overlapped.jsonl"
+    add(path, _record("t::first", 200))
     # Two tasks overlap (combined container peak 900); a third later runs alone
     # (its own peak is 100) but its record carries the same lifetime bound.
     add(
@@ -219,9 +287,15 @@ def test_collect_peaks_skips_containers_that_ever_overlapped_unless_accepted(
     collect = import_formal_memory.collect_peaks
     peaks, uncertified, skipped = collect([path, clean], margin=1.0)
     assert peaks == {"t::other": 100} and uncertified == []
-    assert skipped == sorted([TASK_A, TASK_B, "t::solo"])
+    assert skipped == sorted([TASK_A, TASK_B, "t::first", "t::solo"])
     peaks, _, skipped = collect([path, clean], margin=1.0, accept_overlapped=True)
-    assert peaks == {TASK_A: 900, TASK_B: 900, "t::solo": 900, "t::other": 100}
+    assert peaks == {
+        TASK_A: 900,
+        TASK_B: 900,
+        "t::first": 200,
+        "t::solo": 900,
+        "t::other": 100,
+    }
     assert skipped == []
     # A task with a usable record in another container is not reported as skipped.
     add(clean, _record(TASK_A, 200))
@@ -432,6 +506,18 @@ def test_import_cli_rejects_margin_below_one_and_missing_input(
         import_formal_memory.main([str(tmp_path), "--margin", "0.9"])
     with pytest.raises(SystemExit):
         import_formal_memory.main([])
+
+
+def test_import_cli_help_describes_whole_file_overlap_opt_in(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Help describes file-wide eligibility and inheritance of combined peaks."""
+    with pytest.raises(SystemExit) as exc:
+        import_formal_memory.main(["--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "every record in a file that reports overlap" in help_text
+    assert "inherit the combined peak of earlier overlapping tasks" in help_text
 
 
 def test_import_downloads_a_run_with_gh(
