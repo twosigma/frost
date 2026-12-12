@@ -1687,6 +1687,14 @@ package riscv_pkg;
   localparam int unsigned CachedLoadSlots = 8;
   localparam int unsigned CachedLoadSlotBits = 3;
 
+  // LQ request kind. The first three encodings match coherence_l1d. The
+  // fourth carries the DMMU's device classification to the router and only
+  // travels on uncached requests, including Svpbmt NC and IO over memory.
+  localparam bit [1:0] LqReadLoad = 2'd0;
+  localparam bit [1:0] LqReadLr = 2'd1;
+  localparam bit [1:0] LqReadAmo = 2'd2;
+  localparam bit [1:0] LqReadDevice = 2'd3;
+
   // Entries in the load queue's direct-mapped L0 cache, eight bytes each.
   // Default when Normal read caching is disabled. L0_CACHE_DEPTH can override
   // this capacity without changing the queue or coherence-table capacity.
@@ -1807,10 +1815,10 @@ package riscv_pkg;
   // the pma_* decodes below contain it). Only an NC or IO leaf reaches it, and
   // the MMUs classify that access as MMIO. NC/IO loads over the alias or low
   // BRAM issue at the ROB head and bypass caches and store forwarding. The
-  // router uses the physical device quadrant for parking, committed-store
-  // draining and interrupt shielding. Memory loads do not get those three
-  // protections: an interrupt or debug halt can flush an accepted load and
-  // cause a second read after resumption. These targets are idempotent memory.
+  // LQ passes that classification to the router as LqReadDevice. The router
+  // parks the request until committed stores drain and the interrupt/debug
+  // shield is up. IO is non-idempotent even over RAM. NC shares the same
+  // conservative protection through retirement.
   // Alias stores retire after their bus response; NC/IO low-BRAM stores are
   // buffered and can retire before it. Device registers use the full device
   // mechanism regardless of PBMT. The load queue's PMA check accepts the alias

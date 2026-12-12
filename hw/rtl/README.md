@@ -318,9 +318,11 @@ asynchronous boundary, a FIFO carries the MSI stores to that decoder.
 MMIO is strongly ordered: accesses from one hart complete in program order
 without fences. Uncached stores retire only after B; reads wait for R. Errors
 raise precise access faults. Failed cached reads do not fill caches, and late
-errors on buffered cached stores stop the CPU with a sticky fatal indication. A device read waits for committed stores to drain and is
-shielded from interrupt replay, so a destructive read (the UART RX pop, a
-APLIC claim) happens exactly once. See the
+errors on buffered cached stores stop the CPU with a sticky fatal indication.
+Scalar device reads, including Svpbmt NC and IO loads over memory, wait for
+committed stores to drain. The interrupt and debug shield stays up from
+before acceptance through retirement, so a UART RX pop or an APLIC claim
+happens exactly once. See the
 [load queue guide](cpu_and_mem/cpu/tomasulo/load_queue/README.md).
 
 ## Debug

@@ -3065,7 +3065,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "data_mem_request_router.sby",
-        "Memory-router device staging, flush cancellation, and store-drain ordering",
+        "Memory-router device and NC/IO staging, flush cancellation, and store-drain ordering",
         tasks=("bmc", "cover", "bmc_var_uncached", "cover_var_uncached"),
     ),
     FormalTarget(

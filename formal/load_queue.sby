@@ -70,7 +70,12 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-bmc_mode: abc bmc3 -g
+# With the device-kind handoff check, Glucose stalls at frame 5 in the
+# no-prepare configuration. Use CaDiCaL for the same 12 frames there.
+bmc_mode:
+~no_prepare_busy: abc bmc3 -g
+no_prepare_busy: abc bmc3 -c
+--
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 

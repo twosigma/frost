@@ -2380,7 +2380,12 @@ module load_queue #(
       sq_check_is_cached_region && sq_check_rob_tag_q == i_rob_head_tag && i_sq_committed_empty &&
       !coherent_address_fault && !i_flush_all && !i_flush_en;
   assign o_coherent_arm_tag = sq_check_rob_tag_q;
-  assign o_coherent_read_kind = sq_check_is_amo_q ? 2'd2 : sq_check_is_lr_q ? 2'd1 : 2'd0;
+  // Carry the staged MMIO bit with the address, including on a DTLB hit.
+  // A physical decode alone loses Svpbmt IO over RAM. NC shares this bit
+  // and conservatively gets the same protection against replay.
+  assign o_coherent_read_kind = sq_check_is_mmio_q ? riscv_pkg::LqReadDevice :
+      sq_check_is_amo_q ? riscv_pkg::LqReadAmo :
+      sq_check_is_lr_q ? riscv_pkg::LqReadLr : riscv_pkg::LqReadLoad;
   assign o_coherent_read_tag = sq_check_rob_tag_q;
   assign o_coherent_write_tag = lq_rob_tag[amo_entry_idx];
 
@@ -6782,11 +6787,14 @@ module load_queue #(
     end
   end
 
-  // MMIO handoff requires ROB head. The router drains committed stores
-  // before accepting the device read.
+  // Every handoff must preserve the staged classification in both
+  // directions. A missing device kind permits replay, and a spurious one
+  // would park an ordinary load. Only the ROB head may hand off MMIO.
   always_comb begin
-    if (i_rst_n && launch_mem_issue && sq_check_is_mmio_q) begin
-      p_mmio_handoff_only_when_head : assert (sq_check_rob_tag_q == i_rob_head_tag);
+    if (i_rst_n && launch_mem_issue) begin
+      p_mmio_handoff_only_when_head :
+      assert ((!sq_check_is_mmio_q || sq_check_rob_tag_q == i_rob_head_tag) &&
+              ((o_coherent_read_kind == riscv_pkg::LqReadDevice) == sq_check_is_mmio_q));
     end
   end
 

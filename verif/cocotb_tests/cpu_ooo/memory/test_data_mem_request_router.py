@@ -59,6 +59,7 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_lq_mem_read_addr.value = 0
     dut.i_lq_mem_read_id.value = 0
     dut.i_lq_mem_read_no_merge.value = 0
+    dut.i_coherent_read_kind.value = 0
     dut.i_lq_mem_addr_valid.value = 0
     dut.i_data_mem_rd_data.value = 0
     dut.i_cached_read_data.value = 0
@@ -533,7 +534,7 @@ async def test_device_drain_high_to_low_after_capture_blocks_accept(dut: Any) ->
 
 @cocotb.test()
 async def test_device_quadrant_boundary_table_and_drain_scope(dut: Any) -> None:
-    """Check the quadrant edges and confine device reads and drain gating to quadrant 01.
+    """Check physical device boundaries for loads without an NC or IO override.
 
     Each case is (address, parks as a device read, cached). Every quadrant-01
     address is a device read with an MMIO effect: the router trusts the PMA,
@@ -844,7 +845,7 @@ async def test_single_cycle_reset_during_traffic(dut: Any) -> None:
 async def test_store_drain_status_does_not_block_fast_or_cached_reads(
     dut: Any,
 ) -> None:
-    """Only the device quadrant consumes the committed-store drain status."""
+    """Ordinary BRAM and cached loads bypass the committed-store drain."""
     await _setup_test(dut)
     dut.i_sq_committed_empty.value = 0
 

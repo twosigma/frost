@@ -24,12 +24,13 @@
  *   - nonzero PBMT in a non-leaf PTE.
  * NC and IO pages are uncached. Over DDR, FROST sends them through an alias
  * into the coherent DMA port; loads issue at the ROB head and stores retire
- * after the bus response. The router's parking, committed-store drain and
- * interrupt shield apply only to physical device addresses, so an accepted
- * memory load can be flushed and read again after an interrupt or debug halt.
- * These targets are idempotent memory. Adjacent mixed-view accesses
- * also run with and without the Svpbmt fence/flush/fence sequence. PMA overrides
- * on NC and IO pages (norm:Svpbmt_impl_may_override_pmas): AMOs and SC take a
+ * after the bus response. The router parks NC and IO loads over DDR and low
+ * BRAM until committed stores drain and the interrupt shield is active.
+ * Interrupts and debug halts wait for an accepted load to retire. The
+ * coherent_cpu_faults bench counts reads across these events. Adjacent
+ * mixed-view accesses also run with and without the Svpbmt fence/flush/fence
+ * sequence. On NC and IO pages (norm:Svpbmt_impl_may_override_pmas),
+ * FROST overrides the PMAs. AMOs and SC take a
  * store access fault (7), LR a load access fault (5), cbo.zero a store access
  * fault (7), instruction fetch an instruction access fault (1). The TLBs keep
  * the field, so a second access (a DTLB hit) and an access after the DTLB has

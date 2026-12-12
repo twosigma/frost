@@ -380,7 +380,9 @@ Uncached Normal and device loads share one in-flight tracker (`mem_outstanding` 
 the `fast_*` registers); each cached load holds a `cs_*` slot whose id travels
 with the request (`o_mem_read_id`) and the response (`i_mem_read_is_cached`,
 `i_mem_read_id`). The coherent L1D also receives the request kind, size and
-ROB tag; the kind distinguishes ordinary loads, LRs and AMOs. A launch
+ROB tag. The kind distinguishes ordinary loads, LRs and AMOs. The fourth
+encoding, `LqReadDevice`, tells the router to protect an uncached load and
+never reaches L1D as a valid cached request. A launch
 copies the load's attributes into its tracker or slot, so the response
 path does not read the entry's fields. While every slot is busy, or for a
 cycle after the router held a cached response behind a fast one
@@ -407,9 +409,15 @@ response mux, so a cached response in the flush cycle cannot hide it.
 ## Device loads
 
 Device reads can have side effects (clear-on-read registers, FIFO pops), so a
-device load (classified by the configured PMA) runs exactly once and
-never speculatively: it leaves the LQ only at the ROB head.
-It may probe the SQ and hand off to the
+device load runs exactly once and leaves the LQ only at the ROB head.
+This rule applies to physical devices and to Svpbmt IO pages over RAM.
+The DMMU classifies NC and IO together, so NC loads get the same protection.
+The LQ sends this classification from `sq_check_is_mmio_q` as
+`LqReadDevice`. The router holds the kind with the address even if the
+live port changes. Only a physical device address generates peripheral
+read strobes. Ordinary low-BRAM and cached loads retain their live path.
+
+A device load may probe the SQ and hand off to the
 [data-memory router](../../cpu_ooo/memory_if/data_mem_request_router.sv)
 while older committed stores still drain, since neither step touches the
 device. A device-quadrant load outside the MMIO, APLIC, and IMSIC windows reads
@@ -427,9 +435,10 @@ it sees an empty queue after a store has committed.
 
 The router's pending bit (`i_mem_request_pending` here) is part of the
 wrapper's `i_mem_bus_busy` and stays high through the accept cycle, so no
-second handoff can overwrite the parked request. A device load that faults
-(see [Completion](#completion)) completes inside the LQ with its exception and
-no handoff; the trap unit still waits for the drain before taking the trap.
+second handoff can overwrite the parked request. A device load with an
+address fault (see [Completion](#completion)) completes inside the LQ with
+its exception and no handoff. A bus error on an accepted read still raises
+a precise access fault.
 
 In practice only an interrupt (or a debug halt request) can flush a parked
 device load: xRET, FENCE-class and commit-time recovery cannot pass an
@@ -856,9 +865,17 @@ test the L0 alone, including a tag-blind `cbo.zero` block clear against every
 word's concurrent lookup and fill. The eight-word case covers an L0 whose
 entire capacity is one zero block, and
 `lq_stale_slot_probe` is a full-core program that drives two partial flushes
-and ROB-tag reuse against slow, reordered DDR responses. The wrapper and
-router suites (`tomasulo_coherence`, `data_mem_request_router` and others)
-check the connected handshakes, and simulation assertions check cached-slot
+and ROB-tag reuse against slow, reordered DDR responses.
+
+The `coherent_cpu_faults` test `pbmt_io_interrupt_sweep` counts AXI read
+handshakes while moving an interrupt one cycle at a time across a scalar
+IO load. The queue's formal handoff check requires the device kind exactly
+when the staged MMIO bit is set, with MMIO restricted to the ROB head.
+The `bmc_no_prepare_busy` task uses ABC BMC3 with CaDiCaL to check the
+same 12 frames as the Glucose configurations.
+
+`tomasulo_coherence`, `data_mem_request_router` and the other wrapper and
+router tests check connected handshakes. Simulation assertions check cached-slot
 identity, AMO write stability, the device-read shield, registered ROB-head-relative
 age order and oldest-eligible Phase A/B selection (with no entry eligible in
 its first valid cycle), and that every launched
