@@ -6787,11 +6787,11 @@ module load_queue #(
     end
   end
 
-  // Every handoff must preserve the staged classification in both
-  // directions. A missing device kind permits replay, and a spurious one
-  // would park an ordinary load. Only the ROB head may hand off MMIO.
+  // Both ordinary and probe launches must retain the staged classification.
+  // A missing device kind permits replay, and a spurious one would park
+  // an ordinary load. Only the ROB head may hand off MMIO.
   always_comb begin
-    if (i_rst_n && launch_mem_issue) begin
+    if (i_rst_n && (launch_mem_issue || probe_launch_fire)) begin
       p_mmio_handoff_only_when_head :
       assert ((!sq_check_is_mmio_q || sq_check_rob_tag_q == i_rob_head_tag) &&
               ((o_coherent_read_kind == riscv_pkg::LqReadDevice) == sq_check_is_mmio_q));
