@@ -22,18 +22,9 @@ import cocotb
 from cocotb_tests.cache.test_cpu_uncached_adapter import debug_byte_requests
 
 
-class _DebugReadWidthError(AssertionError):
-    """The second debug page was eligible for a dword fill."""
-
-
-@cocotb.test(expect_error=_DebugReadWidthError)
+@cocotb.test()
 async def cross_page_debug_byte_widens(dut: Any) -> None:
     """Keep the program buffer byte at slice offset 0x23 narrow, like offset 0x1f."""
     assert int(dut.CACHE_NORMAL_MEMORY.value)
     assert int(cocotb.packages.riscv_pkg.DebugSliceBase.value) == 0x17FE0
-    attrs = await debug_byte_requests(dut)
-    if attrs == (0x18000, 3, 14):
-        raise _DebugReadWidthError(
-            "debug byte 0x18003 became a cacheable dword at 0x18000"
-        )
-    assert attrs == (0x18003, 0, 2)
+    assert await debug_byte_requests(dut) == (0x18003, 0, 2)

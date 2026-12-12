@@ -59,7 +59,7 @@ adapter wiring.
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
-| `CACHE_NORMAL_MEMORY` | 0 | Optional Normal read-cache/write-through policy; FROST enables it, excluding the debug data page |
+| `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
 | `CMO_HOME` | 0 | Route cached-DDR Zicbom CMOs to the coherent hierarchy (`store_queue` `CMO_HOME`) |
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |

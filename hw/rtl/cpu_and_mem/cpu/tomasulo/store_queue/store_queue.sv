@@ -1199,10 +1199,13 @@ module store_queue #(
   localparam logic [XLEN-1:0] DebugSliceAddr = XLEN'(riscv_pkg::DebugSliceBase);
   localparam int unsigned UncachedBits =
       (riscv_pkg::PmaUncachedBytes > 1) ? $clog2(riscv_pkg::PmaUncachedBytes) : 1;
+  // The short decode below excludes one debug page. Use the full PMA
+  // check when the slice crosses a page boundary.
   localparam bit UncachedRegionAligned = (riscv_pkg::PmaUncachedBytes != 0) &&
       (riscv_pkg::PmaUncachedBase == 0) &&
       ((XLEN'(riscv_pkg::PmaUncachedBytes) & UncachedMask) == 0) &&
       (DebugSliceAddr < XLEN'(riscv_pkg::PmaUncachedBytes)) &&
+      (DebugSliceAddr[XLEN-1:12] == riscv_pkg::DebugSliceLast[XLEN-1:12]) &&
       (UncachedBits >= 13) && (UncachedBits <= 24);
   function automatic logic address_is_normal_buffered(input logic [XLEN-1:0] addr);
     if (CACHE_NORMAL_MEMORY && UncachedRegionAligned) begin

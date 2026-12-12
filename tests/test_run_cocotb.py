@@ -6581,7 +6581,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_writethrough"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Normal read caching, narrow write-through stores, fences, reset and precise atomic errors",
+        description="Normal read caching, narrow write-through stores, fences, reset and precise atomic and debug-slice errors",
         verilator_extra_args=(
             "-GCACHE_NORMAL_MEMORY=1",
             "-GSIM_FAST_MAINT=1",
@@ -6601,8 +6601,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_debug_slice_cross_page": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_debug_slice",
         hdl_toplevel_module="cpu_uncached_adapter",
-        description="Widened debug byte read across a 4 KiB boundary with Normal caching enabled (expected failure)",
+        description="Narrow debug byte reads on both pages of a relocated slice with Normal caching enabled",
         verilator_extra_args=(
+            "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
             '"-DFROST_CPU_DEBUG_BASE=32\'h17fe0"',
         ),

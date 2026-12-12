@@ -25,7 +25,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 
 | Parameter | Default | Meaning |
 |-----------|---------|---------|
-| `CACHE_NORMAL_MEMORY` | 0; 1 in FROST | Allow L0 caching of Normal write-through memory (excluding the debug data page) |
+| `CACHE_NORMAL_MEMORY` | 0; 1 in FROST | Allow L0 caching of Normal write-through memory outside the pages occupied by the debug slice |
 | `DEPTH` | `riscv_pkg::LqDepth` (8) | Queue entries |
 | `L0_CACHE_DEPTH` | `riscv_pkg::LqL0Depth` (128) | L0 entries (see [L0 cache](#l0-cache)) |
 | `L0_STORE_INDEX_IN` | 0; 1 in the core | The store port's hashed index bits come from the SQ (`i_cache_invalidate_index_lo`) instead of from the store address |
@@ -500,9 +500,9 @@ which keep the shield up from one to the next, each start a new count.
 bypass L0 and cannot fill it, because unused narrow AXI byte lanes are not
 valid data. It defaults to 1, which the unit benches use.
 The independent `CACHE_NORMAL_MEMORY` option permits caching the configured
-Normal region outside the debug slice's 4 KiB page; its AXI adapter fetches
-complete aligned dwords. FROST enables this option, while standalone
-`cpu_top` defaults it off. Device traffic always bypasses L0.
+Normal region outside the 4 KiB pages touched by the debug slice. Its AXI
+adapter fetches complete aligned dwords there. FROST enables this option,
+while standalone `cpu_top` defaults it off. Device traffic always bypasses L0.
 
 The L0 is direct-mapped with 8-byte (dword) lines: valid bits in flip-flops,
 tags and data in LUTRAM. Above 64 entries the LUTRAMs are split into 64-entry
