@@ -14,6 +14,8 @@
 
 """Hold coherent channels independently while speculative reads share the cache."""
 
+from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 import cocotb
@@ -4197,3 +4199,181 @@ async def lr_attached_prefetch_keeps_read_debt_and_store_turn(dut: Any) -> None:
     await b.complete(pf_idx)
     await b.checked()
     assert not b.get("o_fatal")
+
+
+class ReadOrderError(Exception):
+    """A documented ordering bound failed after the data and drain checks passed."""
+
+
+# This module also supplies StreamPrivate to a different top level.
+_STREAM_ENDPOINTS = (
+    len(getattr(cocotb.top, "o_d_valid", ())) if cocotb.is_simulation else 0
+)
+
+
+class ReadOrder(AttachedMemory):
+    """Trace private transfers separately from allocation and local service."""
+
+    def __init__(self, dut: Any) -> None:
+        """Keep the last 64 edges for bounded waits."""
+        super().__init__(dut)
+        self.history: deque[str] = deque(maxlen=64)
+        self.held_d: tuple[int, int] | None = None
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the decisions and channel handshakes at the upcoming edge."""
+        for _ in range(count):
+            assert self.cycles < 32768, list(self.history)
+            if not self.get("i_rst"):
+                assert not self.get("o_fatal")
+                if self.held_d is not None:
+                    assert (self.get("o_d_valid"), self.get("o_d")) == self.held_d
+                    assert not self.get("o_read_valid")
+                events = []
+                for ch in ("d", "c", "r", "w", "read", "g", "u", "p", "wa"):
+                    v, r = ("i", "o") if ch in ("g", "u", "p", "wa") else ("o", "i")
+                    fire = self.get(f"{v}_{ch}_valid") & self.get(f"{r}_{ch}_ready")
+                    if fire:
+                        events.append(f"{ch}={fire:x}")
+                if self.get("ep_accept"):
+                    events.append(f"capture={self.get('ep_accept'):x}")
+                if self.get("grant_valid") and self.get("grant_accept"):
+                    events.append(f"select={self.get('pick_onehot'):x}")
+                if self.get("ep_install"):
+                    events.append(f"install={self.get('ep_install'):x}")
+                self.history.append(
+                    f"{self.cycles} phase={self.get('phase_q')} live={self.get('live'):x} "
+                    f"wait={self.get('rd_wait_q'):x} ready={self.get('rd_ready_q'):x} "
+                    + " ".join(events)
+                )
+            await super().tick()
+
+    async def until(
+        self, condition: Callable[[], int | bool], limit: int = 256
+    ) -> None:
+        """Stop before the edge satisfying the condition."""
+        for _ in range(limit):
+            if condition():
+                return
+            await self.tick()
+        assert condition(), list(self.history)
+
+    async def wait(self, name: str, value: int = 1) -> None:
+        """Include the recent channel activity on a timeout."""
+        await self.until(lambda: self.get(name) == value)
+
+    async def quiet(self) -> None:
+        """Check drain and catch late requests or duplicate results."""
+        assert not self.expected and not self.get("live"), list(self.history)
+        assert not self.get("o_pending_store") and not self.get("wb_live")
+        count = len(self.requests)
+        await self.tick(32)
+        assert not self.get("rd_valid_q") and not self.get("o_read_valid")
+        assert not self.get("live") and len(self.requests) == count
+
+
+# A load after release still attaches to the GetS held across the invalidation.
+@cocotb.test(skip=_STREAM_ENDPOINTS != 3, expect_error=ReadOrderError)
+async def held_d_same_sector_across_invalidate(dut: Any) -> None:
+    """Score attachment and the two ordered dwords independently."""
+    x = 0x80000000
+    for invalidate in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(i_d_ready=0, i_read_ready=1, i_w_ready=1)
+        original = int.from_bytes(bytes(range(32)), "little")
+        b.write(x, original, 0xFFFFFFFF)
+        b.write(x, original, 0xFFFFFFFF, home=True)
+        await b.issue(0, x)
+        await b.until(lambda: b.get("ep_accept"))
+        owner = b.get("ep_accept")
+        assert owner.bit_count() == 1 and owner != 1
+        ep = owner.bit_length() - 1
+        capture = b.cycles
+        await b.wait("o_d_valid", owner)
+        b.held_d = owner, b.get("o_d")
+        release = None
+        if invalidate:
+            probe = pack(
+                (2, 1),
+                (6, 17),
+                (1, 0),
+                (b.p, x),
+                (2, 2),
+                (2, 0),
+                (9, 0),
+                (5, 0),
+                (3, 3),
+            )
+            await b.set(i_p_valid=1, i_p=probe)
+            await b.wait("o_p_ready")
+            start = b.cycles
+            assert b.get("o_cut_hold")
+            await b.tick()
+            await b.set(i_p_valid=0, i_cut_admit_ready=1, i_cut_admit_clean=0)
+            assert b.get("o_cut_admit_valid") and b.get("o_cut_address") == x
+            await b.tick()
+            await b.set(i_cut_admit_ready=0, i_cut_inval_done=1)
+            assert b.get("o_cut_inval_valid")
+            await b.tick()
+            await b.set(i_cut_inval_done=0, i_r_ready=1)
+            await b.wait("o_r_valid")
+            reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+            assert reply[1] == 17 and reply[4] == x and not reply[-1]
+            await b.tick()
+            assert b.get("o_cut_release") and not b.get("o_cut_hold")
+            release = b.cycles
+            assert release - start <= 256
+            # The home orders its write before the still unaccepted GetS.
+            updated = int.from_bytes(bytes(range(128, 160)), "little")
+            b.write(x, updated, 0xFFFFFFFF)
+            b.write(x, updated, 0xFFFFFFFF, home=True)
+            b.expected[0] = b.image(x, 8)
+
+        await b.issue(1, x + 8)
+        joined = lookup = None
+        for _ in range(64):
+            assert b.get("live") & owner
+            if b.get("read_miss") and b.get("selected_read_q") == 1:
+                lookup = b.cycles
+            if b.get("rd_wait_q") & 2 and int(dut.rd_wait_ep_q[1].value) == ep:
+                if joined is None:
+                    joined = b.cycles
+            await b.tick()
+        assert not b.responses and not b.requests
+        opened = b.cycles
+        await b.set(i_d_ready=7)
+        await b.tick()
+        b.held_d = None
+        assert len(b.requests) == 1
+        while b.expected or b.get("live") or b.get("rd_valid_q"):
+            assert b.cycles - opened < 512, list(b.history)
+            index = len(b.completed)
+            if index < len(b.requests):
+                target, request = b.requests[index]
+                assert request[0] == 0 and request[2] == x
+                if index == 0:
+                    assert target == ep
+                await b.send_grant(index)
+                await b.complete(index)
+            else:
+                await b.tick()
+        assert b.cycles - opened <= 512 and lookup is not None
+        await b.quiet()
+        dut._log.info(
+            "invalidate=%d capture=%d ep=%d release=%s lookup=%d joined=%s D=%d "
+            "requests=%d results=%s",
+            invalidate,
+            capture,
+            ep,
+            release,
+            lookup,
+            joined,
+            opened,
+            len(b.requests),
+            [(i, hex(data)) for i, data, _ in b.responses],
+        )
+        if not invalidate:
+            assert joined is not None and len(b.requests) == 1
+        elif joined is not None:
+            raise ReadOrderError(f"ID 1 joined endpoint {ep} after release")
