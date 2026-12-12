@@ -1,5 +1,6 @@
 # Reset terms outside always_ff blocks, as `path: key`; the key is the signal, port or
 # condition holding the term. A term with no reason beside it in the RTL may move to its flop.
+hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv: copy_ld_hold
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/decoded_bundle_queue.sv: nonempty_next
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_load_valid
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_read_pulse

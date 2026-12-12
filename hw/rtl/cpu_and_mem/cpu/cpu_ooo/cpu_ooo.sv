@@ -1441,6 +1441,8 @@ module cpu_ooo #(
   // queue head each cycle.
   generate
     if (DECODED_QUEUE_DEPTH != 0) begin : gen_decoded_queue
+      // The queue's shadow copies have no reset, so even a stalled ID must supply zero.
+      wire copy_ld_hold = !pipeline_ctrl.reset && copy_ld_q;
       logic queue_valid;
       logic input_indirect;
       riscv_pkg::from_id_to_ex_t queue_packet, queue_packet_2;
@@ -1770,7 +1772,7 @@ module cpu_ooo #(
             producer_ctrl_2, producer_ctrl
           }),
           .i_shadow_next({
-            pipeline_ctrl.stall ? copy_ld_q : copy_ld_go,
+            pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
             producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
             producer_ctrl_next_2, producer_ctrl_next
           }),
@@ -1783,7 +1785,7 @@ module cpu_ooo #(
             producer_ctrl_next_go
           }),
           .i_shadow_next_hold({
-            copy_ld_q,
+            copy_ld_hold,
             producer_vec_exc_next_hold,
             producer_s2_vec_next_hold,
             producer_vlc_next_hold,
