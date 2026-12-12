@@ -113,24 +113,6 @@ foreach {clock source port} $io_references {
   create_generated_clock -name ${clock}_io -source [get_ports $source] -divide_by 1 $pin
 }
 
-# The quarter-rate clock is derived from the core clock, as on the X3, so the
-# two are related: both rise at time 0, and paths between them are timed. The
-# crossings between them rely on that, such as dc_fifo's binary pointers in
-# the debug slice writer. The NIC's TX and RX clocks and the JTAG clock are
-# asynchronous to the core clocks and to each other; the RTL synchronizes
-# those crossings with Gray-coded FIFOs, two-flop synchronizers, and
-# handshakes. Each I/O copy goes with its master.
-set system_clock_names {core_clk core_clk_div4 core_clk_io core_clk_div4_io}
-if {$cpu_boundary} { lappend system_clock_names cpu_clk jtag_tck jtag_tck_io }
-set clock_group_arguments [list \
-  -group [get_clocks $system_clock_names] \
-  -group [get_clocks {nic_tx_clk nic_tx_clk_io}] \
-  -group [get_clocks {nic_rx_clk nic_rx_clk_io}]]
-if {!$cpu_boundary} {
-  lappend clock_group_arguments -group [get_clocks {jtag_tck jtag_tck_io}]
-}
-set_clock_groups -asynchronous {*}$clock_group_arguments
-
 # Ports take the core clock unless listed here.
 set io_fraction 0.2
 set port_clocks {
@@ -166,24 +148,39 @@ foreach port [all_outputs] {
 }
 set_false_path -from [get_ports $async_ports]
 
-# Maximum delay bounds the skew of Gray pointers and settles held payloads
-# before their synchronized requests. CPU and SoC share a clock group so
-# an asynchronous-group exception cannot mask these paths.
+# Bound both directions of every asynchronous interface, including registers
+# clocked by the I/O copies. A path delay between zero and 80% of the faster
+# period also bounds the spread of a Gray bus and lets a mailbox payload
+# settle before the synchronized request. Asynchronous clock groups would
+# override these bounds. Leave core_clk and core_clk_div4 timed normally:
+# the debug slice writer's dc_fifo relies on their related edges.
+proc bound_clock_pair {a b} {
+  set limit [expr {0.8 * min([get_property [lindex $a 0] period], \
+                             [get_property [lindex $b 0] period])}]
+  foreach {from to} [list $a $b $b $a] {
+    set_max_delay $limit -ignore_clock_latency -from $from -to $to
+    set_min_delay 0 -ignore_clock_latency -from $from -to $to
+  }
+}
+
+# The NIC engine stays on the SoC clock even with a separate CPU. Cover
+# FIFO pointers, Gray event counts, configuration and RX-to-TX PAUSE.
+set soc_clocks [get_clocks {core_clk core_clk_io}]
+set tx_clocks [get_clocks {nic_tx_clk nic_tx_clk_io}]
+set rx_clocks [get_clocks {nic_rx_clk nic_rx_clk_io}]
+bound_clock_pair $soc_clocks $tx_clocks
+bound_clock_pair $soc_clocks $rx_clocks
+bound_clock_pair $rx_clocks $tx_clocks
+
+# The DMI payloads cross between TCK and the debug module's CPU clock.
+set cpu_clocks $soc_clocks
 if {$cpu_boundary} {
-  set boundary_limit [expr {0.8 * min($cpu_period, $clk_period)}]
-  set soc_clocks [get_clocks {core_clk core_clk_io}]
   set cpu_clocks [get_clocks cpu_clk]
-  set_max_delay $boundary_limit -ignore_clock_latency -from $cpu_clocks -to $soc_clocks
-  set_max_delay $boundary_limit -ignore_clock_latency -from $soc_clocks -to $cpu_clocks
-  set_min_delay 0 -ignore_clock_latency -from $cpu_clocks -to $soc_clocks
-  set_min_delay 0 -ignore_clock_latency -from $soc_clocks -to $cpu_clocks
-  # The DMI request and response payloads precede synchronized toggles.
-  set dtm_clocks [get_clocks {jtag_tck jtag_tck_io}]
-  set dtm_limit [expr {0.8 * min($cpu_period, [get_property [get_clocks jtag_tck] period])}]
-  set_max_delay $dtm_limit -ignore_clock_latency -from $dtm_clocks -to $cpu_clocks
-  set_max_delay $dtm_limit -ignore_clock_latency -from $cpu_clocks -to $dtm_clocks
-  set_min_delay 0 -ignore_clock_latency -from $dtm_clocks -to $cpu_clocks
-  set_min_delay 0 -ignore_clock_latency -from $cpu_clocks -to $dtm_clocks
+  bound_clock_pair $cpu_clocks $soc_clocks
+}
+bound_clock_pair [get_clocks {jtag_tck jtag_tck_io}] $cpu_clocks
+
+if {$cpu_boundary} {
   # Select asynchronous control pins by function within the RTL's reset
   # scope, independent of generated register names and library pin spelling.
   set reset_pins {}

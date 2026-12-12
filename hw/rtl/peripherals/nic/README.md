@@ -71,6 +71,11 @@ stores MAC_LOOPBACK but it selects nothing. Software chooses MAC_LOOPBACK
 from PHY_STATUS's CLK_SHARED, so that build reads CLK_SHARED as 0 whatever
 the board drives; the other PHY_STATUS bits follow the board.
 
+The ASIC sets `MAC_CLOCKS_SHARED=0` and `RAW_LOOPBACK=0` at
+`platform_top`. The first parameter declares the clock wiring independently
+of the loopback option. `nic_mac_10g` rejects raw loopback when the clocks
+are declared separate, even when their nominal periods match.
+
 Constrain the clock crossings one by one, as the
 [X3 constraints](../../../../boards/x3/constr/x3.xdc) do: Gray-bus delay and
 skew, single-bit synchronizers, and reset assertion. Cutting the whole clock

@@ -906,7 +906,7 @@ def input_fingerprints(build: Path) -> dict[str, str]:
             asic / "config.mk",
             asic / "constraint.sdc",
             asic / "canonicalize.tcl",
-            asic / "sram/array_exceptions.txt",
+            asic / "array_exceptions.txt",
         )
     )
     synth.extend(path for path in (asic / "sram").glob("*.sv*") if path.is_file())
@@ -944,15 +944,30 @@ def input_fingerprints(build: Path) -> dict[str, str]:
     }
 
 
+def fifo_clock_error(core: float) -> str | None:
+    """Check sdp_block_ram_dc's strict write period < 5 × read period.
+
+    The macro writes after half a write cycle. An empty async_fifo can
+    read after just 2.5 read cycles. The SoC reads RX and writes TX,
+    regardless of whether the CPU has its own clock.
+    """
+    mac = _literal_periods(SDC_PATH.read_text())
+    minimum = mac["nic_rx_clk"] / 5
+    maximum = mac["nic_tx_clk"] * 5
+    if core <= minimum:
+        return f"RX FIFO requires core_clk above {minimum:g} ns (one fifth of nic_rx_clk's period)."
+    if core >= maximum:
+        return (
+            f"TX FIFO requires core_clk below {maximum:g} ns (five nic_tx_clk periods)."
+        )
+    return None
+
+
 def clock_warnings(core: float, cpu: float | None) -> list[str]:
-    """Flag characterization points outside the FIFO and SRAM clock limits."""
+    """Flag SRAM minima and retain FIFO diagnostics for older sweep reports."""
     warnings = []
-    # A write finishes after half a write cycle. An empty FIFO can read
-    # after just 2.5 read cycles. Equality is unsafe in either direction.
-    if core <= 1.2412:
-        warnings.append("RX FIFO requires core_clk above 1.2412 ns.")
-    if core >= 31.03:
-        warnings.append("TX FIFO requires core_clk below 31.03 ns.")
+    if error := fifo_clock_error(core):
+        warnings.append(error)
 
     # The slowest SRAMs on the SoC and CPU clocks are the data RAM and L2
     # respectively. Read both ports' minimum-period arcs from the views.
@@ -1078,6 +1093,9 @@ def _run_build(
                 "CPU clock configuration differs from the build; use an empty build directory"
             )
 
+    # Check the default and periods restored by --from as well as CLI overrides.
+    if error := fifo_clock_error(core):
+        raise ValueError(error)
     record = Build(core, cpu, {}, args.target, None, {}, clock_warnings(core, cpu))
     if args.first:
         record.inputs = input_fingerprints(directory)
@@ -1636,7 +1654,7 @@ def read_paths(table: Path) -> list[TimingPath]:
 def clock_periods(sdc: str) -> dict[str, float]:
     """Return each clock's period in ns from an SDC file that OpenSTA wrote.
 
-    A divider multiplies the period of the master on its source port.
+    The ratio applies to frequency, so the period scales by its reciprocal.
     """
     periods: dict[str, float] = {}
     sources: dict[str, str] = {}
@@ -1647,15 +1665,17 @@ def clock_periods(sdc: str) -> dict[str, float]:
     ):
         periods[name] = float(period)
         sources[port] = name
-    for name, port, divisor in re.findall(
+    for name, port, operation, factor in re.findall(
         r"^create_generated_clock -name (\S+) -source \[get_ports \{([^}]+)\}\] "
-        r"-divide_by (\d+) ",
+        r"-(divide|multiply)_by (\d+) ",
         sdc,
         re.M,
     ):
-        if int(divisor) == 0:
-            raise ValueError(f"invalid clock divider for {name}")
-        periods[name] = periods[sources[port]] * int(divisor)
+        ratio = int(factor)
+        if not ratio:
+            raise ValueError(f"invalid clock -{operation}_by for {name}")
+        master = periods[sources[port]]
+        periods[name] = master * ratio if operation == "divide" else master / ratio
     return periods
 
 
@@ -1981,6 +2001,14 @@ def _clock_period(text: str) -> float:
     return float(text)
 
 
+def _core_clock_period(text: str) -> float:
+    """Reject unsafe FIFO clock ratios before starting the flow."""
+    period = _clock_period(text)
+    if error := fifo_clock_error(period):
+        raise argparse.ArgumentTypeError(f"{error} Got {text} ns.")
+    return period
+
+
 # A memory limit as run takes it: GiB, or a percentage of the host's RAM.
 _MEMORY_LIMIT = re.compile(r"(?P<value>[0-9]+(?:\.[0-9]+)?)(?P<percent>%?)")
 
@@ -2039,11 +2067,12 @@ def _argument_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument(
         "--clock-period",
-        type=_clock_period,
+        type=_core_clock_period,
         metavar="NS",
         help=(
             "core clock period in ns, which the quarter-rate clock and the I/O "
-            "delays follow (default: the X3's, from asic/constraint.sdc)"
+            "delays follow, within the NIC FIFO limits "
+            "(default: the X3's, from asic/constraint.sdc)"
         ),
     )
     run_parser.add_argument(

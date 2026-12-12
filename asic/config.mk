@@ -29,9 +29,10 @@ include $(WORK_HOME)/sources.mk
 # AXI port instead of the behavioral DDR model. FROST_SRAM_MACROS builds the
 # RAM wrappers' memories (hw/rtl/lib/ram) in asic/sram. The L2 holds 256 KiB,
 # where the X3's holds 2 MiB, which keeps the die, and the memory that the
-# flow's steps need with it, smaller (asic/README.md).
+# flow's steps need with it, smaller (asic/README.md). The independent MAC
+# clocks in constraint.sdc rule out the direct TX-to-RX loopback.
 export VERILOG_DEFINES = -DSYNTHESIS -DFROST_SRAM_MACROS
-export VERILOG_TOP_PARAMS = ENABLE_CACHED_TIER 1 USE_BEHAVIORAL_DDR 0 L2_CACHE_BYTES 262144
+export VERILOG_TOP_PARAMS = ENABLE_CACHED_TIER 1 USE_BEHAVIORAL_DDR 0 L2_CACHE_BYTES 262144 MAC_CLOCKS_SHARED 0 RAW_LOOPBACK 0
 ifneq ($(FROST_CPU_CLOCK_PERIOD),)
 export FROST_CPU_CLOCK_PERIOD
 export VERILOG_TOP_PARAMS += ASYNC_CPU_CLOCK 1
@@ -89,11 +90,11 @@ export LEC_CHECK = 0
 
 # The core holds the SRAM macros where asic/macro_placement.tcl puts them,
 # with a 120 um ring around them and an 800 um band for the logic between
-# the top band and the instruction memory's: 5.1 mm by 8.075 mm with the
-# 8,192-word receive FIFO's sixteen SRAM tiles. The die adds 15 um on each
-# side for the pins.
-export DIE_AREA = 0 0 5130 8105
-export CORE_AREA = 15 15 5115 8090
+# the top band and the instruction memory's. The 5.1 mm by 8.975 mm core
+# fits three rows of data memory and L2 tiles in the bottom band. The die
+# adds 15 um on each side for the pins.
+export DIE_AREA = 0 0 5130 9005
+export CORE_AREA = 15 15 5115 8990
 export MACRO_PLACEMENT_TCL = $(DESIGN_DIR)/macro_placement.tcl
 # The pins go on the left and right edges, which pass the logic band, not
 # on the top and bottom edges, which run along the macros.

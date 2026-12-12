@@ -104,7 +104,7 @@ sources, defines and parameters in Yosys without running the flow. Allow a
 few minutes for this check. It fails when a RAM wrapper's memory of more
 than 4,096 bits becomes an array where an SRAM macro is expected, naming the
 memory (the BTB's two 512-row payload images and its update memory are
-listed in [`array_exceptions.txt`](../asic/sram/array_exceptions.txt)),
+listed in [`array_exceptions.txt`](../asic/array_exceptions.txt)),
 when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
@@ -115,14 +115,18 @@ the canonicalization hook and checks that all 512 cached fetch words
 survive before ORFS reduces large inferred memories. It compares the
 hook's SRAM inventory with an independent walk of the Yosys JSON
 hierarchy. The placement and post-PDN tests use those same instances.
-The post-PDN cases include missing L1I data columns, renamed or duplicate
+The tests also check the eight low data tiles, the order of the L1D tag
+rows and rejection of undersized low RAM and raw loopback with separate
+MAC clocks. The post-PDN cases include missing L1I data columns, renamed or duplicate
 blocks, swapped masters with unchanged counts, unexpected or missing
 large wrapper arrays, and incorrect or missing supply bindings.
 
 `test_asic_sram.py` checks macro generation, including signal exits and
 publication of complete view sets. `test_asic_flow.py` checks retries,
 input and clock changes, interrupted runs, reporting, clock units and path
-selection. It evaluates the SDC with a small connectivity model. The
+selection. It checks the strict NIC FIFO clock limits and evaluates the
+SDC with a small connectivity model, including bidirectional NIC and DMI
+delay bounds in both CPU clock configurations. The
 I/O-reference cases cover merged and renamed registers, different
 library pin names, dual-clock memories, multiple
 endpoints, missing and ambiguous ports, empty input and output cones, and
@@ -2763,7 +2767,7 @@ and proof evidence retain their existing seven-day policy.
 | Generic synthesis | `SYNTHESIS`, default parameters |
 | Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, matching the PA-width synthesis job |
 | Xilinx synthesis | `SYNTHESIS`, `FROST_XILINX_PRIMS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` |
-| ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144` |
+| ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144`, `MAC_CLOCKS_SHARED=0`, `RAW_LOOPBACK=0` |
 | Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes FP16, FP32 and FP64 FMA instances |
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.

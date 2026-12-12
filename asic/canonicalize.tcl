@@ -61,11 +61,20 @@ proc frost_write_inventory { top filename } {
 
   # A newly inferred array could itself be a missing macro. Require the
   # approved exceptions to match the elaborated paths and dimensions.
-  set file [open [file dirname [info script]]/sram/array_exceptions.txt r]
+  set file [open [file dirname [info script]]/array_exceptions.txt r]
   set allowed [split [string trim [read $file]] "\n"]
   close $file
-  if { [lsort $arrays] ne [lsort $allowed] } {
-    error "large wrapper arrays differ from approved exceptions: $arrays"
+  set unexpected {}
+  foreach array $arrays {
+    set index [lsearch -exact $allowed $array]
+    if { $index < 0 } {
+      lappend unexpected $array
+    } else {
+      set allowed [lreplace $allowed $index $index]
+    }
+  }
+  if { [llength $unexpected] || [llength $allowed] } {
+    error "large wrapper arrays differ from approved exceptions: unexpected [lsort $unexpected], missing [lsort $allowed]"
   }
   set file [open $filename w]
   foreach line [lsort $macros] { puts $file $line }

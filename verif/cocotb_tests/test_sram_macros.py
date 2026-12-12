@@ -14,8 +14,9 @@
 
 """Check the RAM wrappers built from the ASIC flow's SRAM macros.
 
-Each bench builds one wrapper with FROST_SRAM_MACROS and the parameters of
-one of the design's memories, so that frost_sram_1w1r or frost_sram_2rw
+Each bench builds one wrapper with FROST_SRAM_MACROS. The shapes cover
+design memories and a 256 x 36 tile used only by the wrapper tests.
+For each shape, frost_sram_1w1r or frost_sram_2rw
 tiles it onto the OpenRAM macros in asic/sram/macros, whose Verilog models
 stand in for them. Random reads and writes over addresses at the edges of
 every macro, and some others, are checked against a model of the wrapper's
@@ -202,7 +203,7 @@ async def _sdp_ram_byte_en(dut: Any) -> None:
 
 
 async def _sdp_block_ram(dut: Any) -> None:
-    """Check the tags, replacement state, and BTB payloads: a read every cycle.
+    """Read an L1D tag or the standalone 256 x 36 tile every cycle.
 
     A quarter of the cycles write the word being read, which returns the old
     word, as from a block RAM, and some read the word written in the cycle
