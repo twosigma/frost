@@ -424,3 +424,46 @@ async def test_random_seeds(dut: Any) -> None:
             p_seq=rng.uniform(0.0, 0.9),
             p_pause=rng.uniform(0.0, 0.05),
         )
+
+
+@cocotb.test()
+async def test_four_dword_drain_under_load_pressure(dut: Any) -> None:
+    """Keep load yielding asserted while one sector merges until its age limit."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_sq_waits_drain.value = 0
+    await reset(dut)
+    dut.i_lq_launch_blocked.value = 1
+    dut.i_l1d_store_ready.value = 1
+    dut.i_sq_write_is_cached.value = 1
+    dut.i_sq_write_byte_en.value = 255
+    dut.i_sq_write_size.value = 3
+    await FallingEdge(dut.i_clk)
+    expected = [0] * 4
+    writes: list[int] = []
+    done = 0
+    for cycle in range(72):
+        # The first write allocates. Keep merging until the 16th skipped turn.
+        send = cycle < 17
+        lane = cycle % 4
+        dut.i_sq_write_en.value = int(send)
+        dut.i_sq_write_addr.value = BASE + 8 * lane
+        dut.i_sq_write_data.value = 100 + cycle
+        dut.i_write_done.value = done
+        await Timer(1, unit="ns")
+        if send:
+            assert dut.o_sq_store_ready.value
+            expected[lane] = 100 + cycle
+        assert int(dut.o_count.value) <= 1
+        assert bool(dut.o_sq_write_done.value) == (1 <= cycle <= 17)
+        done = int(dut.o_write_en.value)
+        if done:
+            lane = len(writes)
+            assert dut.o_drain_write.value and dut.o_write_is_cached.value
+            assert int(dut.o_write_addr.value) == BASE + lane * 8
+            assert int(dut.o_write_data.value) == expected[lane]
+            assert int(dut.o_write_byte_en.value) == 255
+            writes.append(cycle)
+        await FallingEdge(dut.i_clk)
+    assert dut.o_empty.value
+    assert writes == [18, 35, 52, 69], writes
+    dut._log.info("Four dword writes on clocks %s from allocation", writes)

@@ -871,3 +871,37 @@ async def test_random_multi_fu_stress(dut: Any) -> None:
         assert_cdb_match(dut_cdb, model_cdb, f"random cycle {cycle}")
         assert_cdb_match(dut_cdb_2, model_cdb_2, f"random cycle {cycle} lane1")
         assert_grants_match(dut_grants, model_grants, f"random cycle {cycle}")
+
+
+class ResultStarvedError(AssertionError):
+    """Two replenished higher-priority slots can take both result lanes every clock."""
+
+
+@cocotb.test(expect_error=ResultStarvedError)
+async def test_oldest_result_under_two_busy_lanes(dut: Any) -> None:
+    """Hold six packets through MUL and MEM traffic and check both lanes until empty."""
+    port, model = await setup(dut)
+    requests = [FuComplete(True, i, 0x100 + i) for i in range(NUM_FUS)]
+    bound = 2048
+    waited = -1
+    for cycle in range(bound + 4):
+        first, second, expected = drive_and_check(port, model, requests)
+        await Timer(1, unit="ns")
+        grants = port.read_grant()
+        assert_grants_match(grants, expected)
+        assert_cdb_match(port.read_cdb_output(), first)
+        assert_cdb_match(port.read_cdb_2_output(), second)
+        await port.step()
+        for slot, won in enumerate(grants):
+            if won:
+                if cycle + 1 < bound and slot in (FU_MUL, FU_MEM):
+                    requests[slot] = FuComplete(True, slot, 0x200 + 2 * cycle + slot)
+                else:
+                    requests[slot] = FuComplete()
+        if grants[FU_FP_ADD]:
+            waited = cycle
+    assert waited >= 0 and not any(r.valid for r in requests)
+    if waited >= bound:
+        raise ResultStarvedError(
+            f"Slot 4 lost {waited} cycles before the last pair drained"
+        )

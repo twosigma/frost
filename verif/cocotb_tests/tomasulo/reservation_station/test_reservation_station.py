@@ -28,7 +28,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from config import MASK_XLEN
 
-from .rs_interface import RSInterface, MASK_TAG
+from .rs_interface import RSInterface, MASK_TAG, unpack_rs_issue
 from .rs_model import RSModel
 
 RS_DEPTH = 8  # Default parameter
@@ -2487,3 +2487,58 @@ async def test_capacity_with_second_port_and_dual_issue(dut: Any) -> None:
     dut.i_flush_all.value = 1
     await dut_if.step()
     capacity(0)
+
+
+class HighIndexStarvedError(AssertionError):
+    """A pair of ready low entries wins both issue positions on every refill."""
+
+
+@cocotb.test(expect_error=HighIndexStarvedError)
+async def test_low_entry_reuse_under_dual_issue(dut: Any) -> None:
+    """Fill the INT station, open four low holes, then reuse two on each edge."""
+    rs, _ = await setup_test(dut)
+    live: set[int] = set()
+
+    def packet(tag: int) -> dict[str, int]:
+        assert tag not in live
+        live.add(tag)
+        return dict(
+            rob_tag=tag,
+            op=OP_ADD,
+            src1_ready=True,
+            src2_ready=True,
+            src3_ready=True,
+            src1_value=tag + 1,
+            src2_value=1,
+        )
+
+    for tag in range(RS_DEPTH):
+        rs.drive_dispatch(**packet(tag))
+        await rs.step()
+    rs.clear_dispatch()
+    assert rs.full
+    rs.set_fu_ready()
+    dut.i_fu_ready_2.value = 1
+    bound = 2048
+    waited = -1
+    for cycle in range(bound + 10):
+        if 2 <= cycle < bound:
+            assert not rs.full_for_2
+            tag = 8 + (2 * cycle) % 24
+            rs.drive_dispatch(**packet(tag))
+            rs.drive_dispatch_2(intent_1=True, **packet(tag + 1))
+        else:
+            rs.clear_dispatch()
+            rs.clear_dispatch_2()
+        await Timer(1, unit="ns")
+        for op in (rs.read_issue(), unpack_rs_issue(int(dut.o_issue_2.value))):
+            if op["valid"]:
+                tag = int(op["rob_tag"])
+                assert op["src1_value"] == tag + 1
+                live.remove(tag)
+                if tag == RS_DEPTH - 1:
+                    waited = cycle
+        await rs.step()
+    assert not live and rs.empty and waited >= 0
+    if waited >= bound:
+        raise HighIndexStarvedError(f"Entry 7 first delivered after {waited} clocks")
