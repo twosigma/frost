@@ -2159,8 +2159,8 @@ optimized BMC cases took 74.91 to 78.64 seconds; the certificate took at most
 29.13 seconds. With the checked-sector RTL a fresh BMC took 112.10 seconds,
 which its record keeps. The store-walk checks account for about 502 seconds
 of serial work. The six head-decode and independent-issue admission tasks
-in the same job account for another 767 seconds. The combined plan has about
-1,269 seconds of work and 600 seconds of setup within the 90-minute job limit.
+in the same job account for about 1,001 more seconds. The combined plan has
+about 1,503 seconds of work and 600 seconds of setup within the 90-minute job limit.
 
 The earlier 19.2-minute and 38.6-minute hosted estimates covered the
 store-walk checks alone. They used the recorded hosted run of 12,942.92
@@ -2621,7 +2621,8 @@ from interrupted attempts. A floor is not counted as a successful proof.
 A record restarts when its proof's encoding changes: `store_walk_bmc` and
 `store_walk_inputs_prove` record the bound BMC and its input certificate,
 and the unbound BMC's durations stay in the budget record's history.
-CI's per-case records and memory-aware shard planner also cover the
+Both the vector memory allowance audit and the CI measurements include all
+six admission checks. CI's per-case records and memory-aware shard planner also cover the
 checked-sector tasks and their response-class mutation. The measured
 `Vector head uncached`, `Vector arithmetic reservations` and
 `Vector write ownership` jobs separate those cases from the larger vector

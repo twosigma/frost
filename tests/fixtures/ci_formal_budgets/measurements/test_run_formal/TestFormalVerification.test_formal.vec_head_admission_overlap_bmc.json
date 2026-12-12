@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_admission_overlap_bmc]": {
-    "seconds": 682,
+    "seconds": 907.496,
     "source": "local-vector-head-decode",
     "memory_peak_bytes": 526278656,
     "memory_source": "local-vector-head-decode"
