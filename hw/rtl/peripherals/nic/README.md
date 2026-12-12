@@ -77,6 +77,16 @@ skew, single-bit synchronizers, and reset assertion. Cutting the whole clock
 pair would hide an unconstrained crossing. The constraints find each
 synchronizer by its first-stage register, `stage_q` in `cdc_sync`.
 
+Inside the [10G MAC/PCS](../../net10g/README.md#link-status-and-errors),
+`fault_sync` carries registered RX faults to TX. After a TX reset,
+`startup_request` crosses to RX and `startup_reply` returns to TX.
+TX stays in local fault until RX has answered and needs healthy status
+and an enabled full idle before accepting a packet. STATUS.TX_READY and
+LINK.TX_LINK_READY are separate indications. X3 bounds the first stages
+of all three crossings with `nic_sync_d`. The [VCU118 constraints](../../../../boards/vcu118/constr/vcu118.xdc)
+cut the paths to those first stages. The [ASIC constraints](../../../../asic/constraint.sdc)
+group the two clocks as asynchronous to each other.
+
 On the X3 the link carries Debian's NFS root over fiber. The bare-metal
 examples `sw/apps/nic_loopback` (internal loopback),
 `sw/apps/nic_dma_stress` (loopback during coherent DMA copies) and `sw/apps/nic_echo`

@@ -9,7 +9,7 @@ DMA, and Linux; it also builds and tests on its own.
 
 The top is `eth10g_mac_pcs`, and `net10g.f` lists its modules with paths
 relative to the repository root. Their library dependencies are the
-two-flop synchronizer `cdc_sync` from `hw/rtl/lib/cdc` and the RAM wrapper
+level synchronizer `cdc_sync` from `hw/rtl/lib/cdc` and the RAM wrapper
 `sdp_block_ram_dc_init` from `hw/rtl/lib/ram`, which the including file list
 supplies through `cdc.f` and `ram.f`. All datapaths are native 64-bit,
 with separate transmit and receive clock domains and a raw parallel interface
@@ -47,7 +47,7 @@ flowchart LR
 | `eth10g_fault_monitor` | Qualify four identical fault sequences, clear after 128 fault-free XGMII columns |
 | `eth10g_tx_reconcile` | Respond to local/remote faults and suppress interrupted frame tails through recovery |
 | `eth10g_pcs_tx`, `eth10g_pcs_rx` | Compose the coding, synchronization, monitoring and sequencing stages |
-| `eth10g_mac_pcs` | Compose the independent MAC/PCS directions and carry fault status into TX (an RX register, then `cdc_sync`) |
+| `eth10g_mac_pcs` | Compose the independent MAC/PCS directions, synchronize registered RX faults into TX and qualify startup with a round trip through RX |
 
 The codec performs block-format conversion independently of frame sequencing.
 TX frame sequencing is supplied by the MAC and reconciliation logic. RX
@@ -169,14 +169,21 @@ belong to the receive clock domain. `o_tx_link_ready` belongs to TX and
 includes synchronized fault status plus recovery to a complete idle boundary.
 TX ingress is backpressured until it is ready, including during startup.
 
-The fault status is the only signal that crosses between the two domains:
-an RX-clock register, then a two-flop `cdc_sync` into TX that resets to a
-local fault. The register is required because the fault monitor's output is
-combinational, and a synchronizer must be fed from a flop. TX sees a fault
-change one RX clock plus two TX clocks after the fault monitor. While the RX
-clock is stopped (across a transceiver RX reset, for example), the register
-cannot update: TX keeps the last fault state until the clock returns,
-whatever `i_rx_signal_ok` does meanwhile.
+After every TX reset, TX reports local fault and sends remote-fault ordered
+sets until a startup handshake has crossed RX. The three `cdc_sync` instances
+between the domains are listed below.
+
+| Crossing | Source and destination | Purpose |
+| --- | --- | --- |
+| `fault_sync` | RX to TX, two stages | Sample the combinational fault monitor into RX registers, then synchronize both levels into TX. The reset value indicates local fault. |
+| `startup_request` | TX to RX, two stages | TX holds a low request until it sees a low reply, then requests a high reply. RX reset clears the reply. |
+| `startup_reply` | RX to TX, three stages | Return the registered request. Resetting the synchronizer high requires an observed low then high, and the extra stage lets the fault sample arrive first. |
+
+An unclocked RX cannot supply both reply levels, even if it retains healthy
+status from a previous run. Once qualified, normal fault changes still take
+one RX register and two TX synchronizer stages. If RX then stops, TX retains
+the last fault sample until RX returns or TX resets. Recovery always requires
+an enabled full idle with healthy synchronized status.
 
 A TX reset edge discards the reconciliation word in the PCS and suppresses
 the interrupted frame until the MAC supplies an enabled full idle word.

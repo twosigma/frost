@@ -274,10 +274,6 @@ async def exchange(
     assert int(dut.o_rx_locked.value)
 
 
-class EarlyTxError(Exception):
-    """The transmitter opened before RX sampled its startup fault."""
-
-
 async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
     # Deposit the uninitialized source pair once. The next RX edge owns both flops.
     dut.rx_remote_fault_q.value = 0
@@ -294,6 +290,11 @@ async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
         await Timer(3, unit="ns")
         dut.i_rx_clk.value = 0
         assert int(dut.rx_local_fault_q.value) == 1
+    await _check_parked(dut, local, rx_edge)
+
+
+async def _check_parked(dut: Any, local: int, rx_edge: bool) -> None:
+    """Check fault signaling and ingress with the receive clock stopped."""
     dut.i_tx_rst.value = 0
 
     frame = bytes(range(64))
@@ -305,6 +306,8 @@ async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
     for cycle in range(1, 33):
         await Timer(3, unit="ns")
         enabled += int(dut.o_tx_word_tick.value)
+        assert int(dut.rs_tx_ctrl.value) == 0x11
+        assert int(dut.rs_tx_data.value) == 0x0200009C0200009C
         if int(dut.o_tx_link_ready.value):
             ready.append(cycle)
         if int(dut.s_axis_tvalid.value) and int(dut.s_axis_tready.value):
@@ -325,18 +328,25 @@ async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
         ready,
         transfers,
     )
-    if ready or transfers:
-        raise EarlyTxError((ready, transfers))
+    assert not ready and not transfers
 
 
-@cocotb.xfail(
-    raises=EarlyTxError,
-    reason="A power-up fault pair of 00 lets TX open without an RX edge.",
-)
 @cocotb.test()
 async def tx_release_before_first_rx_edge(dut: Any) -> None:
     """Keep ingress closed while RX is parked with signal low."""
     await _cold_start(dut, local=0, rx_edge=False)
+
+
+@cocotb.test()
+async def tx_restart_with_parked_rx(dut: Any) -> None:
+    """A previous healthy link cannot qualify TX after a reset without RX edges."""
+    await initialize(dut)
+    incoming = raw_stream([(0x0707070707070707, 255)] * 512)
+    await exchange(dut, incoming, [], [], random.Random(1))
+    assert int(dut.o_tx_link_ready.value)
+    await initialize(dut, park_rx=True)
+    assert not int(dut.rx_local_fault_q.value) and not int(dut.rx_remote_fault_q.value)
+    await _check_parked(dut, local=0, rx_edge=False)
 
 
 @cocotb.test()

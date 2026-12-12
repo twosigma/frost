@@ -118,8 +118,10 @@ foreach {clock source port} $io_references {
 # crossings between them rely on that, such as dc_fifo's binary pointers in
 # the debug slice writer. The NIC's TX and RX clocks and the JTAG clock are
 # asynchronous to the core clocks and to each other; the RTL synchronizes
-# those crossings with Gray-coded FIFOs, two-flop synchronizers, and
-# handshakes. Each I/O copy goes with its master.
+# those crossings with Gray-coded FIFOs, multi-stage synchronizers and
+# handshakes. The separate NIC groups cover the MAC/PCS startup_request
+# from TX to RX and the startup_reply and fault_sync paths from RX to TX.
+# Each I/O copy goes with its master.
 set system_clock_names {core_clk core_clk_div4 core_clk_io core_clk_div4_io}
 if {$cpu_boundary} { lappend system_clock_names cpu_clk jtag_tck jtag_tck_io }
 set clock_group_arguments [list \
