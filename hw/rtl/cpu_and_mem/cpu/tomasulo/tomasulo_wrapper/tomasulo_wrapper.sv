@@ -5468,6 +5468,7 @@ module tomasulo_wrapper #(
     ) u_wbuf (
         .i_clk,
         .i_rst_n,
+        .i_fence              (fence),
         .i_sq_write_en        (sq_wr_en && !direct_q),
         .i_sq_write_addr      (sq_wr_addr),
         .i_sq_write_data      (sq_wr_data),

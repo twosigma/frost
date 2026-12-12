@@ -54,6 +54,8 @@ module store_wbuf #(
 ) (
     input logic i_clk,
     input logic i_rst_n,
+    // A retired fence separates independent store streams.
+    input logic i_fence,
 
     // The store queue's registered write port.
     input  logic                                                        i_sq_write_en,
@@ -234,7 +236,7 @@ module store_wbuf #(
   logic [7:0] dr_strb_q;
   logic dr_zero_q, dr_more_q, dr_buffered_q, nsame_q;
 
-  // More byte writes than bytes in one sector guarantee reuse. Allow
+  // Between fences, more byte writes than bytes in one sector guarantee reuse. Allow
   // another idle cycle for the next store in this read/modify/write
   // stream. Age and demand still override gathering on the same edge.
   logic [SecW-1:0] byte_sector_q;
@@ -244,7 +246,7 @@ module store_wbuf #(
   wire same_sector = byte_sector_q == i_sq_write_addr[XLEN-1:5];
   always_ff @(posedge i_clk) begin
     if (absorb) byte_sector_q <= i_sq_write_addr[XLEN-1:5];
-    if (!i_rst_n) begin
+    if (!i_rst_n || i_fence) begin
       byte_run_q <= '0;
       extend_gather_q <= 1'b0;
     end else begin

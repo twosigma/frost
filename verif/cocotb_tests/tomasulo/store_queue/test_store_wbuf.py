@@ -29,7 +29,7 @@ Checks:
   the check cycle; a check with no match has every byte of its dword (block
   for cbo.zero) already written by the router;
 - o_sq_store_pending covers every buffered store;
-- repeated byte stores extend gathering within one sector.
+- repeated byte stores extend gathering within one sector between fences.
 """
 
 import random
@@ -108,6 +108,7 @@ class Model:
 async def reset(dut: Any) -> None:
     """Clear every input and pulse the reset."""
     for name in (
+        "i_fence",
         "i_sq_write_en",
         "i_sq_write_addr",
         "i_sq_write_data",
@@ -411,6 +412,12 @@ async def test_byte_reuse_window(dut: Any) -> None:
     for i in range(1, 32):
         await isolated_store(BASE + 4096 + i, 0, 5)
     await isolated_store(BASE + 4096, 2, 5)
+    await isolated_store(BASE + 4096, 0, 5)
+    for i in range(1, 32):
+        await isolated_store(BASE + 4096 + i, 0, 5)
+    dut.i_fence.value = 1
+    await cycle()
+    dut.i_fence.value = 0
     await isolated_store(BASE + 4096, 0, 5)
 
 

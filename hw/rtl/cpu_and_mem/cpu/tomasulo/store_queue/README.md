@@ -266,8 +266,8 @@ absorption and drain rules.
   next write. The youngest entry stays open while stores still merge into it
   (normally four idle cycles). Starting with the 33rd consecutive buffered
   byte store to one 32-byte sector, a byte must have been reused. These
-  stores get five idle cycles to allow another merge. Changing sectors, a
-  wider write or a pass-through write ends the run. Age and demand
+  stores get five idle cycles to allow another merge. A retired fence, a
+  sector change, a wider write or a pass-through write ends the run. Age and demand
   overrides are unchanged. The buffer yields the port for a cycle after a
   staged load found it busy (`load_queue` `o_mem_launch_blocked`), unless it
   holds three or more entries, its drain entry has waited 16 cycles, or a load
