@@ -926,6 +926,15 @@ module deactivation. It also drives the hart's fatal-stop input: the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
 acknowledge, and a `resumereq` that clears the acknowledge and starts nothing.
+`debug_conformance` drives DMI over JTAG on `platform_top` with a BRAM program
+at `BOOT_ADDR=0x1000`. It checks halt priority, narrow register reads, busy
+accesses to `abstractcs` and the program buffer, `command` readback,
+unsupported options on a running hart, and `dpc` on a halt out of reset
+against RISC-V External Debug 0.13.2. Each known mismatch has an
+`expect_error=KnownMismatchError` marker. Remove that marker when fixing the
+case. An unexpected value, a setup failure or a newly conforming result fails
+the marked test. A separate control checks the countdown with and without
+a data read while busy. Set `FROST_DMI_TRACE=1` to log each DMI scan.
 `debug_fatal_stop` and `debug_fatal_stop_with_engine` run `memerr_test` through
 the JTAG debug module without and with the misaligned-access engine. A hart the
 debugger halted, and a running hart, stop on a real cached writeback error. The
@@ -3901,7 +3910,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 436 benches, with 225 in A, 193 in B, 14 in C and two each
+The five jobs run 437 benches, with 226 in A, 193 in B, 14 in C and two each
 in D and E. C contains the six `cpu_top_*` cases, the four
 `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
@@ -3914,7 +3923,8 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+allowance of 60 seconds, pending hosted measurements. `debug_conformance`
+allows 600 seconds, based on the other `platform_top` builds. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820

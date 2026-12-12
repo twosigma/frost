@@ -6255,6 +6255,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("DMI reset, registered GO, slice stalls and dirty-word priority"),
         verilator_extra_args=("--assert",),
     ),
+    "debug_conformance": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_conformance",
+        hdl_toplevel_module="platform_top",
+        description=(
+            "RISC-V Debug 0.13.2 halt, abstract command and reset PC checks over JTAG"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "+define+FROST_SIM_ASSERTIONS",
+            '"-GBOOT_ADDR=64\'h1000"',
+            "-GENABLE_CACHED_TIER=0",
+        ),
+    ),
     "hang_triage": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",

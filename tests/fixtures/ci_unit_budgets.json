@@ -167,6 +167,7 @@
     "ddr_dma_reset": 581,
     "ddr_dma_reset_link": 598,
     "ddr_dma_reset_stopped": 569,
+    "debug_conformance": 600,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
     "decoded_bundle_queue": 17,
@@ -638,7 +639,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 9202,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,
