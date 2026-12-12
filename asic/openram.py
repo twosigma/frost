@@ -125,13 +125,13 @@ MACROS = (
     # wide because OpenRAM could not route the pins of a 512 by 128 macro to
     # its edges.
     Macro("1w1r", 1024, 64, 8),
-    # L1D tags: one in each way
+    # L1D tags: one per way and another per way for the hit path
     Macro("1w1r", 1024, 20, None),
     # L2 tags: 1 row of 4, a column for each way of a set
     Macro("1w1r", 1024, 18, None),
-    # The NIC's receive FIFO: 16 tiles for its 8,192 68-bit words
+    # The NIC's 68-bit FIFOs: 16 receive tiles and one transmit tile
     Macro("1w1r", 512, 68, None),
-    # The BTB's three slot-2 payload tables
+    # Legacy BTB geometry exercised by sram_macros_btb_payload
     Macro("1w1r", 256, 36, None),
     # L1I data: 1 row of 4 in each way's bank
     Macro("1w1r", 128, 64, 8),
@@ -145,7 +145,7 @@ MACROS = (
     # The NIC's receive packet buffer: one macro per independently addressed
     # byte lane
     Macro("1w1r", 4096, 8, None),
-    # Data memory: 4 rows of 1, with the program-loading port and the core's
+    # Data memory: 8 rows of 1, with the program-loading port and the core's
     Macro("2rw", 4096, 64, 8),
 )
 

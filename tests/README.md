@@ -95,15 +95,18 @@ check yet goes in its `NOT_COVERED` table with a reason; the table shrinks as
 checks land and an entry for a block that gained one fails as stale.
 
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
-sources, defines and parameters in Yosys without running the flow. Allow a
+sources, defines, canonicalization script and Make-expanded parameters
+in both CPU clock modes. It checks the 512 distinct rows of each cached
+fetch array and the RX packet lengths before ORFS can shrink large memories.
+It uses Yosys without running the full flow. Allow a
 few minutes for this check. It fails when a RAM wrapper's memory of more
 than 4,096 bits becomes an array where an SRAM macro is expected, naming the
 memory (the BTB's two 512-row payload images and its update memory, which
 have no macro, are listed in the test), when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
-place or fit the macros that elaboration found; a selector group that matches
-no macro stops that script with the group's name. Separate cases elaborate the
+place or fit the macros that elaboration found. Each group must have its
+expected count, including all eight data RAM banks. Separate cases elaborate the
 home and L1D arrays and the predictor memories.
 
 `test_asic_flow.py` checks the flow launcher and evaluates its SDC with a
@@ -113,9 +116,11 @@ endpoints, missing and ambiguous ports, empty input and output cones, and
 wrong clock domains, including a macro whose wrong-domain clock pin sorts
 first. Cone queries enforce input/output direction. All six reference
 ports and the conditional reset scope are checked against the RTL,
-including the separate-CPU UART reference. The CPU-boundary cases also
-check that reset exceptions select only asynchronous controls in the reset
-scope and exclude sibling scopes sharing its prefix. The ASIC workflow
+including the separate-CPU UART reference. The tests check the two-sided
+FIFO period limits, both directions of the NIC, DMI and optional CPU/SoC
+crossings, and the external TAP reset window. Reset exceptions must match
+both asynchronous control pins in every selected chain, excluding sibling
+scopes sharing its prefix. The ASIC workflow
 exercises these queries in the pinned OpenROAD image on the synthesized
 design. The lookup's flow-specific assumptions are documented in
 [`asic/README.md`](../asic/README.md#timing-constraints).
@@ -2696,7 +2701,7 @@ and proof evidence retain their existing seven-day policy.
 | Generic synthesis | `SYNTHESIS`, default parameters |
 | Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, matching the PA-width synthesis job |
 | Xilinx synthesis | `SYNTHESIS`, `FROST_XILINX_PRIMS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` |
-| ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144` |
+| ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144`, `MEM_SIZE_BYTES=262144`, `RAW_LOOPBACK=0` |
 | Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes FP16, FP32 and FP64 FMA instances |
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.

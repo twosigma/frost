@@ -121,10 +121,11 @@ When `ASYNC_CPU_CLOCK=1`, `boards/x3/constr/cpu_clock_boundary.tcl` and
 held payloads) at 0.8 of the faster clock's period. On the X3,
 `boards/x3/constr/cpu_clock_boundary.tcl` always defines `cpu_dtm_tck` on the
 debug-transport `BSCANE2` primitives and bounds CPU/TCK toggle synchronizer
-inputs at 0.8 and held DMI payloads at 1.5 of the faster clock's period
-(`asic/constraint.sdc` still bounds CPU/TCK crossings at 0.8 only when the
-asynchronous CPU boundary is enabled). Clock-group exceptions must not
-override these bounds.
+inputs at 0.8 and held DMI payloads at 1.5 of the faster clock's period.
+The ASIC flow bounds both at 0.8 in both clock modes. Its
+[TAP reset contract](../../../asic/README.md#timing-constraints) also
+requires external TRST_N release while TCK is low. Clock-group exceptions
+must not override these bounds.
 
 The NIC and the DMA test engine are AXI4 masters with 256-bit data. Each
 moves a 32-byte line per beat, except in the engine's burst mode, which uses

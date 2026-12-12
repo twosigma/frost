@@ -271,9 +271,10 @@ To be ready for an ASIC, the RTL still needs:
    FreePDK45 is not a manufacturable process, so a foundry flow is still needed.
 4. Clock domains. An independent CPU clock adds crossing latency to cache
    misses.
-   Open: align `asic/constraint.sdc`'s JTAG debug-transport bounds with the X3
-   constraints (`0.8` on toggle synchronizer inputs and `1.5` on held DMI
-   payloads across `jtag_tck` and `core_clk` in both clock modes).
+   The [ASIC flow](asic/README.md#timing-constraints) bounds JTAG toggles
+   and held DMI payloads at `0.8` of the faster clock period in both CPU
+   clock modes. Matching the X3's separate `1.5` allowance for held
+   payloads would require distinguishing them from the toggles.
 
 ## Single-core performance
 

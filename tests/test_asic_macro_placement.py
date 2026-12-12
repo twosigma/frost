@@ -42,7 +42,7 @@ def _configured_inventory() -> list[tuple[str, str]]:
         8,
     )
     add("home.array.gen_tag_ultra.gen_column[{i}].u_macro", "sram_1w1r_1024x18", 4)
-    add("soc.data_memory.gen_row[{i}].u_macro", "sram_2rw_4096x64_m8", 4)
+    add("soc.data_memory.gen_row[{i}].u_macro", "sram_2rw_4096x64_m8", 8)
     add("l1d.array.gen_data_bank[{i}].u_macro", "sram_1w1r_1024x64_m8", 16)
     add("l1d.array.gen_tag_block.gen_way[{i}].u_macro", "sram_1w1r_1024x20", 4)
     add("l1d.array.gen_hit_port.gen_copy[{i}].u_macro", "sram_1w1r_1024x20", 4)
@@ -187,7 +187,19 @@ def test_placement_names_the_group_that_has_no_macros(
     assert len(inventory) < len(full)
     result, _ = _run_placement(inventory, tmp_path)
     assert result.returncode != 0
-    assert f"no {group} macros" in result.stdout + result.stderr
+    assert f"{group} macros, found 0" in result.stdout + result.stderr
+
+
+def test_placement_rejects_half_the_data_memory(tmp_path: Path) -> None:
+    """The old 128 KiB inventory fits physically but misses the upper banks."""
+    inventory = [
+        entry
+        for entry in _configured_inventory()
+        if not re.search(r"data_memory\.gen_row\[[4-7]\]", entry[0])
+    ]
+    result, _ = _run_placement(inventory, tmp_path)
+    assert result.returncode != 0
+    assert "expected 8 data memory macros, found 4" in result.stderr
 
 
 def test_grid_sizing_names_an_empty_group() -> None:
@@ -220,7 +232,35 @@ def _wrapper_array(name: str, cell: dict[str, Any]) -> bool:
     return int(parameters["SIZE"], 2) * int(parameters["WIDTH"], 2) > 4096
 
 
-def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
+def _top_parameters(directory: Path, cpu_period: str) -> dict[str, str]:
+    """Ask Make for the effective parameters, including conditional additions."""
+    (directory / "sources.mk").touch()
+    config = ROOT / "asic/config.mk"
+    words = subprocess.check_output(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            str(config),
+            "-f",
+            "-",
+            f"DESIGN_CONFIG={config}",
+            f"WORK_HOME={directory}",
+            f"FROST_CPU_CLOCK_PERIOD={cpu_period}",
+            "parameters",
+        ],
+        input="parameters:\n\t@echo $(VERILOG_TOP_PARAMS)\n",
+        text=True,
+        timeout=30,
+    ).split()
+    params = dict(zip(words[0::2], words[1::2], strict=True))
+    assert params["MEM_SIZE_BYTES"] == "262144"
+    assert params["RAW_LOOPBACK"] == "0"
+    assert params.get("ASYNC_CPU_CLOCK", "0") == ("1" if cpu_period else "0")
+    return params
+
+
+def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[Any]]:
     """Elaborate platform_top as the ASIC flow's synthesis reads it.
 
     Return its SRAM macro instances, as (hierarchical name, macro), and the
@@ -244,11 +284,12 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
         str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
         str(ROOT / "asic/sram/frost_sram_2rw.sv"),
     ]
-    config = (ROOT / "asic/config.mk").read_text()
-    top_parameters = re.search(r"^export VERILOG_TOP_PARAMS = (.*)$", config, re.M)
-    assert top_parameters
-    words = top_parameters[1].split()
+    params = _top_parameters(directory, cpu_period)
     netlist = directory / "platform_top.json"
+    canonicalize = directory / "canonicalize.tcl"
+    canonicalize.write_text(
+        f"yosys -import\nsource {{{ROOT / 'asic/canonicalize.tcl'}}}\n"
+    )
     commands = [
         f"read_liberty -lib {lib}"
         for lib in sorted((ROOT / "asic/sram/macros").glob("*/*.lib"))
@@ -257,11 +298,11 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     # with its defaults, as the flow reads it.
     commands += [f"read_verilog -sv -defer {defines} {source}" for source in converted]
     commands += [
-        f"chparam -set {name} {value} platform_top"
-        for name, value in zip(words[0::2], words[1::2], strict=True)
+        f"chparam -set {name} {value} platform_top" for name, value in params.items()
     ]
     commands += [
         "hierarchy -check -top platform_top",
+        f"tcl {canonicalize}",
         "proc",
         "memory_collect",
         f"write_json {netlist}",
@@ -275,6 +316,17 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     )
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     modules = json.loads(netlist.read_text())["modules"]
+
+    # A single mocked fetch word can make 12 L1I macros disappear later.
+    # Check for 512 distinct rows before the ORFS memory-size cutoff.
+    for array, width in (("direct_data_q", 32), ("direct_sb_q", 80), ("packet_length", 14)):
+        (nets,) = [
+            module["netnames"]
+            for module in modules.values()
+            if f"{array}[0]" in module["netnames"]
+        ]
+        bits = {bit for row in range(512) for bit in nets[f"{array}[{row}]"]["bits"]}
+        assert len(bits) == 512 * width, array
 
     # Whether a module has a macro, or a wrapper's array, at or below it.
     below: dict[str, bool] = {}
@@ -312,10 +364,14 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     return {"macros": sorted(macros), "arrays": sorted(arrays)}
 
 
-@pytest.fixture(scope="module")
-def platform_top_rams(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[Any]]:
-    """Elaborate platform_top once for the tests that follow."""
-    return _elaborate_platform_top(tmp_path_factory.mktemp("platform_top"))
+@pytest.fixture(scope="module", params=["", "2.5"], ids=["common", "separate"])
+def platform_top_rams(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[str, list[Any]]:
+    """Elaborate platform_top once per CPU clock configuration."""
+    return _elaborate_platform_top(
+        tmp_path_factory.mktemp("platform_top"), request.param
+    )
 
 
 def test_large_ram_wrapper_memories_are_sram_macros(

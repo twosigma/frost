@@ -93,6 +93,7 @@ STAGE_TIMING = (
 # The databases that `paths` reads, by stage, and the stage's name in its
 # report.
 PATH_DATABASES = {
+    "floorplan": ("2_floorplan", "floorplanning (ideal clocks, no wire parasitics)"),
     "place": ("3_place", "detailed placement"),
     "cts": ("4_cts", "clock tree synthesis"),
     "grt": ("5_1_grt", "global routing"),
@@ -976,6 +977,17 @@ def _number(value: object, digits: int = 0) -> str:
     return f"{value:,.{digits}f}"
 
 
+def _fifo_warning(soc: float, rx: float | None, tx: float | None) -> list[str]:
+    """Flag runs outside the write-before-read window of either SRAM FIFO."""
+    if (rx is not None and rx >= 5 * soc) or (tx is not None and soc >= 5 * tx):
+        return [
+            "**Timing experiment only.** The NIC SRAM FIFOs require "
+            "RX period / 5 < SoC period < 5 × TX period, before margin.",
+            "",
+        ]
+    return []
+
+
 def summary_markdown(build_directory: Path, elapsed: str) -> str:
     """Return a Markdown summary of the cell counts, slack, and run time."""
     synth = _metrics(build_directory, "1_synth")
@@ -985,6 +997,11 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     period = built_clock_period(build_directory)
     if period is not None:
         lines += [f"Core clock period: {format_period(period)} ns.", ""]
+        lines += _fifo_warning(
+            period,
+            built_clock_period(build_directory, "nic_rx_clk"),
+            built_clock_period(build_directory, "nic_tx_clk"),
+        )
     lines += [
         "| Metric | After synthesis | Final |",
         "| --- | ---: | ---: |",
@@ -1395,6 +1412,7 @@ def paths_markdown(
     lines = [
         f"# Setup paths after {PATH_DATABASES[stage][1]}",
         "",
+        *_fifo_warning(period, periods.get("nic_rx_clk"), periods.get("nic_tx_clk")),
         f"Core clock period: {format_period(period)} ns. Core clock fmax "
         f"estimate: {_megahertz(fmax)} MHz, from the paths between registers.",
         "",
