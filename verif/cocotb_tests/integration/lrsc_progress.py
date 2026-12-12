@@ -82,6 +82,7 @@ class Loop:
         form: str = "short",
         order: tuple[int, int] = (0, 0),
         sc: int = PAGE,
+        train_at: int | None = None,
     ) -> None:
         """Emit the physical instruction image and initialize a full sector."""
         self.addr, self.size, self.sc = addr, size, sc
@@ -102,6 +103,11 @@ class Loop:
         compressed = form == "compressed"
         self.lr = sc - 4 * (2 + len(padding)) + 2 * compressed
         self.forward = self.lr + 8 if form == "forward" else None
+        if train_at is not None:
+            assert self.forward is not None
+            # Only the training pass branches to the setup stub. The measured
+            # pass falls through this extra base-I branch with a2 cleared.
+            padding[2] = bnez(12, train_at - self.forward - 8)
         put(s, self.lr, atomic(2, 5, 10, 0, size, order[0]), 4)
         if compressed:
             put(s, self.lr + 4, 0x0285, 2)  # c.addi t0,1

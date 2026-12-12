@@ -956,3 +956,207 @@ async def strict_normal_unordered_controls(dut: Any) -> None:
     for kind in ("load", "input", "store", "output"):
         await _strict_order(dut, kind, "0,r", 0x0020000F, False)
         await _strict_order(dut, kind, "nop", NOP, False)
+
+
+async def _private_trial(
+    dut: Any,
+    addr: int,
+    size: int,
+    form: str,
+    order: tuple[int, int],
+    pressure: bool,
+    delays: tuple[int, int, int],
+    align: int = 0,
+) -> tuple[bool, bool]:
+    """Check precise SC completion in private RAM with independent AXI delays."""
+    from cocotb_tests.integration.lrsc_progress import Loop, sector
+
+    # Use distinct branch PCs for the two widths and regions. Prediction
+    # history at a reused PC can survive a short bench reset.
+    region = int(addr == 0x30000)
+    slot = (region * 2 + size - 2) * 2 + int(not pressure)
+    s = System(dut, boot=0x82000000 + slot * 64)
+    stub = s.boot + 0x200 if form == "forward" else None
+    loop = Loop(s, addr, size, form, order, s.boot + 0x138, stub)
+    # AUIPC points the fall-through load into a separate cold DDR line.
+    setup = [0x01000597, addr | 0x537]
+    start = s.boot
+    if stub:
+        assert loop.forward is not None
+        # Run the same branch untaken before changing t2 for the taken pass.
+        setup += [addi(7, 0, 0), addi(12, 0, 1)]
+        s.program(setup + [_jal_x0(loop.forward - start - 4 * len(setup))])
+        setup = [addi(12, 0, 0)]
+        start = stub
+    setup += [addi(7, 0, 1)]
+    stores = [128, 160, 192, 224] if pressure else []
+    if pressure:
+        # Independent replies compete for the shared LQ response port.
+        setup += [load(15, 11, 64, 3), load(16, 10, 64, 3)]
+        setup += [store(7, 10, offset, 3) for offset in stores]
+    s.program(setup + [_jal_x0(loop.lr - start - 4 * len(setup))], start)
+    await s.reset()
+    ar, read, b = delays
+    t = Trace(s, read)
+    loop.attach(t)
+    s.ar_stalls = ar
+    s.read_latency = lambda a: 1 + read + (align if a == addr + 64 else 0)
+    s.write_latency = 1 + b
+    r, sq = t.cpu.data_mem_request_router_inst, t.sq
+    launches: list[tuple[int, int, int]] = []
+    firing: list[tuple[int, int]] = []
+    replies: list[tuple[int, int]] = []
+    completions: list[tuple[int, int, int]] = []
+    phases: list[tuple[int, ...]] = []
+    busy = held = False
+
+    def observe() -> None:
+        nonlocal busy, held
+        n = s.cycle
+        live, parked, address, cached_hold, writing, uncached, cached = signals(
+            r,
+            "lq_live_read_accepted lq_pending_read_accepted o_data_mem_addr o_cached_read_held i_uncached_write_inflight i_uncached_read_valid i_cached_read_valid",
+        )
+        if (live or parked) and address == addr:
+            launches.append((n, live, parked))
+        busy |= bool(writing and not loop.loads)
+        held |= bool(cached_hold)
+        shield = int(t.cpu.device_read_shield_q.value)
+        arm, permit, tag, fire, ready = signals(
+            sq,
+            "uncached_armed_q uncached_sc_permit_q uncached_sc_tag_q mem_write_precommit_fire_next i_uncached_store_result_ready",
+        )
+        head = int(t.cpu.head_tag.value)
+        if fire and permit:
+            assert shield and arm and tag == head
+            firing.append((n, tag))
+        if s.b and int(dut.o_axi_bready.value) and s.b[3] == addr:
+            _, ident, status, _ = s.b
+            assert ident == 32 and status == 0
+            replies.append((n, status))
+        # fu_complete_t starts with valid and the ROB tag. The SQ keeps
+        # this packet live until the MEM result adapter accepts it.
+        packet = sq.o_uncached_store_complete
+        bits = len(t.cpu.head_tag)
+        top = int(packet.value) >> (len(packet) - 1 - bits)
+        if top >> bits:
+            complete_tag = top & ((1 << bits) - 1)
+            completions.append((n, complete_tag, ready))
+            if ready:
+                assert int(t.wrapper.mem_source_live.value) & 4
+        state = (
+            writing,
+            uncached,
+            cached,
+            cached_hold,
+            shield,
+            arm,
+            permit,
+            tag if permit else -1,
+            fire,
+        )
+        if not phases or phases[-1][1:] != state:
+            phases.append((n, *state))
+        t.history[-1] += (
+            f" write/uc/cached/hold/shield/arm/permit/tag/fire={state} packet={top} ready={ready}"
+        )
+
+    loop.extra = observe
+    # Include all setup and fetch service in the bound. No retry restarts it.
+    while not loop.winner:
+        await t.tick(t.start + 32768, "private SC retirement")
+    win = loop.winner
+    while not loop.exited:
+        await t.tick(win.cycle + 1024, "private loop exit")
+    for _ in range(32):
+        await t.tick(win.cycle + 4096, "private write tail")
+    dut._log.info(
+        "private addr=%#x initial=%064x cache=%s size=%d form=%s order=%s pressure=%s "
+        "AR/R/B=%s align=%d start=%d image=%s read(live,parked)=%s "
+        "write/uc/cached/hold/shield/arm/permit/tag/fire=%s precommit=%s B=%s SQ(tag,ready)=%s "
+        "winner=%s recovery=%s held=%s effects=%s masks=%s pre-edge=%s",
+        addr,
+        sector(addr, size, 8),
+        NORMAL_CACHE,
+        size,
+        form,
+        order,
+        pressure,
+        delays,
+        align,
+        t.start,
+        [hex(i) for i in loop.image],
+        launches,
+        phases,
+        firing,
+        replies,
+        completions,
+        win,
+        t.recovery,
+        held,
+        s.effects,
+        s.write_masks,
+        list(t.events),
+    )
+    assert launches and all(lr.value == 8 for lr in loop.loads)
+    assert [(a, value) for _, a, value in s.effects] == [
+        (addr + offset, 1) for offset in stores
+    ] + [(addr, 9)]
+    assert s.write_masks[-1] == (1 << (1 << size)) - 1
+    assert word(s, addr, 32) == sector(addr, size, 9)
+    assert len(replies) == len(firing) == 1 and firing[0][1] == win.tag
+    assert firing[0][0] < s.effects[-1][0] < replies[0][0] < win.cycle
+    accepted = [n for n, tag, ready in completions if ready and tag == win.tag]
+    assert len(accepted) == 1 and replies[0][0] < accepted[0] < win.cycle
+    assert not pressure or busy
+    recovered = False
+    if loop.forward:
+        visits = [c.cycle for c in t.commits if c.pc == loop.forward]
+        assert len(visits) >= 2
+        recovered = any(
+            visits[0] < n <= visits[1] and pc == loop.forward and n < firing[0][0]
+            for n, pc in t.recovery
+        )
+        assert any(c.pc == loop.forward + 4 and c.cycle < visits[1] for c in t.commits)
+        assert not any(
+            c.pc == loop.forward + 4 and c.cycle >= visits[1] for c in t.commits
+        )
+    return held, recovered
+
+
+async def _private_progress(dut: Any) -> None:
+    """Cover both X3 private ranges, varying AR, R and B independently."""
+    from itertools import product
+    from cocotb_tests.integration.lrsc_progress import FORMS, ORDERS
+
+    for addr in (0x10000, 0x30000):
+        held = False
+        # Offset the independent setup read to put its reply on the same
+        # cycle as the older cold DDR response.
+        for align in range(11, 16):
+            overlap, _ = await _private_trial(
+                dut, addr, 2, "short", ORDERS[0], True, (0, 0, 0), align
+            )
+            held |= overlap
+        assert held
+        for size in (2, 3):
+            recovery = False
+            for i, (ar, read, b) in enumerate(product(DELAYS, repeat=3)):
+                for pressure in (True, False):
+                    _, recovered = await _private_trial(
+                        dut,
+                        addr,
+                        size,
+                        FORMS[i % 4],
+                        ORDERS[(i + i // 3) % 3],
+                        pressure,
+                        (ar, read, b),
+                    )
+                    recovery |= pressure and recovered
+            assert recovery, (addr, size)
+
+
+@cocotb.test(skip=NORMAL_CACHE)
+async def lrsc_private_bram_retry(dut: Any) -> None:
+    """Check private LR/SC through the strict Normal adapter."""
+    await _private_progress(dut)
