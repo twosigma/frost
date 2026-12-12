@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run actual instructions against only cpu_top's documented external ports."""
+"""Drive cpu_top's external ports and check memory effects and retirement."""
 
 from typing import Any
 
@@ -23,6 +23,16 @@ from collections.abc import Callable
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.integration.memory_order import (
+    DELAYS,
+    NOP,
+    SPIN,
+    Trace,
+    put,
+    signals,
+    word,
+)
 
 
 NORMAL_CACHE = os.environ.get("FROST_TEST_NORMAL_CACHE") == "1"
@@ -74,9 +84,17 @@ class System:
         self.effects: list[tuple[int, int, int]] = []
         self.error_reads: set[int] = set()
         self.error_writes: set[int] = set()
+        # Directed schedules count extra stalls from the first valid AR and
+        # response latency from acceptance. Keep the original defaults otherwise.
+        self.ar_stalls: int | None = None
+        self.ar_waited = 0
+        self.read_latency: Callable[[int], int] | None = None
+        self.write_latency = 43
+        self.write_masks: list[int] = []
         self.pops = 0
         self.held: dict[str, tuple[int, ...]] = {}
         self.allow_fatal = False
+        self.device_registers: set[int] = set()
         self.device_base = 0x40000000
 
     def program(self, instructions: list[int], addr: int | None = None) -> None:
@@ -142,6 +160,8 @@ class System:
             getattr(d, f"i_axi_{name}ready").value = int(
                 not reset and self.cycle % period == 0
             )
+        if self.ar_stalls is not None:
+            d.i_axi_arready.value = int(not reset and self.ar_waited == self.ar_stalls)
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]
             if due:
@@ -192,6 +212,10 @@ class System:
             payload = tuple(
                 int(getattr(d, f"o_axi_{channel}{f}").value) for f in fields
             )
+            if channel == "ar" and self.ar_stalls is not None:
+                self.ar_waited = (
+                    self.ar_waited + 1 if valid and not ready and not reset else 0
+                )
             if not reset and channel in self.held:
                 assert valid and payload == self.held[channel], channel
             if valid and not ready:
@@ -212,7 +236,10 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = 2 if addr in self.error_reads else 0
-                self.reads.append((self.cycle + 9 + ident % 11, ident, value, status))
+                latency = (
+                    self.read_latency(addr) if self.read_latency else 9 + ident % 11
+                )
+                self.reads.append((self.cycle + latency, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0
@@ -230,12 +257,13 @@ class System:
                 assert strb == expected, (hex(addr), strb, expected)
             scalar = (value >> (8 * (addr & 63))) & ((1 << (8 << size)) - 1)
             self.effects.append((self.cycle, addr, scalar))
+            self.write_masks.append(strb)
             status = 2 if addr in self.error_writes else 0
-            if status == 0 and cache != 0:
+            if status == 0 and (cache != 0 or addr in self.device_registers):
                 for n in range(64):
                     if (strb >> n) & 1:
                         self.memory[(addr & ~63) + n] = (value >> (8 * n)) & 255
-            self.replies.append((self.cycle + 43, ident, status, addr))
+            self.replies.append((self.cycle + self.write_latency, ident, status, addr))
         if self.r and int(d.o_axi_rready.value):
             self.r = None
         if self.b and int(d.o_axi_bready.value):
@@ -742,3 +770,189 @@ async def uncached_byte_lanes_and_retained_memory_after_reset(dut: Any) -> None:
                 assert observed_counts[access] == count, access
         if NORMAL_CACHE:
             assert observed_counts[("read", 0x5100, 3, 14)] >= 1
+
+
+class _FenceInversionError(Exception):
+    """Only a forbidden pair of completed observations may satisfy an expected failure."""
+
+
+async def _strict_order(
+    dut: Any, kind: str, name: str, fence: int, selected: bool = True
+) -> None:
+    """Order the independent peer immediately after the designated rising edges."""
+    pointer, data = 0x81000000, 0x20100
+    flag = 0x40000030 if kind in ("input", "output") else 0x20000
+    writing = kind in ("store", "output")
+    inversions: list[str] = []
+    for delay in DELAYS:
+        for offset in (0, 8, 32, 96):
+            s = System(dut, boot=0x82000000)
+            put(s, pointer, flag)
+            put(s, data, 0)
+            put(s, flag, 0)
+            if kind == "output":
+                s.device_registers.add(flag)
+            # Keep all four measured instructions within one DDR fetch line.
+            pc = s.boot + 0x80
+            setup = [
+                0x081005B7,
+                0x00459593,  # a1 = P
+                0x00020637,
+                addi(12, 12, 256),  # a2 = D
+                (flag & ~4095) | (13 << 7) | 0x37,
+                addi(13, 13, flag & 4095),
+                addi(14, 0, 1),
+            ]
+            if name == "i,i":
+                # No PMP on this core. Run S-mode Bare with menvcfg.FIOM set.
+                setup += [
+                    csr(0, 14, 0x30A, 2),
+                    0x00B71113,
+                    csr(0, 2, 0x300),
+                    0x197,
+                    addi(3, 3, pc - s.boot - 4 * (len(setup) + 3)),
+                    csr(0, 3, 0x341),
+                    0x30200073,
+                ]
+            else:
+                setup += [_jal_x0(pc - s.boot - 4 * len(setup))]
+            s.program(setup)
+            older = store(14, 13, 0, 3) if writing else load(5, 10, 0, 3)
+            s.program([load(10, 11, 0, 3), older, fence, load(6, 12, 0, 3), SPIN], pc)
+            await s.reset()
+            t = Trace(s, delay)
+            # R for P is due just after both peer operations. Other IDs
+            # keep their own deadlines, even while this one is parked.
+            s.read_latency = lambda addr: offset + 2 if addr == pointer else 1 + delay
+            ready: int | None = None
+            store_ready = False
+            snapshots: list[tuple[int, int, int, int, int]] = []
+
+            def observe() -> None:
+                nonlocal ready, store_ready
+                lq = t.lq
+                if (
+                    int(lq.lq_addr_update_we.value)
+                    and int(t.wrapper.lq_effective_addr.value) == data
+                ):
+                    ready = s.cycle
+                if writing:
+                    valid, addr_ok, data_ok = signals(
+                        t.sq, "sq_valid sq_addr_valid sq_data_valid"
+                    )
+                    store_ready |= bool(valid & addr_ok & data_ok) and not any(
+                        c.pc == pc for c in t.commits
+                    )
+                else:
+                    assert not int(t.sq.sq_valid.value)
+                if int(lq.fast_resp_now.value):
+                    addr, tag, val, drop = signals(
+                        lq,
+                        "fast_addr fast_rob_tag i_mem_read_data drop_mem_response_now",
+                    )
+                    snapshots.append((s.cycle, addr, tag, val, drop))
+                if int(dut.o_axi_arvalid.value) and int(dut.i_axi_arready.value):
+                    addr, ident, size = signals(
+                        dut, "o_axi_araddr o_axi_arid o_axi_arsize"
+                    )
+                    if addr in (flag, data):
+                        assert (ident, size) == (32, 3)
+                    if addr == pointer:
+                        assert ident < 32
+
+            t.monitor = observe
+            while pointer not in t.pending.values():
+                await t.tick(t.start + 65536, "pointer AR")
+            ar = s.cycle
+            if name == "i,i":
+                assert int(t.cpu.csr_priv.value) == 1 and int(
+                    t.cpu.csr_file_inst.menvcfg_fiom.value
+                )
+            for _ in range(offset):
+                await t.tick(ar + offset + 64, "peer start")
+            assert pointer in t.pending.values()
+            put(s, data, 1)
+            t.log("peer D=1")
+            await t.tick(ar + offset + 64, "peer flag")
+            assert pointer in t.pending.values(), t.dump("missed peer window")
+            peer = None
+            if writing:
+                peer = word(s, flag)
+                t.log(f"peer X={peer}")
+            else:
+                put(s, flag, 1)
+                t.log("peer F=1")
+            release = s.cycle
+            while not any(c.pc == pc + 12 for c in t.commits) or (
+                writing and not s.completed_writes
+            ):
+                await t.tick(release + 4096, "retire and drain")
+            sequence = [c for c in t.commits if pc <= c.pc <= pc + 12]
+            assert [c.pc for c in sequence] == [pc + i * 4 for i in range(4)]
+            assert sequence[0].value == flag and sequence[3].rd == 6
+            if writing:
+                assert [(a, v) for _, a, v in s.effects] == [
+                    (flag, 1)
+                ] and s.completed_writes[0][1] == flag
+                # The Device register latches its bus value on the AW/W pair.
+                assert word(s, flag) == 1 and peer in (0, 1) and store_ready
+            else:
+                assert sequence[1].rd == 5 and sequence[1].value == 1
+            old = sequence[3].value == 0 and (not writing or peer == 0)
+            assert sequence[3].value in (0, 1)
+            assert any(addr == data and not drop for _, addr, _, _, drop in snapshots)
+            assert ready is not None and ready < sequence[0].cycle, t.dump(
+                "D ready too late"
+            )
+            label = f"{kind} {name} delay={delay} offset={offset}"
+            dut._log.info(
+                "%s F/X=%#x D=%#x initially 0 P=%#x AR=%d D_ready=%s fast(cycle,addr,tag,value,drop)=%s inversion=%s %s",
+                label,
+                flag,
+                data,
+                pointer,
+                ar,
+                ready,
+                snapshots,
+                old,
+                list(t.events),
+            )
+            if selected and old:
+                inversions.append(label)
+    if inversions:
+        raise _FenceInversionError(
+            f"{len(inversions)} forbidden retirements, first {inversions[0]}"
+        )
+
+
+# A strict Normal load can retire its old response across a selected read fence.
+@cocotb.test(skip=NORMAL_CACHE, expect_error=_FenceInversionError)
+@cocotb.parametrize(name=["r,r", "tso", "i,i"])
+async def fence3_strict_normal_mp(dut: Any, name: str) -> None:
+    """Observe a peer publishing Normal data then a Normal flag."""
+    fences = {"r,r": 0x0220000F, "tso": 0x8330000F, "i,i": 0x0880000F}
+    await _strict_order(dut, "load", name, fences[name])
+
+
+# The younger Normal read can retain stale data across a Device input fence.
+@cocotb.test(skip=NORMAL_CACHE, expect_error=_FenceInversionError)
+async def fence3_strict_normal_input(dut: Any) -> None:
+    """Read a Device flag that follows publication of Normal data."""
+    await _strict_order(dut, "input", "i,r", 0x0820000F)
+
+
+# The younger Normal read can retire before the peer observes the older store.
+@cocotb.test(skip=NORMAL_CACHE, expect_error=_FenceInversionError)
+@cocotb.parametrize(kind=["store", "output"])
+async def fence3_strict_normal_sb(dut: Any, kind: str) -> None:
+    """Order a ready Normal or Device store against the peer's data write."""
+    name, mask = ("w,r", 0x0120000F) if kind == "store" else ("o,r", 0x0420000F)
+    await _strict_order(dut, kind, name, mask)
+
+
+@cocotb.test(skip=NORMAL_CACHE)
+async def strict_normal_unordered_controls(dut: Any) -> None:
+    """Allow either observation with an empty predecessor mask or NOP."""
+    for kind in ("load", "input", "store", "output"):
+        await _strict_order(dut, kind, "0,r", 0x0020000F, False)
+        await _strict_order(dut, kind, "nop", NOP, False)
