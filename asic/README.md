@@ -5,7 +5,9 @@ This directory runs FROST through
 (ORFS) on its Nangate45 platform: the FreePDK45 process with the Nangate
 Open Cell Library. Yosys synthesizes `platform_top`; OpenROAD floorplans,
 places, builds the clock trees, and routes it; KLayout writes the GDS.
-OpenSTA reports timing after each stage. FreePDK45 is not a manufacturable
+The summary reports setup and hold at initial floorplan, global and detailed
+placement, clock tree synthesis (CTS), global routing and extraction.
+FreePDK45 is not a manufacturable
 process, so the flow shows that the RTL maps onto standard cells and SRAM
 macros and estimates its area and timing. It does not replace a foundry flow.
 
@@ -48,17 +50,20 @@ The script needs Docker and the `frost` image (see the
 `--frost-image`, or `FROST_DOCKER_IMAGE`, names another frost image. Both
 images run as the invoking user, with the checkout mounted at `/workspace`,
 and everything the flow writes goes under `asic/build`, which git ignores.
-`summary` reports the elapsed time and peak memory of each stage; the peak
-counts RAM, not swap.
+For a completed run, `summary` adds the elapsed seconds in the ORFS step
+logs and takes the largest individual process peak RSS. Preparation, other
+container processes and swap can make these figures differ from the
+wrapper's wall time and the container's total memory use.
 
 `--memory-limit` sets the RAM that the ORFS container may hold, in GiB or
 as a percentage of the host's RAM, at least 6 MiB, Docker's smallest. Past
 it, the container can use swap already enabled on the host. Docker's
 `--memory-swap=-1` permits that swap; it does not create any. Without host
-swap, the RAM limit is a hard ceiling. When the RAM limit and available
-swap are exhausted, the kernel stops the flow, and `run` reports that the
-flow ran out of memory. The container's processes have the highest
-out-of-memory score, so that when the host runs out of memory, the kernel's
+swap, the RAM limit is a hard ceiling. If the kernel kills a worker,
+`run` asks Docker whether the container ran out of memory. This diagnosis
+is best effort. A failed command still fails the flow. The container's
+processes have the highest out-of-memory score, so that when the host
+runs out of memory, the kernel's
 choice of a process to stop favors them over every process with a lower
 score. While the flow runs, `run` logs a line every minute with the RAM and
 swap in use, the container's share and limit, and the share of the last
@@ -86,26 +91,43 @@ docker ps --all --quiet --filter label=org.frost.asic-flow | xargs --no-run-if-e
    does, and writes the source list from [`hw/rtl/frost.f`](../hw/rtl/frost.f)
    and header directories to `asic/build/sources.mk`. The SRAM macros have
    no initial contents, and the synthesis view reads no memory images.
-2. In the ORFS image, ORFS's Makefile runs the flow with
-   [`config.mk`](config.mk). Make reruns only the stages whose input files
-   changed since the last run. It does not track `config.mk`, so delete
-   `asic/build` after changing the configuration, or rerun the affected
-   stages with `--from`. Nor does it track the clock periods, so `run`
-   refuses to continue a build made with another core clock period or CPU
-   clock configuration. `--from` keeps the build's periods and refuses
-   `--clock-period` and `--cpu-clock-period`, which take effect at synthesis.
-3. `make elapsed` and the flow's metrics become `asic/build/summary.md`.
+2. The pinned ORFS image runs the flow with [`config.mk`](config.mk).
+   Each stage gets a completion marker only after all its Make goals
+   succeed. The wrapper also checks the stage database and constraints.
+   Finishing requires the final DEF, Verilog, SPEF, GDS and per-clock report.
+3. The wrapper combines the verified stages' metrics and the outcome of
+   the run in `asic/build/summary.md`. It collects `make elapsed` separately
+   and includes the table on success. A failed run leaves its step logs
+   for diagnosis. Save them before retrying.
 
-The stages follow ORFS's make targets: `grt` is global routing and `route`
-is detailed routing. `--from` skips the first step and reruns every stage
-from the one it names, whatever the files' timestamps, from the results of
-the stage before it.
+Stages run in order from `synth` through `floorplan`, `place`, `cts`, `grt`
+(global routing), `route` (detailed routing) and `finish`. A normal run
+reuses consecutive successful stages whose inputs still match. Changes
+to RTL, headers, file lists, generated inputs, SRAM views, synthesis hooks,
+constraints or `config.mk` restart synthesis. Placement and power hook
+changes restart floorplanning. Editing the final report hook reruns
+finishing. Rerunning a stage invalidates its old outputs and those of
+later stages. Specifying an earlier `--target` also discards checkpoints
+after that target, even if the requested stages are already current.
+
+`--from` skips preparation and forces every stage from the named one
+through the target. Its prerequisites must still be current. Use an
+ordinary `run` if an earlier input changed or an earlier stage failed.
+The wrapper records the clock configuration before canonicalization and
+checks it against generated constraints. A new clock period, a change
+between single and split clocks, or an older build missing the input
+record requires an empty build directory. Move the old directory aside
+to keep it. A resume uses the saved periods and rejects both clock options.
+`paths` requires a current completed stage. `summary` uses the saved
+dimensions for a build even when the checkout's LEFs have changed.
 
 | Output in `asic/build` | Contents |
 | --- | --- |
-| `summary.md` | Core clock period, cell and macro counts and areas, worst slack for each clock, elapsed time and peak memory for each step, the SRAM macros, and the mocked memories |
+| `build.json`, `.frost-complete-*` | Clock periods, input fingerprints, macro sizes, target, flow status and stage completion records |
+| `summary.md` | Run status and periods, synthesis and final metrics, stage and final per-clock timing, detailed router marker count, step times and process peaks, SRAMs and mocked memories |
+| `elapsed.txt` | The output of `make elapsed` for a successful run |
 | `paths_<stage>.md` | The setup report of `paths` for one stage |
-| `orfs.log` | Output of both containers |
+| `orfs.log` | Preparation and flow output, reset on a normal run and appended on resume |
 | `logs/nangate45/frost/base/` | A log and a metrics file for each step |
 | `reports/nangate45/frost/base/` | Timing, DRC, and congestion reports, including `6_clock_slack.rpt` and the path tables of `paths` |
 | `results/nangate45/frost/base/` | The netlists and OpenROAD databases of each stage, `6_final.gds`, and `6_final.spef` |
@@ -531,10 +553,10 @@ has its own row for the paths that it captures: those to the output ports
 and to that register. The `paths` report's other tables count a copy's
 paths as its clock's. The asynchronous levels (`i_power_on_rst`,
 `i_jtag_trst_n`, the NIC's
-clock-presence and PHY status inputs) are not timed. A missed target does
-not stop the flow: ORFS's repair steps after synthesis work toward it, and
-synthesis maps the same netlist for any target
-([Finding the fmax](#finding-the-fmax)).
+clock-presence and PHY status inputs) are not timed. Successful execution
+can coexist with negative setup or hold margins, outstanding detailed
+router markers or unavailable metrics. Check the reports separately.
+The router count excludes standalone layout DRC and antenna checks.
 
 The data memory's macros clock their program-loading port with `i_clk_div4`
 and their core port with `i_clk`, and the instruction memory's macros their
@@ -544,10 +566,10 @@ write port and their read port, as the X3's block RAMs do.
 
 ### Periodic full-flow runs
 
-CI runs the flow through floorplanning ([CI](#ci)); the full flow to GDS
-runs periodically on `main` with
+CI stops at floorplanning ([CI](#ci)). The following historical snapshot
+used
 `./asic/orfs.py run --num-cores 8 --memory-limit 48 --target finish`
-using the pinned `openroad/orfs:26Q3-705-gecb3cfdeb` image (`256 KiB` L2,
+with the pinned `openroad/orfs:26Q3-705-gecb3cfdeb` image (`256 KiB` L2,
 `3.103 ns` default core clock period, `PLACE_DENSITY_LB_ADDON=0.10`, and
 `5.13 by 8.105 mm` die).
 

@@ -795,6 +795,20 @@ if args[0] == "run":
     cidfile = option("--cidfile")
     if cidfile and "no-id" not in behavior:
         pathlib.Path(cidfile).write_text(f"id-{name}\n")
+    if role == "FLOW" and behavior[-1] == "0" and "missing" not in behavior:
+        build = state.parent / "build"
+        results = build / "results/nangate45/frost/base"
+        for stage, stem in [("grt", "5_1_grt"), ("route", "5_route"), ("finish", "6_final")]:
+            if f"frost-complete-{stage}" in args:
+                (build / f".frost-complete-{stage}").touch()
+                (results / f"{stem}.odb").write_text("db")
+                (results / f"{stem}.sdc").write_bytes((results / "1_synth.sdc").read_bytes())
+        if "frost-complete-finish" in args:
+            for ext in ("def", "v", "gds", "spef"):
+                (results / f"6_final.{ext}").write_text("result")
+            reports = build / "reports/nangate45/frost/base"
+            reports.mkdir(parents=True, exist_ok=True)
+            (reports / "6_clock_slack.rpt").write_text("Clock Period/ns Setup/ns Hold/ns\ncore_clk 3.103 -1 -2\n")
     print("created", flush=True)
     if "sleep" in behavior:
         time.sleep(600)
@@ -1121,16 +1135,27 @@ def test_run_turns_sigterm_into_an_exception_before_preparing(
 
 def test_make_goals_resume_with_unconditional_stage_targets() -> None:
     """A resumed run reruns each stage from --from through --target."""
-    assert orfs.make_goals(None, "grt") == ["grt"]
-    assert orfs.make_goals("place", "grt") == ["do-place", "do-cts", "do-grt"]
+    assert orfs.make_goals(None, "grt") == [
+        goal for stage in orfs.STAGES[:5] for goal in (stage, f"frost-complete-{stage}")
+    ]
+    assert orfs.make_goals("place", "grt") == [
+        "do-place",
+        "frost-complete-place",
+        "do-cts",
+        "frost-complete-cts",
+        "do-grt",
+        "frost-complete-grt",
+    ]
     # Detailed routing resumes from the global routing database.
     assert orfs.make_goals("route", "finish") == [
         "do-5_2_route",
         "do-5_3_fillcell",
         "do-5_route",
         "do-5_route.sdc",
+        "frost-complete-route",
         "do-finish",
         "do-gds",
+        "frost-complete-finish",
     ]
     with pytest.raises(ValueError, match="comes after"):
         orfs.make_goals("route", "cts")
@@ -1148,15 +1173,39 @@ def test_clock_period_reaches_make_only_when_given() -> None:
     assert orfs.format_period(3.0) == "3"
 
 
-def _write_synthesized_build(build: Path, core_period: str) -> None:
-    """Leave a build whose synthesis wrote its constraints with core_period."""
+def _write_synthesized_build(
+    build: Path, core_period: str, *, cpu: float | None = None, target: str = "cts"
+) -> None:
+    """Leave a successful build through target, ready for a checked resume."""
     results = build / orfs.FLOW_SUBDIRECTORY.format(kind="results")
-    results.mkdir(parents=True)
-    (results / "1_synth.sdc").write_text(
+    results.mkdir(parents=True, exist_ok=True)
+    constraints = (
         "current_design platform_top\n"
         f"create_clock -name core_clk -period {core_period} [get_ports {{i_clk}}]\n"
     )
+    if cpu is not None:
+        constraints += (
+            f"create_clock -name cpu_clk -period {cpu} [get_ports {{i_cpu_clk}}]\n"
+        )
+    for stage in orfs.STAGES[: orfs.STAGES.index(target) + 1]:
+        base = results / orfs.STAGE_DATABASES[stage]
+        base.with_suffix(".odb").write_text("database")
+        base.with_suffix(".sdc").write_text(constraints)
+        (build / f".frost-complete-{stage}").touch()
+    if target == "finish":
+        reports = build / orfs.FLOW_SUBDIRECTORY.format(kind="reports")
+        reports.mkdir(parents=True, exist_ok=True)
+        (reports / orfs.CLOCK_REPORT).write_text(
+            "Clock Period/ns Setup/ns Hold/ns\ncore_clk 3.103 -1 -2\n"
+        )
+        for extension in ("def", "v", "gds", "spef"):
+            (results / f"6_final.{extension}").write_text("result")
     (build / "sources.mk").write_text("export VERILOG_FILES =\n")
+    (build / "src").mkdir(exist_ok=True)
+    (build / "src/nic.v").write_text("nic")
+    orfs.Build(
+        float(core_period), cpu, orfs.input_fingerprints(build), target, 0, {}
+    ).save(build)
 
 
 def test_run_refuses_a_build_with_another_clock_period(
@@ -1198,6 +1247,15 @@ def test_cpu_clock_build_configuration_and_resume(
         constraints.read_text()
         + "create_clock -name cpu_clk -period 1.3000 [get_ports {i_cpu_clk}]\n"
     )
+    assert orfs.main(["run"]) == 2
+    assert "CPU clock configuration differs" in capsys.readouterr().err
+    # A mismatch between the saved request and generated SDC also stops a resume.
+    assert orfs.main(["run", "--from", "cts"]) == 2
+    assert "CPU clock configuration differs" in capsys.readouterr().err
+    constraints.write_text(constraints.read_text().replace("{i_cpu_clk}", "i_cpu_clk"))
+    assert orfs.main(["run", "--from", "cts"]) == 2
+    assert "CPU clock configuration differs" in capsys.readouterr().err
+    _write_synthesized_build(tmp_path, "3.1030", cpu=1.3)
     assert orfs.main(["run"]) == 2
     assert "CPU clock configuration differs" in capsys.readouterr().err
     assert orfs.main(["run", "--cpu-clock-period", "7"]) == 2
@@ -2011,7 +2069,7 @@ def test_sram_macros_come_from_the_synthesis_statistics(tmp_path: Path) -> None:
 
 
 def test_macro_size_reads_the_lef() -> None:
-    """The summary takes each macro's size from its committed LEF."""
+    """A run takes each macro's size from its committed LEF."""
     assert orfs.macro_size("sram_1w1r_4096x64_m8") == (751.9, 845.13)
     assert orfs.macro_size("sram_missing") is None
 
@@ -2099,15 +2157,14 @@ def test_summary_reports_a_partial_build(tmp_path: Path) -> None:
         )
     )
 
+    _write_synthesized_build(tmp_path, "1.6000", target="synth")
     summary = orfs.summary_markdown(tmp_path, "Total 42 1024")
 
     assert "| Standard cells | 1,234,567 | - |" in summary
     assert "| Standard-cell area (um^2) | 2,345,679 | - |" in summary
     assert "The final report has not run." in summary
     assert "Total 42 1024" in summary
-    assert "Core clock period" not in summary
-
-    _write_synthesized_build(tmp_path, "1.6000")
+    assert "Verified through **synth**" in summary
     assert "Core clock period: 1.6 ns." in orfs.summary_markdown(tmp_path, "")
 
     # A resumed build has only the stage databases it was given.
@@ -2431,3 +2488,227 @@ def test_path_notes_name_the_sram_macros() -> None:
         orfs._path_note(_path(0.1, "u_macro_q$_DFF_P_", "a$_DFF_P_"), set(), set())
         == ""
     )
+
+
+@pytest.mark.parametrize("failed_step", ["report", "merge"])
+def test_failed_finish_never_supplies_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_step: str
+) -> None:
+    """Run real Make with late failures, then retry without --from."""
+    _write_synthesized_build(tmp_path, "3.103", target="route")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    results = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+    reports = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="reports")
+    logs.mkdir(parents=True)
+    reports.mkdir(parents=True)
+    # Mimic flow.sh's exit trap and def2stream writing before returning
+    # errors. The second invocation must have removed both failed targets.
+    makefile = tmp_path / "Makefile"
+    makefile.write_text(
+        f"DESIGN_CONFIG = {ASIC_DIRECTORY}/config.mk\n"
+        f"WORK_HOME = {tmp_path}\n"
+        "include $(DESIGN_CONFIG)\n"
+        "do-finish:\n"
+        f"\ttest ! -e {logs}/6_report.log && test ! -e {results}/6_1_merged.gds\n"
+        f"\techo report >> {logs}/6_report.log\n"
+        f"\tcp {results}/5_route.sdc {results}/6_final.sdc\n"
+        f"\tcd {results} && for ext in odb def v spef; do echo data > 6_final.$$ext; done\n"
+        "\ttest '$(FAIL)' != report\n"
+        f"\techo 'Clock Period/ns Setup/ns Hold/ns' > {reports}/{orfs.CLOCK_REPORT}\n"
+        f"\techo 'core_clk 3.103 -1 -2' >> {reports}/{orfs.CLOCK_REPORT}\n"
+        "do-gds:\n"
+        f"\techo merge > {results}/6_1_merged.gds\n"
+        "\ttest '$(FAIL)' != merge\n"
+        f"\tcp {results}/6_1_merged.gds {results}/6_final.gds\n"
+    )
+    failures = iter([failed_step, "none"])
+
+    def make(command: list[str], *args: object, **kwargs: object) -> int:
+        goals = command[command.index("do-finish") :]
+        return subprocess.run(
+            ["make", "-f", str(makefile), f"FAIL={next(failures)}", *goals], check=False
+        ).returncode
+
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
+    monkeypatch.setattr(orfs, "prepare_in_frost_image", lambda *args: 0)
+    monkeypatch.setattr(orfs, "run_logged", make)
+    monkeypatch.setattr(orfs, "remove_container", lambda name: None)
+    monkeypatch.setattr(orfs, "stopped_for_memory", lambda name: False)
+    monkeypatch.setattr(orfs, "summarize", lambda **kwargs: 0)
+    assert orfs.main(["run"]) != 0
+    assert (logs / "6_report.log").exists()
+    assert (results / "6_1_merged.gds").exists() == (failed_step == "merge")
+    assert not (tmp_path / ".frost-complete-finish").exists()
+    assert orfs.main(["run"]) == 0
+    assert orfs.missing_output(tmp_path, "finish") is None
+    clock_report = reports / orfs.CLOCK_REPORT
+    for row in ("", "core_clk 3.103 -1 -", "core_clk 1.6 -1 -2"):
+        clock_report.write_text(f"Clock Period/ns Setup/ns Hold/ns\n{row}\n")
+        assert orfs.missing_output(tmp_path, "finish") == clock_report
+
+
+def test_preparation_failure_does_not_resurrect_old_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure before Make replaces the old outcome, including on reread."""
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
+    monkeypatch.setattr(orfs, "prepare_in_frost_image", lambda *args: 8)
+    assert orfs.main(["run", "--target", "place"]) == 8
+    text = orfs.summary_markdown(tmp_path, "old elapsed")
+    assert "Flow to **place** failed (status 8)" in text
+    assert "Verified through **none**" in text and "old elapsed" not in text
+    assert orfs.main(["paths", "--stage", "final"]) != 0
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess([], 0, "old elapsed", ""),
+    )
+    assert orfs.main(["summary"]) == 0
+    assert not (tmp_path / "elapsed.txt").exists()
+
+
+def test_saved_summary_uses_build_time_lefs(tmp_path: Path) -> None:
+    """A macro removed from the checkout still has its original footprint."""
+    _write_synthesized_build(tmp_path, "3.103", target="synth")
+    record = orfs.Build.read(tmp_path)
+    assert record
+    record.sizes["sram_old"] = (12.5, 10.0)
+    record.save(tmp_path)
+    reports = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="reports")
+    reports.mkdir(parents=True)
+    (reports / "synth_stat.txt").write_text(
+        "=== design hierarchy ===\n  4 500 4 500 sram_old\n"
+    )
+    assert "| `sram_old` | 4 | 12.5 x 10 | 500 |" in orfs.summary_markdown(tmp_path, "")
+
+
+def test_zero_exit_still_requires_completed_outputs(
+    fake_docker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exit status alone cannot certify a truncated flow."""
+    monkeypatch.setenv("FAKE_DOCKER_FLOW", "missing exit 0")
+    assert orfs.main(["run", "--from", "grt"]) == 1
+    assert "failed (status 1)" in (orfs.BUILD_DIRECTORY / "summary.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("relative", "completed"),
+    [
+        ("hw/rtl/lib/cache/coherence_l2_index.svh", 0),
+        ("asic/canonicalize.tcl", 0),
+        ("asic/config.mk", 0),
+        ("asic/sram_power.tcl", 1),
+        ("asic/check_power_grid.tcl", 1),
+        ("asic/clock_slack.tcl", 6),
+    ],
+)
+def test_resume_detects_input_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str, completed: int
+) -> None:
+    """A content-only edit invalidates that stage and every one after it."""
+    root = tmp_path / "repo"
+    build = tmp_path / "build"
+    for filename in (
+        relative,
+        "asic/canonicalize.tcl",
+        "asic/config.mk",
+        "asic/constraint.sdc",
+        "asic/macro_placement.tcl",
+        "asic/sram_power.tcl",
+        "asic/check_power_grid.tcl",
+        "asic/clock_slack.tcl",
+        "tests/test_run_yosys.py",
+    ):
+        path = root / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original")
+    monkeypatch.setattr(orfs, "REPOSITORY_ROOT", root)
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", build)
+    _write_synthesized_build(build, "3.103", target="finish")
+    record = orfs.Build.read(build)
+    assert record and record.completed(build, orfs.input_fingerprints(build)) == 7
+    (root / relative).write_text("edited")
+    os.utime(root / relative, (1, 1))
+    assert record.completed(build, orfs.input_fingerprints(build)) == completed
+    if completed < 6:
+        summary = build / "summary.md"
+        summary.write_text("previous run")
+        assert orfs.main(["run", "--from", "finish"]) == 2
+        assert summary.read_text() == "previous run"
+        assert orfs.main(["paths", "--stage", "final"]) != 0
+
+
+@pytest.mark.parametrize("cpu", [None, 2.5])
+def test_partial_synthesis_retains_clock_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cpu: float | None
+) -> None:
+    """Cancel after canonicalization, before the first numeric SDC exists."""
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
+
+    def prepare(image: str, log: Path) -> int:
+        (tmp_path / "sources.mk").touch()
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src/nic.v").touch()
+        return 0
+
+    def interrupt(*args: object, **kwargs: object) -> int:
+        results = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+        results.mkdir(parents=True)
+        (results / "1_1_yosys_canonicalize.rtlil").write_text("checkpoint")
+        (results / "1_2_yosys.sdc").write_text(orfs.SDC_PATH.read_text())
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(orfs, "prepare_in_frost_image", prepare)
+    monkeypatch.setattr(orfs, "run_logged", interrupt)
+    monkeypatch.setattr(orfs, "remove_container", lambda name: None)
+    split = ["--cpu-clock-period", "2.5"]
+    assert orfs.main(["run", *(split if cpu else [])]) == 130
+    monkeypatch.setattr(orfs, "prepare_in_frost_image", pytest.fail)
+    assert orfs.main(["run", *([] if cpu else split)]) == 2
+    assert orfs.main(["run", "--clock-period", "1.6"]) == 2
+    (tmp_path / "build.json").unlink()
+    assert orfs.main(["run"]) == 2
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_truncated_rerun_invalidates_downstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: bool
+) -> None:
+    """An old final database, routing metrics and elapsed logs cannot survive."""
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    (logs / "5_2_route.json").write_text('{"detailedroute__route__drc_errors": 789}')
+    (logs / "6_report.log").write_text("old")
+    (tmp_path / "paths_final.md").touch()
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
+
+    def rerun(*args: object, **kwargs: object) -> int:
+        _write_synthesized_build(
+            tmp_path, "3.103", target="floorplan" if failure else "place"
+        )
+        (logs / "3_5_place_dp.json").write_text(
+            '{"detailedplace__timing__setup__ws": 456}'
+        )
+        return 4 if failure else 0
+
+    monkeypatch.setattr(orfs, "run_logged", rerun)
+    monkeypatch.setattr(orfs, "remove_container", lambda name: None)
+    monkeypatch.setattr(orfs, "stopped_for_memory", lambda name: False)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess([], 0, "time", ""),
+    )
+    assert orfs.main(["run", "--from", "place", "--target", "place"]) == (
+        4 if failure else 0
+    )
+    assert orfs.main(["summary"]) == 0
+    text = (tmp_path / "summary.md").read_text()
+    assert ("failed (status 4)" in text) == failure
+    assert "789" not in text and ("456" in text) != failure
+    assert "The final report has not run." in text
+    assert not (logs / "6_report.log").exists()
+    assert not (tmp_path / "paths_final.md").exists()
+    assert orfs.main(["paths", "--stage", "final"]) != 0

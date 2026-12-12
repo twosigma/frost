@@ -134,3 +134,12 @@ export DETAILED_ROUTE_ARGS = -droute_end_iter 64 -verbose 1 \
 # iterations. ORFS passes these arguments to both global placement steps.
 # asic/orfs.py stops the flow if a placement diverges anyway.
 export GLOBAL_PLACEMENT_ARGS = -max_phi_coef 1.03
+
+# orfs.py orders each of these goals after all the ORFS goals for its
+# stage, including do-gds on a resume. Neither a log nor a GDS proves that
+# its producer exited successfully. Keep the goals strictly sequential.
+.NOTPARALLEL:
+FROST_COMPLETIONS = $(addprefix frost-complete-,synth floorplan place cts grt route finish)
+.PHONY: $(FROST_COMPLETIONS)
+$(FROST_COMPLETIONS):
+	@touch $(WORK_HOME)/.$@
