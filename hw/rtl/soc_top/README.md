@@ -50,7 +50,7 @@ free for the cache fill that the alias may need. A valid DDR line read
 at the buffer output uses DDR's ARREADY even when both local read slots
 are full. The buffer can also hold one stalled local address.
 
-Device requests are registered before address decoding and execution, separating AXI arbitration from peripheral side-effect controls. Completions wait until the memory access or peripheral write/read-consume pulse has executed. Narrow transfers keep their byte enables; the boundary rebuilds the register files' replicated-word write view from AXI's addressed lanes. Device response data is captured before a destructive read consumes UART/FIFO/APLIC state, and holding RVALID does not consume a second item.
+Device requests are registered before address decoding and execution, separating AXI arbitration from peripheral side-effect controls. Completions wait until the memory access or peripheral write/read-consume pulse has executed. The boundary mirrors the addressed word for local registers and preserves byte enables so peripherals can identify the valid lanes. Device response data is captured before a destructive read consumes UART/FIFO/APLIC state, and holding RVALID does not consume a second item.
 
 The NIC, DMA test engine and optional external peripheral window
 (`EXT_AXIL_WINDOW=1`, 16 KiB at `0x4002_4000`-`0x4002_7FFF`) use 64-bit
@@ -68,8 +68,9 @@ requests cross the memory AXI FIFOs before reaching this register path, and
 completions return through the same boundary. The AXI4-Lite channels stay
 within the SoC clock domain.
 
-Each block's `axil_reg_bridge` selects 32-bit write lanes and aligned read
-pairs. Complete eight-byte stores at the NIC's RX_BASE64/TX_BASE64 offsets
+Each block's `axil_reg_bridge` forwards the selected word's write data and
+four byte strobes (`o_wr_strb`). Reads return aligned register pairs.
+Complete eight-byte stores at the NIC's RX_BASE64/TX_BASE64 offsets
 and the engine's SRC64/DST64/STATUS_ADDR64 offsets use a separate 64-bit
 write enable. Partial stores to those dwords have no effect. The NIC's
 software RESET leaves the AXI4-Lite transaction intact. Subsystem reset

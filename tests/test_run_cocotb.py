@@ -3209,8 +3209,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="clint_test",
         nic_mac_clocks=False,
-        description="CLINT aliases share native timer registers and deliver timer "
-        "interrupts",
+        description="CLINT and native timer aliases share byte through doubleword "
+        "stores and deliver timer interrupts",
     ),
     "jal_target_seam": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3910,11 +3910,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rvfi_memory": CocotbRunConfig(
         python_test_module="cocotb_tests.test_rvfi_memory",
         hdl_toplevel_module="frost",
-        app_name="hello_world",
+        app_name="clint_test",
         # The RVFI fixture has no production NIC access guard.
         nic_mac_clocks=True,
         description=(
-            "RVFI platform executes real DDR instructions with prediction and direct64 fills and hits"
+            "RVFI platform checks CLINT aliases with real DDR instructions, "
+            "prediction and direct64 fills and hits"
         ),
         verilator_extra_args=(
             "+define+FROST_RVFI_MEMORY",
@@ -4932,7 +4933,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="trap_unit",
         description=(
             "Trap, standard and counter-overflow interrupts, return arbitration "
-            "and store draining"
+            "and store draining, with expected failures for timer starvation "
+            "and M/S priority when MEIP changes"
         ),
     ),
     "packed_tag_uram_13": CocotbRunConfig(
@@ -6747,14 +6749,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
-        description="SoC register mapping, empty FIFO reads, CPU backpressure and alias recovery after an accepted-transfer reset",
+        description=(
+            "SoC register mapping, empty FIFO reads, CPU backpressure and alias "
+            "recovery after an accepted-transfer reset, plus narrow MMIO stores"
+        ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
     **{
         f"soc_axil_async_{period}": CocotbRunConfig(
             python_test_module="cocotb_tests.axi.test_soc_axil",
             hdl_toplevel_module="soc_top",
-            description="AXI4-Lite registers and accepted alias-transfer reset recovery across the asynchronous CPU memory boundary",
+            description=(
+                "AXI4-Lite registers and accepted alias-transfer reset recovery "
+                "across the asynchronous CPU memory boundary, plus narrow MMIO stores"
+            ),
             verilator_extra_args=(
                 "-GENABLE_CACHED_TIER=1",
                 "-GUSE_BEHAVIORAL_DDR=0",
@@ -7948,7 +7956,7 @@ for _capacity_log2 in (30, 31, 32, 33, 34, 35, 37):
 # Exercise both supported instruction-cache geometries without instruction injection.
 TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
     TEST_REGISTRY["rvfi_memory"],
-    description="RVFI real-memory cached fetch with a 32 KiB four-way L1I",
+    description="RVFI CLINT aliases and cached fetch with a 32 KiB four-way L1I",
     verilator_extra_args=(
         *TEST_REGISTRY["rvfi_memory"].verilator_extra_args,
         "-GL1I_CACHE_BYTES=32768",

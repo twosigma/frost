@@ -15,7 +15,7 @@ copies.
 | `axi_mux.sv` | N AXI4 slave ports onto one AXI4 master port, round-robin per burst, with the port index prefixed to ids |
 | `axi_register_slice.sv` | Five-channel AXI4 two-entry skid register slice isolating VALID, payload and READY outputs |
 | `axil_register_slice.sv` | Five-channel AXI4-Lite two-entry skid register slice isolating VALID, payload and READY outputs |
-| `axil_reg_bridge.sv` | 64-bit AXI4-Lite slave to register-file adapter with 32-bit writes, aligned 64-bit reads and optional full-dword wide writes |
+| `axil_reg_bridge.sv` | 64-bit AXI4-Lite register-file adapter with byte-strobed 32-bit writes (`o_wr_strb`), aligned 64-bit reads and optional full-dword writes |
 | `axi_checker.sv` | Simulation-only protocol monitor for one AXI4 interface |
 | `axil_checker.sv` | Simulation-only protocol monitor for one AXI4-Lite interface |
 | `axi_mux_test_harness.sv` | cocotb top: `axi_mux` with three ports, each named separately |
@@ -231,7 +231,7 @@ in both memory configurations.
 ## AXI4-Lite registers
 
 `axil_reg_bridge` connects a 64-bit AXI4-Lite slave to a register file with
-32-bit writes, separate complete 64-bit writes, and an aligned 64-bit read
+byte-strobed 32-bit writes, separate complete 64-bit writes, and an aligned 64-bit read
 pair. `ADDR_BITS` selects the window offset width. `WIDE_OFFSETS` packs
 `WIDE_COUNT` aligned offsets, least-significant entry first.
 
@@ -243,9 +243,10 @@ the handshakes and register writes can stay live, and the register file and
 the requester take the same reset. A write with every strobe set at a
 listed wide offset asserts `o_wr64_en`. Other writes to those dwords have no
 effect. For other offsets, any upper-half strobe selects the upper word;
-otherwise the lower word is selected. Any set strobe asserts `o_wr_en`, and
-byte enables within the selected word do not mask its data. Reads align the
-offset down to eight bytes and capture `i_rd_pair` once.
+otherwise the lower word is selected. Any set strobe asserts `o_wr_en`.
+`o_wr_strb` carries the selected word's four byte strobes alongside
+`o_wr_data`. Reads align the offset down to eight bytes and capture
+`i_rd_pair` once.
 
 `axil_checker`, instantiated by the bridge, checks held-channel stability,
 responses against accepted requests, and the AXI4-Lite response encoding in

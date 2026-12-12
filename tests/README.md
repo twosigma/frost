@@ -47,6 +47,14 @@ streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
 `EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`.
 
+`soc_axil` and its asynchronous variants check byte and halfword timer
+stores across the CLINT and native aliases, tick and compare timing, and
+narrow stores to the local, memory-error, DMA and NIC registers.
+`trap_unit` keeps two expected failures for interrupt progress with
+alternating MEIP and machine priority over delegated SSIP when MEIP
+falls while MTIP stays high. An unexpected pass or a different error
+fails the run. Remove each `@cocotb.xfail` when its defect is fixed.
+
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
@@ -2554,9 +2562,9 @@ builds the SoC with the simulation-only injection harness, and the image
 provides Sail and the engine. DII disables branch prediction and the cached
 instruction provider; these comparisons check retirement and recovery rather
 than instruction-cache coverage. The separate `rvfi_memory` cocotb entry runs
-`hello_world` from real DDR in the same fixture, with prediction enabled. It
-requires the selected 64-line direct provider, nonzero cached fills and hits,
-and reports provider and L1I geometry.
+the same timer alias and interrupt program as `clint_test` from real DDR in
+the fixture, with prediction enabled. It requires the selected 64-line direct
+provider, nonzero cached fills and hits, and reports provider and L1I geometry.
 `rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
 configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
 They force full VPI visibility to inspect fixture geometry and fetch activity.

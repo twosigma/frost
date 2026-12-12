@@ -710,7 +710,7 @@ module soc_top #(
   logic [31:0] boot_spi_ctrl_word, boot_sys_status_word;
   logic [31:0] boot_spi_rx_byte_word, boot_spi_rx_word_le;
   logic [31:0] boot_sram_addr_word, boot_sram_data_word;
-  // Memory error unit register bus (same shape) and interrupt. The DDR
+  // Memory error register bus and interrupt. The DDR
   // bridge's error pulses come from the cached tier below, or stay low
   // without it.
   logic memerr_wr_en, memerr_wr_hi, memerr_irq;
@@ -719,7 +719,9 @@ module soc_top #(
   logic [1:0] ddr_rd_err_resp, ddr_wr_err_resp;
   logic [DdrAxiIdBits-1:0] ddr_rd_err_id, ddr_wr_err_id;
   assign memerr_wr_hi = |data_memory_byte_write_enable_registered[7:4];
-  assign memerr_wr_en = |data_memory_byte_write_enable_registered && memerr_sel_q;
+  // STATUS and IRQ_EN only implement fields in the selected word's low byte.
+  assign memerr_wr_en = memerr_sel_q && data_memory_byte_write_enable_registered[
+      memerr_wr_hi ? 4 : 0];
   memory_error_unit #(
       .ID_BITS(DdrAxiIdBits)
   ) memory_errors (
@@ -887,14 +889,9 @@ module soc_top #(
   end
   assign interrupts.mtip = mtip_registered;
 
-  // mtimecmp MMIO write pulse: a kernel/handler timer re-arm. Used by the hang
-  // triage as a "timer tick serviced" event tap.
-  logic mtimecmp_write_pulse;
-  assign mtimecmp_write_pulse = |data_memory_byte_write_enable_registered &&
-      ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpHighMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpLo)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpHi)));
+  // Hang triage observes every timer compare write, including narrow re-arms.
+  logic write_hits_mtimecmp, mtimecmp_write_pulse;
+  assign mtimecmp_write_pulse = write_hits_mtimecmp && (|data_memory_byte_write_enable_registered);
   logic [ 5:0] cpu_debug_irq_status;
   logic [31:0] cpu_debug_commit_pc;
   logic [31:0] cpu_debug_commit_2_pc;
@@ -1419,8 +1416,8 @@ module soc_top #(
   // only in state 4, so the state alone selects the payload; the enables
   // still decide whether anything is read or written.
   assign data_memory_address = use_incoming_payload ? local_req_addr : local_lane_addr;
-  // Register files take replicated word writes; AXI permits the
-  // unused lanes to be arbitrary, so reconstruct that view at this boundary.
+  // Mirror the addressed word for the local register ports. The strobes
+  // still identify the valid bytes of that word.
   assign data_memory_write_data = use_incoming_payload ? local_req_wdata[63:0] :
       (local_device && local_size <= 2) ?
       {2{local_addr[2] ? local_wdata[63:32] : local_wdata[31:0]}} : local_wdata;
@@ -3521,7 +3518,7 @@ AxilPorts
   // UART write: the native TX at 0x4000_0000, or the ns16550 THR at
   // 0x4000_1000 when DLAB is clear. Both funnel into the same TX byte stream.
   logic cpu_uart_wr_en_next;
-  assign cpu_uart_wr_en_next = |data_memory_byte_write_enable_registered &&
+  assign cpu_uart_wr_en_next = data_memory_byte_write_enable_registered[0] &&
       ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(UartMmioAddr)) ||
        (data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550ThrRbr) && !ns_lcr[7]));
   always_ff @(posedge i_clk) begin
@@ -3611,6 +3608,8 @@ AxilPorts
 
   // ns16550a register-file writes. DLAB (LCR[7]) routes offsets 0/4 to the
   // baud divisor (DLL/DLM); the THR write itself transmits via o_uart_wr_en.
+  wire [7:0] ns_wr_data = data_memory_address_registered[2] ?
+      data_memory_write_data_registered[39:32] : data_memory_write_data_registered[7:0];
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
       ns_dll <= 8'h01;
@@ -3620,30 +3619,28 @@ AxilPorts
       ns_lcr <= 8'h00;
       ns_mcr <= 8'h00;
       ns_scr <= 8'h00;
-    end else if (|data_memory_byte_write_enable_registered) begin
+    end else if (data_memory_byte_write_enable_registered[
+        data_memory_address_registered[2] ? 4 : 0]) begin
       unique case (data_memory_address_registered)
-        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr):
-        if (ns_lcr[7]) ns_dll <= data_memory_write_data_registered[7:0];
+        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr): if (ns_lcr[7]) ns_dll <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550IerDlm):
-        if (ns_lcr[7]) ns_dlm <= data_memory_write_data_registered[7:0];
-        else ns_ier <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= data_memory_write_data_registered[7:0];
+        if (ns_lcr[7]) ns_dlm <= ns_wr_data;
+        else ns_ier <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= ns_wr_data;
         default: ;
       endcase
     end
   end
 
-  // FIFO writes. FIFO registers are 32-bit-access-max (hw/rtl/README.md,
-  // "Data-tier bus contract"): the addressed word is identical in both lanes
-  // for sub-dword stores (replication).
+  // A FIFO push requires all four byte strobes of the addressed word.
   assign o_fifo0_wr_data = data_memory_write_data_registered[31:0];
-  assign o_fifo0_wr_en   = |data_memory_byte_write_enable_registered &&
+  assign o_fifo0_wr_en   = (&data_memory_byte_write_enable_registered[3:0]) &&
                             data_memory_address_registered == Fifo0PhysAddr;
-  assign o_fifo1_wr_data = data_memory_write_data_registered[31:0];
-  assign o_fifo1_wr_en   = |data_memory_byte_write_enable_registered &&
+  assign o_fifo1_wr_data = data_memory_write_data_registered[63:32];
+  assign o_fifo1_wr_en   = (&data_memory_byte_write_enable_registered[7:4]) &&
                             data_memory_address_registered == Fifo1PhysAddr;
 
   if (ENABLE_1G_ETH != 0) begin : gen_boot_spi
@@ -3709,14 +3706,18 @@ AxilPorts
         end
 
         if (boot_reg_wr) begin
-          unique case (data_memory_address_registered)
+          unique case ({
+            data_memory_address_registered[riscv_pkg::PhysAddrBits-1:2], 2'b00
+          })
             riscv_pkg::PhysAddrBits'(BootSpiCtrlAddr): begin
-              spi_cs_n_q <= data_memory_write_data_registered[0];
-              if (data_memory_write_data_registered[15:8] != 8'd0)
+              if (data_memory_byte_write_enable_registered[0])
+                spi_cs_n_q <= data_memory_write_data_registered[0];
+              if (data_memory_byte_write_enable_registered[1] &&
+                  data_memory_write_data_registered[15:8] != 8'd0)
                 spi_clk_div_q <= data_memory_write_data_registered[15:8];
             end
             riscv_pkg::PhysAddrBits'(BootSpiXferByteAddr): begin
-              if (!spi_busy_q) begin
+              if (!spi_busy_q && data_memory_byte_write_enable_registered[0]) begin
                 spi_tx_shreg_q <= {data_memory_write_data_registered[7:0], 24'hFF_FFFF};
                 spi_bits_rem_q <= 6'd8;
                 spi_clk_cnt_q  <= '0;
@@ -3725,8 +3726,8 @@ AxilPorts
               end
             end
             riscv_pkg::PhysAddrBits'(BootSpiXferWordAddr): begin
-              if (!spi_busy_q) begin
-                spi_tx_shreg_q <= data_memory_write_data_registered[31:0];
+              if (!spi_busy_q && (&data_memory_byte_write_enable_registered[7:4])) begin
+                spi_tx_shreg_q <= data_memory_write_data_registered[63:32];
                 spi_bits_rem_q <= 6'd32;
                 spi_clk_cnt_q  <= '0;
                 spi_sck_q      <= 1'b0;
@@ -3734,11 +3735,16 @@ AxilPorts
               end
             end
             riscv_pkg::PhysAddrBits'(BootSramAddrReg): begin
-              boot_sram_word_addr_q <= data_memory_write_data_registered[MemByteAddrWidth-1:2];
+              for (int bit_index = 2; bit_index < MemByteAddrWidth; bit_index++) begin
+                if (data_memory_byte_write_enable_registered[bit_index/8])
+                  boot_sram_word_addr_q[bit_index] <= data_memory_write_data_registered[bit_index];
+              end
             end
             riscv_pkg::PhysAddrBits'(BootSramDataReg): begin
-              boot_sram_wdata_q  <= data_memory_write_data_registered[31:0];
-              boot_sram_wr_req_q <= 1'b1;
+              if (&data_memory_byte_write_enable_registered[7:4]) begin
+                boot_sram_wdata_q  <= data_memory_write_data_registered[63:32];
+                boot_sram_wr_req_q <= 1'b1;
+              end
             end
             default: ;
           endcase
@@ -3793,23 +3799,14 @@ AxilPorts
   assign o_fifo1_rd_en   = mmio_fifo1_read_pulse;
   assign o_uart_rx_ready = mmio_uart_rx_ready_pulse || ns16550_rbr_read_pulse;
 
-  // mtime increments each cycle except during a write. Suppress the full
-  // increment even for a partial write, or the unwritten half would change.
-  // Dword decoding lets a 64-bit store update both halves atomically.
+  // Any MTIME write suppresses that cycle's increment. Both timer registers
+  // decode the dword so a store can update any of its bytes on one edge.
   logic write_hits_mtime;
   assign write_hits_mtime =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimeLowMmioAddr & 32'hffff_fff8)) ||
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(ClintMtimeLo & 32'hffff_fff8));
-  logic writing_mtime_low, writing_mtime_high;
-  assign writing_mtime_low  = write_hits_mtime && |data_memory_byte_write_enable_registered[3:0];
-  assign writing_mtime_high = write_hits_mtime && |data_memory_byte_write_enable_registered[7:4];
-
-  // 32-bit writes replicate their word across the beat and strobe one lane;
-  // 64-bit writes strobe both lanes and update atomically. See
-  // hw/rtl/README.md, "Data-tier bus contract".
-  logic write_hits_mtimecmp;
   assign write_hits_mtimecmp =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr & 32'hffff_fff8)) ||
@@ -3822,24 +3819,19 @@ AxilPorts
       mtimecmp <= MtimecmpDefault;
       msip <= 1'b0;
     end else begin
-      if (writing_mtime_low || writing_mtime_high) begin
-        if (writing_mtime_low) mtime[31:0] <= data_memory_write_data_registered[31:0];
-        if (writing_mtime_high) mtime[63:32] <= data_memory_write_data_registered[63:32];
-      end else begin
+      if (!(write_hits_mtime && (|data_memory_byte_write_enable_registered)))
         mtime <= mtime + 64'(SIM_TIMER_SPEEDUP);
+
+      for (int lane = 0; lane < riscv_pkg::MemStrbBits; lane++) begin
+        if (data_memory_byte_write_enable_registered[lane]) begin
+          if (write_hits_mtime) mtime[8*lane+:8] <= data_memory_write_data_registered[8*lane+:8];
+          if (write_hits_mtimecmp)
+            mtimecmp[8*lane+:8] <= data_memory_write_data_registered[8*lane+:8];
+        end
       end
 
-      if (write_hits_mtimecmp) begin
-        if (|data_memory_byte_write_enable_registered[3:0])
-          mtimecmp[31:0] <= data_memory_write_data_registered[31:0];
-        if (|data_memory_byte_write_enable_registered[7:4])
-          mtimecmp[63:32] <= data_memory_write_data_registered[63:32];
-      end
-
-      // msip drives the software interrupt; only bit 0 is writable. It stays
-      // word-decoded: the CLINT alias is 32-bit-access for msip, and Linux
-      // writes it with sw.
-      if (|data_memory_byte_write_enable_registered &&
+      // MSIP implements bit 0 at each window's word address.
+      if (data_memory_byte_write_enable_registered[0] &&
           ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MsipMmioAddr)) ||
            (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMsip)))) begin
         msip <= data_memory_write_data_registered[0];

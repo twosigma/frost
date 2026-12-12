@@ -288,19 +288,27 @@ byte offset *i*. Producers position data by
   optional Normal read caching widens only eligible reads. See the
   [CPU interface](cpu_top/README.md).
 
-The MMIO bus follows the same rules. The dword-aligned timer pairs, native
-and CLINT alias, support 64-bit access: an 8-byte load of `mtime`
-(`0x4001_BFF8`) returns the whole counter atomically, and an 8-byte
-`mtimecmp` store lands atomically. The 32-bit lo/hi aliases keep their word
-behavior. UART and FIFO registers are 32-bit-access-max: a wider store writes
-only the addressed word. Each empty FIFO contributes zero to its 32-bit read
+The MMIO bus follows the same rules. Both the native timer window and the
+CLINT alias update `mtime` and `mtimecmp` byte by byte using the write
+strobes. A write to any byte of `mtime` takes the place of that cycle's
+tick. An aligned 64-bit load of either pair returns the whole register
+atomically, and an aligned 64-bit store updates it on one edge.
+MTIP registers the result of comparing the complete 64-bit values with
+`mtime >= mtimecmp`, including after partial writes to either register.
+An MSIP store updates bit 0 when byte 0 is strobed.
+UART writes use the low byte of the addressed register. FIFO pushes require
+all four bytes of the addressed word. A wider UART or FIFO store affects only
+the addressed register. Each empty FIFO contributes zero to its 32-bit read
 lane and an empty read pops nothing. A non-empty FIFO returns its head word;
 only the addressed FIFO is popped. The response is captured before the pop
 and stays stable through backpressure. The APLIC accepts only 32-bit accesses. Byte,
 halfword and doubleword writes are ignored; reads of those sizes return zero without side effects. The DMA
-test engine, memory error unit, and NIC windows provide 32-bit registers:
-a 64-bit load returns an aligned register pair, and a 64-bit store writes
-only the upper register. The NIC's RX_BASE64/TX_BASE64 registers and the DMA
+test engine, memory error unit, and NIC windows provide 32-bit registers.
+A narrow write selects bytes within a word. Memory-error STATUS and IRQ_EN
+use only the low byte of their respective words. DMA ACK is an address-only
+command that accepts any strobed write. A 64-bit load returns an aligned
+register pair, and a 64-bit store writes only the upper register.
+The NIC's RX_BASE64/TX_BASE64 registers and the DMA
 engine's SRC64/DST64/STATUS_ADDR64 bank accept complete aligned 64-bit
 stores; partial writes to those dwords have no effect. The NIC and DMA
 register windows use 64-bit AXI4-Lite. Each block's register bridge buffers

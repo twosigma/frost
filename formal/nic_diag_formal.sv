@@ -156,6 +156,7 @@ module nic_diag_formal (
         .i_wr_en(1'b0),
         .i_wr_offset('0),
         .i_wr_data('0),
+        .i_wr_strb('0),
         .i_wr64_en(1'b0),
         .i_wr64_data('0),
         .i_rd_offset(i_offset),

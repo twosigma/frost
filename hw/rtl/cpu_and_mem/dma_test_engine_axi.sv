@@ -114,6 +114,7 @@ module dma_test_engine_axi #(
   logic reg_wr_en, reg_wr64_en;
   logic [7:0] reg_wr_offset, reg_rd_offset;
   logic [31:0] reg_wr_data;
+  logic [ 3:0] reg_wr_strb;
   logic [63:0] reg_wr64_data, reg_rd_pair;
   axil_reg_bridge #(
       .ADDR_BITS(8),
@@ -144,6 +145,7 @@ module dma_test_engine_axi #(
       .o_wr_en(reg_wr_en),
       .o_wr_offset(reg_wr_offset),
       .o_wr_data(reg_wr_data),
+      .o_wr_strb(reg_wr_strb),
       .o_wr64_en(reg_wr64_en),
       .o_wr64_data(reg_wr64_data),
       .o_rd_offset(reg_rd_offset),
@@ -168,6 +170,7 @@ module dma_test_engine_axi #(
       .i_wr_en(reg_wr_en),
       .i_wr_offset(reg_wr_offset),
       .i_wr_data(reg_wr_data),
+      .i_wr_strb(reg_wr_strb),
       .i_wr64_en(reg_wr64_en),
       .i_wr64_data(reg_wr64_data),
       .i_rd_offset(reg_rd_offset),
@@ -302,25 +305,25 @@ module dma_test_engine_axi #(
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
+  task automatic report_response_error(input string message);
+`ifdef FROST_SIM_ASSERTIONS
+    assert (1'b0)
+    else $error("%s", message);
+`else
+    $error("%s", message);
+`endif
+  endtask
+
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !i_rst) begin
       if (i_dma_axi_bvalid && !(busy_q && write_q && !aw_valid_q && !w_valid_q))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine_axi: B with no write awaiting one");
+        report_response_error("dma_test_engine_axi: B with no write awaiting one");
       if (i_dma_axi_rvalid && !(busy_q && !write_q && !ar_valid_q))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine_axi: R with no read awaiting one");
+        report_response_error("dma_test_engine_axi: R with no read awaiting one");
       if (r_fire && (i_dma_axi_rlast != (!burst_q || (beat_q == 2'd3))))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine_axi: RLAST on the wrong beat");
+        report_response_error("dma_test_engine_axi: RLAST on the wrong beat");
     end
   end
 `endif
