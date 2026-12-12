@@ -649,6 +649,31 @@ def test_select_next_task_enforces_memory_budget_and_exclusive_rules() -> None:
     ) == ("wait", None)
 
 
+def test_worker_tracks_each_tasks_max_overlap_at_queue_transitions(
+    tmp_path: Path,
+) -> None:
+    """New claims raise active tasks' maxima and reuse starts a fresh maximum."""
+    (tmp_path / "queue.json").write_text(json.dumps(["a", "b", "c", "d", "e"]))
+    first, second, third = (
+        ci_parallel_worker._ParallelWorkerPlugin(tmp_path, str(i)) for i in range(3)
+    )
+    release = ci_parallel_worker.release_worker_slot
+    assert first._claim_next() == ("a", None, False)
+    assert second._claim_next() == ("b", None, False)
+    assert third._claim_next() == ("c", None, False)
+    assert release(tmp_path, "1") == 3
+    assert release(tmp_path, "1") is None
+    assert release(tmp_path, "2") == 3
+
+    assert second._claim_next() == ("d", None, False)
+    assert release(tmp_path, "1") == 2
+    assert release(tmp_path, "0") == 3
+
+    assert second._claim_next() == ("e", None, False)
+    assert release(tmp_path, "1") == 1
+    assert first._claim_next() is None
+
+
 def _peak_overlapping_memory(
     intervals: list[tuple[float, float, str]], peaks: dict[str, int | None]
 ) -> tuple[int, dict[str, int]]:

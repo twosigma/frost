@@ -17,10 +17,11 @@ seeds 8/8/8) and these tuning flags:
 ```
 
 The architecture flags include Zbc and Zbkc for carry-less multiplication.
-CoreMark's UART report lists the architecture, ABI, base compiler flags and
-tuning flags. Retain the compiler and linker command lines for the run
-defines, any extra C flags and the linker options. Profile training is
-documented in [iss/README.md](iss/README.md).
+CoreMark's UART report lists the common RISC-V flags, including the
+architecture and ABI, along with the tuning and debug flags. The build
+command also includes `EXTRA_CFLAGS`. Retain the compiler and linker
+command lines for the run defines, any extra C flags and the linker options.
+See the [Spike guide](iss/README.md) for profile training.
 
 | Build variable | Purpose |
 | --- | --- |

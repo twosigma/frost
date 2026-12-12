@@ -1,0 +1,6 @@
+{
+  "ci-48847619461": {
+    "url": "https://github.com/twosigma/frost/actions/runs/48847619461",
+    "description": "Completed pytest calls in the 2026-12-11 hosted Load queue formal job at 4ecfdbe2d. The timed-out core-configuration BMC is excluded."
+  }
+}

@@ -411,8 +411,9 @@ module store_wbuf #(
   // ===========================================================================
   // One symbolic byte, f_addr. The harness side of the environment is assumed
   // here: the SQ writes absorbed stores only under the previous cycle's credit,
-  // the L1D acknowledges each drain write on the next cycle, and pass-through
-  // writes (a mux, covered in simulation) are left out.
+  // the L1D may acknowledge the oldest previously launched drain after any
+  // delay, and pass-through writes (a mux, covered in simulation) are left
+  // out. SQ cursor waits, load contention and L1D credit vary independently.
   //   - no lost store: an entry that holds the byte has written it before it
   //     frees;
   //   - no reordering: the drain writes of the byte carry strictly increasing
@@ -426,11 +427,18 @@ module store_wbuf #(
   always_ff @(posedge i_clk) f_past_q <= 1'b1;
   always_comb if (!f_past_q) assume (!i_rst_n);
 
-  logic f_ready_q, f_drain_q, f_l1d_ready_q;
+  // Count beats seen at the router, independently of the internal decisions
+  // and their last-beat FIFO. At most one response per cycle, never for a
+  // beat just arriving on the port. No fairness or maximum delay assumption.
+  logic [1:0] f_outstanding_q;
+  logic f_ready_q, f_l1d_ready_q, f_waits_q, f_absorb_q;
   always_ff @(posedge i_clk) begin
     f_ready_q <= o_sq_store_ready;
     f_l1d_ready_q <= i_l1d_store_ready;
-    f_drain_q <= i_rst_n && dr_en_q;
+    f_waits_q <= i_rst_n && i_sq_waits_drain;
+    f_absorb_q <= i_rst_n && absorb;
+    if (!i_rst_n) f_outstanding_q <= '0;
+    else f_outstanding_q <= f_outstanding_q + 2'(o_drain_write) - 2'(i_write_done);
   end
   always_comb begin
     assume (!i_sq_write_sc && !i_sq_write_is_mmio && i_sq_write_is_cached);
@@ -442,7 +450,7 @@ module store_wbuf #(
     if (i_check_capture_valid) assume (i_check_addr[XLEN-1:7] == f_addr[XLEN-1:7]);
     if (i_sq_write_en && i_sq_write_zero)
       assume (i_sq_write_byte_en == 8'hff && i_sq_write_addr[5:0] == 6'd0);
-    assume (i_write_done == f_drain_q);
+    if (i_rst_n && i_write_done) assume (f_outstanding_q != 0);
     assume (!i_write_error);
   end
 
@@ -464,6 +472,24 @@ module store_wbuf #(
   // The drain on the bus this cycle came from the entry chosen a cycle ago.
   logic [IdxW-1:0] f_fire_idx_q;
   wire [IdxW-1:0] f_bus_idx = f_fire_idx_q;
+  // At launch the sealed entry's pending mask already excludes this beat.
+  // Remember the two most recent launches. With one response owed the newest
+  // beat completes, with two the previous one does, even on a refill cycle.
+  logic [1:0] f_last_q;
+  logic [IdxW-1:0] f_recent_idx_q, f_previous_idx_q;
+  logic f_zero_q;
+  always_ff @(posedge i_clk) begin
+    if (o_drain_write) begin
+      f_last_q <= {f_last_q[0], pend_q[f_bus_idx] == 4'd0};
+      f_previous_idx_q <= f_recent_idx_q;
+      f_recent_idx_q <= f_bus_idx;
+      f_zero_q <= o_write_zero;
+    end
+  end
+  wire f_last_done = i_write_done && f_last_q[f_outstanding_q==2];
+  wire [IdxW-1:0] f_oldest_idx = f_outstanding_q == 2 ? f_previous_idx_q : f_recent_idx_q;
+  wire f_cursor_ready = f_waits_q && d_avail && !d_zero && !zero_inflight_q &&
+      i_l1d_store_ready && (inflight_q < 2 || i_write_done);
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       f_seq_q <= '0;
@@ -526,6 +552,12 @@ module store_wbuf #(
         p_drain_valid : assert (v_q[f_bus_idx]);
       end
       p_inflight_bound : assert (inflight_q <= 2'd2);
+      p_inflight_exact : assert (3'(inflight_q) == 3'(f_outstanding_q) + 3'(o_drain_write));
+      p_zero_alone : assert (!o_drain_write || f_outstanding_q == 0 || !(o_write_zero || f_zero_q));
+      p_held_until_done : assert (f_outstanding_q == 0 || (head_q == f_oldest_idx && v_q[head_q]));
+      p_free_on_last_done : assert ((own_done && last_fifo_q[0]) == f_last_done);
+      p_sq_done_owner : assert (o_sq_write_done == f_absorb_q);
+      p_cursor_forces_drain : assert (!f_cursor_ready || fire);
       p_count_bound : assert (count_q <= CntW'(DEPTH));
       p_pending_covers : assert (!(|v_q) || o_sq_store_pending);
       p_count_matches : assert (f_valid_count == count_q);
@@ -558,6 +590,11 @@ module store_wbuf #(
     if (f_past_q && i_rst_n && f_any_q && !(|f_held) && !(absorb && f_sq_hits))
       p_latest_in_memory : assert (f_mem_valid_q && f_mem_q == f_latest_q);
 
+  // An idle cycle with an acknowledgement owed distinguishes a late response
+  // from a next-cycle response, including after the final launch.
+  logic f_delayed_q;
+  always_ff @(posedge i_clk)
+    f_delayed_q <= i_rst_n && f_outstanding_q != 0 && !o_drain_write && !i_write_done;
   always_ff @(posedge i_clk)
     if (f_past_q && i_rst_n) begin
       c_merge : cover (merge && f_sq_hits);
@@ -565,6 +602,15 @@ module store_wbuf #(
       c_absorb_match : cover (f_chk_q && f_chk_absorb_q && !f_chk_held_q);
       c_full : cover (count_q == CntW'(DEPTH));
       c_two_out : cover (inflight_q == 2'd2);
+      c_two_waiting : cover (f_outstanding_q == 2 && !i_write_done);
+      c_pop_refill : cover (f_delayed_q && f_outstanding_q == 2 && i_write_done && fire);
+      c_late_last_done :
+      cover (f_delayed_q && f_outstanding_q == 1 && f_last_done && count_q == 1 &&
+             !o_drain_write && !absorb && !i_l1d_store_pending);
+      c_cursor_beats_gather_and_yield :
+      cover (f_cursor_ready && fire && lq_blocked_q && count_q == 1 && dptr_is_yng &&
+             !sealed_q[dptr_q] && idle_q < IdleW'(GATHER) && !fwd_wait_q &&
+             head_wait_q < AgeW'(AGE_MAX) && !absorb);
       c_zero_drain : cover (dr_en_q && o_write_zero);
       c_yield : cover (lq_blocked_q && d_avail && !fire && i_l1d_store_ready);
     end
