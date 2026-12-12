@@ -101,15 +101,17 @@ dispatch a cycle longer than needed but never report room that is not there.
 
 MEM_RS (or the data MMU, under address translation) sends each load's address
 with its ROB tag (`i_addr_update`), and a CAM on the entries' ROB tags finds
-the entry. The look-ahead arrives exactly one cycle earlier, so the LQ
-registers the match and selects the load in the cycle its address arrives.
+the entry. Each address transfer has a matching look-ahead in the preceding
+cycle, so the LQ can select the load as its address arrives. If MEM_RS
+stage 2 stalls without translation, the wrapper repeats the staged tag for
+every cycle of the hold.
 The scalar mode compares `i_pre_issue_rob_tag`; the candidate mode compares
 every candidate and registers the match of the one `i_pre_issue_sel` names,
 which arrives early in the cycle. In the core
 (`PREISSUE_READY_PICK=1`) the LQ compares its tags against every MEM_RS entry
 tag, and each candidate's ready vector picks the compare result of that
-candidate's winner (entry 0 when nothing is ready). Under translation it
-compares `i_pre_issue_direct_tag` instead. The DMMU can announce a load before
+candidate's winner (entry 0 when nothing is ready). For a held load or
+under translation it compares `i_pre_issue_direct_tag` instead. The DMMU can announce a load before
 its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
 

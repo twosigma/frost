@@ -124,7 +124,9 @@ packet, such as a one-entry ID-to-dispatch skid buffer.
 ID pre-decodes each instruction's station (`rs_type`); the
 [back-end overview](../README.md#reservation-station-routing) has the table.
 Dispatch emits one packet per station for each slot and sets
-`valid` only on the selected one.
+`valid` only on the selected one. Plain FENCE has the MEM_RS class for
+admission. The wrapper discards that packet before station allocation
+because the ROB serializer handles the entire operation.
 
 JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`,
 `VARITH_C`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and

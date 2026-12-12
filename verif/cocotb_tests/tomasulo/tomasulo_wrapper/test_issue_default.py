@@ -20,20 +20,12 @@ import cocotb
 from cocotb.triggers import Timer
 
 from ..cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
-from ..cdb_arbiter.cdb_arbiter_model import FU_FP_ADD
+from ..cdb_arbiter.cdb_arbiter_model import FU_FP_ADD, FU_FP_MUL
 from ..reorder_buffer.reorder_buffer_model import AllocationRequest
-from .test_tomasulo_wrapper import setup_test
+from .test_tomasulo_wrapper import setup_test, wait_for_rs_issue
 from .tomasulo_interface import RS_FP, RS_INT, RS_MEM, instr_op_value
 
 FMADD = instr_op_value("FMADD_D")
-
-
-class LostFPEntryCDBError(AssertionError):
-    """ISSUEREV 1. The FP dispatch buffer lost the registered CDB hit."""
-
-
-class HeldFPReopensForwardingError(AssertionError):
-    """ISSUE2INT 3. FP backpressure reopened forwarding with two MEM rows."""
 
 
 def request(tag: int, station: int) -> AllocationRequest:
@@ -48,7 +40,7 @@ def request(tag: int, station: int) -> AllocationRequest:
     )
 
 
-@cocotb.test(expect_error=LostFPEntryCDBError)
+@cocotb.test()
 async def test_registered_cdb_on_fp_buffer_entry(dut: Any) -> None:
     """FMADD.D must receive its only source-3 broadcast on the capture edge."""
     iface, _ = await setup_test(dut)
@@ -103,14 +95,55 @@ async def test_registered_cdb_on_fp_buffer_entry(dut: Any) -> None:
             return
         assert dut.fp_rs_fu_ready.value
         await iface.step()
-    rs = dut.u_fp_rs
-    assert int(rs.rs_valid.value) == 1 and not (int(rs.rs_src3_ready.value) & 1)
-    raise LostFPEntryCDBError(
-        "ready FU, row 0 still waiting on src3 after 8 idle cycles"
+    raise AssertionError("FMADD.D did not issue after its only source-3 broadcast")
+
+
+@cocotb.test()
+async def test_dual_cdb_on_fp_refill(dut: Any) -> None:
+    """Both lanes reach the replacement packet while ready words survive."""
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    for tag in range(2):
+        assert await iface.dispatch(request(tag, RS_FP)) == tag
+    words = (0x4000_0000_0000_0000, 0x4008_0000_0000_0000)
+    stable = 0x3FF0_0000_0000_0000
+    iface.drive_fu_complete(FU_FP_ADD, 0, words[0])
+    iface.drive_fu_complete(FU_FP_MUL, 1, words[1])
+    iface.drive_rs_dispatch(
+        RS_FP, rob_tag=2, op=FMADD, src1_ready=True, src2_ready=True, src3_ready=True
+    )
+    assert await iface.dispatch(request(2, RS_FP)) == 2
+    iface.clear_fu_complete(FU_FP_ADD)
+    iface.clear_fu_complete(FU_FP_MUL)
+    assert dut.fp_dispatch_dequeue.value
+    assert dut.cdb_bus_valid.value and dut.cdb_bus_2_valid.value
+    iface.drive_rs_dispatch(
+        RS_FP,
+        rob_tag=3,
+        op=FMADD,
+        src1_ready=False,
+        src1_tag=0,
+        src2_ready=False,
+        src2_tag=1,
+        src3_ready=True,
+        src3_tag=0,
+        src3_value=stable,
+    )
+    assert await iface.dispatch(request(3, RS_FP)) == 3
+    iface.clear_rs_dispatch()
+    iface.set_fu_ready(RS_FP)
+    first = await wait_for_rs_issue(iface, RS_FP, max_cycles=4)
+    assert first["rob_tag"] == 2
+    await iface.step()
+    second = await wait_for_rs_issue(iface, RS_FP, max_cycles=8)
+    assert second["rob_tag"] == 3
+    assert (second["src1_value"], second["src2_value"], second["src3_value"]) == (
+        *words,
+        stable,
     )
 
 
-@cocotb.test(expect_error=HeldFPReopensForwardingError)
+@cocotb.test()
 async def test_held_fp_packet_keeps_forwarding_closed(dut: Any) -> None:
     """Count a stalled FP stage-2 packet as waiting FP work for the guard."""
     iface, _ = await setup_test(dut)
@@ -158,6 +191,7 @@ async def test_held_fp_packet_keeps_forwarding_closed(dut: Any) -> None:
             iface.set_fu_ready(RS_INT)
         await iface.step()
         assert dut.u_fp_rs.stage2_valid.value and iface.rs_count_for(RS_MEM) == 2
+        assert not dut.fp_all_idle.value and not dut.int_b2b_allow_q.value
         if cycle in (1, 15, 16):
             dut._log.info(
                 "T+%d held FP, idle=%d allow=%d",
@@ -182,9 +216,4 @@ async def test_held_fp_packet_keeps_forwarding_closed(dut: Any) -> None:
         iface.rs_issue_valid_for(RS_FP)
         and iface.read_rs_issue_for(RS_FP)["rob_tag"] == fp
     )
-    if first["rob_tag"] == 1:
-        assert first["src1_value"] == base + 8
-        raise HeldFPReopensForwardingError(
-            f"dependent load 1 selected before ready load 2, base={base + 8:#x}"
-        )
     assert (first["rob_tag"], first["src1_value"]) == (2, base)

@@ -3981,7 +3981,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rs_reserve_one": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reserve_one",
         hdl_toplevel_module="reservation_station",
-        description="MEM_RS overbooking with a one-row reserve (expected failure)",
+        description="MEM_RS capacity after two-wide dispatch with a one-row reserve",
         include_in_pytest=False,
         # Match u_mem_rs with early load wakeup, changing just the reserve.
         verilator_extra_args=(
@@ -7420,15 +7420,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_issue_default": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_issue_default",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="Default FP buffer CDB capture and forwarding under FP backpressure "
-        "(expected failures)",
+        description="Default FP buffer CDB capture and forwarding under FP backpressure",
         include_in_pytest=False,
     ),
     "tomasulo_issue_split": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_issue_split",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="FENCE tag reuse on a bus fault and held-load LQ look-ahead "
-        "(expected failures)",
+        description="FENCE tag reuse on a bus fault and held-load LQ look-ahead",
         include_in_pytest=False,
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",

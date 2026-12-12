@@ -17,17 +17,12 @@
 from typing import Any
 
 import cocotb
-from cocotb.triggers import Timer
 
 from .test_reservation_station import RS_DEPTH, _parse_op_value, setup_test
 from ..tomasulo_wrapper.tomasulo_interface import RS_MEM
 
 
-class ReserveOneOverbookError(AssertionError):
-    """ISSUE2INT 2. A full station grants another dispatch with reserve one."""
-
-
-@cocotb.test(expect_error=ReserveOneOverbookError)
+@cocotb.test()
 async def test_reserve_one_after_last_pair(dut: Any) -> None:
     """A dispatcher obeying both exported flags must never overbook MEM_RS."""
     rs, _ = await setup_test(dut)
@@ -57,19 +52,25 @@ async def test_reserve_one_after_last_pair(dut: Any) -> None:
 
     rs.clear_dispatch_2()
     rs.clear_dispatch()
-    assert rs.count == RS_DEPTH and rs.full_for_2
-    if not rs.full:
-        # Observe the would-be write before the trusted-dispatch assertion
-        # fires on the next edge. No illegal write is needed to see the bug.
-        rs.drive_dispatch(
-            rob_tag=RS_DEPTH,
-            op=_parse_op_value("STORE"),
-            mem_needs_sq=True,
-            **ready,
-        )
-        await Timer(1, unit="ps")
-        next_count = int(dut.count_next.value)
-        assert dut.dispatch_fire.value and next_count == RS_DEPTH + 1
-        raise ReserveOneOverbookError(
-            f"count={rs.count} full=0 store fire=1 row={int(dut.free_idx.value)} next={next_count}"
-        )
+    assert (rs.count, rs.full, rs.full_for_2) == (RS_DEPTH, True, True)
+
+    # Only one row is free after the first issue. Accept a single store in
+    # that row and check all eight loads leave exactly once.
+    rs.set_fu_ready()
+    await rs.step()
+    assert (rs.count, rs.full, rs.full_for_2) == (RS_DEPTH - 1, False, True)
+    assert rs.issue_valid and rs.read_issue()["rob_tag"] == 0
+    rs.set_fu_ready(False)
+    rs.drive_dispatch(
+        rob_tag=RS_DEPTH, op=_parse_op_value("STORE"), mem_needs_sq=True, **ready
+    )
+    await rs.step()
+    rs.clear_dispatch()
+    assert (rs.count, rs.full, rs.full_for_2) == (RS_DEPTH, True, True)
+    rs.set_fu_ready()
+    for tag in (RS_DEPTH, *range(1, RS_DEPTH)):
+        await rs.step()
+        issue = rs.read_issue()
+        assert issue["valid"] and issue["rob_tag"] == tag
+        assert issue["op"] == _parse_op_value("STORE" if tag == RS_DEPTH else "LOAD")
+    assert rs.count == 0

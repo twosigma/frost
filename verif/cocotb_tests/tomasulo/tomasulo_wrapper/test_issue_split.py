@@ -34,26 +34,18 @@ READY = dict(src1_ready=True, src2_ready=True, src3_ready=True)
 LD = dict(**READY, op=LOAD, use_imm=True, mem_size=3, mem_signed=False)
 
 
-class RetiredFenceClobbersFaultVAError(AssertionError):
-    """ISSUEREV 2. A retired FENCE overwrote the new tag owner's fault VA."""
-
-
-class HeldLoadMissesLookaheadError(AssertionError):
-    """ISSUE2INT 1. An SC held the load past its only LQ look-ahead."""
-
-
 def load_request(pc: int, rd: int) -> AllocationRequest:
     """Allocate a load with an integer destination."""
     return AllocationRequest(pc=pc, rs_type=RS_MEM, dest_reg=rd, dest_valid=True)
 
 
-@cocotb.test(expect_error=RetiredFenceClobbersFaultVAError)
+@cocotb.test()
 async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
-    """The load's bus fault must retain its address across a late FENCE issue."""
+    """A retired FENCE must leave no row or VA write for the next tag owner."""
     iface = await setup_test(dut)
     iface.set_fu_ready(RS_MEM)
 
-    # Fill rows 0 and 1 together. The first fence must then take row 2.
+    # Fill rows 0 and 1 together. A stray fence allocation would take row 2.
     assert iface.read_alloc_response_2() == (True, 1, False)
     assert not dut.o_mem_rs_full_for_2.value and not dut.o_lq_full_for_2.value
     iface.drive_split_rs_dispatch(RS_MEM, rob_tag=0, src1_value=0x8000_1000, **LD)
@@ -68,7 +60,7 @@ async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
     iface.clear_split_rs_dispatch_2()
     assert iface.lq_count == iface.rs_count_for(RS_MEM) == 2
 
-    # Keep one lower-index row ready at every selection through tag wrap.
+    # Stream plain fences through tag wrap, allowing no idle dispatch cycle.
     retired = False
     reads = []
     for index in range(REORDER_BUFFER_DEPTH):
@@ -97,6 +89,7 @@ async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
             iface.drive_lq_mem_response(1, dword=True, cached=True, slot=request["id"])
 
     assert retired and reads == [0x8000_1000, 0x8000_1040]
+    assert iface.rs_count_for(RS_MEM) == 0 and not dut.mem_rs_issue_staged.value
     address = 0x1000  # aligned uncached LD
     assert not iface.rs_full_for(RS_MEM) and not iface.lq_full
     iface.drive_split_rs_dispatch(RS_MEM, rob_tag=2, src1_value=address, **LD)
@@ -104,7 +97,7 @@ async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
     assert reused == 2
     iface.clear_split_rs_dispatch()
 
-    # Delay the error until both registered address writes have drained.
+    # Allow time for a stale issue or address write before returning the error.
     issues = []
     writes = []
     for _ in range(32):
@@ -133,17 +126,14 @@ async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
             assert iface.head_tag == 2 and int(dut.o_trap_cause.value) == 5
             assert dut.o_head_bus_fault.value
             va = int(dut.o_head_bus_fault_va.value)
-            if va == 0 and issues == [LOAD, FENCE] and writes == [address, 0]:
-                raise RetiredFenceClobbersFaultVAError(
-                    f"tag 2 load access fault VA={va:#x}, expected {address:#x}"
-                )
+            assert issues == [LOAD] and writes == [address]
             assert va == address
             return
         await iface.step()
     raise AssertionError("No trap for the uncached bus error")
 
 
-@cocotb.test(expect_error=HeldLoadMissesLookaheadError)
+@cocotb.test()
 async def test_sc_hold_preserves_load_lookahead(dut: Any) -> None:
     """A failed head SC blocks stage 2 for one cycle after load selection."""
     iface = await setup_test(dut)
@@ -186,11 +176,5 @@ async def test_sc_hold_preserves_load_lookahead(dut: Any) -> None:
     match = int(lq.addr_update_pre_match_q.value)
     selected = bool(lq.sq_check_capture.value)
     dut._log.info("update tag 1 match=%#x capture=%d", match, selected)
-    if not match:
-        assert not selected and lq.lq_addr_update_we.value
-        await iface.step()
-        assert lq.sq_check_capture.value and int(lq.issue_mem_rob_tag.value) == 1
-        raise HeldLoadMissesLookaheadError(
-            "tag 1 selected one cycle late via stored address"
-        )
-    assert selected
+    assert match == 1 and selected
+    assert int(lq.issue_mem_rob_tag.value) == load_tag
