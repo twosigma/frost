@@ -27,7 +27,7 @@
  *     pending && mie[i] && (priv < M || mstatus.MIE)
  *   S-target (mideleg[i]=1, supervisor or local classes):
  *     pending && mie[i] && (priv == U || (priv == S && sstatus.SIE))
- * An armed M request takes priority over an armed S request. Within M,
+ * A live M request takes priority over an armed S request. Within M,
  * priority is MEI > MSI > MTI > SEI > SSI > STI > LCOFI; within S,
  * SEI > SSI > STI > LCOFI. LCOFI (Sscofpmf local counter overflow, cause 13)
  * is a delegable local interrupt like the supervisor classes.
@@ -62,7 +62,7 @@ module trap_unit #(
     // Pipeline control
     input logic i_pipeline_stall,
     // High alongside the CSR storage update. Refresh registered interrupt
-    // selection before consuming it; the write may enable a higher source.
+    // sources before consuming them. The write may enable a higher source.
     // Detection continues, and synchronous exceptions, debug and xRET remain
     // independent of this interrupt-only window.
     input logic i_csr_irq_update,
@@ -353,23 +353,38 @@ module trap_unit #(
   assign s_int_pending_comb =
       (seip_s_enabled || ssip_s_enabled || stip_s_enabled || lcof_s_enabled) && !take_trap_s;
 
-  // Keep a latch while any source is pending, locally enabled, and targeting
-  // its class, across global-enable drops and the xRET inhibit. The latch
-  // cannot trap or hold commit while masked. Retention saves a re-latch
-  // cycle and can let an S request precede a newly pending M request.
-  // Clear when no source qualifies, on the class's own take, or after any
-  // trap. Recheck delegation so a retargeted source cannot use the old CSRs.
+  // Low bit first in priority order. Save every candidate, since the
+  // highest-priority source can disappear while another remains pending.
+  logic [6:0] m_sources, m_sources_q;
+  logic [3:0] s_sources, s_sources_q;
+  assign m_sources = {
+    lcofip && mie_lcofie && !deleg_lcof,
+    stip && mie_stie && !deleg_sti,
+    ssip && mie_ssie && !deleg_ssi,
+    seip && mie_seie && !deleg_sei,
+    i_interrupts.mtip && mie_mtie,
+    i_interrupts.msip && mie_msie,
+    i_interrupts.meip && mie_meie
+  };
+  assign s_sources = {
+    lcofip && mie_lcofie && deleg_lcof,
+    stip && mie_stie && deleg_sti,
+    ssip && mie_ssie && deleg_ssi,
+    seip && mie_seie && deleg_sei
+  };
+
+  // Keep the pending latch across global-enable drops and the xRET
+  // inhibit while any local source still targets its class. It cannot
+  // trap or hold commit while masked.
   logic m_int_source_live, s_int_source_live;
-  assign m_int_source_live =
-      ((i_interrupts.meip && mie_meie) || (i_interrupts.mtip && mie_mtie) ||
-       (i_interrupts.msip && mie_msie) ||
-       (seip && mie_seie && !deleg_sei) || (stip && mie_stie && !deleg_sti) ||
-       (ssip && mie_ssie && !deleg_ssi) || (lcofip && mie_lcofie && !deleg_lcof)) &&
-      !trap_taken_prev;
-  assign s_int_source_live =
-      ((seip && mie_seie && deleg_sei) || (stip && mie_stie && deleg_sti) ||
-       (ssip && mie_ssie && deleg_ssi) || (lcofip && mie_lcofie && deleg_lcof)) &&
-      !trap_taken_prev;
+  assign m_int_source_live = (|m_sources) && !trap_taken_prev;
+  assign s_int_source_live = (|s_sources) && !trap_taken_prev;
+
+  // The pending flops qualify these samples, including across reset.
+  always_ff @(posedge i_clk) begin
+    m_sources_q <= m_sources;
+    s_sources_q <= s_sources;
+  end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -462,32 +477,6 @@ module trap_unit #(
     end
   end
 
-  // Vectored offset is 4 * cause, registered with the pending latches.
-  // M: MEI=44, MSI=12, MTI=28; undelegated SEI=36, SSI=4, STI=20, LCOFI=52.
-  // S: SEI=36, SSI=4, STI=20, LCOFI=52. All offsets fit in six bits.
-  logic [5:0] m_vectored_offset_comb, s_vectored_offset_comb;
-  logic [5:0] m_vectored_offset, s_vectored_offset;
-  always_comb begin
-    if (meip_enabled) m_vectored_offset_comb = 6'd44;
-    else if (msip_enabled) m_vectored_offset_comb = 6'd12;
-    else if (mtip_enabled) m_vectored_offset_comb = 6'd28;
-    else if (seip_m_enabled) m_vectored_offset_comb = 6'd36;
-    else if (ssip_m_enabled) m_vectored_offset_comb = 6'd4;
-    else if (stip_m_enabled) m_vectored_offset_comb = 6'd20;
-    else if (lcof_m_enabled) m_vectored_offset_comb = 6'd52;
-    else m_vectored_offset_comb = 6'd0;
-    if (seip_s_enabled) s_vectored_offset_comb = 6'd36;
-    else if (ssip_s_enabled) s_vectored_offset_comb = 6'd4;
-    else if (stip_s_enabled) s_vectored_offset_comb = 6'd20;
-    else if (lcof_s_enabled) s_vectored_offset_comb = 6'd52;
-    else s_vectored_offset_comb = 6'd0;
-  end
-
-  always_ff @(posedge i_clk) begin
-    m_vectored_offset <= m_vectored_offset_comb;
-    s_vectored_offset <= s_vectored_offset_comb;
-  end
-
   // WFI state machine
   logic wfi_active;
   logic any_int_pending_raw;
@@ -515,97 +504,44 @@ module trap_unit #(
     else o_stall_for_wfi <= stall_for_wfi_comb;
   end
 
-  // Trap cause with per-class priority (M: MEI>MSI>MTI then the undelegated
-  // supervisor classes SEI>SSI>STI, then LCOFI; S: SEI>SSI>STI>LCOFI).
-  // Registered so it stays in step with the latches. A one-hot copy of the
-  // held cause, registered with it, selects the source's pending and enable
-  // terms with one AND-OR instead of a compare of the full cause, for timing.
-  //   M one-hot: {LCOFI, STI, SSI, SEI, MTI, MSI, MEI}; S: {LCOFI, STI, SSI, SEI}.
-  logic [XLEN-1:0] m_int_cause_comb, s_int_cause_comb;
+  // Qualify each sampled source with its own pending bit, local enable
+  // and delegation at the decision edge. A CSR clear cancels that source,
+  // and a new arrival must go through sampling. Priority is resolved among
+  // the survivors, so a withdrawing winner cannot disarm a steady request.
+  logic [6:0] m_candidates;
+  logic [3:0] s_candidates;
+  assign m_candidates = m_sources_q & m_sources;
+  assign s_candidates = s_sources_q & s_sources;
+
+  function automatic logic [6:0] first_source(input logic [6:0] sources);
+    first_source = sources & (~sources + 7'd1);
+  endfunction
+
+  // Both classes use the same positions for the supervisor and local
+  // causes. The selected source is one-hot, so the terms are disjoint.
+  function automatic logic [XLEN-1:0] interrupt_cause(input logic [6:0] sel);
+    interrupt_cause = ({XLEN{sel[0]}} & riscv_pkg::IntMachineExternal) |
+                      ({XLEN{sel[1]}} & riscv_pkg::IntMachineSoftware) |
+                      ({XLEN{sel[2]}} & riscv_pkg::IntMachineTimer) |
+                      ({XLEN{sel[3]}} & riscv_pkg::IntSupervisorExternal) |
+                      ({XLEN{sel[4]}} & riscv_pkg::IntSupervisorSoftware) |
+                      ({XLEN{sel[5]}} & riscv_pkg::IntSupervisorTimer) |
+                      ({XLEN{sel[6]}} & riscv_pkg::IntLocalCounterOverflow);
+  endfunction
+
+  logic [6:0] m_int_sel, s_int_sel;
   logic [XLEN-1:0] m_int_cause, s_int_cause;
-  logic [6:0] m_int_sel_comb, m_int_sel;
-  logic [3:0] s_int_sel_comb, s_int_sel;
-  always_comb begin
-    m_int_sel_comb = '0;
-    if (meip_enabled) m_int_sel_comb[0] = 1'b1;
-    else if (msip_enabled) m_int_sel_comb[1] = 1'b1;
-    else if (mtip_enabled) m_int_sel_comb[2] = 1'b1;
-    else if (seip_m_enabled) m_int_sel_comb[3] = 1'b1;
-    else if (ssip_m_enabled) m_int_sel_comb[4] = 1'b1;
-    else if (stip_m_enabled) m_int_sel_comb[5] = 1'b1;
-    else if (lcof_m_enabled) m_int_sel_comb[6] = 1'b1;
-    s_int_sel_comb = '0;
-    if (seip_s_enabled) s_int_sel_comb[0] = 1'b1;
-    else if (ssip_s_enabled) s_int_sel_comb[1] = 1'b1;
-    else if (stip_s_enabled) s_int_sel_comb[2] = 1'b1;
-    else if (lcof_s_enabled) s_int_sel_comb[3] = 1'b1;
-  end
-  function automatic logic [XLEN-1:0] m_sel_cause(input logic [6:0] sel);
-    m_sel_cause = '0;
-    if (sel[0]) m_sel_cause = riscv_pkg::IntMachineExternal;
-    if (sel[1]) m_sel_cause = riscv_pkg::IntMachineSoftware;
-    if (sel[2]) m_sel_cause = riscv_pkg::IntMachineTimer;
-    if (sel[3]) m_sel_cause = riscv_pkg::IntSupervisorExternal;
-    if (sel[4]) m_sel_cause = riscv_pkg::IntSupervisorSoftware;
-    if (sel[5]) m_sel_cause = riscv_pkg::IntSupervisorTimer;
-    if (sel[6]) m_sel_cause = riscv_pkg::IntLocalCounterOverflow;
-  endfunction
-  function automatic logic [XLEN-1:0] s_sel_cause(input logic [3:0] sel);
-    s_sel_cause = '0;
-    if (sel[0]) s_sel_cause = riscv_pkg::IntSupervisorExternal;
-    if (sel[1]) s_sel_cause = riscv_pkg::IntSupervisorSoftware;
-    if (sel[2]) s_sel_cause = riscv_pkg::IntSupervisorTimer;
-    if (sel[3]) s_sel_cause = riscv_pkg::IntLocalCounterOverflow;
-  endfunction
-  assign m_int_cause_comb = m_sel_cause(m_int_sel_comb);
-  assign s_int_cause_comb = s_sel_cause(s_int_sel_comb);
+  logic [5:0] m_vectored_offset, s_vectored_offset;
+  assign m_int_sel = first_source(m_candidates);
+  assign s_int_sel = first_source({s_candidates, 3'b000});
+  assign m_int_cause = interrupt_cause(m_int_sel);
+  assign s_int_cause = interrupt_cause(s_int_sel);
+  assign m_vectored_offset = {m_int_cause[3:0], 2'b00};
+  assign s_vectored_offset = {s_int_cause[3:0], 2'b00};
 
-  // A held cause remains valid only while its own source is pending and
-  // still targets this class. The aggregate source-live latch alone cannot
-  // protect against a different source keeping a stale cause alive. Clear
-  // the dropped cause so priority resolves to a live source on re-enable.
-  logic m_int_cause_source_pending, s_int_cause_source_pending;
-  assign m_int_cause_source_pending = |(m_int_sel & {
-      lcofip && !deleg_lcof, stip && !deleg_sti, ssip && !deleg_ssi, seip && !deleg_sei,
-      i_interrupts.mtip, i_interrupts.msip, i_interrupts.meip});
-  assign s_int_cause_source_pending = |(s_int_sel & {
-      lcofip && deleg_lcof, stip && deleg_sti, ssip && deleg_ssi, seip && deleg_sei});
-
-  always_ff @(posedge i_clk) begin
-    // Retain the cause while its class is held and its source is pending.
-    // The gated combinational cause becomes zero while masked, which would
-    // otherwise leave the held interrupt ineligible on re-enable.
-    if (m_int_sel_comb != '0) begin
-      m_int_cause <= m_int_cause_comb;
-      m_int_sel   <= m_int_sel_comb;
-    end else if (!(m_int_pending && m_int_source_live && m_int_cause_source_pending)) begin
-      m_int_cause <= '0;
-      m_int_sel   <= '0;
-    end
-    if (s_int_sel_comb != '0) begin
-      s_int_cause <= s_int_cause_comb;
-      s_int_sel   <= s_int_sel_comb;
-    end else if (!(s_int_pending && s_int_source_live && s_int_cause_source_pending)) begin
-      s_int_cause <= '0;
-      s_int_sel   <= '0;
-    end
-  end
-
-  // Recheck the selected source's pending bit, enable and delegation at
-  // the take decision. A pending-bit clear can already be in the registered
-  // CSR commit path when interrupt arming raises the commit hold. Checking
-  // only the latched sample would take an interrupt after that clear.
-  // Combine these terms under the one-hot select; a different live source
-  // must not keep a withdrawn cause eligible.
   logic m_latched_source_enabled, s_latched_source_enabled;
-  assign m_latched_source_enabled = |(m_int_sel & {
-      lcofip && mie_lcofie && !deleg_lcof, stip && mie_stie && !deleg_sti,
-      ssip && mie_ssie && !deleg_ssi, seip && mie_seie && !deleg_sei,
-      i_interrupts.mtip && mie_mtie, i_interrupts.msip && mie_msie,
-      i_interrupts.meip && mie_meie});
-  assign s_latched_source_enabled = |(s_int_sel & {
-      lcofip && mie_lcofie && deleg_lcof, stip && mie_stie && deleg_sti,
-      ssip && mie_ssie && deleg_ssi, seip && mie_seie && deleg_sei});
+  assign m_latched_source_enabled = |m_candidates;
+  assign s_latched_source_enabled = |s_candidates;
 
   logic m_int_eligible, s_int_eligible;
   assign m_int_eligible = m_int_pending &&
@@ -638,12 +574,14 @@ module trap_unit #(
 
   // Takes require an unstalled pipeline and drained committed stores.
   // WFI stall does not count. AMO and device-read shields defer interrupts.
-  // When both classes are armed, M takes priority over S; the losing level
-  // source re-latches when eligible again.
+  // A live M source also blocks S while M is still sampling or arming.
+  // Both take paths already exclude the re-entry and xRET inhibit windows.
+  logic m_preempts_s;
+  assign m_preempts_s = (|m_sources) && m_int_globally_enabled;
   logic m_int_take_ready, s_int_take_ready;
   assign m_int_take_ready = m_int_eligible && m_take_armed_q &&
       !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
-  assign s_int_take_ready = s_int_eligible && s_take_armed_q &&
+  assign s_int_take_ready = s_int_eligible && s_take_armed_q && !m_preempts_s &&
       !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
 
   // Exception delegation: decided from the registered exception cause (the
@@ -723,7 +661,7 @@ module trap_unit #(
       !mret_interrupt_inhibit && m_take_armed_q &&
       !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
   assign s_take_ready_raw = s_int_pending && s_latched_source_enabled && s_int_globally_enabled &&
-      !mret_interrupt_inhibit && s_take_armed_q &&
+      !mret_interrupt_inhibit && s_take_armed_q && !m_preempts_s &&
       !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
   (* keep = "true" *) logic trap_save_m_raw, trap_save_s_raw, trap_enter_d_raw, assist_start_raw;
   assign trap_save_m_raw = take_gate && !d_take_ready_raw &&
@@ -770,6 +708,7 @@ module trap_unit #(
   // committed set shrinks and the wait is bounded. Also hold during arming
   // and a CSR selection refresh, keeping the registered commit hold through
   // the first subsequent take even when the committed set is already empty.
+  // A disjoint replacement has no survivor. Keep the hold as it samples.
   // Include raw interrupt samples: the ROB can release WFI a cycle before
   // registered eligibility rises. Otherwise the following instruction could
   // retire in that gap and advance the interrupt resume PC.
@@ -777,8 +716,10 @@ module trap_unit #(
       ((d_int_eligible || m_int_eligible || s_int_eligible || exception_pending ||
         i_mret_start || i_sret_start || i_dret_start) && !i_sq_committed_empty) ||
       ((d_int_pending_comb || d_int_eligible) && !d_take_armed_q) ||
-      ((m_int_pending_comb || m_int_eligible) && (!m_take_armed_q || i_csr_irq_update)) ||
-      ((s_int_pending_comb || s_int_eligible) && (!s_take_armed_q || i_csr_irq_update));
+      ((m_int_pending_comb || m_int_eligible) &&
+       (!m_take_armed_q || !m_latched_source_enabled || i_csr_irq_update)) ||
+      ((s_int_pending_comb || s_int_eligible) &&
+       (!s_take_armed_q || !s_latched_source_enabled || i_csr_irq_update));
 
   assign o_trap_taken = take_trap;
   assign o_trap_to_s = trap_to_s;
@@ -789,6 +730,15 @@ module trap_unit #(
   // Trap target: xtvec for trap entry, xepc for xRET.
   // xtvec MODE (bits [1:0]): 0 = Direct (all traps go to BASE)
   //                          1 = Vectored (interrupts go to BASE + 4*cause)
+  // Only bits 5:2 need the revalidated cause. Compute the possible carry
+  // into bit 6 in parallel with the upper increment to keep the late
+  // selection off the full-width carry chain.
+  function automatic logic [XLEN-1:0] vector_target(input logic [XLEN-1:0] tvec,
+                                                    input logic [5:0] offset);
+    logic [4:0] low;
+    low = {1'b0, tvec[5:2]} + {1'b0, offset[5:2]};
+    vector_target = {low[4] ? tvec[XLEN-1:6] + 1'b1 : tvec[XLEN-1:6], low[3:0], 2'b00};
+  endfunction
   logic [XLEN-1:0] trap_target_selected;
   logic interrupt_wins;
   assign interrupt_wins = m_int_take_ready || s_int_take_ready;
@@ -820,13 +770,13 @@ module trap_unit #(
       o_trap_entry_target = XLEN'(riscv_pkg::DebugParkAddr);
     end else if (target_to_s) begin
       if (i_stvec[1:0] == 2'b01 && interrupt_wins) begin
-        o_trap_entry_target = {i_stvec[XLEN-1:2], 2'b00} + {{(XLEN - 6) {1'b0}}, s_vectored_offset};
+        o_trap_entry_target = vector_target(i_stvec, s_vectored_offset);
       end else begin
         o_trap_entry_target = {i_stvec[XLEN-1:2], 2'b00};
       end
     end else begin
       if (i_mtvec[1:0] == 2'b01 && interrupt_wins) begin
-        o_trap_entry_target = {i_mtvec[XLEN-1:2], 2'b00} + {{(XLEN - 6) {1'b0}}, m_vectored_offset};
+        o_trap_entry_target = vector_target(i_mtvec, m_vectored_offset);
       end else begin
         o_trap_entry_target = {i_mtvec[XLEN-1:2], 2'b00};
       end
@@ -975,6 +925,24 @@ module trap_unit #(
     // The registered inhibit protects the remaining return window.
   end
 
+  // Check priority and vector offsets on the full registered sample as
+  // well as the revalidated selection.
+  function automatic logic [6:0] f_cause_selection(input logic [XLEN-1:0] cause);
+    f_cause_selection = {
+      cause == riscv_pkg::IntLocalCounterOverflow,
+      cause == riscv_pkg::IntSupervisorTimer,
+      cause == riscv_pkg::IntSupervisorSoftware,
+      cause == riscv_pkg::IntSupervisorExternal,
+      cause == riscv_pkg::IntMachineTimer,
+      cause == riscv_pkg::IntMachineSoftware,
+      cause == riscv_pkg::IntMachineExternal
+    };
+  endfunction
+  wire [XLEN-1:0] f_m_sample_cause = interrupt_cause(first_source(m_sources_q));
+  wire [XLEN-1:0] f_s_sample_cause = interrupt_cause(first_source({s_sources_q, 3'b000}));
+  wire [5:0] f_m_sample_offset = {f_m_sample_cause[3:0], 2'b00};
+  wire [5:0] f_s_sample_offset = {f_s_sample_cause[3:0], 2'b00};
+
   always @(posedge i_clk) begin
     if (!i_rst) begin
       // Trap/xRET mutex: cannot fire simultaneously.
@@ -1100,48 +1068,79 @@ module trap_unit #(
     if (f_past_valid && !i_rst && $past(!i_rst)) begin
       // M-class priority: MEI > MSI > MTI > (undelegated) SEI > SSI > STI > LCOFI.
       if ($past(meip_enabled)) begin
-        p_meip_priority : assert (m_int_cause == riscv_pkg::IntMachineExternal);
+        p_meip_priority : assert (f_m_sample_cause == riscv_pkg::IntMachineExternal);
       end
       if ($past(!meip_enabled && msip_enabled)) begin
-        p_msip_priority : assert (m_int_cause == riscv_pkg::IntMachineSoftware);
+        p_msip_priority : assert (f_m_sample_cause == riscv_pkg::IntMachineSoftware);
       end
       if ($past(!meip_enabled && !msip_enabled && mtip_enabled)) begin
-        p_mtip_priority : assert (m_int_cause == riscv_pkg::IntMachineTimer);
+        p_mtip_priority : assert (f_m_sample_cause == riscv_pkg::IntMachineTimer);
       end
       if ($past(!meip_enabled && !msip_enabled && !mtip_enabled && seip_m_enabled)) begin
-        p_seip_m_priority : assert (m_int_cause == riscv_pkg::IntSupervisorExternal);
+        p_seip_m_priority : assert (f_m_sample_cause == riscv_pkg::IntSupervisorExternal);
       end
       // S-class priority: SEI > SSI > STI > LCOFI.
       if ($past(seip_s_enabled)) begin
-        p_seip_s_priority : assert (s_int_cause == riscv_pkg::IntSupervisorExternal);
+        p_seip_s_priority : assert (f_s_sample_cause == riscv_pkg::IntSupervisorExternal);
       end
       if ($past(!seip_s_enabled && ssip_s_enabled)) begin
-        p_ssip_s_priority : assert (s_int_cause == riscv_pkg::IntSupervisorSoftware);
+        p_ssip_s_priority : assert (f_s_sample_cause == riscv_pkg::IntSupervisorSoftware);
       end
       if ($past(!seip_s_enabled && !ssip_s_enabled && stip_s_enabled)) begin
-        p_stip_s_priority : assert (s_int_cause == riscv_pkg::IntSupervisorTimer);
+        p_stip_s_priority : assert (f_s_sample_cause == riscv_pkg::IntSupervisorTimer);
       end
       // The registered breakpoint class matches the held exception cause.
       if (exception_pending) begin
         p_ebreak_class_matches_cause :
         assert (exception_ebreak_q == (exception_cause_q == riscv_pkg::ExcBreakpoint));
       end
-      // The one-hot select registers with the cause and names the same source.
+      // The selection must name the first surviving source. Use an explicit
+      // priority chain independent of first_source and the cause decoder.
+      p_m_survivor_priority :
+      assert (m_int_cause == (m_candidates[0] ? riscv_pkg::IntMachineExternal :
+                              m_candidates[1] ? riscv_pkg::IntMachineSoftware :
+                              m_candidates[2] ? riscv_pkg::IntMachineTimer :
+                              m_candidates[3] ? riscv_pkg::IntSupervisorExternal :
+                              m_candidates[4] ? riscv_pkg::IntSupervisorSoftware :
+                              m_candidates[5] ? riscv_pkg::IntSupervisorTimer :
+                              m_candidates[6] ? riscv_pkg::IntLocalCounterOverflow : '0));
+      p_s_survivor_priority :
+      assert (s_int_cause == (s_candidates[0] ? riscv_pkg::IntSupervisorExternal :
+                              s_candidates[1] ? riscv_pkg::IntSupervisorSoftware :
+                              s_candidates[2] ? riscv_pkg::IntSupervisorTimer :
+                              s_candidates[3] ? riscv_pkg::IntLocalCounterOverflow : '0));
+      p_live_m_blocks_s :
+      assert (!(take_trap_s && (meip_enabled || msip_enabled || mtip_enabled ||
+              seip_m_enabled || ssip_m_enabled || stip_m_enabled || lcof_m_enabled)));
+      // A timer present on consecutive samples remains eligible regardless
+      // of changes on higher-priority lines. An armed class must take at
+      // the first open boundary, including on a winner's falling edge.
+      if (mtip_enabled && $past(!i_rst && mtip_enabled)) begin
+        p_steady_timer_eligible : assert (m_int_eligible);
+        if (m_take_armed_q && take_gate && !d_int_take_ready &&
+            !i_csr_irq_update && !i_amo_at_head && !i_device_read_at_head)
+          p_steady_timer_progress : assert (take_trap_m);
+      end
+      // Check the one-hot selections and their corresponding causes.
       p_m_cause_sel_consistent :
-      assert (((m_int_sel & (m_int_sel - 7'd1)) == '0) && (m_int_cause == m_sel_cause(m_int_sel)));
+      assert (((m_int_sel & (m_int_sel - 7'd1)) == '0) && m_int_sel == f_cause_selection(
+          m_int_cause
+      ));
       p_s_cause_sel_consistent :
-      assert (((s_int_sel & (s_int_sel - 4'd1)) == '0) && (s_int_cause == s_sel_cause(s_int_sel)));
+      assert (((s_int_sel & (s_int_sel - 7'd1)) == '0) && s_int_sel == f_cause_selection(
+          s_int_cause
+      ));
       // LCOFI has the lowest priority in each class.
       if ($past(
               lcof_m_enabled && !meip_enabled && !msip_enabled && !mtip_enabled &&
                 !seip_m_enabled && !ssip_m_enabled && !stip_m_enabled
           )) begin
-        p_lcof_m_priority : assert (m_int_cause == riscv_pkg::IntLocalCounterOverflow);
-        p_vectored_lcof_m : assert (m_vectored_offset == 6'd52);
+        p_lcof_m_priority : assert (f_m_sample_cause == riscv_pkg::IntLocalCounterOverflow);
+        p_vectored_lcof_m : assert (f_m_sample_offset == 6'd52);
       end
       if ($past(lcof_s_enabled && !seip_s_enabled && !ssip_s_enabled && !stip_s_enabled)) begin
-        p_lcof_s_priority : assert (s_int_cause == riscv_pkg::IntLocalCounterOverflow);
-        p_vectored_lcof_s : assert (s_vectored_offset == 6'd52);
+        p_lcof_s_priority : assert (f_s_sample_cause == riscv_pkg::IntLocalCounterOverflow);
+        p_vectored_lcof_s : assert (f_s_sample_offset == 6'd52);
       end
       // Independently name each cause's current input, enable and route.
       // Another live source cannot justify a withdrawn registered cause.
@@ -1183,22 +1182,22 @@ module trap_unit #(
 
       // Vectored offset correctness (spot checks per class).
       if ($past(meip_enabled)) begin
-        p_vectored_meip : assert (m_vectored_offset == 6'd44);
+        p_vectored_meip : assert (f_m_sample_offset == 6'd44);
       end
       if ($past(!meip_enabled && msip_enabled)) begin
-        p_vectored_msip : assert (m_vectored_offset == 6'd12);
+        p_vectored_msip : assert (f_m_sample_offset == 6'd12);
       end
       if ($past(!meip_enabled && !msip_enabled && mtip_enabled)) begin
-        p_vectored_mtip : assert (m_vectored_offset == 6'd28);
+        p_vectored_mtip : assert (f_m_sample_offset == 6'd28);
       end
       if ($past(seip_s_enabled)) begin
-        p_vectored_seip : assert (s_vectored_offset == 6'd36);
+        p_vectored_seip : assert (f_s_sample_offset == 6'd36);
       end
       if ($past(!seip_s_enabled && ssip_s_enabled)) begin
-        p_vectored_ssip : assert (s_vectored_offset == 6'd4);
+        p_vectored_ssip : assert (f_s_sample_offset == 6'd4);
       end
       if ($past(!seip_s_enabled && !ssip_s_enabled && stip_s_enabled)) begin
-        p_vectored_stip : assert (s_vectored_offset == 6'd20);
+        p_vectored_stip : assert (f_s_sample_offset == 6'd20);
       end
 
       // Re-entry prevention: after trap_taken, interrupt enables are blocked
@@ -1252,6 +1251,9 @@ module trap_unit #(
       ));
       cover_wfi_stall : cover (stall_for_wfi_comb);
       cover_wfi_wakeup : cover (f_past_valid && !wfi_active && $past(wfi_active));
+      cover_withdrawn_mei_mti_over_s :
+      cover (take_trap_m && s_take_armed_q && s_int_eligible && m_sources_q[0] &&
+             !i_interrupts.meip && o_trap_cause == riscv_pkg::IntMachineTimer);
       cover_external_interrupt :
       cover (m_int_eligible && m_int_cause == riscv_pkg::IntMachineExternal);
       cover_s_interrupt_take : cover (take_trap_s);

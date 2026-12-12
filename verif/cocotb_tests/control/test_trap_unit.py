@@ -679,7 +679,7 @@ async def test_lcofi_priority_among_interrupts(dut: Any) -> None:
 
 @cocotb.test()
 async def test_withdrawn_lcofi_cannot_borrow_another_pending_source(dut: Any) -> None:
-    """A new source cannot keep the withdrawn LCOFI's registered cause live."""
+    """A new source cannot keep a withdrawn LCOFI eligible."""
     Clock(dut.i_clk, 10, unit="ns").start()
     for delegated in (False, True):
         await _lcofi_waiting(dut, 1, delegated, True)
@@ -706,6 +706,36 @@ async def test_withdrawn_lcofi_cannot_borrow_another_pending_source(dut: Any) ->
                 break
         else:
             raise AssertionError("replacement interrupt did not become eligible")
+
+
+@cocotb.test()
+async def test_flickering_external_does_not_starve_timer(dut: Any) -> None:
+    """A steady timer survives alternate external pulses in either target class."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for delegated in (False, True):
+        for phase in (0, 1):
+            await _reset(dut)
+            await FallingEdge(dut.i_clk)
+            dut.i_priv.value = PRIV_U
+            # Cross a 64-byte boundary with the vectored offset.
+            dut.i_mtvec.value = 0x103D
+            dut.i_stvec.value = 0x503D
+            cause = 5 if delegated else 7
+            dut.i_mie.value = (1 << cause) | (1 << (9 if delegated else 11))
+            dut.i_mideleg_s.value = 0b110 if delegated else 0
+            pending = dut.i_s_pending if delegated else dut.i_interrupts
+            for cycle in range(8):
+                pending.value = 0b010 | (((phase + cycle) & 1) << 2)
+                await Timer(1, unit="ns")
+                if dut.o_trap_taken.value:
+                    assert int(dut.o_trap_to_s.value) == delegated
+                    assert int(dut.o_trap_cause.value) == (1 << 63) | cause
+                    base = 0x503C if delegated else 0x103C
+                    assert int(dut.o_trap_target.value) == base + 4 * cause
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError(f"timer starved with {delegated=} {phase=}")
 
 
 @cocotb.test()
@@ -742,7 +772,7 @@ async def test_csr_refresh_updates_priority_and_preserves_commit_hold(dut: Any) 
             if shield:
                 getattr(dut, shield).value = 1
             # Model the post-write interval: enables have changed while the
-            # registered selection still names LCOFI.
+            # registered sample still contains only LCOFI.
             dut.i_mie.value = (1 << 13) | (1 << 1)
             dut.i_csr_irq_update.value = 1
             dut.i_sq_committed_empty.value = 1

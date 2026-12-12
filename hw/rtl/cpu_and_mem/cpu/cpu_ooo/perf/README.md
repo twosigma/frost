@@ -38,15 +38,17 @@ snapshot protocol below applies to the optional profiling counters.
 
 ## Build option
 
-`PERF_COUNTERS=1` includes the counters and the `mperf*` CSR state. On the
-FPGA, `build.py --perf-counters` includes them; by default they are left out,
-at any clock. The setting is fixed at synthesis, so a resumed build keeps its
+`PERF_COUNTERS=1` includes the counters and the `mperf*` CSR state. This
+custom extension sets bit 23 (`X`) in the read-only `misa` register. On the
+FPGA, `build.py --perf-counters` includes them. They default to off at
+any clock. The setting is fixed at synthesis, so a resumed build keeps its
 checkpoint's setting. Simulation targets that need the counters, such as
 `coremark_profile` and `tomasulo_perf`, build with `-GPERF_COUNTERS=1`.
 
-Without the counters, every `mperf*` CSR reads 0, `mperfsel` and `mperfctl`
-ignore writes, and writes to the read-only ones still trap. The C library then
-sees no counters, every delta is 0, and reports print
+Without the counters, `misa.X` is clear and every `mperf*` CSR reads 0.
+`mperfsel` and `mperfctl` ignore writes. Writes to the read-only CSRs still
+trap. The C library then sees no counters, every delta is 0, and reports
+print
 `Profiling counters: absent`.
 
 Snapshot capture and counter reads can change predictor state, so compare

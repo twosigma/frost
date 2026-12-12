@@ -1111,8 +1111,10 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A head WFI cannot retire during an early redirect, "
-        "commit recovery, or flush.",
+        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "the PC. A WFI behind a store can seed during drain. A waiting WFI "
+        "retains its wake across recovery and cannot retire during a redirect "
+        "or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
@@ -2611,7 +2613,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception and interrupt handling, the CSR entry enables in "
+        "Trap-unit exceptions, interrupt withdrawal and priority, CSR entry enables in "
         "every state, and the trap value with its pointer-masking transform after "
         "the register",
         tasks=("bmc", "cover", "prove"),

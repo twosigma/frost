@@ -124,11 +124,7 @@ async def setup(dut: Any) -> CsrPathChecker:
     return s
 
 
-class MissingMisaXError(AssertionError):
-    """CSRREV L1 reports working custom profiling CSRs with misa.X clear."""
-
-
-@cocotb.test(expect_error=MissingMisaXError)
+@cocotb.test()
 async def test_csrrev_l1_profiling_misa_x(dut: Any) -> None:
     """A nonzero misa must advertise the custom profiling extension."""
     s = await setup(dut)
@@ -139,8 +135,7 @@ async def test_csrrev_l1_profiling_misa_x(dut: Any) -> None:
     cocotb.log.info(f"mperfsel={selector} mperfcount={count} misa={misa:#018x}")
     assert int(dut.o_priv.value) == 3 and selector == 5 and count > selector
     assert misa != 0
-    if not misa & (1 << 23):
-        raise MissingMisaXError("CSRREV L1: custom profiling CSRs present, misa.X=0")
+    assert misa & (1 << 23), "custom profiling CSRs present with misa.X clear"
 
 
 @cocotb.test()

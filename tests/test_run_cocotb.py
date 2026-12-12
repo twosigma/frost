@@ -4887,7 +4887,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.control.test_trap_unit",
         hdl_toplevel_module="trap_unit",
         description=(
-            "Trap, standard and counter-overflow interrupts, return arbitration "
+            "Trap, interrupt priority under withdrawal, counter overflow, return arbitration "
             "and store draining"
         ),
     ),
@@ -8589,9 +8589,9 @@ class CocotbRunner:
             + (7 if parameters["DDR_MODEL_REORDER"] else 0)
         )
 
-    def _expected_misa_v(self) -> int:
-        """Return misa.V from the frost build parameters, including external overrides."""
-        parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0}
+    def _misa_parameters(self) -> dict[str, int]:
+        """Resolve the frost parameters that affect misa, including external overrides."""
+        parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0, "PERF_COUNTERS": 0}
         arguments = (
             *self.verilator_extra_args,
             *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
@@ -8600,6 +8600,11 @@ class CocotbRunner:
             name, _, value = argument.removeprefix("-G").partition("=")
             if argument.startswith("-G") and name in parameters:
                 parameters[name] = int(value, 0)
+        return parameters
+
+    def _expected_misa_v(self) -> int:
+        """Return misa.V from the frost build parameters, including external overrides."""
+        parameters = self._misa_parameters()
         if parameters["VECTOR_ADVERTISE"] and not parameters["VECTOR"]:
             raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
         return int(bool(parameters["VECTOR_ADVERTISE"]))
@@ -8681,6 +8686,9 @@ class CocotbRunner:
             )
         if self.hdl_toplevel_module == "frost":
             environment_variables["FROST_EXPECT_MISA_V"] = str(self._expected_misa_v())
+            environment_variables["FROST_EXPECT_MISA_X"] = str(
+                int(bool(self._misa_parameters()["PERF_COUNTERS"]))
+            )
 
         seed = os.environ.get(RANDOM_START_SEED_VARIABLE, "").strip()
         if seed:

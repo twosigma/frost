@@ -942,15 +942,21 @@ including exact major-interrupt selection in `mtopi` and `stopi`, read-only
 zero major priorities and `mvien`, and `mvip` aliases of software pending
 bits. The Sscofpmf local counter-overflow interrupt (13) has the lowest
 default priority in both; `mvip` bit 13 reads zero because `mvien` bit 13
-does. Interrupt takes recheck the selected source's current pending bit,
-local enable and delegation, so a `mip` or `sip` clear already in the CSR
-commit path cancels a stale registered request. A registered post-CSR window
-also refreshes interrupt cause and vector selection before a take, so a write
-enabling a higher-priority source cannot enter under the old priority. The
-window retains the interrupt's commit hold, including when committed stores
-are already drained. It does not stall ordinary CSR retirement, exceptions,
-debug entry or xRET. The ROB samples
-indirect-access legality at allocation. Serialized
+does. The trap unit samples all locally enabled sources for each target.
+It rechecks pending, enable and delegation on each source before choosing
+the highest-priority surviving cause and its vector. If an external level
+falls while a timer stays pending, the timer remains eligible. A live
+M-target interrupt also blocks S delivery while M arms.
+
+The cycle after a CSR write refreshes that sample before any M or S
+interrupt can enter. If a source is pending, dispatch waits for the sample.
+An eligible interrupt keeps younger instructions out through arming and
+store drain, so an atomic operation cannot acquire its interrupt shield
+ahead of a newly enabled interrupt. A masked source alone costs one
+dispatch cycle. The refresh leaves the CSR's own retirement and the
+exception, debug and xRET take paths unchanged.
+
+The ROB samples indirect-access legality at allocation. Serialized
 select writes prevent a younger access from using stale legality. The files
 report `*topei` and their lines from their registers a cycle late. CSR commits
 never come in consecutive cycles, which a simulation assertion checks, so
@@ -2026,7 +2032,8 @@ the resolved target of a taken branch or jump. Slot 2 must sit at slot 1's
 next PC. A trap, interrupt or Debug Mode entry must save that next PC, and an
 xRET must sit at it. The trap or xRET target then becomes the next PC, and
 reset restarts the check. Two takes save a different PC: an interrupt or halt
-request taken while a legal WFI waits at the head saves the PC past the WFI,
+request taken while a legal WFI waits at the head saves the PC past the WFI
+(a second WFI held behind the woken WFI has yet to execute),
 and a fault of the misaligned-access engine saves the PC of the instruction
 its assist took. The check tracks both cases itself rather than reading the
 core's own state for them. A Debug Mode go discards its saved PC and is not

@@ -1009,11 +1009,7 @@ async def _timer_wfi(dut: Any, *, mie: bool) -> WfiBench:
     return bench
 
 
-class SkippedSecondWfiError(AssertionError):
-    """CSRREV L2 skips and counts the WFI following a stalled WFI."""
-
-
-@cocotb.test(expect_error=SkippedSecondWfiError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_csrrev_l2_consecutive_wfi(dut: Any) -> None:
     """A timer waking the first WFI must save the second WFI's PC and count one."""
     bench = await _timer_wfi(dut, mie=True)
@@ -1051,16 +1047,10 @@ async def test_csrrev_l2_consecutive_wfi(dut: Any) -> None:
         f"mcause={cause:#x} mepc={mepc:#x} minstret={before}->{before + delta}"
     )
     assert cause == INT_MACHINE_TIMER
-    if (mepc, delta) == (WFI_AT + 8, 2):
-        raise SkippedSecondWfiError("CSRREV L2 skipped and counted the second WFI")
     assert (mepc, delta) == (WFI_AT + 4, 1)
 
 
-class LostWfiWakeError(AssertionError):
-    """CSRREV L3 loses a locally enabled timer wake during branch recovery."""
-
-
-@cocotb.test(expect_error=LostWfiWakeError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_csrrev_l3_wfi_branch_recovery(dut: Any) -> None:
     """A single MTIP sample must wake WFI even if a younger BEQ recovers."""
     from encoders.op_tables import BRANCHES
@@ -1097,23 +1087,12 @@ async def test_csrrev_l3_wfi_branch_recovery(dut: Any) -> None:
             await FallingEdge(bench.clk)
             dut.i_interrupts_reg.value = 0
 
-    # Check that this same WFI is waiting only for another wake.
-    assert rob.serial_state.value == SERIAL_WFI_WAIT and rob.head_pc.value == WFI_AT
-    await FallingEdge(bench.clk)
-    dut.i_interrupts_reg.value = MTIP
-    await RisingEdge(bench.clk)
-    assert rob.commit_en.value and rob.head_pc.value == WFI_AT
-    cocotb.log.info(f"second MTIP after 32 cycles releases WFI at {WFI_AT:#x}")
-    await FallingEdge(bench.clk)
-    dut.i_interrupts_reg.value = 0
-    raise LostWfiWakeError("CSRREV L3 required a second wake after BEQ recovery")
+    raise AssertionError(
+        "WFI failed to retire after the one-cycle MTIP during recovery"
+    )
 
 
-class MidelegLrError(AssertionError):
-    """CSR2STATUS L1 allows LR and MRET to overtake an unmasked SSI."""
-
-
-@cocotb.test(expect_error=MidelegLrError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_csr2status_l1_mideleg_lr_mret(dut: Any) -> None:
     """Clearing mideleg.SSI must trap to M before the following LR.D."""
     from encoders.instruction_encode import CSRAddress
@@ -1173,17 +1152,11 @@ async def test_csr2status_l1_mideleg_lr_mret(dut: Any) -> None:
         f"mideleg={int(csr.mideleg.value):#x} mip={int(csr.mip.value):#x} entries={bench.entries}"
     )
     assert csr.mideleg.value == 0 and csr.mip.value == 2
-    if a0 == 42 and returned and not bench.takes and not csr.mstatus_mie.value:
-        raise MidelegLrError("CSR2STATUS L1 let LR.D retire and MRET mask SSI")
     assert bench.entries and bench.entries[0][:2] == (lr_pc, INT_SUPERVISOR_SOFTWARE)
     assert a0 == 1 and not returned
 
 
-class SupervisorFirstError(AssertionError):
-    """CSR2STATUS L2 lets S precede a continuously eligible M interrupt."""
-
-
-@cocotb.test(expect_error=SupervisorFirstError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_csr2status_l2_withdrawn_mtip(dut: Any) -> None:
     """Dropping MTIP after MRET must leave M-target SEI ahead of delegated SSI."""
     from encoders.instruction_encode import CSRAddress
@@ -1226,8 +1199,8 @@ async def test_csr2status_l2_withdrawn_mtip(dut: Any) -> None:
     await RisingEdge(bench.clk)
     assert csr.mip.value == 0x202 and trap.seip_m_enabled.value
     cocotb.log.info(
-        f"mip=0x282->0x202 M_sel={int(trap.m_int_sel.value):#x} "
-        f"live={int(trap.m_int_sel_comb.value):#x} eligible={trap.m_int_eligible.value} "
+        f"mip=0x282->0x202 sampled={int(trap.m_sources_q.value):#x} "
+        f"live={int(trap.m_int_sel.value):#x} eligible={trap.m_int_eligible.value} "
         f"save_m={trap.o_trap_save_m.value} save_s={trap.o_trap_save_s.value} "
         f"target={int(trap.o_trap_target.value):#x}"
     )
@@ -1238,10 +1211,8 @@ async def test_csr2status_l2_withdrawn_mtip(dut: Any) -> None:
         f"first entry mepc={mepc:#x} mcause={mcause:#x} sepc={sepc:#x} scause={scause:#x}"
     )
     _, to_s = bench.takes[0]
-    if to_s and (sepc, scause) == (target, INT_SUPERVISOR_SOFTWARE):
-        raise SupervisorFirstError("CSR2STATUS L2 took SSI in S with SEI pending for M")
     assert not to_s and mepc == target
-    assert mcause in (INT_MACHINE_TIMER, (1 << 63) | 9)
+    assert mcause == (1 << 63) | 9  # MTIP was withdrawn before the take.
 
 
 @cocotb.test()
