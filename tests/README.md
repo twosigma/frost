@@ -366,6 +366,26 @@ offers with a held B. These schedules use external cocotb memory peers.
 The SystemVerilog behavioral DDR used by the L2-line suite still inserts a
 bubble between responses on the same channel.
 
+Two explicit cocotb targets check DDR alias reads overlapping BRAM instruction
+fetches on a common clock. `clusterfab_alias_two_fetch_progress` drives
+`cluster_alias_read_tb`, which connects the read channels of
+`frost_cluster_memory` to `soc_axi_slave`. The bench supplies DDR and
+BRAM data and sends the local alias read back through the cluster's
+coherent ingress. The slave must accept one or two fetches before a
+cold fill reaches DDR. A warm read with two fetches requires no
+further fill. All replies must match and the fabric must drain.
+
+`clusterfab_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
+8, 10 or 12 dependent adds before a taken branch, both fetches reach the
+slave before the fill. With 14 or 16 adds the fill precedes the second
+fetch. Both fetches must queue while the alias owns the local port. The
+fill, load, fetch lines and UART byte must match the programmed images.
+Run either target by name with `./scripts/frost.py cocotb`.
+
+The `soc_axi_slave` unit bench tries all 24 address orders with local
+replies delayed until DDR responds. It also checks same-ID reads across
+backpressure, simultaneous dequeue and replacement, and reset of a full queue.
+
 `coherence_home_array` and its BRAM and packed-tag variants check concurrent
 tag decisions, explicit row reads and masked updates, including the banked
 UltraRAM form, and verify that `o_resp_spec` holds through stage
@@ -3554,6 +3574,33 @@ It also stalls a DDR read until the decoder buffers the address, then
 holds ARREADY high across the clock stop. The external DDR request VALIDs
 and response READYs must drop before any clock edge and remain low on the
 first resumed edge. Restarted firmware must copy a fresh byte.
+
+`./scripts/frost.py cocotb memory_cdc_late_alias_core_reset` runs a
+command-line-only `platform_top` test with a 1.3 ns CPU clock, a 3 ns SoC
+clock and external DDR. A non-cacheable Sv39 leaf sends a byte load to
+`0xC000_0000` (AXI ID 32). With no reset it must fetch the cold line at
+`0x8000_0000` and deliver `0xa5`. A CPU-only reset during local state 6 must
+drain the aborted reply without publishing it and allow the rebooted hart
+to repeat the load.
+
+The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
+shows how the boot fetch once blocked the cold fill. In this case reset
+ends with the read still in the AR FIFO. The SoC clears the abort before
+starting the alias. The test requires a DDR fill and its `0xa5` data
+while ID 32 is stale. The master must discard the old alias reply before
+issuing the reboot fetch. The new hart must repeat the page walk and
+receive `0xa5` from the now resident line within the 4,096-cycle test
+window. The test checks both coherent reads and the single DDR line fill.
+
+The store cases write `0x39` to the same byte. A fenced BRAM marker
+makes the rebooted hart skip the store. A halfword load checks the
+target byte and its unchanged neighbor (`0xd2`). With no reset the
+store must complete normally. Reset at the start of state 6
+aborts the store before it reaches the coherent ingress, leaving `0xa5`.
+With AW and W still queued at reset, the home must fill the line and
+merge the byte once. Only the old B response can retire stale ID 32.
+The test checks that the master discards it, the rebooted hart issues
+no write and its load returns `0xd239` without another fill of that line.
 
 ## Coverage
 

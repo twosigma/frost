@@ -9,8 +9,8 @@ address slot. WREADY and ARREADY come from separate one-entry
 [fall-through buffers](../lib/axi/README.md#axi_mux). A write beat can
 arrive before its address. A local write can still issue on the edge that
 accepts both, and DDR writes still use the registered AW. A ready DDR
-port can take one read per cycle, including while a local read waits in
-its own slot. A stalled DDR address stays in the AR buffer.
+port can take one read per cycle, including while two local reads wait in
+their own queue. A stalled DDR address stays in the AR buffer.
 
 The CPU and local interfaces share the fabric reset edge that discards
 buffered requests and responses. CPU request READYs rise after the first
@@ -38,7 +38,19 @@ An accepted request toggles each bit whose lower bits are all ones.
 Request readiness qualifies the carry predicates. Request validity selects
 between the prepared count and the held count.
 
-When an address slot is empty, an accepted AXI address can pass directly to the local port; a stalled request waits in that slot with its owner and payload. Device requests are then registered before address decoding and execution, separating AXI arbitration from peripheral side-effect controls. Completions wait until the memory access or peripheral write/read-consume pulse has executed. Narrow transfers keep their byte enables; the boundary rebuilds the register files' replicated-word write view from AXI's addressed lanes. Device response data is captured before a destructive read consumes UART/FIFO/APLIC state, and holding RVALID does not consume a second item.
+An accepted address can pass straight to the idle local port when its queue
+is empty. One write address and two read addresses can wait behind the
+active operation. Local reads start in AR order and a stalled R response
+holds off the next local read. Each queued read retains its ID, address,
+size, protection bits and decode error.
+
+An uncached DDR alias access uses the local port until the coherent DMA
+reply returns. Both BRAM fetch IDs can queue during that wait, leaving AXI AR
+free for the cache fill that the alias may need. A valid DDR line read
+at the buffer output uses DDR's ARREADY even when both local read slots
+are full. The buffer can also hold one stalled local address.
+
+Device requests are registered before address decoding and execution, separating AXI arbitration from peripheral side-effect controls. Completions wait until the memory access or peripheral write/read-consume pulse has executed. Narrow transfers keep their byte enables; the boundary rebuilds the register files' replicated-word write view from AXI's addressed lanes. Device response data is captured before a destructive read consumes UART/FIFO/APLIC state, and holding RVALID does not consume a second item.
 
 The NIC, DMA test engine and optional external peripheral window
 (`EXT_AXIL_WINDOW=1`, 16 KiB at `0x4002_4000`-`0x4002_7FFF`) use 64-bit
@@ -102,6 +114,15 @@ DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
 With independent clocks, each domain leaves reset only after both clocks
 have advanced their reset chains. The two domains can leave reset on
 different edges.
+
+An alias already waiting on the coherent bridge when the CPU resets can
+complete with an aborted reply. A read in the AR FIFO or a write in the
+AW and W FIFOs can reach the slave after the abort clears and start a
+fresh coherent access. The [CPU fabric](../cpu_top/README.md) allows the
+home to fetch the line during reset drain. A queued store can therefore
+update the line after reset. The master discards the stale R or B reply
+in either case.
+
 MSI writes that execute while `soc_cpu_rst` is asserted complete without
 posting an interrupt. Presented AXI transactions can execute after reset
 release and have device side effects, as specified by the CPU's reset-drain

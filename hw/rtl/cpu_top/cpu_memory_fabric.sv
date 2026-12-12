@@ -28,6 +28,7 @@ module cpu_memory_fabric #(
     input logic i_clk,
     input logic i_rst,
     input logic i_axi_rst,
+    output logic o_alias_drain,
     input logic i_cache_valid,
     output logic o_cache_ready,
     input logic i_cache_write,
@@ -136,6 +137,20 @@ module cpu_memory_fabric #(
   logic [DATA_BYTES*8-1:0] queued_data;
   logic [DATA_BYTES-1:0] queued_strb;
   logic [ID_BITS-1:0] queued_id;
+  logic [(1<<ID_BITS)-1:0] stale_ids;
+  // Remember whether the last ID 32 request accepted by the master was
+  // a DDR alias read or write. i_rst must not clear this bit because the
+  // AXI transport and SoC slave ignore i_rst and can still need a fill.
+  logic data_alias_q;
+  always_ff @(posedge i_clk) begin
+    if (i_axi_rst) data_alias_q <= 1'b0;
+    else if (pending_q && master_ready && queued_id == ID_BITS'(32))
+      data_alias_q <= riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'(queued_addr));
+  end
+  assign o_alias_drain = stale_ids[32] && data_alias_q;
+  // A late alias can need the home to fetch its line. Wait for all old
+  // fills and writebacks, but not for local fetches queued behind the alias.
+  wire drain_home = o_alias_drain && !(|stale_ids[31:0]) && queued_id < ID_BITS'(32);
   logic resp_valid;
   logic [DATA_BYTES*8-1:0] resp_data;
   logic [1:0] resp_status;
@@ -159,6 +174,8 @@ module cpu_memory_fabric #(
       if (requests[(int'(next_client_q)+offset)%3])
         selected = 2'((int'(next_client_q) + offset) % 3);
     end
+    // Reserve the register for the home before the boot fetch can park here.
+    if (o_alias_drain) selected = 0;
     req_valid = requests[selected];
     req_write = i_cache_write;
     req_addr = i_cache_addr;
@@ -205,6 +222,7 @@ module cpu_memory_fabric #(
       2'd2: cache_selected = i_cache_valid && !i_fetch_valid;
       default: cache_selected = i_cache_valid;
     endcase
+    if (o_alias_drain) cache_selected = 1'b1;
   end
   assign o_cache_ready = req_ready && cache_selected;
 `ifndef SYNTHESIS
@@ -308,6 +326,8 @@ module cpu_memory_fabric #(
       .i_axi_rst,
       .i_req_valid(pending_q),
       .o_req_ready(master_ready),
+      .i_req_drain(drain_home),
+      .o_stale_ids(stale_ids),
       .i_req_write(queued_write),
       .i_req_addr(queued_addr),
       .i_req_size(queued_size),

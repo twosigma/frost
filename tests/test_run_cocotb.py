@@ -238,6 +238,18 @@ UART_LINE_CHECK: dict[str, Any] = {
 # reaches every activity floor in both BRAM boots and in the DDR boot.
 FEFUZZ_SEEDS = (1, 4, 7, 11, 13, 19, 22, 23)
 
+PLATFORM_EXTERNAL_DDR_ARGS = (
+    "--assert",
+    "+define+FROST_SIM_ASSERTIONS",
+    "-GUSE_BEHAVIORAL_DDR=0",
+    "-GENABLE_CACHED_TIER=1",
+    "-GSIM_FAST_MAINT=1",
+    "-GL2_PREFETCH=0",
+    "-GL1_CACHE_BYTES=4096",
+    "-GL1I_CACHE_BYTES=4096",
+    "-GL2_CACHE_BYTES=16384",
+)
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -301,15 +313,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 + (" and DDR-only reset between clock edges" if period_ps else "")
             ),
             verilator_extra_args=(
-                "--assert",
-                "+define+FROST_SIM_ASSERTIONS",
-                "-GUSE_BEHAVIORAL_DDR=0",
-                "-GENABLE_CACHED_TIER=1",
-                "-GSIM_FAST_MAINT=1",
-                "-GL2_PREFETCH=0",
-                "-GL1_CACHE_BYTES=4096",
-                "-GL1I_CACHE_BYTES=4096",
-                "-GL2_CACHE_BYTES=16384",
+                *PLATFORM_EXTERNAL_DDR_ARGS,
                 f"-GASYNC_CPU_CLOCK={int(period_ps != 0)}",
             ),
             extra_env=(("FROST_CPU_PERIOD_PS", str(period_ps)),),
@@ -319,21 +323,28 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("_async", "independent", 7000),
         )
     },
+    "clusterfab_alias_two_fetch_progress": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_clusterfab_alias",
+        hdl_toplevel_module="cluster_alias_read_tb",
+        include_in_pytest=False,
+        description="Warm and cold DDR alias reads with one or two BRAM fetches through the cluster and SoC AXI slave",
+        verilator_extra_args=("--assert",),
+    ),
+    "clusterfab_alias_redirect": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_clusterfab_alias_redirect",
+        hdl_toplevel_module="platform_top",
+        include_in_pytest=False,
+        description="Hart redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill",
+        verilator_extra_args=(*PLATFORM_EXTERNAL_DDR_ARGS, "-GASYNC_CPU_CLOCK=0"),
+        extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+    ),
     **{
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_ddr_dma_reset",
             hdl_toplevel_module=top,
             description=description,
             verilator_extra_args=(
-                "--assert",
-                "+define+FROST_SIM_ASSERTIONS",
-                "-GUSE_BEHAVIORAL_DDR=0",
-                "-GENABLE_CACHED_TIER=1",
-                "-GSIM_FAST_MAINT=1",
-                "-GL2_PREFETCH=0",
-                "-GL1_CACHE_BYTES=4096",
-                "-GL1I_CACHE_BYTES=4096",
-                "-GL2_CACHE_BYTES=16384",
+                *PLATFORM_EXTERNAL_DDR_ARGS,
                 f"-GMEMORY_LINK_STAGES={stages}",
             ),
             extra_env=(("FROST_DDR_RESET_LINK_STAGES", str(stages)),),
@@ -6795,7 +6806,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
         description="FROST AXI decode, READY isolation, W before AW, narrow lanes, "
-        "DDR reset cancellation and read throughput, errors and stalls",
+        "DDR reset cancellation, fill progress, local read order, throughput, errors and stalls",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -6803,7 +6814,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         description=(
             "CPU client arbitration, queued payload ownership under AXI backpressure, "
-            "response routing, and reset cancellation versus AXI draining"
+            "response routing, reset cancellation, and fills during alias drain"
         ),
     ),
     "cpu_memory_fabric_line": CocotbRunConfig(
@@ -6832,7 +6843,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
-            "hart/DMA/line-client transitions, G/U routing, and prefetcher training"
+            "hart/DMA/line-client transitions, alias drain, G/U routing, and prefetcher training"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
@@ -7656,6 +7667,14 @@ TEST_REGISTRY["cpu_top_memory_errors"] = replace(
         "-GMISALIGNED_HW=1",
         "-GVECTOR=1",
     ),
+    include_in_pytest=False,
+)
+
+TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
+    TEST_REGISTRY["platform_dma_reset_async"],
+    python_test_module="cocotb_tests.integration.test_memory_cdc_late_alias_core_reset",
+    description="Cold DDR alias loads and stores with no reset or CPU reset during queued and active accesses",
+    extra_env=(("FROST_CPU_PERIOD_PS", "1300"),),
     include_in_pytest=False,
 )
 
