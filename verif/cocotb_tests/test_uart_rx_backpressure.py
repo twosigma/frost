@@ -21,14 +21,11 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 
 
-class L2RxPayloadChangesUnderBackpressureError(AssertionError):
-    """The receiver replaced a byte still waiting for acceptance."""
-
-
-@cocotb.test(expect_error=L2RxPayloadChangesUnderBackpressureError)
+@cocotb.test()
 async def l2_rx_payload_stable_under_backpressure(dut: Any) -> None:
     """Wait to accept the first offered byte until a second frame completes."""
     dut.i_rst.value = 1
+    dut.i_clear.value = 0
     dut.i_uart.value = 1
     dut.i_ready.value = 0
     Clock(dut.i_clk, 10, unit="ns").start()
@@ -51,8 +48,12 @@ async def l2_rx_payload_stable_under_backpressure(dut: Any) -> None:
     dut.i_ready.value = 1
     await RisingEdge(dut.i_clk)
     await ReadOnly()
-    if accepted != (1, first):
-        raise L2RxPayloadChangesUnderBackpressureError(
-            f"RX offered {accepted[1]:#04x} with valid={accepted[0]} on release of "
-            f"backpressure, expected the pending {first:#04x}"
-        )
+    assert accepted == (1, first), (
+        f"RX offered {accepted[1]:#04x} with valid={accepted[0]} on release of "
+        f"backpressure, expected the pending {first:#04x}"
+    )
+    assert not int(dut.o_valid.value), "The overrun frame should have been dropped"
+    await FallingEdge(dut.i_clk)
+    dut.i_ready.value = 0
+    await frame(0x43)
+    assert (int(dut.o_valid.value), int(dut.o_data.value)) == (1, 0x43)

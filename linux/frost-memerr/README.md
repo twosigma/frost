@@ -42,9 +42,9 @@ logs what arrived since the last one: an uncorrectable error at `KERN_CRIT`,
 with its address or, when the controller's capture was lost, without one;
 the number of corrected errors, and each newly captured corrected-error
 address, as rate-limited warnings; and DDR error responses with the latest
-one's response code and AXI id as a rate-limited error. A read that ends in an
-error response still delivers its data. The driver reports the error without
-stopping the kernel.
+one's response code and AXI id as a rate-limited error. When a CPU load's DDR
+read returns an error response, the cache discards the failed fill and the
+CPU takes a precise load access fault (cause 5) before retiring the load.
 
 Each new corrected-error address queues a scrub in a work item. The driver
 maps its page with `vmap(..., PAGE_KERNEL)` and performs an `atomic64_add(0)`

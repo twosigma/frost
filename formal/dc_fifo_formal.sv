@@ -14,7 +14,8 @@
  *    limitations under the License.
  */
 
-// Multiclock formal harness for dc_fifo coupled to cdc_reset_pair.
+// Multiclock formal harness for dc_fifo coupled to cdc_reset_pair, with
+// both clear inputs inactive.
 // In safety tasks (COVER_MODE=0), i_clk and o_clk are genuinely free on gclk
 // (arbitrary phase, arbitrary ratio including SoC 4:1 and 1:4, and stopped
 // clocks during reset), and i_arst may re-assert at runtime after traffic with
@@ -145,6 +146,7 @@ module dc_fifo_formal #(
   ) dut (
       .i_clk        (i_clk),
       .i_rst        (i_rst),
+      .i_write_clear(1'b0),
       .i_data       (i_data),
       .i_valid      (i_valid),
       .o_ready      (o_ready),
@@ -152,6 +154,7 @@ module dc_fifo_formal #(
       .o_empty      (o_empty),
       .o_clk        (o_clk),
       .o_rst        (o_rst),
+      .i_read_clear (1'b0),
       .o_data       (o_data),
       .o_valid      (o_valid),
       .i_ready      (i_ready)

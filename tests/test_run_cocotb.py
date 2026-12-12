@@ -6313,7 +6313,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_mmio_repro": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_mmio_repro",
         hdl_toplevel_module="frost",
-        description="UART empty-read arrival race and 16550 FIFO clear and IIR bits",
+        description="UART empty-read safety, 16550 FIFO clears and IIR reporting",
         include_in_pytest=False,
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
         verilator_extra_args=(

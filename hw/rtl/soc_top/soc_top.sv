@@ -76,6 +76,7 @@ module soc_top #(
 
     output logic       o_uart_wr_en,
     output logic [7:0] o_uart_wr_data,
+    output logic       o_uart_tx_clear,
     // TX status from frost.sv: room for a burst (the transmit FIFO is not
     // almost full), and transmitter empty (nothing queued or being sent).
     input  logic       i_uart_tx_ready,
@@ -85,6 +86,7 @@ module soc_top #(
     input  logic [7:0] i_uart_rx_data,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
+    output logic       o_uart_rx_clear,
 
     // FIFO interfaces
     output logic        o_fifo0_wr_en,
@@ -624,7 +626,8 @@ module soc_top #(
   logic        msip;  // Machine software interrupt pending
 
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
-  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_fcr, ns_lcr, ns_mcr, ns_scr;
+  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
+  logic ns_fifo_enabled, ns_fifo_mode_change, ns_fcr_write;
   logic       ns_rx_irq_pending;
   logic       ns_tx_irq_pending;
   logic       ns_irq_pending;
@@ -633,9 +636,10 @@ module soc_top #(
   assign ns_tx_irq_pending = ns_ier[1] && i_uart_tx_ready;
   assign ns_irq_pending = ns_rx_irq_pending || ns_tx_irq_pending;
   always_comb begin
-    if (ns_rx_irq_pending) ns_iir = 8'hC4;  // FIFO enabled, received data available.
-    else if (ns_tx_irq_pending) ns_iir = 8'hC2;  // FIFO enabled, THR empty.
-    else ns_iir = 8'hC1;  // FIFO enabled, no interrupt pending.
+    ns_iir[7:4] = {{2{ns_fifo_enabled}}, 2'b00};
+    if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
+    else if (ns_tx_irq_pending) ns_iir[3:0] = 4'h2;  // THR empty.
+    else ns_iir[3:0] = 4'h1;  // No interrupt pending.
   end
 
   logic [NUM_HARTS-1:0] aplic_meip, aplic_seip;
@@ -1489,7 +1493,8 @@ module soc_top #(
     end else begin
       mmio_fifo0_read_pulse <= mmio_read_pulse && mmio_load_addr == Fifo0MmioAddr;
       mmio_fifo1_read_pulse <= mmio_read_pulse && mmio_load_addr == Fifo1MmioAddr;
-      mmio_uart_rx_ready_pulse <= mmio_read_pulse && mmio_load_addr == UartRxDataMmioAddr;
+      mmio_uart_rx_ready_pulse <= mmio_read_pulse && mmio_load_addr == UartRxDataMmioAddr &&
+          i_uart_rx_valid;
       if (local_valid && local_ready) begin
         local_state_q <= fast_bram_request ? 1 : 4;
         fast_bram_q   <= fast_bram_request;
@@ -3417,7 +3422,7 @@ AxilPorts
     unique case ({
       mmio_load_addr[31:3], 3'b000
     })
-      // {UART RX data (read consumes byte, via the SoC's one-shot pulse),
+      // {UART RX data (a read with data available consumes one byte),
       //  UART TX (write-only, reads 0)}
       {UartMmioAddr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, i_uart_rx_data}, 32'b0};
       // {FIFO1, FIFO0}
@@ -3609,6 +3614,21 @@ AxilPorts
     end
   endgenerate
 
+  // FCR[0] selects the IIR FIFO bits. A mode change clears both queues.
+  // In FIFO mode, FCR bits 1 and 2 clear RX and TX independently.
+  assign ns_fcr_write = data_memory_byte_write_enable_registered[0] &&
+      data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550IirFcr);
+  assign ns_fifo_mode_change = ns_fifo_enabled != data_memory_write_data_registered[0];
+  assign o_uart_rx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[1]));
+  assign o_uart_tx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[2]));
+
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_fifo_enabled <= 1'b0;
+    else if (ns_fcr_write) ns_fifo_enabled <= data_memory_write_data_registered[0];
+  end
+
   // ns16550a register-file writes. DLAB (LCR[7]) routes offsets 0/4 to the
   // baud divisor (DLL/DLM); the THR write itself transmits via o_uart_wr_en.
   always_ff @(posedge i_clk) begin
@@ -3616,7 +3636,6 @@ AxilPorts
       ns_dll <= 8'h01;
       ns_dlm <= 8'h00;
       ns_ier <= 8'h00;
-      ns_fcr <= 8'h00;
       ns_lcr <= 8'h00;
       ns_mcr <= 8'h00;
       ns_scr <= 8'h00;
@@ -3627,7 +3646,6 @@ AxilPorts
         riscv_pkg::PhysAddrBits'(Ns16550IerDlm):
         if (ns_lcr[7]) ns_dlm <= data_memory_write_data_registered[7:0];
         else ns_ier <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= data_memory_write_data_registered[7:0];
         riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= data_memory_write_data_registered[7:0];
         riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= data_memory_write_data_registered[7:0];
         riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= data_memory_write_data_registered[7:0];
@@ -3775,15 +3793,16 @@ AxilPorts
     assign boot_sram_data_word   = '0;
   end
 
-  // Linux reads received bytes through the ns16550 RBR alias. That read must
-  // consume the shared UART RX FIFO as the native FROST RX-data address does,
-  // but only when DLAB is clear; with DLAB set, offset 0 is DLL.
+  // Like a native RX-data read, an RBR read pops only the byte present when
+  // the read captures its data. An empty read cannot pop a later arrival.
+  // With DLAB set, offset 0 selects DLL instead.
   logic ns16550_rbr_read_pulse;
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
       ns16550_rbr_read_pulse <= 1'b0;
     end else begin
-      ns16550_rbr_read_pulse <= mmio_read_pulse && (mmio_load_addr == Ns16550ThrRbr) && !ns_lcr[7];
+      ns16550_rbr_read_pulse <= mmio_read_pulse && mmio_load_addr == Ns16550ThrRbr &&
+          !ns_lcr[7] && i_uart_rx_valid;
     end
   end
 

@@ -110,6 +110,7 @@ module debug_slice_writer #(
   ) u_req_fifo (
       .i_clk        (i_clk),
       .i_rst        (i_rst),
+      .i_write_clear(1'b0),
       .i_data       (stage_q),
       .i_valid      (stage_valid_q),
       .o_ready      (fifo_ready),
@@ -117,6 +118,7 @@ module debug_slice_writer #(
       .o_empty      (),
       .o_clk        (i_clk_div4),
       .o_rst        (i_rst_div4),
+      .i_read_clear (1'b0),
       .o_data       (fifo_out),
       .o_valid      (fifo_out_valid),
       .i_ready      (fifo_pop)
@@ -243,11 +245,14 @@ module debug_slice_writer #(
     // Match the completion counter's synchronizer before comparing counts.
     div4_reset_seen_core_q <= {div4_reset_seen_core_q[0], div4_reset_seen_q};
     if (reset_seen_q && div4_reset_seen_core_q[1] && !i_rst && !i_rst_div4 &&
-        ((req_count_q - done_count_core) > CountBits'(DEPTH + 5)))
+        ((req_count_q - done_count_core) > CountBits'(DEPTH + 5))) begin
 `ifdef FROST_SIM_ASSERTIONS
-      assert (1'b0) else
-`endif
+      assert (1'b0)
+      else $error("debug_slice_writer: request/done counters diverged");
+`else
       $error("debug_slice_writer: request/done counters diverged");
+`endif
+    end
   end
 `endif
 
