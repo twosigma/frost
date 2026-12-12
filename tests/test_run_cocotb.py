@@ -6659,10 +6659,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_boundary": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
-            "cocotb_tests.integration.test_cpu_top_strict_map"
+            "cocotb_tests.integration.test_cpu_top_strict_map,"
+            "cocotb_tests.integration.test_cpu_top_frontend"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, errors, and inactive coherence",
+        description=(
+            "Standalone CPU boot, cached/narrow traffic, fences, cross-page FENCE.I, "
+            "RAS state after ITTAGE call and jump overrides, errors, and inactive coherence"
+        ),
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
@@ -7407,8 +7411,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, illegal flags, and redirects for native "
-        "and compressed code",
+        description="Instruction predecode, illegal flags, redirects and ITTAGE call "
+        "links in both slots for native and compressed code",
     ),
     "id_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.id_stage.test_id_stage",

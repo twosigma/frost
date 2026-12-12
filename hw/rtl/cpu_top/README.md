@@ -383,6 +383,8 @@ The standalone bench executes real instructions while an external AXI model vari
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure. `cpu_top_memory_errors` checks handler readback after rejected Normal SC.W and SC.D writes. `ptw_errors` checks walker failures. |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
+| Instruction visibility | `cpu_top_boundary` warms a 32-bit instruction split across noncontiguous Sv39 frames, rewrites both halfwords, executes FENCE.I and checks the new result |
+| Indirect calls and jumps | `cpu_top_boundary` trains ITTAGE to override a taken fast BTB hit above an older link. A call must leave exactly one inner link and predict the matching RET correctly. A plain jump must leave just the older link. Both cases check the architectural link register and target sequence. |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |

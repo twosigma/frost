@@ -3223,8 +3223,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pd_history_twin.sby",
-        "Both full decode packets, fetch redirects, return stack operations, history "
-        "folds, training and FTQ RAM pins match the original PD and history stages together",
+        "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
+        "pins match the original PD and history stages with fast-taken ITTAGE call links restored",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -3265,7 +3265,7 @@ FORMAL_TARGETS = [
         "equations, both history outputs match the branch direction or jump target bit, "
         "a reserved compressed jump preserves only its trap, and stack operations, "
         "refreshes, directions and targets match PD's reference models across address regions; induction checks "
-        "indirect eligibility, payloads and reserved traps. "
+        "indirect eligibility, targets, call pushes, non-call stack preservation and reserved traps. "
         "Each redirect has sources in only one slot. Redirects from aligned inputs "
         "are aligned, indirect targets select a taken "
         "JALR, and taken direction redirects select the decoded branch target",
@@ -11289,7 +11289,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "829871a49e6eff8f602c4c23d19e9bdbb0f881366ece942162ee506a5feee49d",
+            "a7749f2cc402fc492d8088e7347c9ad8c3100dbef032eadb9946b84231ce13e6",
             (12, 3, 7),
         ),
         (

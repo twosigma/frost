@@ -389,15 +389,16 @@ predictor, so the same coverage check applies. An entry holds a tag, the
 target's low bits. The upper bits come from the JALR's own PC, including
 when the second slot starts in the next virtual address region. The entry also holds a
 2-bit confidence and a usefulness bit, and the longest-history match
-provides the target. PD redirects a JALR that is not a return to that target
-when its lookup matched and the BTB did not already predict the same target,
-like a backing BTB redirect: two bubbles, a push for an indirect call the
-BTB did not predict, and ID gives the JALR the target to check. PD compares
-the two targets after registering them with the packet. An eligible hit
-supplies the jump's history bit directly because equal targets share that
-bit. At commit a
-correct target raises the provider's confidence; a wrong one lowers it or,
-at zero, replaces the target; and a mispredicted JALR allocates in the
+provides the target. PD redirects a non-return JALR on a hit unless the
+fast BTB already predicted the same target. The redirect costs two bubbles
+and ID gives the JALR the new target to check. IF restores the pre-window
+return stack, discarding any speculative push by the fast BTB. It then
+pushes the link once for a call and leaves the checkpoint unchanged for
+a plain indirect jump. PD compares the two targets after registering them
+with the packet. An eligible hit supplies the jump's history bit directly
+because equal targets share that bit. At commit a correct target raises
+the provider's confidence. A wrong prediction lowers the confidence or
+replaces the target if confidence is zero. A mispredicted JALR allocates in the
 shortest table above its provider whose entry is not useful. If the training
 row belongs to another tag, both copies receive that row. Because the BTB
 keeps only the last target, the indirect target predictor avoids repeated
@@ -2044,6 +2045,7 @@ The fast-lookup training contract is pinned per mechanism:
 | Fault suppression and fault-packet veto | `if_fault_ras_veto` formal proof (`bmc`, `cover`, `prove`, and `prove_slot2_veto_redundant` proving intact `if_stage` never pairs a faulting slot 2, clears `btb_predicted_taken` on fetch faults, vetoes F0 spanning RAS ops on word-0 faults, and restores RAS on spanning second-word faults), `if_stage` unit bench, and `odd_halfword_pred_test` |
 | Invalidation events and four-cycle hold | `btb_invalidate_hold` formal proof, `if_stage` unit bench (`test_btb_invalidate_four_cycle_hold`), `btb_mode_alias_test` (bare/Sv39 switch), `smc_predict_test` (`FENCE.I`), `debug_progbuf_btb_test` (Debug Mode), and `fast_btb_contract_test` (`SFENCE.VMA` and `satp` writes, with the retired-PC check `next_pc_expected_q` and reach assertions) |
 | Backing BTB no-clear-all vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage`, and `fast_btb_contract_test` |
+| ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
 Most front-end modules and `cpu_ooo` glue submodules have their own cocotb
 bench, such as `if_stage`, `backing_btb`, `return_address_stack`, `tage_predictor`,
