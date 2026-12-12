@@ -1128,7 +1128,10 @@ def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
         for name, config in test_run_cocotb.TEST_REGISTRY.items()
         if config.app_name is not None
         and config.include_in_pytest
-        and not config.rerun_after_reset
+        and (
+            not config.rerun_after_reset
+            or dict(config.extra_env).get("COCOTB_NUM_RUNS") == "1"
+        )
         and not name.startswith("vec_string_")
     }
     assert set(re.findall(r"`([a-z0-9_]+)`", table)) == single
