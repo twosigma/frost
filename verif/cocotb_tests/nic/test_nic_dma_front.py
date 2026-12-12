@@ -434,7 +434,7 @@ async def _check_service(
 async def test_service_under_periodic_stalls(
     dut: Any, waiting: str, period: int
 ) -> None:
-    """A ready opportunity every third cycle should serve both engines."""
+    """Check both engines with a ready opportunity every 3, 5, 7 or 11 cycles."""
     # At period 11 the first retry run reverses the phase of alternating offers.
     await _check_service(
         dut, waiting, lambda t, _gap, _peer: t % period == 0, period, 1

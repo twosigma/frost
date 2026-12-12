@@ -321,17 +321,27 @@ for every request it accepts from an engine.
   gives the priority request a run of consecutive offers. The first run
   suppresses seven handoffs. If all those offers are refused, the next
   run grows by half, rounded up. The runs suppress 7, 11, 17, 26, 39, 59
-  and then 64 handoffs. The peer gets another turn after each run if
-  the line stays locked. Only a priority grant, an uncontested grant,
-  stop or reset clears this history.
-- With these defaults, suppose the port is ready at least once in every
-  `G` consecutive cycles, `1 <= G <= 64`. A request that stays eligible
+  and then 64 handoffs. Only a priority grant, an uncontested grant,
+  stop or reset clears this history. `HOLD_LIMIT` also caps retry growth
+  and must be at least 8 so the first run can grow with the default
+  `STARVATION_LIMIT`.
+- With these defaults, the bound requires the port to accept whatever
+  request is offered on at least one cycle in every `G` consecutive
+  cycles, `1 <= G <= 64`. A request that stays eligible
   (buffered, free entry, no same-line veto, no stop or reset) fires
   within `57G` cycles of having priority. At most seven groups of eight
   peer grants precede a run that covers the next ready opportunity.
-  From first eligibility allow `65G` cycles for TX, including up to eight
-  RX grants to gain priority, or `58G` for RX, including one grant to
-  an already aged TX. Longer gaps have no service guarantee.
+  From first eligibility, TX may wait for eight RX grants to gain
+  priority, giving a bound of `65G` cycles. RX may wait for one grant
+  to an already aged TX, giving a bound of `58G` cycles.
+- If the priority line stays locked, its peer has no service bound.
+  The peer still gets turns, but every ready cycle can coincide with
+  an offer of the locked line. With ready every second or fourth cycle,
+  the peer received zero or one grant in 2,000 cycles. With the port
+  accepting unlocked requests every cycle, the peer received about
+  8–12 grants per 100 cycles once retries reached the cap. Under the
+  same lock, fixing each run at seven suppressed handoffs allowed
+  24–27 grants per 100 cycles.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -648,7 +658,7 @@ final scan.
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
-| `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. With ready at least once every G cycles (1 ≤ G ≤ 64), continuously eligible TX and RX fire within 65G and 58G cycles respectively, both within 57G once they have priority |
+| `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |

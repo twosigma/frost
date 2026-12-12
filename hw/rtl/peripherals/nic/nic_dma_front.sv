@@ -33,7 +33,8 @@
  * was presenting. A refusal normally gives the other eligible engine a
  * turn. Repeated grants on those turns earn the priority engine a run of
  * retries. Each failed run lengthens the next, up to HOLD_LIMIT handoffs
- * suppressed at the default settings. A locked line still yields to its peer.
+ * suppressed at the default settings. A locked line lets the peer try
+ * again after each run, but the peer has no service bound in that case.
  * The sequencer acts only on the fire, so presenting a different request
  * after a refusal is legal.
  *
@@ -126,13 +127,21 @@ module nic_dma_front #(
   localparam int unsigned WaitBits = $clog2(STARVATION_LIMIT + 1);
   localparam int unsigned HoldBits = $clog2(HOLD_LIMIT + 1);
   localparam int unsigned HashBits = 3;  // line bits a newly loaded request is compared by
+`ifdef FORMAL
+  // The bounded proof scales both limits to reach retry growth and the same-line hold.
+  localparam bit ScaledFormal = STARVATION_LIMIT == 2 && HOLD_LIMIT == 3;
+`else
+  localparam bit ScaledFormal = 1'b0;
+`endif
 
   initial begin
     if (SIDE_CAP >= NUM_ENTRIES)
       $fatal(1, "nic_dma_front: SIDE_CAP must leave an entry to the other side");
     if (SIDE_CAP < 1) $fatal(1, "nic_dma_front: SIDE_CAP must be >= 1");
-    if (HOLD_LIMIT < 1) $fatal(1, "nic_dma_front: HOLD_LIMIT must be >= 1");
   end
+
+  // A cap of seven leaves the default retry run unable to grow after a miss.
+  if (HOLD_LIMIT < 8 && !ScaledFormal) $fatal(1, "nic_dma_front: HOLD_LIMIT must be >= 8");
 
   function automatic logic in_aperture(input logic [ADDR_WIDTH-1:0] a);
     in_aperture = (65'(a) >= 65'(APERTURE_BASE)) &&

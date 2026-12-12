@@ -1234,9 +1234,13 @@ The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `ni
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
-`nic_dma_front` checks that a tagged request in either direction wins during
-a 4,096-cycle stream with one ready cycle every 3, 5, 7 or 11 cycles, including
-TX at its grant limit. `nic_mac_cdc` stops either MAC clock with queued words, resets
+`nic_dma_front` checks tagged requests in both directions during 4,096-cycle
+streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
+31-cycle schedule of eight ready pulses three cycles apart followed by a
+ten-cycle gap. An adversarial port favors the peer until a deadline of up
+to 64 cycles, then accepts whatever is offered. The tests measure service
+from the point when the waiting engine gains priority.
+`nic_mac_cdc` stops either MAC clock with queued words, resets
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
 and one new tagged transfer each way.
@@ -3977,12 +3981,11 @@ pending hosted measurements. The table shows earlier shard plans. The
 current plan is in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 
-| Assignment | A planned minutes | B planned minutes | C planned minutes | D planned minutes | E planned minutes |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Before moving the five benches | 322.9 | 172.6 | — | — | — |
-| Two-way rebalance | 239.4 | 256.1 | — | — | — |
-| Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Five-way split before expanded store buffer coverage | 147.7 | 160.8 | 158.0 | 78.5 | 100.5 |
+| Assignment | A planned minutes | B planned minutes | C planned minutes |
+| --- | ---: | ---: | ---: |
+| Before moving the five benches | 322.9 | 172.6 | — |
+| Two-way rebalance | 239.4 | 256.1 | — |
+| Three-way split (serial) | 193.4 | 194.0 | 172.4 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB
