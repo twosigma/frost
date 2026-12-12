@@ -253,8 +253,8 @@ frame and completes with DONE|ERR.
 
 The status write is issued only after every data write of the frame has been
 acknowledged, and each direction has one status write in flight at a time.
-DONE therefore becomes visible in ring order, and a reader that sees DONE and
-then reads the buffer sees the data.
+When the writes succeed, DONE becomes visible in ring order, and a reader
+that sees DONE and then reads the buffer sees the data.
 
 `nic_tx_engine` checks the descriptor length, FIRST flag and cached DDR
 aperture. It reads each valid buffer in address order, with up to four lines
@@ -322,15 +322,33 @@ engine hands it gets exactly one response.
 - It relies on the port answering only ids it was given; simulation asserts
   this rather than the hardware filtering responses.
 
+### DMA error responses
+
+The following limitations are covered by expected failures at the NIC's
+AXI interface. The tests inject a single failed access and then restore
+normal service. They also combine a TX data error with a failed status write.
+
+| Failed access | Observed result |
+| --- | --- |
+| RX or TX descriptor read | With one slot posted, HEAD stays at 0 while the prefetch cursor reaches TAIL at 1. The enabled direction is idle with no retry, DONE, interrupt or descriptor error count. Disabling and re-enabling the direction fetches the same descriptor again. |
+| RX or TX status write that leaves memory unchanged | The engine advances past the slot without a completion pulse or error report. On a four-entry ring, slot 3 can remain clear while slot 0 gets DONE and raises the direction's interrupt. An in-order scan stops at slot 3. |
+| TX frame data read | The status write carries DONE and ERR. A 96-byte frame can still pass the wire receiver's FCS check with bytes 32–63 taken from the failed response. If the status write also fails, both DESC_ERR and the descriptor error counter miss the read error. |
+
+### MAC reset during a frame
+
 A MAC-domain reset outside a NIC RESET (a lost clock or a transceiver reset)
 abandons the frame in progress; the engines see it as the `i_abort` level.
 RX writes no more bytes and completes the descriptor with DONE|ERR|ABORT once
 its outstanding writes are acknowledged; a frame whose last beat has already
-arrived completes normally, since it needs nothing more from the MAC. TX
-pushes no more beats and completes with DONE|ERR|ABORT after its outstanding
-reads. Both resume at a frame boundary when the reset ends. The RESET drain
-(`i_stop`) abandons the frame without a completion and reaches idle once
-every response is in.
+arrived completes normally, since it needs nothing more from the MAC.
+
+If the TX domain loses READY while the engine is still feeding the merge
+stage, the engine stops sending beats, drains outstanding reads and reports
+DONE|ERR|ABORT. After the last transfer into the merge stage, losing domain
+readiness can discard a stalled final MAC beat while the pending status
+still reports a clean DONE. Both directions resume at a frame boundary when
+the reset ends. The RESET drain (`i_stop`) abandons the frame without a
+completion and reaches idle once every response is in.
 
 ## Buffer chaining and integrity offload
 
@@ -608,7 +626,7 @@ notifications, not "descriptors are waiting". For each direction:
 - Acknowledging the bit (writing 1 to it in IRQ_STATUS, even when it reads 0)
   starts a new interval: it clears the notification, the completion count,
   and the timer.
-- Every completion (one per DONE write response) in an interval counts,
+- Every completion (one per successful DONE write response) in an interval counts,
   saturating. The first one snapshots RX_COALESCE or TX_COALESCE (`0x048` / `0x04C`:
   `[15:0]` delay in ticks, `[23:16]` max count) and TICK (`0x050`: core cycles
   per tick, 0 counting as 1; it resets to `CLK_FREQ_HZ / 1_000_000`, about
@@ -640,8 +658,8 @@ final scan.
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
-| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model: every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, and TX abort signalling |
-| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
+| `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX abort and READY loss at the last merge transfer, and ring progress after descriptor and status errors |
+| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses, DMA errors and wire capture of failed TX read data |
 | `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0` |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |
