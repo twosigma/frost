@@ -893,8 +893,8 @@ moving an interrupt one cycle at a time across scalar IO and NC loads.
 They check that IO reads occur once and NC memory reads replay when
 interrupted before retirement. The queue's formal handoff check restricts
 MMIO to the ROB head on both ordinary and probe launches. ABC BMC3 checks
-12 frames with CaDiCaL for the two standard configurations and Glucose
-for the probe and core configurations.
+12 frames with CaDiCaL for the standard and probe configurations and
+Glucose for the two core partitions.
 
 `tomasulo_coherence`, `data_mem_request_router` and the other wrapper and
 router tests check connected handshakes. Simulation assertions check cached-slot

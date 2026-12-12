@@ -219,8 +219,8 @@ module dmmu_ppn_equiv_harness (
   // The original DMMU has no IO output. Read PBMT from its stored leaves
   // and select the lowest matching entry independently of the PPN tree.
   // Without an issue match the tree carries the last entry's payload.
-  wire [31:0] entry_pbmt = {g_f_state[17579:17568], g_f_state[17547:17528]};
-  logic [1:0] leaf_pbmt;
+  wire  [31:0] entry_pbmt = {g_f_state[17579:17568], g_f_state[17547:17528]};
+  logic [ 1:0] leaf_pbmt;
   always_comb begin
     leaf_pbmt = entry_pbmt[31:30];
     if (g_f_s1_move) begin

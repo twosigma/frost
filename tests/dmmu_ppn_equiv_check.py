@@ -64,7 +64,12 @@ def check_model(path: Path) -> None:
         if model is gate:
             # The original PPN state is now the selection of registered candidates.
             observed -= set(model["netnames"]["s2_ppn_q"]["bits"])
-            for name in ("s2_ppn_group_q", "s2_resolve_ppn_q", "s2_ppn_select_q", "s2_pbmt_io_q"):
+            for name in (
+                "s2_ppn_group_q",
+                "s2_resolve_ppn_q",
+                "s2_ppn_select_q",
+                "s2_pbmt_io_q",
+            ):
                 observed.update(model["netnames"][name]["bits"])
         assert set(q) == observed
         assert all(cell["type"].startswith("$") for cell in model["cells"].values())

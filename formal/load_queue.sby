@@ -72,11 +72,11 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-# Glucose reaches frame 8 but times out in the default configuration.
-# Keep the same 12 frames with CaDiCaL in the standard configurations.
+# Glucose times out on the default build and the probe hold mutation.
+# Keep all 12 frames with CaDiCaL for those builds and Glucose for the core.
 bmc_mode:
-~std_cfg: abc bmc3 -g
-std_cfg: abc bmc3 -c
+core_config: abc bmc3 -g
+~core_config: abc bmc3 -c
 --
 d14_cover: btor btormc
 smt_mode: smtbmc boolector

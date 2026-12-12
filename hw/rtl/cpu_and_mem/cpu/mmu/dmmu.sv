@@ -1437,7 +1437,9 @@ module dmmu (
           f_pa
       ) && o_iss_out_fault == riscv_pkg::DFAULT_NONE && o_iss_out_is_mmio == $past(
           f_mmio
-      ) && o_iss_out_pbmt_io == $past(f_pbmt_io));
+      ) && o_iss_out_pbmt_io == $past(
+          f_pbmt_io
+      ));
     end
   end
 `endif

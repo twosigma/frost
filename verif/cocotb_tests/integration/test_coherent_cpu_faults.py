@@ -945,9 +945,15 @@ async def _pbmt_interrupt_sweep(dut: Any, pbmt: int) -> None:
     ):
         # Calibrate against the actual load, including the walk and AXI stalls.
         # Start early enough to interrupt before the router can accept it.
-        accepts, retire, _, _ = await _pbmt_interrupt_trial(dut, pbmt, frame, register, None)
+        accepts, retire, _, _ = await _pbmt_interrupt_trial(
+            dut, pbmt, frame, register, None
+        )
         dut._log.info(
-            "PBMT_%s reg=%#x baseline AR=%d commit=%d", name, register, accepts[0], retire
+            "PBMT_%s reg=%#x baseline AR=%d commit=%d",
+            name,
+            register,
+            accepts[0],
+            retire,
         )
         # PMA devices are protected even with PBMT=NC. For NC memory the
         # unshielded path in this system accepts a read for MSIP as early

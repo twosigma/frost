@@ -2612,6 +2612,7 @@ module cpu_ooo #(
   logic lq_mem_request_valid;
   logic cached_read_held;
   logic lq_device_request_pending;
+  logic router_data_mem_read_enable;
   logic uncached_store_pending;
 
   // AMO memory interface
@@ -4449,7 +4450,6 @@ module cpu_ooo #(
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_per_byte_wr_en;
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_bram_byte_wr_en;
   logic router_data_mem_bram_write_any;
-  logic router_data_mem_read_enable;
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;
