@@ -40,8 +40,9 @@ requests cross the memory AXI FIFOs before reaching this register path, and
 completions return through the same boundary. The AXI4-Lite channels stay
 within the SoC clock domain.
 
-Each block's `axil_reg_bridge` selects 32-bit write lanes and aligned read
-pairs. Complete eight-byte stores at the NIC's RX_BASE64/TX_BASE64 offsets
+Each block's `axil_reg_bridge` forwards the selected word's write data and
+four byte strobes (`o_wr_strb`). Reads return aligned register pairs.
+Complete eight-byte stores at the NIC's RX_BASE64/TX_BASE64 offsets
 and the engine's SRC64/DST64/STATUS_ADDR64 offsets use a separate 64-bit
 write enable. Partial stores to those dwords have no effect. The NIC's
 software RESET leaves the AXI4-Lite transaction intact. Subsystem reset

@@ -137,6 +137,7 @@ module nic_csr #(
   logic [ADDR_WIDTH-1:0] rx_base_q, tx_base_q;
   logic [4:0] rx_size_q, tx_size_q;
   localparam int unsigned LimitBits = $clog2(RX_FIFO_DEPTH) + 1;
+  localparam int unsigned LimitBytes = (LimitBits + 7) / 8;
   localparam logic [LimitBits-1:0] LimitDefault =
       LimitBits'((nic_pkg::RxFifoLimitDefault < RX_FIFO_DEPTH) ?
       nic_pkg::RxFifoLimitDefault : RX_FIFO_DEPTH);
@@ -207,6 +208,7 @@ module nic_csr #(
     assign wr_mask[8*lane+:8] = {8{i_wr_strb[lane]}};
   end
   assign wr_data = i_wr_data & wr_mask;
+  wire wr_limit_byte = |i_wr_strb[LimitBytes-1:0];
 
   // Range and alignment checks use the value after merging the selected bytes.
   wire [31:0] rx_base_write = (32'(rx_base_q) & ~wr_mask) | wr_data;
@@ -357,9 +359,10 @@ module nic_csr #(
         rx_tail_q    <= '0;
         o_rx_restart <= 1'b1;
       end
-      // The limit is clamped to what the FIFO supports; a write while an earlier value is
-      // crossing to the MAC clock is retained in cfg_pend_q and sent after it.
-      if (rx_ring_writable && i_wr_en && (i_wr_offset == nic_pkg::RxFifoLimitOffset)) begin
+      // A write to an implemented byte applies the FIFO range check. A write
+      // while a value crosses to the MAC stays pending until the crossing is free.
+      if (rx_ring_writable && i_wr_en && wr_limit_byte &&
+          (i_wr_offset == nic_pkg::RxFifoLimitOffset)) begin
         if (rx_limit_write > 32'(RX_FIFO_DEPTH)) rx_limit_q <= LimitBits'(RX_FIFO_DEPTH);
         else if (rx_limit_write < 32'(nic_pkg::RxFifoLimitMin))
           rx_limit_q <= LimitBits'(nic_pkg::RxFifoLimitMin);
@@ -373,12 +376,12 @@ module nic_csr #(
           pause_ctrl_q <= i_wr_data[1:0];
           cfg_pend_q   <= 1'b1;
         end
-        if (i_wr_offset == nic_pkg::PauseHighWaterOffset) begin
+        if (wr_limit_byte && (i_wr_offset == nic_pkg::PauseHighWaterOffset)) begin
           pause_high_water_q <= LimitBits'(
               (pause_high_write > 32'(RX_FIFO_DEPTH)) ? 32'(RX_FIFO_DEPTH) : pause_high_write);
           cfg_pend_q <= 1'b1;
         end
-        if (i_wr_offset == nic_pkg::PauseLowWaterOffset) begin
+        if (wr_limit_byte && (i_wr_offset == nic_pkg::PauseLowWaterOffset)) begin
           pause_low_water_q <= LimitBits'(
               (pause_low_write > 32'(RX_FIFO_DEPTH)) ? 32'(RX_FIFO_DEPTH) : pause_low_write);
           cfg_pend_q <= 1'b1;

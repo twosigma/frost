@@ -27,7 +27,7 @@
  *   0x00 CTRL    W: bit 0 START (ignored while busy), bit 2 ABORT (ignored
  *                while idle)
  *                R: bit 0 BUSY, bit 1 DONE, bit 2 ERROR, bit 3 IRQ pending
- *   0x04 ACK     W: any value clears DONE, ERROR and the interrupt
+ *   0x04 ACK     W: any strobed write clears DONE, ERROR and the interrupt
  *   0x08 SRC     source byte address (copy mode)
  *   0x0C DST     destination byte address
  *   0x10 LEN     transfer length in bytes (0 performs no data transfer)
@@ -47,6 +47,8 @@
  *   0x24 LINES   R: DST line writes completed in the current or last transfer
  *   0x28 ABI_CTRL R: bit 0 wide mode, bit 1 wide support; W: bit 0 selects
  *                wide mode only while idle, clearing all three addresses
+ *
+ * CTRL commands and ABI_CTRL updates require byte 0 of their word to be strobed.
  *
  * In wide mode, the legacy address registers are read-only low-word views.
  * Address programming uses aligned, complete 64-bit MMIO stores:

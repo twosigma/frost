@@ -550,8 +550,10 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
 
 Use 32-bit loads for individual registers. Byte and halfword stores
 select which bytes to update or act on. A byte store of 1 to CTRL + 1
-sets RESET. Limits and thresholds apply their usual range checks to the
-merged value. A 64-bit store writes only the upper register of its dword.
+sets RESET. Writes to RX_FIFO_LIMIT, PAUSE_HIGH_WATER and PAUSE_LOW_WATER
+require a strobe in a byte that contains implemented bits. The FIFO depth
+sets the width of those fields, and their range checks use the merged value.
+A 64-bit store writes only the upper register of its dword.
 A 64-bit load returns an
 aligned register pair; read each counter
 whole with one 64-bit load. The two extended ring-base registers are the

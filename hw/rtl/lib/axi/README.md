@@ -14,7 +14,7 @@ copies.
 | `axi_mux.sv` | N AXI4 slave ports onto one AXI4 master port, round-robin per burst, with the port index prefixed to ids |
 | `axi_register_slice.sv` | Five-channel AXI4 two-entry skid register slice isolating VALID, payload and READY outputs |
 | `axil_register_slice.sv` | Five-channel AXI4-Lite two-entry skid register slice isolating VALID, payload and READY outputs |
-| `axil_reg_bridge.sv` | 64-bit AXI4-Lite slave to register-file adapter with 32-bit writes, aligned 64-bit reads and optional full-dword wide writes |
+| `axil_reg_bridge.sv` | 64-bit AXI4-Lite register-file adapter with byte-strobed 32-bit writes (`o_wr_strb`), aligned 64-bit reads and optional full-dword writes |
 | `axi_checker.sv` | Simulation-only protocol monitor for one AXI4 interface |
 | `axil_checker.sv` | Simulation-only protocol monitor for one AXI4-Lite interface |
 | `axi_mux_test_harness.sv` | cocotb top: `axi_mux` with three ports, each named separately |

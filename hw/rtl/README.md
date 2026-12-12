@@ -293,6 +293,9 @@ CLINT alias update `mtime` and `mtimecmp` byte by byte using the write
 strobes. A write to any byte of `mtime` takes the place of that cycle's
 tick. An aligned 64-bit load of either pair returns the whole register
 atomically, and an aligned 64-bit store updates it on one edge.
+MTIP registers the result of comparing the complete 64-bit values with
+`mtime >= mtimecmp`, including after partial writes to either register.
+An MSIP store updates bit 0 when byte 0 is strobed.
 UART writes use the low byte of the addressed register. FIFO pushes require
 all four bytes of the addressed word. A wider UART or FIFO store affects only
 the addressed register. Each empty FIFO contributes zero to its 32-bit read

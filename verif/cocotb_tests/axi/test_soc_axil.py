@@ -349,7 +349,7 @@ async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
 
 @cocotb.test()
 async def timer_write_timing(dut: Any) -> None:
-    """Check the tick, byte updates and registered MTIP at each SoC clock edge."""
+    """Check the tick, compare writes, triage pulse and registered MTIP."""
     b = Bench(dut)
     await b.reset()
     time_native, time_clint = 0x4000_0010, 0x4001_BFF8
@@ -365,6 +365,8 @@ async def timer_write_timing(dut: Any) -> None:
             data = int(dut.data_memory_write_data_registered.value)
             time = int(dut.mtime.value)
             compare = int(dut.mtimecmp.value)
+            compare_write = bool(strb and addr in (cmp_native, cmp_clint))
+            assert int(dut.mtimecmp_write_pulse.value) == compare_write
             mask = sum(0xFF << (8 * lane) for lane in range(8) if strb & (1 << lane))
             if strb and addr in (time_native, time_clint, cmp_native, cmp_clint):
                 seen.add((addr, strb))
@@ -374,9 +376,7 @@ async def timer_write_timing(dut: Any) -> None:
                 else (time + 1) & ((1 << 64) - 1)
             )
             expected_compare = (
-                (compare & ~mask) | (data & mask)
-                if strb and addr in (cmp_native, cmp_clint)
-                else compare
+                (compare & ~mask) | (data & mask) if compare_write else compare
             )
             await RisingEdge(dut.i_clk)
             await ReadOnly()
@@ -391,6 +391,7 @@ async def timer_write_timing(dut: Any) -> None:
         await b.write(time_clint + 4, 0x1122_3344)
         await b.write(time_native + 1, 0x96, size=0, replicate=True)
         await b.write(cmp_native, 0x9876_5432)
+        await b.write(cmp_native + 1, 0xAB, size=0, replicate=True)
         await b.write(cmp_clint + 6, 0x1234, size=1, replicate=True)
         assert seen == {
             (cmp_clint, 0xFF),
@@ -398,6 +399,7 @@ async def timer_write_timing(dut: Any) -> None:
             (time_clint, 0xF0),
             (time_native, 0x02),
             (cmp_native, 0x0F),
+            (cmp_native, 0x02),
             (cmp_clint, 0xC0),
         }
     finally:
@@ -447,12 +449,14 @@ async def dma_narrow_store(dut: Any) -> None:
         assert await b.read(addr) == 0x1234_9A78, hex(addr)
         await b.write(addr + 2, 0xBCDE, size=1, replicate=True)
         assert await b.read(addr) == 0xBCDE_9A78, hex(addr)
+        await b.write(addr, 0xA1B2_C3D4, strb=0b0101)
+        assert await b.read(addr) == 0xBCB2_9AD4, hex(addr)
 
     await b.write(base + 1, 1, size=0, replicate=True)
     assert await b.read(base) == 0
     await b.write(base + 0x2A, 1, size=1, replicate=True)
     assert await b.read(base + 0x28) == 2
-    assert await b.read(base + 8) == 0xBCDE_9A78
+    assert await b.read(base + 8) == 0xBCB2_9AD4
 
 
 @cocotb.test()
@@ -470,21 +474,40 @@ async def nic_narrow_store(dut: Any) -> None:
         (0x4C, 0x0012_3456, 0x0012_9A56),
         (0x50, 0x1234_5678, 0x1234_9A78),
     ):
-        await b.write(base + offset, seed)
-        await b.write(base + offset + 1, 0x9A, size=0, replicate=True)
-        assert await b.read(base + offset) == expected, hex(offset)
+        addr = base + offset
+        await b.write(addr, seed)
+        await b.write(addr + 1, 0x9A, size=0, replicate=True)
+        assert await b.read(addr) == expected, hex(offset)
+        await b.write(addr, 0xA1B2_C3E0, strb=0b0101)
+        merged = (expected & 0xFF00_FF00) | 0x00B2_00E0
+        assert await b.read(addr) == merged, hex(offset)
+        if offset in (0x48, 0x4C):
+            await b.write(addr + 3, 1, size=0, replicate=True)
+            assert await b.read(addr) == merged, hex(offset)
 
     # MAC_HI, RX/TX_TAIL and PAUSE_INTERVAL.
     for offset in (0x10, 0x28, 0x38, 0x138):
-        await b.write(base + offset, 0x1234)
-        await b.write(base + offset + 1, 0x56, size=0, replicate=True)
-        assert await b.read(base + offset) == 0x5634, hex(offset)
+        addr = base + offset
+        await b.write(addr, 0x1234)
+        await b.write(addr + 1, 0x56, size=0, replicate=True)
+        assert await b.read(addr) == 0x5634, hex(offset)
+        await b.write(addr, 0xABCD_1278, strb=0b0001)
+        assert await b.read(addr) == 0x5678, hex(offset)
+        for byte_offset, size in ((2, 0), (3, 0), (2, 1)):
+            await b.write(addr + byte_offset, 1, size=size, replicate=True)
+            assert await b.read(addr) == 0x5678, (hex(offset), byte_offset, size)
 
     # RX_FIFO_LIMIT and PAUSE_HIGH/LOW_WATER merge before the range check.
     for offset in (0x14, 0x130, 0x134):
-        await b.write(base + offset, 0x134)
-        await b.write(base + offset, 0x78, size=0, replicate=True)
-        assert await b.read(base + offset) == 0x178, hex(offset)
+        addr = base + offset
+        await b.write(addr, 0x134)
+        await b.write(addr, 0x78, size=0, replicate=True)
+        assert await b.read(addr) == 0x178, hex(offset)
+        await b.write(addr, 0xABCD_0279, strb=0b0010)
+        assert await b.read(addr) == 0x278, hex(offset)
+        for byte_offset, size in ((2, 0), (3, 0), (2, 1)):
+            await b.write(addr + byte_offset, 1, size=size, replicate=True)
+            assert await b.read(addr) == 0x278, (hex(offset), byte_offset, size)
 
     # Writes above the implemented bits leave the configuration alone.
     for offset, seed in ((0x1C, 2), (0x24, 8), (0x34, 8), (0x64, 1), (0x6C, 4)):
@@ -542,6 +565,8 @@ async def local_narrow_commands(dut: Any) -> None:
         await b.write(scratch, 0xA5)
         await b.write(scratch, 0x0101, strb=2)
         assert await b.read(scratch) == 0xA5
+        await b.write(scratch, 0x5A, size=0)
+        assert await b.read(scratch) == 0x5A
 
         for addr in (0x4000_0020, 0x4001_0000):
             await b.write(addr, 0x0101, strb=2)

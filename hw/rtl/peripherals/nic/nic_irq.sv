@@ -22,6 +22,8 @@
  * (o_irq is |(status & mask), registered) and has atomic IRQ_MASK_SET /
  * IRQ_MASK_CLR views so two contexts never read-modify-write it. Masking
  * never loses an event: counting, timing and latching go on while masked.
+ * Writes to IRQ_STATUS, IRQ_MASK, IRQ_MASK_SET and IRQ_MASK_CLR require
+ * the low byte strobe (i_wr_strb[0]).
  *
  * RX and TX are moderated notifications. W1C starts a new interval even if
  * the bit is zero. Completions (one pulse per completion write response) increment a

@@ -972,14 +972,9 @@ module frost_rvfi_platform #(
   end
   assign interrupts.mtip = mtip_registered;
 
-  // mtimecmp MMIO write pulse: a kernel/handler timer re-arm. Used by the hang
-  // triage as a "timer tick serviced" event tap.
-  logic mtimecmp_write_pulse;
-  assign mtimecmp_write_pulse = |data_memory_byte_write_enable_registered &&
-      ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpHighMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpLo)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpHi)));
+  // Hang triage observes every timer compare write, including narrow re-arms.
+  logic write_hits_mtimecmp, mtimecmp_write_pulse;
+  assign mtimecmp_write_pulse = write_hits_mtimecmp && (|data_memory_byte_write_enable_registered);
   logic [5:0] cpu_debug_irq_status;
   logic [31:0] cpu_debug_commit_pc;
   logic [31:0] cpu_debug_commit_2_pc;
@@ -3718,6 +3713,8 @@ module frost_rvfi_platform #(
 
   // ns16550a register-file writes. DLAB (LCR[7]) routes offsets 0/4 to the
   // baud divisor (DLL/DLM); the THR write itself transmits via o_uart_wr_en.
+  wire [7:0] ns_wr_data = data_memory_address_registered[2] ?
+      data_memory_write_data_registered[39:32] : data_memory_write_data_registered[7:0];
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
       ns_dll <= 8'h01;
@@ -3730,15 +3727,14 @@ module frost_rvfi_platform #(
     end else if (data_memory_byte_write_enable_registered[
         data_memory_address_registered[2] ? 4 : 0]) begin
       unique case (data_memory_address_registered)
-        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr):
-        if (ns_lcr[7]) ns_dll <= data_memory_write_data_registered[7:0];
+        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr): if (ns_lcr[7]) ns_dll <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550IerDlm):
-        if (ns_lcr[7]) ns_dlm <= data_memory_write_data_registered[7:0];
-        else ns_ier <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= data_memory_write_data_registered[7:0];
+        if (ns_lcr[7]) ns_dlm <= ns_wr_data;
+        else ns_ier <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= ns_wr_data;
         default: ;
       endcase
     end
@@ -3778,7 +3774,6 @@ module frost_rvfi_platform #(
        riscv_pkg::PhysAddrBits'(MtimeLowMmioAddr & 32'hffff_fff8)) ||
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(ClintMtimeLo & 32'hffff_fff8));
-  logic write_hits_mtimecmp;
   assign write_hits_mtimecmp =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr & 32'hffff_fff8)) ||
