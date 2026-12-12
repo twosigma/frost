@@ -44,6 +44,7 @@ from cocotb_tests.nic.dma_model import (
     post_desc,
     post_desc64,
 )
+from cocotb_tests.nic.test_nic_pause import StationChange, StationMismatchError
 from net10g.test_codec import encode_reference
 from net10g.test_integration import WireReceiver, frame_words
 from net10g.test_mac_rx import frame_symbols, pack_symbols
@@ -1215,3 +1216,47 @@ async def test_reject_with_full_tx_fifo(dut: Any) -> None:
         "TX_MAC_DROP 0 -> 1, TX_ABORTED 1, wire captured only the 80-byte successor"
     )
     nic.stop()
+
+
+@cocotb.xfail(
+    raises=StationMismatchError,
+    reason="PAUSE counter 18 and promiscuous DMA use different station snapshots.",
+)
+@cocotb.test(timeout_time=50, timeout_unit="us")
+@cocotb.parametrize(old_da=[True, False])
+async def test_pause_station_change_dma(dut: Any, old_da: bool) -> None:
+    """Compare the wire counter with marked DMA packets across a live MAC write."""
+    nic = await _start(dut, 47, loopback=False)
+    await nic.program_rings()
+    await nic.wr(RX_FIFO_LIMIT, 16)
+    await nic.wr(PAUSE_CTRL, 1)
+    await nic.cycles(64)
+    await nic.wr(CTRL, CTRL_RX_EN | CTRL_PROMISC)
+    assert await nic.rd(CTRL) == CTRL_RX_EN | CTRL_PROMISC
+    await nic.wait_carrier(limit=4096)
+    case = StationChange(dut.gen_mac_10g.u_mac, old_da)
+    nic.wire.send(case.before)
+    await case.wait_stall()
+    nic.wire.send([case.target])
+    await case.wait_target()
+    await nic.wr(MAC_LO, int.from_bytes(case.new[:4], "little"))
+    await nic.wr(MAC_HI, int.from_bytes(case.new[4:], "little"))
+    await case.wait_change()
+    count = await nic.rd64(COUNTERS + 8 * 18)
+    nic.wire.send([case.after])
+    await nic.post_rx(6)
+    received = []
+    for index in range(5):
+        status = await nic.wait_done(RX_RING, index, limit=2048)
+        frame = nic.rx_frame(index)
+        assert status == DONE | len(frame)
+        received.append(frame)
+        if frame == case.after:
+            break
+    await nic.cycles(128)
+    assert await nic.rd(RX_HEAD) == len(received)
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_OVERFLOW) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FILTERED) == 0
+    assert await nic.rd64(COUNTERS + 8 * 18) == count
+    nic.stop()
+    case.check(received, count)

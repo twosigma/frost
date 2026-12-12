@@ -1255,6 +1255,15 @@ from the point when the waiting engine gains priority.
 the subsystem, and varies the first returning edge relative to clock-OK.
 It checks fresh application, reset hold, READY, empty FIFOs, event totals
 and one new tagged transfer each way.
+The two PAUSE benches measure the gap after a busy transmitter, the last start
+after PAUSE reception and the spacing of refresh FCS ends under load. They use
+enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
+The refresh test uses `pause_ready.vlt` to hold MAC READY low for eight ticks.
+The benches also compare PAUSE decisions across a station change while RX is
+stalled. `nic_top` checks the same change through counter 18 and promiscuous DMA.
+`nic_mac_gmii` checks signal loss mid-frame, including RX recovery with and
+without a successor. Expected failures identify timing and classification
+differences. Setup, packet integrity and control checks must still pass.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.
