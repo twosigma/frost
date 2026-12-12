@@ -61,8 +61,6 @@ module eth10g_mac_tx #(
     output logic [ 7:0] o_xgmii_ctrl,
     output logic        o_drop
 );
-  import eth10g_crc_pkg::*;
-
   localparam int unsigned FrameWords = (MAX_FRAME_BYTES + 7) / 8;
   localparam int unsigned WordIndexWidth = (FrameWords > 1) ? $clog2(FrameWords) : 1;
   // A padded frame's first FCS byte is in word PaddedWords or earlier.
@@ -82,7 +80,7 @@ module eth10g_mac_tx #(
   logic [1:0] buffer_full;
   // The two-state lengths start at zero (IEEE 1800 6.8). The NIC's sv2v
   // conversion and Vivado drop that implicit value; the initializers state it.
-  int unsigned frame_length[2] = '{default: 0};
+  int unsigned frame_length[2] = '{0, 0};
   logic write_buffer;
   logic read_buffer;
   int unsigned write_length = 0;
@@ -266,28 +264,29 @@ module eth10g_mac_tx #(
   // prefix_crc[count] covers the first count lanes, with zero padding.
   // CRC linearity lets each result bit XOR a fixed subset of {tx_crc,
   // data_word}. PrefixMasks finds those subsets by applying crc32_byte to
-  // each input bit separately.
-  function automatic logic [8:0][31:0][95:0] prefix_masks();
-    logic [8:0][31:0][95:0] masks;
-    logic [95:0][31:0] state;  // CRC so far with only one input bit set
+  // each input bit separately. Use flat vectors for Yosys constant functions.
+  // Each of nine byte counts has 32 result bits with a 96-bit mask each.
+  function automatic logic [9*32*96-1:0] prefix_masks();
+    logic [9*32*96-1:0] masks;
+    logic [96*32-1:0] state;  // 32-bit CRC so far for each input bit
     logic [7:0] lane_byte;
     for (int input_bit = 0; input_bit < 96; input_bit++) begin
-      state[input_bit] = (input_bit >= 64) ? 32'h1 << (input_bit - 64) : 32'h0;
+      state[32*input_bit+:32] = (input_bit >= 64) ? 32'h1 << (input_bit - 64) : 32'h0;
     end
     for (int count = 0; count < 9; count++) begin
       for (int crc_bit = 0; crc_bit < 32; crc_bit++) begin
         for (int input_bit = 0; input_bit < 96; input_bit++) begin
-          masks[count][crc_bit][input_bit] = state[input_bit][crc_bit];
+          masks[(32*count+crc_bit)*96+input_bit] = state[32*input_bit+crc_bit];
         end
       end
       for (int input_bit = 0; input_bit < 96; input_bit++) begin
         lane_byte = (input_bit < 64 && input_bit / 8 == count) ? 8'h1 << (input_bit % 8) : 8'h00;
-        state[input_bit] = crc32_byte(state[input_bit], lane_byte);
+        state[32*input_bit+:32] = eth10g_crc_pkg::crc32_byte(state[32*input_bit+:32], lane_byte);
       end
     end
-    return masks;
+    prefix_masks = masks;
   endfunction
-  localparam logic [8:0][31:0][95:0] PrefixMasks = prefix_masks();
+  localparam logic [9*32*96-1:0] PrefixMasks = prefix_masks();
 
   logic [63:0] data_word;
   logic [31:0] prefix_crc[9];
@@ -297,7 +296,8 @@ module eth10g_mac_tx #(
     end
     for (int count = 0; count < 9; count++) begin
       for (int crc_bit = 0; crc_bit < 32; crc_bit++) begin
-        prefix_crc[count][crc_bit] = ^({tx_crc, data_word} & PrefixMasks[count][crc_bit]);
+        prefix_crc[count][crc_bit] =
+            ^({tx_crc, data_word} & PrefixMasks[(32*count+crc_bit)*96+:96]);
       end
     end
   end
