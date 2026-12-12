@@ -74,9 +74,11 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
     proof = ROOT / "formal" / f"{target}.sby"
     source = sby_config.source(proof)
     groups = contract["groups"]
-    prefix = (
-        "coh_l1d_control_" if target == "coherence_l1d" else "bmc_probe_kept_other_"
-    )
+    prefix = {
+        "coherence_l1d": "coh_l1d_control_",
+        "coherence_store_boundary": "bmc_probe_kept_other_",
+        "load_queue": "bmc_core_config_",
+    }[target]
     assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
     configs = {name: source.task(name) for name in groups}
     suffixes = {name: partition_suffix(cfg, contract) for name, cfg in configs.items()}

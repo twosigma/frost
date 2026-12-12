@@ -207,9 +207,10 @@ From the repository root:
 ./scripts/frost.py run python3 tests/net10g/synthesize.py
 ```
 
-The runner cleans each isolated target before compiling with frost's
-Verilator/cocotb and checks the resulting XML for actual passing tests. See
-[the verification README](../../../tests/net10g/README.md) for targets,
+The runner cleans each isolated target before compiling with FROST's
+Verilator and cocotb. It requires at least one XML test case and rejects
+failure or error records. The printed case count includes skipped cases.
+See the [verification README](../../../tests/net10g/README.md) for targets,
 coverage, artifact paths, and the extra pinned synthesis frontend.
 
 On X3, the MAC/PCS runs at the transceiver word rate alongside the
