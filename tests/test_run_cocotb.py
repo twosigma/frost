@@ -5155,6 +5155,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_fence_pair_drain",
+            hdl_toplevel_module="cpu_top",
+            description=f"{instruction} retirement behind a two-sector store during dirty "
+            "upper-sector replacement, with and without a queued DMA reader",
+            extra_env=(("COCOTB_TEST_FILTER", f"{name}$"),),
+            verilator_extra_args=(
+                "--assert",
+                "-GENABLE_COHERENCE=1",
+                "-GCACHE_NORMAL_MEMORY=1",
+                "-GL1D_NUM_MSHR=3",
+                "-GL1_CACHE_BYTES=128",
+                "-GL1D_WAYS=1",
+                "-GL1I_CACHE_BYTES=256",
+                "-GL1I_WAYS=1",
+                "-GL2_CACHE_BYTES=512",
+                "-GL2_WAYS=4",
+                "-GL2_PREFETCH=0",
+            ),
+        )
+        for name, instruction in (
+            ("fence_pair_drain", "FENCE RW,RW"),
+            ("fence_i_pair_drain", "FENCE.I"),
+        )
+    },
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",
@@ -5547,7 +5573,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_full_line",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Full-line stores in a two-set L1D: twins replace Modified victims",
+        description="Full-line stores in a direct-mapped L1D with dirty replacements "
+        "and a queued upper-sector DMA reader on direct links",
     ),
     **{
         f"coherence_stale_line{suffix}": CocotbRunConfig(

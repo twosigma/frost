@@ -458,6 +458,9 @@ also requires AMOs and non-allocating DMA reads.
 FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stress
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_2
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_4
+./scripts/frost.py cocotb coherence_full_line_pressure --testcase fence_pair_upper_put_behind_reader
+./scripts/frost.py cocotb fence_pair_drain
+./scripts/frost.py cocotb fence_i_pair_drain
 ./scripts/frost.py cocotb coherence_home_progress
 ./scripts/frost.py cocotb coherence_home_progress_full
 ./scripts/frost.py cocotb frost_cluster_memory --testcase streaming_miss_with_dma_ingress
@@ -479,6 +482,21 @@ in its fill. The head store takes a second fill, both stores drain, and the
 reader observes the younger store's data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
+
+`coherence_full_line_pressure` delays one store miss that will replace a
+dirty upper sector. Eight consecutive stores to the original block acquire
+both sectors on a borrowed endpoint. The control returns the miss at
+GrantMZero. The reader case waits for the home to admit a DMA read behind
+GetMZero. The replaced line must write back so the upper sector can install.
+One completion and release must follow both installations, and the reader
+must see all four new upper doublewords.
+
+`fence_pair_drain` and `fence_i_pair_drain` replay both schedules on
+`cpu_top`. They check the fence PC at the ROB head while the upper sector
+is pending, committed-store drain, one retirement, eight retired load
+values and a final marker PC. Only FENCE.I requests instruction-cache
+sync, after drain and through sync completion. The tests sample both ROB
+retirement lanes before the FENCE.I flush masks the registered commit bus.
 
 `coherence_cbo_zero_misses` and `coherence_cbo_zero_links` queue an upper
 DMA read behind a look-ahead GetMZero with a dirty eviction pending, across
@@ -3973,7 +3991,9 @@ seconds) are at least 2.2 times their local times with packed mask logic, also
 pending hosted measurements. Each `coherence_home_progress` cluster
 configuration allows 180 seconds. The staged `coherence_cbo_zero_links`
 case shares a build with `coherence_cbo_mgmt_links` and adds a 17-second
-allowance. The table shows earlier shard plans. The current plan is in
+allowance. The two fence retirement tests share a CPU build and allow
+500 seconds for the first test and 20 for the second pending hosted
+measurements. The table shows earlier shard plans. The current plan is in
 `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 
