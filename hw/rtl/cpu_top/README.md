@@ -143,10 +143,9 @@ Attribute encodings follow the [Arm AXI specification](https://developer.arm.com
 ## Completion, faults and ordering
 
 The [memory error response tests](../../../tests/README.md#cpu-memory-error-responses)
-document three known deviations from the intended behavior below. A rejected
-Normal SC can leave its data visible in L0, a cached vector element error can
-stop a load before retirement, and a split store can report the other sector's
-physical address on `o_fatal_addr`.
+document two known deviations from the intended behavior below. A rejected
+Normal SC can leave its data visible in L0, and a cached vector element error
+can stop a load before retirement.
 
 External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. The optional policy allows ordinary Normal stores to retire into the store queue before B; the queue retains their ownership until the response.
 
@@ -172,6 +171,10 @@ failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
 
 Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
+
+A failed store response to the misaligned-access engine also stops the
+hart. The engine records a fatal diagnostic with the physical base of the
+failed sector on `o_fatal_addr`, in either response order for a split store.
 
 Fetch delivery and frontend backpressure use local fatal-stop registers and
 stop one edge after the incoming fatal indication. The providers sample

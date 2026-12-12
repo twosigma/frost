@@ -989,15 +989,17 @@ The bench checks the events and data independently of the cycle numbers.
 | Same load, element 0 | R at 119, fatal at 128 | Cause 5 at `0x80000038` with `vstart=0` |
 | `vluxei32.v` at `0x8000003c`, offsets 0 and 4 | R at 224, fatal at 233 | Cause 5 at `0x80000040` with `vstart=1` |
 | `vle32ff.v` at `0x8000003b`, element 1 split across lines | Upper R at 184, fatal at 193 | Retire with `vl=1` |
-| SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000040` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
-| Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80005000` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
+| SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000020` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
+| Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80000fe0` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
 
 The vector stops leave the load at the reorder-buffer head without a trap
 or retirement. The split-store address is a `cpu_top` output. Software has
 no fatal-address CSR. The bench also checks successful transfers, an
 upper-sector failure and the precise trap and VL reduction of aligned
-`vle32ff.v`. Each known failure uses a specific cocotb `expect_error`.
-An unexpected pass, a timeout or a different mismatch fails the test.
+`vle32ff.v`. The split-store cases check the failed sector's physical base
+address with Bare and Sv39 addressing. The SC and vector cases for the
+remaining known failures use specific cocotb `expect_error` types. An
+unexpected pass, a timeout or a different mismatch fails those tests.
 
 #### Random power-up state
 
