@@ -21,10 +21,10 @@
  * Honouring received pause. A pause event from the receive half (i_pause_ev, one cycle, with
  * i_pause_interval) loads a timer with pause_time quanta of 512 bit times: QTICKS = 8 words at
  * 10GBASE-R, 64 byte times on GMII (i_tick marks an enabled XGMII word or one GMII byte time).
- * The PCS word enable accounts for encoded-line gearbox gaps. Quanta 0
- * clears it. While the timer runs, no new frame leaves the TX FIFO; a frame already started
- * finishes (and the MAC may still hold up to two complete frames it took earlier). The timer only
- * runs while i_rx_en (honour pause) is set. Frames generated here are exempt.
+ * The FIFO stops offering new frames immediately. The countdown waits for the transmission
+ * already on the wire to finish, then counts enabled ticks, skipping gearbox gaps. A new
+ * interval replaces the old one. Zero quanta or clearing i_rx_en releases the hold immediately.
+ * Frames generated here are exempt.
  *
  * Generating pause. i_want_pause (a level from the receive half) while i_tx_en is set sends one
  * pause request frame (pause_time = i_interval_cfg) and then repeats it every pause_time / 2 while the level
@@ -35,7 +35,7 @@
  * The MAC side is registered (a one-entry pipeline stage), so the multiplexing between FIFO and
  * pause frames stays out of the MAC's input timing.
  *
- * o_paused is high for every MAC clock the timer runs (the tx_paused_cycles counter's event);
+ * o_paused counts TX MAC clocks under the hold, including the wait for frame completion.
  * o_tx_pause_ev pulses when a pause frame's last beat is accepted.
  */
 module nic_pause_tx #(
@@ -45,6 +45,7 @@ module nic_pause_tx #(
     input logic i_clk,
     input logic i_rst,
     input logic i_tick,
+    input logic i_tx_busy,
 
     input logic [47:0] i_mac,
     input logic        i_rx_en,
@@ -71,18 +72,26 @@ module nic_pause_tx #(
 
   // ---- received pause: the timer -----------------------------------------------------------
   logic [TimerBits-1:0] timer_q;
-  logic paused;
+  logic paused, wait_end_q;
   assign paused   = (timer_q != '0);
   assign o_paused = paused;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       // The event mailbox resets with either MAC domain, so no event from before a TX-only
       // reset arrives after it.
-      timer_q <= '0;
-    end else begin
-      if (!i_rx_en) timer_q <= '0;
-      else if (i_pause_ev) timer_q <= TimerBits'(i_pause_interval) << QShift;
-      else if (paused && i_tick) timer_q <= timer_q - 1'b1;
+      timer_q    <= '0;
+      wait_end_q <= 1'b0;
+    end else if (!i_rx_en) begin
+      timer_q    <= '0;
+      wait_end_q <= 1'b0;
+    end else if (i_pause_ev) begin
+      timer_q    <= TimerBits'(i_pause_interval) << QShift;
+      // Check the outgoing word after this edge, including a simultaneous start.
+      wait_end_q <= i_pause_interval != '0;
+    end else if (paused && i_tick && !(wait_end_q && i_tx_busy)) begin
+      // Later locally generated PAUSE frames do not extend a running timer.
+      timer_q    <= timer_q - 1'b1;
+      wait_end_q <= 1'b0;
     end
   end
 

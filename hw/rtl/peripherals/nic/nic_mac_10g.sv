@@ -89,7 +89,7 @@ module nic_mac_10g #(
   logic [63:0] rx_wire_data;
   logic [7:0] rx_wire_ctrl;
   logic rx_wire_valid;
-  logic tx_tick;
+  logic tx_tick, tx_busy;
   logic rx_locked, rx_high_ber, rx_local_fault, rx_remote_fault, tx_link_ready;
   logic tx_drop, rx_bad_frame, rx_bad_fcs, rx_overflow, tx_bad_block, rx_bad_block;
   logic m_user;
@@ -149,6 +149,7 @@ module nic_mac_10g #(
       .o_mac_tx_csum_start     (mac_tx_csum_start),
       .o_mac_tx_csum_offset    (mac_tx_csum_offset),
       .i_tx_tick               (tx_tick),
+      .i_tx_busy               (tx_busy),
       .i_mac_rx_tvalid         (mac_rx_tvalid),
       .o_mac_rx_tready         (mac_rx_tready),
       .i_mac_rx_tdata          (mac_rx_tdata),
@@ -231,6 +232,7 @@ module nic_mac_10g #(
       .o_tx_raw_valid   (o_tx_raw_valid),
       .o_tx_link_ready  (tx_link_ready),
       .o_tx_word_tick   (tx_tick),
+      .o_tx_busy        (tx_busy),
       .i_rx_raw_data    (rx_raw_data),
       .i_rx_raw_valid   (rx_raw_valid),
       .i_rx_signal_ok   (rx_signal_ok),

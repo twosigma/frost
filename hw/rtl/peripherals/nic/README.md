@@ -547,10 +547,13 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   host-facing filter consumes the same frame type, whether or not pause is
   enabled; its first beat is held until the second beat arrives and reveals the
   EtherType and opcode, and other frames pass unchanged. With
-  PAUSE_CTRL bit 0 set, the wire event's pause_time loads a
-  timer of 512-bit-time quanta (8 words at 10G, 64 byte times on GMII at any speed); pause_time 0
-  clears it. Word times follow the PCS enable, including gearbox gaps, rather than every raw
-  PMA clock. While it runs no new frame leaves the TX FIFO. A frame already started finishes, and
+  PAUSE_CTRL bit 0 set, a received nonzero pause_time holds new FIFO frames as soon as
+  the event reaches TX. The timer counts from the end of the frame in flight, or immediately
+  on an idle link (IEEE 802.3 Annex 31B, Figure 31B–2). Each quantum is 64 enabled GMII
+  bytes at any speed or eight enabled XGMII words. A partial final word belongs to the
+  frame. Gearbox gaps consume no time. A new interval replaces the previous one and
+  PAUSE(0) releases even during a transmission. Counter 20 includes TX clocks spent
+  waiting for that transmission to finish. While the FIFO is held,
   the transmit MAC may still send up to two complete frames it took earlier. Frames the NIC
   generates itself are exempt. The interval is published with the completed frame's event and
   held until the next event. A mailbox transfers the interval to TX while holding its payload

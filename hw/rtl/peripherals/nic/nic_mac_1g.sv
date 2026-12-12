@@ -100,7 +100,7 @@ module nic_mac_1g #(
   logic [63:0] xgmii_rx_data_q;
   logic [7:0] xgmii_rx_ctrl_q;
   logic xgmii_rx_en_q;
-  logic tx_tick, tx_link_ready, rx_signal_ok;
+  logic tx_tick, tx_busy, tx_link_ready, rx_signal_ok;
   logic tx_drop, rx_bad_frame, rx_bad_fcs, rx_overflow;
   logic gmii_preamble_drop, gmii_rx_er_event;
   logic gmii_er_preamble_event, gmii_er_ext_event, gmii_short_ifg_event, gmii_pre_accept_event;
@@ -159,6 +159,7 @@ module nic_mac_1g #(
       .o_mac_tx_csum_start     (mac_tx_csum_start),
       .o_mac_tx_csum_offset    (mac_tx_csum_offset),
       .i_tx_tick               (tx_tick),
+      .i_tx_busy               (tx_busy),
       .i_mac_rx_tvalid         (mac_rx_tvalid),
       .o_mac_rx_tready         (mac_rx_tready),
       .i_mac_rx_tdata          (mac_rx_tdata),
@@ -227,6 +228,9 @@ module nic_mac_1g #(
 
   assign cur_tx_byte = xgmii_tx_data[gmii_tx_lane_q*8+:8];
   assign cur_tx_ctrl = xgmii_tx_ctrl[gmii_tx_lane_q];
+  // Include a committed /S/ still entering the output register, then count
+  // the final enabled FCS byte on GMII as part of the transmission.
+  assign tx_busy = gmii_tx_en_q || (cur_tx_ctrl && cur_tx_byte == 8'hfb);
 
   always_ff @(posedge i_tx_clk) begin
     if (tx_rst) begin

@@ -1274,10 +1274,6 @@ async def _timed(dut: Any, period: int, interval: int = 0) -> WireTrace:
 PERIODS = [1, 10, 100] if _gmii() else [1]
 
 
-class ShortPauseError(Exception):
-    """The wire interval following an in-flight frame is too short."""
-
-
 async def _busy_tx(dut: Any, period: int, pause: bool) -> int:
     trace = await _timed(dut, period)
     bench = trace.bench
@@ -1296,6 +1292,7 @@ async def _busy_tx(dut: Any, period: int, pause: bool) -> int:
     await trace.check_wire(frames)
     if pause:
         assert trace.ends[0] - loaded > 1024, "undecided: PAUSE too late in A"
+        assert expiry == trace.ends[0] + 8 * 64
     assert len(trace.rx_ends) == int(pause)
     gap = trace.starts[1] - trace.ends[0]
     dut._log.info(
@@ -1319,17 +1316,51 @@ async def busy_tx_without_pause(dut: Any, period: int) -> None:
     assert 12 <= await _busy_tx(dut, period, False) <= 20
 
 
-@cocotb.xfail(
-    raises=ShortPauseError,
-    reason="The PAUSE timer counts down during the frame already on the wire.",
-)
 @cocotb.test()
 @cocotb.parametrize(period=PERIODS)
 async def pause_interval_after_busy_tx(dut: Any, period: int) -> None:
     """Annex 31B Figure 31B-2 waits for the current transmission to finish."""
-    gap = await _busy_tx(dut, period, True)
-    if gap < 8 * 64:
-        raise ShortPauseError(gap)
+    assert await _busy_tx(dut, period, True) >= 8 * 64
+
+
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS)
+async def pause_interval_while_idle(dut: Any, period: int) -> None:
+    """Start counting at once on an idle link and hold a new packet until expiry."""
+    trace = await _timed(dut, period)
+    trace.bench.link.send(pause_frame(8))
+    loaded = await trace.honour(8)
+    body = data_frame(60, 1)
+    trace.bench.send_tx(body)
+    expiry = await trace.expiry(loaded, 8)
+    assert expiry == loaded + 8 * 64
+    await trace.check_wire([body])
+    assert trace.starts[0] >= expiry
+
+
+@cocotb.test()
+@cocotb.parametrize(period=PERIODS)
+async def pause_zero_during_busy_tx(dut: Any, period: int) -> None:
+    """Cancel a pending interval before FCS and keep the usual interframe gap."""
+    trace = await _timed(dut, period)
+    bench = trace.bench
+    frames = [data_frame(512, 1), data_frame(60, 2)]
+    bench.send_tx(frames[0])
+    await trace.until(lambda: bool(trace.starts))
+    bench.link.send(pause_frame(256))
+    await trace.honour(256)
+    bench.send_tx(frames[1])
+    bench.link.send(pause_frame(0))
+    await RisingEdge(trace.cdc.pause_ev_tx)
+    assert int(trace.cdc.pause_interval_tx.value) == 0
+    assert int(trace.cdc.tx_paused.value)
+    await RisingEdge(dut.i_tx_clk)
+    await FallingEdge(dut.i_tx_clk)
+    assert not int(trace.cdc.tx_paused.value) and not trace.ends
+    await trace.check_wire(frames)
+    assert len(trace.rx_ends) == 2
+    # /T/ in lane four, then three idles and two complete idle words.
+    assert trace.starts[1] - trace.ends[0] == 20
 
 
 class LateStartError(Exception):
