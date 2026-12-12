@@ -1512,6 +1512,61 @@ async def returned_fills_install_during_same_set_retries(dut: Any) -> None:
     assert grants == set(addresses + extras)
 
 
+class B4VictimConflictError(AssertionError):
+    """Event 127 omits a conflict on the replacement candidate."""
+
+
+@cocotb.test(expect_error=B4VictimConflictError)
+async def victim_put_conflict_stall(dut: Any) -> None:
+    """Count the demand retry when a PutM takes the selected victim."""
+    b = Home(dut)
+    await b.reset()
+    victim, data = 0x80000000, 0xBEEF
+    grant = await b.start(1, victim)
+    assert grant[0] == 2 and not grant[5]
+    b.set_modified(victim, data)
+    await b.finish(grant, written=True)
+    # Filling ways 0 through 3 leaves way 0 next in the PLRU tree.
+    for i in range(1, 4):
+        await b.read(victim + i * b.conflict_stride)
+    target = victim + 4 * b.conflict_stride
+    await b.submit(0, target)
+    await b.wait("array_req_valid")
+    assert int(dut.array.request_fire.value) and b.get("array_req_addr") == target
+    # Offer W one edge before selection so the home accepts it on selection.
+    # UltraRAM selects in the third tag cycle. BRAM selects after one.
+    await b.tick(2 if hasattr(dut.array, "gen_tag_ultra") else 1)
+    b.frozen[0] = (victim, data)
+    del b.private[victim]
+    await b.set(
+        i_w_valid=1,
+        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, victim), (256, data), (1, 0)),
+    )
+    await b.tick()
+    assert int(dut.array.selecting.value) and b.get("o_w_ready")
+    await b.tick()
+    assert b.accepted_puts == {0} and b.get("array_response")
+    assert b.get("array_query") == target and b.get("array_addr") == victim
+    assert b.get("array_state") and b.get("fill_pre") and not b.get("decision_blocked")
+    assert b.get("put_victims") == 1 and b.get("victim_blocked")
+    assert b.get("retry_valid") and not b.get("retry_park")
+    await b.tick()
+    events = b.get("o_perf_events")
+    slot_full, conflict = (events >> 1) & 1, events & 1
+    dut._log.info(
+        "Victim PutM retry with slot_full=%d conflict=%d", slot_full, conflict
+    )
+    assert slot_full
+    grant = await b.take_grant()
+    assert grant[3] == target and not grant[5]
+    await b.complete(grant)
+    assert not b.frozen and not b.get("o_fatal")
+    if not conflict:
+        raise B4VictimConflictError(
+            "Event 127 missed the demand blocked by the victim PutM"
+        )
+
+
 @cocotb.test()
 async def victim_claim_and_ordinary_put_are_exclusive(dut: Any) -> None:
     """Resolve a victim claim against a Put on either sector of that block."""
