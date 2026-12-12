@@ -197,7 +197,7 @@ class TimerStarvationError(AssertionError):
 
 @cocotb.test()
 @cocotb.xfail(
-    reason="IRQREV 2. Alternating MEIP starves MTIP",
+    reason="Alternating MEIP starves MTIP",
     raises=TimerStarvationError,
 )
 async def test_alternating_meip_cannot_starve_mtip(dut: Any) -> None:
@@ -230,7 +230,7 @@ class SupervisorBeforeMachineError(AssertionError):
 
 @cocotb.test()
 @cocotb.xfail(
-    reason="IRQREV 3. Withdrawing MEIP lets SSIP precede live MTIP",
+    reason="Withdrawing MEIP lets SSIP precede live MTIP",
     raises=SupervisorBeforeMachineError,
 )
 async def test_withdrawn_meip_preserves_mtip_priority_over_ssip(dut: Any) -> None:
