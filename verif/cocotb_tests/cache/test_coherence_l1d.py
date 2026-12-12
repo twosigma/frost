@@ -33,7 +33,13 @@ class Private:
         self.acknowledged = 0
         self.installed = 0
         self.cycles = 0
+        self._reset_perf()
+
+    def _reset_perf(self) -> None:
         self.perf_owed = [0, 0]
+        self.perf_peak = [0, 0]
+        self.perf_hits = self.perf_misses = 0
+        self.perf_preemptions = 0
         self.perf_previous = 0
 
     def get(self, name: str) -> int:
@@ -54,14 +60,15 @@ class Private:
         discards both those credits and the delayed output.
         """
         if self.get("i_rst"):
-            self.perf_owed = [0, 0]
-            self.perf_previous = 0
+            self._reset_perf()
             return 0
         raw = self.get("perf_raw")
         access, hit = (raw >> 11) & 1, (raw >> 10) & 1
         outstanding = (raw >> 3) & 31
         emit = [0, 0]
-        if not access:
+        if access:
+            self.perf_preemptions += int(any(self.perf_owed))
+        else:
             if self.perf_owed[1]:
                 emit[1] = 1
             elif self.perf_owed[0]:
@@ -74,6 +81,7 @@ class Private:
             )
         ):
             self.perf_owed[index] += (value & unseen).bit_count()
+            self.perf_peak[index] = max(self.perf_peak[index], self.perf_owed[index])
             assert self.perf_owed[index] <= 15, "Original pre-debit credit bound"
             self.perf_owed[index] -= emit[index]
         result = raw & ~((1 << 11) | (1 << 10) | (1 << 9) | (1 << 2))
@@ -93,10 +101,21 @@ class Private:
             expected_perf = self.perf_reference()
             await self.set(i_clk=1)
             await self.set(i_clk=0)
-            assert self.get("o_perf_events") == expected_perf, (
+            perf = self.get("o_perf_events")
+            assert perf == expected_perf, (
                 f"Performance stream at cycle {self.cycles}: "
-                f"{self.get('o_perf_events'):#06x} != {expected_perf:#06x}"
+                f"{perf:#06x} != {expected_perf:#06x}"
             )
+            # Main hit, hit-port answer and store combination can coincide.
+            self.perf_hits += (perf >> 10 & 1) + (perf >> 13 & 1) + (perf >> 15 & 1)
+            self.perf_misses += perf >> 9 & 1
+
+    def check_merge_drain(self, hits: int, misses: int) -> None:
+        """Compare exported pulses with the workload and check both serializer stages."""
+        assert (self.perf_hits, self.perf_misses) == (hits, misses)
+        assert self.perf_owed == [0, 0]
+        assert not self.get("perf_merge_hit_q") and not self.get("perf_merge_miss_q")
+        assert not self.get("perf_owed_hit_q") and not self.get("perf_owed_miss_q")
 
     async def wait(self, name: str, value: int = 1) -> None:
         """Bound a protocol wait."""
@@ -1556,6 +1575,81 @@ async def absorbed_ack_during_idle_selection_keeps_puts_moving(dut: Any) -> None
     await b.wait("o_maint_done")
     await b.set(i_maint_valid=0)
     assert not b.get("wb_live") and not b.get("o_fatal")
+
+
+@cocotb.test()
+async def l1d_merge_credit_drain(dut: Any) -> None:
+    """Reuse all eight IDs as their merged row answers leave the cache."""
+    base = 0x80004000
+    bursts = 16
+    for gap in (True, False):
+        b = Private(dut)
+        await b.reset()
+        await store(b, base, 0x1234)
+        await getm(b, base, 0)
+        await b.wait("o_pending_store", 0)
+        # Hold an unrelated probe reply so the hit port cannot take any of
+        # the eight loads before the controller sees the entire row.
+        probe = pack(
+            (2, 0),
+            (6, 1),
+            (1, 0),
+            (b.p, base + 128),
+            (2, 2),
+            (2, 0),
+            (9, 0),
+            (5, 0),
+            (3, 0),
+        )
+        await b.set(i_address=base, i_read_size=3, i_read_ready=1, i_p=probe)
+        reused = 0
+        for burst in range(bursts):
+            if gap or burst == 0:
+                await b.set(i_p_valid=1)
+                await b.wait("o_p_ready")
+                await b.tick()
+                for slot in range(8):
+                    await b.set(i_p_valid=0, i_read_valid=1, i_read_id=slot)
+                    await b.tick()
+                await b.set(i_read_valid=0)
+            await b.wait("o_r_valid")
+            await b.set(i_r_ready=1)
+            await b.tick()
+            await b.set(i_r_ready=0)
+            await b.wait("merge_hit")
+            peers = b.get("merge_hit_slots")
+            assert peers.bit_count() == 7
+            await b.tick()
+            await b.wait("o_read_valid")
+
+            # Capture the next probe alongside the first response. The CPU
+            # presents each returned ID again on the very next edge.
+            recycle = not gap and burst + 1 < bursts
+            await b.set(i_p_valid=int(recycle))
+            assert not recycle or b.get("o_p_ready")
+            received = 0
+            for _ in range(8):
+                assert b.get("o_read_valid") and not b.get("o_read_error")
+                slot = b.get("o_read_id")
+                assert b.get("o_read_data") == 0x1234
+                received |= 1 << slot
+                await b.tick()
+                await b.set(i_p_valid=0, i_read_valid=int(recycle), i_read_id=slot)
+                if recycle and peers >> slot & 1 and b.perf_owed[0]:
+                    reused += 1
+            assert received == 0xFF
+            if recycle:
+                await b.tick()
+                await b.set(i_read_valid=0)
+            else:
+                await b.tick(16)
+                b.check_merge_drain(8 * (burst + 1), 1)  # One initial GetM.
+        assert not b.get("o_fatal") and not b.get("rd_valid_q")
+        assert gap or reused
+        dut._log.info(
+            f"row bursts gap={gap} hits={b.perf_hits} misses={b.perf_misses} "
+            f"pre-debit peak={b.perf_peak} peer reuses while owed={reused}"
+        )
 
 
 @cocotb.test()
