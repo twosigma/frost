@@ -2156,7 +2156,9 @@ count.
 
 `vec_unit_prepare` checks store-to-walk ordering in three fixed scenarios.
 Each starts with a cached `vse8.v`; the second instruction is a translated
-load. Every BMC checks the same six assertions at depth 75 with `abc bmc3`.
+load. Every BMC checks the same six assertions at depth 75 with ABC's
+`bmc3`. The uncached case first simplifies the combinational logic with
+`dc2` and selects Glucose with `-g` to finish within its time limit.
 Each bound cover has exactly its BMC's script, bindings, assumptions and depth.
 
 | Scenario | BMC | Bound cover | Binding certificate |
@@ -2632,8 +2634,11 @@ this composition does not check the exact exception cause or `xtval`.
 
 The supporting proofs are acyclic: two tasks prove all 57
 configuration, address, request-ownership and data invariants together by
-unbounded induction, with none assumed. Two more prove ten mask and
-write-conservation invariants assuming only that certified set. The control
+unbounded induction, with none assumed. The admitted-head invariant checks
+that the registered scalar read address holds the base through wait and
+decode, then selects the stride register during both stride-read states.
+Two more tasks prove ten mask and write-conservation invariants assuming
+only that certified set. The control
 proof assumes 64 certified facts, omitting the three data facts; the value
 BMC assumes only the independently proved output-value invariant. No original
 safety assertion is assumed. The guard in `test_vec_sector_lemma_models_match`

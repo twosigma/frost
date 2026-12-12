@@ -9527,7 +9527,8 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
         assert options["mode"] == "bmc" and cover_options["mode"] == "cover"
         assert options["depth"] == cover_options["depth"] == "75"
-        assert bmc["[engines]"] == ["abc bmc3"]
+        engine = "abc dc2; bmc3 -g" if case == "_uncached" else "abc bmc3"
+        assert bmc["[engines]"] == [engine]
         assert inputs["[engines]"] == ["abc pdr"]
         assert "mode prove" in inputs["[options]"]
         assert bmc["[script]"] == cover["[script]"]
