@@ -53,6 +53,7 @@ module load_queue #(
     // The legacy local-BRAM path permits L0 caching. An AXI uncached region
     // must bypass L0 as well as the line caches.
     parameter bit CACHE_UNCACHED_DATA = 1'b1,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // Loads in [CACHED_BASE, CACHED_BASE+CACHED_SIZE_BYTES) have variable
     // latency. Each uses a cs_* slot whose ID tags the request and response.
     // AMOs launch only at ROB head and block younger loads until their write
@@ -2461,15 +2462,17 @@ module load_queue #(
     // PROBE_LAUNCH: the staged load may read memory during its probe when it
     // is an aligned, non-faulting ordinary load to cached memory. Every term
     // is already registered in the stage.
-    assign probe_launch_ok = PROBE_LAUNCH && cached_q && pma_ok_q && !misaligned_q &&
-        !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q &&
+    assign probe_launch_ok = CACHED_TIER_EN && PROBE_LAUNCH && cached_q && pma_ok_q &&
+        !misaligned_q && !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q &&
         (riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) == riscv_pkg::DFAULT_NONE);
     // Svpbmt: the uncached alias of DDR is outside the PMA map, so an
     // untranslated access there faults; the data MMU sends an NC or IO access
     // there only as an MMIO load, which this check then accepts (atomics
     // there keep their access fault).
-    assign sq_check_pma_ok = pma_ok_q ||
-        (pbmt_alias_q && sq_check_is_mmio_q && !(sq_check_is_amo_q || sq_check_is_lr_q));
+    wire alias_ok = pbmt_alias_q && sq_check_is_mmio_q && !(sq_check_is_amo_q || sq_check_is_lr_q);
+    // Reject missing DDR before an SQ forward or an L0 hit can satisfy
+    // the load without ever reaching the memory port.
+    assign sq_check_pma_ok = CACHED_TIER_EN ? (pma_ok_q || alias_ok) : (pma_ok_q && !cached_q);
     assign sq_check_is_cached_region = cached_q;
     assign coherent_staged_misaligned = misaligned_q;
     assign coherent_staged_normal = normal_q;

@@ -20,7 +20,7 @@ import cocotb
 from cocotb.triggers import ReadOnly, RisingEdge
 
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
-from encoders.instruction_encode import enc_b, enc_csr, enc_i, enc_i_load, enc_lui
+from encoders.instruction_encode import enc_csr, enc_i, enc_i_load, enc_lui, enc_s
 
 
 class RegionMismatchError(AssertionError):
@@ -74,23 +74,36 @@ async def asic_bram_boundary(dut: Any) -> None:
     assert reads[1:] == [(0x20000, 0)] and trap == (11, 16, 0)
 
 
-# Without the cached tier, scalar DDR reads return zero while vector reads fault.
-@cocotb.test(expect_error=RegionMismatchError)
-async def ddr_without_cached_tier(dut: Any) -> None:
-    """Compare a Bare LD and a single-element VLE64 at the DDR base."""
-    program = [
+def _ddr_program(instruction: int) -> list[int]:
+    """Set up the DDR base and vector state for a data access at PC 0x14."""
+    return [
         enc_i(0x600, 0, 0, 5),
         enc_csr(0x300, 5, 2, 0),  # enable vector state
         0xC180F057,  # vsetivli zero,1,e64,m1,tu,mu
         enc_i(1, 0, 0, 9),
         enc_i(31, 9, 1, 9),  # slli x9,x9,31
-        enc_i_load(0, 9, 3, 6),
-        enc_b(0, 6, 1, 8),  # nonzero LD result skips the vector load
-        0x0204F487,  # vle64.v v9,(x9)
+        instruction,
     ]
-    reads, trap = await _run_loads(dut, program)
-    if reads == [(0x80000000, 3)] and trap == (5, 28, 0x80000000):
-        raise RegionMismatchError(
-            "LD returned zero before VLE64 faulted at the same PA"
-        )
+
+
+@cocotb.test()
+async def ddr_without_cached_tier(dut: Any) -> None:
+    """Require a local LD fault when the DDR cache is absent."""
+    reads, trap = await _run_loads(dut, _ddr_program(enc_i_load(0, 9, 3, 6)))
     assert not reads and trap == (5, 20, 0x80000000)
+
+
+@cocotb.test()
+async def adjacent_ddr_without_cached_tier(dut: Any) -> None:
+    """Require an LD fault even with a matching SD in the store queue."""
+    program = _ddr_program(enc_s(9, 9, 3, 0))
+    program.append(enc_i_load(0, 9, 3, 6))
+    reads, trap = await _run_loads(dut, program)
+    assert not reads and trap == (5, 24, 0x80000000)
+
+
+@cocotb.test()
+async def vector_ddr_without_cached_tier(dut: Any) -> None:
+    """Check the matching VLE64 fault on the uncached port."""
+    reads, trap = await _run_loads(dut, _ddr_program(0x0204F487))
+    assert reads == [(0x80000000, 3)] and trap == (5, 20, 0x80000000)

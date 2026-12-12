@@ -39,6 +39,7 @@ module tomasulo_wrapper #(
     parameter bit SPLIT_RS_DISPATCH = 1'b0,
     parameter bit ENABLE_DISPATCH_DONE_REPAIR = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // Address range for tagged cached-load slots and cached-store routing.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -4498,6 +4499,7 @@ module tomasulo_wrapper #(
       .L0_STORE_DEFER(L0_STORE_DEFER),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
       .ENABLE_SQ_FORWARD_FAST_PATH(1'b1),

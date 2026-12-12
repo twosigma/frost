@@ -46,10 +46,8 @@ module cpu_ooo #(
     // uncached response; its zero setting retains the one-cycle test profile.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
-    // 1 when the hart's coherence line client is present for cached DDR
-    // (frost_hart ENABLE_CACHED_TIER != 0). Standalone cpu_ooo benches leave
-    // it 0 so vector memory ops fault cleanly instead of waiting on an unwired
-    // line client.
+    // The hart has a cached DDR tier. Without it scalar DDR reads fault
+    // at the load queue and vector memory cannot use the line client.
     parameter bit CACHED_TIER_EN = 1'b0,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
@@ -2815,6 +2813,7 @@ module cpu_ooo #(
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .INT_RS_DEPTH(INT_RS_DEPTH),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),

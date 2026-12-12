@@ -314,10 +314,15 @@ cache, probe and completion service running.
 
 `ENABLE_CACHED_TIER=1` is the default. FROST's BRAM-only simulation profile
 sets `ENABLE_CACHED_TIER=0`, which builds no L1 or L2 cache and no coherent
-agents. That profile must not execute cached memory accesses or page-table
-walks; its cached data reads return zero and its cached writes do nothing.
-External integrations should keep the cached tier enabled even if their boot
-code resides in uncached memory.
+agents. The load queue rejects scalar DDR reads before store forwarding,
+an L0 hit or a memory request. The load takes an access fault with its
+original address in `xtval`. A vector load to DDR takes the same fault
+when the platform returns DECERR on the uncached port.
+
+Cached writes still discard their data. Cached instruction fetch and
+page-table walks have no provider. Keep code and data in BRAM and use
+Bare addressing in this profile. External integrations should keep the
+cached tier enabled even if their boot code resides in uncached memory.
 
 ## Verification
 

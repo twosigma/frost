@@ -915,29 +915,25 @@ module frost_hart #(
     assign walk_line_resp_id = '0;
     assign walk_line_resp_rdata = '0;
     assign fence_i_sync_done = fence_i_sync_req && i_imem_sync_done;
-    // With caches disabled, data reads return zero and cached instruction
-    // fetch and page-table walks are unavailable.
-    logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    always_comb begin
-      data_memory_cached_resp_id = '0;
-      for (int slot = int'(riscv_pkg::CachedLoadSlots) - 1; slot >= 0; slot--) begin
-        if (stub_read_pending_q[slot])
-          data_memory_cached_resp_id = riscv_pkg::CachedLoadSlotBits'(slot);
-      end
-    end
-    assign data_memory_cached_read_valid = |stub_read_pending_q;
+    // The LQ faults a scalar DDR read before launch. Cached writes
+    // still complete locally without storing data.
+    assign data_memory_cached_resp_id = '0;
+    assign data_memory_cached_read_valid = 1'b0;
     assign data_memory_cached_read_error = 1'b0;
     assign data_memory_cached_read_data = '0;
     assign data_memory_cached_write_inflight = 1'b0;
+    logic unused_cached_read;
+    assign unused_cached_read = ^{
+      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear,
+      data_memory_cached_read_id, data_memory_cached_read_no_merge, data_memory_cached_read_ready
+    };
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
-        stub_read_pending_q <= '0;
-        data_memory_cached_write_done <= 1'b0;
-      end else begin
-        if (data_memory_cached_read_valid && data_memory_cached_read_ready)
-          stub_read_pending_q[data_memory_cached_resp_id] <= 1'b0;
-        if (data_memory_cached_read_enable) stub_read_pending_q[data_memory_cached_read_id] <= 1'b1;
+      if (i_rst) data_memory_cached_write_done <= 1'b0;
+      else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
+`ifndef SYNTHESIS
+        p_no_cached_read : assert (!data_memory_cached_read_enable);
+`endif
       end
     end
   end

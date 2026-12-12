@@ -38,6 +38,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `PREISSUE_READY_ONEHOT` | 0; 1 in the core | The producer supplies at most one ready winner per candidate, allowing direct reduction of the matching row |
 | `MEM_RESPONSE_ERRORS` | 0; 1 in the SoC | Capture memory read and AMO-write bus errors into `cdb_stage` so the ROB raises an access fault |
 | `CACHE_UNCACHED_DATA` | 1; 0 in the SoC | Allow L0 caching of uncached local-BRAM reads; with 0, uncached AXI reads bypass the L0 |
+| `CACHED_TIER_EN` | 1 | With the tier absent, reject reads to the cached region and its Svpbmt alias before forwarding or launch |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, 1 GiB | Cached (DDR) region |
 | `REGISTERED_SECTOR_MATCH` | 0; 1 in the core | Register each entry's same-sector matches against coherent L1D holders and store pushes (described below) |
 | `STORE_STRB_PMA_CHECKED` | 0; 1 in `tomasulo_wrapper` | Producer qualifies `i_cache_store_strb` with the store address's PMA |

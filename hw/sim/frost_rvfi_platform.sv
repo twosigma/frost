@@ -3425,35 +3425,22 @@ module frost_rvfi_platform #(
     assign iup_resp_rdata = '0;
     // Fence completion waits for instruction-copy writes.
     assign fence_i_sync_done = fence_i_sync_req && slice_all_done && !slice_req_valid;
-    // With the tier disabled, cached reads return zero and writes complete
-    // without storing data. One pending bit per load slot prevents lost
-    // responses on consecutive launches. Return the lowest slot first when
-    // the router is ready.
-    logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    /* verilator lint_off UNUSEDSIGNAL */  // the stub shares no line requests
-    logic stub_read_no_merge_unused;
-    logic [2:0] stub_read_split_unused;  // and takes the request unsplit
-    /* verilator lint_on UNUSEDSIGNAL */
-    assign stub_read_no_merge_unused = data_memory_cached_read_no_merge;
-    assign stub_read_split_unused = {
-      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear
+    // The LQ faults a scalar DDR read before launch. Cached writes
+    // still complete locally without storing data.
+    assign data_memory_cached_resp_id = '0;
+    assign data_memory_cached_read_valid = 1'b0;
+    logic unused_cached_read;
+    assign unused_cached_read = ^{
+      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear,
+      data_memory_cached_read_id, data_memory_cached_read_no_merge, data_memory_cached_read_ready
     };
-    always_comb begin
-      data_memory_cached_resp_id = '0;
-      for (int s = int'(riscv_pkg::CachedLoadSlots) - 1; s >= 0; s--) begin
-        if (stub_read_pending_q[s]) data_memory_cached_resp_id = riscv_pkg::CachedLoadSlotBits'(s);
-      end
-    end
-    assign data_memory_cached_read_valid = |stub_read_pending_q;
     always_ff @(posedge i_clk) begin
-      if (rst_core) begin
-        stub_read_pending_q <= '0;
-        data_memory_cached_write_done <= 1'b0;
-      end else begin
-        if (data_memory_cached_read_valid && data_memory_cached_read_ready)
-          stub_read_pending_q[data_memory_cached_resp_id] <= 1'b0;
-        if (data_memory_cached_read_enable) stub_read_pending_q[data_memory_cached_read_id] <= 1'b1;
+      if (rst_core) data_memory_cached_write_done <= 1'b0;
+      else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
+`ifndef SYNTHESIS
+        p_no_cached_read : assert (!data_memory_cached_read_enable);
+`endif
       end
     end
     assign data_memory_cached_read_data = '0;
