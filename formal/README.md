@@ -1309,18 +1309,20 @@ even when an inner SBY timeout is shorter. The margin check uses the smaller of
 the runner and SBY limits. A timed-out measurement is a lower bound and cannot
 certify a completed plan.
 
-Every formal job records each task's peak memory: it passes
-`--memory-records formal-memory-records.jsonl` to `tests/ci_parallel.py formal`,
-which appends one JSON line for each task that passed (`task`, `peak_bytes`,
-`seconds`, `method`, `exact`, `upper_bound_bytes`, the sample count and how many
-tasks overlapped) and uploads the file as the `formal-memory-<job index>`
-artifact. Tasks skipped as reused write nothing. A single-worker job keeps
-pytest's collection order while recording. The job's container cannot create a
-cgroup of its own, so `peak_bytes` is sampled every 0.2 seconds. While a task
-runs alone the sample is the container's `memory.current`, the quantity the
-container `memory.peak` records in the fixtures measure (`cgroup-sampler`);
-while tasks overlap it is the summed resident memory of the task's worker and
-everything it started (`rss-tree-sampler`). Against the container `memory.peak`
+Every formal job passes `--memory-records formal-memory-records.jsonl` to
+`tests/ci_parallel.py formal`, which appends one JSON line for each passed task
+(`task`, `peak_bytes`, `seconds`, `method`, `exact`, `upper_bound_bytes`, the
+sample count and `max_overlap`). CI uploads the file as the
+`formal-memory-<job index>` artifact. The scheduler tracks `max_overlap` at
+slot claims and releases, so it records the highest number of tasks running at
+once during each task, including itself. Failed, timed-out and skipped tasks
+count while their slots are held. A single-worker job keeps pytest's collection
+order while recording. The job's container cannot create a cgroup of its own,
+so memory is sampled every 0.2 seconds. For a task that runs alone, the worker
+uses the container's `memory.current`, the quantity the container `memory.peak`
+records in the fixtures measure (`cgroup-sampler`). For overlapping tasks,
+each worker uses the summed resident memory of itself and everything it started
+(`rss-tree-sampler`). Against the container `memory.peak`
 of the same task alone in a fresh container (twelve tasks from 0.1 to 8.3 GB)
 the container samples ranged from 0.97 to 1.00 of the peak and the resident
 sums from 0.90 to 1.27.
@@ -1342,15 +1344,15 @@ raised to at least their own sample. Plain cgroup samples receive 10% and
 plain RSS samples 20%. An adjusted plain sample can raise a task's value
 without `--accept-sampled`. The flag admits tasks that have only plain
 samples. Each records file represents one job container. `memory.peak` is a
-lifetime figure, so a task that
-ran alone after overlapping ones inherits their combined peak. When any record
-of a file has `max_overlap` above 1, none of its records is imported (they are
-listed as overlapped) unless `--accept-overlapped` is given. `max_overlap` is the
-highest running count the 0.2 s samples saw, so a short sibling between two
-samples is not counted. It never
-lowers an existing value (integer or float) without `--allow-lower`, skips
-tasks with no measurement file, and prints how many tasks gained, raised or
-kept a record and how many of the fixtures now have one. A shard can declare
+lifetime figure, so the bound for a later solo task can inherit the combined
+peak of earlier overlapping tasks. The importer excludes a whole file when
+any of its records has `max_overlap` above 1. `--accept-overlapped` makes every
+record in the file eligible, including later solo tasks and exact records.
+Older artifacts counted overlap at the 0.2 s memory samples and can undercount
+brief overlaps. The importer requires `--allow-lower` to lower an existing
+value (integer or float), skips tasks with no measurement file, and prints how
+many tasks gained, raised or kept a record and how many of the fixtures now
+have one. A shard can declare
 `workers > 1` once every task in it has a record; the shards that already do
 (for example `Coherence L1D home premises` and `Coherence grant history`) are
 unchanged.
@@ -2135,7 +2137,7 @@ checks the exact assertion union, with identical assumptions and covers.
 | `vec_vmt` | The production completion merger and memory table against a ghost reorder buffer: pre-edge-free allocation, delayed flush cleanup, retirement winning over cleanup, fixed ranges, exact quiet/full, and allocation generations. Independent head and memory producers capture an index, sequence and generation token at retirement and may return it once, after an arbitrary delay or on that edge. The proof checks that every retained token stays live and retired with its captured generation, that each completed bit owns that live entry, and that simultaneous producers name distinct owners; it does not assume the completed entry is live. All 12 ordered producer pairs, completion plus commit plus flush, each entry's generation wrap, and a flush that keeps two retired entries are covered. The unchanged head/VMU proofs and unit checks cover producer service; this composition assumes their completion contract. 14 frames, exactly 39 assertions and 27 covers, 1,800 seconds per task. The dropped-memory-completion mutation must fail `p_completion_mask` and emit a witness within 180 seconds |
 | `sq_repair_mmio` | The own-answer repair's two MMIO flags, formed beside their adders, equal MMIO classification of the full base-plus-immediate sum, including overflow |
 | `store_queue` | Live-count consistency, write prerequisites (committed, address and data valid), in-flight bounds (up to two overlapping cached plain writes, never shared with uncached, SC, `cbo.zero`, Zicbom or MMIO writes), the `o_coherent_write_more` and `o_coherent_next_same` hints, forwarding (including an independent capture-time reference checking that `u_sq_data_fwd` delivers the pre-edge winning payload and byte shift on the consume cycle), and that committed stores survive a partial flush. A cached cbo.zero entry leaves as one write at its block base, marked for the L1D and for a block-wide L0 invalidation, and that write completes it. An uncached entry's beat count belongs to the drain cursor's unsent zero entry; each zero beat writes eight zero bytes with every strobe inside the entry's block, and only the eighth beat completes the entry. A Zicbom entry supplies its underlying physical DDR address to load forwarding and the vector range check. The native frontend check verifies an independent address predicate and enable for each store-queue slot. It issues no scalar data beat; it is released only as the committed drain cursor when not vector-held over its 64-byte block, with no write in flight or on the bus and no sent entry left, and frees on the next cycle; covers reach overlapping cached writes, a Zicbom entry freeing and a flush or inval block pulse. Formal builds of `store_queue` use a linear forwarding selector in place of the shipped fixed-priority newest pick; `sq_forwarding_unit:tree_equiv` proves the shipped pick equivalent to that linear selector through `read_slang`. Assumes, among other input rules, no allocation while the post-flush tail pullback is pending or while the registered full flags are set (which `dispatch_admission` proves of dispatch), and no combinational commit pulse during a flush. `bmc_trusted` and `cover_trusted` build the queue as the core does (`TRUST_DISPATCH_VALID`, `CACHE_NORMAL_MEMORY`, `PRECISE_UNCACHED`, `CMO_HOME`): allocation relies on dispatch for room, and the proof checks that the registered full flags never understate the live window and that the trusted enables equal the room-checked ones; a cover reaches a precise uncached store's completion. For precise uncached stores they assume the core's rule from a launch until the queue reports completion: the ROB head tag and the device shield stay, no full flush arrives, no partial flush kills the store, and an SC with a success permit or in flight is never discarded as failed. The queue's simulation checks `p_uncached_head_holds`, `p_uncached_shield_holds`, `p_uncached_no_flush`, `p_uncached_not_killed` and `p_sc_discard_not_permitted` check the same rule on its inputs in the core. `bmc`, `bmc_trusted`, `bmc_cover`, and `bmc_trusted_cover` run 14 cycles (steps 0–13), with `bmc` and `bmc_trusted` using `abc bmc3` and `-keepdc` memory mapping, while `cover` and `cover_trusted` retain their 20-cycle cover depth; the 31 covers reach a full queue, a partial flush meeting committed entries in slots 14 and 15, a fully dead window (`cover_dead_window_collapse_antecedent`), and a wrapped forwarding winner inside the 14-cycle BMC bound |
-| `store_wbuf` | Committed-store retention and per-byte drain order, newest-value forwarding, a matching load during absorption, pending coverage, and drain credit/occupancy bounds. `bmc` checks depth 14, `bmc_deep` depth 20, and `cover` reaches seven scenarios within depth 24. The 17 assertions use one symbolic byte; the environment assumes SQ credit and next-cycle L1D drain acknowledgement and excludes pass-through writes. This is a standalone buffer proof, not a composed wrapper proof. |
+| `store_wbuf` | Committed-store retention and per-byte drain order, newest-value forwarding, a matching load during absorption, pending coverage, drain credit and completion ownership. `bmc` checks depth 14 with ABC `bmc3`. For depth 20, `bmc_deep` uses ABC `dc2` and the CaDiCaL backend of `bmc3` on the same model. The 23 assertions use one symbolic byte and an independent count of router writes awaiting in-order completion. The environment assumes SQ credit, allows arbitrary response delay after launch and excludes pass-through writes. The 11 scenarios in `cover` (depth 24) include two unanswered writes, simultaneous completion and refill, a late final response and an SQ cursor overriding gathering and load priority. The `tomasulo_wrapper_wbuf` cocotb test covers integration. |
 | `store_queue_twin` | The write launch, write completion, in-flight special and sent-bit selects, and the same-sector claim's launch copy and final select, equal their portable forms at the module's default settings and at the CPU's (`TRUST_DISPATCH_VALID`, `PRECISE_UNCACHED`, `CACHE_NORMAL_MEMORY`). Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone (see Primitive twins; limits in `formal/store_queue_twin.sby`) |
 | `sq_forwarding_unit` | Store-queue forwarding unit against an independent ring-order scan from `i_sq_head_idx`, unbounded (`prove`, at 8 entries: at the core's 16 the base case does not finish within the task budget; `cover` runs at 16): older-store address-known flag, dword and 64-byte `cbo.zero` conflict detection, Zicbom load conflicts through both views of a DDR block, same-cycle dual commit snoops, Zicbom, `cbo.zero`, MMIO, and SC forwarding vetoes, full byte-lane coverage, and registered winner-index and store-offset payload selection. `tree_equiv` (`read_slang` with `SYNTHESIS` defined and `FORMAL` undefined on the shipped copy, unbounded, assuming only an initial reset with no input assumptions) proves the shipped `ifndef FORMAL` fixed-priority newest pick (the highest-index conflict below the ring head, else the highest-index conflict at or above it) equivalent to the `ifdef FORMAL` linear ring scan, at the core's `SqDepth`. In `prove`, assumes an initial reset, equal replicated probe-address copies, `sq_is_zero` set whenever `sq_is_cmo` is set, write-once forwarding RAM stability across the consume cycle (which `load_queue` and `store_queue` establish), and byte masks formed by a copy of `mem_strobe_for` |
 | `line_align` | Extract and place in `line_align` equal a byte-by-byte reference for arbitrary lines, data, offsets and byte counts, and a placed access reads back unchanged, for 32-byte lines with 8 data bytes (`bmc`), 64-byte lines (`bmc_64x8`) and 32 data bytes (`bmc_32x32`) |
