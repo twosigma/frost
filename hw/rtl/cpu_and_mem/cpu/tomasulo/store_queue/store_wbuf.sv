@@ -154,7 +154,10 @@ module store_wbuf #(
   // ===========================================================================
   // Absorb, merge, pass-through
   // ===========================================================================
-  logic absorb, pass, merge, alloc;
+  logic absorb, pass, alloc;
+  // merge stays a net of its own, so the gather data and mask write enables
+  // read it directly rather than through the next-state selects below.
+  (* keep = "true" *) logic merge;
   logic urgent, drain_now, dptr_is_yng;
   assign absorb = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc && !i_sq_write_is_mmio;
   assign pass = i_sq_write_en && !absorb;
