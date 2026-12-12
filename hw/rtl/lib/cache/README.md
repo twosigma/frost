@@ -906,6 +906,12 @@ that packet, and the home can take it on the first stop edge. In that case
 the ingress advances the head to Sent on the same edge. The remaining
 queued requests wait for reset.
 
+Stop leaves G, C, U and the response register active for existing slots.
+A read grant supplies the final data and error status. A write becomes
+eligible on release. The ingress still sends each eligible response once
+with its original ID, even if stop coincides with selection or the pulse
+itself. Reset cancels any work still outstanding.
+
 Channel arbiters capture the payload with the selected input and hold both
 through a stalled presentation.
 The home's probe, tag, update and PutAck arbiters use their captured

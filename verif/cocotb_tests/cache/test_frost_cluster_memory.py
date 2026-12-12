@@ -414,10 +414,6 @@ class ClusterMemoryBench:
         raise AssertionError("L2 fills did not return to idle")
 
 
-class _ResponseDuringStopError(Exception):
-    """The coherent ingress presents an owed response during fatal stop."""
-
-
 async def _reuse_dma_id(dut: Any, addr: int, req_id: int, data: int) -> None:
     """Reset, write different bytes with the same ID, then read them from a hart."""
     fresh = ClusterMemoryBench(dut)
@@ -524,8 +520,10 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
             record("C")
         if int(dma.i_u_valid.value) and int(dma.o_u_ready.value):
             assert unpack(int(dma.i_u.value), (9, 6, b.p)) == (q, tid, addr)
+            assert int(dma.occupied_q.value) == 1 << req_id
             record("U")
         if b.get("o_coherent_resp_valid"):
+            assert int(dma.occupied_q.value) == 1 << req_id
             assert b.get("o_coherent_resp_id") == req_id and not b.get(
                 "o_coherent_resp_error"
             )
@@ -637,19 +635,17 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
     if stop in ("after G", "on U"):
         assert edges["AR"] < edges["AXI R"] < edges["G"]
         assert edges["P"] < edges["R"] < edges["G"] < edges["C"] < edges["U"]
-        if "response" in edges:
-            assert not int(dma.occupied_q.value) and not int(slots.live.value)
+        # The only live request was due on the stop edge. Its response
+        # register must pulse once on the next edge, even while stopped.
+        assert len(b.dma_responses) == 1
+        assert edges["response"] == edges["stop"] + 1
+        assert not int(dma.occupied_q.value) and not int(slots.live.value)
     else:
         assert not b.dma_responses and not b.axi_reads and not b.axi_writes
         assert not {"P", "R", "G", "C", "U"}.intersection(edges)
     dut._log.info("DMA op=%d stop=%s q=%#x tid=%d %s", op, stop, q, tid, edges)
 
     await _reuse_dma_id(dut, addr, req_id, data ^ ((1 << 256) - 1))
-    if "response" in edges:
-        assert edges["response"] >= edges["stop"]
-        raise _ResponseDuringStopError(
-            f"ID {req_id} responded under stop at {edges['response']}"
-        )
 
 
 @cocotb.test()
@@ -672,15 +668,15 @@ async def dma_fatal_on_held_d(dut: Any) -> None:
     await _fatal_ingress(dut, "held D", True)
 
 
-@cocotb.test(expect_error=_ResponseDuringStopError)
+@cocotb.test()
 async def fatal_ingress_after_read_grant(dut: Any) -> None:
-    """Check that the ingress presents the granted read response under fatal stop."""
+    """Require one read response two cycles after G despite the intervening stop."""
     await _fatal_ingress(dut, "after G", False)
 
 
-@cocotb.test(expect_error=_ResponseDuringStopError)
+@cocotb.test()
 async def fatal_ingress_on_write_release(dut: Any) -> None:
-    """Check that the ingress presents the released write response under fatal stop."""
+    """Require one write response one cycle after U coincides with fatal stop."""
     await _fatal_ingress(dut, "on U", True)
 
 

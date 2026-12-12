@@ -261,7 +261,15 @@ An integration without debug ties the input controls/data low and supplies ordin
 
 `ENABLE_COHERENCE=0` is the supported default for an independent CPU. All coherent inputs may be tied low. Regardless of those input values, request-ready, response-valid, response-error, response-ID and response-data remain zero; no inbound traffic enters the hierarchy.
 
-With `ENABLE_COHERENCE=1`, `i_coherent_req_*` / `o_coherent_resp_*` expose the FROST 32-byte line protocol. This is a separate **incoming** interface, not another outgoing CPU memory master and not ACE/CHI. Requests carry full physical addresses, 256-bit data, 32 byte strobes, write/read selection and a 4-bit ID. Hold a request until valid/ready acceptance. Each accepted request produces one response pulse with the same ID, data and an error flag; there is no response-ready signal, so the agent must always be able to consume responses. IDs cannot be reused while outstanding.
+With `ENABLE_COHERENCE=1`, `i_coherent_req_*` / `o_coherent_resp_*` expose
+the FROST 32-byte line protocol. This **incoming** interface is separate
+from the CPU's outgoing memory master and does not implement ACE or CHI.
+Requests carry full physical addresses, 256-bit data, 32 byte strobes,
+write/read selection and a 4-bit ID. Hold a request until valid/ready
+acceptance. In normal operation each accepted request produces one response
+pulse with the same ID, data and an error flag. There is no response-ready
+signal, so the agent must always be able to consume responses. IDs cannot
+be reused while outstanding.
 
 The ingress holds eight accepted requests with independent completion.
 It preserves all four ID bits and presents requests to the home in acceptance
@@ -275,6 +283,12 @@ requests and starting D offers. An offer already waiting for ready stays
 valid until acceptance or reset. With link stages, the SoC can still spend
 request credits before the link fills. A request waiting in the link or
 the ingress queue can remain there until reset.
+
+Keep consuming responses during fatal stop. Once the ingress takes a
+read grant or a write release, it still returns exactly one response for
+that ID unless reset intervenes. Other requests may never reach that
+point, so the wrapper must be able to reset the cluster and DMA masters
+without waiting for all outstanding responses.
 
 CPU reset clears the ingress queue and cancels inbound requests and responses.
 The AXI bridge, mux and both connected masters reset with that ownership.

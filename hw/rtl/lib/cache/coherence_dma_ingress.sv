@@ -17,9 +17,9 @@
 `include "coherence_types.svh"
 
 // Accepted line identities remain occupied until their slot frees: at the
-// later of the external response edge and the home's U. A read responds from
-// the cycle after its G, which carries its final data; a write responds after
-// its U.
+// later of the external response edge and the home's U. A read can respond
+// from two cycles after G and a write responds one cycle after U. Fatal
+// stop leaves these registered responses enabled.
 //
 // SOURCE and PORT_CLASS name the request identity's source and class: source
 // 2, class 3 for the SoC's DMA port, and a hart's source with class 3 for that
