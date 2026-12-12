@@ -319,7 +319,11 @@ def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[
 
     # A single mocked fetch word can make 12 L1I macros disappear later.
     # Check for 512 distinct rows before the ORFS memory-size cutoff.
-    for array, width in (("direct_data_q", 32), ("direct_sb_q", 80), ("packet_length", 14)):
+    for array, width in (
+        ("direct_data_q", 32),
+        ("direct_sb_q", 80),
+        ("packet_length", 14),
+    ):
         (nets,) = [
             module["netnames"]
             for module in modules.values()

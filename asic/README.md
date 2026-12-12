@@ -107,7 +107,7 @@ the stage before it.
 
 | Output in `asic/build` | Contents |
 | --- | --- |
-| `summary.md` | Core clock period, cell and macro counts and areas, stage slack, final slack per capture clock, elapsed time and peak memory for each step, the SRAM macros, and the mocked memories |
+| `summary.md` | Core clock period, cell and macro counts and areas, timing by stage and by final capture clock, elapsed time and peak memory for each step, the SRAM macros, and the mocked memories |
 | `paths_<stage>.md` | The setup report of `paths` for one stage |
 | `orfs.log` | Output of both containers |
 | `logs/nangate45/frost/base/` | A log and a metrics file for each step |
@@ -679,7 +679,7 @@ with the parasitics and clocks of the stage's own report, logs OpenROAD to
 
 | Table | Contents |
 | --- | --- |
-| Worst slack by capture clock | Endpoint counts, failing counts, WNS and TNS by capture clock. A pin with both a local and a path-delay check can contribute once per group. |
+| Capture clocks | Endpoint counts, failing counts, worst margin and total deficit per clock. A pin with both a local and a path-delay check can contribute once per group. |
 | Paths between core clock registers | The worst path between registers for each pair of core clocks and launching edge, and the fmax it allows |
 | Core clock endpoints by block | The blocks whose registers have the worst core clock slack |
 | Core clock paths by start and end block | Each endpoint's worst path, grouped by the blocks of its startpoint and endpoint, with its cells and notes on ports, the quarter-rate clock, and mocked memories |
