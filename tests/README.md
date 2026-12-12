@@ -704,6 +704,9 @@ record, and `coremark_profile` runs CoreMark with the profiling counters.
 The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
+`load_queue_writethrough` also checks independent LD capture, matching and
+unknown store addresses, buffer or translation veto, and ordinary probe
+timing for words and split loads.
 
 `store_wbuf` checks merging, byte ordering and load forwarding while two
 drains can await delayed completions. Its two merge-rate benchmarks keep
@@ -3208,6 +3211,8 @@ formal negative controls against `load_queue:bmc_probe_launch` (removing
 `!probe_zero_hold`, clearing `twin_wait_q` on flush) and
 `coherence_store_boundary` (delaying the SQ forwarding match by one cycle, and
 removing the `push_prev_q` push-match term from `coherent_sector_hold`).
+The two load-queue mutations keep the registered depth of 12 and allow
+660 seconds each for model preparation, the search and witness replay.
 `test_lq_port1_amo_mutations.py` runs four registered formal negative controls
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified

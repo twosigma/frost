@@ -260,6 +260,10 @@ class LQInterface:
         self.dut.i_sc_clear_reservation.value = 0
         self.dut.i_reservation_snoop_invalidate.value = 0
         self.dut.i_sq_empty.value = 0
+        self.dut.i_sq_exclude_enable.value = 0
+        self.dut.i_sq_exclude_live.value = 0
+        self.dut.i_sq_exclude_single.value = 0
+        self.dut.i_sq_exclude_key.value = 0
         self.dut.i_sq_committed_empty.value = 1
         self.dut.i_trap_misaligned_accesses.value = 0
         self.dut.i_amo_mem_write_done.value = 0

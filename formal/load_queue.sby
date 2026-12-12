@@ -20,8 +20,8 @@ bmc_cut cutq smt_mode
 bmc_l0_defer queue l0_defer smt_mode
 
 [options]
-# Each allowance covers at least 2.2 times the task's recorded runtime.
-# The Load queue CI shards budget measured runtimes (formal/README.md).
+# The registry allowances and load-queue CI shards use recorded budget
+# measurements. See formal/README.md for the budgeting rules.
 bmc: timeout 1800
 bmc_no_prepare_busy: timeout 2520
 bmc_probe_launch: timeout 3000
@@ -72,7 +72,14 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-bmc_mode: abc bmc3 -g
+# Glucose timed out on the default and probe-launch AIGs after the SQ
+# observation ports were added. Keep the same 12 frames, inputs, properties
+# and time budgets with BMC3's CaDiCaL backend for those two tasks.
+bmc: abc bmc3 -c
+bmc_no_prepare_busy: abc bmc3 -g
+bmc_probe_launch: abc bmc3 -c
+bmc_core_config_amo: abc bmc3 -g
+bmc_core_config_queue: abc bmc3 -g
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 
@@ -127,8 +134,8 @@ std_cfg: select -assert-count 245 t:$check r:FLAVOR=assert %i
 std_cfg: select -assert-count 24 t:$check r:FLAVOR=cover %i
 probe_only: select -assert-count 247 t:$check r:FLAVOR=assert %i
 probe_only: select -assert-count 36 t:$check r:FLAVOR=cover %i
-core_config: select -assert-count 252 t:$check r:FLAVOR=assert %i
-core_config: select -assert-count 41 t:$check r:FLAVOR=cover %i
+core_config: select -assert-count 253 t:$check r:FLAVOR=assert %i
+core_config: select -assert-count 43 t:$check r:FLAVOR=cover %i
 prove_pre_match: select -assert-count 83 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 86 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 3 t:$check r:FLAVOR=assert %i load_queue/p_cached_slots_* %i
@@ -147,7 +154,7 @@ bmc_mode: opt_clean
 core_config_amo: chformal -assert -remove t:$check r:FLAVOR=assert %i load_queue/p_amo_* %d
 core_config_amo: select -assert-count 75 t:$check r:FLAVOR=assert %i
 core_config_queue: chformal -assert -remove load_queue/p_amo_*
-core_config_queue: select -assert-count 177 t:$check r:FLAVOR=assert %i
+core_config_queue: select -assert-count 178 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

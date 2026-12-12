@@ -12,17 +12,67 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Architectural checks for private Normal memory with read caching."""
+"""CPU integration checks for private Normal memory with read caching."""
 
 from typing import Any
 import cocotb
 from cocotb_tests.integration.test_cpu_top import (
     System,
     addi,
+    csr,
     load,
     store,
     trap_program,
 )
+
+
+@cocotb.test()
+async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
+    """Reset cpu_ooo for one edge while ID holds an ADDI/LD pair."""
+    s = System(dut)
+    # The CSR dispatch stalls the frontend with the next pair in ID.
+    s.program(
+        [
+            addi(4, 0, 0x600),
+            csr(0, 0, 0x340, 2),  # csrr x0, mscratch
+            addi(5, 4, 0),
+            load(6, 5, 0, 3),
+            0x0000006F,
+        ]
+    )
+    cpu = dut.hart.cpu_inst
+    queue = cpu.gen_decoded_queue.u_queue
+    await s.reset()
+    for _ in range(1000):
+        await s.step()
+        if int(cpu.copy_ld_q.value) and not int(queue.i_advance.value):
+            break
+    else:
+        raise AssertionError("no stalled ADDI/LD pair reached ID")
+
+    def check_reset_edge() -> None:
+        assert int(cpu.i_rst.value) and int(cpu.copy_ld_q.value)
+        assert not int(queue.i_advance.value) and not int(queue.i_stall_flush.value)
+        assert int(queue.i_stall_early.value) or int(queue.i_stall_late.value)
+        dut._log.info("Reset stalled ADDI/LD pair at cycle %d", s.cycle)
+
+    def check_release_edge() -> None:
+        # Both shadows must already match ID before the first recovery edge.
+        assert not int(cpu.i_rst.value) and not int(cpu.copy_ld_q.value)
+        assert not int(queue.nonempty_q.value)
+        producer = int(queue.i_shadow.value)
+        announced = int(queue.shadow_next_q.value)
+        bypass = int(queue.o_shadow.value)
+        assert (announced, bypass) == (producer, producer), (
+            f"announced={announced:#x}, bypass={bypass:#x}, ID={producer:#x}"
+        )
+
+    s.before_edge = check_reset_edge
+    dut.i_rst.value = 1
+    await s.step()
+    s.before_edge = check_release_edge
+    dut.i_rst.value = 0
+    await s.step()
 
 
 def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
