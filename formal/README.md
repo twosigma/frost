@@ -784,7 +784,10 @@ The home results are the matched `range64_prove`, `boundary64_prove` and
 eight live endpoints, successful and failed SC grants, the checked SC read
 probe, same-sector ordinary and absorbed writeback acknowledgements before
 SC GrantM, and SC GrantM beside a live other-sector writeback. Twelve
-sticky-history checks witness eight events, and every trace replays. Cover
+sticky-history checks witness eight events, and every trace replays. In the
+direct and staged absorbed profiles, the DMA reader holds Done until the
+hart accepts the SC probe. The DMA result lets SC issue while the outstanding
+snapshot keeps the dirty writeback from transferring at the home. Cover
 schedules constrain only cover inputs. `test_l1d_home_composition_contract`
 audits the CPU wiring, parameters, assumption count and stage selections.
 
