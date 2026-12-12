@@ -278,6 +278,16 @@ UNKNOWN = [
     Case(
         "four_state_unknown_awready", "unknown VALID or READY", [dict(awready="1'bx")]
     ),
+    Case(
+        "four_state_unknown_bresp",
+        "unknown B payload",
+        [WRITE, B | dict(bresp="2'bx")],
+    ),
+    Case(
+        "four_state_unknown_rlast",
+        "unknown R control",
+        [AR, R | dict(rlast="1'bx")],
+    ),
 ]
 
 # Prefixes i_ and o_ are omitted. Bridge drives are independent of the
@@ -322,14 +332,29 @@ BRIDGE = [
         "R order/status",
         [BAR, BAR | dict(axi_araddr=0), LINE, REPLY, BR | dict(axi_rresp=3)],
     ),
+    Case("bridge_w_before_aw", "bridge took W before AW", [BW]),
+    Case("bridge_unexpected_line_request", "unexpected line request", [LINE]),
+    Case(
+        "bridge_wrong_line_address",
+        "line address",
+        [BAR, LINE | dict(line_req_addr=ADDR + 32)],
+    ),
+    Case(
+        "bridge_wrong_line_strobe",
+        "line strobe mismatch",
+        [BAW, BW, STORE | dict(line_req_wstrb=3)],
+    ),
     Case(
         "bridge_reversed_line_writes",
         "line write order/data",
         PAIRED + [STORE | dict(line_req_wdata=2)],
     ),
+    Case("bridge_unmatched_line_reply", "unmatched line reply", [REPLY]),
+    Case("bridge_b_before_final_w", "B before completed write burst", [BAW, BB]),
     Case(
         "bridge_b_before_line_reply", "B before all line replies", [BAW, BW, STORE, BB]
     ),
+    Case("bridge_r_before_line_reply", "R before matching line reply", [BAR, BR]),
     Case("bridge_withholds_b", "available B withheld", [BAW, BW, STORE, REPLY, {}]),
     Case("bridge_withholds_r", "available R withheld", [BAR, LINE, REPLY, {}]),
     Case(
@@ -390,6 +415,10 @@ PORT1: Cycle = dict(
     dn_wlast=1,
     dn_wdata=2,
 )
+UP_AW: Cycle = dict(up_awvalid=1, up_awready=1)
+UP_W: Cycle = dict(up_wvalid=1, up_wready=1)
+DN_B: Cycle = dict(dn_bvalid=1, dn_bready=1)
+DN_R: Cycle = dict(dn_rvalid=1, dn_rready=1)
 MUX = [
     Case(
         "mux_correct_w_owners",
@@ -401,6 +430,11 @@ MUX = [
             dict(dn_wvalid=1, dn_wdata=3),
         ],
     ),
+    Case("mux_aw_skid_overwritten", "AW skid overwritten", [UP_AW, UP_AW]),
+    Case("mux_w_skid_overwritten", "W skid overwritten", [UP_W, UP_W]),
+    Case("mux_withholds_aw", "available AW withheld", [UP_AW | UP_W]),
+    Case("mux_aw_without_source", "AW source mismatch", [dict(dn_awvalid=1)]),
+    Case("mux_w_without_reservation", "W without a reservation", [dict(dn_wvalid=1)]),
     Case("mux_wrong_w_owner", "W source mismatch", [PORT0, PORT1 | dict(dn_wdata=3)]),
     Case(
         "mux_w_waits_for_awready",
@@ -410,17 +444,30 @@ MUX = [
     Case(
         "mux_withholds_ar", "available AR withheld", [dict(up_arvalid=1, up_arready=1)]
     ),
-    Case("mux_withholds_b", "B withheld", [dict(dn_bvalid=1, dn_bready=1)]),
-    Case("mux_withholds_r", "R withheld", [dict(dn_rvalid=1, dn_rready=1)]),
+    Case("mux_unexpected_b", "unexpected B", [dict(up_bvalid=1)]),
+    Case("mux_unexpected_r", "unexpected R", [dict(up_rvalid=1)]),
+    Case("mux_withholds_b", "B withheld", [DN_B]),
+    Case("mux_withholds_r", "R withheld", [DN_R]),
     Case(
         "mux_b_to_wrong_port",
         "B withheld or misrouted, port 0",
-        [dict(dn_bvalid=1, dn_bready=1, up_bvalid=2)],
+        [DN_B | dict(up_bvalid=2)],
     ),
     Case(
         "mux_r_to_wrong_port",
         "R withheld or misrouted, port 0",
-        [dict(dn_rvalid=1, dn_rready=1, up_rvalid=2)],
+        [DN_R | dict(up_rvalid=2)],
+    ),
+    # Port 0 receives its response, but VALID must stay low on port 1.
+    Case(
+        "mux_b_to_both_ports",
+        "B withheld or misrouted, port 0",
+        [DN_B | dict(up_bvalid=3)],
+    ),
+    Case(
+        "mux_r_to_both_ports",
+        "R withheld or misrouted, port 0",
+        [DN_R | dict(up_rvalid=3)],
     ),
 ]
 START: Cycle = dict(start=1, write=1, len=1)
@@ -437,6 +484,7 @@ SOURCE = [
     ),
     Case("dma_single_read", "", [dict(start=1), AR, dict(rvalid=1, rready=1)]),
     Case("dma_withholds_aw", "available address withheld", [START, dict(wvalid=1)]),
+    Case("dma_withholds_ar", "available address withheld", [dict(start=1), {}]),
     Case(
         "dma_withholds_second_w",
         "available W withheld",

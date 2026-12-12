@@ -212,8 +212,8 @@ the system bench's runtime control. Synthesis and formal omit the checks.
   (`AXI_RECM_EXCL_PAIR` and `AXI_RECM_EXCL_MATCH`). AxQOS may differ.
   FROST warns on every accepted exclusive and rejects EXOKAY. A standalone
   checker with `SUPPORT_EXCLUSIVE=1` permits EXOKAY on exclusive reads and
-  their paired writes only if the read returned EXOKAY. It also rejects
-  mixed OKAY and EXOKAY responses in one read burst.
+  their paired writes with matching attributes, only if the read returned EXOKAY.
+  It also rejects mixed OKAY and EXOKAY responses in one read burst.
 * W follows AW order. A first AW offer suffices to check WLAST and WSTRB,
   including a stalled W. Earlier W transfers retain their LAST and strobes
   until their addresses arrive. Empty and partial strobes are legal.

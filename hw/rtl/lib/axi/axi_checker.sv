@@ -18,7 +18,8 @@
 // reference queues. PORT identifies the interface in every diagnostic.
 // MAX_PENDING_AW bounds accepted addresses still awaiting data at this
 // connection (zero for an unbounded stand-alone bus). It is not an AXI limit.
-// SUPPORT_EXCLUSIVE permits EXOKAY for monitored exclusive accesses.
+// SUPPORT_EXCLUSIVE permits EXOKAY on exclusive reads and on paired writes
+// with matching attributes only if the read returned EXOKAY.
 // +axi_check_drain=1 requires all transfers to finish before simulation ends.
 module axi_checker #(
     parameter int unsigned ADDR_WIDTH = 64,
