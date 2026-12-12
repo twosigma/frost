@@ -170,7 +170,7 @@ module axi_checker #(
   task automatic check_data(input logic [DATA_WIDTH-1:0] data, input logic [BusBytes-1:0] active,
                             input string channel);
     for (int unsigned b = 0; b < BusBytes; b++)
-      if (active[b] && $isunknown(data[b*8+:8]))
+      if (active[b] && (^data[b*8+:8]) === 1'bx)
         violation($sformatf("unknown %sDATA byte %0d", channel, b));
   endtask
 

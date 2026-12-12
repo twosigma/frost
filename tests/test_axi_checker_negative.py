@@ -334,10 +334,16 @@ BRIDGE = [
     ),
     Case("bridge_w_before_aw", "bridge took W before AW", [BW]),
     Case("bridge_unexpected_line_request", "unexpected line request", [LINE]),
+    Case("bridge_unexpected_line_write", "unexpected line request", [STORE]),
     Case(
         "bridge_wrong_line_address",
         "line address",
         [BAR, LINE | dict(line_req_addr=ADDR + 32)],
+    ),
+    Case(
+        "bridge_wrong_line_write_address",
+        "line address",
+        [BAW, BW, STORE | dict(line_req_addr=ADDR + 32)],
     ),
     Case(
         "bridge_wrong_line_strobe",
@@ -350,6 +356,11 @@ BRIDGE = [
         PAIRED + [STORE | dict(line_req_wdata=2)],
     ),
     Case("bridge_unmatched_line_reply", "unmatched line reply", [REPLY]),
+    Case(
+        "bridge_duplicate_line_tag",
+        "unmatched line reply",
+        [BAR, BAR, LINE, LINE, REPLY],
+    ),
     Case("bridge_b_before_final_w", "B before completed write burst", [BAW, BB]),
     Case(
         "bridge_b_before_line_reply", "B before all line replies", [BAW, BW, STORE, BB]
@@ -433,7 +444,13 @@ MUX = [
     Case("mux_aw_skid_overwritten", "AW skid overwritten", [UP_AW, UP_AW]),
     Case("mux_w_skid_overwritten", "W skid overwritten", [UP_W, UP_W]),
     Case("mux_withholds_aw", "available AW withheld", [UP_AW | UP_W]),
+    Case("mux_aw_withdrawn", "available AW withheld", [UP_AW | dict(dn_awvalid=1), {}]),
     Case("mux_aw_without_source", "AW source mismatch", [dict(dn_awvalid=1)]),
+    Case(
+        "mux_aw_length_changed",
+        "AW source mismatch",
+        [UP_AW | dict(up_awlen=1, dn_awvalid=1)],
+    ),
     Case("mux_w_without_reservation", "W without a reservation", [dict(dn_wvalid=1)]),
     Case("mux_wrong_w_owner", "W source mismatch", [PORT0, PORT1 | dict(dn_wdata=3)]),
     Case(
@@ -445,9 +462,21 @@ MUX = [
         "mux_withholds_ar", "available AR withheld", [dict(up_arvalid=1, up_arready=1)]
     ),
     Case("mux_unexpected_b", "unexpected B", [dict(up_bvalid=1)]),
+    Case("mux_unexpected_b_port1", "unexpected B", [dict(up_bvalid=2)]),
     Case("mux_unexpected_r", "unexpected R", [dict(up_rvalid=1)]),
+    Case("mux_unexpected_r_port1", "unexpected R", [dict(up_rvalid=2)]),
     Case("mux_withholds_b", "B withheld", [DN_B]),
     Case("mux_withholds_r", "R withheld", [DN_R]),
+    Case(
+        "mux_b_payload_changed",
+        "B withheld or misrouted, port 0",
+        [DN_B | dict(dn_bresp=2, up_bvalid=1)],
+    ),
+    Case(
+        "mux_r_payload_changed",
+        "R withheld or misrouted, port 0",
+        [DN_R | dict(dn_rdata=1, up_rvalid=1)],
+    ),
     Case(
         "mux_b_to_wrong_port",
         "B withheld or misrouted, port 0",
@@ -665,8 +694,12 @@ def test_axi_monitor(simulator: Simulator, number: int) -> None:
     errors = [line for line in messages if "warning" not in line.lower()]
     if case.error:
         assert errors and case.error in errors[0], output
-        # Icarus reports $error without necessarily setting a nonzero exit code.
-        assert simulator.suite.four_state or result.returncode != 0, output
+        if simulator.suite.four_state:
+            # Icarus can continue after $error and exit successfully. A partial
+            # trace can fail the final drain check, but no other check should fire.
+            assert all("incomplete drain" in line for line in errors[1:]), output
+        else:
+            assert result.returncode != 0, output
     else:
         assert result.returncode == 0 and not errors, output
 
