@@ -203,6 +203,42 @@ async def sc_matches_cached_address_and_size(dut: Any) -> None:
             assert observed == expected, context
 
 
+class NeighborWordMismatchError(AssertionError):
+    """The same neighboring-word SC produces different results by region."""
+
+
+# BRAM matches the reserved doubleword while cached DDR requires the exact word.
+@cocotb.test(expect_error=NeighborWordMismatchError)
+async def sc_neighbor_word_by_region(dut: Any) -> None:
+    """Compare LR.W on the high word followed by SC.W on the low word."""
+    results = []
+    for address in (0x3000, 0x8000_0000):
+        system = System(dut)
+        system.program(
+            literal(4, address)
+            + [
+                addi(9, 4, 4),
+                addi(7, 0, 0x99),
+                0x1004A2AF,  # lr.w x5, (x9)
+                0x1872232F,  # sc.w x6, x7, (x4)
+                load(8, 4, 0, 3),
+                0x400005B7,
+                store(6, 11, 0x10, 3),
+                store(8, 11, 0x18, 3),
+                0x0000006F,
+            ]
+        )
+        await system.reset()
+        value = await system.until_write(0x40000018)
+        status = {addr: data for _, addr, data in system.effects}[0x40000010]
+        dut._log.info("base=%#x SC.W=%d readback=%#x", address, status, value)
+        assert (status, value) in ((0, 0x99), (1, 0))
+        results.append((status, value))
+    if results == [(0, 0x99), (1, 0)]:
+        raise NeighborWordMismatchError(f"BRAM and DDR disagree: {results}")
+    assert results[0] == results[1]
+
+
 @cocotb.test()
 async def sc_refill_fault_preserves_virtual_address(dut: Any) -> None:
     """Check SC cause, EPC, virtual fault address and completion disposal."""
