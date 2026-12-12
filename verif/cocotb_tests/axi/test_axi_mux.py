@@ -326,11 +326,12 @@ class WriteDataWaitError(AssertionError):
 
 
 @cocotb.xfail(
-    reason="AXIREV L1 downstream WVALID waits for AWREADY", raises=WriteDataWaitError
+    reason="The mux waits for AWREADY before asserting downstream WVALID",
+    raises=WriteDataWaitError,
 )
 @cocotb.test()
-async def axirev_l1_wvalid_before_awready(dut: Any) -> None:
-    """AXIREV L1. A receiver can wait for write data before accepting AW."""
+async def mux_issues_write_data_before_awready(dut: Any) -> None:
+    """Check write progress when the receiver waits for data before accepting AW."""
     await _reset_directed(dut)
     dut.i_up0_awvalid.value = 1
     dut.i_up0_awaddr.value = 0x1000
@@ -380,7 +381,7 @@ async def axirev_l1_wvalid_before_awready(dut: Any) -> None:
 
 
 @cocotb.xfail(
-    reason="AXIREV L2 combinational mux input to READY on the same port",
+    reason="Mux inputs can change READY on the same port between clock edges",
     raises=ReadyPathError,
 )
 @cocotb.test()
@@ -396,8 +397,10 @@ async def axirev_l1_wvalid_before_awready(dut: Any) -> None:
         ),
     )
 )
-async def axirev_l2_mux_ready(dut: Any, source: str, ready: str) -> None:
-    """AXIREV L2. Probe each mux channel for a same-interface READY path."""
+async def mux_ready_stays_stable_between_edges(
+    dut: Any, source: str, ready: str
+) -> None:
+    """Change one mux input and check READY on the same port with the clock held."""
     await _reset_directed(dut)
     dut.i_dn_awready.value = 1
     dut.i_dn_arready.value = 1

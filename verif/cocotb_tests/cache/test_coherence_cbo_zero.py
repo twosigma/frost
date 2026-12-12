@@ -374,7 +374,7 @@ async def cbo_zero_upper_read_after_writeback(dut: Any) -> None:
 
 
 @cocotb.test()
-async def l2rev_1_queued_upper_read(dut: Any) -> None:
+async def cbo_zero_queued_upper_read(dut: Any) -> None:
     """Queue a DMA read behind GetMZero and require the dirty eviction to drain."""
     b = ZeroCluster(dut)
     block = 0x80000000

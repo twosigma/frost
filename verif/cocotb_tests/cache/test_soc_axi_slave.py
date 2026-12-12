@@ -116,15 +116,17 @@ class Bench:
 
 
 @cocotb.xfail(
-    reason="AXIREV L2 decoder ARADDR to ARREADY and AWVALID to WREADY",
+    reason="The decoder feeds ARADDR into ARREADY and AWVALID into WREADY combinationally",
     raises=ReadyPathError,
 )
 @cocotb.test()
 @cocotb.parametrize(
     (("source", "ready"), (("awvalid", "wready"), ("araddr", "arready")))
 )
-async def axirev_l2_decoder_ready(dut: Any, source: str, ready: str) -> None:
-    """AXIREV L2. Probe CPU READY paths with empty address slots."""
+async def decoder_ready_stays_stable_between_edges(
+    dut: Any, source: str, ready: str
+) -> None:
+    """Check CPU READY with empty address slots while changing one decoder input."""
     await Bench(dut).reset()
     if source == "awvalid":
         dut.i_local_ready.value = 1
