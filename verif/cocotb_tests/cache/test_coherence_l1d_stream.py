@@ -4562,6 +4562,37 @@ async def same_way_two_puts_before_wa(dut: Any) -> None:
 
 @cocotb.xfail(
     raises=GrantPolicyError,
+    reason="Promoting the last cold way leaves all ones and the next victim falls back to way 0.",
+)
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def same_set_promotion_last_zero_way0(dut: Any) -> None:
+    """Distinguish a promotion write from actual next-victim protection."""
+    base, first, second = 0x80000000, 0x80004000, 0x80005000
+    for recent in (0b1100, 0b1110):
+        b = GrantBench(dut)
+        await b.reset()
+        await b.prime(base, recent=recent)
+        one = await b.miss(first)
+        two = await b.miss(second, slot=1)
+        assert b.get("live") == 6 and not b.get("installed_q")
+        await b.send_grant(one)
+        await b.watch.until(lambda: bool(b.get("installed_q") & 2))
+        assert b.get("live") & 4 and not b.get("installed_q") & 4
+        await b.send_grant(two)
+        await b.finish()
+        x, y = b.insertions[first], b.insertions[second]
+        dut._log.info("Starting NRU %s, B %s, C %s", f"{recent:04b}", x, y)
+        assert x.nru == recent and not x.clear and x.way == 0
+        assert x.touch and x.promote and y.nru == recent | 1
+        assert second in b.rows.values() and not b.watch.puts
+        if first not in b.rows.values():
+            assert recent == 14 and y.way == 0 and y.victim == first and y.clear
+            raise GrantPolicyError("C immediately evicted the promoted fill in way 0")
+        assert y.way == 1
+
+
+@cocotb.xfail(
+    raises=GrantPolicyError,
     reason="Re-entering low endpoints repeatedly take the slot freed by each WA.",
 )
 @cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
