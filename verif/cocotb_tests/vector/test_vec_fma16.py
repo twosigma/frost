@@ -35,27 +35,11 @@ class RoundingMode(IntEnum):
     RMM = 4
 
 
-class FmaMismatchError(AssertionError):
-    """The returned FP16 bits or exception flags differ from the reference."""
-
-
 VS1 = 0x0001
 VS2 = 0x6C00
 # The product is exactly 2**-12. The addends hit the midpoint below it
 # and fall on either side of the midpoint above it.
 ADDENDS = (0x8001, 0x0001, 0x0003)
-# Known mismatches in the subnormal addend cases on vec_fma.
-EXPECTED_FAILURES = frozenset(
-    {
-        (0x8001, RoundingMode.RNE),
-        (0x8001, RoundingMode.RTZ),
-        (0x8001, RoundingMode.RDN),
-        (0x8001, RoundingMode.RUP),
-        (0x8001, RoundingMode.RMM),
-        (0x0001, RoundingMode.RMM),
-        (0x0003, RoundingMode.RNE),
-    }
-)
 
 
 def finite_fp16_value(bits: int) -> Fraction:
@@ -126,16 +110,13 @@ async def _check_vfmacc(dut: Any, vd: int, rm: RoundingMode) -> None:
         f"reference={expected[0]:04x}/{expected[1]:02x} (result/flags)"
     )
     dut._log.info(message)
-    if actual != expected:
-        raise FmaMismatchError(message)
+    assert actual == expected, message
 
 
 def _register_case(vd: int, rm: RoundingMode) -> None:
     name = f"fp16_vfmacc_vd_{vd:04x}_{rm.name.lower()}"
-    # Expect only the comparison mismatch, so timing and stimulus failures still fail.
-    expected_error = (FmaMismatchError,) if (vd, rm) in EXPECTED_FAILURES else ()
 
-    @cocotb.test(name=name, expect_error=expected_error)
+    @cocotb.test(name=name)
     async def run_case(dut: Any) -> None:
         """Compare the fused result and all five flags for one addend and mode."""
         await _check_vfmacc(dut, vd, rm)

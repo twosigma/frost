@@ -22,7 +22,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
-from .test_vec_fma import functions, reference, special
+from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
+from .test_vec_fma import functions, random_operation, reference
 
 # The sampling edge produces the first of the scalar core's seven registers.
 LAST = 6
@@ -145,7 +146,7 @@ async def adapter_corners(dut: Any) -> None:
 
 @cocotb.test()
 async def shared_fd_arithmetic(dut: Any) -> None:
-    """Check 60,000 operations per format, then alternating formats and resets."""
+    """Check general and subnormal FMAs per format, then mixed formats and resets."""
     Clock(dut.i_clk, 2, unit="ns").start()
     for name in (
         "i_valid",
@@ -165,8 +166,10 @@ async def shared_fd_arithmetic(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     fns = {w: functions(w) for w in (32, 64)}
-    for fixed, count in ((32, 60000), (64, 60000), (0, 16000)):
+    for fixed, general in ((32, 60000), (64, 60000), (0, 16000)):
         rng = random.Random(7301 + fixed)
+        boundary = subnormal_fmas(fixed, 0xFD00 + fixed) if fixed else []
+        count = general + len(boundary)
         pending: dict[int, tuple[int, int, int, str]] = {}
         checked = 0
         for cycle in range(count + LAST + 1):
@@ -180,23 +183,12 @@ async def shared_fd_arithmetic(dut: Any) -> None:
             dut.i_valid.value = valid
             if valid:
                 width = fixed or (32 if cycle % 2 == 0 else 64)
-                frac = 23 if width == 32 else 52
-                exp = width - 1 - frac
-                op = rng.choice((0, 0, 0, 1, 2))
-                neg_prod, neg_add, rm = (
-                    rng.getrandbits(1),
-                    rng.getrandbits(1),
-                    rng.randrange(5),
-                )
-                a, b, c = (special(rng, exp, frac) for _ in range(3))
-                if op == 0 and rng.random() < 0.2:
-                    product, _ = reference(
-                        fns[width], width, 1, neg_prod, 0, 0, a, b, 0
-                    )
-                    c = (
-                        product
-                        ^ ((1 << (width - 1)) if not neg_add else 0)
-                        ^ rng.getrandbits(3)
+                if cycle >= general:
+                    op = neg_prod = neg_add = 0
+                    rm, a, b, c = boundary[cycle - general]
+                else:
+                    op, neg_prod, neg_add, rm, a, b, c = random_operation(
+                        rng, fns[width], width
                     )
                 result, flags = reference(
                     fns[width], width, op, neg_prod, neg_add, rm, a, b, c
@@ -230,6 +222,12 @@ async def shared_fd_arithmetic(dut: Any) -> None:
         assert not pending
         if fixed:
             assert checked == count
+            dut._log.info(
+                "FP%d adapter checked %d directed and %d random subnormal FMAs",
+                fixed,
+                len(boundary) - RANDOM_SUBNORMAL_FMAS,
+                RANDOM_SUBNORMAL_FMAS,
+            )
         else:
             assert checked > 13000
         dut._log.info(

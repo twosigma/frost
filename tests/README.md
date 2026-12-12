@@ -2171,13 +2171,21 @@ mixes arithmetic and conversion returns, including widened arithmetic reentry,
 and checks exact results, flags and consecutive launches. All nine widening
 operations draw their inputs and accumulator at the actual operand widths,
 and each launches at both source widths and every rounding mode.
-`vec_fma16` runs 60,000 randomized Berkeley SoftFloat comparisons on the
-retained FP16 lane arithmetic. Its directed SEW=16 `vfmacc` cases compare
-result bits and all five flags in every rounding mode with one rounding of
-the exact rational product plus addend. Cocotb names each case by its old
-destination bits and rounding mode and marks each known mismatch as an
-expected failure. The standalone FP32/64 FMA tests exercise separate reference
-cores.
+`vec_fma16`, `vec_fma32` and `vec_fma64` each run 60,000 general SoftFloat
+comparisons. The vector lane instantiates the FP16 core. The standalone
+FP32 and FP64 cores also serve as references for ordered addition.
+The 15 individually named FP16 `vfmacc` cases check the result and all five
+flags against one rounding of the exact rational sum in every rounding mode.
+
+Each of these three benches, the shared `vec_fd_fma` adapter and the scalar
+`fp_fma_pipe_equiv` bench also check 120 directed and 6,000 randomized FMAs
+per format against Berkeley SoftFloat. The directed inputs combine both
+product and addend signs, all five rounding modes and addend magnitudes of
+one and three least subnormals with products at one, four and eight times
+the smallest normal. Random inputs vary the subnormal factor's leading
+zeros and compensate with the other factor's exponent to keep the product
+near the normal boundary while the addend remains subnormal.
+
 `vec_fp_contexts`
 checks register hazards, qualified forwarding, pending writes, owner reuse on
 the final write, and ordered per-instruction completion against a queue model.

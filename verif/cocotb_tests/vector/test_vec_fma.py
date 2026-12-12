@@ -21,7 +21,8 @@ and softfloat_exceptionFlags read afterwards (the same bit order as fflags).
 Operands mix random values with zeros, infinities, quiet and signaling NaNs,
 subnormals, the largest finite values and addends close to minus the product,
 so cancellation, subnormal results, overflow and every rounding mode are
-reached. Runs at the format the build sets (EXP and FRAC).
+reached. Extra FMAs pair subnormal addends with products near the smallest
+normal. Runs at the format the build sets (EXP and FRAC).
 """
 
 import ctypes
@@ -31,6 +32,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
 
 LATENCY = 14
 LIB = ctypes.CDLL("/usr/local/lib/libsoftfloat.so")
@@ -107,6 +110,21 @@ def special(rng: random.Random, exp: int, frac: int) -> int:
     return s | (rng.randrange(1, emax) << frac) | rng.getrandbits(frac)
 
 
+def random_operation(
+    rng: random.Random, fns: tuple[Any, Any, Any], width: int
+) -> tuple[int, int, int, int, int, int, int]:
+    """Draw general vector arithmetic, including heavily cancelling FMAs."""
+    frac = {16: 10, 32: 23, 64: 52}[width]
+    exp = width - 1 - frac
+    op = rng.choice((0, 0, 0, 1, 2))
+    neg_prod, neg_add, rm = rng.getrandbits(1), rng.getrandbits(1), rng.randrange(5)
+    a, b, c = (special(rng, exp, frac) for _ in range(3))
+    if op == 0 and rng.random() < 0.2:
+        p, _ = reference(fns, width, 1, neg_prod, 0, 0, a, b, 0)
+        c = p ^ ((1 << (width - 1)) if not neg_add else 0) ^ rng.getrandbits(3)
+    return op, neg_prod, neg_add, rm, a, b, c
+
+
 async def reset_fma(dut: Any) -> None:
     """Start the clock, reset the pipeline and leave its inputs idle."""
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -132,29 +150,22 @@ async def reset_fma(dut: Any) -> None:
 async def test_vec_fma_softfloat(dut: Any) -> None:
     """Random operations against SoftFloat, back to back."""
     width = len(dut.i_a)
-    frac = {16: 10, 32: 23, 64: 52}[width]
-    exp = width - 1 - frac
     fns = functions(width)
     rng = random.Random(2036 + width)
     await reset_fma(dut)
 
-    count = 60000
-    pending: dict[int, tuple[int, int, int, int, int, int, int, int, int, int]] = {}
+    boundary = subnormal_fmas(width, 0xF00 + width)
+    count = 60000 + len(boundary)
+    pending: dict[int, tuple[int, int, int, int, int, int, int, int, int]] = {}
     checked = 0
     mismatches = []
     for cycle in range(count + LATENCY + 1):
         if cycle < count:
-            op = rng.choice([0, 0, 0, 1, 2])
-            neg_prod, neg_add, rm = (
-                rng.getrandbits(1),
-                rng.getrandbits(1),
-                rng.randrange(5),
-            )
-            a, b, c = (special(rng, exp, frac) for _ in range(3))
-            if op == 0 and rng.random() < 0.2:
-                # An addend near minus the product: heavy cancellation.
-                p, _ = reference(fns, width, 1, neg_prod, 0, 0, a, b, 0)
-                c = p ^ ((1 << (width - 1)) if not neg_add else 0) ^ rng.getrandbits(3)
+            if cycle < len(boundary):
+                op = neg_prod = neg_add = 0
+                rm, a, b, c = boundary[cycle]
+            else:
+                op, neg_prod, neg_add, rm, a, b, c = random_operation(rng, fns, width)
             dut.i_valid.value = 1
             dut.i_op.value = op
             dut.i_neg_prod.value = neg_prod
@@ -164,14 +175,14 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
             dut.i_b.value = b
             dut.i_c.value = c
             r, f = reference(fns, width, op, neg_prod, neg_add, rm, a, b, c)
-            pending[cycle] = (op, neg_prod, neg_add, rm, a, b, c, r, f, 0)
+            pending[cycle] = (op, neg_prod, neg_add, rm, a, b, c, r, f)
         else:
             dut.i_valid.value = 0
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
         if origin in pending:
-            op, neg_prod, neg_add, rm, a, b, c, r, f, _ = pending.pop(origin)
+            op, neg_prod, neg_add, rm, a, b, c, r, f = pending.pop(origin)
             assert int(dut.o_valid.value) == 1
             got_r, got_f = int(dut.o_result.value), int(dut.o_flags.value)
             if got_r != r or got_f != f:
@@ -186,4 +197,11 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
     assert not mismatches, (
         f"{len(mismatches)} of {checked} operations disagreed with SoftFloat"
     )
-    dut._log.info(f"{checked} FP{width} operations matched SoftFloat")
+    assert checked == count and not pending
+    dut._log.info(
+        "FP%d matched SoftFloat on %d operations including %d directed and %d random subnormal FMAs",
+        width,
+        checked,
+        len(boundary) - RANDOM_SUBNORMAL_FMAS,
+        RANDOM_SUBNORMAL_FMAS,
+    )
