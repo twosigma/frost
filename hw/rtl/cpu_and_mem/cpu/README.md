@@ -946,13 +946,26 @@ including exact major-interrupt selection in `mtopi` and `stopi`, read-only
 zero major priorities and `mvien`, and `mvip` aliases of software pending
 bits. The Sscofpmf local counter-overflow interrupt (13) has the lowest
 default priority in both; `mvip` bit 13 reads zero because `mvien` bit 13
-does. The trap unit samples all locally enabled sources for each target
-and registers the causes and vector offsets of the two highest-priority
-sources. At entry it rechecks pending, enable and delegation. If the
-first source withdraws, the second can enter on the same cycle. If both
-withdraw, the highest-priority surviving source still wins that cycle.
-A pending, locally enabled M-target interrupt blocks S delivery whenever
-M interrupts are globally enabled, whether or not M has armed.
+does. The trap unit samples the locally enabled sources for each target
+and registers one source, cause and vector offset per target. On the take
+edge it rechecks that source's pending bit, enable and delegation. The
+live check can cancel the take. Only the registered choice supplies the
+cause and vector offset.
+
+If the armed choice withdraws while another sampled source survives,
+commit stays held and no head exception or xRET enters. The trap unit
+registers the highest-priority survivor for the next cycle. Each further
+withdrawal costs one cycle and removes at least one source from the same
+set. A returning level cannot starve a steady request by rejoining that
+set. If the set empties, only sources present in both the latest sample
+and the current levels can continue the retry. Debug requests retain
+priority, and the AMO and device-read shields still allow retirement.
+
+The M priority block is sampled alongside the sources. An M request
+already sampled blocks an armed S interrupt even while M arms. When the
+last M source falls, S waits one cycle for the block to clear. If MTIP
+first rises on the edge that would take an armed delegated STI over a
+head ECALL, STI enters. MTIP participates at the next interrupt decision.
 
 The cycle after a CSR write refreshes that sample before any M or S
 interrupt can enter. If a source is pending, dispatch waits for the sample.

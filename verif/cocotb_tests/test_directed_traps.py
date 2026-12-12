@@ -1203,7 +1203,7 @@ async def test_withdrawn_mtip_keeps_m_ahead_of_s(dut: Any) -> None:
     )
     cocotb.log.info(
         f"mip=0x282->0x202 sampled={sampled} "
-        f"live={int(trap.m_int_sel.value):#x} eligible={trap.m_int_eligible.value} "
+        f"pick={int(trap.m_int_sel.value):#x} eligible={trap.m_int_eligible.value} "
         f"save_m={trap.o_trap_save_m.value} save_s={trap.o_trap_save_s.value} "
         f"target={int(trap.o_trap_target.value):#x}"
     )

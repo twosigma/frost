@@ -28,7 +28,6 @@ MIE_SEIE = 1 << 9
 MIE_STIE = 1 << 5
 MIE_SSIE = 1 << 1
 INTERRUPT_MTIP = 0b010
-MCAUSE_MEI = (1 << 63) | 11
 MCAUSE_MTI = (1 << 63) | 7
 EXC_MEM_REPLAY = 24  # riscv_pkg::ExcMemReplay
 PRIV_U = 0
@@ -165,6 +164,17 @@ async def test_timer_interrupt_still_traps_without_mret(dut: Any) -> None:
     assert int(dut.o_trap_target.value) == 0x1000
 
 
+def _check_retry_hold(dut: Any) -> None:
+    """Check that a retry holds retirement and blocks other traps and returns."""
+    assert dut.o_trap_drain_wait.value, "commit would reopen"
+    assert not dut.o_trap_taken.value
+    assert not dut.o_trap_or_xret_taken.value
+    assert not dut.o_mret_taken.value and not dut.o_sret_taken.value
+    assert not dut.o_dret_taken.value
+    assert not dut.o_trap_save_m.value and not dut.o_trap_save_s.value
+    assert not dut.o_trap_enter_d.value and not dut.o_assist_start.value
+
+
 async def _timer_cycle(dut: Any, meip: int) -> tuple[int, int, int, int] | None:
     """Keep MTIP high and sample the settled trap decision before its rising edge."""
     dut.i_interrupts.value = INTERRUPT_MTIP | (meip << 2)
@@ -188,6 +198,8 @@ async def _timer_cycle(dut: Any, meip: int) -> tuple[int, int, int, int] | None:
             int(dut.o_trap_target.value),
         )
         dut._log.info("save_M=%d save_S=%d cause=%#x target=%#x", *entry)
+    elif dut.i_mstatus_mie_direct.value:
+        _check_retry_hold(dut)
     await RisingEdge(dut.i_clk)
     return entry
 
@@ -202,10 +214,11 @@ async def test_alternating_meip_cannot_starve_mtip(dut: Any) -> None:
         assert await _timer_cycle(dut, meip) is None
     dut.i_mstatus.value = MSTATUS_MIE
     dut.i_mstatus_mie_direct.value = 1
-    for meip in (1, 0) * 8:
+    for cycle, meip in enumerate((1, 0) * 8):
         entry = await _timer_cycle(dut, meip)
         if entry is not None:
-            assert entry in ((1, 0, MCAUSE_MTI, 0x1000), (1, 0, MCAUSE_MEI, 0x1000))
+            assert cycle < 4
+            assert entry == (1, 0, MCAUSE_MTI, 0x1000)
             return
 
     # Check the very same pending timer can trap once MEIP stops changing.
@@ -249,6 +262,7 @@ async def test_alternating_seip_cannot_starve_stip(dut: Any, steady: str) -> Non
                 f"{steady} delayed until sample {cycle + 1} with alternating SEIP"
             )
             return
+        _check_retry_hold(dut)
         await RisingEdge(dut.i_clk)
     raise AssertionError(f"{steady} failed even with SEIP held low")
 
@@ -296,6 +310,10 @@ async def _check_timer_at_withdrawal(
     assert int(dut.exception_pending.value) == int(exception)
     if contender == "SSIP":
         assert dut.s_take_armed_q.value
+    _check_retry_hold(dut)
+    await FallingEdge(dut.i_clk)
+    assert armed.value and dut.o_trap_taken.value
+    assert int(dut.exception_pending.value) == int(exception)
     entry = (
         int(dut.o_trap_save_m.value),
         int(dut.o_trap_save_s.value),
@@ -311,10 +329,6 @@ async def _check_timer_at_withdrawal(
         entry[2],
         int(dut.o_trap_pc.value),
     )
-    # With no competing trap, a dropped wait without a take would reopen
-    # commit next cycle. With an exception, check which PC and cause won.
-    assert dut.o_trap_taken.value or dut.o_trap_drain_wait.value, "commit would reopen"
-    assert dut.o_trap_taken.value, "armed timer deferred on withdrawal"
     assert entry == expected
     assert dut.o_trap_pc.value == dut.i_interrupt_pc.value
 
@@ -324,14 +338,14 @@ async def _check_timer_at_withdrawal(
 async def test_withdrawn_meip_preserves_mtip_priority_over_ssip(
     dut: Any, contender: str
 ) -> None:
-    """MTI wins immediately over delegated SSI, a head ECALL or ordinary retirement."""
+    """MTI wins on retry over delegated SSI, a head ECALL or ordinary retirement."""
     await _check_timer_at_withdrawal(dut, supervisor=False, contender=contender)
 
 
 @cocotb.test()
 @cocotb.parametrize(contender=["exception", "none"])
 async def test_withdrawn_seip_preserves_stip(dut: Any, contender: str) -> None:
-    """STI wins immediately over a head exception or ordinary retirement."""
+    """STI wins on retry over a head exception or ordinary retirement."""
     await _check_timer_at_withdrawal(dut, supervisor=True, contender=contender)
 
 
@@ -364,11 +378,132 @@ async def test_vectored_entry_after_simultaneous_withdrawals(dut: Any) -> None:
             dut.i_interrupts.value = (11 in live) * 4 + (7 in live) * 2 + (3 in live)
             dut.i_s_pending.value = (9 in live) * 4 + (5 in live) * 2 + (1 in live)
             await FallingEdge(dut.i_clk)
+            if rank:
+                _check_retry_hold(dut)
+                await FallingEdge(dut.i_clk)
             assert dut.o_trap_taken.value, live
             assert int(dut.o_trap_to_s.value) == supervisor
             assert int(dut.o_trap_cause.value) == (1 << 63) | cause
             assert int(dut.o_trap_entry_target.value) == base + 4 * cause
             assert int(dut.o_trap_target.value) == base + 4 * cause
+            await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_antiphase_interrupts_cannot_starve_a_steady_source(dut: Any) -> None:
+    """Neither a single toggling pair nor two alternating pairs can restart a retry."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for supervisor, cause, phases in (
+        # M timer under MEI and MSI, S timer under delegated SEI and SSI.
+        (False, 7, ((0b110, 0), (0b011, 0))),
+        (True, 5, ((0, 0b110), (0, 0b011))),
+        # Undelegated SSI under MEI + MSI alternating with MTI + SEI.
+        (False, 1, ((0b101, 0b001), (0b010, 0b101))),
+    ):
+        await _reset(dut)
+        dut.i_priv.value = PRIV_U
+        dut.i_mie.value = sum(1 << i for i in (11, 3, 7, 9, 1, 5))
+        dut.i_mideleg_s.value = 0b111 if supervisor else 0
+        for cycle in range(4):
+            dut.i_interrupts.value, dut.i_s_pending.value = phases[cycle % 2]
+            await FallingEdge(dut.i_clk)
+            if cycle < 3:
+                _check_retry_hold(dut)
+            else:
+                assert dut.o_trap_taken.value
+                assert int(dut.o_trap_to_s.value) == supervisor
+                assert int(dut.o_trap_cause.value) == (1 << 63) | cause
+            await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_repeated_withdrawals_remove_previous_winners(dut: Any) -> None:
+    """Returning levels stay out of a retry until the steady SSI enters."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await _reset(dut)
+    dut.i_priv.value = PRIV_U
+    dut.i_mie.value = sum(1 << i for i in (11, 3, 7, 9, 1))
+    # Start with all five pending. Withdraw MEI, MSI, MTI and SEI in
+    # priority order and restore each on the next edge.
+    for machine, supervisor in ((7, 5), (7, 5), (3, 5), (6, 5), (5, 5), (7, 1)):
+        dut.i_interrupts.value = machine
+        dut.i_s_pending.value = supervisor
+        await FallingEdge(dut.i_clk)
+        _check_retry_hold(dut)
+        await RisingEdge(dut.i_clk)
+    dut.i_s_pending.value = 5
+    await FallingEdge(dut.i_clk)
+    assert dut.o_trap_taken.value and dut.o_trap_save_m.value
+    assert int(dut.o_trap_cause.value) == (1 << 63) | 1
+
+
+@cocotb.test()
+async def test_withdrawal_holds_xret_until_timer_entry(dut: Any) -> None:
+    """A return cannot take or inhibit the survivor while the boundary is held."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for start in (dut.i_mret_start, dut.i_sret_start):
+        await _reset(dut)
+        dut.i_mstatus.value = MSTATUS_MIE
+        dut.i_mstatus_mie_direct.value = 1
+        dut.i_mie.value = MIE_MEIE | MIE_MTIE
+        dut.i_interrupts.value = 0b110
+        for _ in range(2):
+            await RisingEdge(dut.i_clk)
+        dut.i_interrupts.value = INTERRUPT_MTIP
+        start.value = 1
+        await FallingEdge(dut.i_clk)
+        _check_retry_hold(dut)
+        await FallingEdge(dut.i_clk)
+        assert dut.o_trap_taken.value and dut.o_trap_save_m.value
+        assert int(dut.o_trap_cause.value) == MCAUSE_MTI
+        assert dut.o_trap_pc.value == dut.i_interrupt_pc.value
+        await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_stip_and_ecall_at_machine_timer_arrival(dut: Any) -> None:
+    """An already sampled MTI has priority. A new MTI leaves the armed STI first."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for arrival in (None, 2, 1):
+        await _reset(dut)
+        dut.i_priv.value = PRIV_U
+        dut.i_mie.value = MIE_STIE | MIE_MTIE
+        dut.i_mideleg_s.value = 0b010
+        dut.i_s_pending.value = 0b010
+        dut.i_exception_cause.value = 8
+        for cycle in range(2):
+            dut.i_exception_valid.value = int(cycle == 1)
+            dut.i_interrupts.value = INTERRUPT_MTIP if arrival == cycle else 0
+            await RisingEdge(dut.i_clk)
+        dut.i_exception_valid.value = 0
+        dut.i_interrupts.value = INTERRUPT_MTIP if arrival is not None else 0
+        await FallingEdge(dut.i_clk)
+        assert dut.s_take_armed_q.value and dut.exception_pending.value
+        dut._log.info(
+            "MTIP arrival=%s armed_STI=1 ECALL=1 take=%d cause=%#x epc=%#x",
+            arrival,
+            int(dut.o_trap_taken.value),
+            int(dut.o_trap_cause.value),
+            int(dut.o_trap_pc.value),
+        )
+        if arrival == 1:
+            _check_retry_hold(dut)
+            await FallingEdge(dut.i_clk)
+        assert dut.o_trap_taken.value
+        assert int(dut.o_trap_to_s.value) == (arrival != 1)
+        assert int(dut.o_trap_cause.value) == (1 << 63) | (7 if arrival == 1 else 5)
+        assert dut.o_trap_pc.value == dut.i_interrupt_pc.value
+        await RisingEdge(dut.i_clk)
+        if arrival == 2:
+            # STI took the boundary. MTIP remains pending in the S handler.
+            dut.i_priv.value = 1
+            dut.i_s_pending.value = 0
+            for _ in range(4):
+                await FallingEdge(dut.i_clk)
+                if dut.o_trap_taken.value:
+                    break
+            assert dut.o_trap_taken.value and dut.o_trap_save_m.value
+            assert int(dut.o_trap_cause.value) == MCAUSE_MTI
             await RisingEdge(dut.i_clk)
 
 
@@ -944,7 +1079,9 @@ async def test_flickering_external_does_not_starve_timer(dut: Any) -> None:
                     assert int(dut.o_trap_cause.value) == (1 << 63) | cause
                     base = 0x503C if delegated else 0x103C
                     assert int(dut.o_trap_target.value) == base + 4 * cause
+                    assert cycle < 4
                     break
+                _check_retry_hold(dut)
                 await FallingEdge(dut.i_clk)
             else:
                 raise AssertionError(f"timer starved with {delegated=} {phase=}")
@@ -952,7 +1089,7 @@ async def test_flickering_external_does_not_starve_timer(dut: Any) -> None:
 
 @cocotb.test()
 async def test_withdrawn_m_lcofi_allows_armed_s_interrupt(dut: Any) -> None:
-    """Current pending bits decide M/S arbitration when both classes are armed."""
+    """The registered M block clears one edge after the last M level falls."""
     Clock(dut.i_clk, 10, unit="ns").start()
     await _lcofi_waiting(dut, 1, False, True)
     dut.i_mideleg_s.value = 4
@@ -963,6 +1100,8 @@ async def test_withdrawn_m_lcofi_allows_armed_s_interrupt(dut: Any) -> None:
     dut.i_lcof_pending.value = 0
     dut.i_sq_committed_empty.value = 1
     await Timer(1, unit="ns")
+    _check_retry_hold(dut)
+    await FallingEdge(dut.i_clk)
     assert int(dut.o_trap_taken.value)
     assert int(dut.o_trap_to_s.value)
     assert int(dut.o_trap_cause.value) == (1 << 63) | 9

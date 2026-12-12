@@ -192,11 +192,17 @@ riscv-torture suite checks them against Spike.
 | `directed_traps`, `mops` | Run in CI |
 | `directed_atomics`, `compressed` | Run from the command line only |
 
-To run the CSR and interrupt ordering regressions, use
-`./scripts/frost.py cocotb directed_traps --testcase 'test_[msw].*'`
-for the two WFI cases, the `mideleg` write followed by LR.D and MRET, and
-interrupt priority after MTIP withdrawal. The profiling check runs with
-`./scripts/frost.py cocotb perf_csr_half --testcase test_profiling_sets_misa_x`.
+The following commands run the two WFI regressions, the `mideleg` write
+followed by LR.D and MRET, interrupt priority after MTIP withdrawal and
+the profiling check.
+
+```bash
+./scripts/frost.py cocotb directed_traps --testcase test_second_wfi_after_wake_keeps_its_pc
+./scripts/frost.py cocotb directed_traps --testcase test_wfi_wake_survives_branch_recovery
+./scripts/frost.py cocotb directed_traps --testcase test_mideleg_clear_traps_before_lr
+./scripts/frost.py cocotb directed_traps --testcase test_withdrawn_mtip_keeps_m_ahead_of_s
+./scripts/frost.py cocotb perf_csr_half --testcase test_profiling_sets_misa_x
+```
 
 | Component | Role |
 |-----------|------|

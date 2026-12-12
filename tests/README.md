@@ -49,15 +49,16 @@ to `mtimecmp` and `mtime` across the CLINT and native aliases. These narrow
 stores use `@cocotb.xfail` to match the known whole-word overwrite. An
 unexpected pass or a different error fails the run.
 
-`trap_unit` checks a steady MTIP under alternating MEIP and each of
-delegated STI, SSI and LCOFI under alternating SEIP. Withdrawing MEIP on
-the first armed cycle must deliver MTI ahead of delegated SSIP. Both M
-and S tests withdraw the external interrupt while a timer and a head
-exception compete, and with the timer alone. They check the interrupt PC
-and cause on that cycle and guard against reopening commit before entry.
-The vectored-entry test withdraws all higher-priority sources together
-for each M and S cause. It checks both redirect targets with a carry
-from the low four bits of the word address.
+`trap_unit` checks steady MTIP under alternating MEIP and delegated
+STI, SSI and LCOFI under alternating SEIP. The withdrawal cases check
+that commit stays closed and that a head exception or xRET cannot pass
+the interrupt during the one-cycle retry. They check the surviving
+timer's cause and PC on the next cycle, including MTI over delegated
+SSIP. Other cases alternate higher-priority levels in opposite phases,
+restore withdrawn levels during repeated retries and vary the arrival
+of MTIP relative to an armed STI and a head ECALL. The vectored-entry
+test checks both targets for every cause, including a carry out of the
+low four word-address bits.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
