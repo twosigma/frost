@@ -2064,7 +2064,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_ram_payload.sby",
-        "Load-result RAM writes and CDB values match reference selection",
+        "Load-result RAM writes, CDB selection and aligned integer load extension",
         tasks=("bmc", "bmc_forward", "bmc_forward_only", "bmc_core", "cover"),
     ),
     FormalTarget(
@@ -7241,7 +7241,7 @@ SBY_TASKS = [
     ),
     (
         "cover_core_config",
-        "Core load-queue reachability including arriving and queued LD exclusions.",
+        "Core load-queue reachability including SQ exclusion for arriving and queued integer loads.",
     ),
     (
         "cover_depth14",

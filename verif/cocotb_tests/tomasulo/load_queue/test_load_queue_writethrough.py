@@ -24,7 +24,14 @@ from .test_load_queue import (
     accept_fu_complete,
 )
 from .test_load_queue_axi_errors import launch
-from .lq_model import MEM_SIZE_DOUBLE, MEM_SIZE_WORD
+from .lq_interface import AMOADD_W, LR_W, LQInterface, pack_lq_addr_update
+from .lq_model import (
+    MEM_SIZE_BYTE,
+    MEM_SIZE_HALF,
+    MEM_SIZE_WORD,
+    MEM_SIZE_DOUBLE,
+    load_unit_model,
+)
 
 
 @cocotb.test()
@@ -134,69 +141,216 @@ async def l0_hit_and_older_uncached_reply_keep_both_results(dut: Any) -> None:
     assert seen == {1: 0x55667788, 2: 0x11223344}
 
 
+def live_stores(dut: Any, *keys: int, known: bool = True, enable: bool = True) -> None:
+    """Present live stores before allocation and through capture."""
+    dut.i_sq_exclude_enable.value = enable
+    dut.i_sq_exclude_live.value = (1 << len(keys)) - 1
+    dut.i_sq_exclude_single.value = (1 << len(keys)) - 1 if known else 0
+    dut.i_sq_exclude_key.value = sum(key << (6 * i) for i, key in enumerate(keys))
+
+
+async def deliver_address(
+    interface: LQInterface,
+    tag: int,
+    address: int,
+    *,
+    mmio: bool = False,
+    fault: int = 0,
+) -> None:
+    """Present the matching MEM-RS look-ahead one cycle before the AGU."""
+    interface.drive_pre_issue(tag)
+    await interface.step()
+    interface.clear_pre_issue()
+    interface.dut.i_addr_update.value = pack_lq_addr_update(
+        valid=True, rob_tag=tag, address=address, is_mmio=mmio, fault_kind=fault
+    )
+    await interface.step()
+    interface.clear_addr_update()
+
+
+def check_capture(dut: Any, tag: int, skip: bool) -> None:
+    """Check the actual capture edge, before a normal probe can settle."""
+    assert dut.sq_check_pending.value
+    assert int(dut.sq_check_rob_tag_q.value) == tag
+    assert bool(dut.sq_check_no_older_store_q.value) == skip
+    assert bool(dut.sq_check_phase2.value) == skip
+
+
 @cocotb.test()
-async def independent_ld_at_capture(dut: Any) -> None:
-    """Only an aligned LD with a proven miss can skip the first probe."""
+async def independent_integer_load_at_capture(dut: Any) -> None:
+    """Check the first launch and the subsequent L0 hit at every aligned lane."""
     interface, _ = await setup(dut)
-    for name, key, known, enable, size, address, skip in (
-        ("disjoint", 2, 1, 1, MEM_SIZE_DOUBLE, 0x5000, True),
-        ("adjacent", 1, 1, 1, MEM_SIZE_DOUBLE, 0x5000, True),
-        ("alias", 0, 1, 1, MEM_SIZE_DOUBLE, 0x5200, False),
-        ("unknown or block store", 2, 0, 1, MEM_SIZE_DOUBLE, 0x5000, False),
-        ("buffer or translation", 2, 1, 0, MEM_SIZE_DOUBLE, 0x5000, False),
-        ("word", 2, 1, 1, MEM_SIZE_WORD, 0x5000, False),
-        ("split", 2, 1, 1, MEM_SIZE_DOUBLE, 0x5004, False),
+    # Every lane differs and every possible sign bit is set in the first beat.
+    for beat in (0xF7E6D5C4B3A29180, 0x7766554433221100):
+        for size in (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
+            for offset in range(0, 8, 1 << size):
+                address = 0x5000 + offset
+                for signed in (False, True) if size != MEM_SIZE_DOUBLE else (False,):
+                    expected = (
+                        beat
+                        if size == MEM_SIZE_DOUBLE
+                        else load_unit_model(size, signed, address, beat)
+                    )
+                    await interface.reset_dut()
+                    live_stores(dut, 1 if signed else 2)
+                    for tag in (1, 2):
+                        interface.drive_alloc(tag, size=size, sign_ext=signed)
+                        await interface.step()
+                        interface.clear_alloc()
+                        await deliver_address(interface, tag, address)
+                        check_capture(dut, tag, True)
+                        assert not dut.o_sq_check_valid.value
+                        assert not dut.o_sq_check_capture_valid.value
+                        request = interface.read_mem_request()
+                        assert request["en"] == (tag == 1)
+                        assert bool(dut.o_l0_hit.value) == (tag == 2)
+                        if tag == 1:
+                            assert (request["addr"], request["size"]) == (address, size)
+                            await interface.step()
+                            interface.drive_mem_response(beat, dword=True)
+                            await interface.step()
+                            interface.clear_mem_response()
+                        result = await wait_for_fu_complete(interface)
+                        assert (
+                            result.valid and result.tag == tag and not result.exception
+                        )
+                        assert result.value == expected, (
+                            size,
+                            signed,
+                            offset,
+                            tag,
+                            beat,
+                        )
+                        await accept_fu_complete(interface)
+
+
+@cocotb.test()
+async def exclusion_vetoes(dut: Any) -> None:
+    """Reject misaligned or ineligible loads even with a disjoint key."""
+    interface, _ = await setup(dut)
+    for size in (MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
+        for offset in range(8):
+            if offset % (1 << size) == 0:
+                continue
+            await interface.reset_dut()
+            live_stores(dut, 2)
+            interface.drive_alloc(3, size=size)
+            await interface.step()
+            interface.clear_alloc()
+            await deliver_address(interface, 3, 0x5000 + offset)
+            check_capture(dut, 3, False)
+
+    for kind, address in (
+        ("fp", 0x5004),
+        ("lr", 0x5004),
+        ("amo", 0x5004),
+        ("mmio", 0x5004),
+        ("fault", 0x5004),
+        ("debug", 0x17C04),
+        ("device", 0x40000004),
+        ("ddr", 0x80000004),
     ):
         await interface.reset_dut()
-        dut.i_sq_exclude_enable.value = enable
-        dut.i_sq_exclude_live.value = 1
-        dut.i_sq_exclude_single.value = known
-        dut.i_sq_exclude_key.value = key
-        interface.drive_alloc(rob_tag=3, size=size)
+        interface.drive_rob_head_tag(3)
+        live_stores(dut, 2)
+        interface.drive_alloc(
+            3,
+            size=MEM_SIZE_WORD,
+            is_fp=kind == "fp",
+            is_lr=kind == "lr",
+            is_amo=kind == "amo",
+            amo_op=LR_W if kind == "lr" else AMOADD_W,
+        )
         await interface.step()
         interface.clear_alloc()
-        interface.drive_pre_issue(3)
-        await interface.step()
-        interface.clear_pre_issue()
-        interface.drive_addr_update(3, address)
-        await interface.step()
-        interface.clear_addr_update()
-        assert bool(dut.sq_check_pending.value), name
-        assert bool(dut.sq_check_no_older_store_q.value) == skip, name
-        assert bool(dut.sq_check_phase2.value) == skip, name
-        if address & 7 == 0:
-            assert bool(dut.o_sq_check_valid.value) != skip, name
+        await deliver_address(
+            interface,
+            3,
+            address,
+            mmio=kind == "mmio",
+            fault=2 if kind == "fault" else 0,
+        )
+        check_capture(dut, 3, False)
 
 
 @cocotb.test()
-async def waiting_ld_retains_only_its_own_exclusion(dut: Any) -> None:
-    """Keep the older load staged, then capture an LD from its stored address."""
-    interface, model = await setup(dut)
-    for disjoint, enabled in ((True, True), (False, True), (True, False)):
-        model.reset()
-        await interface.reset_dut()
-        dut.i_sq_exclude_enable.value = 1
-        dut.i_sq_exclude_live.value = 1
-        dut.i_sq_exclude_single.value = 1
-        dut.i_sq_exclude_key.value = int(disjoint)
-        await alloc_and_addr(interface, model, 1, 0x5100)
-        interface.drive_alloc(rob_tag=2, size=MEM_SIZE_DOUBLE)
-        await interface.step()
-        interface.clear_alloc()
-        interface.drive_pre_issue(2)
-        await interface.step()
-        interface.clear_pre_issue()
-        interface.drive_addr_update(2, 0x5000)
-        await interface.step()
-        interface.clear_addr_update()
-        assert bool(dut.sq_check_pending.value)
-        assert int(dut.sq_check_rob_tag_q.value) == 1
+async def conservative_beat_probe(dut: Any) -> None:
+    """Even a byte at the opposite end of a possible store beat must probe."""
+    interface, _ = await setup(dut)
+    for keys, known, enable, base in (
+        ((0,), True, True, 0x5000),  # same beat
+        ((0,), True, True, 0x5200),  # equal six-bit key
+        ((1, 16), True, True, 0x5000),  # different stores match each key group
+        ((2,), False, True, 0x5000),  # unknown or multi-beat store
+        ((2,), True, False, 0x5000),  # buffer or translation
+    ):
+        for size in (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
+            await interface.reset_dut()
+            live_stores(dut, *keys, known=known, enable=enable)
+            interface.drive_alloc(3, size=size, sign_ext=True)
+            await interface.step()
+            interface.clear_alloc()
+            await deliver_address(interface, 3, base + 8 - (1 << size))
+            check_capture(dut, 3, False)
+            assert dut.o_sq_check_valid.value
+            assert not interface.read_mem_request()["en"]
 
-        # The buffer must still be empty at capture. An older load gets
-        # to finish first even if the waiting LD has a proven miss.
-        dut.i_sq_exclude_enable.value = enabled
-        interface.drive_sq_all_older_known(True)
-        await interface.step()
-        assert bool(dut.sq_check_pending.value)
-        assert int(dut.sq_check_rob_tag_q.value) == 2
-        assert bool(dut.sq_check_phase2.value) == (disjoint and enabled)
+
+@cocotb.test()
+async def waiting_load_retains_only_its_own_exclusion(dut: Any) -> None:
+    """Check a saved negative, a key collision and a late buffer veto."""
+    interface, _ = await setup(dut)
+    for size in (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
+        for disjoint, enabled in ((True, True), (False, True), (True, False)):
+            await interface.reset_dut()
+            live_stores(dut, 0)
+            # Keep the older load staged behind an unresolved store match.
+            interface.drive_alloc(1, size=MEM_SIZE_WORD)
+            interface.drive_alloc_2(2, size=size, sign_ext=True)
+            await interface.step()
+            interface.clear_alloc()
+            interface.clear_alloc_2()
+            await deliver_address(interface, 1, 0x5000)
+            check_capture(dut, 1, False)
+            interface.drive_sq_all_older_known(True)
+            interface.drive_sq_forward(match=True, can_forward=False)
+            address = (0x5010 if disjoint else 0x5208) - (1 << size)
+            await deliver_address(interface, 2, address)
+            assert int(dut.sq_check_rob_tag_q.value) == 1
+            assert not interface.read_mem_request()["en"]
+            # A surviving load keeps its saved result through partial recovery.
+            interface.drive_partial_flush(2)
+            await interface.step()
+            interface.clear_partial_flush()
+            dut.i_sq_exclude_enable.value = enabled
+            interface.clear_sq_forward()
+            await Timer(1, unit="ns")
+            assert interface.read_mem_request()["en"]
+            await interface.step()
+            skip = disjoint and enabled
+            check_capture(dut, 2, skip)
+            assert bool(dut.o_sq_check_valid.value) != skip
+            assert interface.read_mem_request()["en"] == skip
+
+            # With the late veto the probe must settle before launch. Return
+            # consecutive beats with distinct values and check both owners.
+            interface.drive_mem_response(0x12345678)
+            await interface.step()
+            interface.clear_mem_response()
+            if not skip:
+                assert interface.read_mem_request()["en"]
+                await interface.step()
+            beat = 0x9586A7C8D9EA0B1C
+            interface.drive_mem_response(beat, dword=True)
+            await interface.step()
+            interface.clear_mem_response()
+            expected = (
+                beat
+                if size == MEM_SIZE_DOUBLE
+                else load_unit_model(size, True, address, beat)
+            )
+            for tag, value in ((1, 0x12345678), (2, expected)):
+                result = await wait_for_fu_complete(interface)
+                assert result.valid and result.tag == tag and not result.exception
+                assert result.value == value
+                await accept_fu_complete(interface)

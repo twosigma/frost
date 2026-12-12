@@ -72,11 +72,11 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-# Glucose timed out on the default and probe-launch AIGs after the SQ
-# observation ports were added. Keep the same 12 frames, inputs, properties
-# and time budgets with BMC3's CaDiCaL backend for those two tasks.
+# Glucose timed out on the default and probe-launch AIGs and spent much of
+# the no-prepare budget on frame 5. Use BMC3's CaDiCaL backend for these
+# three tasks with the same 12 frames, inputs, properties and time budgets.
 bmc: abc bmc3 -c
-bmc_no_prepare_busy: abc bmc3 -g
+bmc_no_prepare_busy: abc bmc3 -c
 bmc_probe_launch: abc bmc3 -c
 bmc_core_config_amo: abc bmc3 -g
 bmc_core_config_queue: abc bmc3 -g

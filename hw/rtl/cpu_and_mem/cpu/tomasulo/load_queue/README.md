@@ -270,11 +270,12 @@ the SQ picked. The
 which stores count. Device loads, LRs and AMOs never forward.
 
 An empty SQ and write buffer at capture let a load skip the probe. With no
-write buffer, this check uses the SQ alone. A second case applies to aligned
-integer LDs in private Normal memory (`CACHE_NORMAL_MEMORY` and
-`pma_writethrough_ok`). It requires an empty
-write buffer, translation off and no address fault. An LD may skip the
-probe when every potentially older store has a known, disjoint beat.
+write buffer, this check uses the SQ alone. A second case applies to
+naturally aligned LB/LBU, LH/LHU, LW/LWU and LD in private Normal memory
+(`CACHE_NORMAL_MEMORY` and `pma_writethrough_ok`). It requires an empty
+write buffer, translation off and no address fault. Each load fits in one
+eight-byte beat. Every potentially older store must have a known, disjoint
+beat. A store to different bytes of the same beat still forces a probe.
 
 Each LQ row starts with all SQ slots possible. On the first live cycle,
 this includes every older store still pending, even a paired store, a
@@ -295,8 +296,11 @@ Two stores matching different groups can force an unnecessary full probe.
 A known store address cannot change, and later stores are younger, so
 a waiting load can retain a proven miss with its address.
 
-The arriving address and every possible stored winner must all pass.
-This permits the exclusion test to run in parallel with issue selection.
+Each row masks the low three address bits by its size to qualify its
+pre-match in parallel with the key lookup. A byte accepts every offset,
+a halfword accepts even offsets, a word accepts 0 or 4 and an LD accepts
+only 0. The arriving address and every possible stored winner must all
+pass, so exclusion can run in parallel with issue selection.
 It only initializes `sq_check_no_older_store_q` and `sq_check_phase2`
 on the usual capture or replacement edge. A veto uses the original
 probe, forwarding and retry timing. Both shortcuts honor the coherence,

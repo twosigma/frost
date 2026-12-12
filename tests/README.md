@@ -673,9 +673,10 @@ record, and `coremark_profile` runs CoreMark with the profiling counters.
 The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
-`load_queue_writethrough` also checks independent LD capture, matching and
-unknown store addresses, buffer or translation veto, and ordinary probe
-timing for words and split loads.
+`load_queue_writethrough` checks probe timing and returned values for
+independent aligned integer loads of all four widths. It also exercises
+matching and unknown stores, partial-key aliases, buffer and translation
+vetoes, faults and misaligned loads.
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
