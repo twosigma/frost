@@ -1369,8 +1369,10 @@ capped at 360 minutes.
 The former single-endpoint control conjunction (`coh_l1d_bmc`, 11,942.61
 seconds in CI) and other-sector kept-probe conjunction (`bmc_probe_kept_other`,
 a 10,503-second timeout) cannot fit the six-hour ceiling at 2.2 times those
-observations. They now have independent assertion partitions on their
-identical original prepared models:
+observations. The load queue's core-configuration BMC
+(`load_queue:bmc_core_config`) reached its 2,400-second CI limit after the
+load-queue L0 index hash and store write buffer. All three now have
+independent assertion partitions on their identical original prepared models:
 
 | Original proof | Independent tasks | Assertions | Depth |
 | --- | --- | --- | --- |
@@ -1381,19 +1383,24 @@ identical original prepared models:
 | `coh_l1d_bmc` | `coh_l1d_control_paths_bmc` | 80 | 40 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_flow` | 22 | 80 |
 | `bmc_probe_kept_other` | `bmc_probe_kept_other_value` (`p_load_value`) | 1 | 80 |
+| `load_queue:bmc_core_config` | `bmc_core_config_amo` (`p_amo_*`) | 75 | 12 |
+| `load_queue:bmc_core_config` | `bmc_core_config_queue` | 177 | 12 |
 
 Each group proves its own assertions and assumes none of another group's.
 The L1D groups retain all 33 original assumptions, including the independently
-proved prefetch-conflict fact; the probe groups have no assumptions. Covers,
+proved prefetch-conflict fact; the probe groups have no assumptions; the
+load-queue groups retain all 55 original assumptions and 41 covers. Covers,
 engines, input parameters and all model-building commands are unchanged.
 The paths group is the complement of the other four L1D groups, including
-unnamed assertions. The probe flow group is the complement of `p_load_value`.
+unnamed assertions. The probe flow group is the complement of `p_load_value`,
+and the load-queue `bmc_core_config_queue` group is the complement of
+`p_amo_*`.
 
 `tests/test_formal_control_partitions.py` compares the resolved configurations
 with the original models recorded in
 `tests/fixtures/formal_control_partitions.json`. It elaborates each original
 model, applies the groups' actual Yosys selections, and requires their disjoint
-union to equal all 219 or 23 original assertions. It pins the original property
+union to equal all 219, 23 or 252 original assertions. It pins the original property
 cell identities and checks identical assumption and cover sets. Negative checks
 reject missing or overlapping assertions, added assumptions, changed commands
 and reduced depths.
@@ -2069,9 +2076,15 @@ words, killed-offer reuse and the free-input three-entry held offer.
 
 ### Load and store queues
 
+The two load-queue core-configuration BMCs use the same transition relation
+and check frames 0–11. `bmc_core_config_amo` checks the 75 `p_amo_*` assertions,
+and `bmc_core_config_queue` checks the other 177 assertions.
+`tests/test_formal_control_partitions.py` elaborates the original proof and
+checks the exact assertion union, with identical assumptions and covers.
+
 | Target | Checks |
 | --- | --- |
-| `load_queue` | Allocation and back-pressure, dependency cleanup, memory issue, router cancellation, staged AMOs, and CDB broadcast, with busy-port load preparation on and off (`*_no_prepare_busy`). Uses the module defaults (`lq_prematch_cofactors` and `lq_ram_payload` check the CPU's pre-issue compares and store forwarding) and assumes each address update follows its look-ahead, live entries hold distinct ROB tags, preissue selected-tag identity and non-coincident stage-1/stage-2 same-tag delivery (matching the producer contracts of `reservation_station`, `tomasulo_wrapper`, and `dmmu`, not separately proved here), and no allocation arrives while the registered full flags it exports are set, which `dispatch_admission` proves of dispatch. The queue checks that those flags never show room it does not have, so no allocation reaches a full queue. `bmc`, `bmc_no_prepare_busy`, `bmc_probe_launch`, `bmc_core_config` (16-entry core configuration with forwarding, L0 cache, response errors, Normal caching, registered sector match, vector holds, probe launch and preissue candidates, with `PREISSUE_READY_PICK=0`), and `bmc_age_order` (with `F_LQ_AGE_ORDER_PROOF`) run to depth 12, reaching tag-matched normal-AMO CDB completion (`cover_normal_amo_cdb_complete`) and younger-load unblock (`cover_normal_amo_younger_unblock`) inside frames 0–11. Companion depth-14 covers (`cover_depth14`, `cover_no_prepare_busy_depth14`, `cover_probe_launch_depth14`, and `cover_core_config`) witness every guarded path alongside depth-20 covers (`cover`, `cover_no_prepare_busy`, `cover_probe_launch`). `prove_cached_slots` (unbounded depth-2 induction) proves cached-slot occupancy, exhaustion hold and response invariants; per-task limits live in `formal/load_queue.sby` and `tests/test_run_formal.py`. `bmc_age_order` checks registered ROB-head-relative age order (`p_age_mature_matches_dep_head`, `p_age_mature_pair_order_dep`, `p_age_mature_pair_order_live`), first-cycle ineligibility (`p_age_no_first_cycle_eligible`), and oldest-eligible Phase A/B selection (`p_age_issue_mem_oldest_eligible`, `p_age_issue_cdb_oldest_eligible`). `cover`, `cover_no_prepare_busy`, and `cover_probe_launch` also reach non-head older-load staging eviction (`cover_nonhead_load_evicts_staged_load`), non-head oldest memory selection at a higher physical slot (`cover_oldest_higher_slot_selected`), and oldest CDB selection at a higher physical slot (`cover_cdb_oldest_higher_slot_selected`). `bmc_probe_launch` and `cover_probe_launch` enable forwarding and `PROBE_LAUNCH=1`, checking dropped-response isolation, verdict transitions, and the direct `cbo.zero` pending-twin/block-invalidation hold via `p_probe_block_inval_no_launch`, `p_probe_zero_twin_no_launch`, and sole-blocker covers. `prove_pre_match` proves the split pre-issue match registers equal a direct registered compare. `prove_port1_amo` proves by unbounded 1-step induction at `DEPTH=4`, `L0_CACHE_DEPTH=8`, `PROBE_LAUNCH=1`, and `ENABLE_SQ_FORWARD_FAST_PATH=1` under the ROB's in-order allocation, in-order retirement, and early-recovery flush contract that port-1 AMO write completion (`amo_data_wr_fire`) never coincides with an L0 cache hit (`cache_hit_fast_path`) or a store-queue forward (`sq_do_forward`), via `p_amo_port1_exclusive`. `cover_port1_amo` reaches a port-1 L0 cache hit, a port-1 AMO write while a younger address-valid load waits on `older_amo_block_q`, and a port-1 store-queue forward after that AMO write without a full flush |
+| `load_queue` | Allocation and back-pressure, dependency cleanup, memory issue, router cancellation, staged AMOs, and CDB broadcast, with busy-port load preparation on and off (`*_no_prepare_busy`). Uses the module defaults (`lq_prematch_cofactors` and `lq_ram_payload` check the CPU's pre-issue compares and store forwarding) and assumes each address update follows its look-ahead, live entries hold distinct ROB tags, preissue selected-tag identity and non-coincident stage-1/stage-2 same-tag delivery (matching the producer contracts of `reservation_station`, `tomasulo_wrapper`, and `dmmu`, not separately proved here), and no allocation arrives while the registered full flags it exports are set, which `dispatch_admission` proves of dispatch. The queue checks that those flags never show room it does not have, so no allocation reaches a full queue. `bmc`, `bmc_no_prepare_busy`, `bmc_probe_launch`, `bmc_core_config_amo` and `bmc_core_config_queue` (16-entry core configuration with forwarding, L0 cache, response errors, Normal caching, registered sector match, vector holds, probe launch and preissue candidates, with `PREISSUE_READY_PICK=0`), and `bmc_age_order` (with `F_LQ_AGE_ORDER_PROOF`) run to depth 12, reaching tag-matched normal-AMO CDB completion (`cover_normal_amo_cdb_complete`) and younger-load unblock (`cover_normal_amo_younger_unblock`) inside frames 0–11. Companion depth-14 covers (`cover_depth14`, `cover_no_prepare_busy_depth14`, `cover_probe_launch_depth14`, and `cover_core_config`) witness every guarded path alongside depth-20 covers (`cover`, `cover_no_prepare_busy`, `cover_probe_launch`). `prove_cached_slots` (unbounded depth-2 induction) proves cached-slot occupancy, exhaustion hold and response invariants; per-task limits live in `formal/load_queue.sby` and `tests/test_run_formal.py`. `bmc_age_order` checks registered ROB-head-relative age order (`p_age_mature_matches_dep_head`, `p_age_mature_pair_order_dep`, `p_age_mature_pair_order_live`), first-cycle ineligibility (`p_age_no_first_cycle_eligible`), and oldest-eligible Phase A/B selection (`p_age_issue_mem_oldest_eligible`, `p_age_issue_cdb_oldest_eligible`). `cover`, `cover_no_prepare_busy`, and `cover_probe_launch` also reach non-head older-load staging eviction (`cover_nonhead_load_evicts_staged_load`), non-head oldest memory selection at a higher physical slot (`cover_oldest_higher_slot_selected`), and oldest CDB selection at a higher physical slot (`cover_cdb_oldest_higher_slot_selected`). `bmc_probe_launch` and `cover_probe_launch` enable forwarding and `PROBE_LAUNCH=1`, checking dropped-response isolation, verdict transitions, and the direct `cbo.zero` pending-twin/block-invalidation hold via `p_probe_block_inval_no_launch`, `p_probe_zero_twin_no_launch`, and sole-blocker covers. `prove_pre_match` proves the split pre-issue match registers equal a direct registered compare. `prove_port1_amo` proves by unbounded 1-step induction at `DEPTH=4`, `L0_CACHE_DEPTH=8`, `PROBE_LAUNCH=1`, and `ENABLE_SQ_FORWARD_FAST_PATH=1` under the ROB's in-order allocation, in-order retirement, and early-recovery flush contract that port-1 AMO write completion (`amo_data_wr_fire`) never coincides with an L0 cache hit (`cache_hit_fast_path`) or a store-queue forward (`sq_do_forward`), via `p_amo_port1_exclusive`. `cover_port1_amo` reaches a port-1 L0 cache hit, a port-1 AMO write while a younger address-valid load waits on `older_amo_block_q`, and a port-1 store-queue forward after that AMO write without a full flush |
 | `load_queue_amo_compute` | AMO capture of operands and memory tier, the result of every AMO except MIN and MAX (which `load_queue` checks), kill on reset or flush, coherence blocking, and stable write data, over 4 cycles. See below |
 | `lq_alloc_mask` | The parallel first and second allocation masks equal the reference search and capacity checks at depths 4, 8, and 16 |
 | `lq_cached_flags` | Cached-slot invalidation and LR-suppression next state equals the reference priority equations |
