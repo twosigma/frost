@@ -376,12 +376,12 @@ async def cbo_zero_upper_read_after_writeback(dut: Any) -> None:
 
 
 @cocotb.xfail(
-    reason="L2REV 1 queued upper-sector DMARead blocks PutM and GetMZero",
+    reason="A queued upper-sector DMARead blocks PutM and GetMZero",
     raises=UpperSectorDeadlockError,
 )
 @cocotb.test()
-async def l2rev_1_queued_upper_read(dut: Any) -> None:
-    """L2REV 1. A DMA read behind GetMZero must let the twin's PutM drain."""
+async def cbo_zero_queued_upper_read(dut: Any) -> None:
+    """Check that a DMA read behind GetMZero lets the twin's PutM drain."""
     b = ZeroCluster(dut)
     block = 0x80000000
     upper = block + 32

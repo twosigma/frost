@@ -355,7 +355,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "ddr_dma_reset_stopped",
                 "frost",
                 0,
-                "Active DMA and alias recovery across a stopped clock",
+                "Cancel a buffered DDR read and recover DMA and alias traffic across a stopped clock",
             ),
         )
     },
@@ -6755,7 +6755,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
         description="FROST AXI decode, READY isolation, W before AW, narrow lanes, "
-        "DDR read throughput and concurrent channels under errors and stalls",
+        "DDR reset cancellation and read throughput, errors and stalls",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",

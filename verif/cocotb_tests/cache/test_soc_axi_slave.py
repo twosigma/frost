@@ -119,8 +119,8 @@ class Bench:
 @cocotb.parametrize(
     (("source", "ready"), (("awvalid", "wready"), ("araddr", "arready")))
 )
-async def axirev_l2_decoder_ready(dut: Any, source: str, ready: str) -> None:
-    """AXIREV L2. Probe CPU READY paths with empty address slots."""
+async def decoder_ready_isolation(dut: Any, source: str, ready: str) -> None:
+    """Probe CPU READY paths with empty address slots."""
     await Bench(dut).reset()
     if source == "awvalid":
         dut.i_local_ready.value = 1
@@ -137,6 +137,40 @@ async def axirev_l2_decoder_ready(dut: Any, source: str, ready: str) -> None:
     await check_ready_path(
         getattr(dut, f"i_axi_{source}"), value, getattr(dut, f"o_axi_{ready}")
     )
+
+
+@cocotb.test()
+async def reset_cancels_buffered_ddr_requests(dut: Any) -> None:
+    """Drop all five DDR handshake outputs before the first reset edge."""
+    b = Bench(dut)
+    await b.reset()
+    s = await b.step(
+        axi_awvalid=1,
+        axi_awaddr=0x80001000,
+        axi_awsize=6,
+        axi_wvalid=1,
+        axi_wdata=0xAB,
+        axi_wstrb=1,
+        axi_arvalid=1,
+        axi_araddr=0x80002000,
+        axi_arsize=6,
+        axi_rready=1,
+        axi_bready=1,
+    )
+    assert s["axi_awready"] and s["axi_wready"] and s["axi_arready"]
+    # Remove the original offers. The decoder now holds all three requests.
+    s = await b.step(axi_awvalid=0, axi_wvalid=0, axi_arvalid=0)
+    outputs = ("awvalid", "wvalid", "arvalid", "rready", "bready")
+    for name in outputs:
+        assert s["ddr_axi_" + name], name
+    # Bench.step samples before raising the clock. The DDR receiver could already
+    # accept a stale request on this edge, while the decoder clears its flops.
+    s = await b.step(axi_rst=1, ddr_axi_awready=1, ddr_axi_wready=1, ddr_axi_arready=1)
+    for name in outputs:
+        assert not s["ddr_axi_" + name], name
+    for _ in range(2):
+        s = await b.step(axi_rst=0)
+        assert not (s["ddr_axi_awvalid"] or s["ddr_axi_wvalid"] or s["ddr_axi_arvalid"])
 
 
 @cocotb.test()

@@ -10,9 +10,15 @@ address slot. WREADY and ARREADY come from separate one-entry
 arrive before its address. A local write can still issue on the edge that
 accepts both, and DDR writes still use the registered AW. A ready DDR
 port can take one read per cycle, including while a local read waits in
-its own slot. A stalled DDR address stays in the AR buffer. Fabric reset
-discards buffered requests and responses at the clock edge. CPU request
-READYs rise after the first active edge following release.
+its own slot. A stalled DDR address stays in the AR buffer.
+
+The CPU and local interfaces share the fabric reset edge that discards
+buffered requests and responses. CPU request READYs rise after the first
+active edge following release. The external DDR receiver can leave reset
+before the SoC clock resumes. Asserting `i_axi_rst` immediately drives DDR
+AWVALID, WVALID, ARVALID, BREADY and RREADY low, even with the clock
+stopped. The synchronized release in `frost` keeps those pins low on the
+first resumed edge so the receiver cannot accept a cancelled request.
 
 Local instruction reads select the instruction BRAM copy using AxPROT[2].
 Data reads select the data copy. Programming writes both copies through the

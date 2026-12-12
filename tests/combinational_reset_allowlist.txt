@@ -67,6 +67,16 @@ hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_mac_rx_mbx.i_src_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_rx_fifo.o_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_rx_limit.i_src_rst
 hw/rtl/peripherals/nic/nic_mac_cdc.sv: u_tx_cfg_mbx.i_src_rst
+# Gate DDR ARVALID for a receiver not reset by the same signal.
+hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_arvalid
+# Gate DDR AWVALID for a receiver not reset by the same signal.
+hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_awvalid
+# Gate DDR BREADY for a receiver not reset by the same signal.
+hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_bready
+# Gate DDR RREADY for a receiver not reset by the same signal.
+hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_rready
+# Gate DDR WVALID for a receiver not reset by the same signal.
+hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_wvalid
 hw/rtl/soc_top/soc_top.sv: core_reset.i_arst
 hw/rtl/soc_top/soc_top.sv: debug_store_done
 hw/rtl/soc_top/soc_top.sv: debug_store_room

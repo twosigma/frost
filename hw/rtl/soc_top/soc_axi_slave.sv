@@ -119,8 +119,9 @@ module soc_axi_slave #(
     output logic [                USER_BITS-1:0] o_local_user
 );
   localparam int unsigned OffsetBits = $clog2(DATA_BYTES);
-  // As with the channel skids, wait for the first active edge after a
-  // fabric reset before accepting traffic. Peers cancel on the reset edge.
+  // CPU and local peers cancel on the shared reset edge and resume after
+  // the first active edge. The external DDR receiver has a separate reset.
+  // Mask its VALID and READY pins immediately, even if i_clk has stopped.
   logic active_q;
   always_ff @(posedge i_clk) begin
     if (i_axi_rst) active_q <= 1'b0;
@@ -236,19 +237,19 @@ module soc_axi_slave #(
   assign o_axi_awready = active_q && !aw_valid_q;
   assign w_ready = (aw_valid_q && aw_ddr_q) ? !w_sent_q && i_ddr_axi_wready :
       local_fire && !choose_read;
-  assign o_ddr_axi_awvalid = aw_valid_q && aw_ddr_q && !aw_sent_q;
+  assign o_ddr_axi_awvalid = aw_valid_q && aw_ddr_q && !aw_sent_q && !i_axi_rst;
   assign o_ddr_axi_awid = aw_id_q[4:0];
   assign o_ddr_axi_awaddr = riscv_pkg::DdrAxiAddrBits'(aw_addr_q - ADDR_WIDTH'(DDR_BASE));
   assign o_ddr_axi_awlen = 0;
   assign o_ddr_axi_awsize = aw_size_q;
   assign o_ddr_axi_awburst = 2'b01;
-  assign o_ddr_axi_wvalid = aw_valid_q && aw_ddr_q && !w_sent_q && w_valid;
+  assign o_ddr_axi_wvalid = aw_valid_q && aw_ddr_q && !w_sent_q && w_valid && !i_axi_rst;
   assign o_ddr_axi_wdata = w_data;
   assign o_ddr_axi_wstrb = w_strb;
   assign o_ddr_axi_wlast = w_last;
 
   assign ar_ready = ar_ddr_ok ? i_ddr_axi_arready : !ar_valid_q;
-  assign o_ddr_axi_arvalid = ar_valid && ar_ddr_ok;
+  assign o_ddr_axi_arvalid = ar_valid && ar_ddr_ok && !i_axi_rst;
   assign o_ddr_axi_arid = ar_id[4:0];
   assign o_ddr_axi_araddr = riscv_pkg::DdrAxiAddrBits'(ar_addr - ADDR_WIDTH'(DDR_BASE));
   assign o_ddr_axi_arlen = 0;
@@ -275,14 +276,14 @@ module soc_axi_slave #(
       r_local ? (local_r_valid_q ? local_r_status_q : i_local_resp_status) : i_ddr_axi_rresp;
   assign o_axi_rlast = r_local ? 1'b1 : i_ddr_axi_rlast;
   assign o_axi_ruser = '0;
-  assign o_ddr_axi_rready = active_q && !r_local && i_axi_rready;
+  assign o_ddr_axi_rready = !i_axi_rst && active_q && !r_local && i_axi_rready;
   assign o_axi_bvalid = active_q && (b_local ? local_b_available : i_ddr_axi_bvalid);
   assign o_axi_bid =
       b_local ? (local_b_valid_q ? local_b_id_q : local_id_q) : ID_BITS'(i_ddr_axi_bid);
   assign o_axi_bresp =
       b_local ? (local_b_valid_q ? local_b_status_q : i_local_resp_status) : i_ddr_axi_bresp;
   assign o_axi_buser = '0;
-  assign o_ddr_axi_bready = active_q && !b_local && i_axi_bready;
+  assign o_ddr_axi_bready = !i_axi_rst && active_q && !b_local && i_axi_bready;
 
   always_ff @(posedge i_clk) begin
     if (i_axi_rst) begin

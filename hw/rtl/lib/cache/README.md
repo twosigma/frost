@@ -1545,7 +1545,7 @@ upper-sector PutM free to proceed. A queued DMA read of the upper sector
 can still block that PutM. If an older store evicts the dirty upper sector
 after the read queues, the twin waits for the PutM, the PutM waits for the
 read, and the read waits for the `GetMZero` to release both sectors. The
-`l2rev_1_queued_upper_read` test records this progress failure.
+`cbo_zero_queued_upper_read` test records this progress failure.
 
 The home otherwise handles a `GetMZero` like a `GetM` except on a miss.
 A `GetMZero` that allocates a fill starts it with its memory read done and

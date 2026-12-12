@@ -3371,6 +3371,10 @@ store case between AW and W observes the buffered W at the coherent
 bridge, since the mux can accept both channels together from the hart.
 `ddr_dma_reset_stopped` exercises those paths through `frost` with a
 reset pulse entirely inside a clock stop and checks the first resumed edges.
+It also stalls a DDR read until the decoder buffers the address, then
+holds ARREADY high across the clock stop. The external DDR request VALIDs
+and response READYs must drop before any clock edge and remain low on the
+first resumed edge. Restarted firmware must copy a fresh byte.
 
 ## Coverage
 

@@ -302,9 +302,9 @@ module axi_mux #(
     end
   end
 
+`ifndef SYNTHESIS
   wire [PortBits-1:0] dn_b_port = i_dn_bid[DownIdWidth-1-:PortBits];
   wire [PortBits-1:0] dn_r_port = i_dn_rid[DownIdWidth-1-:PortBits];
-`ifndef SYNTHESIS
 `ifndef FORMAL
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
