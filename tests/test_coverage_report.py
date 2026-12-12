@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import ci_parallel
 import coverage_report
 
 ROOT = coverage_report.REPO_ROOT
@@ -452,3 +453,27 @@ def test_missing_run_in_populated_job(tmp_path: Path, second: str | None) -> Non
         coverage_report.record_run(
             {"FROST_COVERAGE": "1", "FROST_COVERAGE_FILE": str(first)}
         )
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_parallel_coverage_uses_one_custom_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
+) -> None:
+    """A strict merge finds every worker beneath the requested coverage directory."""
+    monkeypatch.setattr(ci_parallel, "ROOT", tmp_path)
+    root = tmp_path / "custom"
+    for index in range(2):
+        env = {
+            "FROST_COVERAGE": "1",
+            "FROST_COVERAGE_DIR": "custom" if relative else str(root),
+        }
+        ci_parallel._worker_coverage(env, index)
+        path = Path(env["FROST_COVERAGE_DIR"]) / "run.dat"
+        coverage_report.record_run({**env, "FROST_COVERAGE_FILE": str(path)})
+        _write(path, _record("line", "m", "block", 1))
+    assert (root / "runs.txt").read_text().splitlines() == ["w0/run.dat", "w1/run.dat"]
+    output = tmp_path / "merged.dat"
+    assert len(coverage_report.merge([root], output, require_runs=True)) == 2
+    (root / "w1/run.dat").unlink()
+    with pytest.raises(ValueError, match="missing"):
+        coverage_report.merge([root], output, require_runs=True)

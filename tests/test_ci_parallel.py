@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1164,3 +1165,33 @@ def test_recorded_formal_run_needs_sby(
         == 1
     )
     assert "require sby" in capsys.readouterr().err
+
+
+def test_ddr_skips_must_match_the_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One passing DDR program cannot excuse a skip outside the exclusion list."""
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "ddr")
+    passed = {"nodeid": "test_program[hello_world]", "outcome": "passed"}
+    allowed = {"nodeid": "test_program[ecc_scrub_test]", "outcome": "skipped"}
+    other = {"nodeid": "test_program[coremark]", "outcome": "skipped"}
+    nodes = [passed["nodeid"], allowed["nodeid"]]
+    ci_parallel.check_completions("cocotb", nodes, [passed, allowed], None)
+    with pytest.raises(ValueError, match="unexpected Cocotb skips"):
+        ci_parallel.check_completions(
+            "cocotb", nodes + [other["nodeid"]], [passed, allowed, other], None
+        )
+
+
+@pytest.mark.parametrize("collected", [[], ["a", "b"], ["a", "a"]])
+def test_worker_rejects_a_different_collection(
+    tmp_path: Path, collected: list[str]
+) -> None:
+    """Workers reject missing, extra and duplicate items before claiming a task."""
+    (tmp_path / "nodes.json").write_text(json.dumps(["a"]))
+    plugin = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
+    session = SimpleNamespace(
+        testsfailed=0,
+        config=SimpleNamespace(option=SimpleNamespace(collectonly=False)),
+        items=[SimpleNamespace(nodeid=node) for node in collected],
+    )
+    with pytest.raises(pytest.UsageError, match="worker collection differs"):
+        plugin.pytest_runtestloop(session)

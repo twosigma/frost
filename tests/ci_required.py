@@ -78,6 +78,11 @@ class Passes:
     def __init__(self) -> None:
         """Start with no successful calls."""
         self.ids: list[str] = []
+        self.collected: list[str] = []
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        """Record the selected cases for suites run by file."""
+        self.collected = [item.nodeid for item in session.items]
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         """Track actual call passes, excluding expected failures."""
@@ -107,11 +112,13 @@ def main() -> int:
     status = pytest.main(["-v", *paths], plugins=[passes])
     if status:
         return int(status)
-    if group == "bridge":
-        if not passes.ids:
-            raise SystemExit("No bridge tests passed")
-    elif not paths or Counter(passes.ids) != Counter(paths):
-        raise SystemExit(f"Required {paths}, passed {passes.ids}")
+    required = passes.collected if group == "bridge" else paths
+    if (
+        not required
+        or len(set(required)) != len(required)
+        or Counter(passes.ids) != Counter(required)
+    ):
+        raise SystemExit(f"Required {required}, passed {passes.ids}")
     return 0
 
 

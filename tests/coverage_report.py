@@ -127,9 +127,7 @@ def record_run(env: Mapping[str, str]) -> None:
     if env.get("FROST_COVERAGE") != "1":
         return
     path = Path(env["FROST_COVERAGE_FILE"])
-    directory = REPO_ROOT / "tests/coverage"
-    if not path.is_relative_to(directory):
-        directory = path.parent
+    directory = Path(env.get("FROST_COVERAGE_ROOT") or path.parent)
     if path.exists():
         raise ValueError(f"Stale coverage before launch: {path}")
     # Workers have private subdirectories. One append to the shared manifest

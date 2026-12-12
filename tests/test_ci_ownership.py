@@ -16,6 +16,11 @@
 
 from collections import Counter
 import os
+from pathlib import Path
+import shlex
+import subprocess
+
+import pytest
 
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
@@ -178,3 +183,24 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
+
+
+@pytest.mark.parametrize(
+    "outcome", ["pass", "fail", "skipped", "cancelled", "todo", "empty"]
+)
+def test_node_summary_requires_all_passes(tmp_path: Path, outcome: str) -> None:
+    """Run the CI shell check against a successful process with partial TAP output."""
+    steps = workflow_jobs()["test-required"]["steps"]
+    command = next(s["run"] for s in steps if "npm test" in s.get("run", ""))
+    script = shlex.split(command)[-1].replace("/tmp/node-tests.log", "node-tests.log")
+    (tmp_path / "tools/vscode-frost").mkdir(parents=True)
+    summary = [f"# pass {int(outcome != 'empty')}"]
+    for key in ("fail", "skipped", "cancelled", "todo"):
+        summary.append(f"# {key} {int(outcome == key)}")
+    stub = 'npm() { if [ "$1" = test ]; then echo "$TAP"; fi; }\n'
+    status = subprocess.run(
+        ["bash", "-ec", stub + script],
+        cwd=tmp_path,
+        env={**os.environ, "TAP": "\n".join(summary)},
+    ).returncode
+    assert (status == 0) == (outcome == "pass")

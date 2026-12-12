@@ -303,7 +303,7 @@ jobs:
           path: /tmp/frost-dev.tar.zst
           if-no-files-found: error
           compression-level: 0
-          retention-days: ${{ (github.event_name == 'push' || (inputs.campaign == 'complete' && !inputs.toggle_coverage)) && 14 || 1 }}
+          retention-days: ${{ inputs.campaign == 'complete' && !inputs.toggle_coverage && 14 || 1 }}
 
   build-sim-models:
     name: Build simulator (${{ matrix.artifact }})
@@ -2314,7 +2314,7 @@ jobs:
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py formal --workers "$FORMAL_WORKERS" \
-            --memory-records formal-memory-records.jsonl -- \
+            --report-json formal-queue.json --memory-records formal-memory-records.jsonl -- \
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
@@ -2330,9 +2330,19 @@ jobs:
       - name: Summarize proved and reused tasks
         id: proof-summary
         if: always()
+        env:
+          CHECK_QUEUE: ${{ job.status == 'success' && steps.plan.outputs.need_image != 'false' }}
         run: |
-          if test -s formal-memory-records.jsonl; then
-            echo 'fresh=true' >> "$GITHUB_OUTPUT"
+          if [ "$CHECK_QUEUE" = true ]; then
+            python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          tasks = json.loads(Path("formal-queue.json").read_text())["tasks"]
+          if not tasks or any(task["outcome"] not in ("passed", "skipped") for task in tasks):
+              raise SystemExit("Missing or unsuccessful formal queue results")
+          fresh = any(task["outcome"] == "passed" for task in tasks)
+          print("fresh=" + str(fresh).lower())
+          PY
           fi
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \
             --title "Formal tasks ($SHARD)" >> "$GITHUB_STEP_SUMMARY"
@@ -2450,6 +2460,7 @@ jobs:
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       FROST_RVV_TESTS_RTL: "1"
+      FROST_VERILATOR_THREADS: "1"
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Fetch vector image headers
@@ -2486,6 +2497,9 @@ jobs:
             npm ci --cache /tmp/npm-cache
             npm test | tee /tmp/node-tests.log
             grep -Eq "^# pass [1-9][0-9]*$" /tmp/node-tests.log
+            for outcome in fail skipped cancelled todo; do
+              grep -Fxq "# $outcome 0" /tmp/node-tests.log
+            done
           '
 
   # Compare live unseeded cocotb runs of BRAM and DDR hello_world and BRAM

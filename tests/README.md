@@ -3216,9 +3216,10 @@ only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
 360-minute cap. Larger groups split into separate shards; the depth-20
 store-buffer task runs alone. Single-task jobs follow the same cap.
-Every formal job passes `--memory-records` so each task that
-passes appends its sampled peak memory to a JSON-lines file, uploaded as the
-`formal-memory-<job index>` artifact;
+Each formal queue passes `--memory-records` so a freshly proved task
+appends its sampled peak memory to a JSON-lines file. The queue report
+determines whether the job must upload a `formal-memory-<job index>`
+artifact. A job that reuses every proof needs no upload.
 `tests/import_formal_memory.py --run <run id>` merges those peaks (exact peaks,
 else the container's memory bound, with a 10% margin; plain samples only with
 `--accept-sampled`; no record of a container in which tasks ever overlapped, because a
@@ -3401,9 +3402,12 @@ cover points.
 
 The runners above and TestRIG all take the switches. Each run writes a file
 named after its test to `tests/coverage/`, or to `FROST_COVERAGE_DIR`, and
-the files collect there until you delete them: the clean step of the
-`cocotb` and `pytest` shortcuts leaves them. `coverage_report.py` merges
-them into a report:
+the files collect there until you delete them. The `cocotb` and `pytest`
+shortcuts preserve them during cleanup. Parallel workers write into
+`w0/`, `w1/` and so on and share a single `runs.txt` in the selected
+directory. Pass that directory to `coverage_report.py merge` with
+`--require-runs` to check every launch. Use `coverage_report.py report`
+to summarize the files.
 
 ```bash
 FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1 ./scripts/frost.py cocotb load_queue
@@ -3575,8 +3579,9 @@ RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
 and riscv-tests including its environment. It checks the release/debug
 rebuild, image bytes and bounds, references and source inventories. The
 Linux producer runs the `kernel` group on the actual Debian kernel. Each
-named pytest ID needs an executed pass. The `bridge` job runs the Linux
-serial tests and the extension's Node tests and checks both pass counts.
+named pytest ID needs an executed pass. The `bridge` job requires every
+collected Linux serial test to pass. It also requires a nonempty Node
+suite with zero failures, skips, cancellations or TODOs.
 
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,

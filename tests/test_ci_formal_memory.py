@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import threading
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ import pytest
 
 import ci_formal
 import ci_formal_memory
+from ci_matrix import workflow_jobs
 import ci_parallel
 import ci_parallel_worker
 import import_formal_memory
@@ -338,6 +341,8 @@ def test_formal_single_worker_recording_keeps_collection_order(
             "1",
             "--memory-records",
             str(records),
+            "--report-json",
+            str(tmp_path / "formal-queue.json"),
             "--",
             "pytest",
             str(suite),
@@ -346,6 +351,8 @@ def test_formal_single_worker_recording_keeps_collection_order(
     assert rc == 0
     got = [r["task"] for r in ci_formal_memory.load_records(records)]
     assert got == collected
+    report = json.loads((tmp_path / "formal-queue.json").read_text())
+    assert [r["nodeid"] for r in report["tasks"] if r["outcome"] == "passed"] == got
 
 
 def test_import_never_lowers_unless_asked(tmp_path: Path) -> None:
@@ -466,3 +473,48 @@ def test_formal_memory_budget_is_defined_once() -> None:
     )
     source = Path(ci_parallel.__file__).read_text()
     assert "12_000_000_000" not in source
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected"),
+    [(["passed", "skipped"], "true"), (["skipped"], "false"), ([], None)],
+)
+def test_formal_upload_uses_queue_outcomes(
+    tmp_path: Path, outcomes: list[str], expected: str | None
+) -> None:
+    """A missing memory file cannot suppress an upload after a fresh pass."""
+    steps = workflow_jobs()["test-formal"]["steps"]
+    summary = next(s for s in steps if s.get("id") == "proof-summary")
+    upload = next(
+        s["with"]
+        for s in steps
+        if s.get("with", {}).get("path") == "formal-memory-records.jsonl"
+    )
+    assert (
+        "steps.proof-summary.outputs.fresh == 'true' && 'error'"
+        in upload["if-no-files-found"]
+    )
+    (tmp_path / "formal-queue.json").write_text(
+        json.dumps({"tasks": [{"outcome": outcome} for outcome in outcomes]})
+    )
+    output = tmp_path / "output"
+    command = summary["run"].replace(
+        "tests/ci_reuse.py", str(Path(__file__).with_name("ci_reuse.py").resolve())
+    )
+    status = subprocess.run(
+        ["bash", "-ec", command],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHECK_QUEUE": "true",
+            "SHARD": "example",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+        },
+    ).returncode
+    if expected is None:
+        assert status != 0
+    else:
+        assert status == 0
+        assert output.read_text().strip() == f"fresh={expected}"

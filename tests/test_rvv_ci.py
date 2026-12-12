@@ -536,7 +536,7 @@ def test_campaign_report_image_lifetime() -> None:
     )
     days = shards["retention-days"]
     assert days >= 14
-    condition = "(github.event_name == 'push' || (inputs.campaign == 'complete' && !inputs.toggle_coverage))"
+    condition = "inputs.campaign == 'complete' && !inputs.toggle_coverage"
     assert image["retention-days"] == "${{ " + f"{condition} && {days} || 1" + " }}"
     (download,) = (
         s["with"]
