@@ -7590,6 +7590,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
 }
 
+TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
+    TEST_REGISTRY["platform_dma_reset_async"],
+    python_test_module="cocotb_tests.integration.test_memory_cdc_late_alias_core_reset",
+    description="Cold DDR alias reads with and without CPU reset (queued AR stall expected)",
+    extra_env=(("FROST_CPU_PERIOD_PS", "1300"),),
+    include_in_pytest=False,
+)
+
 TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(
     TEST_REGISTRY["vec_crypto_irq_test_v256"],
     description="WFI-gated younger ECALLs during all SHA forms at both element widths",
