@@ -190,14 +190,14 @@ Its body is empty in synthesis and formal builds.
 
 | Target | Coverage |
 | --- | --- |
-| `axi_coherent_bridge`, `axi_coherent_bridge_64`, `axi_coherent_bridge_32` | Random bursts of every type and size against a byte reference at 256, 64 and 32 bits, error bursts, ingress errors, out-of-order line responses with stalls, exhausted ids and tables, read starvation under writes, and reset with bursts in flight |
+| `axi_coherent_bridge`, `axi_coherent_bridge_64`, `axi_coherent_bridge_32` | Random bursts of every type and size against a byte reference at 256, 64 and 32 bits, exact ordered line segments, separate malformed-strobe cases, error bursts, ingress errors, out-of-order line responses with stalls, exhausted ids and tables, read starvation under writes, and reset with bursts in flight |
 | `coherent_axi_ingress`, `coherent_axi_ingress_64`, `coherent_axi_ingress_8` | The bridge connected to the ingress (four entries; eight, with soc_top's eight line IDs and bursts per direction, in `_8`), delayed coherent channels, full credits, B after every line release, and shared reset at each coherent stage |
 | `axi_cdc` | All channel fields, independent backpressure, full FIFOs, wraparound, reset cancellation, equal periods with phase offset and unequal periods in both directions |
-| `axi_mux` | Three masters sharing id values against a reordering slave, late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner |
+| `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner |
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure and synchronous reset cancellation across all five channels |
 | `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR/reset cancellation |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |
-| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, response stalls and reset abandonment on each channel |
+| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls and reset abandonment on each channel |
 | `axi_checker` | Cold-start wait-history suppression before reset and legal held-VALID stalls across all five channels |
 
 Unbounded formal safety tasks check the bridge (`axi_coherent_bridge`: AXI4 slave

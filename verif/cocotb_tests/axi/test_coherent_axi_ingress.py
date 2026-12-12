@@ -89,7 +89,7 @@ async def reset_cancels_each_coherent_stage(dut: Any) -> None:
             raise AssertionError(f"requests did not reach {stage}")
         await FallingEdge(dut.i_clk)
         dut.i_rst.value = 1
-        b.master._task.cancel()
+        b.cancel_master()
         for _ in range(3):
             await RisingEdge(dut.i_clk)
         await FallingEdge(dut.i_clk)

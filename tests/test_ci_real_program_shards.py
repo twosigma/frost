@@ -969,6 +969,29 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
 
+def test_store_buffer_unit_configurations() -> None:
+    """Keep the standalone, wrapper and device-read checks in the unit shards."""
+    for name in ("store_wbuf", "tomasulo_wrapper_wbuf", "cpu_top_writethrough"):
+        assert name in UNIT_TESTS
+        assert "--assert" in TEST_REGISTRY[name].verilator_extra_args
+    wrapper = TEST_REGISTRY["tomasulo_wrapper_wbuf"]
+    assert wrapper.hdl_toplevel_module == "tomasulo_wrapper"
+    assert {
+        "-GSTORE_WBUF=1",
+        "-GCACHE_NORMAL_MEMORY=1",
+        "-GCMO_HOME=1",
+        "-GMEM_RESPONSE_ERRORS=1",
+        "-GL0_CACHE_DEPTH=512",
+        "-GL0_STORE_DEFER=1",
+        "-GLQ_PROBE_LAUNCH=1",
+    } <= set(wrapper.verilator_extra_args)
+    cpu = TEST_REGISTRY["cpu_top_writethrough"]
+    assert "-GCACHE_NORMAL_MEMORY=1" in cpu.verilator_extra_args
+    assert "cocotb_tests.integration.test_cpu_top_writethrough" in (
+        cpu.python_test_module.split(",")
+    )
+
+
 def test_vector_fp_coverage_allowances_and_assertions() -> None:
     """Keep measured coverage costs and executable RTL assertions in the CI plan."""
     cases = {

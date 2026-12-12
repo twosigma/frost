@@ -15,7 +15,6 @@
 """Check the reset edge between the SoC's DMA bridge and the CPU's ingress."""
 
 import os
-import random
 from typing import Any
 
 import cocotb
@@ -23,7 +22,7 @@ from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
-from cocotb_tests.axi.axi_models import AxiSlaveMemory
+from cocotb_tests.axi.axi_models import AxiSlaveMemory, bus_rng
 from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
 from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_lui, enc_s
@@ -116,7 +115,8 @@ async def _start_dma(
         "o_ddr_axi_",
         len(dut.o_ddr_axi_wstrb),
         memory,
-        random.Random(21),
+        bus_rng(21),
+        unique_ids=True,
         reset=platform.soc.soc_axi_rst if reset_ddr else None,
     )
     for _ in range(4):

@@ -4096,8 +4096,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
-        description="Post-commit write buffer: merging, drain contract, forwarding and "
-        "per-byte order against a byte model",
+        description="Post-commit write buffer merging, overlapping and delayed drains, "
+        "SQ cursor priority, forwarding and per-byte order against a byte model",
+        verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
@@ -6577,8 +6578,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_writethrough"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Normal read caching, narrow write-through stores, fences, reset and precise atomic errors",
+        description="Normal read caching, narrow write-through stores, device reads behind "
+        "buffered stores, fences, reset and precise atomic errors",
         verilator_extra_args=(
+            "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
@@ -6799,8 +6802,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_axi_master",
         verilator_extra_args=("--assert",),
         description=(
-            "Unified CPU AXI master: narrow sizes and attributes, independent channel "
-            "backpressure, response errors, ID ownership, and reset draining"
+            "Unified CPU AXI master with per-request packet matching, independent "
+            "backpressure, response errors, ID ownership and reset draining"
         ),
     ),
     "cpu_uncached_adapter": CocotbRunConfig(
@@ -6815,9 +6818,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_line_port_axi_bridge",
         hdl_toplevel_module="line_port_axi_bridge",
         description=(
-            "AXI transfers remain valid across CPU reset and clear on AXI reset; "
-            "requests preserve allocation hints and wait for responses owed "
-            "from before a CPU reset"
+            "Line-to-AXI transfers preserve control and bytes across CPU reset, "
+            "drain stale responses before admission, clear on AXI reset and "
+            "handle consecutive DDR replies"
         ),
         verilator_extra_args=("-GLINE_BYTES=64",),
     ),
@@ -6861,7 +6864,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="axi_coherent_bridge",
             description=(
                 f"AXI4 bursts of every type, size and alignment become coherent line "
-                f"requests{note}; allocation hints, errors, ordering, backpressure and reset"
+                f"requests{note} with exact segment order, active bytes, allocation hints, errors and reset"
             ),
             verilator_extra_args=args,
         )
@@ -6878,7 +6881,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.axi.test_coherent_axi_ingress"
             ),
             hdl_toplevel_module="coherent_axi_test_harness",
-            description="AXI bursts through four coherent credits, completion delay, and reset",
+            description="Ordered AXI segments through coherent credits, delayed replies, release before B and reset",
             verilator_extra_args=("--assert", *args),
         )
         for suffix, args in (
@@ -6899,7 +6902,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "axil_reg_bridge": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axil_reg_bridge",
         hdl_toplevel_module="axil_reg_bridge",
-        description="AXI4-Lite independent channels, register mapping, stalls and reset",
+        description="AXI4-Lite register mapping, channel skew, response continuity through stalls and reset",
     ),
     "axi_register_slice": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axi_register_slice",
@@ -6920,8 +6923,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_axi_mux",
         hdl_toplevel_module="axi_mux_test_harness",
         description=(
-            "Three AXI4 masters through the mux: W follows the AW grants, B and R "
-            "return by port, and a reset edge discards simultaneous AW, W and AR offers"
+            "Three AXI4 masters through the mux with exact AW/AR and W routing, "
+            "byte maps, interleaved reads, response prerequisites and reset cancellation"
         ),
     ),
     "x3_ddr_init": CocotbRunConfig(
@@ -7397,6 +7400,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tomasulo_wrapper",
         description="Precise variable-latency uncached store and SC retirement and faults",
         verilator_extra_args=("-GMEM_RESPONSE_ERRORS=1",),
+    ),
+    "tomasulo_wrapper_wbuf": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Buffered store forwarding, partial load conflicts and drain ordering "
+        "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GCMO_HOME=1",
+            "-GMEM_RESPONSE_ERRORS=1",
+            "-GSTORE_WBUF=1",
+            "-GL0_CACHE_DEPTH=512",
+            "-GL0_STORE_DEFER=1",
+            "-GLQ_PROBE_LAUNCH=1",
+        ),
     ),
     "tomasulo_wrapper_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
@@ -8186,7 +8205,6 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "cpu_top_custom_map",
         "cpu_top_early_jal_ras_flush",
         "cpu_top_strict_map",
-        "cpu_top_writethrough",
         "cpu_top_writethrough_custom_map",
         "directed_traps",
         "platform_dma_reset",

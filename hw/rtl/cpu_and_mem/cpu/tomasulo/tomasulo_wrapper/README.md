@@ -604,6 +604,14 @@ top-level and cache counter blocks. See the
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
+- `tomasulo_wrapper_wbuf` holds the acknowledgement of a cached store after
+  its SQ entry frees, with the external cache reporting no pending stores.
+  A word load forwards, while a doubleword load must discard a stale probe
+  response and retry. The bench checks FENCE and FENCE.I, LR, AMOADD, SC,
+  Zicbom requests and MMIO writes through release. A cached CBO.ZERO
+  can enter the buffer early but must drain alone. At the CPU boundary
+  `cpu_top_writethrough` checks a device load that parks in the router
+  while the buffer drains and then pops the device exactly once.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,
   and the SC and CDB-copy assertions above, with translation off. Its
