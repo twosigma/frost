@@ -16,6 +16,7 @@
 
 from typing import Any
 
+import cocotb
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 
@@ -26,6 +27,51 @@ class AxilMaster:
         """Bind the DUT clock and AXI4-Lite signal prefix."""
         self.dut = dut
         self.prefix = prefix
+        cocotb.start_soon(self._monitor())
+
+    async def _monitor(self) -> None:
+        """Check every offer, including idle cycles between driver calls."""
+        aw = w = ar = False
+        held_b: int | None = None
+        held_r: tuple[int, int] | None = None
+
+        def sample(name: str) -> int:
+            return int(self.signal(name).value)
+
+        while True:
+            await RisingEdge(self.dut.i_clk)
+            if int(self.dut.i_rst.value):
+                aw = w = ar = False
+                held_b = held_r = None
+                continue
+            b = sample("bresp") if sample("bvalid") else None
+            r = (sample("rresp"), sample("rdata")) if sample("rvalid") else None
+            if held_b is not None:
+                assert b == held_b, "B withdrawn or changed under backpressure"
+            if held_r is not None:
+                assert r == held_r, "R withdrawn or changed under backpressure"
+            held_b = held_r = None
+            if b is not None:
+                assert aw and w, "B without a prior AW/W pair"
+                if sample("bready"):
+                    aw = w = False
+                else:
+                    held_b = b
+            if r is not None:
+                assert ar, "R without a prior AR"
+                if sample("rready"):
+                    ar = False
+                else:
+                    held_r = r
+            if sample("awvalid") and sample("awready"):
+                assert not aw
+                aw = True
+            if sample("wvalid") and sample("wready"):
+                assert not w
+                w = True
+            if sample("arvalid") and sample("arready"):
+                assert not ar
+                ar = True
 
     def signal(self, name: str) -> Any:
         """Return a signal with the slave port direction."""
@@ -125,9 +171,9 @@ class AxilMaster:
                 assert ar_done
                 assert int(self.signal("rresp").value) == 0
                 data = int(self.signal("rdata").value)
-                if result is None:
-                    result = data
-                assert result == data
+                if result is not None:
+                    assert result == data
+                result = data
                 response_seen += 1
             await RisingEdge(self.dut.i_clk)
             await Timer(1, unit="ps")
