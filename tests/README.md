@@ -335,6 +335,22 @@ G/C/U, full identities, streaming hints and reset at response presentation. The
 independent home peers. They hold four results behind C, reorder line replies,
 and check AXI burst order, byte masks, allocation hints, errors and reset on both bus widths.
 
+Two explicit cocotb targets check DDR alias reads overlapping BRAM instruction
+fetches on a common clock. `clusterfab_alias_two_fetch_progress` drives
+`frost_cluster_memory` and checks the data for a cold read with one fetch
+and a warm read with two fetches. `clusterfab_alias_redirect` runs a hart
+on `platform_top`. With 14 or 16 dependent adds before a taken branch,
+the DDR fill issues before the second fetch. Both fetch lines, the fill,
+the load and the UART byte must match the programmed images.
+
+The cold two-fetch bench case and the redirects with 2, 4, 6, 8, 10 or 12
+adds expect `AliasFetchNoProgress`. The alias owns the local port, the
+first fetch occupies its waiting slot and the second holds AXI AR ahead
+of the fill needed by the alias. After 4,096 cycles the test requires
+that state to have persisted for at least the last 256 cycles with no
+fill issued. A different timeout, wrong data or unexpected completion
+fails the test. Run either target by name with `./scripts/frost.py cocotb`.
+
 `coherence_home_array` and its BRAM and packed-tag variants check concurrent
 tag decisions, explicit row reads and masked updates, including the banked
 UltraRAM form, and verify that `o_resp_spec` holds through stage

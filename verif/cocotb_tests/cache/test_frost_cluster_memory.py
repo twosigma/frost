@@ -186,6 +186,11 @@ class ClusterMemoryBench:
                 break
         assert int(self.tier.home.array_init_done.value)
 
+    def queue_read(self, arid: int, araddr: int) -> None:
+        """Schedule the reply to an accepted read in flat memory."""
+        data = self.memory.get(araddr, self.initial_line(araddr))
+        self._r_queue.append((self.cycle + self.axi_read_delay, arid, data))
+
     async def tick(self, count: int = 1) -> None:
         """Advance clocks while answering AXI4, probes, and queued completions."""
         for _ in range(count):
@@ -229,8 +234,7 @@ class ClusterMemoryBench:
                 araddr = self.get("o_axi_araddr")
                 assert self.get("o_axi_arlen") == 0
                 self.axi_reads.append((self.cycle, araddr))
-                data = self.memory.get(araddr, self.initial_line(araddr))
-                self._r_queue.append((self.cycle + self.axi_read_delay, arid, data))
+                self.queue_read(arid, araddr)
 
             if self.get("o_axi_awvalid") and self.get("i_axi_awready"):
                 assert self.get("o_axi_awlen") == 0
