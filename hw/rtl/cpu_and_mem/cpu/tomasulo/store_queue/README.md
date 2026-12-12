@@ -90,13 +90,11 @@ Addresses arrive from the early-address pipeline or from MEM_RS issue, and
 data from MEM_RS issue, matched to entries by ROB tag. Each early-address slot
 supplies two identical address copies, one for the lower half of the queue
 (`i_early_addr_update*.address`) and one for the upper half
-(`i_early_addr_hi*`). The queue groups address writes into four banks indexed
-by `{half, parity}` (four entries per bank). Dual-store dispatch bundles
-allocate consecutive tail entries on opposite parities, so fresh slot-1 and
-slot-2 early updates never share a bank. Within a bank, MEM_RS issue takes
-priority over early slot 1, which takes priority over early slot 2; a losing
-opportunistic early update is skipped and the entry receives its address at
-MEM_RS issue. With translation on,
+(`i_early_addr_hi*`). Each unresolved entry selects its own address source.
+A MEM_RS issue and both early slots can update three different entries on the
+same edge, regardless of their ring positions. When sources target the same
+entry, MEM_RS issue wins, followed by early slot 1 and early slot 2. Only a
+valid packet from the selected source makes the address visible. With translation on,
 an early address is captured only together with a successful translation.
 
 A payload can be written before its valid bit is set when a pre-kill DMMU

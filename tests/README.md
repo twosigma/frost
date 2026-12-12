@@ -2991,7 +2991,7 @@ They also cover two declarations that native `read_verilog` misreads: an
 array of a packed struct type loses its dimension (`tomasulo_wrapper`'s
 vector-config records), and a parameterized primitive's output connected to
 an element of an unpacked array is dropped (`coherence_read_select`'s choice
-arrays and `store_queue`'s bank write addresses with Xilinx primitives).
+arrays and `store_queue`'s per-entry write addresses with Xilinx primitives).
 Each restored spelling must fail; each corrected spelling must pass.
 FMA and JALR use the actual modules; the 16-bit test isolates both pending
 executor expressions in a small cut. The local receipt also checks the full

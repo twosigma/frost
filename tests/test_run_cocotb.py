@@ -4090,7 +4090,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, forwarding, committed writes, recovery, "
+        description="Store-queue allocation, concurrent address updates, forwarding, committed writes, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
     "store_wbuf": CocotbRunConfig(
