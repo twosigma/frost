@@ -370,11 +370,13 @@ input pipeline before requests resume. Hardware uses the per-set sweep with
 `SIM_FAST_MAINT=0`.
 
 The L1D has I, S and M states. Reads use S or M. Four ordered committed
-store records own 32-byte sectors after SQ acknowledgement. Each accepted
-scalar store receives one acknowledgement. A store combines only with the
-newest unsealed record of the same sector. Byte masks select the most recent
-value of each written byte. A record holds at most 32 contributors and seals
-at that limit or when selected as the head for installation. A simultaneous
+store records hold the accepted writes to 32-byte sectors. The L1D
+acknowledges each accepted plain write. With the write buffer enabled, the
+SQ gets a separate acknowledgement from the buffer and the L1D receives
+buffer drains. A write combines only with the newest unsealed record for
+the same sector. Byte masks select the most recent value of each byte.
+A record holds at most 32 contributors and seals at that limit or when
+selected as the head for installation. A simultaneous
 contributor is included before sealing. A, B, A stores occupy separate records.
 The buffer decodes the next free record and the youngest matching record
 from the address and pointers before the write strobe selects the record. A zero write always allocates and aligns its
@@ -418,11 +420,14 @@ Four sector holds block local loads until their records install. Atomic
 ownership uses the first hold while the ordinary store records are empty.
 The first hold captures store and atomic addresses on their ownership edges
 and restores the stored sector address when atomic ownership releases.
-SQ launch readiness reserves a record for the next cycle's registered write,
-including an arriving write and a simultaneous maintenance request. A
-simultaneous pop supplies no speculative credit. Every scalar launch
-invalidates its dword in the LQ's L0 cache. Fences and publication drains
-wait for all store records to install. A resident Modified atomic needs
+The L1D's readiness reserves room for the next cycle's registered write,
+accounting for an arriving write and a simultaneous maintenance request.
+A simultaneous pop supplies no speculative credit. With the post-commit
+write buffer, this readiness controls buffer drains and the SQ uses the
+buffer's own credit. The LQ gets its L0 invalidation at drain launch for a
+buffered cached write, or at the SQ's launch for a direct cached write.
+Fences and publication drains wait for buffered writes and L1D record
+installation. A resident Modified atomic needs
 endpoint 0 and its own sector free; home SC and AMO acquisitions and
 maintenance wait for every request endpoint to release. LR uses the
 committed-store drain and its endpoint and sector checks.
@@ -686,10 +691,12 @@ The recheck reads a registered comparison, and any offered probe excludes the
 hint. A store that arrives on the acquisition edge or the edge before it is
 not compared. It waits for the endpoint like any store that arrives while the
 endpoint is live.
-Nonzero endpoints receive GetS payloads with zero write masks for demand loads
-and speculative hints, and GetM or GetMZero with the store record's byte mask
-when lent to a look-ahead store. Demand size and offset follow the selected
-load. Endpoint zero carries head store, LR, AMO and SC acquisitions.
+Nonzero endpoints receive GetS payloads with zero write masks for demand
+loads and speculative hints. A borrowed endpoint receives GetM or GetMZero
+with the store record's byte mask, for a look-ahead store or an eligible
+head store. Demand size and offset follow the selected load. Endpoint zero
+serves head store, LR, AMO and SC acquisitions, and loads when it is the
+only endpoint.
 Only the speculative endpoint pool uses the conditional hint acceptance
 guard. Endpoint zero and the demand-only endpoints use demand admission.
 The hint and selected lookup have separate comparisons against live ownership.
@@ -805,8 +812,9 @@ in cycles without one; a hit only advances a confirmed stream, and one that
 finds both entries full is dropped.
 There are no E grants, silent upgrades or sharer hints.
 The L1D has eight read slots and `L1D_NUM_MSHR` request endpoints.
-The home has `L2_NUM_MSHR` fills, 1 to 16, and `L2_NUM_WB` victim write
-slots. `L2_NUM_WAITERS` has no effect on the CPU hierarchy; `L2_PREFETCH`,
+The home has `L2_NUM_MSHR` fills and `L2_NUM_WB` victim write slots.
+The CPU permits 1 to 16 fills with one or two L1D endpoints, and 2 to 16
+with three or more. `L2_NUM_WAITERS` has no effect on the CPU hierarchy; `L2_PREFETCH`,
 `L2_PREFETCH_DISTANCE` and `L2_PREFETCH_INFLIGHT` configure the home's
 prefetcher (see The home's prefetcher).
 
@@ -820,10 +828,11 @@ context pass through one observation stage before the event serializer. A
 captured identity is independent of later slot reuse; slot history is updated
 at capture, and reset clears both captured and owed events. The stage delays
 the whole event stream together, including hit-under-miss classification.
-The first store in a record counts at its first
-permission lookup; each additional scalar that combines counts as an access
-and a buffer hit on acceptance, even before permission arrives. A combined
-store and a tag lookup can contribute two accesses in one cycle. Cached SC
+The first write in a record counts at its first permission lookup. Each
+additional write combined by the L1D counts as an access and a buffer hit
+on acceptance, even before permission arrives. With the post-commit
+write buffer, the L1D sees drain writes. Stores that merge into a single
+drain contribute one write to this accounting. Cached SC
 counts its first definitive classification: a Modified hit, including a failed
 reservation, is a hit; a home acquisition is a permission miss. A first store
 to S requires permission and counts as a miss. AMOs on Modified sectors count
@@ -1491,21 +1500,23 @@ external memory response latency.
 
 ### Line-scope cbo.zero
 
-`cbo.zero` zeroes a naturally aligned 64-byte block: two L1D sectors, one
-64-byte L2 line or two 32-byte ones. A cached block is one operation from the
-store queue to the home: one store-queue write, one pair of store records, one
-home request and one grant for both sectors, and a home miss installs the line
-as dirty zeros without reading memory. An uncached (BRAM) block keeps the eight
-8-byte beats of the data bus.
+`cbo.zero` zeroes a naturally aligned 64-byte block covering two L1D
+sectors. A cached block sends one write to the L1D, which allocates two
+sector records. With a 64-byte home line, an eligible pair acquires both
+sectors with a single `GetMZero`. When the pair cannot acquire together,
+its records use ordinary acquisitions as needed. With 32-byte home lines
+each sector can acquire its own line with `GetMZero`. A `GetMZero` home
+miss installs dirty zeros without a memory read. An uncached BRAM block
+uses eight 8-byte beats.
 
-**Store queue.** A cached zero entry launches one write: the block base, every
-strobe of its dword set, zero data and `zero` set. The L1D's done for that
-write completes the entry, and its slot in the in-order completion FIFO is the
-entry's only one. The launch invalidates all eight L0 dwords of the block (a
-tag-blind block invalidation), suppresses a same-cycle L0 hit in the block and
-the L0 fill of an in-flight load of it, and clears an LR reservation on either
-sector. Younger loads in the block wait for the entry to free, as for the
-eight-beat drain.
+**Store queue.** The cached zero uses one SQ completion slot. With the
+write buffer enabled, the SQ is acknowledged on absorption and the buffer
+owns the block until the L1D acknowledges the twin allocation. Without
+the buffer, the SQ receives that L1D acknowledgement directly. Launching
+the write to the L1D invalidates all eight L0 dwords by block index,
+suppresses same-cycle hits and in-flight fills of the block, and clears
+an LR reservation on either sector. The pending entry matches younger
+loads of the whole block without forwarding.
 
 **Store records.** The zero write allocates the lower sector's record, with
 every byte zero and masked, sealed, and marked zero. On the next cycle with a
@@ -1630,10 +1641,11 @@ on its own. A pair that is not complete when the lower record's lookup
 classifies it acquires with `GetM` and fills like any other record.
 
 **Gather window.** Idle selects and seals the head as soon as it is ready,
-so without a hold a record would hold one write when it acquires. The SQ
-marks each cached write with `i_write_more` when another unsent store (not SC,
-cbo.zero or Zicbom) waits behind it. The L1D keeps a gather window open from
-such a write until the next write, or for three cycles without one, and a
+so without a hold a record would hold one write when it acquires. A plain
+buffer drain sets `i_write_more` when it leaves another dword in the entry
+or a following plain entry is waiting. On the direct path the SQ sets the
+hint when another unsent plain store waits behind it. The L1D keeps a gather
+window open from such a write until the next write, or for three cycles without one, and a
 pair window for twelve cycles after any write. While the gather window is
 open, Idle does not select a head that is the only record, unsealed, not a
 zero record and not a full upper sector; while the pair window is open, it
@@ -1650,10 +1662,12 @@ wait can hold with four while the pair window stays open for the combining
 credit below to serve the remaining writes of the upper sector.
 
 **Combining credit.** Two blocks fill all four records, so the second
-block's upper record could otherwise take only its first write. The SQ
-registers `i_next_same` every cycle: its next write is a committed cached plain
-store to the 32-byte sector of its last write, also a cached plain store. Under
-that claim the store buffer grants credit at four records when the youngest
+block's upper record could otherwise take only its first write. On the
+buffered path `i_next_same` remains set between drains when the last drain
+left another dword in that entry. On the direct path the SQ registers
+whether its next committed cached plain store matches the last plain
+cached write's sector. Under that claim the store buffer grants credit
+at four records when the youngest
 record is unsealed, not full, below 30 contributors and not a zero record,
 and at three records for a write that brings the claim with it. Nothing
 seals the youngest of four records before that write: Idle and continuation
@@ -2109,17 +2123,19 @@ With several L1 lines in one, the L2 works as follows:
   request at a time, so all L2 traffic waits behind it for that fill.
 - An eviction writes the whole line, with every strobe set, in one transfer.
 
-The profiling counters measure both write costs
-([counters 130–133](../../cpu_and_mem/cpu/cpu_ooo/perf/README.md)).
-`frost_cache` exports them as a second event bundle, and the hierarchy
-carries the L2's to the counters. A write fill is a write miss that takes a
-miss slot to fetch its line: it counts when it allocates, and the slots that
-write fills hold are summed each cycle. A write that merges into such a slot
-does not count. A write that finds its line's slot fetching for a read, or
-holding a read waiter, counts once when it starts to wait, and every cycle
-until its next decision counts while the decision stage holds it, so a wait
-adds the cycles from its first decision to the one that completes it. Like
-every cache event, they leave out `fence.i` writebacks.
+The component hierarchy exports write-fill and write-wait events from
+`frost_cache`. A write fill counts on allocation of a slot to fetch the
+line for a write miss, and occupied write fills are summed per cycle.
+A write that finds its line's slot fetching for a read or holding a read
+waiter counts when it starts waiting. The wait-cycle count continues while
+the decision stage holds it, up to the decision that completes it. These
+events count ordinary writes and omit maintenance.
+
+The CPU gets its L2 events from `coherence_home`. In the
+[profiling bank](../../cpu_and_mem/cpu/cpu_ooo/perf/README.md), counters
+130 and 131 count DMA-write fill allocations and occupancy respectively.
+The home leaves the write-wait fields at zero, so counters 132 and 133 read
+zero.
 
 Reset clears the L2's 8,192 sets, one set per cycle on hardware.
 
@@ -2290,7 +2306,7 @@ to answer.
 | `coherence_full_line*` | Full-line stores on the hart-and-home cluster with one and three L1D endpoints, 64- and 32-byte home lines and a two-set L1D: stores at the SQ cadence and back to back fill blocks without memory reads; the same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA reads and writes of the block at every delay, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at four records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
 | `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster (default, two-set L1D, eight endpoints, link stages, L1D stream prefetch): seeded programs of memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores, under the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets; every load checks its program-order value and every byte is checked at the end |
 | `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, including upgrades and explicit-touch insertions |
-| `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the store-queue hints, claims at three and four records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window and DMA requests that waited for a pair's window |
+| `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the write-gathering hints, claims at three and four records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window and a DMA request accepted for a pending pair's block. It separately requires a probe within 64 cycles of a data twin's installation for the probed block. |
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |
 | `coherence_home*` | Home service and ownership, with each accepted memory line read producing exactly one demand or prefetch refill pulse, including a held read accepted after fatal stop |
 | `frost_cache_concurrency*` | Hits and misses under outstanding misses, merge and waiter paths, a miss waiting for a way of its set, writeback and fill progress, and `fence.i` |
