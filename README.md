@@ -53,12 +53,13 @@ The diagram shows the X3 configuration; click it for the full-size version.
   report retired branches, mispredictions, L1 instruction TLB misses, data MMU
   walk requests (misses past both the DTLB and its S1 cache), L1D permission
   misses, store-queue capacity stalls, cycles, and retired
-  instructions, plus alternate events on counters 3-8 for L1I refills, L2
-  demand and prefetch misses, page-walker busy cycles, and TLB flushes, through
-  Linux `perf` and the OpenSBI PMU mapping, with
-  Sscofpmf overflow interrupts for `perf record` sampling and per-privilege
-  filtering. Optional custom profiling counters report
-  stall causes, occupancy, and cache traffic.
+  instructions. Alternate events on counters 3–8 cover L1I refills, L2
+  demand and prefetch misses, page-walker busy cycles, `sfence.vma` and
+  `sinval.vma` TLB invalidations, and CSR requests to flush translation state.
+  CSR flush requests can preserve TLB entries. Linux `perf` uses the
+  OpenSBI PMU mapping, with Sscofpmf overflow interrupts for `perf record`
+  sampling and per-privilege filtering. Optional custom profiling counters
+  report stall causes, occupancy, and cache traffic.
 - FreeRTOS and all nine EEMBC CoreMark-PRO workloads.
 - A [VS Code extension](tools/vscode-frost/README.md) that programs the FPGA,
   builds and loads software, and debugs it with source breakpoints and a
@@ -295,8 +296,10 @@ through the configured VLEN.
   bimodal and a tagged global direction-history predictor, a tagged
   path-history indirect target predictor, and an 8-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
-  restores the rename tables the cycle after it resolves, and a mispredicted
-  JAL launches early recovery once older branches and JALRs resolve.
+  restores the rename tables the cycle after it resolves. A mispredicted JAL
+  can recover early once older branches and JALRs resolve and the recovery
+  path is free. If it reaches the ROB head before early recovery launches,
+  it recovers at commit.
 - Sv39 virtual memory with hardware page-table walks, separate 16-entry
   instruction and data TLBs, a 256-entry S1 4 KiB translation cache in the data
   MMU, a shared 2,048-entry second-level TLB with a 32-entry superpage array,
@@ -412,10 +415,11 @@ full pass. Changes to the Dockerfile, synthesis manifests, or frontend checker
 can trigger a full pass. See the [comparison guide](tests/README.md#automatic-frontend-equivalence)
 for its proof model and resource limits.
 
-In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to run
-only the Cocotb coverage shards with Verilator toggles, the shared image
-build, and the Coverage Report. The input defaults to off and takes
-precedence over the vector and proof inputs. The whole-SoC coverage shards
+In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to build
+the shared image, build or restore the shared Verilator models, run the
+Cocotb coverage shards with toggles and produce the Coverage Report. The
+input defaults to off and takes precedence over the vector and proof inputs.
+The whole-SoC coverage shards
 allow 40 minutes for startup sweeps within their job limits. The two full
 OpenSBI smoke boots collect line and branch coverage in regular CI only.
 Collecting toggles makes simulations take several times as long and produces

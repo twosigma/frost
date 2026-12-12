@@ -159,8 +159,8 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 
 `TEST_REGISTRY` in `tests/test_run_cocotb.py` defines the targets. Always use
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
-in `tests/` with no arguments runs the `directed_traps` suite. `--testcase`
-selects test functions by regex through `COCOTB_TEST_FILTER`. The
+in `tests/` with no arguments runs the `directed_traps` suite. Pass a quoted
+regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`. The
 [environment table](../tests/README.md#environment-and-output) lists the
 cycle budgets and run counts for applications.
 
@@ -196,23 +196,29 @@ riscv-torture suite checks them against Spike.
 |-----------|------|
 | `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |
 | `DUTInterface` | Signal access through `DUTSignalPaths` |
-| Memory monitor | Checks each store's address and data against the expected queues (the byte mask only marks that a store happened); it does not drive reads or update model memory |
+| Memory monitor | When the write mask is nonzero, compares the low 32 address bits and all 64 data bits against the expected queues. The mask indicates that a write occurred. The monitor leaves memory updates and read driving to the bench. |
 
-`encoders/op_tables.py` pairs an encoder with a reference evaluator for each
-modeled instruction. Atomic modeling covers word operations; supervisor
-instructions are tested by other suites. `TestConfig` in
+`encoders/op_tables.py` pairs encoders with reference evaluators for
+operations such as integer ALU instructions, loads and word AMOs. The store,
+branch, jump and LR/SC tables contain encoders. The directed LR/SC bench
+models reservation and writeback itself. Other suites cover supervisor
+instructions. `TestConfig` in
 `cocotb_tests/test_common.py` supplies the reset, clock, and coverage options.
 
 ## Application bench
 
-`cocotb_tests/test_real_program.py` runs every application, and the
-architecture-test, riscv-tests, and torture runners use it too. It holds
-reset, runs the program `COCOTB_NUM_RUNS` times with a reset between runs, and
-watches the UART for the program's success or failure marker. Three
-coroutines wake on every rising edge of the core clock, always in the same
-order: the run loop, the divided-clock generator, and the UART monitor, which
-records each byte the CPU writes. Opt-in diagnostics and some applications'
-drivers add work of their own.
+Most applications and the architecture-test, riscv-tests and torture
+runners use `cocotb_tests/test_real_program.py`. It normally boots the
+program `COCOTB_NUM_RUNS` times with a reset between runs and checks the
+UART for the success or failure marker. The fatal-stop interrupt test boots
+once per interrupt case. SYSRESET and OpenSBI reboot tests use dedicated
+benches.
+
+With the default shared clock, the run loop, divided-clock generator and
+UART monitor wake on edges of the same clock. With `FROST_CPU_PERIOD_PS`
+set, the run loop counts `i_cpu_clk` edges and the other two follow the
+SoC clock `i_clk`. Opt-in diagnostics and some application drivers add
+their own coroutines.
 
 Verilator's evaluation of the model takes most of the simulation time.
 cocotb's own clocks deposit their edges, and Verilator applies a deposit only

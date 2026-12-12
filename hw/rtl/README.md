@@ -207,11 +207,12 @@ Its machine and supervisor domains at `0x4400_0000` and `0x4400_8000`
 drive the CPU's IMSIC direct inputs. Each file resets to APLIC delivery;
 its registered line supplies `mip.MEIP` or the external contribution to
 `mip.SEIP`, which is ORed with the SEIP bit M-mode software can set. Each domain occupies 32 KiB and has one IDC for hart
-0. Source identities are 1 for the ns16550 UART, 2 for the external pin,
-3 for the DMA test engine, 4 for the NIC, and 5 for the memory error unit.
-OpenSBI delegates all five sources to the supervisor domain. Linux configures
-them for level-high delivery through the supervisor IMSIC file. Both APLIC
-domains reset to direct delivery for programs that do not configure MSIs.
+0. The ns16550 UART is source 1, the DMA test engine is 3, the QSFP NIC is 4,
+and the memory error unit is 5. Source 2 combines the external pin with the
+optional 1G NIC interrupt by OR. OpenSBI delegates all five sources to the
+supervisor domain. The generated Linux device tree describes the enabled
+devices' level-high interrupts. Both APLIC domains reset to direct delivery
+for programs that do not configure MSIs.
 The generated firmware tree links both APLIC domains to their IMSIC nodes.
 
 A `claimi` read returns the identity in bits 25:16 and priority in bits 7:0.
@@ -224,11 +225,12 @@ The memory error unit counts the DDR controller's corrected and uncorrectable
 ECC errors and the error responses DDR returns to the cache hierarchy's AXI
 bridge. It keeps the physical address of the latest ECC report of each kind
 and the response code and AXI id of the latest error response, and interrupts
-for the kinds `IRQ_EN` enables. An error response still completes the
-transfer, so a read delivers its data and the report arrives after the
-access. On the X3, `boards/x3/x3_ecc_reader.sv` polls the DDR4 controller's
-ECC registers about once a millisecond and reports to the unit; on a board
-without a reader, `CAPS` bit 0 reads 0 and only the error responses count.
+for the kinds `IRQ_EN` enables. The unit records an AXI error when it accepts
+the DDR response. A failed fill leaves the line out of the cache and a
+waiting demand load takes a load access fault. A failed dirty writeback
+stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
+controller's ECC status and waits 262,144 CPU clocks between polls. With
+no ECC reader, `CAPS` bit 0 reads zero and only AXI error responses count.
 
 If these addresses change, update `soc_top/soc_top.sv`, the device-window pages
 in `riscv_pkg.sv` (`MmioFirstPage` through `ImsicLastPage`), the MMIO `PROVIDE`
@@ -252,12 +254,14 @@ address bits above bit 2, and byte lane *i* has that same beat address with
 byte offset *i*. Producers position data by
 `addr[2:0]` and consumers extract by `addr[2:0]`:
 
-- Stores replicate their data across the beat (`{8{byte}}`, `{4{half}}`,
-  `{2{word}}`, a dword as is) and the strobe selects the lanes:
+- Scalar stores at the SQ output replicate their data across the beat
+  (`{8{byte}}`, `{4{half}}`, `{2{word}}`, or the dword as is). The strobe
+  selects lanes using `riscv_pkg::mem_strobe_for`:
   `BYTE = 8'h01 << addr[2:0]`, `HALF = 8'h03 << {addr[2:1], 1'b0}`,
-  `WORD = addr[2] ? 8'hF0 : 8'h0F`, `DOUBLE = 8'hFF`
-  (`riscv_pkg::mem_strobe_for`). Replication keeps the write-data mux
-  shallow; there is no byte-lane shifter.
+  `WORD = addr[2] ? 8'hF0 : 8'h0F`, `DOUBLE = 8'hFF`.
+- A plain cached write-buffer drain uses an aligned dword address and size.
+  It carries the merged data and byte enables, which can select
+  noncontiguous lanes. Only enabled lanes carry valid bytes.
 - Cached reads and optional Normal read-cache fills return the whole beat.
   Strict uncached and Device AXI reads guarantee only the requested byte lanes
   and never fill L0. `load_unit` selects the word by `addr[2]`,
@@ -469,9 +473,11 @@ the DDR model's size and latency, and turns on fast coherent-array reset
 and L1I maintenance (`SIM_FAST_MAINT=1`). Individual entries in
 `tests/test_run_cocotb.py` add
 their own overrides, such as `-GFETCH_VALID_FUZZ=1` for the fetch-fuzz runs
-and DDR latency jitter or reordering for stress runs. The cache unit benches
-instantiate `frost_cache_hierarchy` directly, with smaller caches so that
-evictions are cheap to reach.
+and DDR latency jitter or reordering for stress runs. The line-cache
+hierarchy tests use `frost_cache_test_harness`, which instantiates
+`frost_cache_hierarchy`. Other cache benches use an individual block or
+`coherence_cluster_test_harness` as the top. Many use smaller caches to
+exercise evictions.
 
 `ASYNC_CPU_CLOCK=1` selects an independent CPU clock on `i_cpu_clk`.
 `CLK_FREQ_HZ` describes `i_clk`, including the NIC tick and UART divisors.
@@ -496,7 +502,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `CACHED_SIZE_BYTES` | `riscv_pkg::DdrCapacityBytes` | Cached-region aperture; keep equal to the package setting so PMA, caches, DMA and AXI agree |
 | `frost.sv` | `ENABLE_CACHED_TIER` | `0` | 1 builds the cache hierarchy; simulation sets it with `-G`, and boards with a DDR controller pass 1 |
 | `frost.sv` | `L1_CACHE_BYTES` / `L1I_CACHE_BYTES` / `L2_CACHE_BYTES` | `128 KiB` / `16 KiB` / `2 MiB` | L1D, L1I, and L2 sizes |
-| `frost.sv` | `L2_NUM_MSHR` | `8` | Fills in the L2 coherence home, 1 to 16; a prefetch leaves a quarter of them for demand misses |
+| `frost.sv` | `L2_NUM_MSHR` | `8` | L2 home fills, 1 to 16 with one or two L1D endpoints and 2 to 16 with three or more. Prefetch leaves `L2_NUM_MSHR / 4` fills for demand misses, rounded down. |
 | `frost.sv` | `L2_PREFETCH` | `1` | 1 builds the coherence home's prefetch agent (`coherence_prefetch_agent`): Prefetch requests for the lines ahead of the hart's ascending data and instruction streams |
 | `frost.sv` | `L2_PREFETCH_DISTANCE` / `L2_PREFETCH_INFLIGHT` | `8` / `3` | Lines read ahead of a stream, within its 4 KiB page, and the data requests in flight, 1 to 3, beside one instruction request |
 | `frost.sv` | `USE_BEHAVIORAL_DDR` | `1` | 1 ends the tier in the simulation DDR model; 0 exports the bridge's AXI master on `o_ddr_axi_*` |
@@ -504,7 +510,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `DDR_MODEL_LATENCY_JITTER` / `DDR_MODEL_REORDER` | `0` / `0` | DDR model per-transaction latency jitter, and out-of-order completion across ids (simulation); `FROST_DDR_MODEL_SEED` draws these and the latency for a test run ([tests/README.md](../../tests/README.md#environment-and-output)) |
 | `frost.sv` | `SIM_FAST_MAINT` | `0` | Simulation only: 1 clears coherent-array tags, states and replacement bits in one cycle and bulk-clears the L1I tag and replacement RAMs on reset and every invalidate-all; 0 keeps the per-set reset sweep. L1I invalidate-all clears valid flip-flops in one cycle in either mode |
 | `frost.sv` | `FETCH_VALID_FUZZ` | `0` | Simulation only: 1 delays local instruction AXI responses to exercise variable fetch latency |
-| `frost.sv` | `L1D_NUM_MSHR` | `8` | L1D request endpoints, 1 to 8: one for stores, LR and atomics, the rest for load misses in flight |
+| `frost.sv` | `L1D_NUM_MSHR` | `8` | L1D request endpoints, 1 to 8. Endpoint 0 serves stores and atomics and also loads when it is the only endpoint. Nonzero endpoints serve load misses and optional stream prefetches. Look-ahead stores can borrow one with at least three endpoints. With at least four, a head store can also borrow one while endpoint 0 releases its request. |
 | `frost.sv` | `PERF_COUNTERS` | `0` | 1 builds the `mperf*` profiling counters |
 | `frost.sv` | `VECTOR` / `VLEN` | `0` / `256` | 1 builds the RV64V vector unit (VRF, integer, floating-point and crypto execution units, VIQ, VMT, VMU, `vec_cfg_unit`, legality checks, `mstatus.VS` and vector CSRs); `VLEN` is the vector register width, 128, 256 or 512 bits ([CPU README](cpu_and_mem/cpu/README.md#vector-state)) |
 | `frost.sv` | `VECTOR_ADVERTISE` | `0` | 1 requires `VECTOR=1` and sets `misa.V`; X3 enables both with `VLEN=256`, and VCU118 enables both with `--vector`. Software enables the vector state through `mstatus.VS` |

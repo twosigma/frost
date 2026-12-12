@@ -11,12 +11,12 @@ The ROB's `is_varith` allocation flag is broader: it also excludes vector
 memory and scalar-result operations from two-wide commit, so it is not a
 VIQ-consumer classification.
 
-An allocation fault clears only this queue-consumer flag (`head_uses_viq_q`).
-It does not clear the completion path for any `RS_NONE` vector class that can
-fault at allocation: FP scalar-operand arithmetic (`VARITH_F`) and crypto
-element groups (`VARITH_C`) retain head service, and integer or FP scalar
-results (`VTOX`, `VTOF`) retain off-head operand read and CDB completion,
-even when dispatch has already recorded an illegal-instruction exception.
+An allocation fault clears the queue-consumer flag (`head_uses_viq_q`) and
+keeps the completion path active. FP scalar-operand arithmetic
+(`VARITH_F`) captures its scalar through FP_RS and completes on CDB slot 4.
+Of the `RS_NONE` arithmetic and scalar-result classes, crypto element
+groups (`VARITH_C`) retain head service, and integer or FP scalar results
+(`VTOX`, `VTOF`) retain off-head operand read and CDB completion.
 The ROB takes that exception only after completion; clearing those paths
 would leave the entry unfinished. The recorded exception prevents
 architectural retirement, `vstart` updates and insertion into the VIQ.

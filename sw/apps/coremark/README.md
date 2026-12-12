@@ -17,8 +17,9 @@ seeds 8/8/8) and these tuning flags:
 ```
 
 The architecture flags include Zbc and Zbkc for carry-less multiplication.
-CoreMark's report prints the complete compiler flags. [iss/README.md](iss/README.md)
-covers training the profiles.
+CoreMark prints the common RISC-V, tuning and debug flags. The build command
+also includes `EXTRA_CFLAGS`. See the [Spike guide](iss/README.md) for
+profile training.
 
 | Build variable | Purpose |
 | --- | --- |

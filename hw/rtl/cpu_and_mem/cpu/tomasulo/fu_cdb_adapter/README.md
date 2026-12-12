@@ -69,9 +69,10 @@ pending. The FP pipeline's result FIFO hands over a live result only while
 the pipeline adapter is idle. A granted adapter therefore drains first and
 can take the next result the following cycle. An adapter that refilled while
 its producer waited for idle would take the same result twice.
-The MEM slot's store-fault and SC registers do not wait; they rely on the MEM
-adapter never being pending (see the
-[CDB arbiter](../cdb_arbiter/README.md#priority)).
+The store-fault register presents its result for one cycle. A colliding SC
+result stays registered until the fault takes the MEM slot. The selected
+live MEM result always wins a lane at the
+[CDB arbiter](../cdb_arbiter/README.md#priority).
 
 MUL and MEM are the two highest priorities on the two-lane CDB. Every valid
 result from either gets a grant, except on a full flush that discards it, so
