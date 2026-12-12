@@ -4377,25 +4377,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         description=(
             "Shared F/D vector arithmetic against SoftFloat, mixed formats, raw element "
-            "boxing, sign mappings, bubbles and reset"
+            "boxing, sign mappings, subnormal addends, bubbles and reset"
         ),
     ),
     "vec_fma16": CocotbRunConfig(
-        python_test_module="cocotb_tests.vector.test_vec_fma",
+        python_test_module=(
+            "cocotb_tests.vector.test_vec_fma,cocotb_tests.vector.test_vec_fma16"
+        ),
         hdl_toplevel_module="vec_fma",
-        description="Vector FP16 fused multiply-add, bit for bit against Berkeley SoftFloat",
+        description=(
+            "Vector FP16 FMA including subnormal addends against SoftFloat, plus vfmacc results "
+            "and flags in every rounding mode against an exact rational reference"
+        ),
         verilator_extra_args=("-GEXP=5", "-GFRAC=10"),
     ),
     "vec_fma32": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Standalone FP32 reference FMA core, bit for bit against Berkeley SoftFloat",
+        description="Standalone FP32 FMA including subnormal addends against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=8", "-GFRAC=23"),
     ),
     "vec_fma64": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Standalone FP64 reference FMA core, bit for bit against Berkeley SoftFloat",
+        description="Standalone FP64 FMA including subnormal addends against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=11", "-GFRAC=52"),
     ),
     "vec_fp_misc16": CocotbRunConfig(
@@ -4790,7 +4795,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_fma_pipe_equiv_harness",
         description=(
             "Pipelined FP add, multiply and FMA match Berkeley SoftFloat bit for "
-            "bit at one operation per cycle"
+            "bit at one operation per cycle, including subnormal FMA addends"
         ),
     ),
     "dispatch": CocotbRunConfig(
