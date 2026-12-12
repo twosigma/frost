@@ -2326,8 +2326,11 @@ the exemption granted by dropping the live load's report when a store of
 its registers is accepted, so an FP reader of the load's destination issues
 early (one of the three FP reservation assertions; the registered-hazard
 and off-head load summary checks, which see the dropped report first, are
-removed). In `vec_unit_prepare:admit_owner_prove`: the record left out of
-the owner invariants, which a four-step induction rejects
+removed). In `vec_unit_prepare:admit_owner_prove`, the mutation removes
+the posted store record from the VMT ownership and distinctness checks.
+It retains the record's busy-state and completion exclusion checks so an
+inconsistent busy flag cannot cause an earlier admission conflict.
+Four-step induction rejects the missing ownership checks
 (`p_completion_owned`, `p_completion_once`, or `p_owner_ctx0` or
 `p_owner_ctx1` for a context left holding an entry the record finished).
 The next-load case fixes a copy loop and raises the bound to 24, since that
