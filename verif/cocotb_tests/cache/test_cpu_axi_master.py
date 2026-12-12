@@ -14,11 +14,32 @@
 
 """Exercise the CPU's AXI port using only its external handshakes."""
 
-import random
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.axi.axi_models import bus_rng
+
+
+ADDRESS_FIELDS = (
+    "id",
+    "addr",
+    "len",
+    "size",
+    "burst",
+    "lock",
+    "cache",
+    "prot",
+    "qos",
+    "region",
+    "user",
+)
+CHANNEL_FIELDS = {
+    "ar": ADDRESS_FIELDS,
+    "aw": ADDRESS_FIELDS,
+    "w": ("data", "strb", "last", "user"),
+}
 
 
 class Bench:
@@ -29,9 +50,145 @@ class Bench:
         self.dut = dut
         self.held: dict[str, tuple[int, ...]] = {}
 
-    async def step(self, **inputs: int) -> dict[str, int]:
+        self.issue: dict[str, tuple[int, ...]] = {}
+        self.live: set[int] = set()
+        self.stale: set[int] = set()
+        self.aw_ids: tuple[int, int] | None = None
+        self.have_w = False
+        # Key by the original request. Only a matched address handshake
+        # supplies a bus ID for an ordinary response.
+        self.eligible: dict[tuple[bool, int], int] = {}
+        self.buffer: dict[bool, tuple[int, int, int]] = {}
+        self.prefer_write = False
+        self.selected: bool | None = None
+
+    def _request(self) -> None:
+        d = self.dut
+        ident = int(d.i_req_id.value)
+        assert ident not in self.live and not self.stale
+        self.live.add(ident)
+        write = bool(d.i_req_write.value)
+        ch = "aw" if write else "ar"
+        assert ch not in self.issue
+        self.issue[ch] = (
+            ident,
+            int(d.i_req_addr.value),
+            0,
+            int(d.i_req_size.value),
+            1,
+            0,
+            int(d.i_req_cache.value),
+            int(d.i_req_prot.value),
+            0,
+            0,
+            0,
+        )
+        if write:
+            assert "w" not in self.issue and self.aw_ids is None and not self.have_w
+            self.issue["w"] = (int(d.i_req_wdata.value), int(d.i_req_wstrb.value), 1, 0)
+
+    def _publish(self, result: dict[str, int]) -> None:
+        # Alternate on consumption. A held winner keeps the port even if
+        # the other direction arrives under backpressure.
+        assert result["resp_valid"] == bool(self.buffer)
+        if not self.buffer:
+            assert not result["read_resp_valid"]
+            return
+        if self.selected is None:
+            self.selected = (
+                self.prefer_write if len(self.buffer) == 2 else next(iter(self.buffer))
+            )
+        write = self.selected
+        ident, data, status = self.buffer[write]
+        assert result["resp_write"] == write and result["read_resp_valid"] == (
+            not write
+        )
+        assert (result["resp_id"], result["resp_status"]) == (ident, status)
+        if not write:
+            assert result["resp_rdata"] == data
+            assert (
+                result["read_resp_id"],
+                result["read_resp_rdata"],
+                result["read_resp_status"],
+            ) == (ident, data, status)
+        if int(self.dut.i_resp_ready.value):
+            del self.buffer[write]
+            self.live.remove(ident)
+            self.prefer_write = not write
+            self.selected = None
+
+    def _responses(self, result: dict[str, int], inject_unowned_r: bool) -> None:
+        d = self.dut
+        if int(d.i_axi_rst.value):
+            # The response flops clear on this edge. Their old values can
+            # predate this bench, including at randomized power-up.
+            self.live.clear()
+            self.stale.clear()
+            self.issue.clear()
+            self.aw_ids = None
+            self.have_w = False
+            self.eligible.clear()
+            self.buffer.clear()
+            self.selected = None
+            self.prefer_write = False
+            return
+        # Check idle before retiring a visible response, even on CPU-only reset.
+        assert result["idle"] == (not self.live)
+        self._publish(result)
+        if self.stale:
+            assert not result["req_ready"]
+        if not int(d.i_rst.value):
+            expected_capture = (
+                int(d.i_axi_rvalid.value)
+                and result["axi_rready"]
+                and (False, int(d.i_axi_rid.value)) in self.eligible
+                and int(d.i_axi_rid.value) not in self.stale
+            )
+            assert result["read_resp_capture"] == expected_capture
+        if int(d.i_rst.value):
+            for ident, _, _ in self.buffer.values():
+                self.live.remove(ident)
+            self.buffer.clear()
+            self.stale = self.live.copy()
+            self.selected = None
+            self.prefer_write = False
+        for ch, write in (("b", True), ("r", False)):
+            if not int(getattr(d, f"i_axi_{ch}valid").value):
+                continue
+            ident = int(getattr(d, f"i_axi_{ch}id").value)
+            key = (write, ident)
+            if not write and inject_unowned_r:
+                assert key not in self.eligible
+                continue
+            assert key in self.eligible, f"premature or unexpected {ch} ID {ident}"
+            if result[f"axi_{ch}ready"]:
+                del self.eligible[key]
+                if ident in self.stale:
+                    self.stale.remove(ident)
+                    self.live.remove(ident)
+                else:
+                    assert write not in self.buffer
+                    self.buffer[write] = (
+                        ident,
+                        0 if write else int(d.i_axi_rdata.value),
+                        int(getattr(d, f"i_axi_{ch}resp").value),
+                    )
+
+    async def step(
+        self, *, inject_unowned_r: bool = False, **inputs: int
+    ) -> dict[str, int]:
         """Apply inputs, check VALID stability, and take one rising edge."""
         self.dut.i_clk.value = 0
+        # An ID in a directed stimulus selects a client transaction. Drive
+        # the ID recorded on the bus, including for split-channel writes.
+        for ch, write in (("b", True), ("r", False)):
+            key = f"axi_{ch}id"
+            if (
+                key in inputs
+                and not inputs.get("axi_rst")
+                and (write or not inject_unowned_r)
+            ):
+                inputs[key] = self.eligible[write, inputs[key]]
         for name, value in inputs.items():
             getattr(self.dut, "i_" + name).value = value
         await Timer(5, unit="ns")
@@ -51,83 +208,41 @@ class Bench:
             "axi_bready",
             "axi_rready",
         ]
-        for channel in ("ar", "aw"):
-            names += [
-                "axi_" + channel + field
-                for field in (
-                    "valid",
-                    "id",
-                    "addr",
-                    "len",
-                    "size",
-                    "burst",
-                    "lock",
-                    "cache",
-                    "prot",
-                    "qos",
-                    "region",
-                    "user",
-                )
-            ]
-        names += [
-            "axi_w" + field for field in ("valid", "data", "strb", "last", "user")
-        ]
+        for channel, fields in CHANNEL_FIELDS.items():
+            names += ["axi_" + channel + field for field in ("valid", *fields)]
         result = {name: int(getattr(self.dut, "o_" + name).value) for name in names}
-        assert result["read_resp_valid"] == (
-            result["resp_valid"] and not result["resp_write"]
-        )
-        if result["resp_valid"] and not result["resp_write"]:
-            for field in ("id", "rdata", "status"):
-                assert result["read_resp_" + field] == result["resp_" + field]
         fabric_reset = int(self.dut.i_axi_rst.value)
         cpu_reset = int(self.dut.i_rst.value)
-        for channel, fields, ready in (
-            (
-                "ar",
-                (
-                    "id",
-                    "addr",
-                    "len",
-                    "size",
-                    "burst",
-                    "lock",
-                    "cache",
-                    "prot",
-                    "qos",
-                    "region",
-                    "user",
-                ),
-                "axi_arready",
-            ),
-            (
-                "aw",
-                (
-                    "id",
-                    "addr",
-                    "len",
-                    "size",
-                    "burst",
-                    "lock",
-                    "cache",
-                    "prot",
-                    "qos",
-                    "region",
-                    "user",
-                ),
-                "axi_awready",
-            ),
-            ("w", ("data", "strb", "last", "user"), "axi_wready"),
-        ):
+        self._responses(result, inject_unowned_r)
+        for channel, fields in CHANNEL_FIELDS.items():
             valid = result["axi_" + channel + "valid"]
             payload = tuple(result["axi_" + channel + f] for f in fields)
             if not fabric_reset and channel in self.held:
                 assert valid and payload == self.held[channel], channel
-            if valid and not int(getattr(self.dut, "i_" + ready).value):
+            self.held.pop(channel, None)
+            assert valid == (channel in self.issue), (channel, self.issue)
+            if not valid:
+                continue
+            expected = self.issue[channel]
+            assert payload == expected, (channel, payload, expected)
+            if not int(getattr(self.dut, f"i_axi_{channel}ready").value):
                 self.held[channel] = payload
+                continue
+            del self.issue[channel]
+            if channel == "ar":
+                self.eligible[False, expected[0]] = payload[0]
+            elif channel == "aw":
+                self.aw_ids = expected[0], payload[0]
             else:
-                self.held.pop(channel, None)
-            if fabric_reset:
-                assert not valid
+                self.have_w = True
+        if self.aw_ids is not None and self.have_w:
+            owner, bid = self.aw_ids
+            self.eligible[True, owner] = bid
+            self.aw_ids = None
+            self.have_w = False
+        if int(self.dut.i_req_valid.value) and result["req_ready"]:
+            assert not cpu_reset and not fabric_reset
+            self._request()
         payload = tuple(result["resp_" + n] for n in ("write", "id", "rdata", "status"))
         if not cpu_reset and not fabric_reset and "resp" in self.held:
             assert result["resp_valid"] and payload == self.held["resp"]
@@ -146,34 +261,33 @@ class Bench:
 
     async def reset(self) -> None:
         """Reset both sides of the connection for a new independent test."""
-        inputs = {
-            "rst": 1,
-            "axi_rst": 1,
-            "req_valid": 0,
-            "req_write": 0,
-            "req_addr": 0,
-            "req_size": 0,
-            "req_cache": 0,
-            "req_prot": 0,
-            "req_wdata": 0,
-            "req_wstrb": 0,
-            "req_id": 0,
-            "resp_ready": 1,
-            "axi_awready": 0,
-            "axi_wready": 0,
-            "axi_arready": 0,
-            "axi_bvalid": 0,
-            "axi_bid": 0,
-            "axi_bresp": 0,
-            "axi_buser": 0,
-            "axi_rvalid": 0,
-            "axi_rid": 0,
-            "axi_rdata": 0,
-            "axi_rresp": 0,
-            "axi_rlast": 1,
-            "axi_ruser": 0,
-        }
-        await self.step(**inputs)
+        await self.step(
+            rst=1,
+            axi_rst=1,
+            req_valid=0,
+            req_write=0,
+            req_addr=0,
+            req_size=0,
+            req_cache=0,
+            req_prot=0,
+            req_wdata=0,
+            req_wstrb=0,
+            req_id=0,
+            resp_ready=1,
+            axi_awready=0,
+            axi_wready=0,
+            axi_arready=0,
+            axi_bvalid=0,
+            axi_bid=0,
+            axi_bresp=0,
+            axi_buser=0,
+            axi_rvalid=0,
+            axi_rid=0,
+            axi_rdata=0,
+            axi_rresp=0,
+            axi_rlast=1,
+            axi_ruser=0,
+        )
         await self.step()
         await self.step(rst=0, axi_rst=0)
 
@@ -265,6 +379,7 @@ async def sizes_attributes_addresses_and_byte_lanes(dut: Any) -> None:
             assert s["resp_valid"] and s["resp_write"] and s["resp_id"] == 7
             await b.request(7, addr, size, cache=cache, prot=6)
             s = await b.step(axi_arready=1)
+            assert s["axi_arvalid"] and s["axi_arid"] == 7 and s["axi_arburst"] == 1
             assert (s["axi_araddr"], s["axi_arsize"], s["axi_arcache"]) == (
                 addr,
                 size,
@@ -297,7 +412,7 @@ async def errors_out_of_order_and_response_backpressure(dut: Any) -> None:
         )
     await b.step()
     order = list(range(12))
-    random.Random(82).shuffle(order)
+    bus_rng(82).shuffle(order)
     for ident in order:
         status = (0, 2, 3)[ident % 3]
         if ident & 1:
@@ -373,7 +488,7 @@ async def cpu_reset_preserves_beats_and_drains_old_epoch(dut: Any) -> None:
 
 @cocotb.test()
 async def reset_discards_buffered_response_without_waiting_twice(dut: Any) -> None:
-    """Check that a reply already buffered at reset is not an outstanding fabric request."""
+    """Drop buffered replies on CPU reset and when a new bench resets the fabric."""
     b = Bench(dut)
     await b.reset()
     await b.step(axi_arready=1, resp_ready=0)
@@ -385,6 +500,13 @@ async def reset_discards_buffered_response_without_waiting_twice(dut: Any) -> No
     await b.step(rst=0)
     s = await b.step()
     assert s["idle"] and s["req_ready"] and not s["resp_valid"]
+
+    # Leave another reply stalled, as an interrupted test might.
+    await b.request(3, 0x1008, 3)
+    await b.step()
+    await b.read_response(3, 0xAB)
+    assert (await b.step())["resp_valid"]
+    await Bench(dut).reset()
 
 
 @cocotb.test()
@@ -424,7 +546,7 @@ async def read_capture_tracks_owned_buffer_updates(dut: Any) -> None:
     s = await b.step(axi_rvalid=0)
     assert s["resp_valid"] and s["read_resp_id"] == 35
     assert s["read_resp_rdata"] == 0xBAD and not s["read_resp_capture"]
-    s = await b.step(axi_rvalid=1, axi_rid=36)
+    s = await b.step(axi_rvalid=1, axi_rid=36, inject_unowned_r=True)
     assert not s["read_resp_capture"]
     assert (await b.step(axi_rvalid=0))["idle"]
     await b.request(35, 0x2000, 3)
