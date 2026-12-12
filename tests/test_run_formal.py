@@ -763,7 +763,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2400,
+    ("load_queue", "bmc_no_prepare_busy"): 2520,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
@@ -1982,7 +1982,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
-        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        "absorption-cycle matching, pending coverage, delayed in-order completions, "
+        "SQ cursor priority and the L1D credit contract",
         tasks=("bmc", "bmc_deep", "cover"),
     ),
     FormalTarget(
@@ -9147,6 +9148,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",

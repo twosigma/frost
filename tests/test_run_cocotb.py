@@ -4096,8 +4096,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
-        description="Post-commit write buffer: merging, drain contract, forwarding and "
-        "per-byte order against a byte model",
+        description="Post-commit write buffer merging, overlapping and delayed drains, "
+        "SQ cursor priority, forwarding and per-byte order against a byte model",
+        verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
@@ -6630,8 +6631,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_writethrough"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Normal read caching, narrow write-through stores, fences, reset and precise atomic errors",
+        description="Normal read caching, narrow write-through stores, device reads behind "
+        "buffered stores, fences, reset and precise atomic errors",
         verilator_extra_args=(
+            "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
@@ -7473,6 +7476,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Precise variable-latency uncached store and SC retirement and faults",
         verilator_extra_args=("-GMEM_RESPONSE_ERRORS=1",),
     ),
+    "tomasulo_wrapper_wbuf": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Buffered store forwarding, partial load conflicts and drain ordering "
+        "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GCMO_HOME=1",
+            "-GMEM_RESPONSE_ERRORS=1",
+            "-GSTORE_WBUF=1",
+            "-GL0_CACHE_DEPTH=512",
+            "-GL0_STORE_DEFER=1",
+            "-GLQ_PROBE_LAUNCH=1",
+        ),
+    ),
     "tomasulo_wrapper_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
@@ -8254,6 +8273,8 @@ UNIT_TESTS_IN_JOB_B = frozenset(
 )
 UNIT_TESTS_IN_JOB_C = frozenset(
     {
+        "coherence_home_progress",
+        "coherence_home_progress_full",
         "coherence_stale_line",
         "coherence_stale_line_prefetch_l2",
         "coherence_stale_line_pressure",
@@ -8261,9 +8282,10 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "cpu_top_custom_map",
         "cpu_top_early_jal_ras_flush",
         "cpu_top_strict_map",
-        "cpu_top_writethrough",
         "cpu_top_writethrough_custom_map",
         "directed_traps",
+        "fence_i_pair_drain",
+        "fence_pair_drain",
         "platform_dma_reset",
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
