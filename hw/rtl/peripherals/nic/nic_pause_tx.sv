@@ -24,7 +24,8 @@
  * The FIFO stops offering new frames immediately. The countdown waits for the transmission
  * already on the wire to finish, then counts enabled ticks, skipping gearbox gaps. A new
  * interval replaces the old one. Zero quanta or clearing i_rx_en releases the hold immediately.
- * Frames generated here are exempt.
+ * The MAC also checks o_paused before launching buffered data. The o_t_pause tag
+ * exempts locally generated PAUSE frames from this hold.
  *
  * Generating pause. i_want_pause (a level from the receive half) while i_tx_en is set sends one
  * pause request frame (pause_time = i_interval_cfg) and then repeats it every pause_time / 2 while the level
@@ -62,6 +63,7 @@ module nic_pause_tx #(
     // MAC side.
     output logic [83:0] o_t_word,
     output logic        o_t_valid,
+    output logic        o_t_pause,
     input  logic        i_t_ready,
 
     output logic o_paused,
@@ -174,9 +176,11 @@ module nic_pause_tx #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       out_valid_q <= 1'b0;
+      o_t_pause   <= 1'b0;
     end else if (up_ready) begin
       out_valid_q <= m_valid;
       out_word_q  <= m_word;
+      o_t_pause   <= sel_gen;
     end
   end
 

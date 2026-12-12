@@ -553,9 +553,18 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   bytes at any speed or eight enabled XGMII words. A partial final word belongs to the
   frame. Gearbox gaps consume no time. A new interval replaces the previous one and
   PAUSE(0) releases even during a transmission. Counter 20 includes TX clocks spent
-  waiting for that transmission to finish. While the FIFO is held,
-  the transmit MAC may still send up to two complete frames it took earlier. Frames the NIC
-  generates itself are exempt. The interval is published with the completed frame's event and
+  waiting for that transmission to finish.
+
+  The MAC can store two frames. Only a transmission already committed to the wire
+  when the hold takes effect may finish. The MAC checks the hold before each new
+  data start, including buffered frames and frames still arriving from the FIFO.
+  Locally generated PAUSE frames are tagged and may pass a held data frame.
+  The receive FCS to last-start tests use 64 byte times at 10/100 Mb/s, 128 at
+  1 Gb/s and 3840 at 10 Gb/s at the GMII and XGMII boundaries. The 10/100 test
+  uses the tighter exposed-MII limit (72 byte times at the MDI). Verifying the
+  MDI limits also requires the PHY delays in both directions.
+
+  The interval is published with the completed frame's event and
   held until the next event. A mailbox transfers the interval to TX while holding its payload
   until acknowledgement. While that transfer is busy, the newest pending interval replaces
   earlier pending intervals. Either MAC domain's reset clears both mailbox halves and pending

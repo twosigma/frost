@@ -573,7 +573,7 @@ async def _pause_run(bench: Bench, quanta: int) -> tuple[float, float]:
 
 @cocotb.test()
 async def received_pause_holds_the_next_frame(dut: Any) -> None:
-    """With a frame in flight and one buffered, the third waits out the pause; quanta 0 resumes."""
+    """Finish the frame in flight, hold its successor and resume on zero quanta."""
     bench = Bench(dut)
     await bench.start()
     await bench.configure(CTRL_RX)
@@ -581,16 +581,17 @@ async def received_pause_holds_the_next_frame(dut: Any) -> None:
     frames = [data_frame(1500, 10 * i) for i in range(6)]
     for body in frames:
         bench.send_tx(body)
-    # Let the first frames get going, then pause.
-    await Timer(1500 if not _gmii() else 4000, unit="ns")
+    # Ingress to the store-and-forward MAC can precede the first preamble by a frame.
+    busy = dut.o_gmii_tx_en if _gmii() else dut.u_mac.o_tx_busy
+    await with_timeout(RisingEdge(busy), 50, "us")
     sent, end = await _pause_run(bench, quanta)
     await bench.wait_wire(6, 3 * (end - sent) + 400_000)
     log = bench.link.tx_log
     assert [b for _, b in log[:6]] == frames
     assert bench.total(RX_PAUSE) == 1
-    # The last frame started after the pause ended (its end time less its duration).
+    # Even the second frame starts after the pause ends.
     duration = 1514 * (8.0 if _gmii() else 0.8)
-    assert log[5][0] - duration >= end - 0.05 * (end - sent), (log[5][0], duration, end)
+    assert log[1][0] - duration >= end - 0.05 * (end - sent), (log[1][0], duration, end)
     # The first frame was not held.
     assert log[0][0] < end
     assert bench.total(TX_PAUSED) > 0
@@ -1363,14 +1364,6 @@ async def pause_zero_during_busy_tx(dut: Any, period: int) -> None:
     assert trace.starts[1] - trace.ends[0] == 20
 
 
-class LateStartError(Exception):
-    """A new frame started beyond the PAUSE response deadline."""
-
-
-@cocotb.xfail(
-    raises=LateStartError,
-    reason="A FIFO beat admitted before the timer closes can start a late frame.",
-)
 @cocotb.test()
 @cocotb.parametrize(
     period=PERIODS,
@@ -1434,7 +1427,8 @@ async def pause_last_start_deadline(dut: Any, period: int, case: str) -> None:
         bench.hold_tail.set()
     expiry = await trace.expiry(loaded, 256)
     await trace.check_wire(frames)
-    budget = (128 if period == 1 else 72) if _gmii() else 3840
+    # Also meet the tighter 10/100 exposed-MII bound at the GMII pins.
+    budget = (128 if period == 1 else 64) if _gmii() else 3840
     remaining = trace.ends[-2] - end
     required = 128 if _gmii() else (0 if third else 3840)
     assert remaining > required, "undecided: PAUSE too late"
@@ -1454,9 +1448,65 @@ async def pause_last_start_deadline(dut: Any, period: int, case: str) -> None:
         deltas,
         budget,
     )
-    late = [delta - budget for delta in deltas if delta > budget]
-    if late:
-        raise LateStartError(late)
+    assert all(delta <= budget for delta in deltas)
+    assert loaded - end <= budget
+    assert (
+        expiry
+        == (trace.ends[-2] + trace.width - 1) // trace.width * trace.width + 256 * 64
+    )
+    assert trace.starts[-1] >= expiry
+
+
+@cocotb.test()
+async def pause_holds_a_partial_packet(dut: Any) -> None:
+    """An idle MAC that has taken the first beat cannot start when the tail arrives."""
+    trace = await _timed(dut, 1)
+    bench = trace.bench
+    bench.hold_tail = Event()
+    body = data_frame(87, 1)
+    bench.send_tx(body)
+    await trace.until(lambda: bool(trace.mac_first))
+    bench.link.send(pause_frame(32))
+    loaded = await trace.honour(32)
+    assert int(trace.mac.write_length.value) == 8 and not trace.starts
+    bench.hold_tail.set()
+    expiry = await trace.expiry(loaded, 32)
+    await trace.check_wire([body])
+    assert trace.mac_last[0] < expiry <= trace.starts[0]
+
+
+@cocotb.test()
+async def local_pause_passes_held_data(dut: Any) -> None:
+    """A local request and release can pass a banked packet during received PAUSE."""
+    bench = Bench(dut)
+    await bench.start()
+    await bench.configure(CTRL_RX | CTRL_TX, 16, 8, 0xFFFF, 64)
+    bench.ready = False
+    await FallingEdge(dut.i_tx_clk)
+    trace = WireTrace(bench, 1)
+    frames = [data_frame(size, tag) for tag, size in enumerate((1500, 60, 80))]
+    bench.send_tx(frames[0])
+    await trace.until(lambda: bool(trace.starts))
+    bench.send_tx(frames[1])
+    await trace.until(lambda: bool(trace.full))
+    bench.link.send(pause_frame(64))
+    loaded = await trace.honour(64)
+    for tag in range(4):
+        bench.link.send(data_frame(60, tag))
+    await bench.wait_wire(2, 50_000)
+    log = bench.link.tx_log
+    assert log[0][1] == frames[0]
+    _check_pause_body(log[1][1], 0xFFFF)
+    bench.ready = True
+    await bench.wait_wire(3, 50_000)
+    _check_pause_body(log[2][1], 0)
+    assert int(trace.cdc.tx_paused.value)
+    bench.send_tx(frames[2])
+    expiry = await trace.expiry(loaded, 64)
+    assert expiry == trace.ends[0] + 64 * 64
+    await bench.wait_wire(5, 50_000)
+    assert trace.starts[3] >= expiry
+    assert [body for _, body in log[3:]] == frames[1:]
 
 
 async def _stall_refresh(trace: WireTrace) -> None:

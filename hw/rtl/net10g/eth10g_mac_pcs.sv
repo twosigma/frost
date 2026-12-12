@@ -27,6 +27,9 @@ module eth10g_mac_pcs #(
     input logic i_tx_rst,
     input logic i_rx_clk,
     input logic i_rx_rst,
+    // TX clock domain. Tie both low without an external PAUSE controller.
+    input logic i_paused,
+    input logic i_tx_pause,
     input logic [63:0] s_axis_tdata,
     input logic [7:0] s_axis_tkeep,
     input logic s_axis_tvalid,
@@ -106,7 +109,7 @@ module eth10g_mac_pcs #(
   );
   // Backpressure ingress until the TX-domain fault response has recovered.
   // Frames accepted before a later link failure can still be lost on the wire.
-  assign s_axis_tready  = mac_tx_ready && o_tx_link_ready;
+  assign s_axis_tready = mac_tx_ready && o_tx_link_ready;
   assign o_tx_word_tick = tx_enable;
   // /S/ is in lane zero. A word with data there still carries frame
   // bytes, even if /T/ occupies a later lane. /T/ in lane zero is idle time.
@@ -117,6 +120,8 @@ module eth10g_mac_pcs #(
       .i_clk(i_tx_clk),
       .i_rst(i_tx_rst),
       .i_enable(tx_enable),
+      .i_paused(i_paused),
+      .i_tx_pause(i_tx_pause),
       .s_axis_tdata(s_axis_tdata),
       .s_axis_tkeep(s_axis_tkeep),
       .s_axis_tvalid(s_axis_tvalid && o_tx_link_ready),

@@ -65,6 +65,7 @@ top.
 | Interface | Clock | Behavior |
 | --- | --- | --- |
 | `s_axis_*` | `i_tx_clk` | Ordinary valid/ready packet input; ready includes link readiness and gearbox cadence |
+| `i_paused`, `i_tx_pause` | `i_tx_clk` | Hold new data starts and identify a locally generated PAUSE packet on its accepted last beat. Tie both low without an external flow controller. |
 | `i_csum_en`, `i_csum_start`, `i_csum_offset` | `i_tx_clk` | Optional per-frame TX ones-complement checksum insertion sampled on the first accepted beat; tie `i_csum_en` low to disable |
 | `m_axis_*` | `i_rx_clk` | Ordinary valid/ready packet output; can drain on every clock, including PCS block pauses |
 | `o_tx_raw_data`, `o_tx_raw_valid` | `i_tx_clk` | Startup qualification followed by one raw word every clock; no backpressure |
@@ -126,8 +127,12 @@ least 60.
   unchanged. Short packets pad to 60 bytes; CRC starts at all ones and the
   complemented result is sent least-significant byte first. TX starts on lane
   zero and terminates on any lane.
+- TX samples `i_paused` at the decision to emit `/S/`. A hold leaves an
+  active frame intact and keeps queued data in the two buffers. A packet
+  tagged with `i_tx_pause` can start during the hold, even behind buffered
+  data. The NIC supplies the tag and owns the PAUSE timer.
 - TX emits 12 to 19 idle characters between termination and the next
-  start when another packet is queued. It does not implement deficit-idle
+  start when another packet is queued and eligible. It does not implement deficit-idle
   counting. The encoded stream runs continuously, but this conservative
   spacing reduces maximum small-packet throughput relative to an optimized
   DIC transmitter.
@@ -219,7 +224,7 @@ CPU clock and carries Debian's NFS root over fiber. Board transceiver control,
 packet CDC, DMA, registers, interrupts, and the Linux driver are provided by
 the surrounding NIC and board integration.
 
-MAC address filtering, PAUSE/PFC handling, PTP, EEE state machines, MDIO and
+MAC address filtering, PAUSE parsing and generation, PFC, PTP, EEE state machines, MDIO and
 PCS compliance test-pattern modes are not implemented. Recognizing a control
 code does not implement its optional protocol. The target is normal
 full-duplex 10GBASE-R operation, without BASE-T PHY functions or backplane

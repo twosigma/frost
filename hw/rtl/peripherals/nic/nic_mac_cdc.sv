@@ -87,6 +87,8 @@ module nic_mac_cdc #(
     output logic [ 7:0] o_mac_tx_tkeep,
     output logic        o_mac_tx_tlast,
     output logic        o_mac_tx_tuser,
+    output logic        o_mac_tx_pause,
+    output logic        o_tx_paused,
     output logic        o_mac_tx_csum_en,
     output logic [ 7:0] o_mac_tx_csum_start,
     output logic [ 7:0] o_mac_tx_csum_offset,
@@ -457,6 +459,7 @@ module nic_mac_cdc #(
   // ---- 802.3x transmit side ---------------------------------------------------------------
   logic tx_en_s, rx_en_s, want_pause_s;
   logic tx_paused, tx_pause_ev;
+  assign o_tx_paused = tx_paused;
   cdc_sync #(
       .WIDTH(3)
   ) u_pause_lvl_sync (
@@ -531,6 +534,7 @@ module nic_mac_cdc #(
       .o_f_ready       (f_ready),
       .o_t_word        (t_word),
       .o_t_valid       (t_valid),
+      .o_t_pause       (o_mac_tx_pause),
       .i_t_ready       (t_ready),
       .o_paused        (tx_paused),
       .o_tx_pause_ev   (tx_pause_ev)

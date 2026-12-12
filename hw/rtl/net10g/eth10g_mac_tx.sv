@@ -25,6 +25,8 @@
 // Both interfaces share i_clk. XGMII data and control hold while disabled,
 // except in reset. o_drop is a single i_clk-cycle event.
 //
+// Only an eligible buffer may start. A hold leaves active frames and AXIS
+// handshakes alone. Locally generated PAUSE packets can pass a held frame.
 // /S/ always occupies lane zero; short packets are padded to 60 bytes, followed
 // by little-endian Ethernet FCS. One or two complete idle words follow /T/,
 // providing 12..19 idle bytes (conservative IFG; no deficit-idle counting).
@@ -38,6 +40,10 @@ module eth10g_mac_tx #(
     input logic i_clk,
     input logic i_rst,
     input logic i_enable,
+    // A received PAUSE inhibits new data starts. Only the NIC's own PAUSE
+    // packets carry i_tx_pause, sampled with the last accepted beat.
+    input logic i_paused,
+    input logic i_tx_pause,
 
     input  logic [63:0] s_axis_tdata,
     input  logic [ 7:0] s_axis_tkeep,
@@ -78,6 +84,7 @@ module eth10g_mac_tx #(
   // buffer_full hides uninitialized memory. The frame RAM uses buffer select
   // as its top address bit and prefetches during preamble and payload.
   logic [1:0] buffer_full;
+  logic [1:0] buffer_pause;
   // The two-state lengths start at zero (IEEE 1800 6.8). The NIC's sv2v
   // conversion and Vivado drop that implicit value; the initializers state it.
   int unsigned frame_length[2] = '{0, 0};
@@ -248,6 +255,15 @@ module eth10g_mac_tx #(
     end
   end
 
+  // Check the hold at /S/, even for a packet already accepted in full.
+  // A locally generated PAUSE may go around a held data frame in the
+  // other bank. With both banks full there is no concurrent write.
+  logic bypass, start_buffer, can_start;
+  assign bypass = i_paused && (&buffer_full) && !buffer_pause[read_buffer] &&
+      buffer_pause[!read_buffer];
+  assign start_buffer = read_buffer ^ bypass;
+  assign can_start = buffer_full[read_buffer] && (!i_paused || buffer_pause[read_buffer] || bypass);
+
   // A starting frame's buffer is full, so ingress cannot change its length
   // before its /T/ releases the buffer.
   int unsigned start_length;
@@ -255,7 +271,7 @@ module eth10g_mac_tx #(
   logic [WordIndexWidth-1:0] start_payload_words;
   logic [7:0] start_last_payload_lanes;
   always_comb begin
-    start_length = frame_length[read_buffer];
+    start_length = frame_length[start_buffer];
     start_padded = (start_length < 60) ? 60 : start_length;
     start_payload_words = WordIndexWidth'((start_length - 1) >> 3);
     start_last_payload_lanes = 8'hff >> (7 - ((start_length - 1) & 7));
@@ -361,9 +377,9 @@ module eth10g_mac_tx #(
   logic [WordIndexWidth:0] read_address;
   always_comb begin
     read_enable  = 1'b0;
-    read_address = {read_buffer, WordIndexWidth'(0)};
+    read_address = {start_buffer, WordIndexWidth'(0)};
     if (i_enable) begin
-      if (tx_state == TX_IDLE && buffer_full[read_buffer]) begin
+      if (tx_state == TX_IDLE && can_start) begin
         read_enable = 1'b1;
       end else if (tx_state == TX_DATA && payload_words != 0) begin
         read_enable  = 1'b1;
@@ -390,6 +406,7 @@ module eth10g_mac_tx #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       buffer_full <= 0;
+      buffer_pause <= 0;
       frame_length[0] <= 0;
       frame_length[1] <= 0;
       write_buffer <= 0;
@@ -423,6 +440,7 @@ module eth10g_mac_tx #(
             end else begin
               frame_length[write_buffer] <= write_length + input_bytes;
               buffer_full[write_buffer] <= 1;
+              buffer_pause[write_buffer] <= i_tx_pause;
               write_buffer <= !write_buffer;
             end
             write_length  <= 0;
@@ -436,7 +454,13 @@ module eth10g_mac_tx #(
           TX_IDLE: begin
             o_xgmii_data <= IdleWord;
             o_xgmii_ctrl <= 8'hff;
-            if (buffer_full[read_buffer]) begin
+            if (can_start) begin
+              // After a bypass /T/ toggles back to the held frame and
+              // ingress refills the vacated PAUSE bank.
+              if (bypass) begin
+                read_buffer  <= start_buffer;
+                write_buffer <= start_buffer;
+              end
               o_xgmii_data <= StartWord;
               o_xgmii_ctrl <= 8'h01;
               tx_crc <= 32'hffffffff;

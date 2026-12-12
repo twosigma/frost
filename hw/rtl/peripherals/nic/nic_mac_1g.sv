@@ -91,6 +91,7 @@ module nic_mac_1g #(
     output logic        o_rx_block_lock    // link-up level, synchronized to i_clk (a flop)
 );
   logic tx_rst, rx_rst;
+  logic mac_tx_pause, tx_paused;
   logic mac_tx_tvalid, mac_tx_tready, mac_tx_tlast, mac_tx_tuser, mac_tx_csum_en;
   logic [63:0] mac_tx_tdata;
   logic [7:0] mac_tx_tkeep, mac_tx_csum_start, mac_tx_csum_offset;
@@ -155,6 +156,8 @@ module nic_mac_1g #(
       .o_mac_tx_tkeep          (mac_tx_tkeep),
       .o_mac_tx_tlast          (mac_tx_tlast),
       .o_mac_tx_tuser          (mac_tx_tuser),
+      .o_mac_tx_pause          (mac_tx_pause),
+      .o_tx_paused             (tx_paused),
       .o_mac_tx_csum_en        (mac_tx_csum_en),
       .o_mac_tx_csum_start     (mac_tx_csum_start),
       .o_mac_tx_csum_offset    (mac_tx_csum_offset),
@@ -212,6 +215,8 @@ module nic_mac_1g #(
       .i_clk        (i_tx_clk),
       .i_rst        (tx_rst),
       .i_enable     (tx_xgmii_en),
+      .i_paused     (tx_paused),
+      .i_tx_pause   (mac_tx_pause),
       .s_axis_tdata (mac_tx_tdata),
       .s_axis_tkeep (mac_tx_tkeep),
       .s_axis_tvalid(mac_tx_tvalid && tx_link_ready),

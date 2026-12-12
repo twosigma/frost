@@ -126,6 +126,8 @@ class TxBench:
 
     async def reset(self) -> None:
         """Reset both sides of the transmitter."""
+        self.dut.i_paused.value = 0
+        self.dut.i_tx_pause.value = 0
         for _ in range(3):
             await self.cycle(reset=True, enable=True)
         await self.cycle(enable=True)
