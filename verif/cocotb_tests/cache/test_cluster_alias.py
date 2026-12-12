@@ -178,6 +178,6 @@ async def warm_alias_two_fetches(dut: Any) -> None:
 
 
 @cocotb.test()
-async def clusterfab_alias_two_fetch_progress(dut: Any) -> None:
+async def cluster_alias_two_fetch_progress(dut: Any) -> None:
     """Check that the cold alias fill issues with both fetches queued."""
     await _run(dut, 2)

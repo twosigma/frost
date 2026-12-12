@@ -398,7 +398,7 @@ The SystemVerilog behavioral DDR used by the L2-line suite still inserts a
 bubble between responses on the same channel.
 
 Two explicit cocotb targets check DDR alias reads overlapping BRAM instruction
-fetches on a common clock. `clusterfab_alias_two_fetch_progress` drives
+fetches on a common clock. `cluster_alias_two_fetch_progress` drives
 `cluster_alias_read_tb`, which connects the read channels of
 `frost_cluster_memory` to `soc_axi_slave`. The bench supplies DDR and
 BRAM data and sends the local alias read back through the cluster's
@@ -406,7 +406,7 @@ coherent ingress. The slave must accept one or two fetches before a
 cold fill reaches DDR. A warm read with two fetches requires no
 further fill. All replies must match and the fabric must drain.
 
-`clusterfab_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
+`cluster_alias_redirect` runs a hart on `platform_top`. With 2, 4, 6,
 8, 10 or 12 dependent adds before a taken branch, both fetches reach the
 slave before the fill. With 14 or 16 adds the fill precedes the second
 fetch. Both fetches must queue while the alias owns the local port. The

@@ -19,7 +19,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import RisingEdge
 
-from cocotb_tests.cache.test_clusterfab_alias import (
+from cocotb_tests.cache.test_cluster_alias import (
     ALIAS,
     FETCH,
     LIMIT,

@@ -391,8 +391,8 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb load_queue_writethrough
 ./scripts/frost.py cocotb fetch_provider_direct
 ./scripts/frost.py cocotb soc_axi_slave
-./scripts/frost.py cocotb clusterfab_alias_two_fetch_progress
-./scripts/frost.py cocotb clusterfab_alias_redirect
+./scripts/frost.py cocotb cluster_alias_two_fetch_progress
+./scripts/frost.py cocotb cluster_alias_redirect
 ./scripts/frost.py cocotb memory_cdc_late_alias_core_reset
 ./scripts/frost.py cocotb ptw_errors
 ./scripts/frost.py cocotb cpu_axi_master
@@ -413,7 +413,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
-| DDR alias progress | `soc_axi_slave` checks all address orders and repeated local IDs. `clusterfab_alias_two_fetch_progress` and `clusterfab_alias_redirect` check alias and fetch data through the cluster and the running hart. `memory_cdc_late_alias_core_reset` checks a cold fill during reset drain and the load after reboot |
+| DDR alias progress | `soc_axi_slave` checks all address orders and repeated local IDs. `cluster_alias_two_fetch_progress` and `cluster_alias_redirect` check alias and fetch data through the cluster and the running hart. `memory_cdc_late_alias_core_reset` checks a cold fill during reset drain and the load after reboot |
 | DDR alias stores across reset | `memory_cdc_late_alias_core_reset` checks that a queued store updates one byte, the master discards the stale response and the rebooted hart reads the result without repeating the store |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure. `cpu_top_memory_errors` checks handler readback after rejected Normal SC.W and SC.D writes. `ptw_errors` checks walker failures. |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |

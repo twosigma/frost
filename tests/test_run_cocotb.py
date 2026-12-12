@@ -323,15 +323,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("_async", "independent", 7000),
         )
     },
-    "clusterfab_alias_two_fetch_progress": CocotbRunConfig(
-        python_test_module="cocotb_tests.cache.test_clusterfab_alias",
+    "cluster_alias_two_fetch_progress": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cluster_alias",
         hdl_toplevel_module="cluster_alias_read_tb",
         include_in_pytest=False,
         description="Warm and cold DDR alias reads with one or two BRAM fetches through the cluster and SoC AXI slave",
         verilator_extra_args=("--assert",),
     ),
-    "clusterfab_alias_redirect": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_clusterfab_alias_redirect",
+    "cluster_alias_redirect": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cluster_alias_redirect",
         hdl_toplevel_module="platform_top",
         include_in_pytest=False,
         description="Hart redirect to cold BRAM with the second fetch ahead of or behind an Svpbmt alias fill",
