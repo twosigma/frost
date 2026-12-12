@@ -628,6 +628,248 @@ async def streaming_residency_and_dirty_hits(dut: Any) -> None:
 
 
 @cocotb.test()
+async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
+    """Reuse streaming way zero with a frozen write stalled through install and U."""
+    b = Home(dut)
+    if b.line != 64:
+        return
+    await b.reset()
+    assert b.get("array_init_done")
+    x = 0x80000080
+    y = x + b.conflict_stride
+    assert b.set_index(x) == b.set_index(y)
+    original = b.memory[x] = int.from_bytes(bytes(range(64)), "little")
+    b.memory[y] = int.from_bytes(bytes(range(64, 128)), "little")
+    low = int.from_bytes(bytes(range(128, 160)), "little")
+    high = b.expected(x + 32)
+    image = low | (high << 256)
+    full = (1 << 64) - 1
+    edges: dict[str, int] = {}
+    row = dut.array.gen_banked.gen_bank[0].data_bank.gen_ultra_storage.memory[
+        b.set_index(x)
+    ]
+    deadline = b.cycle + 2048
+    transfers: list[tuple[int, str, tuple[int, ...]]] = []
+    fill = -1
+    wb = -1
+
+    def record(event: str) -> None:
+        assert event not in edges, (event, edges)
+        edges[event] = b.cycle
+        dut._log.info("home edge %d %s", b.cycle, event)
+
+    def before_edge() -> None:
+        nonlocal fill, wb
+        assert b.cycle < deadline, (edges, transfers)
+        assert not b.get("o_fatal") and not b.get("o_wa_valid")
+        if b.get("i_d_valid") and b.get("o_d_ready"):
+            d = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+            transfers.append((b.cycle, "D", d[1:3]))
+        if b.get("o_g_valid") and b.get("i_g_ready"):
+            transfers.append(
+                (b.cycle, "G", unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))[1:4])
+            )
+        if b.get("i_c_valid") and b.get("o_c_ready"):
+            transfers.append(
+                (b.cycle, "C", unpack(b.get("i_c"), (9, 6, b.p, 2, 1))[:3])
+            )
+        if b.get("o_u_valid") and b.get("i_u_ready"):
+            transfers.append((b.cycle, "U", unpack(b.get("o_u"), (9, 6, b.p))))
+        if (
+            b.get("array_response")
+            and b.get("decision_fill")
+            and b.get("array_query") == y
+        ):
+            assert b.get("array_way") == 0 and not (b.get("array_exclude") & 1)
+            assert b.get("array_state") == 3 and b.get("array_addr") == x
+            assert not b.get("wb_valid_q") and not b.get("fill_live_q")
+            fill, wb = b.get("fill_free_index"), b.get("wb_free_index")
+            record("displace X")
+
+        a = dut.array
+        if int(a.update_fire.value) and int(a.i_update_addr.value) == y:
+            assert int(a.i_update_token.value) == len(dut.engine_idle) + fill
+            assert int(a.i_update_way.value) == 0 and int(
+                a.write_set.value
+            ) == b.set_index(x)
+            assert (
+                int(a.i_update_mask.value) == full
+                and int(a.i_update_data.value) == b.memory[y]
+            )
+            assert edges["freeze"] < b.cycle
+            record("update")
+        if (
+            fill >= 0
+            and b.get("array_updated")
+            and b.get("array_updated_token") == len(dut.engine_idle) + fill
+        ):
+            phase = FILL_PHASES[int(dut.fill_phase_q[fill].value)]
+            if phase == "install_wait" and "update" in edges and "install" not in edges:
+                record("install")
+
+        valid = b.get("o_mem_req_valid")
+        write = valid and b.get("o_mem_req_write")
+        ready = b.get("i_mem_req_ready")
+        if "held" in edges and "write" not in edges:
+            assert write, "victim offer withdrawn"
+        if write:
+            assert b.get("o_mem_req_id") == 16 + wb and b.get("o_mem_req_addr") == x
+            assert b.get("o_mem_req_data") == image and b.get("o_mem_req_mask") == full
+            if ready:
+                record("write")
+            elif "held" not in edges:
+                record("held")
+        elif valid and ready:
+            addr = b.get("o_mem_req_addr")
+            if addr == y:
+                assert b.get("o_mem_req_id") == fill
+                record("read Y")
+            elif "displace X" in edges:
+                assert addr == x and edges["B"] < b.cycle
+                record("refetch")
+        if b.get("i_mem_resp_valid"):
+            assert not b.get("i_mem_resp_error")
+            if b.get("i_mem_resp_id") >= 16:
+                assert b.get("i_mem_resp_id") == 16 + wb and "write" in edges
+                record("B")
+        if (
+            b.get("retry_valid")
+            and not b.get("retry_park")
+            and b.get("decision_addr") == x + 32
+        ):
+            if "retry" not in edges:
+                assert b.get("wb_blocks") == 1 << wb
+                record("retry")
+
+    def after_edge() -> None:
+        if (
+            "read Y" in edges
+            and b.cycle == edges["read Y"] + 1024
+            and not b.get("i_mem_req_ready")
+        ):
+            dut.i_mem_req_ready.value = 1
+            record("hold expired")
+        if "displace X" in edges and "overwrite" not in edges:
+            if int(row.value) == b.memory[y]:
+                assert (
+                    b.cycle
+                    == edges["update"] + int(dut.array.DATA_WRITE_LATENCY.value) - 1
+                )
+                record("overwrite")
+            else:
+                assert int(row.value) == image
+        if b.get("wb_frozen_q"):
+            assert b.get("wb_frozen_q") == b.get("wb_valid_q") == 1 << wb
+            assert int(dut.wb_addr_q[wb].value) == x
+            assert int(dut.wb_data_q[wb].value) == image
+            if "freeze" not in edges:
+                record("freeze")
+        if "freeze" in edges and "B" not in edges:
+            assert b.get("wb_frozen_q") == 1 << wb and b.memory[x] == original
+
+    async def finish(slot: int, addr: int, expected: int | None) -> int:
+        nonlocal deadline
+        grant = await b.take_grant()
+        op = 8 if expected is None else 7
+        q = b.demand(op, addr, slot=slot)[0]
+        assert grant[1] == q and grant[3] == addr and not grant[5]
+        assert grant[0] == (GRANT_ACK if expected is None else 3)
+        if expected is not None:
+            assert grant[4] == expected
+        await b.complete(grant, written=expected is None)
+        assert [(name, key) for _, name, key in transfers] == [
+            ("D", (q, addr)),
+            ("G", grant[1:4]),
+            ("C", grant[1:4]),
+            ("U", grant[1:4]),
+        ]
+        dut._log.info("home %s", transfers)
+        transfers.clear()
+        deadline = b.cycle + 2048
+        return grant[2]
+
+    b.before_edge.append(before_edge)
+    b.observers.append(after_edge)
+    await b.submit(8, x, low, (1 << 32) - 1, non_alloc=1)
+    await finish(0, x, None)
+    assert b.allocations == [(x, 0)]
+    start = len(b.probes)
+    await b.submit(7, y, slot=1, non_alloc=1)
+    for _ in range(2048):
+        await b.tick()
+        if "read Y" in edges:
+            break
+    assert "read Y" in edges, edges
+    await b.set(i_mem_req_ready=0)
+    try:
+        await finish(1, y, b.expected(y))
+        assert (
+            edges["held"]
+            <= edges["update"]
+            <= edges["overwrite"]
+            < edges["install"]
+            < b.cycle
+        )
+        assert "write" not in edges and b.allocations == [(x, 0), (y, 0)]
+        assert b.probes[start : start + 2] == [
+            (0, addr, 2, FILL_TID_BASE + fill) for addr in (x, x + 32)
+        ]
+        await b.submit(7, x + 32, slot=2)
+    finally:
+        await b.set(i_mem_req_ready=1)
+
+    # Keep the memory image unchanged until B. Advance the scheduled response
+    # as soon as a real, non-parking retry witnesses the address lock.
+    b.write_delay = 256
+    await b.tick()
+    assert "write" in edges
+    for _ in range(255):
+        if "retry" in edges:
+            break
+        await b.tick()
+    (response,) = b.responses
+    assert response[5] and response[1] == 16 + wb
+    b.responses[0] = (b.cycle, *response[1:])
+    upper_tid = await finish(2, x + 32, high)
+    assert edges["write"] < edges["retry"] < edges["B"] < edges["refetch"]
+    await b.submit(7, x, slot=3)
+    lower_tid = await finish(3, x, low)
+    await b.submit(7, y + 32, slot=4)
+    await finish(4, y + 32, b.expected(y + 32))
+    await b.tick(64)
+    assert [(wr, addr) for _, wr, addr in b.transactions] == [
+        (0, x),
+        (0, y),
+        (1, x),
+        (0, x),
+    ]
+    assert b.memory[x] == image
+    service = [
+        (cycle, op, addr, tid)
+        for cycle, (op, addr, reason, tid) in zip(
+            b.probe_cycles[start:], b.probes[start:], strict=True
+        )
+        if addr & -b.line == x and reason != 2
+    ]
+    assert [(op, addr, tid) for _, op, addr, tid in service] == [
+        (3, x + 32, upper_tid),
+        (3, x, lower_tid),
+    ]
+    assert service[0][0] > edges["refetch"]
+    assert not b.responses and not b.replies and not transfers and not b.acks
+    assert not (
+        b.get("wb_valid_q") or b.get("fill_live_q") or int(dut.completions.live.value)
+    )
+    dut._log.info(
+        "home edges %s memory %s P %s R %s",
+        edges,
+        b.transactions,
+        list(zip(b.probe_cycles, b.probes, strict=True)),
+        [r for r in b.arrivals if r[1] == "reply"],
+    )
+
+
+@cocotb.test()
 async def streaming_waits_for_its_pinned_way(dut: Any) -> None:
     """Keep one set waiting for its streaming way while another completes."""
     b = Home(dut)
