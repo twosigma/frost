@@ -264,7 +264,11 @@ absorption and drain rules.
   seals the entry, and the entry frees on the L1D's done for its last write.
   `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
   next write. The youngest entry stays open while stores still merge into it
-  (until four idle cycles). The buffer yields the port for a cycle after a
+  (normally four idle cycles). Starting with the 33rd consecutive buffered
+  byte store to one 32-byte sector, a byte must have been reused. These
+  stores get five idle cycles to allow another merge. Changing sectors, a
+  wider write or a pass-through write ends the run. Age and demand
+  overrides are unchanged. The buffer yields the port for a cycle after a
   staged load found it busy (`load_queue` `o_mem_launch_blocked`), unless it
   holds three or more entries, its drain entry has waited 16 cycles, or a load
   waits on it; the last two drain even an open youngest entry. Each drain
@@ -349,7 +353,8 @@ sends four identical copies of the check address (`i_sq_check_addr` and
 
 ## Verification
 
-The `store_wbuf` cocotb target checks the buffer against a byte model
+The `store_wbuf` cocotb target checks the gather interval at a sector
+change and after repeated byte writes. It checks the buffer against a byte model
 (merging, the L1D contract, forwarding and per-byte order), and
 `formal/store_wbuf.sby` checks those properties for a symbolic byte with
 bounded depths 14 and 20 and seven covers within depth 24. Its 17 assertions

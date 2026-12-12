@@ -4096,8 +4096,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
-        description="Post-commit write buffer: merging, drain contract, forwarding and "
-        "per-byte order against a byte model",
+        description="Post-commit write buffer: byte reuse, merging, drain contract, "
+        "forwarding and per-byte order against a byte model",
     ),
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
