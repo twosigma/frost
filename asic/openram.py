@@ -28,6 +28,8 @@ fetches OpenRAM at OPENRAM_COMMIT, and runs it on each macro.
 """
 
 import argparse
+import ctypes
+import fcntl
 import os
 import re
 import shutil
@@ -37,6 +39,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 try:
     from asic import orfs
@@ -48,6 +51,9 @@ SRAM_DIRECTORY = REPOSITORY_ROOT / "asic" / "sram"
 MACRO_DIRECTORY = SRAM_DIRECTORY / "macros"
 REQUIREMENTS = SRAM_DIRECTORY / "requirements.txt"
 BUILD_DIRECTORY = REPOSITORY_ROOT / "asic" / "build" / "openram"
+# Linux renameat2 flags for exchanging two directories by pathname.
+AT_FDCWD = -100
+RENAME_EXCHANGE = 2
 
 # OpenRAM's dev branch, version 1.2.49, as of 2026-10-16. The last release,
 # 1.2.48 (January 2024), connects every cell of an array to its supply nets
@@ -125,13 +131,13 @@ MACROS = (
     # wide because OpenRAM could not route the pins of a 512 by 128 macro to
     # its edges.
     Macro("1w1r", 1024, 64, 8),
-    # L1D tags: one in each way
+    # L1D tags and the hit path's copy, one of each in every way
     Macro("1w1r", 1024, 20, None),
     # L2 tags: 1 row of 4, a column for each way of a set
     Macro("1w1r", 1024, 18, None),
-    # The NIC's receive FIFO: 16 tiles for its 8,192 68-bit words
+    # NIC FIFOs, 16 receive tiles and one transmit tile
     Macro("1w1r", 512, 68, None),
-    # The BTB's three slot-2 payload tables
+    # Legacy BTB shape exercised by sram_macros_btb_payload
     Macro("1w1r", 256, 36, None),
     # L1I data: 1 row of 4 in each way's bank
     Macro("1w1r", 128, 64, 8),
@@ -193,10 +199,10 @@ _COLLISION_WARNING = re.compile(
 def simulation_model(model: str) -> str:
     """Return OpenRAM's Verilog model with quiet logging and short delays.
 
-    The model logs every access, and every read of an address being written,
-    unless VERBOSE is 0; frost_sram_1w1r's simulation checks make such reads
-    X instead. Its default delays of 3 and 1 time units do not fit a 3 ns
-    clock; the timescale makes the delays ns whatever the simulator's default.
+    Gate both access and collision messages with VERBOSE. Only common-clock
+    1W1R macros inject X for a collision, subject to forwarding. The original
+    delays of 3 and 1 time units do not fit a 3 ns clock. Set the timescale
+    explicitly so delays are in ns regardless of simulator defaults.
     """
     replacements = (
         ("  parameter DELAY = 3 ;\n", f"  parameter DELAY = {MODEL_DELAY_NS} ;\n"),
@@ -277,16 +283,46 @@ def on_manufacturing_grid(lef: str) -> str:
 
 
 def install_views(macro: Macro, output_directory: Path) -> None:
-    """Copy one macro's views from OpenRAM's output into asic/sram."""
-    views = view_paths(macro)
-    views["lef"].parent.mkdir(parents=True, exist_ok=True)
-    lef = (output_directory / f"{macro.name}.lef").read_text()
-    views["lef"].write_text(on_manufacturing_grid(lef))
-    shutil.copyfile(
-        output_directory / f"{macro.name}_{LIBERTY_SUFFIX}.lib", views["lib"]
-    )
-    model = (output_directory / f"{macro.name}.v").read_text()
-    views["v"].write_text(simulation_model(model))
+    """Validate and publish a complete macro directory in one rename."""
+    name = macro.name
+    lef = on_manufacturing_grid((output_directory / f"{name}.lef").read_text())
+    liberty = (output_directory / f"{name}_{LIBERTY_SUFFIX}.lib").read_text()
+    model = simulation_model((output_directory / f"{name}.v").read_text())
+    if not re.search(rf"^MACRO {name}$", lef, re.M) or not _LEF_SIZE.search(lef):
+        raise ValueError(f"invalid LEF for {name}")
+    if not re.search(rf"^\s*cell\s*\({name}\)", liberty, re.M):
+        raise ValueError(f"invalid Liberty cell for {name}")
+    if f"module {name}(" not in model:
+        raise ValueError(f"invalid Verilog module for {name}")
+
+    target = MACRO_DIRECTORY / name
+    MACRO_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    # Outside config.mk's wildcard, on the same filesystem as the target.
+    with TemporaryDirectory(dir=MACRO_DIRECTORY.parent) as directory:
+        staged = Path(directory) / name
+        if target.exists():
+            shutil.copytree(target, staged)
+        else:
+            staged.mkdir()
+        views = view_paths(macro, Path(directory))
+        views["lef"].write_text(lef)
+        views["lib"].write_text(liberty)
+        views["v"].write_text(model)
+        if not target.exists():
+            staged.rename(target)
+            return
+        # OpenRAM runs in the Linux ORFS image. RENAME_EXCHANGE swaps the
+        # two populated directories atomically, even if the worker dies.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renameat2(
+            AT_FDCWD,
+            os.fsencode(staged),
+            AT_FDCWD,
+            os.fsencode(target),
+            RENAME_EXCHANGE,
+        ):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), target)
 
 
 def run(command: Sequence[str]) -> None:
@@ -379,6 +415,8 @@ def selected_macros(names: Sequence[str]) -> list[Macro]:
     unknown = [name for name in names if name not in by_name]
     if unknown:
         raise ValueError(f"unknown macros: {', '.join(unknown)}")
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate macro names")
     return [by_name[name] for name in names] if names else list(MACROS)
 
 
@@ -386,15 +424,20 @@ def build(names: Sequence[str], jobs: int) -> int:
     """Build the named macros, jobs at a time; run inside the ORFS image."""
     macros = selected_macros(names)
     BUILD_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    python, source = prepare_environment(BUILD_DIRECTORY)
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        statuses = list(
-            pool.map(
-                lambda macro: build_macro(macro, python, source, BUILD_DIRECTORY),
-                macros,
+    # Separate generator invocations share the environment and work directories.
+    with (BUILD_DIRECTORY / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        python, source = prepare_environment(BUILD_DIRECTORY)
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            statuses = list(
+                pool.map(
+                    lambda macro: build_macro(macro, python, source, BUILD_DIRECTORY),
+                    macros,
+                )
             )
-        )
-    return max(statuses, default=0)
+        # A negative return code means death by signal. Use the shell convention
+        # before combining results so a successful sibling cannot mask it.
+        return max((128 - code if code < 0 else code for code in statuses), default=0)
 
 
 def generate(names: Sequence[str], jobs: int) -> int:
