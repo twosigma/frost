@@ -397,7 +397,8 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-The coherence cluster stress and fill cases run in Cocotb Unit Tests B.
+The coherence home progress cases for the two cluster configurations run
+in Cocotb Unit Tests A. The cluster stress and fill cycle cases run in B.
 The stale-line reuse cases and the three `ddr_dma_reset*` benches also run in B;
 see the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
@@ -433,6 +434,10 @@ also requires AMOs and non-allocating DMA reads.
 FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stress
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_2
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_4
+./scripts/frost.py cocotb coherence_home_progress
+./scripts/frost.py cocotb coherence_home_progress_full
+./scripts/frost.py cocotb frost_cluster_memory --testcase streaming_miss_with_dma_ingress
+./scripts/frost.py cocotb coherence_home_progress_cpu
 ./scripts/frost.py cocotb coherence_cluster --testcase stores_combine_behind_a_held_grant
 ```
 
@@ -450,6 +455,24 @@ in its fill. The head store takes a second fill, both stores drain, and the
 reader observes the younger store's data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
+
+`coherence_home_progress` checks CleanBlock behind two load fills with DMA
+waiters and two frozen dirty evictions. The `_full` variant fills a six-slot
+main partition before returning the reads. Both allow 1,024 cycles after
+the last memory reply. Removing one DMA waiter must let the cluster drain.
+The two-waiter case expects `CleanBlockFillDeadlockError` only when the
+forwarded grants, waiter seats and masked PutM still block one another.
+
+The same benches rotate hits to the two sectors of way 0 around an accepted
+streaming DMA miss for 1,024 cycles. `frost_cluster_memory` runs the production
+DMA ingress with a single outstanding probe and a 24-cycle reply delay.
+The opt-in `coherence_home_progress_cpu` runs the ingress and the hart
+together during WFI. Their respective 4,096- and 6,144-cycle windows allow
+the ingress and responder timing to repeat. `StreamingWayZeroStarvationError`
+requires matching control state and packet schedules over two periods,
+continued retries of the miss and successful drain after the hits stop.
+Both expected errors are specific cocotb `expect_error` checks. A different
+failure or an unexpected success fails the regression.
 
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.
@@ -3865,11 +3888,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
+The five jobs contain 438 benches (227 in A, 193 in B, 14 in C, 2 in D and 2 in
 E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
 three `coherence_stale_line*` cases and `directed_traps` in C, and the four
 expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
+retaining all 438 tests exactly once and leaving headroom below both the
 288-minute ceiling and the 2.2-times margin in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -3884,14 +3907,15 @@ benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
-pending hosted measurements. This conservative plan changes as follows:
+pending hosted measurements. The two new `coherence_home_progress` cluster
+configurations each allow 180 seconds pending hosted measurements.
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes | D planned minutes | E planned minutes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 150.6 | 160.8 | 158.0 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB

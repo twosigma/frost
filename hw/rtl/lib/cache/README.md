@@ -1030,6 +1030,12 @@ through the same service path as allocating requests. The hint controls
 replacement placement. Misses fetch and install cache lines, and
 unrestricted requests may allocate in any unpinned way.
 
+The current home makes no reservation for a retry. Alternating DMA hits to
+the two sectors of a resident 64-byte line can renew the pin on way 0 at
+every retry of a streaming miss. This can starve the miss even as each hit
+completes. The streaming progress tests check that stopping the hits lets
+the outstanding miss allocate and complete.
+
 `L2_NUM_MSHR` fill controls own memory-read IDs 0 to `L2_NUM_MSHR - 1`. A
 fill has three read waiter seats. A demand fill's primary request, the
 request whose decision allocated it, takes the first; a prefetch's fill
@@ -1722,6 +1728,14 @@ its recall brings no data and the fill writes nothing. A CMO's fill holds only i
 primary seat. Readers of its home line wait for its U. A failed memory
 write stops the home with the line's address.
 
+Before allocation, a CleanBlock can stall in the two-fill configuration.
+Each fill can retain a DMA reader behind a forwarded load grant. If both
+private write-back slots fill and the selected PutM belongs to the line
+being cleaned, the CleanBlock masks that PutM. Neither nonzero load endpoint
+can install, so neither reader can release its fill for the CleanBlock's
+first probe. The directed cluster tests reproduce this wait with all
+external memory replies delivered.
+
 After a clean the L2 holds no copy and the L1D at most a Shared one, so no
 cache writes the block again until a later store; after a flush or an inval
 no copy remains.
@@ -2288,6 +2302,8 @@ to answer.
 | `coherence_prefetch_contention*` | Demand latency and bandwidth with competing streams, dirty victims and DMA, with and without prefetch |
 | `coherence_cluster_stress*` | Seeded CPU loads and stores with DMA and delayed channels, whole-prefix store visibility, hart load values bounded by DMA write acceptance and grant, hart reads to a DMA-written sector between grant and release, contributor counts, final sector data, and minimum counts for DMA read overlap and store acquisition scenarios |
 | `coherence_cluster_fill_cycle*` | Head store progress with two or four home fills while a younger store grant and a seated DMA reader share a fill |
+| `coherence_home_progress`, `coherence_home_progress_full` | CleanBlock with one or two seated DMA readers, normal and full main partitions, and streaming misses under alternating sector hits with the real L1D |
+| `frost_cluster_memory`, `coherence_home_progress_cpu` | Streaming misses under alternating hits with the production DMA ingress, a delayed probe responder or a hart in WFI, repeated arbitration state and drain after traffic stops |
 | `coherence_cbo_zero*` | Line-scope cbo.zero on the hart-and-home cluster with one and three L1D endpoints and 64- and 32-byte home lines: zero fills that read no memory, a DMA write or read of the upper sector at every delay after a cbo.zero (a zero-filled block keeps the later write), a stale Shared copy that the twin upgrades to Modified zeros, dirty resident blocks, and back-to-back blocks with stores and loads in program order |
 | `coherence_cbo_zero_misses` | With three endpoints and 64-byte lines, compare an upper-sector DMA read queued behind GetMZero before a dirty eviction (expected failure) with a read delayed until the eviction drains |
 | `coherence_stale_line_prefetch_l2` | `cbo.zero` twin beside an L1D stream or flushed load retry on the cluster with eight L1D request endpoints, stream prefetching and a 64 KiB home: no stream prefetch acquires a sector held by a pending store record or waiting twin (including a `cbo.zero` pushed during the prefetch lookup); while a fourth-slot `cbo.zero`'s twin still waits behind an older head twin, look-ahead requests neither sector of its block, so a dropped wrong-path load retry cannot overwrite the zeroed twin sector, and the block acquires with `GetMZero` once its own twin allocates; no request for the upper sector is accepted while an endpoint holds `GetMZero` through Done |

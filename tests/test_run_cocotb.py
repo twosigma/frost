@@ -5400,6 +5400,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for fills in (4, 2)
     },
+    **{
+        f"coherence_home_progress{suffix}": CocotbRunConfig(
+            verilator_extra_args=(
+                "--assert",
+                "-GL1D_MISSES=8",
+                "-GL1D_WAYS=1",
+                "-GHOME_CACHE_BYTES=8192",
+                "-GHOME_FILLS=2",
+                f"-GHOME_COMPLETIONS={slots}",
+            ),
+            python_test_module="cocotb_tests.cache.test_coherence_home_progress",
+            hdl_toplevel_module="coherence_cluster_test_harness",
+            description=(
+                f"CleanBlock behind two fills with DMA waiters and {slots - 4} "
+                "main slots, and streaming misses under rotating way-zero hits"
+            ),
+        )
+        for suffix, slots in (("", 24), ("_full", 10))
+    },
     "coherence_cluster_stress_direct_mapped": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
@@ -6772,8 +6791,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GFETCH_BYTES=32"),
         description="CPU fabric response ownership and word-lane selection for full fetch lines",
     ),
+    "coherence_home_progress_cpu": CocotbRunConfig(
+        include_in_pytest=False,
+        python_test_module="cocotb_tests.cache.test_streaming_way_zero",
+        hdl_toplevel_module="cpu_top",
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_CACHED_TIER=1",
+            "-GENABLE_COHERENCE=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=8192",
+            "-GL2_PREFETCH=0",
+            "-GSIM_FAST_MAINT=1",
+        ),
+        description="Streaming DMA progress under queued sector hits with the hart in WFI",
+    ),
     "frost_cluster_memory": CocotbRunConfig(
-        python_test_module="cocotb_tests.cache.test_frost_cluster_memory",
+        python_test_module=(
+            "cocotb_tests.cache.test_frost_cluster_memory,"
+            "cocotb_tests.cache.test_streaming_way_zero"
+        ),
         hdl_toplevel_module="frost_cluster_memory",
         verilator_extra_args=(
             "--assert",
@@ -6792,7 +6830,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
-            "hart/DMA/line-client transitions, G/U routing, and prefetcher training"
+            "hart/DMA/line-client transitions, G/U routing, prefetcher training, "
+            "and streaming DMA progress under rotating way-zero hits"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
