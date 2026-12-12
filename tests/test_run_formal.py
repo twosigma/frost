@@ -10977,8 +10977,8 @@ TWIN_COMPARISONS = {
         ),
         registers=63,
         clock="i_clk",
-        gold_only_free=679,
-        gate_only_free=679,
+        gold_only_free=680,
+        gate_only_free=680,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
