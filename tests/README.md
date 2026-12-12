@@ -797,8 +797,8 @@ compare, the NIC or the DMA test engine set up, a fatal writeback stop with
 the memory-error log set, and FPU state, and with the branch predictor's
 tables trained, which the reset does not clear. The DDR tier defaults to
 one boot because the application changes its image in DDR. Entries with
-`rerun_after_reset=False` run once in both tiers. For `nic_dma_stress`
-the registry sets `COCOTB_NUM_RUNS=1` directly with an 800,000-cycle budget. The
+`rerun_after_reset=False` run once in both tiers. The registry can also
+set `COCOTB_NUM_RUNS=1` directly, as for `nic_dma_stress`. The
 `fatal_stop_irq` and
 `fatal_stop_irq_with_engine` tests boot once per combination of machine
 external, timer, or software interrupt and arrival at or after the fatal stop,
@@ -886,7 +886,8 @@ Its simulation budget is three million cycles.
 The `mtimer_stress` budget is two million cycles for all 20,000 iterations
 of its memory and ALU loop.
 
-The table covers applications collected by pytest with `rerun_after_reset=False`.
+The table covers applications collected by pytest that run once because
+the registry sets `rerun_after_reset=False` or `COCOTB_NUM_RUNS=1`.
 Standalone benches such as [`cpu_top_memory_errors`](#cpu-memory-error-responses)
 reset the CPU themselves for each case.
 
@@ -898,6 +899,7 @@ reset the CPU themselves for each case.
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
 | `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
+| `nic_dma_stress` | The registry sets `COCOTB_NUM_RUNS=1` and an 800,000-cycle budget. |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
 
 Entries with `nic_mac_clocks=False` run as on a board with no NIC link
