@@ -640,13 +640,18 @@ final scan.
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
-| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model: every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, and TX abort signalling |
+| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model covering every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX abort signalling, PARAM lifetime, IPv4 header consistency and TX descriptor error accounting |
 | `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
-| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0` |
+| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0`, plus LINK and its interrupt across resets with clock-OK low and clocks stopped or running |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |
 | `nic_dma_stress` | Two rounds of 15 queued 1518- and 64-byte loopback frames per mode, each overlapping a 4 KiB DMA copy, in plain and burst modes, in both memory tiers; DMA must be busy at the first RX completion, every frame byte and copied word is checked, and MAC RX overflow must stay zero |
+
+Four cases have expected failures. The engine retains PARAM after a rejected FIRST,
+segments an input declaring a 22-byte IPv4 header and excludes DONE|ERR from TX
+frames and bytes. With both MAC clocks stopped after link-up, LINK retains carrier
+and signals a new rise after each reset. The corresponding control cases must pass.
 
 The rate applications measure CPU cycles with `rdcycle`. Their bytes/cycle values use those
 counts; displayed Gb/s values use the fixed reference frequency printed in the output.

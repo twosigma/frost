@@ -1189,8 +1189,12 @@ The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `ni
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
+`nic_engine` checks PARAM lifetime, IPv4 segmentation metadata and TX completion
+counters against the descriptor status, interrupts and outgoing stream.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
-descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event
+descriptor-starved MAC overflow. The unrelated-clock bench also checks LINK and
+its interrupt across resets with the MAC clocks stopped and with only clock-OK low.
+`nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.
 `nic_cmo_loopback`, `nic_sg_loopback` and `nic_rate` are
 registered real programs in both memory tiers. See the

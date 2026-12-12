@@ -16,8 +16,8 @@
 
 Proves that nic_engine operates across its core-clock 64-bit AXI4-Stream and
 sideband boundary with no MAC RTL attached: frame TX/RX across every TKEEP
-termination lane, TX checksum metadata and abort signalling, MAC sideband
-controls and counters, and RESET restart pulses.
+termination lane, TX checksum and segmentation metadata, descriptor errors
+and accounting, MAC sideband controls and counters, and RESET restart pulses.
 """
 
 from collections import deque
@@ -26,7 +26,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb.triggers import FallingEdge, RisingEdge, with_timeout
 
 from cocotb_tests.axi.axil_model import AxilMaster
 from cocotb_tests.nic.dma_model import (
@@ -35,6 +35,7 @@ from cocotb_tests.nic.dma_model import (
     ERR,
     FIRST,
     LAST,
+    PARAM,
     Memory,
     desc_status,
     post_desc,
@@ -54,14 +55,17 @@ from cocotb_tests.nic.test_nic_top import (
     CTRL_RX_EN,
     CTRL_TX_EN,
     ID,
+    IRQ_DESC_ERR,
     IRQ_LINK,
     IRQ_MASK,
     IRQ_STATUS,
+    IRQ_TX,
     LINK,
     LINK_CARRIER,
     MAC_HI,
     MAC_LO,
     NUM_BASE_COUNTERS,
+    OTHER,
     PAUSE_CTRL,
     PAUSE_HIGH_WATER,
     PAUSE_INTERVAL,
@@ -85,6 +89,7 @@ from cocotb_tests.nic.test_nic_top import (
     STATUS,
     TX_BASE,
     TX_BUF,
+    TX_COALESCE,
     TX_HEAD,
     TX_RING,
     TX_SIZE,
@@ -92,6 +97,7 @@ from cocotb_tests.nic.test_nic_top import (
     TX_TAIL,
     _AxiPort,
 )
+from cocotb_tests.nic.test_nic_tx_segment import Packet
 
 CORE_PS = 3334
 
@@ -317,6 +323,353 @@ class _EngineBench:
                 return st
             await self.cycles(2)
         raise AssertionError(f"descriptor {slot} on ring {hex(ring)} did not complete")
+
+
+_PLAIN = STATION + OTHER + b"\x88\xb5" + bytes(range(1, 51))
+_INVALID = 0x1000
+_TX_TIMEOUT_PS = 32768 * CORE_PS
+
+
+class _TxMismatchError(AssertionError):
+    """A known TX result, raised only after the setup and control checks pass."""
+
+
+class _TxDescriptorBench(_EngineBench):
+    """Publish short chains in one doorbell and track admission through stream drain."""
+
+    def __init__(self, dut: Any) -> None:
+        super().__init__(dut, seed=17)
+        self.mac.loopback = self.mac.stall_tx = False
+        self.posted: list[tuple[int, int]] = []
+        self.pending: list[int] = []
+        self.segmented: list[int] = []
+        self.completions: list[tuple[int, int]] = []
+        self.responses = self.notifications = self.segment_errors = self.desc_errors = 0
+        self.stream_bytes = 0
+
+    async def wr(self, offset: int, value: int) -> None:
+        await with_timeout(super().wr(offset, value), 128 * CORE_PS, "ps")
+
+    async def rd(self, offset: int) -> int:
+        return await with_timeout(super().rd(offset), 128 * CORE_PS, "ps")
+
+    async def rd64(self, offset: int) -> int:
+        return await with_timeout(super().rd64(offset), 128 * CORE_PS, "ps")
+
+    async def start(self) -> None:
+        await with_timeout(super().start(), 8192 * CORE_PS, "ps")
+        assert self.dma is not None
+        self.dma.fixed_latency = 4
+        await self.wr(ABI_CTRL, 0)
+        await self.wr(TX_BASE, TX_RING)
+        await self.wr(TX_SIZE, 3)
+        await self.wr(TX_COALESCE, 0)
+        await self.wr(IRQ_MASK, IRQ_TX)
+        await self.wr(IRQ_STATUS, 0x1F)
+        await self.wr(CTRL, CTRL_TX_EN)
+        assert await self.rd(CTRL) == CTRL_TX_EN and await self.rd(TX_HEAD) == 0
+        assert await self.rd(TX_COALESCE) == await self.rd(IRQ_STATUS) == 0
+        assert int(self.dut.APERTURE_BASE.value) > _INVALID + 64
+        self.tasks.append(cocotb.start_soon(self._observe()))
+
+    def post(self, word0: int, word1: int) -> None:
+        post_desc(self.mem, TX_RING, self.tx_tail, word0, word1)
+        self.posted.append((word0, word1))
+        self.tx_tail += 1
+
+    def param(self, payload: int, mss: int, l4off2: int = 17) -> None:
+        self.post((payload << 16) | mss, PARAM | (l4off2 << 19) | (5 << 26))
+
+    def frame(self, data: bytes = _PLAIN, flags: int = FIRST | LAST) -> None:
+        addr = TX_BUF + self.tx_tail * 0x4000
+        self.mem.write_bytes(addr, data)
+        self.post(addr, flags | len(data))
+
+    async def _observe(self) -> None:
+        dut = self.dut
+        tx = dut.u_tx
+        write_id = None
+        first = True
+        while True:
+            await RisingEdge(dut.i_clk)
+            assert int(dut.i_mac_ready.value) == 3 and int(dut.i_mac_tx_tready.value)
+            if int(tx.admit.value):
+                slot = len(self.pending)
+                words = int(tx.df_word0.value), int(tx.df_word1.value)
+                assert words == self.posted[slot], (
+                    f"undecided: slot {slot} fetched {words}"
+                )
+                assert not int(tx.in_frame_q.value), "undecided: already in a frame"
+                self.pending.append(int(tx.param_pending_q.value))
+                dut._log.info(
+                    "Admit %d words=%#x,%#x param_pending_q=%d valid_data=%d",
+                    slot,
+                    *words,
+                    self.pending[-1],
+                    int(tx.desc_ok_q.value),
+                )
+            if int(tx.mg_out_valid.value) and int(tx.mg_out_ready.value):
+                if first:
+                    self.segmented.append(int(tx.fseg_en_q.value))
+                first = bool(int(tx.mg_out_code.value) & 8)
+            if int(dut.o_dma_axi_awvalid.value) and int(dut.i_dma_axi_awready.value):
+                assert write_id is None
+                write_id = int(dut.o_dma_axi_awid.value)
+                dut._log.debug(
+                    "AW id=%d addr=%#x", write_id, int(dut.o_dma_axi_awaddr.value)
+                )
+            if int(dut.o_dma_axi_wvalid.value) and int(dut.i_dma_axi_wready.value):
+                dut._log.debug(
+                    "W slot=%d status=%#x",
+                    self.responses,
+                    desc_status(self.mem, TX_RING, self.responses),
+                )
+            if int(dut.i_dma_axi_bvalid.value) and int(dut.o_dma_axi_bready.value):
+                assert int(dut.i_dma_axi_bid.value) == write_id
+                assert int(dut.i_dma_axi_bresp.value) == 0
+                dut._log.debug("B id=%d OKAY", write_id)
+                write_id = None
+                self.responses += 1
+            if int(dut.tx_complete.value):
+                flags = int(dut.tx_complete_flags.value)
+                length = int(dut.tx_complete_bytes.value)
+                self.completions.append((flags, length))
+                dut._log.info("TX completion flags=%#x bytes=%d", flags, length)
+            self.notifications += (int(dut.u_irq.set_now.value) & IRQ_TX) != 0
+            self.desc_errors += int(dut.desc_err.value)
+            self.segment_errors += int(dut.tx_segment_err.value)
+            if int(dut.o_mac_tx_tvalid.value):
+                self.stream_bytes += int(dut.o_mac_tx_tkeep.value).bit_count()
+                dut._log.debug(
+                    "TX data=%016x keep=%02x last=%d csum=%04x",
+                    int(dut.o_mac_tx_tdata.value),
+                    int(dut.o_mac_tx_tkeep.value),
+                    int(dut.o_mac_tx_tlast.value),
+                    int(dut.o_mac_tx_csum.value),
+                )
+
+    async def publish(self, *statuses: int) -> int:
+        """Wait for successful status responses and separately for both TX stages."""
+        start = len(self.completions)
+        assert start + len(statuses) == self.tx_tail < 8
+        await self.wr(TX_TAIL, self.tx_tail)
+        tx = self.dut.u_tx
+        for _ in range(4096):
+            await RisingEdge(self.dut.i_clk)
+            if (
+                len(self.completions) == self.tx_tail
+                and int(tx.o_idle.value)
+                and not int(tx.mg_busy.value)
+                and not int(tx.seg_busy.value)
+            ):
+                break
+        else:
+            raise AssertionError(f"TX did not drain: {self.completions}")
+        sent = self.stream_bytes
+        await self.cycles(128)
+        assert (
+            sent
+            == self.stream_bytes
+            == sum(len(frame) for frame, _, _ in self.mac.tx_frames)
+        )
+        assert (
+            len(self.pending) == self.responses == len(self.completions) == self.tx_tail
+        )
+        assert (
+            await self.rd(TX_HEAD) == self.tx_tail
+            and await self.rd(STATUS) & ST_TX_IDLE
+        )
+        actual = tuple(
+            desc_status(self.mem, TX_RING, i) for i in range(start, self.tx_tail)
+        )
+        irq = await self.rd(IRQ_STATUS)
+        self.dut._log.info(
+            "HEAD=%d status=%s B_OK=%d IRQ_STATUS=%#x TX notifications=%d "
+            "DESC_ERR pulses=%d segment errors=%d segmented=%s frames (length, csum)=%s",
+            self.tx_tail,
+            [hex(st) for st in actual],
+            self.responses,
+            irq,
+            self.notifications,
+            self.desc_errors,
+            self.segment_errors,
+            self.segmented,
+            [(len(f), hex(c)) for f, c, _ in self.mac.tx_frames],
+        )
+        assert actual == statuses
+        assert self.completions[start:] == [
+            (st >> 17, ctrl & 0xFFFF)
+            for st, (_, ctrl) in zip(statuses, self.posted[start:])
+        ]
+        assert all(not abort for _, _, abort in self.mac.tx_frames)
+        assert self.dma is not None and _INVALID not in self.dma.seen_addrs
+        assert self.notifications == 1 and irq & IRQ_TX and int(self.dut.o_irq.value)
+        return irq
+
+    async def acknowledge(self) -> None:
+        await self.wr(IRQ_STATUS, IRQ_TX | IRQ_DESC_ERR)
+        assert await self.rd(IRQ_STATUS) == 0 and not int(self.dut.o_irq.value)
+        self.notifications = 0
+
+
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+async def test_tx_rejected_first_without_param(dut: Any) -> None:
+    """An out-of-aperture frame alone leaves the next plain frame intact."""
+    bench = _TxDescriptorBench(dut)
+    await bench.start()
+    bench.post(_INVALID, FIRST | LAST | 64)
+    bench.frame()
+    assert await bench.publish(DONE | ERR, DONE) == IRQ_TX | IRQ_DESC_ERR
+    assert bench.pending == [0, 0] and bench.segmented == [0]
+    assert bench.desc_errors == 1 and bench.segment_errors == 0
+    assert bench.mac.tx_frames == [(_PLAIN, 0, False)]
+    bench.stop()
+
+
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+async def test_tx_param_valid_first(dut: Any) -> None:
+    """A valid 2054-byte FIRST consumes PARAM before the independent frame."""
+    bench = _TxDescriptorBench(dut)
+    await bench.start()
+    pkt = Packet(random.Random(17), payload_len=2000, mss=1000)
+    bench.param(2000, 1000)
+    bench.frame(pkt.frame)
+    bench.frame()
+    assert await bench.publish(DONE, DONE, DONE) == IRQ_TX
+    assert bench.pending == [0, 1, 0] and bench.segmented == [1, 0]
+    assert bench.desc_errors == bench.segment_errors == 0
+    assert bench.mac.tx_frames == [
+        (segment, pkt.csum_request(), False) for segment in pkt.segments()
+    ] + [(_PLAIN, 0, False)]
+    bench.stop()
+
+
+@cocotb.xfail(
+    raises=_TxMismatchError,
+    reason="A rejected FIRST leaves PARAM pending for the next frame.",
+)
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+async def test_tx_param_rejected_first(dut: Any) -> None:
+    """PARAM applies to the next FIRST even if its buffer is rejected."""
+    bench = _TxDescriptorBench(dut)
+    await bench.start()
+    bench.param(2000, 1000)
+    bench.post(_INVALID, FIRST | LAST | 64)
+    bench.frame()
+    assert await bench.publish(DONE, DONE | ERR, DONE) == IRQ_TX | IRQ_DESC_ERR
+    assert bench.pending[:2] == [0, 1], "undecided: rejected FIRST did not follow PARAM"
+    frames = bench.mac.tx_frames
+    bench.stop()
+    if len(frames) == 2:
+        assert bench.pending[2] == 1 and bench.segmented == [1]
+        assert bench.desc_errors == 2 and bench.segment_errors == 1
+        assert [(len(f), c) for f, c, _ in frames] == [(1054, 0x823)] * 2
+        payload = b"".join(frame[54:] for frame, _, _ in frames)
+        assert payload == _PLAIN[54:] + bytes(1990)
+        raise _TxMismatchError(
+            "PARAM reached the independent FIRST and added 1990 zero bytes"
+        )
+    assert bench.pending[2] == 0 and bench.segmented == [0], (
+        "PARAM reached the independent FIRST"
+    )
+    assert bench.desc_errors == 1 and bench.segment_errors == 0
+    assert frames == [(_PLAIN, 0, False)]
+
+
+async def _plain_control(bench: _TxDescriptorBench) -> None:
+    """Acknowledge the last interval and check a fresh, clean completion."""
+    await bench.acknowledge()
+    previous = bench.mac.tx_frames.copy()
+    errors = bench.desc_errors
+    bench.frame()
+    assert await bench.publish(DONE) == IRQ_TX
+    assert bench.desc_errors == errors and bench.segmented[-1] == 0
+    assert bench.mac.tx_frames == previous + [(_PLAIN, 0, False)]
+
+
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+async def test_tx_ipv4_segment_control(dut: Any) -> None:
+    """Matching IPv4 metadata produces 32, 32 and 2 payload bytes."""
+    bench = _TxDescriptorBench(dut)
+    await bench.start()
+    pkt = Packet(random.Random(17), payload_len=66, mss=32)
+    bench.param(66, 32)
+    bench.frame(pkt.frame)
+    assert await bench.publish(DONE, DONE) == IRQ_TX
+    assert bench.pending == [0, 1] and bench.segmented == [1]
+    assert bench.desc_errors == bench.segment_errors == 0
+    assert bench.mac.tx_frames == [
+        (segment, pkt.csum_request(), False) for segment in pkt.segments()
+    ]
+    bench.stop()
+
+
+@cocotb.xfail(
+    raises=_TxMismatchError, reason="The segmenter accepts a 22-byte IPv4 header."
+)
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+async def test_tx_inconsistent_ipv4_header(dut: Any) -> None:
+    """An impossible IPv4 length must drop the frame even when totals agree."""
+    bench = _TxDescriptorBench(dut)
+    await bench.start()
+    pkt = Packet(random.Random(17), payload_len=66, mss=32)
+    assert pkt.frame[12:15] == b"\x08\x00\x45" and pkt.l4 == 34 and pkt.tcp_hl == 20
+    assert len(pkt.frame) == 36 + 20 + 64 == 120
+    bench.param(64, 32, l4off2=18)
+    bench.frame(pkt.frame)
+    irq = await bench.publish(DONE, DONE)
+    assert bench.pending == [0, 1] and bench.segmented == [1], (
+        "undecided: no segmented input"
+    )
+    frames = bench.mac.tx_frames.copy()
+    await _plain_control(bench)
+    bench.stop()
+    if len(frames) == 2:
+        assert irq == IRQ_TX and bench.desc_errors == bench.segment_errors == 0
+        assert [(len(f), c) for f, c, _ in frames] == [(88, 0x825)] * 2
+        assert b"".join(f[56:] for f, _, _ in frames) == pkt.frame[56:]
+        # The sequence field has moved to byte 40, four bytes past the declared L4.
+        seq = [int.from_bytes(frame[40:44], "big") for frame, _, _ in frames]
+        dut._log.info("TCP sequence at 36+4: %08x -> %08x", *seq)
+        assert seq[0] == int.from_bytes(pkt.frame[40:44], "big")
+        assert seq[1] == (seq[0] + 32) & 0xFFFFFFFF
+        raise _TxMismatchError("Patched two segments at L4=36 without DESC_ERR")
+    assert not frames and irq & IRQ_DESC_ERR, (
+        "inconsistent IPv4 header escaped without a drop and DESC_ERR"
+    )
+    assert bench.desc_errors == bench.segment_errors == 1
+
+
+@cocotb.xfail(
+    raises=_TxMismatchError,
+    reason="TX frames and bytes exclude completed descriptors with ERR.",
+)
+@cocotb.test(timeout_time=_TX_TIMEOUT_PS, timeout_unit="ps")
+async def test_tx_descriptor_error_counters(dut: Any) -> None:
+    """Count a completed 64-byte LAST without FIRST, then a clean frame."""
+    bench = _TxDescriptorBench(dut)
+    await bench.start()
+
+    async def counters() -> tuple[int, int, int]:
+        return await bench.rd64(0x0B0), await bench.rd64(0x0B8), await bench.rd64(0x0C0)
+
+    assert await counters() == (0, 0, 0), "undecided: TX counters not clear"
+    bench.frame(flags=LAST)
+    assert await bench.publish(DONE | ERR) == IRQ_TX | IRQ_DESC_ERR
+    assert not bench.mac.tx_frames and bench.pending == [0] and not bench.segmented
+    assert bench.desc_errors == 1 and bench.segment_errors == 0
+    bad = await counters()
+    assert bad[2] == 1
+    await _plain_control(bench)
+    good = await counters()
+    dut._log.info(
+        "TX (frames, bytes, descriptor errors) after ERR=%s after clean=%s", bad, good
+    )
+    bench.stop()
+    assert good == (bad[0] + 1, bad[1] + 64, 1)
+    if bad == (0, 0, 1):
+        raise _TxMismatchError("DONE|ERR omitted from TX completions and buffer bytes")
+    assert bad == (1, 64, 1)
 
 
 @cocotb.test()
