@@ -106,7 +106,7 @@ Every transaction has AxLEN=0, AxBURST=INCR, AxLOCK=0, and WLAST/RLAST=1. A wrap
 | --- | --- | --- | --- |
 | Shared writeback cache fills/writebacks | `1111` | 0 | One L2 line |
 | Uncached Normal data | `0010` | 0 | Original access size |
-| Device data | `0000` | 0 | Original access size |
+| Device data, including scalar Svpbmt IO loads over RAM | `0000` | 0 | Original access size |
 | Uncached instruction memory | `0010` | 1 | 8 bytes |
 | Optional Normal read-cache data fill | AR `1110` | 0 | Aligned 8 bytes |
 | Optional Normal write-through store | AW `0110` | 0 | Original access size |
@@ -181,7 +181,7 @@ Fences cannot pass an uncached store waiting for B. The request router drains ol
 
 `CACHE_NORMAL_MEMORY=0` is the standalone default. FROST's `platform_top` and `frost` enable it by default to avoid paying an AXI round trip for every BRAM instruction and repeated data load. It applies only to the configured Normal region named by `FROST_PMA_UNCACHED_BASE` / `..._BYTES`; it does not reclassify Device regions or route BRAM through the DDR writeback caches.
 
-With this option, ordinary Normal data reads outside the configured debug slice's 4 KiB page fetch an aligned dword into L0. Svpbmt NC and IO loads bypass L0 even over Normal memory. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise; an explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes; a full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Debug-page data accesses bypass this cache and remain precise.
+With this option, ordinary Normal data reads outside the configured debug slice's 4 KiB page fetch an aligned dword into L0. Svpbmt NC and IO loads bypass L0 even over Normal memory. The scalar IO read kind also selects the Device AXI attributes and preserves the translated byte address and access size. Peripheral read strobes still depend on the physical address. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise; an explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes; a full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Debug-page data accesses bypass this cache and remain precise.
 
 Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 

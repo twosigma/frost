@@ -39,10 +39,6 @@ def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
     )
 
 
-class PbmtMismatchError(AssertionError):
-    """Only the identified PBMT discrepancy counts as an expected failure."""
-
-
 def _bram_mapping(s: System, pbmt: int) -> list[int]:
     """Map x4 (VA 0x200000) to a writable, dirty Sv39 leaf at PA 0x18000."""
     root, l1, l0 = 0x80002000, 0x80003000, 0x80004000
@@ -116,49 +112,56 @@ async def retired_pbmt_store_error(dut: Any, pbmt: int) -> None:
     assert writes == [(addr, 2)]
 
 
-# A PBMT=IO byte load reaches AXI as an aligned Normal doubleword.
-@cocotb.test(expect_error=PbmtMismatchError)
+@cocotb.test()
 async def io_bram_byte_read(dut: Any) -> None:
-    """Preserve the translated IO byte address, width and Device attributes."""
+    """Check the address, width and Device attributes of two IO reads in one dword."""
     s = System(dut)
     s.memory[0x18003] = 0xA5
+    s.memory[0x18006] = 0xFE
+    s.memory[0x18007] = 0xCA
     body = _bram_mapping(s, 2)
-    body += [load(5, 4, 3, 4), csr(0, 0, 0x300), store(5, 1, 0x28, 0)]
+    body += [
+        load(5, 4, 3, 4),  # LBU
+        load(6, 4, 6, 5),  # LHU on the same page
+        csr(0, 0, 0x300),
+        store(5, 1, 0x28, 0),
+        store(6, 1, 0x30, 1),
+    ]
     trap_program(s, body)
     await s.reset()
     mmu = dut.hart.cpu_inst.u_tomasulo
     adapter = dut.hart.uncached_adapter
     mmio: list[int] = []
-    device: list[int] = []
+    accepted: list[tuple[int, int, int]] = []
 
     def observe() -> None:
-        if mmu.dmmu_out_valid.value and mmu.dmmu_out_addr.value == 0x18003:
+        if mmu.dmmu_out_valid.value and int(mmu.dmmu_out_addr.value) in (
+            0x18003,
+            0x18006,
+        ):
             mmio.append(int(mmu.dmmu_out_is_mmio.value))
         if adapter.i_read_enable.value and adapter.o_read_ready.value:
-            assert (
-                adapter.i_read_addr.value == 0x18003 and adapter.i_read_size.value == 0
+            accepted.append(
+                (
+                    int(adapter.i_read_addr.value),
+                    int(adapter.i_read_size.value),
+                    int(adapter.i_read_device.value),
+                )
             )
-            device.append(int(adapter.i_read_device.value))
 
     s.before_edge = observe
     assert await s.until_write(0x40000028) == 0xA5
-    assert mmio == [1]
-    [(addr, size, cache)] = [
+    assert await s.until_write(0x40000030) == 0xCAFE
+    assert mmio == [1, 1]
+    reads = [
         (addr, size, cache)
         for _, kind, addr, size, cache, _ in s.transactions
         if kind == "read" and addr & ~7 == 0x18000
     ]
-    dut._log.info(
-        "IO LBU MMIO=%s Device=%s ARADDR=%#x ARSIZE=%d ARCACHE=%#x",
-        mmio,
-        device,
-        addr,
-        size,
-        cache,
-    )
-    if device == [0] and (addr, size, cache) == (0x18000, 3, 14):
-        raise PbmtMismatchError("IO LBU used a Normal read-cache fill on AXI")
-    assert (addr, size, cache) == (0x18003, 0, 0)
+    for addr, size, cache in reads:
+        dut._log.info("IO ARADDR=%#x ARSIZE=%d ARCACHE=%#x", addr, size, cache)
+    assert accepted == [(0x18003, 0, 1), (0x18006, 1, 1)]
+    assert reads == [(0x18003, 0, 0), (0x18006, 1, 0)]
 
 
 @cocotb.test()

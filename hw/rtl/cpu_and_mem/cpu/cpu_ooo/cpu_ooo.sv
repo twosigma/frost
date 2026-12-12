@@ -276,6 +276,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_uncached_addr,
     output logic o_uncached_read_enable,
     output riscv_pkg::mem_size_e o_uncached_read_size,
+    output logic o_uncached_read_device,
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
@@ -4568,6 +4569,12 @@ module cpu_ooo #(
       .o_lq_mem_read_is_cached(lq_mem_read_is_cached),
       .o_lq_mem_read_id(lq_mem_read_id)
   );
+
+  // Scalar IO reads always park in the router before acceptance. Use the
+  // held kind with its address, so an unrelated live LQ kind cannot change
+  // the AXI attributes of a vector read on the shared port.
+  assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(o_uncached_addr) ||
+      (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
 
   // Share the uncached data port with head-executed vector uncached elements
   // when VECTOR=1. Cached-tier requests (o_data_mem_cached_* and, in

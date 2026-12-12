@@ -751,6 +751,7 @@ module frost_rvfi_platform #(
   assign uncached_memory_address = cpu_uncached_addr_xlen[riscv_pkg::PhysAddrBits-1:0];
   logic uncached_read_enable, uncached_read_valid, uncached_read_ready;
   riscv_pkg::mem_size_e uncached_read_size, uncached_write_size;
+  logic uncached_read_device;
   logic [riscv_pkg::MemDataBits-1:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [riscv_pkg::MemStrbBits-1:0] uncached_write_strb;
@@ -1073,6 +1074,7 @@ module frost_rvfi_platform #(
       .o_uncached_addr(cpu_uncached_addr_xlen),
       .o_uncached_read_enable(uncached_read_enable),
       .o_uncached_read_size(uncached_read_size),
+      .o_uncached_read_device(uncached_read_device),
       .i_uncached_read_valid(uncached_read_valid),
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
@@ -2226,7 +2228,7 @@ module frost_rvfi_platform #(
       .o_read_ready(uncached_read_request_ready),
       .i_read_addr(uncached_memory_address),
       .i_read_size(uncached_read_size),
-      .i_read_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_read_device(uncached_read_device),
       .o_read_valid(uncached_read_valid),
       .i_read_resp_ready(uncached_read_ready),
       .o_read_data(uncached_read_data),

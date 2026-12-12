@@ -311,7 +311,7 @@ while the 128- and 512-bit entries remain CLI targets, and
 on both Spike and Sail.
 
 Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
-The IO byte load and ASIC boundary checks still have expected failures.
+The ASIC boundary check still has an expected failure.
 Cocotb reports
 “errored as expected” only for the recorded outcome. A timeout, a different
 response or an unexpected pass fails the test.
@@ -319,7 +319,7 @@ response or an unexpected pass fails the test.
 | Target | Memory-region check |
 | --- | --- |
 | `cpu_top_writethrough` | An Sv39 NC or IO store to low BRAM retires before SLVERR. The fatal address must identify the store and the following fence must block later writes. |
-| `cpu_top_writethrough` | An IO byte load at PA `0x18003` issues an aligned eight-byte Normal read at `0x18000`. |
+| `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
 | `platform_asic_bram` (CLI only) | With the ASIC parameters and SRAM macros, the load at `0x1fff8` succeeds. The PMA permits the next load at `0x20000`, but the SoC returns DECERR. |
 | `platform_no_cached_tier` (CLI only) | At `0x80000000`, LD faults locally even after an SD to that address. VLE64 faults on DECERR. Both must report cause 5 at the load PC with the DDR address in `mtval`. |
 
