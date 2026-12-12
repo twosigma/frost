@@ -172,7 +172,7 @@ MMIO registers:
 | Address | Name | Description |
 |---------|------|-------------|
 | `0x4000_0000` | UART_TX | UART transmit write |
-| `0x4000_0004` | UART_RX_DATA | UART receive read, pops one byte |
+| `0x4000_0004` | UART_RX_DATA | Pops one byte when data is available |
 | `0x4000_0008` | FIFO0 | MMIO FIFO channel 0 |
 | `0x4000_000C` | FIFO1 | MMIO FIFO channel 1 |
 | `0x4000_0010` | MTIME_LO | Machine timer low word |
@@ -199,8 +199,28 @@ as a SiFive CLINT at `0x4001_0000` (`mtimecmp` at `+0x4000`, `mtime` at
 `+0xBFF8`). Both are aliases of the native registers, so the kernel's
 standard 8250 and CLINT drivers work without a board-specific driver. The
 16550's LSR.THRE and its THRE interrupt follow UART_TX_STATUS, so the 8250
-driver's 16-byte burst per THRE always fits, and LSR.TEMT reads 1 only once
-every byte written has been sent.
+driver's 16-byte burst per THRE always fits. LSR.TEMT reads 1 when the
+transmit queue and shifter are both empty.
+
+The native `UART_RX_DATA` register and the ns16550 RBR (with DLAB clear)
+consume a byte only if it is available when the read captures its data.
+Use `UART_RX_STATUS[0]` or `LSR.DR` to check for a byte. The data from an
+empty read is unspecified, and the read leaves any later arrival queued.
+If a frame completes while the receiver is still waiting to enqueue a
+byte and the RX FIFO has no room, the receiver keeps the pending byte and
+drops the newly completed frame.
+
+At `0x4000_1008` a write accesses FCR and a read accesses IIR. FCR bit 0
+resets to 0 and sets both IIR bits 7:6 when enabled. A write that changes
+bit 0 clears both queues. With bit 0 set, writing a 1 to FCR bit 1 clears
+RX and writing a 1 to bit 2 clears TX. The clear bits are one-shot
+commands. They discard queued bytes, including those waiting at a FIFO
+output, while a frame in
+either serial shifter continues. The physical buffers serve both MMIO
+interfaces in either mode. The alias implements FIFO reporting and clears
+with a fixed RX interrupt threshold of one byte and the existing TX status
+threshold. Receive trigger selection and DMA mode are ignored. Line format
+and baud stay fixed at 115200, 8N1.
 
 The [APLIC](peripherals/aplic/README.md) implements AIA 1.0 direct and MSI delivery.
 Its machine and supervisor domains at `0x4400_0000` and `0x4400_8000`
@@ -227,7 +247,7 @@ bridge. It keeps the physical address of the latest ECC report of each kind
 and the response code and AXI id of the latest error response, and interrupts
 for the kinds `IRQ_EN` enables. The unit records an AXI error when the bridge
 accepts the DDR error response. A failed fill leaves the line out of the
-cache and a waiting demand load takes a load access fault. A failed dirty
+cache and a waiting demand load takes a precise load access fault (cause 5). A failed dirty
 writeback stops the hart. On X3, `boards/x3/x3_ecc_reader.sv` reports the DDR4
 controller's ECC status and waits 262,144 CPU clocks between polls. With
 no ECC reader, `CAPS` bit 0 reads zero and only AXI error responses count.

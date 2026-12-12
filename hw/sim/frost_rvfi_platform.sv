@@ -142,6 +142,7 @@ module frost_rvfi_platform #(
 
     output logic       o_uart_wr_en,
     output logic [7:0] o_uart_wr_data,
+    output logic       o_uart_tx_clear,
     // TX status from frost.sv: room for a burst (the transmit FIFO is not
     // almost full), and transmitter empty (nothing queued or being sent).
     input  logic       i_uart_tx_ready,
@@ -151,6 +152,7 @@ module frost_rvfi_platform #(
     input  logic [7:0] i_uart_rx_data,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
+    output logic       o_uart_rx_clear,
 
     // FIFO interfaces
     output logic        o_fifo0_wr_en,
@@ -833,7 +835,6 @@ module frost_rvfi_platform #(
   logic                              mmio_read_pulse;
   logic                              mmio_fifo0_read_pulse;
   logic                              mmio_fifo1_read_pulse;
-  logic                              mmio_uart_rx_ready_pulse;
 
   // Timer registers (CLINT-style)
   logic [                      63:0] mtime;  // Machine time counter
@@ -841,7 +842,8 @@ module frost_rvfi_platform #(
   logic                              msip;  // Machine software interrupt pending
 
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
-  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_fcr, ns_lcr, ns_mcr, ns_scr;
+  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
+  logic ns_fifo_enabled, ns_fifo_mode_change, ns_fcr_write;
   logic       ns_rx_irq_pending;
   logic       ns_tx_irq_pending;
   logic       ns_irq_pending;
@@ -850,9 +852,10 @@ module frost_rvfi_platform #(
   assign ns_tx_irq_pending = ns_ier[1] && i_uart_tx_ready;
   assign ns_irq_pending = ns_rx_irq_pending || ns_tx_irq_pending;
   always_comb begin
-    if (ns_rx_irq_pending) ns_iir = 8'hC4;  // FIFO enabled, received data available.
-    else if (ns_tx_irq_pending) ns_iir = 8'hC2;  // FIFO enabled, THR empty.
-    else ns_iir = 8'hC1;  // FIFO enabled, no interrupt pending.
+    ns_iir[7:4] = {{2{ns_fifo_enabled}}, 2'b00};
+    if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
+    else if (ns_tx_irq_pending) ns_iir[3:0] = 4'h2;  // THR empty.
+    else ns_iir[3:0] = 4'h1;  // No interrupt pending.
   end
 
   logic [0:0] aplic_meip, aplic_seip;
@@ -1190,7 +1193,7 @@ module frost_rvfi_platform #(
       .o_mmio_load_valid(mmio_load_valid),
       .o_mmio_fifo0_read_pulse(mmio_fifo0_read_pulse),
       .o_mmio_fifo1_read_pulse(mmio_fifo1_read_pulse),
-      .o_mmio_uart_rx_ready_pulse(mmio_uart_rx_ready_pulse),
+      .o_mmio_uart_rx_ready_pulse(),
       .i_data_mem_rd_data(data_memory_response_data),
       .o_rst_done(/*not connected*/),
       .o_vld   (commit_vld),
@@ -3497,8 +3500,8 @@ module frost_rvfi_platform #(
   // an aligned dword {word at +4, word at +0}; addr[2] selects a 32-bit result
   // downstream. CLINT 64-bit reads are atomic in one beat.
   //
-  // Destructive reads decode the exact word address: UART and FIFO pops in
-  // the router, RBR pops and APLIC claims here. Merely including a neighbor in
+  // Destructive reads decode the exact word address: FIFO pops in the router,
+  // UART pops and APLIC claims here. Merely including a neighbor in
   // the other lane does not consume it. See hw/rtl/README.md,
   // "Data-tier bus contract".
   always_comb begin
@@ -3511,7 +3514,7 @@ module frost_rvfi_platform #(
     unique case ({
       mmio_load_addr[31:3], 3'b000
     })
-      // {UART RX data (read consumes byte, via the router's word pulse),
+      // {UART RX data (a read with data available consumes one byte),
       //  UART TX (write-only, reads 0)}
       {UartMmioAddr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, i_uart_rx_data}, 32'b0};
       // {FIFO1, FIFO0}
@@ -3711,6 +3714,21 @@ module frost_rvfi_platform #(
     end
   endgenerate
 
+  // FCR[0] selects the IIR FIFO bits. A mode change clears both queues.
+  // In FIFO mode, FCR bits 1 and 2 clear RX and TX independently.
+  assign ns_fcr_write = data_memory_byte_write_enable_registered[0] &&
+      data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550IirFcr);
+  assign ns_fifo_mode_change = ns_fifo_enabled != data_memory_write_data_registered[0];
+  assign o_uart_rx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[1]));
+  assign o_uart_tx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[2]));
+
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_fifo_enabled <= 1'b0;
+    else if (ns_fcr_write) ns_fifo_enabled <= data_memory_write_data_registered[0];
+  end
+
   // ns16550a register-file writes. DLAB (LCR[7]) routes offsets 0/4 to the
   // baud divisor (DLL/DLM); the THR write itself transmits via o_uart_wr_en.
   wire [7:0] ns_wr_data = data_memory_address_registered[2] ?
@@ -3720,7 +3738,6 @@ module frost_rvfi_platform #(
       ns_dll <= 8'h01;
       ns_dlm <= 8'h00;
       ns_ier <= 8'h00;
-      ns_fcr <= 8'h00;
       ns_lcr <= 8'h00;
       ns_mcr <= 8'h00;
       ns_scr <= 8'h00;
@@ -3731,7 +3748,6 @@ module frost_rvfi_platform #(
         riscv_pkg::PhysAddrBits'(Ns16550IerDlm):
         if (ns_lcr[7]) ns_dlm <= ns_wr_data;
         else ns_ier <= ns_wr_data;
-        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= ns_wr_data;
@@ -3748,23 +3764,22 @@ module frost_rvfi_platform #(
   assign o_fifo1_wr_en   = (&data_memory_byte_write_enable_registered[7:4]) &&
                             data_memory_address_registered == Fifo1PhysAddr;
 
-  // Linux reads received bytes through the ns16550 RBR alias. That read must
-  // consume the shared UART RX FIFO as the native FROST RX-data address does,
-  // but only when DLAB is clear; with DLAB set, offset 0 is DLL.
-  logic ns16550_rbr_read_pulse;
+  // Both RX addresses pop only the byte present when the read captures its
+  // data. With DLAB set, offset 0 of the ns16550 selects DLL instead.
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
-      ns16550_rbr_read_pulse <= 1'b0;
+      o_uart_rx_ready <= 1'b0;
     end else begin
-      ns16550_rbr_read_pulse <= mmio_read_pulse && (mmio_load_addr == Ns16550ThrRbr) && !ns_lcr[7];
+      o_uart_rx_ready <= mmio_read_pulse && i_uart_rx_valid &&
+          (mmio_load_addr == UartRxDataMmioAddr ||
+           (mmio_load_addr == Ns16550ThrRbr && !ns_lcr[7]));
     end
   end
 
-  // FIFO/UART consume pulses fire one cycle after the MMIO read request is
+  // FIFO consume pulses fire one cycle after the MMIO read request is
   // accepted. The response data itself was already captured above.
-  assign o_fifo0_rd_en   = mmio_fifo0_read_pulse;
-  assign o_fifo1_rd_en   = mmio_fifo1_read_pulse;
-  assign o_uart_rx_ready = mmio_uart_rx_ready_pulse || ns16550_rbr_read_pulse;
+  assign o_fifo0_rd_en = mmio_fifo0_read_pulse;
+  assign o_fifo1_rd_en = mmio_fifo1_read_pulse;
 
   // Any MTIME write suppresses that cycle's increment. Both timer registers
   // decode the dword so a store can update any of its bytes on one edge.
