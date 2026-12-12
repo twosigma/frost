@@ -39,7 +39,7 @@ def put(dut: Any, **values: int) -> None:
         for name in (
             "run_sector",
             "vmu_run_error",
-            "vmu_run_error_page1",
+            "vmu_run_error_upper",
             "stride2",
             "cancel_run",
             "prepare_enable",
@@ -1289,11 +1289,14 @@ async def test_response_class_handoff(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_split_run_responses(dut: Any) -> None:
-    """Hold a split word until both pages answer, with either reply first."""
+@cocotb.parametrize(offset=[30, 62, 4094])
+async def test_split_run_responses(dut: Any, offset: int) -> None:
+    """Hold a word split across sectors, lines or pages until both replies arrive."""
     ppnbits = len(dut.i_seg0) - 15
     pages = (0x83000, 0x83100)
-    addresses = [(pages[0] << 12) + 4064, pages[1] << 12]
+    sector = offset // 32
+    lower = (pages[0] << 12) + sector * 32
+    addresses = [lower, pages[1] << 12 if sector == 127 else lower + 32]
     for store in (0, 1):
         for first in (0, 1):
             # Errors on neither half, either half, both, then a cancelled
@@ -1314,7 +1317,7 @@ async def test_split_run_responses(dut: Any) -> None:
                     cmd_valid=0,
                     ppn0=pages[0],
                     ppn1=pages[1],
-                    page_offset=4094,
+                    page_offset=offset,
                     first_elem=1,
                     last_elem=1,
                     eew_log2=2,
@@ -1326,8 +1329,8 @@ async def test_split_run_responses(dut: Any) -> None:
                     vd_vs3=8,
                     vmt_idx=2,
                     free_vmt_on_done=0,
-                    seg0=seg_bits(ppnbits, pages[0], 127, 127),
-                    seg1=seg_bits(ppnbits, pages[1], 0, 0),
+                    seg0=seg_bits(ppnbits, pages[0], sector, min(sector + 1, 127)),
+                    seg1=seg_bits(ppnbits, pages[1], 0, 0) if sector == 127 else 0,
                     xr_data=0x44332211 << 32,
                     lc_req_ready=0,
                     lc_resp_valid=0,
@@ -1393,9 +1396,8 @@ async def test_split_run_responses(dut: Any) -> None:
                         assert int(dut.o_run_error.value) == (
                             bool(errors) and cancel is None
                         )
-                        assert int(dut.o_run_error_page1.value) == (
-                            errors == 2 and cancel is None
-                        )
+                        if int(dut.o_run_error.value):
+                            assert int(dut.o_run_error_upper.value) == (errors == 2)
                         assert written == (
                             0 if store or errors or cancel is not None else 0xF0
                         )

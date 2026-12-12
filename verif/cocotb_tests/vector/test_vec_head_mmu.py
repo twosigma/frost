@@ -288,7 +288,7 @@ async def _strided_case(
     invalidate_when: Any = None,
     bus_error_elem: int | None = None,
     bus_error_field: int = 0,
-    bus_error_page1: bool = False,
+    bus_error_upper: bool = False,
 ) -> None:
     """Run one strided or indexed instruction; check every descriptor, fault and pulse.
 
@@ -383,7 +383,9 @@ async def _strided_case(
                 fpages.append((fva + eew - 1) >> 12)
             expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
             if i == bus_error_elem and f == bus_error_field:
-                fault = (i, fpages[1] << 12 if bus_error_page1 else fva)
+                if bus_error_upper:
+                    assert fva % 32 + eew > 32
+                fault = (i, (fva & ~31) + 32 if bus_error_upper else fva)
                 break
         if fault is not None:
             break
@@ -533,7 +535,7 @@ async def _strided_case(
                 dut,
                 vmu_done=1,
                 vmu_run_error=int(pending_error),
-                vmu_run_error_page1=int(pending_error and bus_error_page1),
+                vmu_run_error_upper=int(pending_error and bus_error_upper),
             )
             errors += int(pending_error)
             done_at = None
@@ -877,20 +879,23 @@ async def test_fault_only_first_runs(dut: Any) -> None:
 async def test_cached_element_errors(dut: Any) -> None:
     """Late errors use the failing field's VA and the absolute restart index."""
     for store in (0, 1):
-        for page1 in (False, True):
-            await _strided_case(
-                dut,
-                store=store,
-                eew_log2=2,
-                base=0x400FF2,
-                vl=3,
-                indices=[0, 8, 16],
-                ieew_log2=2,
-                nf=2,
-                bus_error_elem=1,
-                bus_error_field=1,
-                bus_error_page1=page1,
-            )
+        # Field 1 of segment 1 starts at base + 12, two bytes before a
+        # sector, line or page boundary. Fail each half in turn.
+        for base in (0x400012, 0x400032, 0x400FF2):
+            for upper in (False, True):
+                await _strided_case(
+                    dut,
+                    store=store,
+                    eew_log2=2,
+                    base=base,
+                    vl=3,
+                    indices=[0, 8, 16],
+                    ieew_log2=2,
+                    nf=2,
+                    bus_error_elem=1,
+                    bus_error_field=1,
+                    bus_error_upper=upper,
+                )
         await _strided_case(
             dut,
             store=store,

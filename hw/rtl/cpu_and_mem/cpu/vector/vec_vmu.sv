@@ -34,9 +34,9 @@
       registered write-port flops (preserving undisturbed prestart, masked-off,
       and tail bytes).
     - A response error on a retired command or Case-C partial Page-0 raises
-      a sticky hart fatal error with no VRF write. A head-executed run
-      reports o_run_error with o_done after draining its requests. A split
-      load waits for both responses before writing either part.
+      a sticky hart fatal error and suppresses further VRF writes. A
+      head-executed run reports o_run_error with o_done after draining its
+      requests. A split load waits for both responses before writing either part.
 
   i_run_sector identifies the sectors of one isolated run command: a load
   or store of one element or segment field (at most two sectors), or a load
@@ -162,7 +162,8 @@ module vec_vmu #(
     output logic                 o_idle_next,
     output logic                 o_done,
     output logic                 o_run_error,
-    output logic                 o_run_error_page1,
+    // Valid only with o_run_error. Only the upper sector failed.
+    output logic                 o_run_error_upper,
     output logic                 o_vmt_done_valid,
     output logic [  VmtIdxW-1:0] o_vmt_done_idx,
     // Register ownership of live commands
@@ -466,7 +467,7 @@ module vec_vmu #(
   // A checked command runs alone and fits in the existing slots. Keep
   // both halves of a split field there until all responses have arrived.
   // Spans can exceed the slot count and keep streaming writeback.
-  logic response_sector_q, run_pending, run_error_page1_q;
+  logic response_sector_q, run_pending, run_error_upper_q;
   assign run_pending = response_sector_q && ((|ctx_issuing_q) || (|(buf_valid_q & ~buf_ready_q)));
   logic [NumCtx-1:0] discard_load;
   assign discard_load = ctx_cancel_now | ctx_error_q;
@@ -856,10 +857,11 @@ module vec_vmu #(
         if (i_lc_resp_valid) begin
           if (buf_sector_any[resp_slot] && i_lc_resp_error) begin
             ctx_error_q[buf_ctx_any[resp_slot]] <= 1'b1;
-            // Only a split field can wrap from sector 127 to sector 0.
-            // If both fail, page zero wins in either response order.
-            run_error_page1_q <= !ctx_error_q[buf_ctx_any[resp_slot]] &&
-                (&page_offset_q[11:5]) && (buf_pa_q[resp_slot][11:5] == 7'd0);
+            // A checked field spans at most two adjacent sectors. Bit 5
+            // toggles even across pages. A second error always selects
+            // the lower part, regardless of response order.
+            run_error_upper_q <= !ctx_error_q[buf_ctx_any[resp_slot]] &&
+                (buf_pa_q[resp_slot][5] != page_offset_q[5]);
           end
           if (buf_store_any[resp_slot] || discard_load[buf_ctx_any[resp_slot]] ||
               (buf_sector_any[resp_slot] && i_lc_resp_error)) begin
@@ -1188,7 +1190,7 @@ module vec_vmu #(
   assign o_vmt_done_valid = o_done && (rec_done_q || ctx_free_vmt_q[done_ctx]);
   assign o_vmt_done_idx = rec_done_q ? rec_vmt_idx_q : ctx_vmt_idx_q[done_ctx];
   assign o_run_error = o_done && !rec_done_q && ctx_error_q[done_ctx] && !ctx_cancel_now[done_ctx];
-  assign o_run_error_page1 = o_run_error && run_error_page1_q;
+  assign o_run_error_upper = run_error_upper_q;
 
   always_comb begin
     o_load_mask  = 32'd0;

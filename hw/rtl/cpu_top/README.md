@@ -171,12 +171,21 @@ failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
 
 For a vector element run at the reorder-buffer head, a failed cache fill
-reports a load or store access fault at the failing element or segment
-field. A fault-only-first load past element zero retires with a shorter
-`vl`. The [vector memory rules](../cpu_and_mem/cpu/README.md) describe
-restart, split fields and sector groups.
+reports a load or store access fault at the first byte of the lowest
+failing part of the element or segment field. A fault-only-first load
+past element zero retires with a shorter `vl`. The
+[vector memory rules](../cpu_and_mem/cpu/README.md) describe restart,
+split fields and sector groups.
 
-Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
+Buffered cached stores may already have retired when a writeback or
+write-allocated refill fails. Failed sector responses on retired vector
+loads or stores and on first-page elements executed ahead of a second-page
+fault also take the fatal path. Such failures retain any dirty cache
+ownership, suppress further vector register writes, assert sticky
+`o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and
+new side effects. They do not fabricate a precise exception for an
+instruction that has already retired. The wrapper must handle the fatal
+indication and eventually reset the CPU. There are no automatic retries.
 
 Fetch delivery and frontend backpressure use local fatal-stop registers and
 stop one edge after the incoming fatal indication. The providers sample

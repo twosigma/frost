@@ -240,7 +240,7 @@ module vec_head_mmu #(
     input logic i_vmu_done,
     input logic i_vmu_fatal,
     input logic i_vmu_run_error = 1'b0,
-    input logic i_vmu_run_error_page1 = 1'b0,
+    input logic i_vmu_run_error_upper = 1'b0,
 
     // Head-executed uncached element load/store port (single in-flight beat)
     input  logic                                               i_unc_port_ready = 1'b1,
@@ -733,7 +733,8 @@ module vec_head_mmu #(
   logic [4:0] elem_vrf_reg;
   logic [Log2VlenBytes-1:0] elem_vrf_byte;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_field_pa;
-  logic [XLEN-1:0] field_va;
+  logic [XLEN-1:0] field_va, field_upper_va;
+  logic [12:0] field_last_off;
   logic [63:0] store_vrf_word, store_vrf_shifted, unc_store_wdata;
   logic [riscv_pkg::MemStrbBits-1:0] unc_store_wstrb;
   logic [63:0] load_mem_shifted, load_word_rep;
@@ -746,6 +747,16 @@ module vec_head_mmu #(
   assign elem_vrf_byte = elem_byte[Log2VlenBytes-1:0];
   assign unc_field_pa = {field_off[12] ? ppn1_q : ppn0_q, field_off[11:0]};
   assign field_va = va_first_q + (XLEN'(field_q) << eew_log2_q);
+
+  // First accessed byte in the field's last sector. A split starts its
+  // upper part at the sector base. Use the segment's transformed page
+  // addresses so this also works across pages without another XLEN adder.
+  assign field_last_off = field_off + eew_last_byte_mask[12:0];
+  assign field_upper_va = {
+    field_last_off[12] ? va_last_end_q[XLEN-1:12] : va_first_q[XLEN-1:12],
+    field_last_off[11:5],
+    (field_last_off[5] != field_off[5]) ? 5'd0 : field_off[4:0]
+  };
 
   always_comb begin
     store_vrf_word = '0;
@@ -1904,7 +1915,7 @@ module vec_head_mmu #(
                 state_q   <= HM_CDB_OK;
               end else begin
                 fault_cause_q     <= access_fault_cause;
-                fault_tval_q      <= (has_p1_q && i_vmu_run_error_page1) ? p1_tval_q : field_va;
+                fault_tval_q      <= i_vmu_run_error_upper ? field_upper_va : field_va;
                 fault_vstart_q    <= run_elem_q;
                 fault_vstart_en_q <= 1'b1;
                 fault_pending_q   <= 1'b1;
@@ -2651,7 +2662,7 @@ module vec_head_mmu #(
   // reaches the same elements through its index reads. The walker accepts every
   // request and answers in the next cycle, and the memory unit completes an
   // element in the cycle after its launch. Any completion can signal a bus
-  // error, including on either page of a split element. The order, translation,
+  // error, including on either sector of a split element. The order, translation,
   // fault and shield properties do not depend on those latencies. Element 0 walks pages
   // 0x400 and 0x401; elements 1 and 2 take page 0x401 from the reuse table, so
   // only element 2's second page walks again: three walks in all.
@@ -2666,12 +2677,13 @@ module vec_head_mmu #(
   logic [2:0] f_launches = '0;
   logic f_vmu_busy = 1'b0;
   logic [2:0] f_dones = '0;  // successful elements
-  logic f_bus_fault = 1'b0, f_bus_page1;
+  logic f_bus_fault = 1'b0, f_bus_upper;
   // On a bus error the faulting descriptor has launched, but its element
   // does not join the completed prefix. Use that prefix to predict xtval.
-  wire [XLEN-1:0] f_bus_tval = (f_dones == 3'd1) ? 64'h4017fe :
-      (f_dones == 3'd0) ? (f_bus_page1 ? 64'h401000 : 64'h400ffe) :
-                          (f_bus_page1 ? 64'h402000 : 64'h401ffe);
+  wire [XLEN-1:0] f_bus_tval =
+      (f_dones == 3'd1) ? (f_bus_upper ? 64'h401800 : 64'h4017fe) :
+      (f_dones == 3'd0) ? (f_bus_upper ? 64'h401000 : 64'h400ffe) :
+                          (f_bus_upper ? 64'h402000 : 64'h401ffe);
   logic [2:0] f_dirties = '0;
   logic f_drained = 1'b0;
   (* anyconst *) logic f_store;
@@ -2899,7 +2911,7 @@ module vec_head_mmu #(
         f_vmu_busy <= 1'b0;
         if (i_vmu_run_error) begin
           f_bus_fault <= 1'b1;
-          f_bus_page1 <= i_vmu_run_error_page1;
+          f_bus_upper <= i_vmu_run_error_upper;
         end else f_dones <= f_dones + 3'd1;
       end
       if (o_vmem_vs_dirty) f_dirties <= f_dirties + 3'd1;
@@ -4359,9 +4371,10 @@ module vec_head_mmu #(
           f_bus_fault <= 1'b1;
           f_bus_elem <= f_launches - 2'd1;
           case (f_launches)
-            2'd1: f_bus_tval <= i_vmu_run_error_page1 ? 64'h401000 : 64'h400ffe;
-            2'd2: f_bus_tval <= FEvict ? 64'h401010 : 64'h4017fe;
-            default: f_bus_tval <= i_vmu_run_error_page1 ? 64'h400000 : 64'h3ffffe;
+            2'd1: f_bus_tval <= i_vmu_run_error_upper ? 64'h401000 : 64'h400ffe;
+            2'd2: f_bus_tval <= FEvict ? 64'h401010 :
+                                (i_vmu_run_error_upper ? 64'h401800 : 64'h4017fe);
+            default: f_bus_tval <= i_vmu_run_error_upper ? 64'h400000 : 64'h3ffffe;
           endcase
         end
       end

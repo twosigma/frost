@@ -1355,9 +1355,9 @@ memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
 `HM_WAIT_TRAP`), the head unit raises `o_vmem_head_fault`, which excludes the
 faulting vector memory op from `cpu_ooo`'s misaligned-access assist without
 relying on the interrupt shield (which stays high through `HM_WAIT_RETIRE` for
-non-faulting vector ops). Faults are reported precisely at the head (`xtval` holds the first
-active byte's virtual address in the faulting page, or the second page's base
-when a single element straddles into a faulting second page); if earlier whole
+non-faulting vector ops). For a page fault, `xtval` holds the virtual address
+of the first active byte in the faulting page. This is the second page's base
+when an element straddles into a faulting second page. If earlier whole
 elements lie on a valid first page before a faulting second page, `vec_vmu`
 executes those first-page elements before a synchronous machine or supervisor
 trap records the first unexecuted element in `vstart`. The CSR file registers
@@ -1522,13 +1522,15 @@ boundary, writes `vstart` and sets VS Dirty, and resumes from `vstart` after
 `mret`, `sret`, or `dret`; one armed before the first access is taken first,
 and the instruction then runs from its initial `vstart`. A fault on
 element `i` is reported on the same sideband with `vstart = i` after elements
-`vstart..i-1` are performed; `xtval` is the element's transformed address, the
-second page's base when the element straddles into a faulting page, or the
-failing field's address on a segment bus error. If a field itself crosses
-a page boundary and only its upper part fails, `xtval` is the second page's
-base. If both parts fail, the field's start address wins in either reply
-order. The instruction never
-writes a range into `vec_vmt`, so every younger scalar load and store waits
+`vstart..i-1` are performed. A translation fault reports the element's
+transformed address in `xtval`, or the second page's base if that page
+faults. On a response error, `xtval` holds the virtual address of the first
+byte of the failing element or segment field. If the field spans two
+32-byte sectors and only the upper part fails, `xtval` holds the upper
+sector's virtual base. This includes splits across a 64-byte line within
+one page and splits across pages. If both parts fail, the field's start
+address wins in either reply order. The instruction never writes a range
+into `vec_vmt`, so every younger scalar load and store waits
 until the entry is freed, which happens when the instruction retires after its
 last element. A load whose head-executed part (an element of a run, or the
 first-page run ahead of a second-page fault) writes the VRF reports it to the

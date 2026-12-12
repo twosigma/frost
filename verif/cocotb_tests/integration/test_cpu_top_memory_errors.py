@@ -240,15 +240,19 @@ INDEXED = 0x06A26407  # vluxei32.v v8, (x4), v10
 
 
 async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> None:
-    """Load two elements with a cold line boundary at or within element one."""
+    """Load two elements across a cold line boundary and check both destination registers."""
     s = CachedAccess(dut, bad_line)
     base = DDR + offset
-    s.memory[base] = 0x55
-    s.memory[base + (8 if op == SEGMENT_FF else 4)] = 0x77
+    fields = 2 if op == SEGMENT_FF else 1
+    words = (0x55, 0x66, 0x77, 0x88) if fields == 2 else (0x55, 0x77)
+    for i, word in enumerate(words):
+        s.memory[base + 4 * i] = word
     body = literal(4, base) + [
         addi(5, 0, 0x600),
         csr(0, 5, 0x300, 2),  # Set mstatus.VS
         0xC1017057,  # vsetivli zero, 2, e32, m1, tu, mu
+        0x5E02B457,  # vmv.v.i v8, 5
+        0x5E03B4D7,  # vmv.v.i v9, 7
     ]
     if op == INDEXED:
         body += [0x5208A557, 0x96A13557]  # vid.v v10 then vsll.vi v10, v10, 2
@@ -256,42 +260,60 @@ async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> N
         csr(5, 0, 0xC20, 2),  # Read vl before extracting both e32 results.
         0xC180F057,  # vsetivli zero, 1, e64, m1, tu, mu
         0x42802357,  # vmv.x.s x6, v8
+        0x429023D7,  # vmv.x.s x7, v9
         store(5, 1, 0x28, 3),
         store(6, 1, 0x30, 3),
+        store(7, 1, 0x40, 3),
     ]
     pc = trap_program(
         s,
         body + [op] + report,
-        trap_prefix=(csr(5, 0, 0x008, 2), store(5, 1, 0x38, 3)),  # vstart
+        # Save vstart before the report's vsetivli clears it.
+        trap_prefix=(csr(5, 0, 0x008, 2), store(5, 1, 0x38, 3), *report),
     ) + 4 * len(body)
     dut._log.info("load=%#x base=%#x", op, base)
     values = await s.run(pc, vector=True)
     assert s.fatal is None and not s.writes
     assert sum(err for _, err in s.responses) == int(bad_line is not None)
     assert set(s.fills) == ({DDR} if bad_line == DDR else {DDR, DDR + 64})
+    # Only whole fields before the failing line can have written data.
+    # A split field leaves its entire lane undisturbed, even on a trim.
+    completed = len(words) if bad_line is None else max(0, bad_line - base) // 4
+    lanes = [[5, 5], [7, 7]]
+    expected_writes = []
+    for i in range(completed):
+        element, field = divmod(i, fields)
+        lanes[field][element] = words[i]
+        expected_writes.append((8 + field, 0xF << (4 * element)))
     if bad_line is not None:
-        # A successful lower half must not write part of a failed element.
-        expected = [] if bad_line == DDR else [(8, 0xF)]
-        if op == SEGMENT_FF and bad_line != DDR:
-            expected.append((9, 0xF))
-        assert s.load_writes == expected
-    if bad_line == DDR or (bad_line is not None and op == INDEXED):
+        assert s.load_writes == expected_writes
+    assert values[MMIO + 0x30] == lanes[0][0] | (lanes[0][1] << 32)
+    assert values[MMIO + 0x40] == lanes[1][0] | (lanes[1][1] << 32)
+    failed_element = completed // fields
+    if bad_line is not None and (failed_element == 0 or op == INDEXED):
         assert not s.retired and DONE not in values
         assert values[MCAUSE] == 5 and values[MEPC] == pc
-        assert values[MTVAL] == (base if bad_line == DDR else bad_line)
-        assert values[MMIO + 0x38] == int(bad_line != DDR)
+        assert values[MTVAL] == max(base, bad_line)
+        assert values[MMIO + 0x38] == failed_element
+        assert values[MMIO + 0x28] == 2
     else:
         assert len(s.retired) == 1 and DONE in values
-        assert values[MMIO + 0x28] == (2 if bad_line is None else 1)
-        assert values[MMIO + 0x30] & 0xFFFFFFFF == 0x55
-        if bad_line is None:
-            assert values[MMIO + 0x30] >> 32 == 0x77
+        assert values[MMIO + 0x28] == completed // fields
 
 
 @cocotb.test()
 async def cached_vector_loads_retire_on_okay(dut: Any) -> None:
-    """Check VL and both elements on the same four paths without errors."""
-    for op, offset in ((SEGMENT_FF, 56), (INDEXED, 60), (UNIT_FF, 60), (UNIT_FF, 59)):
+    """Check VL and both elements on each load path without errors."""
+    for op, offset in (
+        (SEGMENT_FF, 56),
+        (SEGMENT_FF, 52),
+        (SEGMENT_FF, 59),
+        (INDEXED, 60),
+        (INDEXED, 59),
+        (UNIT_FF, 60),
+        (UNIT_FF, 59),
+        (UNIT_FF, 63),
+    ):
         await vector_load(dut, op, offset, None)
 
 
@@ -309,6 +331,12 @@ async def segment_ff_trims_vl(dut: Any) -> None:
 
 
 @cocotb.test()
+async def segment_ff_trims_after_field_zero(dut: Any) -> None:
+    """Keep field 0 at +60 when field 1 at +64 fails in segment one."""
+    await vector_load(dut, SEGMENT_FF, 52, DDR + 64)
+
+
+@cocotb.test()
 async def segment_ff_traps_at_element_zero(dut: Any) -> None:
     """Expect a load access fault with vstart zero on the first line."""
     await vector_load(dut, SEGMENT_FF, 56, DDR)
@@ -318,6 +346,14 @@ async def segment_ff_traps_at_element_zero(dut: Any) -> None:
 async def indexed_load_traps_at_element_one(dut: Any) -> None:
     """Expect a load access fault with vstart one at the second index."""
     await vector_load(dut, INDEXED, 60, DDR + 64)
+
+
+@cocotb.test()
+@cocotb.parametrize(op_offset=[(UNIT_FF, 63), (SEGMENT_FF, 59), (INDEXED, 59)])
+async def split_load_traps_on_upper_line(dut: Any, op_offset: tuple[int, int]) -> None:
+    """Name byte +64 when only the upper part of a word at +63 fails."""
+    op, offset = op_offset
+    await vector_load(dut, op, offset, DDR + 64)
 
 
 @cocotb.test()

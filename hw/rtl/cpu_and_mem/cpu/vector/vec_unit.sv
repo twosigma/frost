@@ -675,7 +675,7 @@ module vec_unit #(
   assign vmem_desc_seg1_q        = vmem_head_q.seg1;
 
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
-  logic vmu_run_error, vmu_run_error_page1;
+  logic vmu_run_error, vmu_run_error_upper;
   logic vmu_store_busy;
   logic [31:0] vmu_load_mask, vmu_store_mask;
   logic [63:0] vmu_ctx_mask;
@@ -1486,7 +1486,7 @@ module vec_unit #(
       .i_vmu_done               (vmu_done),
       .i_vmu_fatal              (o_vmu_fatal),
       .i_vmu_run_error          (vmu_run_error),
-      .i_vmu_run_error_page1    (vmu_run_error_page1),
+      .i_vmu_run_error_upper    (vmu_run_error_upper),
       .i_unc_port_ready         (i_unc_port_ready),
       .o_unc_bus_hold           (o_unc_bus_hold),
       .o_unc_req_valid          (o_unc_req_valid),
@@ -1684,7 +1684,7 @@ module vec_unit #(
       .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
       .o_run_error       (vmu_run_error),
-      .o_run_error_page1 (vmu_run_error_page1),
+      .o_run_error_upper (vmu_run_error_upper),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
       .o_load_mask       (vmu_load_mask),
