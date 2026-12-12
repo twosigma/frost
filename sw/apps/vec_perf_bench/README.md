@@ -120,9 +120,11 @@ memcmp uses an inline unsigned byte loop. The m1 and m8 copies also compare
 with a 64-bit scalar copy. The half scalar reference uses Zfhmin conversions
 and explicit half rounding. Unexpected traps fail the program.
 
-Each side runs untimed warmup iterations at a shared indirect call site, scaling
-warmups for shorter kernels so cache lines, indirect targets, and branch history
-come from the kernel itself, and keeps the minimum across timed repetitions.
+Each side runs untimed warmup calls at a shared indirect call site to prime
+cache lines, indirect targets and branch history. The first call determines
+the warmup and sample counts. For a first call shorter than 1,024 cycles the
+benchmark keeps the smaller of two timed samples. Longer calls use one
+timed sample.
 Both sides call the same non-inlined measurement function, so their counter reads,
 call sequence and register saves are instruction-identical. A
 `fence rw,rw` before the final counter read charges both sides for completion,
@@ -194,9 +196,11 @@ rematerializes one seed per strip to avoid spills.
 The string sweep covers every early offset through 80, zero and one byte,
 all eight start alignments, mapped-page crossings and the final mapped byte
 before inaccessible memory. It checks unsigned search/compare results,
-zero-length inaccessible memory operations, overlap lengths 63/64/65 at
-every displacement, destination guards and all seven memset values. Its
-reference partition audit checks every case exactly once.
+zero-length inaccessible memory operations, and `memmove` at lengths 63,
+64 and 65 across 21 displacements, including both overlap directions, equal
+pointers and disjoint buffers. It checks destination guards and all seven
+memset values. The reference check verifies that each case belongs to exactly
+one partition.
 
 For service analysis, `FROST_VEC_PERF_TRACE` enables CSV recording from the
 vector unit, engine, executors, VMU, ROB and scalar queues. `sscratch` holds

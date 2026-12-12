@@ -36,7 +36,7 @@ initial DDR contents. The L2 chase always starts with clean priming and repeats 
 DMA fills begin at 0x88000000 and move 16 MiB, doubled by each increment of
 `COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 2,048 bytes from
 0xB6000000 to 0xB7000000 every 131,072 cycles. All transfers use single 32-byte
-beats. Each window masks interrupts before its final cycle read and counter
+beats. A DMA window masks interrupts before its final cycle read and counter
 snapshot, then records completed lines and the final busy flag, aborts
 outstanding DMA, waits for idle and acknowledges it before
 another kernel's priming. A zero busy flag invalidates continuous-overlap
@@ -112,7 +112,8 @@ HPM3..8 are sampled beside the cycle reads. Cache counters pc[106..140] use
 the current and preceding snapshot banks; their readout happens after the
 end snapshot. Legacy counters pc[0..105] lack a preceding bank and remain
 diagnostics that include setup; do not compare them to kernel-only predictions.
-The cycle interval includes the two empty marker calls and interrupt masking.
+The cycle interval includes both marker calls. DMA windows also include
+interrupt masking, and periodic DMA windows include the final checkpoint.
 
 Before priming returns and before every window, FENCE drains hart stores and
 software polls L1D-miss, L2-fill and L2-writeback-valid occupancy integrals
