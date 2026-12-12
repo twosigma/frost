@@ -4,6 +4,10 @@
     "source": "local-l0-index-write-buffer",
     "observations": [
       {
+        "seconds": 540.999,
+        "source": "local-write-buffer-drain-timing"
+      },
+      {
         "seconds": 300.179,
         "source": "local-integrated-l0-buffer"
       }

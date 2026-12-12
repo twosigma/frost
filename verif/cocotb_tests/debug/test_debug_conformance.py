@@ -110,8 +110,8 @@ async def _start(dut: Any, *, halt: bool = True) -> DebugModule:
 
 
 @cocotb.test()
-async def test_l1_halt_overrides_resume(dut: Any) -> None:
-    """L1 (§3.12.2) ignores resumereq when haltreq is also set."""
+async def test_halt_overrides_resume(dut: Any) -> None:
+    """The DM ignores resumereq when haltreq is also set (§3.12.2)."""
     dm = await _start(dut)
     before = await dm.dmstatus()
     ack = 0b11 << 16  # allresumeack and anyresumeack survive a quick re-halt
@@ -124,15 +124,15 @@ async def test_l1_halt_overrides_resume(dut: Any) -> None:
             break
         assert status & DMSTATUS_ALLHALTED
     cocotb.log.info(
-        f"L1 dmstatus={before:#010x} dmcontrol<={control:#010x} "
+        f"dmstatus={before:#010x} dmcontrol<={control:#010x} "
         f"dmstatus={status:#010x} resumeack={(status & ack) >> 16:#04b}"
     )
     assert (status & ack) >> 16 == 0
 
 
 @cocotb.test()
-async def test_l2_narrow_read_preserves_data1(dut: Any) -> None:
-    """L2 (§3.6 Table 3.1 and §3.6.1.1) limits a 32-bit read to data0."""
+async def test_narrow_read_preserves_data1(dut: Any) -> None:
+    """A 32-bit read updates only data0 (§3.6 Table 3.1 and §3.6.1.1)."""
     dm = await _start(dut)
     await dm.write_gpr(5, 0x1122_3344_5566_7788)
     # A stale data0 from the write would also equal the expected result.
@@ -143,7 +143,7 @@ async def test_l2_narrow_read_preserves_data1(dut: Any) -> None:
     lo = await dm.dtm.read(DM_DATA0)
     hi = await dm.dtm.read(DM_DATA1)
     cocotb.log.info(
-        f"L2 data1<=0xdeadbeef command<=0x00221005 cmderr={err} "
+        f"data1<=0xdeadbeef command<=0x00221005 cmderr={err} "
         f"data0={lo:#010x} data1={hi:#010x}"
     )
     assert lo == 0x5566_7788
@@ -192,38 +192,38 @@ async def test_countdown_controls(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_l3_abstractcs_write_while_busy(dut: Any) -> None:
-    """L3 (§3.12.6) reports a busy error even for a write of zero."""
+async def test_abstractcs_write_while_busy(dut: Any) -> None:
+    """Writing zero to abstractcs during a command reports busy (§3.12.6)."""
     dm = await _start(dut)
     await _start_countdown(dm)
     await dm.dtm.write(DM_ABSTRACTCS, 0)
-    cocotb.log.info("L3 abstractcs<=0")
+    cocotb.log.info("abstractcs<=0")
     assert await _finish_countdown(dm) == CMDERR_BUSY
 
 
 @cocotb.test()
-async def test_l4_progbuf_read_while_busy(dut: Any) -> None:
-    """L4 (§§3.12.6, 3.12.12) reports a busy error on program buffer reads."""
+async def test_progbuf_read_while_busy(dut: Any) -> None:
+    """Program buffer reads during a command report busy (§§3.12.6, 3.12.12)."""
     dm = await _start(dut)
     await _start_countdown(dm)
     word = await dm.dtm.read(DM_PROGBUF0)
-    cocotb.log.info(f"L4 progbuf0={word:#010x}")
+    cocotb.log.info(f"progbuf0={word:#010x}")
     assert await _finish_countdown(dm) == CMDERR_BUSY
 
 
 @cocotb.test()
-async def test_l5_command_reads_zero(dut: Any) -> None:
-    """L5 (§3.12.7 and Table 1.2) reads both write-only fields as zero."""
+async def test_command_reads_zero(dut: Any) -> None:
+    """Both write-only command fields read as zero (§3.12.7 and Table 1.2)."""
     dm = await _start(dut)
     err = await dm.command(READ_X5)
     value = await dm.dtm.read(DM_COMMAND)
-    cocotb.log.info(f"L5 command<={READ_X5:#010x} cmderr={err} command={value:#010x}")
+    cocotb.log.info(f"command<={READ_X5:#010x} cmderr={err} command={value:#010x}")
     assert value == 0
 
 
 @cocotb.test()
-async def test_l6_unsupported_option_while_running(dut: Any) -> None:
-    """L6 (§§3.6, 3.12.6) reports an unsupported option in either hart state."""
+async def test_unsupported_option_while_running(dut: Any) -> None:
+    """Unsupported options report error 2 even on a running hart (§§3.6, 3.12.6)."""
     dm = await _start(dut, halt=False)
     postincrement = READ_X5 | (1 << 19)
     status = await dm.dmstatus()
@@ -237,15 +237,15 @@ async def test_l6_unsupported_option_while_running(dut: Any) -> None:
     await dm.halt()
     halted = await dm.command(postincrement, expect=CMDERR_NOT_SUPPORTED)
     cocotb.log.info(
-        f"L6 dmstatus={status:#010x} command<={postincrement:#010x} "
+        f"dmstatus={status:#010x} command<={postincrement:#010x} "
         f"running cmderr={running} plain running={plain} postincrement halted={halted}"
     )
     assert running == CMDERR_NOT_SUPPORTED
 
 
 @cocotb.test()
-async def test_l7_dmihardreset_forgets_request(dut: Any) -> None:
-    """L7 (§6.1.4) frees the DTM before the outstanding response arrives."""
+async def test_dmihardreset_forgets_request(dut: Any) -> None:
+    """Hard reset frees the DTM before the outstanding reply arrives (§6.1.4)."""
     dtm = await _start_dtm(dut, hold_reset=True)
     # System reset delays the response. Use single scans so retries cannot
     # hide busy, and access only dmcontrol during reset (§3.2).
@@ -258,7 +258,7 @@ async def test_l7_dmihardreset_forgets_request(dut: Any) -> None:
     status, _, _ = await dtm.dmi_scan(DMI_OP_WRITE, DM_DMCONTROL, DMCONTROL_DMACTIVE)
     sticky = (await dtm.dtmcs_read() >> 10) & 3
     cocotb.log.info(
-        f"L7 rst=1 read dmcontrol capture={first} dtmcs={before:#010x} "
+        f"rst=1 read dmcontrol capture={first} dtmcs={before:#010x} "
         f"dtmcs<={DTMCS_DMIHARDRESET:#010x} dtmcs={cleared:#010x} "
         f"dmcontrol<=1 capture={status} dmistat={sticky}"
     )
@@ -272,15 +272,15 @@ async def test_l7_dmihardreset_forgets_request(dut: Any) -> None:
     control = await dtm.read(DM_DMCONTROL)
     await dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
     active = await dtm.read(DM_DMCONTROL)
-    cocotb.log.info(f"L7 rst=0 dmcontrol={control:#x} dmcontrol<=1 read={active:#x}")
+    cocotb.log.info(f"rst=0 dmcontrol={control:#x} dmcontrol<=1 read={active:#x}")
     assert active == DMCONTROL_DMACTIVE and dtm.busy_retries == 0
     assert control == DMCONTROL_DMACTIVE
     assert status == DMI_STATUS_OK
 
 
 @cocotb.test()
-async def test_l9_inactive_dmstatus(dut: Any) -> None:
-    """L9 (§§3.12.1, 3.12.2) retains version and authenticated with dmactive low."""
+async def test_inactive_dmstatus(dut: Any) -> None:
+    """Inactive dmstatus retains version and authenticated (§§3.12.1, 3.12.2)."""
     dm = await _start(dut, halt=False)
     await dm.dtm.write(DM_DMCONTROL, 0)
     await ClockCycles(dut.i_clk, 8)
@@ -290,7 +290,7 @@ async def test_l9_inactive_dmstatus(dut: Any) -> None:
     await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
     active = await dm.dmstatus()
     cocotb.log.info(
-        f"L9 dmcontrol={control:#x} dmstatus={inactive:#010x} "
+        f"dmcontrol={control:#x} dmstatus={inactive:#010x} "
         f"dmcontrol<=1 dmstatus={active:#010x}"
     )
     fields = DMSTATUS_AUTHENTICATED | 0xF
@@ -300,15 +300,15 @@ async def test_l9_inactive_dmstatus(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_l10_idcode_manufacturer(dut: Any) -> None:
-    """L10 (§6.1.3) requires a JEP106 manufacturer ID on the generic TAP."""
+async def test_idcode_manufacturer(dut: Any) -> None:
+    """The generic TAP must report a JEP106 manufacturer ID (§6.1.3)."""
     dtm = await _start_dtm(dut)
     # Shift the default DR first, before any instruction scan.
     idcode = await dtm.jtag.scan_dr(0, 32)
     manufacturer = (idcode >> 1) & 0x7FF
     identity = manufacturer & 0x7F
     cocotb.log.info(
-        f"L10 reset IDCODE={idcode:#010x} ManufId={manufacturer:#05x} "
+        f"reset IDCODE={idcode:#010x} ManufId={manufacturer:#05x} "
         f"bank={manufacturer >> 7} identity={identity}"
     )
     assert idcode & 1
@@ -335,7 +335,7 @@ async def _store_ebreak(dm: DebugModule, initial: int) -> int:
     loaded = await dm.read_gpr(7)
     word = await dm.dtm.read(DM_PROGBUF7)
     cocotb.log.info(
-        f"L11 progbuf7<={initial:#010x} command<={POSTEXEC_ONLY:#010x} "
+        f"progbuf7<={initial:#010x} command<={POSTEXEC_ONLY:#010x} "
         f"cmderr={err} x7={loaded:#010x} progbuf7={word:#010x}"
     )
     assert loaded == INSN_EBREAK
@@ -343,8 +343,8 @@ async def _store_ebreak(dm: DebugModule, initial: int) -> int:
 
 
 @cocotb.test()
-async def test_l11_progbuf_store_readback(dut: Any) -> None:
-    """L11 (§§3.7, 3.12.12) exposes the executable program buffer over DMI."""
+async def test_progbuf_store_readback(dut: Any) -> None:
+    """DMI reads reflect hart stores to the program buffer (§§3.7, 3.12.12)."""
     dm = await _start(dut)
     assert (await dm.abstractcs() >> 24) & 0x1F == 8
     assert await dm.dmstatus() & DMSTATUS_IMPEBREAK
@@ -366,7 +366,7 @@ async def test_l11_progbuf_store_readback(dut: Any) -> None:
     await dm.command(POSTEXEC_ONLY)
     control = await dm.read_gpr(8)
     cocotb.log.info(
-        f"L11 progbuf0<={jump:#010x} x8=0x42->{x8:#x} progbuf7={after_jump:#010x} "
+        f"progbuf0<={jump:#010x} x8=0x42->{x8:#x} progbuf7={after_jump:#010x} "
         f"progbuf7<={increment:#010x} x8={control:#x}"
     )
     assert x8 == 0x42 and control == 0x43
