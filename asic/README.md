@@ -146,7 +146,7 @@ dimensions for a build even when the checkout's LEFs have changed.
 | Placement density | `PLACE_DENSITY_LB_ADDON=0.10`: the initial target is the lower bound plus a tenth of the remaining room and 0.01, leaving whitespace for routing around the SRAM macros |
 | Global placement | `GLOBAL_PLACEMENT_ARGS`: `-max_phi_coef 1.03`, which lets the density penalty grow more slowly than OpenROAD's 1.05 per iteration. At 1.05 the placement of the one-hart design diverges after about 470 iterations (the wirelength grows a hundredfold, reaches OpenROAD's 5,000-iteration limit, and takes hours); at 1.03 it converges in about 1,000. `run` stops the flow when the wirelength passes 30 times its first iteration's, or when OpenROAD reports its iteration limit (`GPL-1010`) |
 | Clock tree synthesis | `CTS_ARGS`: ORFS's default arguments, with the clock ports' nets as the roots ([Timing constraints](#timing-constraints)) |
-| Repairs after global routing | `SKIP_INCREMENTAL_REPAIR=1`: with 4 threads they add over two hours to global routing, 82 minutes of it repairing slew and capacitance over the routed wires and 49 the timing repair, and raise its peak memory from 15.6 to 21.1 GB; the repairs after placement and clock tree synthesis still run |
+| Repairs after global routing | `SKIP_INCREMENTAL_REPAIR=1`: with 4 threads they add over two hours to global routing, 82 minutes of it repairing slew and capacitance over the routed wires and 49 the timing repair, and raise its peak memory from 15.6 to 21.1 GB. The placement resize step still repairs design violations. Explicit setup and hold repair defaults off there and on at CTS. |
 | Antenna repair after global routing | `SKIP_ANTENNA_REPAIR=1`: it finds nothing to repair, and the placement check after it needs 4.5 GB of memory |
 | Antenna repair after detailed routing | `SKIP_ANTENNA_REPAIR_POST_DRT=1`: prevents diode insertion before another detailed routing call reuses pin access; the platform has no antenna diode cell, and the final antenna check still writes `reports/.../drt_antennas.log` |
 | Detailed routing | `DETAILED_ROUTE_ARGS` replaces the script's defaults with `-droute_end_iter 64 -verbose 1 -drc_report_iter_step 5 -no_pin_access`, reusing global routing's saved access points; this requires all three repair skips above to stay 1 and `RECOVER_POWER` to stay at its default 0 so cells and placement stay unchanged |
@@ -226,10 +226,12 @@ differ from the block RAMs they replace in these cases:
   The NIC's FIFOs use a word's read data only from two and a half
   read-clock periods after its write pointer leaves the write side, which
   covers that while the write clock's period is under five read-clock
-  periods. The NIC's clocks keep their 6.206 ns period, twice the core
-  clock's at the default target, so the receive FIFO, which the NIC writes
-  and the core reads, needs a core clock period above 1.25 ns. The
-  instruction memory takes its writes on the quarter-rate clock, so its
+  periods. Both NIC clocks have a 6.206 ns period. The receive FIFO
+  needs `P > 6.206 / 5 = 1.2412 ns` for the SoC period P. The transmit
+  FIFO needs `P < 5 × 6.206 = 31.03 ns`. At 40 ns, for example, a TX
+  read can precede the write at 20 ns and buffer stale data. These
+  ideal edge bounds exclude equality.
+- The instruction memory takes its writes on the quarter-rate clock, so its
   macros complete a write two core cycles after the edge. `soc_top` reads the
   instruction memory every cycle, and the CPU fetches a written word only
   after the program loader releases the CPU's reset or after the debug slice
@@ -454,10 +456,14 @@ Changing either clock configuration requires an empty build directory.
 related: both rise at time 0, and OpenSTA times the paths between them, as
 Vivado does on the X3. The debug slice writer's crossing to the
 program-loading port depends on that timing: its `dc_fifo` passes binary
-pointers through synchronizers whose first stage must meet timing. The NIC's
-TX and RX clocks and the JTAG clock are asynchronous to the core clocks and
-to each other, and the RTL synchronizes those crossings with Gray-coded FIFOs,
-two-flop synchronizers, and handshakes.
+pointers through synchronizers whose first stage must meet timing.
+
+The default SDC cuts timing between the NIC TX, NIC RX, system and JTAG
+groups. It leaves the NIC Gray buses and held mailbox data without
+cross-domain delay checks, and in single-clock mode also cuts the JTAG
+request and reply paths to the core. Raw NIC loopback requires a shared
+TX/RX clock. Equal nominal periods alone do not meet that requirement.
+Leave this mode disabled with independent clocks.
 
 Inputs and outputs take a fifth of their clock's period outside the design:
 the program-loading port on `core_clk_div4`, the raw transceiver data on the
@@ -634,9 +640,9 @@ has no DRC errors. The worst IR drop is 88 mV on VDD and 65 mV on VSS.
 
 ## Finding the fmax
 
-A target the design cannot meet shows how fast it can run and which paths
-stop it. `--clock-period` sets the core clock period in ns, below 100 ns with
-at most four decimals; the quarter-rate clock and the I/O delays follow it.
+An aggressive target can help identify limiting register paths.
+`--clock-period` sets the core clock period in ns, below 100 ns with
+at most four decimals. The quarter-rate clock and the I/O delays follow it.
 With a period shorter than the design reaches, ORFS's repair steps resize,
 buffer, clone, and swap pins on the failing paths until no move helps. For a
 register path whose launch and capture edges span f core periods, its slack
@@ -644,11 +650,15 @@ gives a minimum period of P - slack / f. The fmax estimate is the smallest
 1 / (P - slack / f) across the reported register paths. The expression
 1 / (period - WNS) applies only when those paths have a full core cycle.
 OpenRAM reads launch on the falling edge and reach rising-edge registers
-with half a cycle, so f is 0.5 for those core paths. The flow skips the
-repairs after global routing, so clock tree synthesis is the last stage
-that repairs timing in this configuration. Below 2.15 ns the 4,096 by 64
-macros also miss their minimum period. `paths` reports the setup paths of
-one stage's database:
+with half a cycle, so f is 0.5 for those core paths. CTS is the last
+explicit setup and hold repair here. The flow skips incremental repair
+after global routing.
+
+The wrapper permits infeasible sweeps. It marks runs outside the FIFO
+bounds or below the limiting Liberty periods as **characterization only**
+in the log and both reports. The SoC data RAM requires 2.15 ns and the
+CPU's L2 requires 2.149 ns. Both run on `core_clk` unless the CPU has
+its own clock. Use `paths` to inspect one stage's setup paths.
 
 ```bash
 ./asic/orfs.py run --target grt --num-cores 16 --clock-period 2.2
@@ -661,29 +671,37 @@ with the parasitics and clocks of the stage's own report, logs OpenROAD to
 
 | Table | Contents |
 | --- | --- |
-| Worst slack by capture clock | Endpoints, failing endpoints, WNS, and TNS of each clock |
+| Capture clocks | Distinct endpoint pins, failing pins, signed worst setup margin and sum of negative margins |
 | Paths between core clock registers | The worst path between registers for each pair of core clocks and launching edge, and the fmax it allows |
 | Core clock endpoints by block | The blocks whose registers have the worst core clock slack |
 | Core clock paths by start and end block | Each endpoint's worst path, grouped by the blocks of its startpoint and endpoint, with its cells and notes on ports, the quarter-rate clock, and mocked memories |
 
-With an independent CPU clock, the core-clock tables describe the SoC
-domain. The table of endpoints by capture clock includes `cpu_clk`.
+An endpoint pin can appear in multiple path groups, for example for a
+local path and a bounded crossing. The tables use the worst result per
+capture clock and full pin, keeping different pins on one SRAM distinct.
+The block tables combine `core_clk` with `core_clk_io`. A block is the first
+four levels of the instance name, such as `cpu.hart.cpu_inst.u_tomasulo`.
+In split mode these tables describe the SoC. The capture table also
+includes `cpu_clk`.
 
-A block is the first four levels of a register's instance name, such as
-`cpu.hart.cpu_inst.u_tomasulo` for the out-of-order back end. The fmax
-counts only paths between registers: the I/O delays are a fifth of the period
-on each side of a port, so a port's slack shrinks faster than the period. The
-tables behind the report are in `reports/nangate45/frost/base/`:
-`<database>_paths.tsv` has the worst path to every endpoint,
-`<database>_register_paths.tsv` the worst path for each pair of core clocks
-and launching edge, including its launch and capture edge times without
-clock latency, `<database>_worst_paths.json` the worst 100 core clock paths
-pin by pin, and `<database>_worst_paths.rpt` the worst five paths of each clock.
+For the frequency estimate, OpenSTA starts at register clock pins,
+including the registers on I/O copies, before ranking the paths. Each
+launch domain, edge and capture domain is searched separately. The
+estimate assumes fixed delays and excludes port paths, hold checks,
+FIFO bounds, SRAM minimum periods and a separate CPU clock. It cannot
+establish an operating frequency.
 
-Synthesis does not depend on the period. ORFS hands the period to ABC as a
-delay target, but the ABC script it runs maps for delay without reading the
-target, so every period gives the same netlist: the 1.6 ns build's
-`1_synth.odb` matches the default build's byte for byte. The period steers
+In `reports/nangate45/frost/base/`, `<database>_paths.tsv` holds one worst
+path per endpoint per group. `<database>_register_paths.tsv` includes the
+launch and capture edge times without latency. The pin-by-pin JSON dump
+`<database>_worst_paths.json` selects up to 100 paths from the literal
+`core_clk` group alone. `<database>_worst_paths.rpt` shows up to five
+paths per group.
+
+For a fixed RTL configuration the wrapper converts the core period from
+ns to ps for ABC's `-D` argument. The pinned ABC script maps for delay
+without using that target. In a previous comparison, the 1.6 ns build's
+`1_synth.odb` matched the default build's byte for byte. The period steers
 the steps after synthesis, which resize gates in the floorplan, weight the
 global placement, and finish timing repair at clock tree synthesis.
 

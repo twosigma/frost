@@ -43,7 +43,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence, Set
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -929,6 +929,46 @@ def input_fingerprints(build: Path) -> dict[str, str]:
     }
 
 
+def clock_warnings(core: float, cpu: float | None) -> list[str]:
+    """Flag characterization points outside the FIFO and SRAM clock limits."""
+    warnings = []
+    # A write finishes after half a write cycle. An empty FIFO can read
+    # after just 2.5 read cycles. Equality is unsafe in either direction.
+    if core <= 1.2412:
+        warnings.append("RX FIFO requires core_clk above 1.2412 ns.")
+    if core >= 31.03:
+        warnings.append("TX FIFO requires core_clk below 31.03 ns.")
+
+    # The slowest SRAMs on the SoC and CPU clocks are the data RAM and L2
+    # respectively. Read both ports' minimum-period arcs from the views.
+    for clock, period, name in (
+        ("core_clk", core, "sram_2rw_4096x64_m8"),
+        ("cpu_clk" if cpu else "core_clk", cpu or core, "sram_1w1r_4096x64_m8"),
+    ):
+        lib = (SRAM_MACRO_DIRECTORY / name / f"{name}.lib").read_text()
+        minima = re.findall(
+            r'timing_type\s*:\s*"minimum_period";\s*related_pin\s*:\s*clk\d;'
+            r'\s*rise_constraint\(scalar\)\s*\{\s*values\("([\d.]+)"\);\s*\}'
+            r'\s*fall_constraint\(scalar\)\s*\{\s*values\("([\d.]+)"\);',
+            lib,
+        )
+        if len(minima) != 2:
+            raise ValueError(f"cannot read both minimum periods of {name}")
+        limit = max(float(value) for pair in minima for value in pair)
+        if period < limit:
+            warnings.append(
+                f"{clock} is below the {name} Liberty minimum of {limit:g} ns."
+            )
+    return warnings
+
+
+def characterization_notes(warnings: list[str]) -> list[str]:
+    """Mark unsafe sweeps in both Markdown reports."""
+    if not warnings:
+        return []
+    return ["**Characterization only.** " + " ".join(warnings), ""]
+
+
 @dataclass
 class Build:
     """Inputs recorded before Make starts, and the outcome of its last invocation."""
@@ -939,6 +979,7 @@ class Build:
     target: str
     status: int | None
     sizes: dict[str, tuple[float, float] | None]
+    warnings: list[str] = field(default_factory=list)
 
     def save(self, directory: Path) -> None:
         """Replace the entire record, including on an interrupted retry."""
@@ -1022,7 +1063,7 @@ def _run_build(
                 "CPU clock configuration differs from the build; use an empty build directory"
             )
 
-    record = Build(core, cpu, {}, args.target, None, {})
+    record = Build(core, cpu, {}, args.target, None, {}, clock_warnings(core, cpu))
     if args.first:
         record.inputs = input_fingerprints(directory)
         completed = previous.completed(directory, record.inputs) if previous else 0
@@ -1036,6 +1077,8 @@ def _run_build(
         (directory / name).unlink(missing_ok=True)
     if not args.first:
         log_path.unlink(missing_ok=True)
+    for warning in record.warnings:
+        _report(f"Warning: characterization only. {warning}", log_path)
 
     if not args.first:
         # Until preparation succeeds there is no verified input set for this
@@ -1294,6 +1337,7 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     ]
     if record.cpu is not None:
         lines += [f"CPU clock period: {format_period(record.cpu)} ns.", ""]
+    lines += characterization_notes(record.warnings)
     lines += [
         "| Metric | After synthesis | Final |",
         "| --- | ---: | ---: |",
@@ -1534,6 +1578,7 @@ class TimingPath:
     endpoint: str
     launch_edge: float | None
     capture_edge: float | None
+    endpoint_pin: str
 
 
 def read_paths(table: Path) -> list[TimingPath]:
@@ -1552,6 +1597,7 @@ def read_paths(table: Path) -> list[TimingPath]:
                 buffers=int(row["buffers"]),
                 startpoint=row["startpoint"],
                 endpoint=row["endpoint"],
+                endpoint_pin=row["endpoint_pin"],
                 launch_edge=(
                     float(row["launch_edge"])
                     if row.get("launch_edge", "-") != "-"
@@ -1570,8 +1616,7 @@ def read_paths(table: Path) -> list[TimingPath]:
 def clock_periods(sdc: str) -> dict[str, float]:
     """Return each clock's period in ns from an SDC file that OpenSTA wrote.
 
-    A generated clock has its master's period over its divisor; its master
-    is the clock created on its source port.
+    A divider multiplies the period of the master on its source port.
     """
     periods: dict[str, float] = {}
     sources: dict[str, str] = {}
@@ -1588,7 +1633,9 @@ def clock_periods(sdc: str) -> dict[str, float]:
         sdc,
         re.M,
     ):
-        periods[name] = periods[sources[port]] / int(divisor)
+        if int(divisor) == 0:
+            raise ValueError(f"invalid clock divider for {name}")
+        periods[name] = periods[sources[port]] * int(divisor)
     return periods
 
 
@@ -1702,20 +1749,15 @@ def _megahertz(frequency: float) -> str:
     return "-" if math.isinf(frequency) else f"{frequency:.1f}"
 
 
-def paths_markdown(
+def _setup_overview(
     stage: str,
     paths: Sequence[TimingPath],
     register_paths: Sequence[TimingPath],
     periods: dict[str, float],
     mocked: set[str],
     ports: set[str],
-    rows: int = 30,
-) -> str:
-    """Return a Markdown report of one stage's setup paths.
-
-    paths has the worst path to each endpoint, and register_paths the worst
-    path between registers for each pair of core clock edges, which set the fmax.
-    """
+) -> list[str]:
+    """Summarize endpoint results and the separate register-only searches."""
     period = periods["core_clk"]
     fmax = min(path_fmax(path, period) for path in register_paths)
     lines = [
@@ -1724,9 +1766,10 @@ def paths_markdown(
         f"Core clock period: {format_period(period)} ns. Core clock fmax "
         f"estimate: {_megahertz(fmax)} MHz, from the paths between registers.",
         "",
+        *characterization_notes(clock_warnings(period, periods.get("cpu_clk"))),
         "## Worst slack by capture clock",
         "",
-        "| Clock | Period (ns) | Endpoints | Failing | WNS (ns) | TNS (ns) |",
+        "| Clock | Period (ns) | Endpoints | Failing | Worst (ns) | Negative sum (ns) |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for clock, clock_period in periods.items():
@@ -1757,10 +1800,37 @@ def paths_markdown(
             f"{_path_note(path, mocked, ports, clocks=False)} |"
         )
 
-    core = sorted(
-        (path for path in paths if master_clock(path.capture) == "core_clk"),
+    return lines
+
+
+def paths_markdown(
+    stage: str,
+    paths: Sequence[TimingPath],
+    register_paths: Sequence[TimingPath],
+    periods: dict[str, float],
+    mocked: set[str],
+    ports: set[str],
+    rows: int = 30,
+) -> str:
+    """Return a Markdown report of one stage's setup paths.
+
+    paths has one path per endpoint per group, and register_paths the worst
+    path between registers for each pair of core clock edges, which set the fmax.
+    """
+    # Delay constraints can put one pin in a second path group. Rank once
+    # and retain its worst result, keeping different SRAM pins distinct.
+    ranked = sorted(
+        paths,
         key=lambda path: path.slack,
     )
+    endpoints: dict[tuple[str, str], TimingPath] = {}
+    for path in ranked:
+        if not path.endpoint_pin:
+            raise ValueError("missing endpoint pin in path table")
+        endpoints.setdefault((path.capture, path.endpoint_pin), path)
+    distinct = list(endpoints.values())
+    lines = _setup_overview(stage, distinct, register_paths, periods, mocked, ports)
+    core = [path for path in distinct if master_clock(path.capture) == "core_clk"]
     worst = core[0].slack
     window = worst + CRITICAL_WINDOW_NS
     blocks: dict[str, list[TimingPath]] = defaultdict(list)

@@ -57,12 +57,14 @@ export POST_PDN_TCL = $(DESIGN_DIR)/check_power_grid.tcl
 export SYNTH_MOCK_LARGE_MEMORIES = 1
 
 export SDC_FILE = $(DESIGN_DIR)/constraint.sdc
-# FROST_CORE_CLOCK_PERIOD, from asic/orfs.py run --clock-period, replaces the
-# SDC's core clock period. ORFS hands the period to ABC as a delay target, and
-# without this line it would hand over the SDC's default. The ABC script that
-# ORFS runs does not use the target, so the netlist is the same either way.
-ifneq ($(FROST_CORE_CLOCK_PERIOD),)
-export ABC_CLOCK_PERIOD_IN_PS = $(FROST_CORE_CLOCK_PERIOD)
+# ORFS copies this value straight to ABC's -D argument in ps. The SDC
+# and the optional override are both in ns. abc_speed.script currently
+# ignores this target. Keep the fractional ps of a four-decimal override.
+export ABC_CLOCK_PERIOD_IN_PS := $(shell awk -v override="$(FROST_CORE_CLOCK_PERIOD)" \
+  '/^set clk_period / {print 1000 * (override != "" ? override : $$3); exit}' \
+  $(FROST_ROOT)/asic/constraint.sdc)
+ifeq ($(ABC_CLOCK_PERIOD_IN_PS),)
+$(error Cannot determine the core clock period for ABC)
 endif
 # Writes reports/.../6_clock_slack.rpt for asic/orfs.py's summary.
 export POST_FINAL_REPORT_TCL = $(DESIGN_DIR)/clock_slack.tcl

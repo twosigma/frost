@@ -1919,10 +1919,10 @@ def test_core_clock_period_must_be_a_positive_number(tmp_path: Path) -> None:
 
 
 def test_abc_reads_the_default_core_period() -> None:
-    """ORFS takes ABC's delay target from the SDC's first period, as sed reads it.
+    """The upstream ORFS extractor and FROST must agree on the default in ns.
 
-    Its rule is the first line that starts with "set clk_period" or holds
-    "-period" and a word; comments count too.
+    ORFS's sed takes the first line that starts with "set clk_period" or holds
+    "-period" and a word. FROST's Make configuration converts the default to ps.
     """
     for line in (ASIC_DIRECTORY / "constraint.sdc").read_text().splitlines():
         match = re.match(r"set\s+clk_period\s+(\S+)", line) or re.search(
@@ -2235,6 +2235,7 @@ def _path(slack: float, start: str, end: str, **fields: object) -> orfs.TimingPa
         "buffers": 4,
         "startpoint": start,
         "endpoint": end,
+        "endpoint_pin": f"{end}/D",
         "launch_edge": 0.0,
         "capture_edge": 1.6,
     }
@@ -2247,11 +2248,13 @@ def test_path_report_ranks_blocks_and_families(tmp_path: Path) -> None:
     table = tmp_path / "5_1_grt_paths.tsv"
     table.write_text(
         "capture\tlaunch\tslack\tlaunched\tarrival\trequired\tskew\tcells\t"
-        "buffers\tstartpoint\tendpoint\tlaunch_edge\tcapture_edge\n"
+        "buffers\tstartpoint\tendpoint\tlaunch_edge\tcapture_edge\tendpoint_pin\n"
         "core_clk\tcore_clk\t-0.8\t0.5\t2.9\t2.1\t0.01\t31\t9\t"
-        "cpu_inst.u_rob.head_q$_DFF_P_\tcpu_inst.u_int_rs.src_q[3]$_DFF_P_\t0\t1.6\n"
+        "cpu_inst.u_rob.head_q$_DFF_P_\tcpu_inst.u_int_rs.src_q[3]$_DFF_P_\t0\t1.6\t"
+        "cpu_inst.u_int_rs.src_q[3]$_DFF_P_/D\n"
         "core_clk\tcore_clk\t-3.2e-05\t0.5\t2.1\t2.1\t0.01\t12\t2\t"
-        "cpu_inst.u_lq.c_q$_DFF_P_\tcpu_inst.u_lq.d_q$_DFF_P_\t0\t1.6\n"
+        "cpu_inst.u_lq.c_q$_DFF_P_\tcpu_inst.u_lq.d_q$_DFF_P_\t0\t1.6\t"
+        "cpu_inst.u_lq.d_q$_DFF_P_/D\n"
     )
     paths = orfs.read_paths(table) + [
         _path(
@@ -2334,12 +2337,13 @@ def test_path_report_accounts_for_half_cycle_sram_reads(tmp_path: Path) -> None:
     table = tmp_path / "6_final_register_paths.tsv"
     table.write_text(
         "capture\tlaunch\tslack\tlaunched\tarrival\trequired\tskew\tcells\t"
-        "buffers\tstartpoint\tendpoint\tlaunch_edge\tcapture_edge\n"
+        "buffers\tstartpoint\tendpoint\tlaunch_edge\tcapture_edge\tendpoint_pin\n"
         "core_clk\tcore_clk\t-0.4111648799\t4.222745709\t5.428816952\t"
         "5.017652072\t0.1988385012\t19\t7\tdata_memory.u_macro\t"
-        "cpu_inst.u_lq.data$_DFF_P_\t1.5515\t3.103\n"
+        "cpu_inst.u_lq.data$_DFF_P_\t1.5515\t3.103\tcpu_inst.u_lq.data$_DFF_P_/D\n"
     )
     macro = orfs.read_paths(table)[0]
+    assert macro.endpoint_pin == "cpu_inst.u_lq.data$_DFF_P_/D"
     register = _path(-0.6, "a$_DFF_P_", "b$_DFF_P_", capture_edge=3.103)
     assert orfs.core_cycles(macro, 3.103) == pytest.approx(0.5)
     assert orfs.path_fmax(macro, 3.103) == pytest.approx(
@@ -2712,3 +2716,156 @@ def test_truncated_rerun_invalidates_downstream(
     assert not (logs / "6_report.log").exists()
     assert not (tmp_path / "paths_final.md").exists()
     assert orfs.main(["paths", "--stage", "final"]) != 0
+
+
+@pytest.mark.parametrize(
+    ("period", "fifo"),
+    [(1.2412, "RX"), (1.2413, None), (31.0299, None), (31.03, "TX"), (40, "TX")],
+)
+def test_fifo_clock_limits_are_strict(period: float, fifo: str | None) -> None:
+    """Include equality and the stale-word case in the sweep warnings."""
+    warnings = orfs.clock_warnings(period, None)
+    assert [w.split()[0] for w in warnings if "FIFO" in w] == ([fifo] if fifo else [])
+
+
+def test_liberty_limits_follow_split_clocks() -> None:
+    """The SoC data RAM and CPU cache carry distinct minimum periods."""
+    assert not orfs.clock_warnings(3.103, None)
+    assert not orfs.clock_warnings(2.15, 2.149)
+    assert "cpu_clk" in orfs.clock_warnings(3.103, 1.6)[0]
+    assert "core_clk" in orfs.clock_warnings(2.149, 3.103)[0]
+    path = _path(1, "a", "b", capture_edge=40)
+    report = orfs.paths_markdown("cts", [path], [path], {"core_clk": 40}, set(), set())
+    assert "Characterization only" in report and "TX FIFO" in report
+
+
+def test_slow_sweep_is_flagged_in_the_log_and_saved_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even a sweep that stops during preparation retains the TX warning."""
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
+    monkeypatch.setattr(orfs, "prepare_in_frost_image", lambda *args: 8)
+    assert orfs.main(["run", "--clock-period", "40"]) == 8
+    for text in (
+        (tmp_path / "orfs.log").read_text(),
+        (tmp_path / "summary.md").read_text(),
+        orfs.summary_markdown(tmp_path, ""),
+    ):
+        assert "characterization only" in text.lower()
+        assert "TX FIFO" in text and "31.03 ns" in text
+
+
+def test_register_search_ranks_only_matching_clock_pins(tmp_path: Path) -> None:
+    """Worse port launches cannot hide a register on the same endpoint."""
+    source = (ASIC_DIRECTORY / "critical_paths.tcl").read_text()
+    procedures = source[
+        source.index("proc frost_master_clock") : source.index(
+            "set frost_out", source.index("proc frost_register_paths")
+        )
+    ]
+    script = tmp_path / "registers.tcl"
+    script.write_text(
+        procedures
+        + r"""
+proc all_registers {args} {
+  if {$args eq "-clock_pins"} {return {copy/CK ram/clk0 ram/clk1}}
+  return {shared/D}
+}
+proc get_property {pin property} {
+  return [dict get {copy/CK core_clk_io ram/clk0 core_clk_div4_io ram/clk1 core_clk} $pin]
+}
+proc get_name {name} { return $name }
+proc get_clocks {names} { return $names }
+proc find_timing_paths {args} {
+  set opt [dict create {*}$args true]
+  set groups [dict get $opt -path_group]
+  if {$groups ne {core_clk core_clk_io}} {return {}}
+  set candidates {}
+  set edge [expr {[dict exists $opt -rise_from] ? "rise" : "fall"}]
+  set from [dict get $opt -${edge}_from]
+  if {"core_clk_io" in $from} {
+    # Ports have worse setup results, one at shared/D and 110 elsewhere.
+    set candidates [lrepeat 111 port]
+  }
+  if {$from eq {copy/CK ram/clk1} && $edge eq "rise"} {lappend candidates copy}
+  if {$from eq "ram/clk0" && $edge eq "fall"} {lappend candidates ram}
+  return [lrange $candidates 0 [expr {[dict get $opt -group_path_count] - 1}]]
+}
+proc path_object {name arg} {
+  switch $arg {
+    target_clk {return core_clk}
+    start_path {return start}
+    path {return $name}
+    default {error "unexpected method $arg"}
+  }
+}
+interp alias {} copy {} path_object copy
+interp alias {} ram {} path_object ram
+proc frost_launch_clock {path} {return [get_property [expr {$path eq "copy" ? "copy/CK" : "ram/clk0"}] clocks]}
+proc frost_clock_edges {path} {return {}}
+proc frost_row {path edges} {return $path}
+proc start {arg} {return pin}
+proc pin {arg} {return 0}
+frost_register_paths stdout
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(script)], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.splitlines() == ["copy", "ram"]
+
+
+def test_path_groups_count_each_capture_pin_once() -> None:
+    """A local and a bounded crossing share one pin, another pin stays distinct."""
+    local = _path(-0.2, "local.q", "ram.u_macro", endpoint_pin="ram.u_macro/D0")
+    crossing = _path(
+        -0.8, "cpu.q", "ram.u_macro", endpoint_pin="ram.u_macro/D0", launch="cpu_clk"
+    )
+    other = _path(0.5, "other.q", "ram.u_macro", endpoint_pin="ram.u_macro/D1")
+    report = orfs.paths_markdown(
+        "cts", [local, crossing, other], [local], {"core_clk": 1.6}, set(), set()
+    )
+    assert "| core_clk | 1.6 | 2 | 1 | -0.800 | -0.8 |" in report
+    assert "| `ram` | 2 | 1 | 1 | -0.800 |" in report
+    assert "| `cpu` | `ram` | 1 | -0.800 |" in report
+    assert "| `local` |" not in report
+
+
+def test_generated_clock_divider_multiplies_the_period() -> None:
+    """A divide-by-four clock has four times its source period."""
+    constraints = (
+        "create_clock -name core_clk -period 3.1030 [get_ports {i_clk}]\n"
+        "create_generated_clock -name divided -source [get_ports {i_clk}] "
+        "-divide_by 4 [get_pins {reg/CK}]\n"
+    )
+    assert orfs.clock_periods(constraints)["divided"] == pytest.approx(12.412)
+    with pytest.raises(ValueError, match="divider"):
+        orfs.clock_periods(constraints.replace("-divide_by 4", "-divide_by 0"))
+
+
+@pytest.mark.parametrize("period", [None, 1.6, 3.1034, 99.9999])
+def test_abc_delay_target_is_in_picoseconds(
+    tmp_path: Path, period: float | None
+) -> None:
+    """Check the actual Make expansion that feeds ORFS's clock_period.txt."""
+    (tmp_path / "sources.mk").touch()
+    config = ASIC_DIRECTORY / "config.mk"
+    result = subprocess.run(
+        [
+            "make",
+            "-s",
+            "-f",
+            "-",
+            f"WORK_HOME={tmp_path}",
+            f"DESIGN_CONFIG={config}",
+            *orfs.make_variables(1, period),
+            "abc-target",
+        ],
+        input="include $(DESIGN_CONFIG)\nabc-target:\n\t@echo -D $(ABC_CLOCK_PERIOD_IN_PS)\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    flag, value = result.stdout.split()
+    assert flag == "-D"
+    assert float(value) == pytest.approx(1000 * (period or orfs.default_clock_period()))
