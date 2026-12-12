@@ -5449,8 +5449,8 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
     always_ff @(posedge i_clk) begin
       if (i_rst_n && direct_q) begin
-        p_direct_empty : assert (wbuf_empty && !buffer_write && !buffer_done && !wbuf_forward.match);
-        p_direct_owner : assert (o_sq_mem_write_en == sq_wr_en && sq_wr_done == i_sq_mem_write_done);
+        p_bypass_idle : assert (wbuf_empty && !buffer_write && !buffer_done && !wbuf_forward.match);
+        p_bypass_ack : assert (o_sq_mem_write_en == sq_wr_en && sq_wr_done == i_sq_mem_write_done);
         if (sq_wr_en)
           p_direct_payload :
           assert ({o_sq_mem_write_addr, o_sq_mem_write_data, o_sq_mem_write_byte_en,

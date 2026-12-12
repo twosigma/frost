@@ -424,7 +424,7 @@ module vec_fp_exec #(
   logic ordered_feedback;
   // A non-final reduction has no element write to retire. Advance the
   // source index with the accumulator, including at a register boundary.
-  wire reduction_more = reduce_op && following_idx < limit_q;
+  wire  reduction_more = reduce_op && following_idx < limit_q;
   logic [63:0] ordered_result, ordered_next_a_q;
   logic [4:0] ordered_flags;
   logic ordered_next_active_q, ordered_more_q;
@@ -786,8 +786,7 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
     else if (state == SNAP && scalar_move) idx_done_q <= idx_q >= vl_q;
-    else if (stream_step || state == ADVANCE)
-      idx_done_q <= following_idx >= limit_q;
+    else if (stream_step || state == ADVANCE) idx_done_q <= following_idx >= limit_q;
   end
 
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
