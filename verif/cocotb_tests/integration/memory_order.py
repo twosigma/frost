@@ -89,7 +89,13 @@ class Trace:
     def sample(self) -> None:
         """Observe the settled inputs to each clock edge, including actual accepts."""
         s, d, cpu = self.s, self.d, self.cpu
-        assert not int(cpu.trap_taken.value), self.dump("unexpected trap")
+        if int(cpu.trap_taken.value):
+            # ExcMemReplay redirects to the same PC without touching trap CSRs.
+            assert signals(cpu, "trap_no_csr rob_trap_cause") == (1, 24), self.dump(
+                "unexpected trap"
+            )
+            pc, tag = signals(cpu, "rob_trap_pc head_tag")
+            self.log(f"replay {pc:x} #{tag}")
         if int(cpu.early_mispredict_active.value) or int(
             cpu.rob_commit_misprediction_raw.value
         ):
@@ -283,14 +289,19 @@ class FetchGate:
         while self.line not in self.t.pending.values():
             await self.t.tick(self.t.start + 65536, "entry fetch")
 
-    def release(self) -> int:
+    def release(self, extra_delay: int = 0) -> int:
         """Start the clock budget before returning the first instruction."""
         t = self.t
         assert self.release_cycle is None and t.s.cycle <= t.start + 65536
         self.release_cycle = t.s.cycle
         for i, (_, ident, data, status) in enumerate(t.s.reads):
             if t.pending[ident] == self.line:
-                t.s.reads[i] = (t.s.cycle + 1 + self.delay, ident, data, status)
+                t.s.reads[i] = (
+                    t.s.cycle + 1 + self.delay + extra_delay,
+                    ident,
+                    data,
+                    status,
+                )
                 t.log(f"release {self.line:x}")
                 return t.s.cycle
         raise AssertionError(t.dump("entry fetch missing"))

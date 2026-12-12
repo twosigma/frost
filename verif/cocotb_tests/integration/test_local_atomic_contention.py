@@ -612,3 +612,167 @@ async def lrsc_read_pressure_replacement(dut: Any) -> None:
         for delay in DELAYS:
             for offset in (0, 1, 3, 7):
                 await _read_pressure(dut, mode, delay, offset)
+
+
+def _dma_install(t: CoherentTrace) -> tuple[int, int, int] | None:
+    """Read an accepted DMAWrite update at the home array, including the upper sector."""
+    h = t.home
+    a = h.array
+    if not (int(a.i_update_valid.value) and int(a.o_update_ready.value)):
+        return None
+    engine = int(a.i_update_token.value)
+    if (
+        engine >= len(h.engine_update)
+        or (int(h.engine_opcode.value) >> (4 * engine)) & 15 != 8
+    ):
+        return None
+    addr, mask, data = signals(a, "i_update_addr i_update_mask i_update_data")
+    lane = addr % 64
+    assert mask & (1 << lane)
+    return t.s.cycle, addr, (data >> (8 * lane)) & 255
+
+
+async def _write_stream(
+    dut: Any, delta: int, gap: int, offset: int, delay: int, fetch_delay: int = 0
+) -> bool:
+    """Write one changing byte until the win, or for 256 clocks on the operand."""
+    assert int(dut.L2_LINE_BYTES.value) == 64
+    t, loop, gate = await _traffic_setup(dut, delay)
+    s, c = t.s, t.cache
+    addr = BASE + delta
+    again = None
+    if delta:
+        put(s, addr, sector(addr, 3, 0), 32)
+    else:
+        # The control may win while same-address writes are still in flight.
+        # Keep a second copy behind a fetch gate in the same running hart.
+        again = Loop(s, sc=s.boot + 0x208)
+        s.program([_jal_x0(again.lr - loop.exit - 4)], loop.exit + 4)
+    writes: list[tuple[int, int, int]] = []
+    phases: list[tuple[int, ...]] = []
+
+    def observe() -> None:
+        commit = _dma_install(t)
+        if commit:
+            writes.append(commit)
+            t.log(f"home {commit[1]:x}={commit[2]:x}")
+        cut, admit, hold, staged, issue, replay, sc = (
+            int(c.o_cut_hold.value),
+            int(t.wrapper.coh_lq_admit_pulse.value),
+            *signals(t.lq, "coh_launch_hold_q coh_staged_amo_lr o_mem_read_en"),
+            int(t.wrapper.coh_replay_set_mask.value),
+            int(c.i_sc_valid.value),
+        )
+        lr = issue and int(t.lq.sq_check_is_lr_q.value)
+        state = (cut, admit, hold, staged, lr, replay, sc)
+        if not phases or phases[-1][1:] != state:
+            phases.append((s.cycle, *state))
+        t.history[-1] += f" cut/admit/hold/staged/LR/replay/SC={state}"
+
+    loop.extra = observe
+    entry = gate.release(fetch_delay)
+    second = FetchGate(t, again.lr, delay) if again else None
+    while True:
+        if delta and loop.winner and t.done:
+            break
+        if not delta and s.cycle == entry + 256:
+            break
+        next_offer = t.accepted[-1][0] + gap if t.accepted else entry + offset
+        if not t.offered and s.cycle >= next_offer:
+            t.offer(addr, (40 + len(t.accepted)) & 255, 1)
+        await t.tick(entry + 32768, "byte stream")
+    stop = s.cycle
+    assert t.accepted and any(n <= stop and admit for n, _, admit, *_ in phases)
+    await t.drain(stop + 4096)
+    drained = s.cycle
+    assert len(writes) == len(t.responses) == len(t.accepted)
+    assert [(a, byte, 1) for _, a, byte in writes] == [
+        (a, data, mask) for _, a, data, mask in t.accepted
+    ]
+    assert all(a == addr for _, a, _ in writes)
+    if delta:
+        assert loop.winner and loop.winner.cycle <= stop and t.done[0][0] <= stop
+        await loop.finish(t, entry + 32768)
+        assert all(r.value == 8 for r in loop.loads)
+        assert await t.dma(BASE) == sector(BASE, 3, 9)
+        assert await t.dma(addr) == sector(addr, 3, writes[-1][2])
+    else:
+        assert second and again
+        while not loop.loads:
+            await t.tick(drained + 4096, "control LR")
+        while not loop.winner and loop.loads[-1].cycle <= drained:
+            await t.tick(drained + 4096, "post-drain retry")
+        fresh = loop.loads[-1].cycle > drained
+        deadline = loop.loads[-1].cycle + 32768 if fresh else drained + 4096
+        await loop.finish(t, deadline)
+        install = t.installs[0]
+        assert all(n != install.cycle for n, _, _ in writes)
+        # The two arrays cannot install same-sector writes concurrently.
+        # Merge the recorded installs by clock, independent of response order.
+        expected = 8
+        for n, _, byte in sorted([*writes, (install.cycle, BASE, loop.value)]):
+            if n == install.cycle:
+                assert loop.loads[-1].value == expected
+            expected = byte
+        assert await t.dma(BASE) == sector(BASE, 3, expected)
+        await second.ready()
+        t.installs.clear()
+        t.done.clear()
+        t.selections.clear()
+        again.cursor = len(t.commits)
+        again.attach(t)
+        restart = second.release()
+        while not again.loads:
+            await t.tick((restart if fresh else drained) + 4096, "post-drain LR")
+        assert again.loads[0].value == expected
+        await again.finish(t, again.loads[0].cycle + 32768)
+        assert again.value == expected + 1
+        assert await t.dma(BASE) == sector(BASE, 3, again.value)
+    dut._log.info(
+        "byte stream B=%#x initial=%064x addr=%#x gap=%d offset=%d delay=%d entry=%d stop=%d drained=%d "
+        "fetch_delay=%d home=%s LR=%s SC=%s cut/admit/hold/staged/LR/replay/SC=%s pre-edge=%s",
+        BASE,
+        sector(BASE, 3, 8),
+        addr,
+        gap,
+        offset,
+        delay,
+        entry,
+        stop,
+        drained,
+        fetch_delay,
+        writes,
+        loop.loads,
+        loop.results,
+        phases,
+        list(t.events),
+    )
+    return any(admit and staged for _, _, admit, _, staged, *_ in phases)
+
+
+@cocotb.test()
+async def lrsc_sibling_dma_stream(dut: Any) -> None:
+    """Keep stores outside the reservation active through a completed increment."""
+    for delta in (32, 64):
+        for gap in (0, 1, 3, 7):
+            for offset in range(16):
+                for delay in DELAYS:
+                    await _write_stream(dut, delta, gap, offset, delay)
+
+
+@cocotb.test()
+async def lrsc_same_address_control(dut: Any) -> None:
+    """Stop writing the operand after 256 clocks and score a fresh reservation."""
+    for delay in DELAYS:
+        await _write_stream(dut, 0, 0, 0, delay)
+
+
+@cocotb.test()
+async def lrsc_staged_admission(dut: Any) -> None:
+    """Move the first DMA admission into the LR staging interval."""
+    for delta in (32, 64):
+        for delay in DELAYS:
+            overlap = False
+            for offset in range(11, 16):
+                overlap |= await _write_stream(dut, delta, 0, offset, delay, 32)
+            assert overlap, (delta, delay)
