@@ -3978,6 +3978,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GTAG_INDEXED_BRANCH_PAYLOAD=1",
         ),
     ),
+    "rs_reserve_one": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.reservation_station.test_reserve_one",
+        hdl_toplevel_module="reservation_station",
+        description="MEM_RS capacity after two-wide dispatch with a one-row reserve",
+        include_in_pytest=False,
+        # Match u_mem_rs with early load wakeup, changing just the reserve.
+        verilator_extra_args=(
+            "--assert",
+            "-GDISPATCH_STATUS_RESERVE=1",
+            "-GONEHOT_INDEX_ISSUE=1",
+            "-GPREISSUE_VALID_COFACTOR=1",
+            "-GPREISSUE_RAW_WAKEUP=1",
+            "-GPREISSUE_READY_EXPORT=1",
+            "-GHAS_SRC3=0",
+            "-GDISPATCH_REPAIR_BYPASS=0",
+            "-GISSUE_REPAIR_BYPASS=0",
+            "-GALLOC_INDEXED_REPAIR=1",
+            "-GSPECULATIVE_DATA_WRITES=1",
+            "-GBROADCAST_FREE_SOURCE_VALUES=1",
+            "-GFORMAL_STANDALONE_ENV=0",
+            "-GTRUST_DISPATCH_VALID=1",
+            "-GB2B_WAKEUP=1",
+            "-GB2B_REGISTER_ADMISSION=1",
+            "-GB2B_EXTERNAL_LANES=1",
+        ),
+    ),
     "rs_issue2_shamt": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_rs_issue2_shamt",
         hdl_toplevel_module="reservation_station",
@@ -7395,6 +7421,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Tomasulo integration with single-bus dispatch and dispatch done "
         "repair enabled",
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+    ),
+    "tomasulo_issue_default": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_issue_default",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Default FP buffer CDB capture and forwarding under FP backpressure",
+        include_in_pytest=False,
+    ),
+    "tomasulo_issue_split": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_issue_split",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="FENCE tag reuse on a bus fault and held-load LQ look-ahead",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "-GSPLIT_RS_DISPATCH=1",
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GMEM_RESPONSE_ERRORS=1",
+        ),
     ),
     "tomasulo_wrapper_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_axi",

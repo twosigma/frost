@@ -136,8 +136,8 @@ module load_queue #(
     // at [e*ReorderBufferTagWidth +: ReorderBufferTagWidth]. Candidate c's
     // tag is the tag of the lowest set bit's entry, or of entry 0 when no bit
     // is set. While i_pre_issue_direct is high every candidate's tag is
-    // i_pre_issue_direct_tag instead (the data MMU's look-ahead under
-    // translation). Unused otherwise.
+    // i_pre_issue_direct_tag instead (the data MMU under translation or
+    // the held MEM_RS stage-2 tag without translation). Unused otherwise.
     input logic [(1 << PREISSUE_SEL_WIDTH)*PREISSUE_RS_DEPTH-1:0] i_pre_issue_ready,
     input logic [PREISSUE_RS_DEPTH*riscv_pkg::ReorderBufferTagWidth-1:0] i_pre_issue_entry_tags,
     input logic i_pre_issue_direct,

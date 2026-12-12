@@ -3065,7 +3065,10 @@ module tomasulo_wrapper #(
   // after sixteen consecutive cycles without this overlap.
   (* max_fanout = 32 *) logic int_b2b_allow_q;
   logic [3:0] b2b_quiet_count_q;
-  wire fp_all_idle = o_fp_rs_empty && !fp_rs_issue_raw.valid &&
+  // A staged packet remains outstanding even when backpressure suppresses
+  // the issue pulse. Use the station's registered valid directly.
+  logic fp_rs_issue_staged;
+  wire fp_all_idle = o_fp_rs_empty && !fp_rs_issue_staged &&
       !fp_busy && !fp_pipe_active &&
       !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
   wire fp_mem_contention = !fp_all_idle && (o_mem_rs_count >= 2);
@@ -3611,15 +3614,19 @@ module tomasulo_wrapper #(
   end
 `endif
 
-  // Preserve the dispatcher's memory class and allocation intent for both
-  // slots. FENCE and FENCE.I may occupy an ordinary issue slot; their ROB
-  // completion, store drain and synchronization remain serializer duties.
+  // Plain FENCE is done at ROB allocation. Its store drain needs no MEM_RS
+  // issue and retirement does not flush a leftover row. Exclude it from both
+  // slots and from slot-1 intent so a paired store takes the first free row.
+  // Decode the opcode in parallel with dispatch admission.
+  wire plain_fence_1 = (SPLIT_RS_DISPATCH ? i_mem_rs_dispatch.op : i_rs_dispatch.op) ==
+      riscv_pkg::FENCE;
+  wire plain_fence_2 = i_mem_rs_dispatch_2.op == riscv_pkg::FENCE;
   always_comb begin
     mem_rs_dispatch         = SPLIT_RS_DISPATCH ? i_mem_rs_dispatch : i_rs_dispatch;
-    mem_rs_dispatch.valid   = mem_rs_dispatch_valid;
+    mem_rs_dispatch.valid   = mem_rs_dispatch_valid && !plain_fence_1;
 
     mem_rs_dispatch_2       = SPLIT_RS_DISPATCH ? i_mem_rs_dispatch_2 : '0;
-    mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2;
+    mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2 && !plain_fence_2;
   end
 
   // Enable ONEHOT_INDEX_ISSUE on MEM_RS so the station exports a one-hot
@@ -3651,7 +3658,7 @@ module tomasulo_wrapper #(
       .i_b2b_allow(int_b2b_allow_q),
       .i_dispatch(mem_rs_dispatch),
       .i_dispatch_2(mem_rs_dispatch_2),
-      .i_intent_1(mem_rs_intent_1),
+      .i_intent_1(mem_rs_intent_1 && !plain_fence_1),
       .o_full(mem_rs_full_w),
       .o_full_for_2(mem_rs_full_for_2_w),
       .i_cdb(mem_rs_cdb_0),
@@ -3745,6 +3752,20 @@ module tomasulo_wrapper #(
   // FP_RS (riscv_pkg::FpRsDepth entries): every FP compute operation
   // (3 sources)
   // ---------------------------------------------------------------------------
+  // With no E1 done repair, the registered lanes on the capture edge can
+  // be the last delivery of a source. Snoop them for the incoming packet
+  // even when replacing a departing packet. Production uses E1 repair and
+  // keeps this compare and value mux off its dispatch path.
+  function automatic logic [riscv_pkg::FLEN:0] fp_entry_source(
+      input logic ready, input logic [riscv_pkg::ReorderBufferTagWidth-1:0] tag,
+      input logic [riscv_pkg::FLEN-1:0] value);
+    if (!ready && cdb_bus_fp_qualified.valid && tag == cdb_bus_fp_qualified.tag)
+      fp_entry_source = {1'b1, cdb_bus_fp_qualified.value};
+    else if (!ready && cdb_bus_2_fp_qualified.valid && tag == cdb_bus_2_fp_qualified.tag)
+      fp_entry_source = {1'b1, cdb_bus_2_fp_qualified.value};
+    else fp_entry_source = {ready, value};
+  endfunction
+
   riscv_pkg::rs_dispatch_t fp_rs_dispatch;
   always_comb begin
     fp_rs_dispatch             = SPLIT_RS_DISPATCH ? i_fp_rs_dispatch : i_rs_dispatch;
@@ -3776,6 +3797,17 @@ module tomasulo_wrapper #(
     if (fp_rs_dispatch.valid && fp_dispatch_slot_available &&
         !speculative_flush_all && !speculative_flush_en) begin
       fp_dispatch_pending <= fp_rs_dispatch;
+      if (!ENABLE_DISPATCH_DONE_REPAIR) begin
+        {fp_dispatch_pending.src1_ready, fp_dispatch_pending.src1_value} <=
+            fp_entry_source(fp_rs_dispatch.src1_ready, fp_rs_dispatch.src1_tag,
+                            fp_rs_dispatch.src1_value);
+        {fp_dispatch_pending.src2_ready, fp_dispatch_pending.src2_value} <=
+            fp_entry_source(fp_rs_dispatch.src2_ready, fp_rs_dispatch.src2_tag,
+                            fp_rs_dispatch.src2_value);
+        {fp_dispatch_pending.src3_ready, fp_dispatch_pending.src3_value} <=
+            fp_entry_source(fp_rs_dispatch.src3_ready, fp_rs_dispatch.src3_tag,
+                            fp_rs_dispatch.src3_value);
+      end
     end else if (fp_dispatch_pending_valid &&
                  (cdb_bus_fp_qualified.valid || cdb_bus_2_fp_qualified.valid ||
                   (fp_pending_repair_capture_q &&
@@ -3998,7 +4030,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint    (),
       .o_branch_predicate_tag     (),
       .o_issue_is_jalr            (),
-      .o_issue_staged             (),
+      .o_issue_staged             (fp_rs_issue_staged),
       .o_issue_2                  (),
       .i_fu_ready_2               (1'b0),
       .o_issue_2_staged           (),
@@ -4488,6 +4520,8 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] dmmu_pre_rob_tag;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] mem_rs_pre_issue_rob_tag_final;
   logic mem_rs_pre_issue_needs_lq_final;
+  logic pre_issue_direct;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] pre_issue_direct_tag;
 
   // ===========================================================================
   // Load Queue Instance
@@ -4556,12 +4590,12 @@ module tomasulo_wrapper #(
       .i_pre_issue_rob_tags(mem_rs_pre_issue_rob_tags_final),
       .i_pre_issue_sel(mem_rs_pre_issue_sel),
       .i_pre_issue_needs_lq(mem_rs_pre_issue_needs_lq_final),
-      // Match MEM_RS ready vectors and tags directly; the MMU look-ahead has a
-      // separate port. Candidate tags above feed only simulation checks.
+      // A held load and the MMU share the direct port. In ready-pick mode
+      // the candidate tags above feed only simulation checks.
       .i_pre_issue_ready(mem_rs_pre_issue_ready),
       .i_pre_issue_entry_tags(mem_rs_pre_issue_entry_tags),
-      .i_pre_issue_direct(i_translation_active),
-      .i_pre_issue_direct_tag(dmmu_pre_rob_tag),
+      .i_pre_issue_direct(pre_issue_direct),
+      .i_pre_issue_direct_tag(pre_issue_direct_tag),
 
       // SQ disambiguation (internal wiring to store_queue)
       .o_sq_check_valid          (sq_check_valid),
@@ -5085,19 +5119,26 @@ module tomasulo_wrapper #(
     end
   end
 
+  // A blocked MEM_RS cannot refill stage 2. Repeat its registered load tag
+  // through the LQ's direct CAM on every hold edge, so the registered match
+  // is still current when the address transfers. On release, look ahead to
+  // the new winner as usual. Translation always owns the direct port.
+  assign pre_issue_direct = i_translation_active || !mem_rs_fu_ready_base;
+  assign pre_issue_direct_tag = i_translation_active ? dmmu_pre_rob_tag : o_mem_rs_issue.rob_tag;
   assign mem_rs_pre_issue_rob_tag_final =
-      i_translation_active ? dmmu_pre_rob_tag : mem_rs_pre_issue_rob_tag;
+      pre_issue_direct ? pre_issue_direct_tag : mem_rs_pre_issue_rob_tag;
   assign mem_rs_pre_issue_rob_tags_final =
-      i_translation_active ? {8{dmmu_pre_rob_tag}} : mem_rs_pre_issue_rob_tags;
-  assign mem_rs_pre_issue_needs_lq_final =
-      i_translation_active ? dmmu_pre_needs_lq : mem_rs_pre_issue_needs_lq;
+      pre_issue_direct ? {8{pre_issue_direct_tag}} : mem_rs_pre_issue_rob_tags;
+  assign mem_rs_pre_issue_needs_lq_final = i_translation_active ? dmmu_pre_needs_lq :
+      (mem_rs_pre_issue_needs_lq || (!mem_rs_fu_ready_base && mem_rs_next_issue_needs_lq));
 
   // ===========================================================================
   // Bus-fault virtual addresses (xtval for Sstvala)
   // ===========================================================================
   // LQ and SQ entries keep only the physical address, so a bus-response
-  // access fault cannot take its virtual address from there. Every memory
-  // instruction issues from MEM_RS with its virtual address (rs1 + imm; the
+  // access fault cannot take its virtual address from there. Only an LQ or
+  // SQ operation owns an address. Use its staged queue bits to qualify the
+  // write so a fence can never write by tag. MEM_RS supplies rs1 + imm (the
   // immediate is zero for AMO, LR, SC and cbo.zero), and this table records
   // it by ROB tag, written from registered copies one cycle after issue. A
   // response, and so a bus fault, comes back later than that. A tag is reused
@@ -5115,7 +5156,8 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::XLEN-1:0] issue_va_q;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) issue_va_we_q <= 1'b0;
-    else issue_va_we_q <= o_mem_rs_issue.valid;
+    else issue_va_we_q <= o_mem_rs_issue.valid &&
+        (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq);
   end
   always_ff @(posedge i_clk) begin
     issue_va_tag_q <= o_mem_rs_issue.rob_tag;

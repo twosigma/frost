@@ -94,9 +94,9 @@ module reservation_station #(
     // equal whenever stage2_valid is set.
     parameter bit BRANCH_PREDICATE_TAG_ANCHOR = 1'b0,
     parameter bit TRUST_DISPATCH_VALID = 1'b0,
-    // Reserve entries when reporting dispatch capacity from the previous
-    // occupancy. Zero uses exact count_next; nonzero values permit
-    // conservative registered status without current dispatch inputs.
+    // The previous occupancy can omit a two-slot allocation. Only a reserve
+    // of at least two permits registered status independent of current
+    // dispatch. Smaller reserves use the exact next occupancy.
     parameter int unsigned DISPATCH_STATUS_RESERVE = 0,
     // INT only: an independent selector, payload copy and stage2 bank serve
     // the lowest ready nonbranch entry other than port 0's pick. Branches
@@ -188,8 +188,8 @@ module reservation_station #(
     input logic i_intent_1,
     output logic o_full,
     // Registered: at most one free entry, so a two-slot bundle cannot fit.
-    // With DISPATCH_STATUS_RESERVE nonzero it is computed from the previous
-    // occupancy with that many entries held back.
+    // With DISPATCH_STATUS_RESERVE >= 2, use the previous occupancy with
+    // that many entries held back.
     output logic o_full_for_2,
 
     // =========================================================================
@@ -1233,7 +1233,7 @@ module reservation_station #(
     end
   end
 
-  // Without a status reserve, precompute full flags for each dispatch width.
+  // Precompute exact full flags for each dispatch width.
   // Flush uses the count of surviving entries.
   logic dispatch_full_next;
   logic dispatch_full_for_2_next;
@@ -1351,7 +1351,7 @@ module reservation_station #(
               (dispatch_valid_2 && ((dispatch_valid && !full) ? !full_for_2 : !full)));
     end
     // Exported status must conservatively cover live occupancy for trusted
-    // valids. A reserve of one entry is insufficient for two-slot dispatch.
+    // valids, including the cycle after both slots allocate.
     if (reset_seen_q && TRUST_DISPATCH_VALID && i_rst_n
 `ifndef FORMAL
         && !$isunknown({full, full_for_2, dispatch_full_q, dispatch_full_for_2_q})
@@ -4234,7 +4234,7 @@ module reservation_station #(
     end else begin
       if (PREPARE_ISSUE_CONTROLS) count <= coherent_count_next;
       else count <= count_next;
-      if (DISPATCH_STATUS_RESERVE == 0) begin
+      if (DISPATCH_STATUS_RESERVE < 2) begin
         dispatch_full_q       <= dispatch_full_next;
         dispatch_full_for_2_q <= dispatch_full_for_2_next;
       end else begin

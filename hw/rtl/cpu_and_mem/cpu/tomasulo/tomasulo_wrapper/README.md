@@ -89,12 +89,14 @@ The wrapper passes live SQ slots and their beat keys to the
 It permits this shortcut only when translation is off and the post-commit
 write buffer is empty. Probe and forwarding results still merge as usual.
 
-The wrapper preserves the dispatcher's memory class and slot-1 allocation
-intent, including `FENCE` and `FENCE.I`. Each fence consumes a memory station
-entry and an issue slot, but no LQ or SQ entry. These instructions are complete
-at ROB allocation; the ROB serializer performs their store drain and
-instruction synchronization. `SFENCE.VMA` delivers its address and ASID
-operands through MEM_RS to the ROB.
+Dispatch checks MEM_RS capacity for `FENCE` and `FENCE.I`. Both are complete
+at ROB allocation and use neither queue. The ROB serializer handles store
+drain and instruction synchronization. Plain `FENCE` retirement leaves
+younger work in place, so an unissued row could outlive its ROB tag. The
+wrapper excludes it from both MEM_RS slots and from slot-1 intent, leaving
+the first free entry for a paired slot-2 operation. `FENCE.I` still takes a
+row and its retirement flushes any remaining work. `SFENCE.VMA` delivers
+its address and ASID operands through MEM_RS to the ROB.
 The shared and split dispatch tests check store draining, instruction sync,
 SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
@@ -293,8 +295,14 @@ the station, so the station ties its own repair inputs to zero. Only slot 1
 carries FP compute ops, so the buffer uses repair channels 1 to 3, one per
 source (an FMA takes three).
 
-Call the cycle after capture E1. The repair response for a newly captured
-packet arrives in E1, marked by `*_pending_repair_capture_q`:
+With done repair disabled (the standalone default), the incoming packet
+snoops both registered CDB lanes on the capture edge. This includes a refill
+as the previous packet enters FP_RS. Already-ready sources keep their values,
+and lane 0 has priority for each unresolved source.
+
+With done repair enabled, as in the CPU, the buffer captures the raw packet.
+The ROB records a coincident broadcast and supplies its value in the next
+cycle (E1), marked by `fp_pending_repair_capture_q`.
 
 - If a source is unresolved and was queried, the buffer holds the packet
   through E1, merges the response, and passes it on in E2 at the earliest. A
@@ -467,9 +475,9 @@ A load, LR or AMO whose bus response fails, and a precise uncached store, SC
 or `cbo.zero` whose write response fails, complete with an access fault and a
 zero value: the LQ and SQ entries hold only the physical address. Sstvala
 requires the virtual address in `mtval` or `stval`, so the wrapper keeps it
-by ROB tag. A 32-entry distributed RAM records each MEM_RS issue's address
-(`rs1` plus the offset), written from registered copies one cycle after issue;
-a response comes back later than that. A register names the oldest live
+by ROB tag. A 32-entry distributed RAM records `rs1` plus the offset one cycle
+after issue, before a response can arrive. The staged LQ and SQ allocation
+bits qualify the write so a fence cannot overwrite a fault address. A register names the oldest live
 instruction whose LQ or SQ result is such a fault (the LQ marks it with
 `o_fu_complete_bus_error`; every SQ uncached-store fault is one). It is set
 while the result is presented to the MEM adapter, so no later than the ROB
@@ -550,8 +558,9 @@ producer behind a pending ALU adapter.
 
 The integer stage-2 lanes remain exported while FP work is active. The INT,
 MEM, and MUL stations use ordinary CDB wakeup when at least two MEM_RS rows
-are occupied and the FP station or its dispatch buffer, issued packet,
-engine, pipeline, result FIFO, or either result adapter is active. The
+are occupied and the FP station or its dispatch buffer, stage-2 packet
+(including one held by backpressure), engine, pipeline, result FIFO, or
+either result adapter is active. The
 registered MEM_RS count excludes its stage-2 packet. This overlap clears
 the saturating quiet counter and closes the registered admission bit.
 Admission reopens after 16 consecutive cycles without the overlap: FP may
@@ -578,6 +587,12 @@ so the station exports a one-hot winner for each LQ pre-issue candidate; the
 LQ reduces the matching row directly and retains entry-zero fallback for an
 empty mask.
 
+Without translation, a stalled stage-2 load repeats its registered tag on
+the LQ's direct input each cycle. A stall prevents stage-2 refill. When the
+load transfers, the LQ already has its match and the station can announce
+the next winner on that same cycle. Under translation the direct input
+always carries the data MMU's look-ahead.
+
 ## Performance counters
 
 With `PERF_COUNTERS` nonzero, `perf/tomasulo_perf_counters.sv` keeps the
@@ -596,6 +611,9 @@ top-level and cache counter blocks. See the
   runs the same suite with early load wakeup off,
   `tomasulo_wrapper_probe_launch` with `LQ_PROBE_LAUNCH=1`, and
   `tomasulo_wrapper_split_rs` tests per-station dispatch as the CPU uses it.
+  `tomasulo_issue_default` checks FP buffer capture, refill and held FP
+  packets. `tomasulo_issue_split` checks fault addresses across FENCE tag
+  reuse and load selection on release from an SC hold.
   `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
   ports, operand capture, lane contention, stalls, recovery, and tag reuse
   through retirement wraparound. `tomasulo_b2b_wakeup` covers back-to-back
