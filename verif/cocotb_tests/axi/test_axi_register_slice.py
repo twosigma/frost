@@ -26,7 +26,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 
 PERIOD_PS = 3000
@@ -238,3 +238,50 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
 
     for ch, *_ in channels:
         assert got[ch] == target and not expected[ch], (ch, got[ch], len(expected[ch]))
+
+
+@cocotb.test()
+async def registered_pins_empty_and_full(dut: Any) -> None:
+    """Perturb each individual input between edges at both occupancy limits."""
+    channels = _channels_for(dut)
+    _idle_inputs(dut)
+    dut.i_clk.value = 0
+    dut.i_rst.value = 1
+
+    async def pulse() -> None:
+        await Timer(1, unit="ns")
+        dut.i_clk.value = 1
+        await Timer(1, unit="ns")
+        dut.i_clk.value = 0
+        await Timer(1, unit="ns")
+
+    await pulse()
+    dut.i_rst.value = 0
+    await pulse()
+    outputs = [s for s in dut if s._name.startswith("o_")]
+    assert outputs
+    for full in (False, True):
+        if full:
+            for ch, src, _, _ in channels:
+                getattr(dut, f"i_{src}_{ch}valid").value = 1
+            await pulse()
+            await pulse()
+        pins = {s._name: str(s.value) for s in outputs}
+        for ch, src, dst, fields in channels:
+            assert int(getattr(dut, f"o_{src}_{ch}ready").value) != full
+            assert int(getattr(dut, f"o_{dst}_{ch}valid").value) == full
+            for name in [
+                f"{src}_{ch}valid",
+                f"{dst}_{ch}ready",
+                *(f"{src}_{field}" for field in fields),
+            ]:
+                signal = getattr(dut, f"i_{name}")
+                previous = int(signal.value)
+                signal.value = previous ^ ((1 << len(signal)) - 1)
+                await Timer(1, unit="ns")
+                for output in outputs:
+                    assert str(output.value) == pins[output._name], (
+                        f"feedthrough {name} to {output._name} with full={full}"
+                    )
+                signal.value = previous
+                await Timer(1, unit="ns")

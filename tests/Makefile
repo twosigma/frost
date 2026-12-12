@@ -515,12 +515,15 @@ VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_register_slice.sv
 else ifeq ($(TOPLEVEL),axil_register_slice)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
 else ifeq ($(TOPLEVEL),axi_checker)
+COCOTB_PLUSARGS += +axi_check_drain=1
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
 
 else ifeq ($(TOPLEVEL),axi_coherent_bridge)
+COCOTB_PLUSARGS += +axi_check_memory=1
 # AXI4 to coherent line-port bridge unit bench
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_bridge_checker.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_coherent_bridge.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherent_axi_test_harness)
@@ -529,6 +532,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_d_arbiter.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_dma_ingress.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_bridge_checker.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_coherent_bridge.sv \
         $(ROOT)/hw/rtl/lib/axi/coherent_axi_test_harness.sv
 VERILOG_SOURCES :=
@@ -536,6 +540,7 @@ else ifeq ($(TOPLEVEL),axi_mux_test_harness)
 # AXI4 N:1 mux unit bench (three ports, each named separately)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_mux_checker.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux_test_harness.sv
 VERILOG_SOURCES :=
