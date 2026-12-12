@@ -42,9 +42,11 @@ adapter. It supplies cache performance events to the hart's counters.
 `MEMORY_LINK_STAGES` (default 0) puts that many register stages on every
 channel between `frost_hart` and `frost_cluster_memory`. At 0 every link is a
 wire and the tile is unchanged. Boards pass the parameter through
-`platform_top` and `frost`; the default simulation uses 0, and
-`MEMORY_LINK_STAGES=1 ./scripts/frost.py cocotb <test>` runs a test with one
-stage. Each channel uses one kind of `coherence_link`
+`platform_top` and `frost`. The simulation default is zero. For a system
+test with top `frost`, run
+`MEMORY_LINK_STAGES=1 ./scripts/frost.py cocotb ddr_bench` to add one stage.
+Component tests use link-stage parameters from their test configuration.
+Each channel uses one kind of `coherence_link`
 ([cache library](../lib/cache/README.md#hart-and-home-links)):
 
 | Channel | Direction | Link kind |
@@ -79,7 +81,7 @@ one cycle later per stage.
 
 All ports are synchronous to the rising edge of `i_clk`. There are no clock crossings in `cpu_top`; the integrating wrapper must synchronize external controls and interrupt levels and provide a coherent snapshot of multibit inputs.
 
-- `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset; both fetch PCs sample it on reset edges. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication; it does not gate execution or indicate fabric idle.
+- `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset. The shared fetch PC samples it on reset edges and the predictor lookup registers capture the corresponding address bits. Both fetch providers use that PC. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication; it does not gate execution or indicate fabric idle.
 - `i_axi_rst` resets **both sides** of the AXI connection. Assert it during initial system reset and whenever the fabric discards outstanding transactions. The CPU must discard its owners before the transport accepts new work. On the first common-clock fabric reset edge, the transport blocks outgoing VALID and incoming READY. The SoC sets the CPU and DMA bridge reset registers on that edge. Both discard their owners on the next edge, and the CPU remains in reset for one edge after the bridge reset clears. Transport reset releases synchronously to `i_clk`.
 - A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes, drains R/B responses from the old CPU epoch, and blocks new requests until that debt is gone. The fabric must continue making progress. A previously accepted device access can still have its side effect during this drain.
 - CPU reset invalidates caches and discards dirty lines in the writeback region. The Normal read-cache policy creates no dirty lines. Drain stores and write back cached data that must survive reset before asserting it; reset itself performs no cache writeback.
@@ -216,7 +218,11 @@ Regions use nonoverlapping, page-aligned half-open intervals; elaboration checks
 
 Bare and translated stores to unmapped physical addresses raise a store access fault before issuing an AXI write. Devices permit loads/stores, prohibit instruction fetch and atomics, and bypass every cache including L0. Page tables must reside in the configured cached region; the walker coherently probes L1D and reads through L2.
 
-The generic CPU has no knowledge of UART/FIFO/APLIC register offsets. The FROST SoC's register map and programming interface are platform-specific. Changing the standalone CPU configuration does not automatically readdress FROST's peripherals or linker scripts.
+The external AXI slave defines the UART, FIFO and APLIC register map.
+The core decodes legacy UART RX and FIFO read pulses at `MMIO_ADDR` plus
+`0x4`, `0x8` and `0xC` for the fixed-latency fixture. `frost_hart` leaves
+these pulse outputs unconnected. The SoC's peripheral map and its linker
+scripts use the platform addresses.
 
 ## Interrupt and debug controls
 
