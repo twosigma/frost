@@ -2493,7 +2493,8 @@ module cpu_ooo #(
   logic trap_pending;
   logic trap_mret_commit_hold_q;
   logic [4:0] trap_mret_commit_hold_causes_q;
-  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q;
+  logic atomic_retire_hold_q;
+  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q || atomic_retire_hold_q;
   logic [XLEN-1:0] rob_trap_pc;
   logic rob_head_is_wfi;  // ROB head decodes as WFI (drives the WFI interrupt-resume-PC seed)
   logic rob_head_is_amo;  // ROB head decodes as AMO (drives the trap unit's AMO interrupt shield)
@@ -2522,9 +2523,8 @@ module cpu_ooo #(
   logic rob_head_bypass_fp_we_early;
   logic rob_head_next_bypass_int_we_early;
   logic rob_head_next_bypass_fp_we_early;
-  // Registered valid AMO-at-head indication (trap_unit.i_amo_at_head).
-  // The AMO's at least three-cycle head-to-write delay covers the one-cycle lag.
-  logic amo_at_head_shield_q;
+  // Only the current atomic can keep its interrupt shield while a take is armed.
+  logic amo_at_head_shield_q, atomic_start_hold;
   // Hold interrupts from a pending device request through its commit. The
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
@@ -2542,10 +2542,9 @@ module cpu_ooo #(
   // shield in the cycle the previous access releases it, while the store's
   // commit still clears the SQ's registered committed-empty status. The take
   // then never finds both open, and every interrupt (D, M or S) starves for
-  // as long as the loop runs. The hold applies only while the AMO-class
-  // shield is down: under that shield the take waits for the head anyway, and
-  // an SC at the head may be a precise uncached store that needs the shield
-  // to complete. See trap_amo_shield below.
+  // as long as the loop runs. A shielded SC may itself need to start a
+  // precise uncached store. A retired coherent atomic still releasing its
+  // ownership must not give that permission to a younger device access.
   logic int_take_armed;
   logic device_start_hold;
   // Precomputed next PCs from ungated ROB fields, for timing. Each equals
@@ -2750,7 +2749,7 @@ module cpu_ooo #(
     ) guard (
         .i_clk(i_clk),
         .i_rst(i_rst),
-        .i_arm_valid(coherent_arm_valid),
+        .i_arm_valid(coherent_arm_valid && !atomic_start_hold),
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
         .i_head_tag(head_tag),
@@ -3012,9 +3011,10 @@ module cpu_ooo #(
       .i_flush_after_head_commit(commit_recovery_flush_after_head),
       .i_backend_recovery_hold(backend_recovery_hold || (step_done_q) || ma_hold_q),
       .i_slow_write_inflight(slow_write_inflight),
-      .i_uncached_read_busy(
-          (VARIABLE_UNCACHED && !i_uncached_read_request_ready) || vec_unc_bus_busy
-      ),
+      // An uncached AMO has no coherent guard. While a take owns the
+      // boundary, stop new LQ reads before such an AMO can start its RMW.
+      .i_uncached_read_busy((VARIABLE_UNCACHED && !i_uncached_read_request_ready) ||
+                            vec_unc_bus_busy || atomic_start_hold),
       .i_coh_admit_valid(i_coh_admit_valid),
       .i_coh_admit_slot(i_coh_admit_slot),
       .i_coh_admit_addr(i_coh_admit_addr),
@@ -3992,11 +3992,13 @@ module cpu_ooo #(
   logic [XLEN-1:0] interrupt_resume_pc;
   logic [XLEN-1:0] trap_entry_target;
   logic            trap_or_xret_taken;
-  // A legal WFI waits at the ROB head (see the seed arm below).
+  // A legal WFI at the ROB head can seed PC+4. One exposed behind
+  // an atomic's pending take has not begun waiting and must re-execute.
   logic            wfi_resume_seed;
   // The seed arm was the last to write interrupt_resume_pc, so a take now
   // saves wfi_pc+4: the WFI retires with it.
   logic            resume_pc_past_wfi_q;
+  wire             wfi_seed_accepted = wfi_resume_seed && !atomic_retire_hold_q;
 
 `ifndef SYNTHESIS
   assign dbg_trap_taken_raw = trap_taken;
@@ -5713,6 +5715,7 @@ module cpu_ooo #(
   endfunction
 
   // Register resume-PC candidates and selects separately, then mux for timing.
+  // Until the first update a halt must resume at the same boot PC as fetch.
   // interrupt_resume_prev_q retains the result when no arm fires. Priority is
   // take, slot-2 commit, slot-1 commit, then WFI seed.
   logic resume_take_q, resume_commit_2_q, resume_commit_q, resume_wfi_q;
@@ -5724,12 +5727,12 @@ module cpu_ooo #(
       resume_commit_2_q       <= 1'b0;
       resume_commit_q         <= 1'b0;
       resume_wfi_q            <= 1'b0;
-      interrupt_resume_prev_q <= '0;
+      interrupt_resume_prev_q <= i_boot_addr;
     end else begin
       resume_take_q           <= trap_or_xret_taken;
       resume_commit_2_q       <= rob_commit_2_valid_raw;
       resume_commit_q         <= rob_commit_valid_raw;
-      resume_wfi_q            <= wfi_resume_seed;
+      resume_wfi_q            <= wfi_seed_accepted;
       interrupt_resume_prev_q <= interrupt_resume_pc;
     end
     // Trap/xRET has highest priority. Select the xRET target using the ROB
@@ -5772,14 +5775,14 @@ module cpu_ooo #(
   // Reference resume-PC register with the same update priority.
   logic [XLEN-1:0] resume_pc_reference_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) resume_pc_reference_q <= '0;
+    if (i_rst) resume_pc_reference_q <= i_boot_addr;
     else if (trap_or_xret_taken)
       resume_pc_reference_q <= trap_taken ? trap_entry_target :
                                mret_start_is_dret ? csr_dpc :
                                mret_start_is_sret ? csr_sepc : csr_mepc;
     else if (rob_commit_2_valid_raw) resume_pc_reference_q <= rob_head_next_retired_next_pc;
     else if (rob_commit_valid_raw) resume_pc_reference_q <= rob_head_retired_next_pc;
-    else if (wfi_resume_seed) resume_pc_reference_q <= rob_trap_pc + 64'd4;
+    else if (wfi_seed_accepted) resume_pc_reference_q <= rob_trap_pc + 64'd4;
   end
   logic resume_pc_reference_armed_q = 1'b0;
   always_ff @(posedge i_clk) begin
@@ -5951,7 +5954,8 @@ module cpu_ooo #(
         next_pc_wfi_waiting_q <= 1'b0;
       end else if (rob_head_is_wfi && head_valid && (rob_trap_cause == '0) && !flush_all &&
                    !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q &&
-                   next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q)) begin
+                   next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q) &&
+                   !atomic_retire_hold_q) begin
         next_pc_wfi_waiting_q <= 1'b1;
       end
       if (rob_commit_valid_raw) begin
@@ -6248,7 +6252,7 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (i_rst || xret_taken || trap_taken || rob_commit_2_valid_raw || rob_commit_valid_raw)
       resume_pc_past_wfi_q <= 1'b0;
-    else if (wfi_resume_seed) resume_pc_past_wfi_q <= 1'b1;
+    else if (wfi_seed_accepted) resume_pc_past_wfi_q <= 1'b1;
   end
 
   // Instructions that retire without a registered commit, for instret
@@ -6376,7 +6380,8 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     wfi_waiting_q <= !i_rst && rob_head_is_wfi && head_valid &&
                      !rob_commit_valid_raw && !trap_taken && !xret_taken &&
-                     !flush_all && !flush_en && !mispredict_recovery_pending;
+                     !flush_all && !flush_en && !mispredict_recovery_pending &&
+                     !atomic_retire_hold_q;
     wfi_waiting_legal_q <= (rob_trap_cause == '0);
     wfi_waiting_pc_q <= rob_trap_pc;
   end
@@ -6413,11 +6418,30 @@ module cpu_ooo #(
   // committed scalar stores and retired vector memory ops to drain.
   assign sq_committed_empty_for_trap = sq_committed_empty_trap && vec_vmem_quiet;
 
-  // AMO interrupt shield register (see trap_unit.i_amo_at_head port comment
-  // for the hazard and the lag-safety argument).
+  // The shield rises a cycle after LR, SC or AMO reaches the head, before
+  // any irreversible write. Drop it on raw retirement, even for consecutive
+  // atomics. Letting it cover the successor can admit a store that closes
+  // the only drained interrupt boundary before the next atomic.
+  //
+  // An armed take gets that boundary. Block new atomic reads and coherent
+  // ownership until it fires or disarms. A shielded head still has both
+  // permissions, including an SC's permission to start a precise store.
+  assign atomic_start_hold = int_take_armed && !amo_at_head_shield_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) amo_at_head_shield_q <= 1'b0;
-    else amo_at_head_shield_q <= rob_head_is_amo && head_valid;
+    if (i_rst || flush_all) amo_at_head_shield_q <= 1'b0;
+    else
+      amo_at_head_shield_q <= head_valid && rob_head_is_amo && !rob_commit_valid_raw &&
+          !atomic_start_hold;
+  end
+
+  // The take flushes one cycle later. Hold the successor from the
+  // atomic's retirement edge through any remaining store/ownership
+  // drain and the take itself. Do not hold the retiring atomic.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || flush_all) atomic_retire_hold_q <= 1'b0;
+    else
+      atomic_retire_hold_q <= int_take_armed &&
+          (atomic_retire_hold_q || (rob_commit_valid_raw && rob_head_is_amo));
   end
 
   // The trap unit's AMO-class shield: an AMO, LR or SC at the head, a coherent
@@ -6428,7 +6452,7 @@ module cpu_ooo #(
   // The shield counts as down in the cycle a commit clears it. The commit is
   // the shielded access's own, so nothing launched still needs the shield,
   // and a device store right behind it would otherwise keep it up.
-  assign device_start_hold = int_take_armed && !trap_amo_shield &&
+  assign device_start_hold = atomic_start_hold &&
       (!device_read_shield_q || rob_commit_valid);
 
   // Hold interrupts from before a device read or uncached store is accepted

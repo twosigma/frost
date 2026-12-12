@@ -6628,10 +6628,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_boundary": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
+            "cocotb_tests.integration.test_cpu_top_retirement,"
             "cocotb_tests.integration.test_cpu_top_strict_map"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, errors, and inactive coherence",
+        description=(
+            "Standalone CPU boot, cached/narrow traffic, fences, errors, inactive "
+            "coherence, halt and resume at reset or during boot fetch, and MTIP "
+            "progress past LR.D, SC.D and AMOADD.D"
+        ),
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",

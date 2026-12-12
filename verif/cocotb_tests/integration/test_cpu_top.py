@@ -87,8 +87,8 @@ class System:
                 self.memory[addr] = byte
                 addr += 1
 
-    async def reset(self) -> None:
-        """Reset the device and initialize its inputs."""
+    async def reset(self, *, haltreq: bool = False) -> None:
+        """Reset the device, optionally holding a halt request through release."""
         inputs = dict(
             rst=1,
             axi_rst=1,
@@ -97,7 +97,7 @@ class System:
             seip=0,
             mtime=0,
             disable_branch_prediction=0,
-            dbg_haltreq=0,
+            dbg_haltreq=int(haltreq),
             dbg_go=0,
             dbg_go_addr=0,
             dbg_data=0,

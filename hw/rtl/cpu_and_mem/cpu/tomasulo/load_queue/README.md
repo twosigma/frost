@@ -465,10 +465,10 @@ interrupts wait; exceptions stay enabled. Arming only adds a precondition: the
 flush, write-port and drain conditions are checked again at accept.
 
 A take that is already armed goes first. While the trap unit reports an armed
-interrupt or halt take (`o_int_take_armed`), the device shield is down and no
-AMO, LR, SC, coherent atomic, misaligned-access engine, or head-executed vector
-memory operation holds the head, `cpu_ooo` holds back the next device access: the router keeps the parked request
-but does not report it pending, so the shield does not rise and the request
+interrupt or halt take (`o_int_take_armed`), `cpu_ooo` prevents the next device
+access from acquiring the shield. A shielded SC can still start its own
+precise store. The router keeps a held request parked without reporting it
+pending, so the shield does not rise and the request
 does not arm, and a precise uncached store does not raise the shield either.
 The take follows once committed stores drain, and its flush cancels the parked
 access, which executes again after the handler. The hold bounds interrupt
@@ -656,6 +656,18 @@ reaches an active AMO write. A flush that arrives earlier, including in
 response slot. A cached AMO holds either the L1D service engine or its home
 lock through write installation and ownership release. CPU protection also
 waits for retirement.
+
+The registered head shield covers LR, SC and AMO through raw retirement.
+Once a halt or interrupt take is armed, the shield cannot pass to a new
+atomic. Without a shielded head, the CPU blocks fresh LQ reads and coherent
+atomic acquisition until the take fires or disarms. An already protected
+atomic can finish, including a successful SC. If it retires while the take
+is armed, younger instructions cannot retire or seed a WFI successor PC
+while committed stores or coherent ownership drain. The first legal
+boundary therefore saves the PC directly after the atomic, even in a loop
+of LR, a cached store and a predicted branch. The take need not wait for a
+matching SC after an LR. The trap itself satisfies the constrained LR/SC
+loop progress rule.
 
 ### Older-AMO fence
 

@@ -74,11 +74,11 @@ in `frost_hart.sv`.
   vector unit's commit hold, which does not hold the device access under the
   interrupt shield, the interrupt shields that stop an interrupt from
   re-executing an AMO or device read that has already started, the hold that
-  keeps a new device access from starting while an interrupt take is armed,
+  gives an armed interrupt priority over a new atomic or device access,
   the quiet window around
   [translation-changing CSR writes](#csr-writes), and the interrupt resume PC
-  (the PC an interrupt saves, which trap entry and xRET preset to their target
-  because an interrupt can arrive before the first instruction there retires);
+  (reset loads the boot address, and trap entry and xRET preset their target
+  because a halt or interrupt can precede the first retirement there);
 - the page-table walker's request select (`walk_request_select.sv` and the
   misaligned-access engine's turn);
 - the Debug Mode single-step engine and the status bits the debug module
@@ -924,6 +924,9 @@ transport. Inside the CPU the work is divided like this:
 | `control/trap_unit.sv` | Treats Debug Mode as a third trap target: halt requests and step completion (ahead of all interrupts), the debug module's `go` redirect, `ebreak` routing by `dcsr.ebreakm/s/u`, and re-parking without CSR side effects on any exception in Debug Mode. Masks M and S interrupts in Debug Mode and while a step is armed |
 | ROB | Runs `dret` through the MRET path, and raises illegal-instruction for `dret` or a debug CSR outside Debug Mode |
 | `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`, a snoop of low-BRAM stores) |
+
+If the hart halts on reset release, `dpc` holds the sampled boot PC. A
+`dret` without a debugger edit resumes at that first instruction.
 
 A `dret` with `dcsr.step` set arms a single step. The first retirement after
 that (a commit, an xRET, or a trap that does not enter Debug Mode) completes
