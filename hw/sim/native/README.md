@@ -42,9 +42,9 @@ Both [`tests/Makefile`](../../../tests/Makefile) (`TOPLEVEL=frost`) and
 [`hw/sim/sim_assertions.cpp`](../sim_assertions.cpp) with
 `--assert +define+FROST_SIM_ASSERTIONS`. Cocotb uses `+verilator+noassert`
 at startup and enables assertions after the driven cold reset. The native
-runner disables assertions before model construction and enables them after
-rising edge 17 of `i_clk` with zero-based edge numbering. That is the fifth
-`i_clk_div4` rise overall and the third after power-on reset releases.
+runner disables assertions before model construction. On a cold start it arms
+assertions after the 18th rising edge of `i_clk` (zero-based edge 17). That is
+the fifth `i_clk_div4` rise overall and the third after power-on reset releases.
 In the native runner, either `--no-assert` or `+verilator+noassert` keeps
 assertions disabled.
 

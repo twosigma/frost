@@ -355,14 +355,21 @@ sends four identical copies of the check address (`i_sq_check_addr` and
 
 ## Verification
 
-The `store_wbuf` cocotb target checks the gather interval at a sector
-change and after repeated byte writes. It checks the buffer against a byte model
-(merging, the L1D contract, forwarding and per-byte order), and
-`formal/store_wbuf.sby` checks those properties for a symbolic byte with
-bounded depths 14 and 20 and seven covers within depth 24. Its 17 assertions
-include matching a load in the absorption cycle. The standalone environment
-assumes the SQ credit contract and next-cycle L1D drain acknowledgement;
-pass-through writes and the composed wrapper are outside that proof.
+The `store_wbuf` cocotb target checks merging, forwarding and per-byte order
+against a byte model with variable in-order acknowledgement delays. Directed
+tests check the gather interval after repeated byte writes, a sector change
+and a retired fence. A waiting SQ cursor forces a drain even when a load is
+blocked. The test fills both credits, reuses a credit on the first completion
+and checks forwarding until a late final completion.
+
+`formal/store_wbuf.sby` checks a symbolic byte at depths 14 and 20, with
+23 assertions and 11 covers within depth 24. The assertions include matching
+a load in the absorption cycle. The environment assumes the SQ credit contract
+and permits the oldest outstanding beat to complete after any delay. It
+excludes pass-through writes. The `tomasulo_wrapper_wbuf` bench checks
+forwarding and drain ordering with the real SQ, LQ and ROB, including
+pass-through SC and MMIO stores.
+
 The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,
