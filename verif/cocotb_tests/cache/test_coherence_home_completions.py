@@ -863,3 +863,41 @@ async def pins_follow_hashed_sets_until_release(dut: Any) -> None:
     await b.release(item)
     await b.tick(2)
     assert b.get("o_exclude") == 0
+
+
+@cocotb.test()
+async def way_zero_repin_expires_at_release(dut: Any) -> None:
+    """Remember a new way-zero pin on retry and forget it on slot reuse."""
+    b = Completions(dut)
+    await b.reset()
+    await b.admit(352, 0x80000000, op=7)
+    miss = await b.dispatch()
+    await b.admit(0, 0x80000480)  # Different block in the same hashed set.
+    hit = await b.dispatch()
+    await b.set(
+        i_count_valid=1,
+        i_count_tid=miss[1],
+        i_retry_valid=1,
+        i_retry_tid=miss[1],
+        i_query_addr=hit[2],
+    )
+    await b.tick()
+    assert not b.get("repinned_q")
+    await b.set(
+        i_retry_valid=0, i_count_valid=0, i_pin_valid=1, i_pin_tid=hit[1], i_pin_way=0
+    )
+    await b.tick()
+    await b.set(i_pin_valid=0)
+    await b.wait("o_work_valid")
+    assert b.get("o_work_counted") and b.get("o_work_repinned")
+    assert await b.dispatch() == miss
+    for item in (hit, miss):
+        await b.result(item, 0x11)
+        await b.grant(item, 0x11)
+        await b.complete(item)
+        assert b.get("repinned_q") == 1 << miss[1]
+        await b.release(item)
+    assert not b.get("repinned_q")
+    await b.admit(352, miss[2], op=7)
+    await b.wait("o_work_valid")
+    assert b.get("o_work_tid") == miss[1] and not b.get("o_work_repinned")

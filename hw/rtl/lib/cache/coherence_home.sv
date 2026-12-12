@@ -219,6 +219,7 @@ module coherence_home #(
   logic [ TokenBits-1:0] array_req_token;
 `ifndef SYNTHESIS
   logic f_array_busy_q, f_other_tag_valid, f_direct_array_ready;
+  logic put_busy;
 `endif
   coh_d_t work, engine_work;
   logic work_repinned;
@@ -236,7 +237,7 @@ module coherence_home #(
   logic [WAYS-1:0] completion_exclude, array_exclude;
   logic [WAYS-1:0] streaming_exclude;
   (* keep = "true" *) logic [WAYS-1:0] owner_exclude;
-  logic put_busy, put_issued;
+  logic put_issued;
   coh_w_t incoming_put, selected_put_q;
   logic put_selected_q, put_key_match, put_blocked;
   coh_r_t reply;
@@ -618,7 +619,11 @@ module coherence_home #(
       .i_query_addr(array_query),
       .o_exclude(completion_exclude),
       .i_next_put_addr(held_put_next),
+`ifndef SYNTHESIS
       .o_put_busy(put_busy),
+`else
+      .o_put_busy(),
+`endif
       .o_put_issued(put_issued),
       .i_result_valid(result_valid && run),
       .o_result_ready(result_ready),

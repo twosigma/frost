@@ -1566,6 +1566,12 @@ module coherence_home_completions #(
       assert (i_g_ready);
 `endif
 `ifndef FORMAL
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst) begin
+      assert ((repinned_q & ~live) == '0);
+      assert ((repinned_q & ~counted_q) == '0);
+    end
+
   // Simulation checks both put masks against direct comparisons. The proof
   // leaves this check out: its engine does not close the address relation.
   logic [ADDR_WIDTH-1:0] reference_put_addr_q;

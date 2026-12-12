@@ -2185,7 +2185,8 @@ module coherence_sc_wa_formal #(
             home.completions.work_address[slot][AddrWidth-1:5] ==
                 home.selected_put_q.addr[AddrWidth-1:5])
           p_inv_comp_put_busy :
-          assert (home.put_busy && (!home.completions.issued_q[slot] || home.put_issued));
+          assert (home.completions.o_put_busy &&
+              (!home.completions.issued_q[slot] || home.put_issued));
         if (home.completions.live[slot] && home.completions.work_identity[slot] == 9'b0)
           p_inv_comp_ep0 :
           assert (hart.live[0] && !home.completions.handed_q[slot] &&
