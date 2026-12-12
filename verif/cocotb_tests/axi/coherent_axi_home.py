@@ -65,7 +65,7 @@ class CoherentHome(LineIngress):
         self.violations: list[str] = []
         self.outstanding: dict[int, int] = {}
         # The ingress's credit count bounds what the home can hold.
-        self.slots = len(dut.ingress.c_valid)
+        self.slots = int(dut.INGRESS_SLOTS.value)
         self.accepted: dict[int, tuple[int, int, int, int, int]] = {}
         self.released: dict[int, tuple[int, int, int]] = {}
         # A read may respond after its G, before its Release; a record retires
@@ -80,6 +80,21 @@ class CoherentHome(LineIngress):
         self.phase = "d"
         self.pause: str | None = None
         self._task = cocotb.start_soon(self._run())
+
+    def busy(self) -> bool:
+        """Include accepted lines before D and reads waiting for Release."""
+        return bool(
+            self.outstanding
+            or self.accepted
+            or self.issue_order
+            or self.pending
+            or self.released
+            or self.responded
+            or int(self._dut.o_d_valid.value)
+            or int(self._dut.o_c_valid.value)
+            or int(self._dut.i_g_valid.value)
+            or int(self._dut.i_u_valid.value)
+        )
 
     def _retire(self, rid: int) -> None:
         del self.outstanding[rid]

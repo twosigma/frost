@@ -14,13 +14,13 @@
 
 """AXI4-Lite register mapping, channel skew, response stalls and reset."""
 
-import random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.axi.axi_models import bus_rng
 from cocotb_tests.axi.axil_model import AxilMaster
 
 
@@ -37,7 +37,7 @@ async def register_transactions(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     writes: list[tuple[int, int, int]] = []
-    rng = random.Random(814)
+    rng = bus_rng(814)
 
     async def registers() -> None:
         while True:
@@ -87,8 +87,11 @@ async def register_transactions(dut: Any) -> None:
         )
         assert writes == expected, (hex(addr), hex(strb), writes, expected)
 
+    # Each byte offset, including both aligned words, sees every delay.
+    delays = list(range(4))
+    rng.shuffle(delays)
     for addr in range(4096):
-        result = await master.read(addr, response_delay=addr % 4)
+        result = await master.read(addr, response_delay=delays[(addr >> 3) % 4])
         aligned = addr & ~7
         assert result == ((aligned + 4) << 32) | aligned
 
