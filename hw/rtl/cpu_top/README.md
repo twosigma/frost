@@ -282,8 +282,9 @@ noncoherent. AMOs use CPU serialization and this coherence protocol, not AXI
 exclusives. Uncached atomic memory must be private to the hart or protected
 by the integrating system from competing noncoherent masters.
 
-`i_coherent_req_non_alloc` defaults to zero. When asserted, it restricts
-miss allocations to L2 way 0. Hits in every way and probes of private
+`i_coherent_req_non_alloc` defaults to zero. When asserted, it steers
+misses to L2 way 0. If a hit pins way 0 in that set after the first
+lookup, retries use normal replacement. Hits in every way and probes of private
 caches are coherent. The AXI bridge derives this hint from each channel's
 allocation attribute.
 

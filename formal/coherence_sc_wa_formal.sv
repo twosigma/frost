@@ -2178,11 +2178,14 @@ module coherence_sc_wa_formal #(
               !(home.fill_phase_q[0] == FillRecall && home.fill_victim_q[0] &&
                 home.fill_old_addr_q[0][AddrWidth-1:6] ==
                     home.completions.work_address[slot][AddrWidth-1:6]));
+        // A serving engine owns an issued slot. Its match must reach
+        // the W interlock as well as the live-sector comparison.
         if (home.put_selected_q && home.completions.live[slot] &&
             !home.completions.release_valid[slot] &&
             home.completions.work_address[slot][AddrWidth-1:5] ==
                 home.selected_put_q.addr[AddrWidth-1:5])
-          p_inv_comp_put_busy : assert (home.put_busy);
+          p_inv_comp_put_busy :
+          assert (home.put_busy && (!home.completions.issued_q[slot] || home.put_issued));
         if (home.completions.live[slot] && home.completions.work_identity[slot] == 9'b0)
           p_inv_comp_ep0 :
           assert (hart.live[0] && !home.completions.handed_q[slot] &&

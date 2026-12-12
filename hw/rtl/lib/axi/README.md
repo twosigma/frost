@@ -85,8 +85,9 @@ every R beat with zero data, with the code. The region's boundaries are 4 KiB
 aligned, so a legal burst that starts inside it ends inside it. The bridge
 captures AWCACHE[3] for writes and ARCACHE[2] for reads with each burst. A
 clear allocation bit marks its line requests as streaming. The coherent
-home restricts streaming miss allocations to way 0 and services hits in
-any way. AxLOCK, AxPROT and AxQOS are ignored, and an exclusive access is
+home steers streaming misses to way 0 and services hits in any way.
+If a hit pins way 0 in that set after the first lookup, subsequent retries
+can allocate in any eligible way. AxLOCK, AxPROT and AxQOS are ignored, and an exclusive access is
 performed as a normal one and answered OKAY, as AXI4 specifies for a slave without
 exclusive support.
 
@@ -287,8 +288,8 @@ accelerator, to `dma_interconnect`.
   bursts return DECERR; illegal bursts (over-wide AxSIZE, invalid WRAP length
   or alignment, INCR crossing a 4 KiB boundary) return SLVERR.
 - Cache allocation hints: `AWCACHE[3] = 0` or `ARCACHE[2] = 0` marks a burst
-  as streaming (miss allocations restricted to L2 way 0, hits served from any
-  way); setting the allocation bit allows normal L2 allocation.
+  as streaming. Misses prefer L2 way 0 with the retry rule above, and hits
+  use any way. Setting the allocation bit allows normal L2 allocation.
 - Reset contract: `o_soc_rst` asserts whenever `soc_top` resets the DMA mux,
   slices and coherent bridge (including core reset, SYSRESET and `ndmreset`,
   plus DDR interconnect reset with either common or independent CPU clocks).

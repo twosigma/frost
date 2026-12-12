@@ -739,7 +739,9 @@ input contracts become assertions. Each stage consumes only earlier results:
   thirteen array/controller phase, countdown, response-valid and probe-mask
   facts. These twenty-two assertions are proved without consuming any other stage.
 - `metadata_prove` (4 steps) checks 18 packet and controller facts using the
-  home results and the established input contracts.
+  home results and the established input contracts. For a selected PutM,
+  `p_sc_put_busy_exact` checks the live sector matches and the issued subset
+  that masks W against direct comparisons.
 - `owned_prove` (8 steps) rechecks the 50 read/local ownership facts under that
   same environment, without standalone L1D home premises.
 - `request_prove` (4 steps) uses the ownership result to check 31 request
@@ -876,6 +878,7 @@ identity, controller phase constraints and probe-location uniqueness. Every live
 R register preserves the source's clear error bit and aligned address. This
 stage retains 25, 29 or 33 checks for one, two or three registers respectively.
 The metadata stage has 21, 23 or 25 checks according to the link depth.
+Each depth checks both PutM masks as in the direct composition.
 Environment, ownership and request retain 9, 50 and 31 assertions respectively.
 At two and three registers, an additional four-step `channel_prove` first proves
 FIFO positions, credits, packet headers and shared arbiter state. The routing
@@ -1261,6 +1264,8 @@ scalar-store configuration in `coherence_sc_wa`. This unbounded proof has
 zero assumptions and composes production `coherence_l1d`, production
 `coherence_home`, a legal DMA requester, a free-latency memory responder,
 and all eight real `coherence_link` channels for `LINK_STAGES` 0, 1, 2, and 3.
+For a selected PutM, the completion invariant checks the live match
+and requires every issued match to block W through the issued mask.
 It uses an eight-bit request-address domain, disables stream prefetching,
 zero stores and full-line stores, and issues no ordinary reads. It does not
 establish the eight-endpoint combined-feature premise; `coherence_l1d_home`

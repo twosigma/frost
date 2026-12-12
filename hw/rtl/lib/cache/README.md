@@ -1022,19 +1022,18 @@ while prior operations drain. Masked updates preserve sibling sectors.
 The capture proofs leave RAM outputs free, so the array's byte proofs cover
 row and bank addresses by checking the returned bytes.
 
-The D channel's `non_alloc` hint restricts miss replacement to way 0.
-A streaming request that needs a replacement waits while way 0 is pinned.
-Hits use their resident way, including ways excluded from replacement.
-DMA reads and writes use private-cache probes and dirty-byte merging
-through the same service path as allocating requests. The hint controls
-replacement placement. Misses fetch and install cache lines, and
-unrestricted requests may allocate in any unpinned way.
+The D channel's `non_alloc` hint steers streaming DMA misses to way 0.
+A single held pin makes the miss retry. If a hit pins way 0 in the same
+hashed set after the request's first tag decision, the completion slot
+remembers that event until Release. Subsequent dispatches of that request
+use normal replacement, so alternating hits cannot keep an otherwise
+available way idle indefinitely. An attempt already in flight keeps its
+placement policy. The single-way configuration has no alternative way.
 
-The current home makes no reservation for a retry. Alternating DMA hits to
-the two sectors of a resident 64-byte line can renew the pin on way 0 at
-every retry of a streaming miss. This can starve the miss even as each hit
-completes. The streaming progress tests check that stopping the hits lets
-the outstanding miss allocate and complete.
+Hits always use their resident way. All attempts respect completion pins,
+active fills, puts and victim conflicts. Streaming DMA reads and writes
+probe private caches and merge dirty bytes just like allocating requests.
+Misses still fetch and install cache lines.
 
 `L2_NUM_MSHR` fill controls own memory-read IDs 0 to `L2_NUM_MSHR - 1`. A
 fill has three read waiter seats. A demand fill's primary request, the
@@ -1111,7 +1110,15 @@ pins exclude valid victim lines. An invalid way's stored tag does not create an
 address conflict; physical way pins and fill claims govern its reuse.
 
 Two ordinary PutM controls have frozen payload storage and independent array
-service. Round-robin arbitration rotates tag decisions, row reads, masked
+service. The completion table reports all live non-prefetch matches for the
+selected 32-byte sector (`o_put_busy`). Only issued matches (`o_put_issued`)
+hold W. Dispatch or forwarding starts that protection and retry or Release
+ends it. A queued request can wait for a predecessor that needs to drain W.
+A PutM accepted before or alongside dispatch blocks the later tag decision
+through WA. A retry that parks behind a fill still observes the fill's block
+and victim locks. Probes already in service retain their absorption path.
+
+Round-robin arbitration rotates tag decisions, row reads, masked
 updates, probes and acknowledgements; results are taken as they are offered. Once the RAM samples a row,
 a masked update can proceed while its read result travels to the engine.
 An unresolved parallel read holds every way of its set.
@@ -1547,11 +1554,11 @@ look-ahead `GetMZero` from holding a sector that an older record still needs.
 **Home.** With 64-byte lines a `GetMZero` holds both sectors of its line. It
 waits for every earlier request to either sector, and every later request to
 either sector waits for its U. A `GetMZero` at the lower address leaves an
-upper-sector PutM free to proceed. A queued DMA read of the upper sector
-can still block that PutM. If an older store evicts the dirty upper sector
-after the read queues, the twin waits for the PutM, the PutM waits for the
-read, and the read waits for the `GetMZero` to release both sectors. The
-`l2rev_1_queued_upper_read` test records this progress failure.
+upper-sector PutM free to proceed. If an older store evicts that dirty
+sector, a DMA read queued behind the zero cannot hold W. The PutM drains,
+the L1D installs the twin and sends Done, and the DMA read can issue after
+Release to collect the newly installed bytes. With 32-byte lines each
+sector has its own order and grant.
 
 The home otherwise handles a `GetMZero` like a `GetM` except on a miss.
 A `GetMZero` that allocates a fill starts it with its memory read done and
@@ -1728,13 +1735,11 @@ its recall brings no data and the fill writes nothing. A CMO's fill holds only i
 primary seat. Readers of its home line wait for its U. A failed memory
 write stops the home with the line's address.
 
-Before allocation, a CleanBlock can stall in the two-fill configuration.
-Each fill can retain a DMA reader behind a forwarded load grant. If both
-private write-back slots fill and the selected PutM belongs to the line
-being cleaned, the CleanBlock masks that PutM. Neither nonzero load endpoint
-can install, so neither reader can release its fill for the CleanBlock's
-first probe. The directed cluster tests reproduce this wait with all
-external memory replies delivered.
+A CMO that cannot allocate a fill retries. Between attempts it lets a
+matching PutM drain through the ordinary write-back control. This frees a
+private write-back slot even if every fill retains a DMA reader behind a
+load grant waiting to install. The CMO retries against the updated data.
+If the CMO acquires the line first, its recall can absorb the put.
 
 After a clean the L2 holds no copy and the L1D at most a Shared one, so no
 cache writes the block again until a later store; after a flush or an inval
