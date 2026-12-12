@@ -434,6 +434,42 @@ static void write_lines(uint32_t first, uint32_t version, int gaps)
     }
 }
 
+static void write_during_fill(uint32_t version)
+{
+    const uint32_t first = DMA_LINES / 2;
+    volatile uint64_t *prev = (volatile uint64_t *) (DMA_R + 64ul * (first - 1));
+    /* A partial store to the preceding cold line needs a fill. The L1D
+     * can acquire the next pair by lookahead, but must install it behind
+     * that older miss. Finish the partial line after wrapping around R. */
+    prev[7] = tagged(first - 1, 7, version);
+    for (uint32_t n = 0; n < DMA_LINES - 1; n++) {
+        uint32_t line = (first + n) % DMA_LINES;
+        uint64_t v = tagged(line, 0, version);
+        /* Keep both sectors together regardless of loop unrolling. */
+        __asm__ volatile("sd %1, 0(%0)\n"
+                         "sd %2, 8(%0)\n"
+                         "sd %3, 16(%0)\n"
+                         "sd %4, 24(%0)\n"
+                         "sd %5, 32(%0)\n"
+                         "sd %6, 40(%0)\n"
+                         "sd %7, 48(%0)\n"
+                         "sd %8, 56(%0)\n"
+                         :
+                         : "r"(DMA_R + 64ul * line),
+                           "r"(v),
+                           "r"(v | 1),
+                           "r"(v | 2),
+                           "r"(v | 3),
+                           "r"(v | 4),
+                           "r"(v | 5),
+                           "r"(v | 6),
+                           "r"(v | 7)
+                         : "memory");
+    }
+    for (uint32_t dw = 0; dw < 7; dw++)
+        prev[dw] = tagged(first - 1, dw, version);
+}
+
 static void flush_dma_region(void)
 {
     flush_range(DMA_R, DMA_BYTES);
@@ -486,15 +522,15 @@ static void test_dma(void)
         flush_dma_region();
         version++;
         uint32_t pattern = 0xD0000000u + (round << 16);
+        /* Warm the first DMA block so its second transfer can arrive
+         * during the older CPU miss, even when DMA crosses clock domains. */
+        if (!(round & 2))
+            (void) *(volatile uint64_t *) (DMA_R + DMA_BYTES / 2);
         dma_run(0, DMA_R + DMA_BYTES / 2, DMA_ENGINE_MODE_FILL | burst, pattern);
-        /* DMA writes each 64-byte block in two 32-byte transfers. Start
-         * the tight store loop on the first block of the fill so the CPU
-         * can acquire the pair during the lower transfer and the upper
-         * request can arrive before the data twin installs. */
         if (round & 2)
             write_lines(first, version, 1);
         else
-            write_lines(DMA_LINES / 2, version, 0);
+            write_during_fill(version);
         if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
             fail("dma_fill_error", round, 0, 0);
         for (uint32_t line = 0; line < DMA_LINES; line++)
