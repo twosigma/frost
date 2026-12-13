@@ -103,17 +103,28 @@ checks land and an entry for a block that gained one fails as stale.
 sources, defines and parameters in Yosys without running the flow. Allow a
 few minutes for this check. It fails when a RAM wrapper's memory of more
 than 4,096 bits becomes an array where an SRAM macro is expected, naming the
-memory (the BTB's two 512-row payload images and its update memory, which
-have no macro, are listed in the test), when a macro's instance
+memory (the BTB's two 512-row payload images and its update memory are
+listed in [`array_exceptions.txt`](../asic/sram/array_exceptions.txt)),
+when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
 place or fit the macros that elaboration found; a selector group that matches
 no macro stops that script with the group's name. Separate cases elaborate the
-home and L1D arrays and the predictor memories.
+home and L1D arrays and the predictor memories. The platform test runs
+the canonicalization hook and checks that all 512 cached fetch words
+survive before ORFS reduces large inferred memories. It compares the
+hook's SRAM inventory with an independent walk of the Yosys JSON
+hierarchy. The placement and post-PDN tests use those same instances.
+The post-PDN cases include missing L1I data columns, renamed or duplicate
+blocks, swapped masters with unchanged counts, unexpected or missing
+large wrapper arrays, and incorrect or missing supply bindings.
 
-`test_asic_flow.py` checks the flow launcher and evaluates its SDC with a
-small connectivity model. The I/O-reference cases cover merged and renamed
-registers, different library pin names, dual-clock memories, multiple
+`test_asic_sram.py` checks macro generation, including signal exits and
+publication of complete view sets. `test_asic_flow.py` checks retries,
+input and clock changes, interrupted runs, reporting, clock units and path
+selection. It evaluates the SDC with a small connectivity model. The
+I/O-reference cases cover merged and renamed registers, different
+library pin names, dual-clock memories, multiple
 endpoints, missing and ambiguous ports, empty input and output cones, and
 wrong clock domains, including a macro whose wrong-domain clock pin sorts
 first. Cone queries enforce input/output direction. All six reference
@@ -2713,11 +2724,11 @@ traffic cannot consume the weekly queue. The main and pull-request policies
 above still apply outside the ordinary execution group.
 
 Two weekly slots preserve six for ordinary work while keeping the combined
-limit at eight. The current complete pass is forecast at 34.4 runner-hours:
-17.36 hours on the weekly queue or 6.05 hours on the ordinary queue, including
-image/preparation, per-shard handling, cleanup and baseline recording. These
-forecasts start when a pipeline enters its execution group and assume its runner slots
-are available; prior queued work and contention from other workflows add wait
+limit at eight. The profiled complete pass is forecast to use 34.4 runner-hours
+and take 17.36 hours on the weekly queue or 6.05 hours on the ordinary queue,
+including image/preparation, per-shard handling, cleanup and baseline recording.
+These forecasts start when a pipeline enters its execution group and assume its
+runner slots are available. Prior queued work and contention from other workflows add wait
 time. Nine of thirteen sampled main commit runs selected the complete pass;
 the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
 with a valid baseline costs about 0.065 runner-hours and 3.9 minutes after admission.
@@ -2933,9 +2944,9 @@ mismatched initialization, tool errors and timeouts fail the job.
 
 The [shard planner](yosys_equivalence_shards.py) uses the
 [recorded job and memory measurements](fixtures/ci_yosys_equivalence_shards.json)
-to pack the current complete pass of 4,827 comparisons into 128 jobs. It groups comparisons by
-source view and safe worker count, allocates shards by measured work, and
-places the longest comparisons first on the least-loaded worker lanes.
+to pack the profiled complete pass of 4,827 comparisons into 128 jobs. It groups
+comparisons by source view and safe worker count, allocates shards by measured
+work, and places the longest comparisons first on the least-loaded worker lanes.
 Partial selections scale the shard count by their estimated work relative to
 that complete pass, retaining at least one shard per selected view/memory class.
 A small selection in one class shares one shard; an empty selection creates none.
@@ -2969,9 +2980,9 @@ comparison budget and runs alone.
 The retry state/mux-bit budget remains a separate work bound, not a RAM bound.
 
 Each extraction, collection and optional memory mapping retains 180 seconds.
-The ordinary equivalence attempt retains 180 seconds, word-level SAT 600
-seconds and the second stage 1,200 seconds, including its word-level queries.
-Each comparison also has a 3,120-second supervisor watchdog (all 3,060 seconds
+The ordinary equivalence attempt has 400 seconds, word-level SAT has 1,260
+seconds and the second stage has 1,200 seconds, including its word-level queries.
+Each comparison also has a 4,000-second supervisor watchdog (all 3,940 seconds
 of stage allowances plus 60 seconds of bookkeeping). Predicted shard time plus
 600 seconds of setup must stay below 80% of the 360-minute job ceiling. A
 350-minute shard deadline records every unfinished or unstarted module as a
@@ -3058,12 +3069,12 @@ fix regression fails with its fix reverted. Unit tests keep the dead parts of a 
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
-completed representative stages and peak memory. A fast test requires
-at least 2.2 times every recorded duration in its process limit. Refresh
-these receipts from hosted results as coverage grows.
-The receipts include complete preparation in all five views, sample
-proofs covering every ASIC variant requiring generate-path normalization,
-and the longest second stage of complete local runs.
+representative stage durations and Yosys peak memory. A fast test requires
+each process limit to be at least 2.2 times every recorded duration it covers.
+The first complete passing hosted run supplied the longest stages and highest
+Yosys peak from all five views. The fixture also records earlier local
+preparation and proof samples, including every ASIC variant requiring
+generate-path normalization. [GitHub Actions run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
@@ -3237,9 +3248,11 @@ no-store stream model uses the same split at depth 24
 (`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
 
-The four-record store-boundary BMC runs to depth 114 as eight independent
-tasks; its depth-120 cover task reaches handoff at frame 57 and drain at frame
-92 (restoring the BMC to depth 120 is an open
+The four-record store-boundary BMC runs to depth 114 as eleven independent
+tasks. One checks control for all watched stores. The value check uses four
+load-issue windows each for stores 0 and 2 and one unrestricted task each for
+stores 1 and 3. The depth-120 cover task reaches handoff at frame 57 and
+drain at frame 92 (restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification)). The intervening-load BMC
 keeps depth 140 as five BMC tasks and a sticky-fatal induction. The
 same-sector and different-sector AMO assertions, fatal/sticky checks,
