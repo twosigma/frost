@@ -400,7 +400,8 @@ class Dram:
             assert commit["is_store"] and self.mode != "bounds" and not self.failure
             assert self.stage < 4 and not self.fence
             self.pending.append((pc, cycle))
-        if commit["is_fence"] and self.copied and not self.fence:
+        if pc == self.image.fence_pc:
+            cover(commit["is_fence"] and not self.fence, "payload fence retirement")
             assert (
                 not self.pending
                 and self.drained
@@ -416,7 +417,7 @@ class Dram:
             boot.progress = cycle
         if pc == self.image.compare_pc:
             data = self.image.payloads[self.stage]
-            assert self.checked == len(data)
+            cover(self.checked == len(data), "complete CRC readback")
             assert self.first <= self.last < self.drained <= self.fence < cycle
             expected = int.from_bytes(
                 self.image.flash[self.stage * SLOT + 16 : self.stage * SLOT + 20],
@@ -456,7 +457,10 @@ class Dram:
         if pc == OPENSBI and not self.entry:
             assert self.mode == "reboot" and self.fence_i
             cover(
-                commit["valid"] and slot in (1, 2) and 10 in boot.regs and 11 in boot.regs,
+                commit["valid"]
+                and slot in (1, 2)
+                and 10 in boot.regs
+                and 11 in boot.regs,
                 "firmware retirement with both arguments written",
             )
             mode = int(boot.core.csr_priv.value)
@@ -817,13 +821,22 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                 return
             if boot.dram.halt and cycle - boot.dram.halt == 4096:
                 cover(boot.dram.wfi, "FSBL halted at WFI")
+                cover(boot.dram.failure != 0, "failed header or CRC comparison")
+                assert boot.dram.stage == 1
+                assert boot.dram.copied == (len(image.payloads[1]) if mode == "crc" else 0)
                 assert (
                     not boot.dram.entry
                     and not boot.dram.pending
                     and not boot.prog.collisions
                 )
                 boot.check_reads(4 if mode == "crc" else 3)
-                cocotb.log.info("No firmware retirement through clock %d", cycle)
+                cocotb.log.info(
+                    "%s copied=%d checked=%d, no firmware retirement through clock %d",
+                    mode,
+                    boot.dram.copied,
+                    boot.dram.checked,
+                    cycle,
+                )
                 await ReadOnly()
                 return
             if restart and boot.uart.endswith("K\n"):

@@ -50,6 +50,7 @@ class Image:
     payloads: tuple[bytes, ...]
     max_hz: int
     copy_pc: int
+    fence_pc: int
     crc_load_pc: int
     compare_pc: int
     bounds_pc: int
@@ -58,6 +59,7 @@ class Image:
         """Change only the expected CRC or the first out-of-bounds length."""
         data = bytearray(self.flash)
         if fault == "crc":
+            assert any(self.payloads[1])
             data[SLOT + 16] ^= 1
         else:
             assert fault == "bounds"
@@ -96,7 +98,7 @@ def _link(work: Path, name: str, address: int, **constants: int) -> Path:
     return binary
 
 
-def _fsbl_pcs(elf: Path) -> tuple[int, int, int, int]:
+def _fsbl_pcs(elf: Path) -> tuple[int, int, int, int, int]:
     """Find the payload SW, CRC byte load and comparison in the built FSBL."""
     listing = subprocess.check_output(
         [CROSS + "objdump", "-d", "--disassemble=load_and_verify_flash_image", elf],
@@ -114,7 +116,7 @@ def _fsbl_pcs(elf: Path) -> tuple[int, int, int, int]:
     compare = next(pc for pc, op in ops if pc > invert and op in {"beq", "bne"})
     assert int(store, 16) < fence < load < compare
     (bounds,) = [pc for pc, op in ops if pc < fence and op == "bltu"]
-    return int(store, 16), load, compare, bounds
+    return int(store, 16), fence, load, compare, bounds
 
 
 @cache
