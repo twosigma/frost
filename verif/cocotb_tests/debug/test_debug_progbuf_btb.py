@@ -23,17 +23,16 @@ instruction is not control flow, so nothing would correct the redirect.
 from typing import Any
 
 import cocotb
-from cocotb.triggers import ClockCycles
+from cocotb.handle import Force, Release
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
-from cocotb_tests.debug.jtag_dtm import DebugModule, Dtm, JtagDriver, addi
-from cocotb_tests.debug.test_debug import _reset
-from cocotb_tests.test_real_program import (
-    CLK_PERIOD_NS,
-    generate_divided_clock,
-    start_clocks,
-    start_cpu_clock,
-    takes_last_edge,
+from cocotb_tests.debug.jtag_dtm import DM_PROGBUF0, DebugModule, addi
+from cocotb_tests.debug.test_debug import (
+    PROGBUF_PC,
+    _halted_debugger,
+    _trace_commands,
 )
+from cocotb_tests.test_real_program import takes_last_edge
 
 # Runs of the branch program: enough to train the BTB entry taken.
 TRAIN_RUNS = 4
@@ -54,19 +53,86 @@ def beq(rs1: int, rs2: int, offset: int) -> int:
     )
 
 
+async def _stalled_rewrite(
+    dut: Any, dm: DebugModule, old: list[int], new: list[int]
+) -> None:
+    """Delay the second line of the old program across the next GO."""
+    soc = dut.cpu_and_memory_subsystem.soc
+    module = soc.u_debug_module
+    hart = dut.cpu_and_memory_subsystem.cpu.hart
+    line = PROGBUF_PC + 3 * 4
+
+    async def stall_prefetch() -> None:
+        while True:
+            await FallingEdge(dut.i_clk)
+            if (
+                int(soc.local_resp_valid.value)
+                and int(soc.local_read_instruction_q.value)
+                and int(soc.mmio_load_addr.value) == line
+            ):
+                assert int(soc.local_resp_data.value) & 0xFFFFFFFF == old[3]
+                assert int(soc.bus_slave.o_local_resp_ready.value)
+                soc.bus_slave.o_local_resp_ready.value = Force(0)
+                return
+
+    # A transfer-only command runs in the first line and prefetches the second.
+    stall = cocotb.start_soon(stall_prefetch())
+    assert await dm.read_gpr(SCRATCH) == 8
+    assert stall.done(), "old branch line was not prefetched"
+    assert int(soc.local_resp_valid.value)
+    soc.u_slice_writer.o_req_ready.value = Force(0)
+    await dm.dtm.write(DM_PROGBUF0 + 3, old[3])
+    assert int(soc.slice_req_valid.value) and not int(module.sync_fire.value)
+
+    async def accept_on_rewrite() -> None:
+        await RisingEdge(module.dmi_write)
+        await FallingEdge(dut.i_clk)
+        assert int(module.i_dmi_req_addr.value) == DM_PROGBUF0 + 3
+        soc.u_slice_writer.o_req_ready.value = Release()
+        for word in (old[3], new[3]):
+            await RisingEdge(dut.i_clk)
+            assert int(module.sync_fire.value)
+            assert int(module.o_slice_word_addr.value) * 4 == line
+            assert int(module.o_slice_data.value) == word
+            assert int(module.dmi_write.value) == (word == old[3])
+
+    overlap = cocotb.start_soon(accept_on_rewrite())
+    await dm.dtm.write(DM_PROGBUF0 + 3, new[3])
+    assert overlap.done(), "rewrite missed the acceptance cycle"
+    for index in (1, 5):
+        await dm.dtm.write(DM_PROGBUF0 + index, new[index])
+
+    async def release_fill() -> None:
+        await RisingEdge(hart.debug_fetch_invalidate)
+        await ClockCycles(dut.i_clk, 4)
+        await FallingEdge(dut.i_clk)
+        assert int(soc.local_resp_valid.value)
+        assert int(soc.local_resp_data.value) & 0xFFFFFFFF == old[3]
+        soc.bus_slave.o_local_resp_ready.value = Release()
+        await RisingEdge(dut.i_clk)
+        assert int(soc.bus_slave.o_local_resp_ready.value)
+
+    runs: list[list[tuple[int, int]]] = []
+    trace = cocotb.start_soon(_trace_commands(dut, runs))
+    release = cocotb.start_soon(release_fill())
+    await dm.command(dm.access_register(0, write=False, transfer=False, postexec=True))
+    trace.cancel()
+    assert release.done() and len(runs) == 1
+    pcs = [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_PC + 32]
+    assert pcs == [PROGBUF_PC + 4 * i for i in range(8)], pcs
+    assert await dm.read_gpr(SCRATCH) == 127
+    cocotb.log.info(
+        "Held old fill at %#x past GO, t0 went from 8 to 127, PCs %s",
+        line,
+        [hex(pc) for pc in pcs],
+    )
+
+
 @cocotb.test()
 @takes_last_edge
 async def test_debug_progbuf_btb(dut: Any) -> None:
-    """A taken branch's program-buffer word, rewritten as an addi, runs the addi."""
-    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
-    start_cpu_clock(dut)
-    cocotb.start_soon(generate_divided_clock(dut))
-    await _reset(dut)
-    jtag = JtagDriver(dut, half_period=4)
-    await jtag.reset()
-    dm = DebugModule(Dtm(jtag, idle_cycles=1), cocotb.log)
-    await dm.activate()
-    await dm.halt()
+    """Rewrite taken branches with and without delay at the two BRAM ports."""
+    dm = await _halted_debugger(dut)
 
     # Always-taken beqs at words 1, 3 and 5 skip words 2, 4 and 6: t0 = 8.
     # The program buffer starts in the upper word of an 8-byte fetch window,
@@ -99,4 +165,7 @@ async def test_debug_progbuf_btb(dut: Any) -> None:
     assert got == 127, f"rewritten program: t0 = {got}, want 127" + (
         " (an old beq's BTB entry redirected its addi)" if got < 127 else ""
     )
+    for _ in range(TRAIN_RUNS):
+        await dm.exec_progbuf(branch_program)
+    await _stalled_rewrite(dut, dm, branch_program, rewritten_program)
     await ClockCycles(dut.i_clk, 10)
