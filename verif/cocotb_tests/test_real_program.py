@@ -18,7 +18,9 @@ Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
-Each program runs twice by default, with reset between runs.
+Each application runs twice by default, with reset between runs.
+The cpu_top group drives short programs and checks individual fetch responses
+and trap saves through the standalone hart and memory fabric.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
 to check the TX FIFO crossing and transmitter. Registry entries can lower
@@ -5853,7 +5855,7 @@ async def run_uart_echo_interaction(
     cocotb.log.info(f"Run {run_number} PASSED: uart_echo echoed '{test_line}'")
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("COCOTB_TOPLEVEL") == "cpu_top")
 @takes_last_edge
 async def test_real_program(dut: Any) -> None:
     """Reset and run the loaded program NUM_RUNS times, checking UART each run."""
@@ -6168,3 +6170,188 @@ async def test_real_program(dut: Any) -> None:
 
     assert not fatal_stop_errors, "\n".join(fatal_stop_errors)
     cocotb.log.info(f"=== All {num_runs} run(s) completed successfully ===")
+
+
+# The standalone tile exposes both fetch IDs. Drive its AXI port so a single
+# response can fail or wait independently of the page-table walks.
+if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
+    from cocotb_tests.integration.test_cpu_top import System, addi, csr
+    from encoders.instruction_encode import enc_b, enc_i, enc_lui, enc_r
+
+    P = 0x40FFE
+    Q = P + 2
+    P_LINE = 0x12FE0
+    Q_LINE = 0x16000
+    HANDLER = 0x2000
+    MRET = 0x30200073
+
+    def _split_program(dut: Any, entry: int) -> System:
+        """Enter S at entry with Sv39 RX code and M traps."""
+        s = System(dut)
+        # Root, middle and leaf tables in cached DDR. Set A/D in advance.
+        s.program([(0x80002 << 10) | 1], 0x80001000)
+        s.program([(0x80003 << 10) | 1], 0x80002000)
+        s.program([(0x12 << 10) | 0x4B], 0x80003000 + 8 * (P >> 12))
+        s.program([(0x16 << 10) | 0x4B], 0x80003000 + 8 * (Q >> 12))
+        # ADDI t0,zero,1 across two noncontiguous physical pages.
+        s.program([0x0293], P_LINE + 30)
+        s.program([0x0010], Q_LINE)
+        s.program([0x6F], HANDLER)
+        s.program(
+            [
+                enc_lui(5, HANDLER >> 12),
+                csr(0, 5, 0x305),  # mtvec
+                csr(0, 0, 0x302),  # medeleg
+                addi(5, 0, 1),
+                enc_i(63, 5, 1, 5),  # Sv39
+                enc_lui(6, 0x80),
+                addi(6, 6, 1),  # root PPN
+                enc_r(0, 6, 5, 6, 5),
+                csr(0, 5, 0x180),
+                0x12000073,  # or, satp, sfence.vma
+                addi(5, 0, 1),
+                enc_i(11, 5, 1, 5),
+                csr(0, 5, 0x300),  # MPP=S
+                enc_lui(5, (entry + 2048) >> 12),
+                addi(5, 5, entry),
+                csr(0, 5, 0x341),  # mepc
+                MRET,
+            ]
+        )
+        return s
+
+    def _save(cpu: Any) -> tuple[int, int, int] | None:
+        """Sample the values on the CSR write edge."""
+        assert not cpu.trap_save_s.value
+        if cpu.trap_save_m.value:
+            return (
+                int(cpu.trap_cause_internal.value),
+                int(cpu.trap_pc_internal.value),
+                int(cpu.trap_value_internal.value),
+            )
+        return None
+
+    class _LostFetchError(Exception):
+        """The sequential fetch of Q retries and P retires after Q failed."""
+
+    async def _early_error(dut: Any, *, branch: bool) -> None:
+        """Return Q's SLVERR before P's OKAY and follow the owed fault."""
+        entry = P - 0x7FE if branch else P
+        s = _split_program(dut, entry)
+        if branch:
+            s.program([enc_b(0, 0, 0, P - entry)], 0x12800)
+        s.read_delays[P_LINE] = 80
+        s.error_reads.add(Q_LINE)
+        await s.reset()
+        dut.i_disable_branch_prediction.value = 1
+        cpu = dut.hart.cpu_inst
+        front = cpu.if_stage_inst
+        pc = front.pc_controller_inst
+        fp = dut.hart.uncached_fetch
+        reads: list[tuple[int, int]] = []
+        responses: list[tuple[int, int]] = []
+        redirected = False
+        accepted = 0
+        lost = False
+        saved = False
+        for _ in range(2000):
+            await s.step()
+            if pc.i_branch_taken.value and int(pc.i_branch_target.value) == P:
+                redirected = True
+            # Count reads up to the fault save. A speculative request can
+            # reach AXI after the hart has already selected the handler.
+            if not saved and s.accepted_read and s.accepted_read[0] in (P_LINE, Q_LINE):
+                reads.append(s.accepted_read)
+                s.error_reads.discard(s.accepted_read[0])
+                cocotb.log.info("c%d AR %#x ID %d", s.cycle, *s.accepted_read)
+            if reads and not saved:
+                assert not (
+                    fp.i_retarget.value
+                    or fp.i_invalidate.value
+                    or front.any_redirect.value
+                )
+                if fp.i_line_resp_valid.value and len(responses) < len(reads):
+                    responses.append(
+                        (int(fp.i_line_resp_id.value), int(fp.i_line_resp_error.value))
+                    )
+                    cocotb.log.info(
+                        "c%d provider ID %d error=%d", s.cycle, *responses[-1]
+                    )
+                    if len(responses) == 2:
+                        assert (
+                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
+                        ), "Q error missing before P response"
+                if int(fp.i_pc.value) == P and front.f1_push_valid.value:
+                    assert (
+                        int(cpu.csr_priv.value) == 1
+                        and cpu.csr_fetch_translation_active.value
+                    )
+                    assert reads == [(P_LINE, 35), (Q_LINE, 34)], reads
+                    assert responses == [(0, 1), (1, 0)], responses
+                    assert redirected == branch
+                    assert front.f1_collapsed_accept.value and int(fp.ask_q.value) == P
+                    assert int(fp.o_instr.value) >> 16 & 0xFFFF == 0x0293
+                    assert bool(front.f1_short_win.value) != branch
+                    assert int(front.f1_push_count.value) == (3 if branch else 1)
+                    assert bool(fp.ask_need_word1_q.value) == branch
+                    if branch:
+                        assert fp.o_instr_word1_ready.value and fp.o_served_fault1.value
+                    accepted = s.cycle
+                    cocotb.log.info(
+                        "c%d P collapsed short=%d push=%d",
+                        accepted,
+                        int(front.f1_short_win.value),
+                        int(front.f1_push_count.value),
+                    )
+                if accepted and not branch:
+                    if s.cycle == accepted + 1:
+                        assert int(fp.i_pc.value) == Q and int(fp.ask_q.value) == P
+                        assert fp.ask_load.value and not fp.i_pa_valid.value, (
+                            "missed Q translation gap"
+                        )
+                        assert (
+                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
+                        )
+                        cocotb.log.info(
+                            "c%d Q reload PA invalid owned=%d valid=%d error=%d",
+                            s.cycle,
+                            int(fp.slot_error_owned.value),
+                            int(fp.slot_valid_q.value),
+                            int(fp.slot_error_q.value),
+                        )
+                    if s.cycle == accepted + 2:
+                        lost = not (int(fp.slot_valid_q.value) & 1)
+                        cocotb.log.info(
+                            "c%d Q slot valid=%d", s.cycle, int(fp.slot_valid_q.value)
+                        )
+
+            if trap := _save(cpu):
+                assert accepted and not saved and trap == (1, P, Q), trap
+                assert len(reads) == 2, reads
+                saved = True
+                cocotb.log.info("c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap)
+            retired = s.committed_pcs()
+            if P in retired:
+                assert not branch and accepted and not saved and lost
+                assert reads[2:] == [(Q_LINE, 34)] and responses[2:] == [(0, 0)]
+                cocotb.log.info("c%d P retired after Q retry", s.cycle)
+                raise _LostFetchError(
+                    "Q reloaded without a valid PA and P retired after a second Q read"
+                )
+            if HANDLER in retired:
+                assert saved and len(reads) == 2
+                return
+        raise AssertionError(
+            f"split fetch timed out: {reads=} {responses=} {accepted=} {saved=}"
+        )
+
+    # The first sequential Q reload drops its error during the translation gap.
+    @cocotb.test(expect_error=_LostFetchError)
+    async def split_fetch_error(dut: Any) -> None:
+        """Require one access fault after a short collapsed MRET window."""
+        await _early_error(dut, branch=False)
+
+    @cocotb.test()
+    async def split_fetch_branch_error(dut: Any) -> None:
+        """Require one access fault when branch recovery requests both words."""
+        await _early_error(dut, branch=True)

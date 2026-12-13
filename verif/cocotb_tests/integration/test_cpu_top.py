@@ -72,6 +72,8 @@ class System:
         self.transactions: list[tuple[int, str, int, int, int, int]] = []
         self.completed_writes: list[tuple[int, int]] = []
         self.effects: list[tuple[int, int, int]] = []
+        self.accepted_read: tuple[int, int] | None = None
+        self.read_delays: dict[int, int] = {}
         self.error_reads: set[int] = set()
         self.error_writes: set[int] = set()
         self.pops = 0
@@ -138,6 +140,7 @@ class System:
         d = self.dut
         d.i_clk.value = 0
         self.cycle += 1
+        self.accepted_read = None
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
                 not reset and self.cycle % period == 0
@@ -203,6 +206,7 @@ class System:
             if channel == "ar":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0
+                self.accepted_read = addr, ident
                 self.transactions.append((self.cycle, "read", addr, size, cache, prot))
                 value = sum(
                     self.memory.get((addr & ~63) + n, 0) << (8 * n) for n in range(64)
@@ -212,7 +216,8 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = 2 if addr in self.error_reads else 0
-                self.reads.append((self.cycle + 9 + ident % 11, ident, value, status))
+                delay = self.read_delays.get(addr, 9 + ident % 11)
+                self.reads.append((self.cycle + delay, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0
@@ -243,6 +248,17 @@ class System:
             self.b = None
         d.i_clk.value = 1
         await Timer(5, unit="ns")
+
+    def committed_pcs(self) -> list[int]:
+        """Return both retirement PCs in program order for this cycle."""
+        valid = int(self.dut.o_debug_commit_valid.value)
+        return [
+            int(pc.value)
+            for slot, pc in enumerate(
+                (self.dut.o_debug_commit_pc, self.dut.o_debug_commit_2_pc)
+            )
+            if valid & (1 << slot)
+        ]
 
     async def until_write(self, address: int, timeout: int = 20000) -> Any:
         """Check until write."""

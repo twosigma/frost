@@ -730,7 +730,12 @@ next-cycle acknowledgements for comparable drain counts.
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
 Zicbom, CBO.ZERO and MMIO stores.
-`cpu_top_writethrough` checks device-read acceptance at the router.
+`cpu_top_writethrough` checks device-read acceptance at the router. Its
+[fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
+of `cpu_top` with Normal read caching enabled. They return a second-page
+fetch error before the first page completes and compare a short MRET window
+with a full window after a mispredicted branch. The short window currently
+retries the failed read and retires the split instruction (expected failure).
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
@@ -742,7 +747,9 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. A bench whose every registry configuration forces full VPI still
+f-string paths. For shared modules it follows direct `COCOTB_TOPLEVEL`
+comparisons when resolving module-level imports and test definitions.
+A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
 Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
 selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
