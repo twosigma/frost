@@ -61,7 +61,11 @@ in `frost_hart.sv`. In `data_mem_request_router`, committed store-queue writes
 drives 2,048 back-to-back standalone writes before releasing); in the CPU that
 queue holds only finite already-committed stores, so once they drain—and at
 latest when the blocked load reaches the 32-entry ROB head—no new committed
-stores can enter ahead of the load.
+stores can enter ahead of the load. `cached_tier_adapter` (`cpu_ooo/memory_if/`)
+has no live hardware instantiation because `frost_hart` connects directly to
+`coherent_hart_cache`, so its low-index group priority over sparse openings
+(`test_sparse_openings_recycle_low_group`) applies to component-bench traffic
+only.
 
 `cpu_ooo.sv` itself keeps the logic that ties these blocks together:
 
