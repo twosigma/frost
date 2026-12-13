@@ -144,6 +144,7 @@ async def initialize(dut: Any, *, park_rx: bool = False) -> None:
     dut.i_rx_raw_data.value = 0
     dut.i_rx_raw_valid.value = 0
     dut.i_rx_signal_ok.value = 0
+    dut.i_rx_commit_tag.value = 0
     for _ in range(3):
         dut.i_tx_clk.value = 0
         dut.i_rx_clk.value = 0

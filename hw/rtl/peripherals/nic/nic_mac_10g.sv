@@ -86,7 +86,8 @@ module nic_mac_10g #(
   logic [7:0] mac_tx_tkeep, mac_tx_csum_start, mac_tx_csum_offset;
   logic mac_rx_tvalid, mac_rx_tready, mac_rx_tlast;
   logic [63:0] mac_rx_tdata;
-  logic [7:0] mac_rx_tkeep;
+  logic [ 7:0] mac_rx_tkeep;
+  logic [1:0] rx_commit_tag, rx_packet_tag;
   logic [63:0] rx_wire_data;
   logic [7:0] rx_wire_ctrl;
   logic rx_wire_valid;
@@ -159,6 +160,8 @@ module nic_mac_10g #(
       .i_mac_rx_tdata          (mac_rx_tdata),
       .i_mac_rx_tkeep          (mac_rx_tkeep),
       .i_mac_rx_tlast          (mac_rx_tlast),
+      .o_rx_commit_tag         (rx_commit_tag),
+      .i_mac_rx_tag            (rx_packet_tag),
       .i_rx_wire_data          (rx_wire_data),
       .i_rx_wire_ctrl          (rx_wire_ctrl),
       .i_rx_wire_valid         (rx_wire_valid),
@@ -246,6 +249,8 @@ module nic_mac_10g #(
       .o_rx_xgmii_data  (rx_wire_data),
       .o_rx_xgmii_ctrl  (rx_wire_ctrl),
       .o_rx_xgmii_valid (rx_wire_valid),
+      .i_rx_commit_tag  (rx_commit_tag),
+      .o_rx_packet_tag  (rx_packet_tag),
       .o_rx_locked      (rx_locked),
       .o_rx_high_ber    (rx_high_ber),
       .o_rx_local_fault (rx_local_fault),

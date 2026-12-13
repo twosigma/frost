@@ -72,8 +72,8 @@ from PHY_STATUS's CLK_SHARED, so that build reads CLK_SHARED as 0 whatever
 the board drives; the other PHY_STATUS bits follow the board.
 
 Constrain the clock crossings one by one, as the
-[X3 constraints](../../../../boards/x3/constr/x3.xdc) do: Gray-bus delay and
-skew, single-bit synchronizers, and reset assertion. Cutting the whole clock
+[X3 constraints](../../../../boards/x3/constr/x3.xdc) do for Gray-bus delay and
+skew, held mailbox payloads, single-bit synchronizers and reset assertion. Cutting the whole clock
 pair would hide an unconstrained crossing. The constraints find each
 synchronizer by its first-stage register, `stage_q` in `cdc_sync`.
 
@@ -544,8 +544,10 @@ configuration after READY returns; RX enable waits for that replay.
 The station address crosses to each MAC domain through a held-payload mailbox.
 The TX mailbox also carries PAUSE_INTERVAL. An accepted value stays stable until
 acknowledgement; if the source changes during that transfer, the latest value is
-sent after it completes. A domain restart resets both halves of its mailbox and
-replays the surviving configuration.
+sent after it completes. A domain restart resets both halves of its mailbox.
+The core always sends the surviving TX configuration after TX restarts, even
+when it equals the defaults. PAUSE generation waits for TX to capture that
+message, including when RX demand stayed high throughout the restart.
 
 **802.3x flow control.** Both ports (10GBASE-R and GMII/SGMII) share the logic:
 `nic_pause_rx_wire` observes decoded XGMII, `nic_pause_rx` filters the receive MAC's host-facing
@@ -554,9 +556,12 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
 - *Receive.* The wire observer validates preamble, length, control symbols and FCS, then counts
   a frame to 01-80-C2-00-00-01 or the station address with EtherType 0x8808 and opcode 0x0001.
   It progresses while the ingress FIFO is full or ordinary MAC packet storage overflows. The
-  host-facing filter consumes the same frame type, whether or not pause is
-  enabled; its first beat is held until the second beat arrives and reveals the
-  EtherType and opcode, and other frames pass unchanged. With
+  station in effect immediately before the RX edge that commits the validated
+  frame determines the match. An address update captured on that edge applies
+  to later frames. The RX MAC saves the PAUSE header match and final decision
+  with each stored frame. The host filter holds a matching first beat until
+  the second arrives and consumes PAUSE even when disabled. Other frames pass
+  unchanged. A station write while a frame is queued cannot change its decision. With
   PAUSE_CTRL bit 0 set, a received nonzero pause_time holds new FIFO frames as soon as
   the event reaches TX. The timer counts from the end of the frame in flight, or immediately
   on an idle link (IEEE 802.3 Annex 31B, Figure 31B–2). Each quantum is 64 enabled GMII
@@ -565,7 +570,7 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   PAUSE(0) releases even during a transmission. Counter 20 includes TX clocks spent
   waiting for that transmission to finish.
 
-  The MAC can store two frames. Only a transmission already committed to the wire
+  The MAC can store two data frames. Only a transmission already committed to the wire
   when the hold takes effect may finish. The MAC checks the hold before each new
   data start, including buffered frames and frames still arriving from the FIFO.
   Locally generated PAUSE requests, refreshes and releases can pass both
@@ -584,11 +589,34 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   until acknowledgement. While that transfer is busy, the newest pending interval replaces
   earlier pending intervals. Either MAC domain's reset clears both mailbox halves and pending
   events, so a TX restart cannot replay an expired interval.
-- *Transmit.* With PAUSE_CTRL bit 1 set, a pause request frame (pause_time PAUSE_INTERVAL, DA
-  01-80-C2-00-00-01, SA the station address) goes out between frames when the FIFO occupancy
-  reaches PAUSE_HIGH_WATER; while it stays above PAUSE_LOW_WATER the pause request is repeated every PAUSE_INTERVAL / 2;
-  when it falls to PAUSE_LOW_WATER a single release frame (pause_time 0) follows. Clearing the bit after a pause frame still
-  sends the release frame. Nothing is sent otherwise.
+- *Transmit.* PAUSE_CTRL bit 1 takes effect in the RX occupancy comparison
+  together with the effective thresholds from the same mailbox message. When
+  enabled, reaching PAUSE_HIGH_WATER requests a PAUSE between data frames.
+  Each request or refresh samples the TX station address and PAUSE_INTERVAL
+  together when the generator starts the frame, before offering its first beat.
+  The DA is 01-80-C2-00-00-01 and the SA is that entire station address, even
+  across a live update. At or below PAUSE_LOW_WATER, or on disable after a
+  request, one release follows with its own station snapshot and pause_time 0.
+- *Refresh timing.* While demand remains high, staging the last beat of a
+  request or refresh starts a timer for half its advertised interval. For
+  N quanta the next request becomes due after 32N MAC byte times. It still
+  waits for a data frame boundary, MAC admission and transmission. Coverage
+  requires at most 64N byte times between successive PAUSE FCS ends. Even on
+  an idle transmitter one quantum is too short (88 byte times between minimum
+  PAUSE frames). Two quanta suffice with no competing traffic or stalls.
+- *Continuous coverage under load.* With frames up to 9,216 bytes before FCS,
+  use at least **880 quanta on GMII** at any speed or **1,024 on 10GBASE-R**.
+  These conservative minima assume a working link and no starvation of the
+  FIFO during a data frame. When a refresh comes due, two frames can occupy
+  the MAC banks and a third can have its first beat staged. After the first
+  bank drains, filling the third frame overlaps sending the second. Budget
+  two 9,216-byte transmissions plus the slower of another transmission and a
+  full bank fill (9,216 byte times on GMII, at most 13,824 at 10G with two
+  FIFO reads per three clocks). Allow 512 more byte times for preambles,
+  FCS, gaps, word alignment, pipeline delays and the refresh itself. This fits
+  the remaining 32N byte times. Smaller intervals still go out as programmed
+  but may expire under load. An unbounded wait for a data frame's tail can
+  exhaust any interval.
 - *Headroom.* The occupancy that counts is the FIFO's, measured against the runtime limit
   (RX_FIFO_LIMIT), but the receive MAC's 4096-word store-and-forward buffer sits behind a full
   FIFO and absorbs frames before any is lost. At a 1500-byte MTU, allow two
@@ -694,8 +722,8 @@ final scan.
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
-| `nic_pause_gmii`, `nic_pause_10g` | PAUSE reception through blocked RX and MAC overflow, publication of the interval, station updates, timer duration, wire start deadlines, refresh spacing under load and release |
-| `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters |
+| `nic_pause_gmii`, `nic_pause_10g` | PAUSE reception through blocked RX and MAC overflow, TX restart replay, station snapshots, threshold updates, timer duration, wire start deadlines, refresh coverage with a staged jumbo and release |
+| `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters, a live MAC_LO write and coalesced PAUSE register writes |
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
