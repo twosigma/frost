@@ -324,9 +324,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rvfi_no_cached_tier": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_platform_memory_regions",
         hdl_toplevel_module="frost_rvfi_platform",
-        description="RVFI vector DDR loads and stores fault without accessing low BRAM",
+        description="RVFI upper BRAM reads and vector DDR faults without the cached tier",
         include_in_pytest=False,
-        extra_env=(("COCOTB_TEST_FILTER", "rvfi_vector_ddr_fault"),),
+        extra_env=(("COCOTB_TEST_FILTER", "rvfi_"),),
         verilator_extra_args=(
             "--assert",
             "+define+FROST_RVFI_MEMORY",

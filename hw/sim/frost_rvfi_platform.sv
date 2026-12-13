@@ -30,7 +30,7 @@
 // AXI4-Lite ports are idle. Production builds use platform_top;
 // cpu_top's public AXI protocol is checked by the standalone integration bench.
 module frost_rvfi_platform #(
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     // Simulation mtime multiplier; use 1 for synthesis.
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     // Cached address range; requests complete with variable latency.

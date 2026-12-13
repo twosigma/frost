@@ -78,11 +78,12 @@ a retry. See the [store queue](store_queue/README.md#store-to-load-forwarding)
 for the forwarding rules and the
 [load queue](load_queue/README.md#launch-during-the-probe) for the verdict.
 
-Cached stores and Normal write-through stores write after they commit.
+Cached stores and buffered write-through stores drain after commit.
 With the post-commit write buffer, the SQ frees a cached plain store or
 cached `cbo.zero` on the buffer's acknowledgement. The buffer drains to
-the L1D separately. Buffered Normal writes keep the SQ entry through the
-AXI B response. Device and other precise uncached stores in `cpu_top`
+the L1D separately. Write-through stores keep the SQ entry until the AXI B
+response, including stores through Svpbmt NC and IO mappings of eligible
+low BRAM. Device and other precise uncached stores in `cpu_top`
 execute at the ROB head behind the interrupt and debug shield and retire
 after B, allowing precise access faults. Loads classified as MMIO issue
 at the ROB head. The router waits for the shield and the committed-store
