@@ -246,7 +246,7 @@ With Normal instruction caching enabled, `debug_fetch_barrier` captures each deb
 
 Direct-cache tag comparisons use the line bits above the entry index. A valid entry's low line bits equal that index because each fill writes the entry selected by its own line address. Error records compare their complete line identities.
 
-Each direct-cache word uses local busy and discard copies to qualify its data and predecode write; the tag uses a separate copy. These registers take the fill engine's next state on the same edge as the engine. Reset, invalidation, discarded responses and failed responses suppress every payload write, including writes to invalid entries.
+Each direct-cache word uses local busy and discard copies to qualify its data and predecode write. The tag uses a separate copy. The response ID selects the eligible groups in parallel with read arbitration. Response valid and invalidation qualify the final writes on the same edge. These registers take the fill engine's next state on the same edge as the engine. Reset, invalidation, discarded responses and failed responses suppress every payload write, including writes to invalid entries.
 
 Data and predecode are stored in one bank per word position within a line. The two words of a fetch window have opposite parity, so each bank reads the line index of the word with matching parity. This also applies to windows crossing a line or translated page boundary. Each bank has one asynchronous read address, and a fill writes every bank on the same edge.
 
