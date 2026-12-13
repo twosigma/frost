@@ -5612,8 +5612,8 @@ module load_queue #(
 
   // Queued results and bypasses both set valid. Keep their priority on
   // the payload path so a late hit only joins the ready and hold terms.
-  (* keep = "true" *) wire cdb_stage_hold = !cdb_stage_slot_available &&
-      !cdb_stage_result_flushed;
+  (* keep = "true" *) wire cdb_stage_hold;
+  assign cdb_stage_hold = !cdb_stage_slot_available && !cdb_stage_result_flushed;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       cdb_stage_valid <= 1'b0;

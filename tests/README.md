@@ -357,9 +357,9 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | `cpu_top_writethrough` | An Sv39 NC or IO store to low BRAM retires before SLVERR. The fatal address must identify the store and the following fence must block later writes. |
 | `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
-| `platform_asic_bram` (CLI only) | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
-| `platform_no_cached_tier` (CLI only) | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
-| `rvfi_no_cached_tier` (CLI only) | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
+| `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
+| `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
+| `rvfi_no_cached_tier` | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
 
 The Zicbom programs and cluster benches run the following cases.
 
@@ -3621,8 +3621,8 @@ dirty it and force its eviction. The X3 variant also replays short pulses
 directly at FROST, checking the first BRAM byte delivered to the UART
 with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
 a write-back DECERR under backpressure in separate boots without an ECC
-reader. These two additional full-system builds are opt-in because each
-requires a separate compilation of FROST. Initial local runs including
+reader. Unit Tests D runs both variants in CI.
+Initial local runs including
 compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `./scripts/frost.py cocotb <name>`.
 
@@ -4191,12 +4191,14 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 452 benches, with 238 in A, 194 in B, 15 in C, two in D
-and three in E. A includes `cpu_top_writethrough` to keep the expanded
+The five jobs run 458 benches, with 238 in A, 194 in B, 15 in C, seven in D
+and four in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
 `cpu_cdb_progress`, `directed_traps` and `vec_integer_exec_v256`. D and E split
-the four VLEN 256 and 512 vector FP executor benches, and E also runs
+the four VLEN 256 and 512 vector FP executor benches. D also runs the two
+external-DDR reset variants, `platform_asic_bram`, `platform_no_cached_tier`
+and `rvfi_no_cached_tier`. E pairs `pmu_accounting` with
 `perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
@@ -4220,7 +4222,11 @@ seconds) are at least 2.2 times their local times with packed mask logic, also
 pending hosted measurements. The CPU result-arbitration bench uses the
 379-second allowance of the existing `directed_traps` CPU build. The five
 smaller arbitration benches allow 25–30 seconds each until hosted timings
-are available. The table shows earlier shard plans. The
+are available. Pending hosted measurements, the two external-DDR reset
+cases allow 600 seconds each based on `frost_reset_release`. The three
+memory-region cases allow 560 seconds each based on the platform reset
+builds. The PMU accounting case allows 840 seconds based on
+`cpu_top_writethrough`. The table shows earlier shard plans. The
 current plan is in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 
@@ -4241,7 +4247,8 @@ headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
 under toggle coverage in a 4-CPU/16 GB container) or `assumed` (147 ceilings of
-1.5 GB or 2.0 GB). The vector and store accounting bench has its own
+1.5 GB or 2.0 GB and an 8.7 GB ceiling for `frost_rvfi_platform` based on
+the full `frost` build). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal
 visibility. A bench-specific estimate takes precedence over its toplevel
 estimate. Benches without either estimate run alone. `tests/ci_parallel_worker.py`

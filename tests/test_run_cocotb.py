@@ -299,7 +299,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_platform_memory_regions",
         hdl_toplevel_module="platform_top",
         description="Low BRAM boundary loads with the ASIC platform defaults",
-        include_in_pytest=False,
         extra_env=(("COCOTB_TEST_FILTER", "asic_bram_boundary$"),),
         verilator_extra_args=(
             # The ASIC defines exclude sc_check_armed, used by a Verilator-only check.
@@ -315,7 +314,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_platform_memory_regions",
         hdl_toplevel_module="platform_top",
         description="DDR load, LR, AMO and vector load faults without the cached tier",
-        include_in_pytest=False,
         extra_env=(("COCOTB_TEST_FILTER", "ddr_without_cached_tier$"),),
         verilator_extra_args=(
             "-GENABLE_CACHED_TIER=0",
@@ -328,7 +326,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.integration.test_platform_memory_regions",
         hdl_toplevel_module="frost_rvfi_platform",
         description="RVFI upper BRAM reads and vector DDR faults without the cached tier",
-        include_in_pytest=False,
         extra_env=(("COCOTB_TEST_FILTER", "rvfi_"),),
         verilator_extra_args=(
             "--assert",
@@ -6415,7 +6412,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GUSE_BEHAVIORAL_DDR=0",
         ),
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
-        include_in_pytest=False,
     ),
     "frost_reset_release_vcu118": CocotbRunConfig(
         python_test_module="cocotb_tests.test_frost_ddr_reset",
@@ -6429,7 +6425,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
         ),
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "31"),),
-        include_in_pytest=False,
     ),
     "async_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_async_fifo",
@@ -7493,10 +7488,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
     ),
     "pmu_accounting": CocotbRunConfig(
-        include_in_pytest=False,
         python_test_module="cocotb_tests.cpu_ooo.perf.test_pmu_accounting",
         hdl_toplevel_module="cpu_top",
-        description="PMU selector changes, cache maintenance and two-edge reset snapshots (CLI only)",
+        description="PMU selector changes, cache maintenance and two-edge reset snapshots",
         verilator_extra_args=(
             "--assert",
             "-GPERF_COUNTERS=1",
@@ -8468,9 +8462,24 @@ UNIT_TESTS_IN_JOB_C = frozenset(
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
 # sweep in each.
-UNIT_TESTS_IN_JOB_D = frozenset({"vec_fp_exec_v512", "vec_fp_exec_reg_v256"})
+UNIT_TESTS_IN_JOB_D = frozenset(
+    {
+        "frost_reset_release_vcu118",
+        "frost_reset_release_x3",
+        "platform_asic_bram",
+        "platform_no_cached_tier",
+        "rvfi_no_cached_tier",
+        "vec_fp_exec_reg_v256",
+        "vec_fp_exec_v512",
+    }
+)
 UNIT_TESTS_IN_JOB_E = frozenset(
-    {"perf_vector_and_store_accounting", "vec_fp_exec_reg_v512", "vec_fp_exec_v256"}
+    {
+        "perf_vector_and_store_accounting",
+        "pmu_accounting",
+        "vec_fp_exec_reg_v512",
+        "vec_fp_exec_v256",
+    }
 )
 UNIT_TEST_PARAMS = [
     pytest.param(
