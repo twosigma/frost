@@ -1123,6 +1123,7 @@ module frost_cache #(
   logic tag_write_t_set, tag_write_in_set;  // the tag port writes T's / the incoming set
   logic t_stall, t_done;
   logic t_tag_write_collision, t_tag_response, t_tag_retry;
+  logic hold_read_hit;
   logic t_is_read_hit, t_is_write_hit, t_is_alloc, t_is_merge, t_is_waiter;
   logic t_plain, t_wb_pending, t_is_probe_hit, t_is_probe_miss;
   logic stall_conflict, stall_conflict_any, stall_ways, stall_full, stall_wb_snapshot;
@@ -1162,11 +1163,10 @@ module frost_cache #(
 
     // Whether T completes, by the compare's outcome. A request for a line in
     // transition merges, waits on a seat, or stalls whatever the tags say.
-    // A pending probe acknowledgement holds off new read hits: hit data takes
-    // the response port whenever it appears, so the port has to go quiet for
-    // the acknowledgement to leave.
+    // Hit data cannot wait once launched. Hold new hits in T while a probe
+    // or a store it displaced needs a gap on the response port.
     clear_hit = t_plain ?
-        (same_line ? same_line_ok : (t_write_q ? !t_wb_pending : !probe_ack_any)) :
+        (same_line ? same_line_ok : (t_write_q ? !t_wb_pending : !hold_read_hit)) :
         (!same_line && !t_wb_pending && probe_hit_ok);
     clear_miss = t_plain ? (same_line ? same_line_ok : alloc_ok) :
         (!same_line && !t_wb_pending && probe_free_any);
@@ -1188,7 +1188,7 @@ module frost_cache #(
         (t_is_probe_hit && !probe_hit_ok) || (t_is_probe_miss && !probe_free_any);
     stall_wb_snapshot = t_is_write_hit && t_wb_pending;
     t_stall = stall_conflict || stall_ways || stall_full || stall_wb_snapshot ||
-        (t_is_read_hit && probe_ack_any);
+        (t_is_read_hit && hold_read_hit);
   end
 
   // With one-cycle tags, factor decide && !t_stall by the compare: both
@@ -1407,6 +1407,20 @@ module frost_cache #(
   assign probe_ack_fire = !resp_data_now && probe_ack_any;
   assign ack_pop        = !resp_data_now && !probe_ack_any && ack_nonempty;
   assign mshr_resp_fire = !resp_data_now && !probe_ack_any && !ack_nonempty && mshr_resp_any;
+
+  // A probe can take the gap left by a store. The displaced ack can then
+  // consume the next store's gap, so keep holding new hits until the queue
+  // drains. This also covers a store ordered on the probe response edge.
+  if (NUM_PROBE > 0) begin : gen_probe_ack_drain
+    logic after_probe_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) after_probe_q <= 1'b0;
+      else after_probe_q <= probe_ack_fire || (after_probe_q && ack_nonempty);
+    end
+    assign hold_read_hit = probe_ack_any || (after_probe_q && ack_nonempty);
+  end else begin : gen_no_probe_ack_drain
+    assign hold_read_hit = probe_ack_any;
+  end
 
   // A read MSHR answers its primary first, then its waiters in seat order; a
   // write MSHR only has waiters to answer.

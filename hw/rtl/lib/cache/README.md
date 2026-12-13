@@ -1914,7 +1914,10 @@ withheld: the probe waits for it and invalidates what it installs.
 
 Pending probe acknowledgements take the response port ahead of ordinary
 acknowledgements and hold off new read hits, so a stream of hits cannot
-starve them.
+starve them. A probe can consume a store's response slot. In caches with
+probes, T then holds new read hits until the ordered store acknowledgements
+have drained. In-flight hit data keeps priority and the input skid can
+apply backpressure. Caches with no probe slots omit this drain state.
 
 ### Maintenance
 

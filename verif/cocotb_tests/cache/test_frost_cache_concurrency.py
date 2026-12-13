@@ -1272,10 +1272,6 @@ async def test_random_outstanding_traffic(dut: Any) -> None:
         col.stop()
 
 
-class StoreAckStarvedError(AssertionError):
-    """Store acknowledgement stayed queued until continuous read hits stopped."""
-
-
 async def _measure_probe_writeback_delay(dut: Any, probe_addr: int) -> int:
     """Measure cycles from wup request fire to L1D probe writeback ack arrival."""
     l1 = dut.cache_hierarchy.hart_cache.l1_cache
@@ -1410,6 +1406,8 @@ async def _run_probe_ack_sequence(
         hit = int(l1.resp_data_now.value)
         queued = int(l1.ack_nonempty.value)
         pop = int(l1.ack_pop.value)
+        if probe_ack_rel == rel:
+            assert queued and not hit and not pop, "probe did not displace a store"
         if int(dut.o_up_resp_valid.value) == 1:
             assert not int(dut.o_up_resp_error.value)
             rid = int(dut.o_up_resp_id.value)
@@ -1463,7 +1461,7 @@ async def _run_probe_ack_sequence(
     return probe_ack_rel, b_ack_rel, c_ack_rel, end_step + stalls, blocked
 
 
-@cocotb.test(expect_error=StoreAckStarvedError)
+@cocotb.test()
 async def test_cache_store_ack_after_probe(dut: Any) -> None:
     """Require bounded, ordered store acks under continuous read offers after a probe."""
     await _setup(dut)
@@ -1501,7 +1499,9 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
         wb_delay=wb_delay,
         idle_after_c=True,
     )
-    assert ctrl_b < ctrl_c <= 16, f"control store acknowledgements: {ctrl_b}, {ctrl_c}"
+    assert ctrl_probe < ctrl_b < ctrl_c <= 16, (
+        f"control responses: {ctrl_probe=}, {ctrl_b=}, {ctrl_c=}"
+    )
 
     main_probe, main_b, main_c, main_stop, blocked = await _run_probe_ack_sequence(
         dut,
@@ -1514,21 +1514,11 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
     )
     dut._log.info(
         f"probe={main_probe} b_ack={main_b} c_ack={main_c} "
-        f"hits_stop={main_stop} blocked={blocked} (ctrl c_ack={ctrl_c})"
+        f"hits_stop={main_stop} blocked={blocked} "
+        f"(ctrl probe={ctrl_probe} b_ack={ctrl_b} c_ack={ctrl_c} "
+        f"hits_stop={ctrl_stop} blocked={ctrl_blocked})"
     )
     assert int(l1.ack_nonempty.value) == 0
-    # Only the original collision qualifies. The idle control frees the
-    # response at 6. With no idle, every slot from 6 through the last hit
-    # blocks C, which pops in the first empty slot three cycles after stop.
-    if (
-        (ctrl_probe, ctrl_b, ctrl_c, ctrl_blocked) == (3, 5, 6, 0)
-        and (main_probe, main_b) == (3, 5)
-        and ctrl_stop == main_stop == 515
-        and main_c == main_stop + 3
-        and blocked == main_c - 6
-    ):
-        raise StoreAckStarvedError(
-            f"Store C acknowledgement waited until read hits stopped "
-            f"(c_ack=rel+{main_c}, hits_stop=rel+{main_stop}, blocked={blocked} cycles)"
-        )
-    assert main_c <= 16, f"Store C acknowledgement took {main_c - 2} cycles"
+    assert main_probe < main_b < main_c <= 16, (
+        f"responses under continuous read offers: {main_probe=}, {main_b=}, {main_c=}"
+    )
