@@ -717,7 +717,12 @@ bits in one cycle. `walk_request_select` picks the requester from
 registered state: the data side while its S1 holds an op without a walk, the
 instruction side otherwise. An instruction request that the data side turned
 away, in a cycle where the port was ready and the data op did not ask, goes
-first in the next cycle.
+first in the next cycle. `test_data_walk_train` checks 2,048 consecutive
+accepted D walks followed by one idle-select handoff across stalls; in `cpu_ooo`,
+the single-outstanding page-table walker lowers `i_ready` after each miss,
+`dmmu` asserts `o_walk_hold` only once per `S1` miss until accepted (`s1_walk_asked_q`),
+and finite ROB/LSQ capacity bounds concurrent data ops while an `S1` hit or fault
+drops `i_d_valid` and transfers priority to `I` on the next ready cycle.
 The misaligned-access engine, which runs at the ROB head with the data MMU
 empty, takes the port while it asks. The walker
 never writes PTEs (Svade): a leaf with A=0, or a store to a leaf with D=0,
