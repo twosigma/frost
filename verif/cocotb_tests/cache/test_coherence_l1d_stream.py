@@ -4711,10 +4711,6 @@ async def twin_promotion_with_pending_set_miss(dut: Any) -> None:
         assert t.promote and x.way == 1 and not w.puts
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="Re-entering low endpoints repeatedly take the slot freed by each WA.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
 async def borrowed_head_recurrent_wb_gaps(dut: Any) -> None:
     """Replenish lower load endpoints through eight periodic WA opportunities."""
@@ -4829,9 +4825,8 @@ async def borrowed_head_recurrent_wb_gaps(dut: Any) -> None:
         w.completions[borrowed] - reply,
     )
     await b.readback(head, borrowed)
-    if delay > 512:
-        during = [t for t in w.turns[first_turn:] if t.cycle <= reply + 512]
-        assert len(during) == 8 and len(reentered) == 8
-        assert all(t.ep in (1, 2) and t.head == 8 and t.free for t in during)
-        assert all(t.store_turn and t.offered & 8 for t in during[1:])
-        raise GrantPolicyError(f"Borrowed store installed {delay} cycles after R")
+    load_turn, store_turn = w.turns[first_turn : first_turn + 2]
+    assert load_turn.ep == 1 and store_turn.ep == 3
+    assert store_turn.store_turn and store_turn.head == 8 and store_turn.free
+    assert 64 < store_turn.cycle - reply < 128
+    assert delay <= 512
