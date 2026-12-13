@@ -345,8 +345,10 @@ that rule through programming writes, bank swaps and overlay boundaries.
 
 `coherence_dma_ingress` and `coherence_dma_ingress_8` issue all four or eight credits before G and check reordered
 G/C/U, full identities, streaming hints and reset at response presentation.
-They hold a stalled D through fatal stop and check that the next queued
-request stays off D. `frost_cluster_memory` checks that the ingress and
+They check stop before the first stalled edge, hold a stalled D through
+stop and keep its queued successor off D. When two write releases compete
+with a read during stop, the tests check the order, data and error bit of
+all three responses. `frost_cluster_memory` checks that the ingress and
 home accept the same selected read or write on the first stop edge. It
 also checks for exactly one response when stop follows a read grant or
 coincides with a write release, then verifies ID reuse after reset. The
