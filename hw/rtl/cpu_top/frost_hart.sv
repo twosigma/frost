@@ -934,7 +934,9 @@ module frost_hart #(
       else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
 `ifndef SYNTHESIS
-        p_no_cached_read : assert (!data_memory_cached_read_enable);
+        if (check_reset_seen_q) begin
+          p_no_cached_read : assert (!data_memory_cached_read_enable);
+        end
 `endif
       end
     end

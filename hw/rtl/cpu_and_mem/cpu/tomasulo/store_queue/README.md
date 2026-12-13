@@ -12,8 +12,9 @@ Normal read-cache region to commit before draining as narrow write-through
 transactions. SC and debug-page stores remain precise. The SQ also answers
 the load queue's store-to-load forwarding checks.
 
-A cached or buffered Normal entry is allocated, receives its address/data,
-commits, writes memory and frees. A precise entry waits at the ROB head, writes memory, then sends
+After allocation, a cached or buffered write-through entry receives its
+address and data, commits, writes memory and frees. A precise entry waits
+at the ROB head, writes memory, then sends
 a successful or faulting completion to the ROB; it never launches speculatively.
 
 ## Store-to-load forwarding
@@ -190,8 +191,9 @@ cycle after launch with up to two writes in flight. In `cpu_top`, every
 Normal/Device store keeps its SQ entry until B. A precise store's
 SLVERR/DECERR becomes cause 7, whose trap value, the store's virtual
 address, the wrapper supplies; successful SC completion is likewise delayed
-until B. A failed buffered Normal store retains ownership and raises the
-tile's fatal indication. Completions carry no tag,
+until B. If a retired write-through store fails, the adapter retains
+ownership and raises the tile's fatal indication. This includes stores
+through Svpbmt NC and IO mappings of low BRAM. Completions carry no tag,
 so the memory side must return them in launch order: each one frees the
 oldest in-flight write. Up to two plain cached writes may be in flight.
 Each acknowledgement arrives in order on the cycle after the buffer takes
@@ -296,8 +298,8 @@ DMA access.
 
 ## Commit and flush
 
-Cached and buffered Normal stores commit through two ports, one per ROB
-commit slot. Precise uncached stores report completion before retirement
+Cached and buffered write-through stores commit through two ports, one per
+ROB commit slot. Precise uncached stores report completion before retirement
 and free their SQ owner after B. Commit slot 2 can carry a plain store,
 `cbo.zero` or Zicbom operation. SCs and AMOs retire alone. The committed-empty
 base status is a register, with copies for its distant consumers (the ROB,

@@ -142,7 +142,7 @@ Attribute encodings follow the [Arm AXI specification](https://developer.arm.com
 
 ## Completion, faults and ordering
 
-External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Scalar Svpbmt IO loads have the same protection over low BRAM and the DDR alias. NC memory loads can replay on return from an interrupt or debug halt. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. The optional policy allows ordinary Normal stores to retire into the store queue before B; the queue retains their ownership until the response.
+External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Scalar Svpbmt IO loads have the same protection over low BRAM and the DDR alias. NC memory loads can replay on return from an interrupt or debug halt. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. With write-through enabled, plain scalar stores to eligible low BRAM can retire before B, including through Svpbmt NC and IO mappings. The store queue retains ownership until the response.
 
 Misaligned loads, stores and atomics trap in the CPU before issuing an AXI
 request, including before firmware installs `mtvec`. The standalone interface
@@ -195,7 +195,7 @@ Data and predecode are stored in one bank per word position within a line. The t
 
 Use this option only for memory private to the CPU or externally coordinated with it. The FROST coherent ingress covers the separate writeback region, not these Normal read caches. External data writes require CPU reset before cached data is reused; executable-memory changes require FENCE.I or reset before execution. FROST's programming flow holds the CPU in reset while replacing BRAM contents.
 
-This policy creates no dirty BRAM cache lines. FENCE waits for buffered Normal stores' B responses. FROST's BRAM slave responds only after the RAM write, so a successful fence leaves those BRAM bytes updated. An external AXI fabric may acknowledge write-through traffic at an intermediate buffer; it must preserve ordering with subsequent accesses and drain those buffers before resetting or powering down that fabric. B completion alone does not prove final-memory visibility in such a fabric. Reset can still discard unissued store-buffer entries; software must drain writes whose persistence it requires before requesting CPU reset. Already presented AXI writes drain across CPU-only reset as specified above.
+This policy creates no dirty BRAM cache lines. FENCE waits for the B response of each earlier write-through store. FROST's BRAM slave responds only after the RAM write, so a successful fence leaves those BRAM bytes updated. An external AXI fabric may acknowledge write-through traffic at an intermediate buffer; it must preserve ordering with subsequent accesses and drain those buffers before resetting or powering down that fabric. B completion alone does not prove final-memory visibility in such a fabric. Reset can still discard unissued store-buffer entries; software must drain writes whose persistence it requires before requesting CPU reset. Already presented AXI writes drain across CPU-only reset as specified above.
 
 ## Static address map and PMA configuration
 
@@ -314,12 +314,14 @@ cache, probe and completion service running.
 
 `ENABLE_CACHED_TIER=1` is the default. FROST's BRAM-only simulation profile
 sets `ENABLE_CACHED_TIER=0`, which builds no L1 or L2 cache and no coherent
-agents. The load queue rejects scalar DDR reads before store forwarding,
-an L0 hit or a memory request. The load takes an access fault with its
-original address in `xtval`. A vector load to DDR takes the same fault
-when the platform returns DECERR on the uncached port.
+agents. The load queue rejects scalar DDR loads, LR and AMOs before
+store forwarding, an L0 hit or a memory request. Loads and LR take a load
+access fault (cause 5). AMOs take a store/AMO access fault (cause 7).
+Vector DDR loads and stores take cause 5 and 7 respectively when the
+platform returns DECERR on the uncached port. Each fault reports the
+original address in `xtval`.
 
-Cached writes still discard their data. Cached instruction fetch and
+Plain scalar DDR stores still discard their data. Cached instruction fetch and
 page-table walks have no provider. Keep code and data in BRAM and use
 Bare addressing in this profile. External integrations should keep the
 cached tier enabled even if their boot code resides in uncached memory.

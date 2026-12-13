@@ -311,7 +311,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "platform_no_cached_tier": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_platform_memory_regions",
         hdl_toplevel_module="platform_top",
-        description="Scalar and vector DDR loads without the cached tier",
+        description="DDR load, LR, AMO and vector load faults without the cached tier",
         include_in_pytest=False,
         extra_env=(("COCOTB_TEST_FILTER", "ddr_without_cached_tier$"),),
         verilator_extra_args=(
@@ -319,6 +319,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMISALIGNED_HW=0",
             "-GUSE_BEHAVIORAL_DDR=0",
             "-GVECTOR=1",
+        ),
+    ),
+    "rvfi_no_cached_tier": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_memory_regions",
+        hdl_toplevel_module="frost_rvfi_platform",
+        description="RVFI vector DDR loads and stores fault without accessing low BRAM",
+        include_in_pytest=False,
+        extra_env=(("COCOTB_TEST_FILTER", "rvfi_vector_ddr_fault"),),
+        verilator_extra_args=(
+            "--assert",
+            "+define+FROST_RVFI_MEMORY",
+            "-GENABLE_CACHED_TIER=0",
+            "-GMISALIGNED_HW=0",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GVECTOR=1",
+            str(RVFI_DII_HARNESS.with_name("frost_rvfi_platform.sv")),
         ),
     ),
     **{

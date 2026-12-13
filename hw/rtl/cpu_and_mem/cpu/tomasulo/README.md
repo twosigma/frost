@@ -29,7 +29,7 @@ occupied. It resumes after 16 consecutive cycles without that overlap. Reset sta
 Dispatch allocates ROB, RS, and LQ/SQ entries before issue. Arithmetic results
 reach the CDB through per-unit adapters. Memory operations translate their
 addresses and go through the load and store queues. A non-faulting cached
-store, buffered Normal write-through store, or Zicbom operation (and any
+store, buffered write-through store, or Zicbom operation (and any
 uncached store when `MEM_RESPONSE_ERRORS=0`) marks its ROB entry done directly
 and never uses the CDB; loads, atomics, SC results, precise uncached-store
 completions, and store faults complete through the MEM slot. The diagram shows

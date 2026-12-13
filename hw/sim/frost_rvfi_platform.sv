@@ -24,7 +24,7 @@
 // Simulation-only RVFI platform. FROST_RVFI_DII injects instructions by
 // retirement position through the fixed-latency test interface and disables
 // prediction and cached instruction fetch. FROST_RVFI_MEMORY instead runs real
-// instruction memory with prediction and the cached provider enabled.
+// instruction memory with prediction and, when enabled, the cached provider.
 // DII device accesses use shadow RAM. Real-memory runs use the local MMIO
 // response captured when the CPU accepts a device read. NIC and DMA engine
 // AXI4-Lite ports are idle. Production builds use platform_top;
@@ -769,11 +769,12 @@ module frost_rvfi_platform #(
   logic [UncDataBytes*8-1:0] unc_alias_rdata;
   logic [riscv_pkg::MemDataBits-1:0] rvfi_dii_device_read_data;
   assign mmio_load_size = uncached_read_size;
-  typedef enum logic [1:0] {
-    UncIdle     = 2'd0,
-    UncBramResp = 2'd1,
-    UncDevResp  = 2'd2,
-    UncAlias    = 2'd3
+  typedef enum logic [2:0] {
+    UncIdle,
+    UncBramResp,
+    UncDevResp,
+    UncAlias,
+    UncDecErr
   } unc_state_e;
   unc_state_e unc_state_q;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_addr_q;
@@ -786,7 +787,9 @@ module frost_rvfi_platform #(
       riscv_pkg::XLEN'(unc_req_addr)
   );
   wire unc_is_dev = !unc_is_alias && riscv_pkg::pma_device_quadrant(riscv_pkg::XLEN'(unc_req_addr));
-  wire unc_is_bram = !unc_is_alias && !unc_is_dev;
+  // Decode the full address before the BRAM port truncates it to a row.
+  // With the cached tier disabled, vector DDR beats arrive here too.
+  wire unc_is_bram = !unc_is_alias && !unc_is_dev && 64'(unc_req_addr) < 64'(MEM_SIZE_BYTES);
   assign unc_req_ready = !cpu_cache_rst && (unc_state_q == UncIdle);
   wire unc_req_fire = unc_req_valid && unc_req_ready;
   wire unc_alias_start = unc_req_fire && unc_is_alias;
@@ -2292,11 +2295,11 @@ module frost_rvfi_platform #(
               if (!unc_req_write) unc_dev_rdata_q <= mmio_read_data_reg;
 `endif
             end else begin
-              unc_state_q <= UncBramResp;
+              unc_state_q <= unc_is_bram ? UncBramResp : UncDecErr;
             end
           end
         end
-        UncBramResp, UncDevResp: begin
+        UncBramResp, UncDevResp, UncDecErr: begin
           unc_state_q <= UncIdle;
         end
         UncAlias: begin
@@ -2319,6 +2322,10 @@ module frost_rvfi_platform #(
         UncDevResp: begin
           unc_resp_valid = 1'b1;
           unc_resp_rdata = {4{unc_dev_rdata_q}};
+        end
+        UncDecErr: begin
+          unc_resp_valid  = 1'b1;
+          unc_resp_status = 2'b11;
         end
         UncAlias: begin
           unc_resp_valid  = unc_alias_done;
@@ -3441,7 +3448,9 @@ module frost_rvfi_platform #(
       else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
 `ifndef SYNTHESIS
-        p_no_cached_read : assert (!data_memory_cached_read_enable);
+        if (reset_seen_q) begin
+          p_no_cached_read : assert (!data_memory_cached_read_enable);
+        end
 `endif
       end
     end
