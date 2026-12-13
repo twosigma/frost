@@ -427,7 +427,10 @@ With `MEM_RESPONSE_ERRORS=1`, a reservation match authorizes the SQ write.
 The SC waits for the AXI B response before reporting success or an access
 fault. When Normal caching permits an L0 update, the wrapper saves the
 physical write address at launch. The first cycle of a faulting SQ completion
-invalidates that dword on L0 port 2. An OKAY response leaves the update in
+passes that address to the LQ and clears the pending flag. The LQ registers
+the request and applies it once on L0 port 2 the next cycle, even if the
+completion waits for the adapter. The trap flush discards younger loads
+that saw the update before the clear. An OKAY response leaves the update in
 place. A reservation mismatch reports failure without issuing a write. At
 commit, `sc_discard` makes the SQ drop that entry.
 

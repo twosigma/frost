@@ -31,7 +31,7 @@ chparam -set VLEN 128 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu -flatten
-decode: select -assert-count 12 t:$check r:FLAVOR=assert %i
+decode: select -assert-count 13 t:$check r:FLAVOR=assert %i
 decode: select -assert-count 5 t:$check r:FLAVOR=cover %i
 overlap: select -assert-count 26 t:$check r:FLAVOR=assert %i
 overlap: select -assert-count 16 t:$check r:FLAVOR=cover %i

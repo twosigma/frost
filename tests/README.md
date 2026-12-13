@@ -806,7 +806,9 @@ shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 `load_queue_writethrough` also checks independent LD capture, matching and
 unknown store addresses, buffer or translation veto, and ordinary probe
-timing for words and split loads.
+timing for words and split loads. A rejected Normal SC exercises a younger
+hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
+DMA invalidation, and reservation preservation until the trap.
 
 `store_wbuf` checks merging, byte ordering and load forwarding while two
 drains can await delayed completions. Its two merge-rate benchmarks keep
@@ -1155,13 +1157,14 @@ The following traces show cycles counted from the start of each reset.
 The bench checks the events and data independently of the cycle numbers.
 For an accepted Normal SC, the readback must use the entry allocated by
 SC.D or updated by SC.W. At `0x30000` the only AXI reads are LR.D at cycle
-50 or the priming LD and LR.W at cycles 45 and 80. A rejected write
-invalidates that dword before the fault handler can read it.
+50 or the priming LD and LR.W at cycles 45 and 80. A rejected write must
+produce one port 2 clear one cycle after the SQ fault pulse. The test
+checks that the trap follows the clear and the handler misses L0.
 
 | Instruction and failing response | Observed trace | Expected result |
 | --- | --- | --- |
-| Normal SC.D at `0x30000` | B at 127, cause 7 at 133, no handler L0 hit, final read request at 165 | Read unchanged RAM value `0x1122334400000055` |
-| SC.W on the primed dword | B at 155, cause 7 at 161, no handler L0 hit, final read request at 195 | Read the same unchanged dword |
+| Normal SC.D at `0x30000` | B at 127, SQ fault at 130, L0 clear at 131, cause 7 at 133, no handler L0 hit, final read request at 165 | Read unchanged RAM value `0x1122334400000055` |
+| SC.W on the primed dword | B at 155, SQ fault at 158, L0 clear at 159, cause 7 at 161, no handler L0 hit, final read request at 195 | Read the same unchanged dword |
 | `vlseg2e32ff.v` at `0x80000038`, segment 1, field 0 | First two sector replies at 152 and 179, R at 219, retire at 232 | Retire with `vl=1`, both fields of segment 1 unchanged |
 | Same load, segment 0, field 0 | R at 129, trap at 143 | Cause 5 at `0x80000038` with `vstart=0` |
 | `vlseg2e32ff.v` at `0x80000034`, segment 1, field 1 | Field 0 reply at 211, R at 244, retire at 257 | Retire with `vl=1`, keeping field 0 of segment 1 |

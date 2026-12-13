@@ -1708,8 +1708,8 @@ module store_queue #(
     end
 
     o_mem_write_addr <= mem_write_addr_next;
-    // Normal SC also updates L0 at launch. On a precise error the wrapper
-    // sends the saved physical address to L0's second invalidate port.
+    // Normal SC also updates L0 at launch. A precise error arms the LQ to
+    // invalidate the saved physical dword one cycle after first completion.
     o_cache_store_writethrough <= mem_write_writethrough_next;
     o_mem_write_data <= mem_write_data_next;
     o_mem_write_byte_en <= mem_write_byte_en_next;

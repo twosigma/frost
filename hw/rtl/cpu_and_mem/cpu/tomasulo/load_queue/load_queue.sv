@@ -289,7 +289,7 @@ module load_queue #(
     input logic [63:0] i_cache_store_data = '0,
     input logic [7:0] i_cache_store_strb = '0,
     input logic i_l0_hit_allowed = 1'b0,
-    // A precise Normal SC failed after updating L0 at launch.
+    // First cycle of a rejected Normal SC completion. Invalidate on the next cycle.
     input logic i_sc_fault_valid = 1'b0,
     input logic [riscv_pkg::XLEN-1:0] i_sc_fault_addr = '0,
     // Vector low-BRAM store invalidation (VECTOR=1): shares L0 port 2 and
@@ -1147,21 +1147,30 @@ module load_queue #(
   end
   assign coh_reservation_inval = i_coh_inval_valid && reservation_valid &&
       (i_coh_inval_addr[XLEN-1:CohLineLsb] == reservation_addr[XLEN-1:CohLineLsb]);
-  // Port 2 serves one ROB-head instruction at a time. A rejected SC clears
-  // the dword even though L0 survives the trap flush. Its launch already
-  // snooped the reservation, so only AMO and vector writes need a snoop here.
+  // Capture the fault and hashed index together, ahead of the port 2 tag read.
+  // The SC still owns the ROB head. A flush must not cancel this clear since
+  // L0 survives the redirect. Only reset also clears every valid bit.
   wire vec_inval = VECTOR && i_vec_inval_valid;
-  wire sc_inval = CACHE_NORMAL_MEMORY && MEM_RESPONSE_ERRORS && i_sc_fault_valid;
-  wire l0_inval2_valid = amo_cache_inv || vec_inval || sc_inval;
-  wire [XLEN-1:0] l0_inval2_addr = sc_inval ? i_sc_fault_addr :
-      vec_inval ? i_vec_inval_addr : amo_write_addr_q;
-  wire [2:0] l0_inval2_index_lo = sc_inval ?
-      l0_index_lo(i_sc_fault_addr[5:3], i_sc_fault_addr[(3+L0IndexWidth)+:3]) :
+  wire sc_fault = CACHE_NORMAL_MEMORY && MEM_RESPONSE_ERRORS && i_sc_fault_valid;
+  logic sc_inval_q;
+  logic [XLEN-1:0] sc_inval_addr_q;
+  logic [2:0] sc_l0_lo_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) sc_inval_q <= 1'b0;
+    else sc_inval_q <= sc_fault;
+    sc_inval_addr_q <= i_sc_fault_addr;
+    sc_l0_lo_q <= l0_index_lo(i_sc_fault_addr[5:3], i_sc_fault_addr[(3+L0IndexWidth)+:3]);
+  end
+  wire [XLEN-1:0] amo_vec_addr = vec_inval ? i_vec_inval_addr : amo_write_addr_q;
+  wire l0_inval2_valid = amo_cache_inv || vec_inval || sc_inval_q;
+  wire [XLEN-1:0] l0_inval2_addr = sc_inval_q ? sc_inval_addr_q : amo_vec_addr;
+  wire [2:0] l0_inval2_index_lo = sc_inval_q ? sc_l0_lo_q :
       vec_inval ? l0_index_lo(i_vec_inval_addr[5:3], i_vec_inval_addr[(3+L0IndexWidth)+:3]) :
       amo_l0_lo_q;
+  // SC already snooped at launch. Its rollback never supplies a snoop address.
   logic amo_reservation_inval;
   assign amo_reservation_inval = (amo_cache_inv || vec_inval) && reservation_valid &&
-      ((l0_inval2_addr[XLEN-1:5] == reservation_addr[XLEN-1:5]));
+      amo_vec_addr[XLEN-1:5] == reservation_addr[XLEN-1:5];
   logic reservation_clear;
   assign reservation_clear = i_sc_clear_reservation || i_reservation_snoop_invalidate ||
       coh_reservation_inval || amo_reservation_inval ||
@@ -3187,7 +3196,7 @@ module load_queue #(
       .i_invalidate2_addr(l0_inval2_addr),
 
       // SQ writes suppress same-cycle hits. Port 2 clears on the edge.
-      // Any younger speculative load behind a faulting SC is squashed.
+      // The trap squashes younger hits up to and including the delayed SC clear.
       .i_lookup_invalidate_valid(i_cache_invalidate_valid),
       .i_lookup_invalidate_addr (i_cache_invalidate_addr),
       .i_lookup_invalidate_block(i_cache_invalidate_block),
@@ -3212,15 +3221,19 @@ module load_queue #(
       .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
 
-  // Head serialization and the drained SQ keep the invalidations exclusive.
+  // The SC owns the head through both edges. Fills and DMA have independent
+  // ports and may coincide. Port 2 kills a matching fill and DMA only clears.
 `ifndef SYNTHESIS
 `ifndef FORMAL
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !(i_cache_invalidate_valid && amo_cache_inv))
   else $error("BUG: SQ and AMO cache invalidation fired simultaneously");
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
-      !(sc_inval && (amo_cache_inv || vec_inval || i_cache_invalidate_valid)))
+      !((sc_fault || sc_inval_q) && (amo_cache_inv || vec_inval || i_cache_invalidate_valid)))
   else $error("BUG: rejected SC collided with another L0 invalidation");
+  assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
+      sc_inval_q |-> !sc_fault)
+  else $error("BUG: repeated rejected SC completion");
 `endif
 `endif
 
@@ -4448,9 +4461,11 @@ module load_queue #(
       .i_key(i_addr_update.address[8:3]),
       .o_clear(sq_exclude_clear)
   );
-  wire update_clear = sq_exclude_clear && !i_addr_update.is_mmio &&
-      i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE && i_addr_update.address[2:0] == '0 &&
-      coherent_update_class[3];
+  // Keep alignment, the beat miss and the fault check off the late PMA path.
+  (* keep = "true" *) wire update_prechecked;
+  assign update_prechecked = sq_exclude_clear && i_addr_update.address[2:0] == '0 &&
+      i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
+  wire update_clear = update_prechecked && !i_addr_update.is_mmio && coherent_update_class[3];
 
   // A negative stays true for the life of this load. No later dispatch
   // creates an older store. Save the result if the address waits in the
@@ -4469,8 +4484,10 @@ module load_queue #(
   // the late winner nor the live committed-drain decision feeds this test.
   wire [DEPTH-1:0] stored_waiting = lq_valid & lq_addr_valid & ~lq_issued & ~lq_data_valid &
       ~sq_check_in_flight_mask;
-  wire sq_exclude_hit = CACHE_NORMAL_MEMORY && i_sq_exclude_enable &&
-      !(|(stored_waiting & ~stored_clear_q)) && (!i_addr_update.valid || update_clear);
+  (* keep = "true" *) wire stored_candidates_clear;
+  assign stored_candidates_clear = CACHE_NORMAL_MEMORY && i_sq_exclude_enable &&
+      !(|(stored_waiting & ~stored_clear_q));
+  wire sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
   // Only initialize the two existing staged bits. In particular the late
   // take still selects prepared data and the empty-SQ indication elsewhere
   // retains its original meaning (including the write buffer).
@@ -7143,6 +7160,23 @@ module load_queue #(
   always @(posedge i_clk) begin
     if (f_past_valid && i_rst_n && $past(i_rst_n)) begin
 
+      // Leave competing requests free. Even on a flush the registered clear
+      // owns port 2, and the reservation snoop follows only a live AMO/vector.
+      if (MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY) begin
+        p_sc_fault_delay : assert (sc_inval_q == $past(i_sc_fault_valid));
+        if ($past(i_sc_fault_valid)) begin
+          p_sc_fault_port : assert (l0_inval2_valid && l0_inval2_addr == $past(i_sc_fault_addr) &&
+              l0_inval2_index_lo == ($past(i_sc_fault_addr[5:3]) ^
+                                     $past(i_sc_fault_addr[(3+L0IndexWidth)+:3])));
+        end
+        p_sc_reservation_source : assert (amo_reservation_inval == (reservation_valid &&
+            (vec_inval ? i_vec_inval_addr[XLEN-1:5] == reservation_addr[XLEN-1:5] :
+             amo_cache_inv && amo_write_addr_q[XLEN-1:5] == reservation_addr[XLEN-1:5])));
+        if ($past(sc_inval_q) && sq_check_entry_valid &&
+            sq_check_addr_q[XLEN-1:3] == $past(sc_inval_addr_q[XLEN-1:3]))
+          p_sc_fault_misses : assert (!cache_lookup_hit);
+      end
+
       // A cached launch reserves its slot and captures its snapshot together.
       // Only its response normally releases the slot.
       if ($past(mem_read_en && launching_is_cached)) begin
@@ -7428,6 +7462,9 @@ module load_queue #(
       cover ((f_normal_amo_done_q || f_normal_amo_cdb_seen_q) && mem_read_en &&
              (sq_check_rob_tag_q != f_normal_amo_tag_q));
       if (MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY && !CACHE_UNCACHED_DATA) begin
+        cover_sc_fault_with_fill_and_dma :
+        cover (sc_inval_q && cache_fill_write && i_coh_inval_valid &&
+               sc_inval_addr_q[XLEN-1:3] == cache_fill_addr[XLEN-1:3]);
         cover_core_config_bus_err_and_normal_l0 :
         cover ((accept_mem_response && mem_response_error) ||
                (cache_fill_valid && !issued_is_cached));

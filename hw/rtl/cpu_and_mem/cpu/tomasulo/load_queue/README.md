@@ -298,7 +298,9 @@ A known store address cannot change, and later stores are younger, so
 a waiting load can retain a proven miss with its address.
 
 The arriving address and every possible stored winner must all pass.
-This permits the exclusion test to run in parallel with issue selection.
+The stored candidates and the arriving load's alignment, beat miss and
+fault status are checked in parallel with its PMA and MMIO classification.
+This lets the exclusion test run in parallel with issue selection.
 It only initializes `sq_check_no_older_store_q` and `sq_check_phase2`
 on the usual capture or replacement edge. A veto uses the original
 probe, forwarding and retry timing. Both shortcuts honor the coherence,
@@ -605,7 +607,7 @@ replace newer L0 store data. Head-serialized operations share port 2.
 | Source | Granule | When |
 |--------|---------|------|
 | Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
-| Rejected Normal SC | Dword | On `i_sc_fault_valid`, port 2 clears the dword at the saved physical address before the trap redirects execution. |
+| Rejected Normal SC | Dword | `i_sc_fault_valid` captures a clear for the saved physical dword. Port 2 applies it one cycle later, before trap redirect. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
 | AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |
@@ -616,9 +618,20 @@ PMA from the SQ on direct writes and from the buffer on drains.
 SC.W merges into a matching dword and SC.D can allocate one before B.
 An OKAY response leaves those bytes in place. SC entries never forward,
 so the SQ holds overlapping loads until the SC completes. On a precise
-write error, the wrapper sends the SC address to port 2. The trap squashes
-any younger load that read the rejected bytes
-between the SQ completion and the invalidation.
+write error, the wrapper pulses `i_sc_fault_valid` on the first cycle of the
+SQ result. The LQ registers the pulse, physical address and low hash bits.
+Port 2 clears the dword on the next edge, even across a pipeline flush.
+The MEM result still has to reach the ROB before the fault can redirect
+fetch. The SC stays at the head and no younger instruction can retire.
+The trap squashes any younger load that read the rejected bytes between
+SQ completion and the clear, including a hit on the clear edge itself.
+
+Older stores drained before launch. The faulting head excludes a new SQ
+write, AMO write or vector store on both cycles. A matching read fill
+loses to the clear. A different tag replacing the entry cannot expose the
+SC data, and the independent DMA port can only clear more valid bits.
+SC launch already snooped the reservation. The registered clear leaves the
+live AMO and vector reservation compare independent of the SC address.
 A standalone LQ with `STORE_STRB_PMA_CHECKED=0` checks the invalidate address
 itself. A full-dword store can allocate a new entry. A partial miss leaves
 the entry invalid to avoid allocating unknown bytes. Store updates take the RAM port ahead of a simultaneous read

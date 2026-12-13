@@ -189,8 +189,10 @@ an ordinary Normal store that has already retired; this distinguishes its
 late fatal AXI error from a precise SC/AMO failure. On direct writes the SQ
 registers the write-through PMA with the address. Normal SC uses the same
 L0 byte strobes as an ordinary store. With `PRECISE_UNCACHED=1` it launches
-alone at the ROB head. The wrapper saves its physical address until the SQ
-reports completion and invalidates that L0 dword if the response failed.
+alone at the ROB head. The wrapper saves its physical address at launch.
+The first cycle of a precise error result arms a one-cycle delayed L0
+invalidation in the load queue. Holding the result for the MEM adapter
+does not repeat the clear. The SC still blocks younger retirement.
 Cached writes absorbed by the buffer update or invalidate L0 at the buffer's
 drain launch.
 
@@ -257,8 +259,9 @@ no eligible stores preserves the selection. The direct path avoids waiting
 for the last sector to close before a fence or a vector memory operation.
 It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
 buffer sees neither a request nor a response and passes the SQ payload
-through its idle drain mux. Only buffered intervals use the following
-absorption and drain rules.
+through its idle drain mux. The wrapper enables the write port for a
+registered drain or an SQ write that goes direct or cannot be absorbed.
+Only buffered intervals use the following absorption and drain rules.
 
 - **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
   `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D

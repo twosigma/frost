@@ -1841,9 +1841,9 @@ module tomasulo_wrapper #(
   logic uncached_store_result_ready;
   // A Normal SC installs its bytes at launch like any write-through store.
   // It launches alone at the ROB head, with older stores drained. Keep its
-  // physical address until the SQ reports the precise response. On error,
-  // clear the dword on L0 port 2 before the fault reaches the ROB. A held
-  // completion needs only one invalidation.
+  // physical address until the SQ reports the precise response. Only the
+  // first error cycle arms the LQ's registered port 2 clear. Even if the
+  // adapter accepts immediately, the ROB has yet to redirect the trap.
   logic normal_sc_pending_q;
   logic [riscv_pkg::XLEN-1:0] normal_sc_addr_q;
   wire normal_sc_launch = CACHE_NORMAL_MEMORY && MEM_RESPONSE_ERRORS &&
@@ -5488,7 +5488,7 @@ module tomasulo_wrapper #(
     localparam int unsigned BeatW = $clog2(Beats + 1);
     logic [BeatW-1:0] beats_q;
     logic vector_q, direct_q;
-    logic buffer_write, buffer_ready, buffer_done, buffer_error, buffer_next_same;
+    logic unused_wbuf_en, buffer_ready, buffer_done, buffer_error, buffer_next_same;
     logic wbuf_empty;
     wire gather_store = sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;
     wire fence = commit_bus_q_valid && commit_bus_q.is_fence;
@@ -5513,7 +5513,9 @@ module tomasulo_wrapper #(
     // With no drain the buffer already passes through the SQ payload. Route
     // valid, credit, lookahead and completion as a unit, including errors.
     // No absorbed acknowledgement or buffer forward is possible in direct mode.
-    assign o_sq_mem_write_en = buffer_write || (direct_q && sq_wr_en);
+    // The buffer passes every non-gather write. Select the registered drain
+    // or SQ pulse here so returning credit need not traverse the absorb logic.
+    assign o_sq_mem_write_en = wbuf_drain_write || (sq_wr_en && (direct_q || !gather_store));
     assign o_coherent_next_same = direct_q ? sq_wr_next_same : buffer_next_same;
     assign sq_wr_done = direct_q ? i_sq_mem_write_done : buffer_done;
     assign sq_wr_error = direct_q ? i_sq_mem_write_error : buffer_error;
@@ -5521,8 +5523,11 @@ module tomasulo_wrapper #(
 
 `ifndef SYNTHESIS
     always_ff @(posedge i_clk) begin
+      if (i_rst_n)
+        p_write_route : assert (o_sq_mem_write_en == (unused_wbuf_en || (direct_q && sq_wr_en)));
       if (i_rst_n && direct_q) begin
-        p_bypass_idle : assert (wbuf_empty && !buffer_write && !buffer_done && !wbuf_forward.match);
+        p_bypass_idle :
+        assert (wbuf_empty && !unused_wbuf_en && !buffer_done && !wbuf_forward.match);
         p_bypass_ack : assert (o_sq_mem_write_en == sq_wr_en && sq_wr_done == i_sq_mem_write_done);
         if (sq_wr_en)
           p_direct_payload :
@@ -5561,7 +5566,7 @@ module tomasulo_wrapper #(
         .o_sq_store_pending   (sq_store_pending),
         .i_l1d_store_ready    (i_coherent_store_ready),
         .i_l1d_store_pending  (i_coherent_store_pending),
-        .o_write_en           (buffer_write),
+        .o_write_en           (unused_wbuf_en),
         .o_write_addr         (o_sq_mem_write_addr),
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),

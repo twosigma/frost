@@ -29,7 +29,7 @@ from .lq_model import MEM_SIZE_DOUBLE, MEM_SIZE_WORD
 
 @cocotb.test()
 async def rejected_sc_invalidates_only_its_dword(dut: Any) -> None:
-    """Invalidate a hashed dword on port 2 and keep its neighbor hot."""
+    """Keep the saved address and hashed index across a flush and a bus change."""
     interface, model = await setup(dut)
     for addr, data in ((0x5010, 0x1234), (0x5018, 0x5678)):
         interface.drive_cache_invalidate(addr)
@@ -41,8 +41,18 @@ async def rejected_sc_invalidates_only_its_dword(dut: Any) -> None:
     await interface.step()
     dut.i_sc_fault_addr.value = 0x5018
     dut.i_sc_fault_valid.value = 1
+    await Timer(1, unit="ns")
+    assert not int(dut.l0_inval2_valid.value)
     await interface.step()
     dut.i_sc_fault_valid.value = 0
+    dut.i_sc_fault_addr.value = 0x5010
+    interface.drive_flush_all()
+    await Timer(1, unit="ns")
+    assert int(dut.l0_inval2_valid.value)
+    assert int(dut.l0_inval2_addr.value) == 0x5018
+    await interface.step()
+    interface.clear_flush_all()
+    assert not int(dut.l0_inval2_valid.value)
 
     await alloc_and_addr(interface, model, 1, 0x5010, size=MEM_SIZE_WORD)
     interface.drive_sq_all_older_known(True)
@@ -56,6 +66,92 @@ async def rejected_sc_invalidates_only_its_dword(dut: Any) -> None:
     interface.clear_mem_response()
     result = await wait_for_fu_complete(interface, max_cycles=12)
     assert result.valid and result.tag == 2 and result.value == 0xABCD
+
+
+@cocotb.test()
+async def younger_hit_on_sc_clear_is_squashed(dut: Any) -> None:
+    """Read speculative bytes on the clear edge, then reuse the tag after redirect."""
+    interface, _ = await setup(dut)
+    addr = 0x5018
+    interface.drive_cache_invalidate(addr)
+    dut.i_cache_store_data.value = 0xDEAD
+    dut.i_cache_store_strb.value = 0xFF
+    await interface.step()
+    interface.clear_cache_invalidate()
+    dut.i_cache_store_strb.value = 0
+    interface.drive_alloc(1, size=MEM_SIZE_DOUBLE)
+    await interface.step()
+    interface.clear_alloc()
+    interface.drive_pre_issue(1)
+    await interface.step()
+    interface.clear_pre_issue()
+    interface.drive_sq_empty()
+    interface.drive_addr_update(1, addr)
+    dut.i_sc_fault_addr.value = addr
+    dut.i_sc_fault_valid.value = 1
+    await interface.step()
+    dut.i_sc_fault_valid.value = 0
+    interface.clear_addr_update()
+    await Timer(1, unit="ns")
+    assert int(dut.sc_inval_q.value) and int(dut.o_l0_hit.value)
+    assert int(dut.cache_lookup_data.value) == 0xDEAD
+    await interface.step()
+    interface.drive_flush_all()
+    await interface.step()
+    interface.clear_flush_all()
+    assert not interface.read_fu_complete().valid
+    await launch(interface, 1, addr)
+    interface.drive_mem_response(0xABCD)
+    await interface.step()
+    interface.clear_mem_response()
+    result = await wait_for_fu_complete(interface, max_cycles=12)
+    assert result.valid and result.tag == 1 and result.value == 0xABCD
+
+
+@cocotb.test()
+@cocotb.parametrize(dma_addr=[0x5018, 0x5060])
+async def sc_clear_beats_fill_with_dma(dut: Any, dma_addr: int) -> None:
+    """Port 2 must kill a same-dword fill even with the DMA port active."""
+    interface, _ = await setup(dut)
+    addr = 0x5018
+    await launch(interface, 1, addr)
+    dut.i_sc_fault_addr.value = addr
+    dut.i_sc_fault_valid.value = 1
+    await interface.step()
+    dut.i_sc_fault_valid.value = 0
+    dut.i_coh_inval_valid.value = 1
+    dut.i_coh_inval_addr.value = dma_addr
+    interface.drive_mem_response(0xDEAD)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_inval_q.value) and int(dut.o_l0_fill.value)
+    await interface.step()
+    interface.clear_mem_response()
+    dut.i_coh_inval_valid.value = 0
+    interface.drive_flush_all()
+    await interface.step()
+    interface.clear_flush_all()
+    await launch(interface, 2, addr)
+
+
+@cocotb.test()
+async def sc_clear_is_not_a_reservation_snoop(dut: Any) -> None:
+    """Isolate the port 2 clear from the SC launch and the trap's own clear."""
+    interface, _ = await setup(dut)
+    await launch(interface, 1, 0x5018, is_lr=True)
+    interface.drive_mem_response(0x1234)
+    await interface.step()
+    interface.clear_mem_response()
+    assert interface.read_reservation_valid()
+    dut.i_sc_fault_valid.value = 1
+    dut.i_sc_fault_addr.value = 0x5018
+    await interface.step()
+    dut.i_sc_fault_valid.value = 0
+    assert int(dut.sc_inval_q.value) and not int(dut.amo_reservation_inval.value)
+    await interface.step()
+    assert interface.read_reservation_valid()
+    interface.drive_flush_all()
+    await interface.step()
+    assert not interface.read_reservation_valid()
 
 
 @cocotb.test()
@@ -177,6 +273,7 @@ async def independent_ld_at_capture(dut: Any) -> None:
         ("buffer or translation", 2, 1, 0, MEM_SIZE_DOUBLE, 0x5000, False),
         ("word", 2, 1, 1, MEM_SIZE_WORD, 0x5000, False),
         ("split", 2, 1, 1, MEM_SIZE_DOUBLE, 0x5004, False),
+        ("outside Normal", 2, 1, 1, MEM_SIZE_DOUBLE, 0x80005000, False),
     ):
         await interface.reset_dut()
         dut.i_sq_exclude_enable.value = enable

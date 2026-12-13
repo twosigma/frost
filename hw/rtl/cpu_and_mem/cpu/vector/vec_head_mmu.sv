@@ -510,6 +510,13 @@ module vec_head_mmu #(
   logic [15:0] dec_span_last;
   assign dec_ordinary_span = dec_vm && (dec_mop == 2'b00) &&
       (dec_nf == 3'd0) && (dec_umop == 5'd0) && (vstart_q == 16'd0);
+  // Ordinary spans are unmasked, non-segmented and unit stride. Only the
+  // configuration, EMUL and group alignment can reject one. Keep indexed
+  // overlap and segment bounds out of the descriptor write enable.
+  wire dec_group_illegal = dec_vill || dec_vsew[2] || (dec_vlmul == 3'b100) ||
+      (dec_emul_log2 < -5'sd3) || (dec_emul_log2 > 5'sd3) ||
+      ((dec_vd_vs3 & dec_align_mask) != 5'd0);
+  wire dec_legal_span = dec_ordinary_span && !dec_group_illegal;
   // Match the bounded active mask even for an out-of-range CSR input.
   assign dec_span_last = ((vl_q < 16'(VLEN)) ? vl_q : 16'(VLEN)) - 16'd1;
   logic [VLEN-1:0] dec_active_mask;
@@ -530,7 +537,7 @@ module vec_head_mmu #(
   // endpoints on the operand edge. The page check still validates the range
   // and takes fresh credit before reserving the descriptor.
   assign capture_span = use_cached_decode || (preparing_q && !translate_q &&
-      dec_ordinary_span && !dec_illegal && i_sq_committed_empty && (i_vec_idle || i_span_admit));
+      dec_legal_span && i_sq_committed_empty && (i_vec_idle || i_span_admit));
 
   // Base and data register numbers are operands. The data group must be
   // aligned for the retained EMUL, and every other encoding bit must match.
@@ -549,7 +556,7 @@ module vec_head_mmu #(
   assign cached_desc = decode_desc_q[insn_q[5]];
   always_ff @(posedge i_clk) begin
     if (i_rst) decode_valid_q <= '0;
-    else if ((state_q == HM_DECODE) && dec_ordinary_span && !dec_illegal) begin
+    else if ((state_q == HM_DECODE) && dec_legal_span) begin
       decode_valid_q[insn_q[5]] <= 1'b1;
       decode_insn_q[insn_q[5]]  <= insn_q;
       decode_vtype_q[insn_q[5]] <= vtype_q;
@@ -607,7 +614,9 @@ module vec_head_mmu #(
     dec_idx_overlap_ok = (dec_weew_log2 == dec_vsew[1:0]) ||
         ((dec_vsew[1:0] < dec_weew_log2) && (dec_vd_vs3 == dec_umop)) ||
         ((dec_vsew[1:0] > dec_weew_log2) && (dec_emul_log2 >= 5'sd0) && (dec_i_hi == dec_d_hi));
+  end
 
+  always_comb begin
     if (dec_is_whole) begin
       dec_illegal = ((dec_vd_vs3 & {2'b00, dec_nf}) != 5'd0);
       dec_evl     = (({12'd0, dec_nf} + 16'd1) * 16'(VlenBytes)) >> dec_eew_log2;
@@ -627,10 +636,7 @@ module vec_head_mmu #(
                      (dec_seg ? dec_seg_idx_overlap : dec_idx_overlap));
       dec_evl = vl_q;
     end else begin
-      dec_illegal = dec_vill || dec_vsew[2] || (dec_vlmul == 3'b100) ||
-                    (dec_emul_log2 < -5'sd3) || (dec_emul_log2 > 5'sd3) ||
-                    ((dec_vd_vs3 & dec_align_mask) != 5'd0) ||
-                    (!dec_vm && (dec_vd_vs3 == 5'd0)) || dec_seg_bad;
+      dec_illegal = dec_group_illegal || (!dec_vm && (dec_vd_vs3 == 5'd0)) || dec_seg_bad;
       dec_evl = vl_q;
     end
 
@@ -4824,6 +4830,7 @@ module vec_head_mmu #(
       ));
       p_captured_width :
       assert (!(state_q == HM_DECODE && dec_ordinary_span) || span_eew_q == dec_eew_log2);
+      p_ordinary_legality : assert (dec_legal_span == (dec_ordinary_span && !dec_illegal));
       c_new_span_capture :
       cover (state_q == HM_DECODE && !use_cached_decode && capture_span &&
           vl_q != 0 && head_matches_q && !cancel_outputs && !prepare_cancel);

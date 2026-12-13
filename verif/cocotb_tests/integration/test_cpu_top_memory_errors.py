@@ -62,12 +62,23 @@ async def normal_sc(dut: Any, width: int, reject: bool) -> None:
     hits: list[tuple[int, int]] = []
     traps: list[int] = []
     replies: list[tuple[int, int]] = []
+    faults: list[int] = []
+    clears: list[int] = []
 
     def observe() -> None:
         if s.b and s.b[3] == NORMAL and int(dut.o_axi_bready.value):
             replies.append((s.cycle, s.b[2]))
         if int(cpu.trap_taken.value):
             traps.append(s.cycle)
+        if int(lq.i_sc_fault_valid.value):
+            faults.append(s.cycle)
+        if int(lq.sc_inval_q.value):
+            clears.append(s.cycle)
+            assert int(lq.l0_inval2_valid.value)
+            assert int(lq.l0_inval2_addr.value) == NORMAL
+            assert not int(lq.amo_cache_inv.value) and not int(lq.vec_inval.value)
+            assert not int(lq.i_cache_invalidate_valid.value)
+            assert not int(lq.amo_reservation_inval.value)
         # On rejection, ignore the fall-through LD squashed by the trap.
         # On success, exclude the priming LD and LR before the response.
         readback = traps if reject else replies
@@ -86,7 +97,7 @@ async def normal_sc(dut: Any, width: int, reject: bool) -> None:
     reads = [t for t, op, a, *_ in s.transactions if op == "read" and a == NORMAL]
     dut._log.info(
         f"SC.{'D' if width == 8 else 'W'} pc={pc:#x} addr={NORMAL:#x} "
-        f"AR={reads} B={replies} trap={traps} readback L0={hits} "
+        f"AR={reads} B={replies} fault={faults} clear={clears} trap={traps} readback L0={hits} "
         f"RAM={backing:#x} LD={observed:#x}"
     )
     assert [resp for _, resp in replies] == [SLVERR if reject else 0]
@@ -98,12 +109,15 @@ async def normal_sc(dut: Any, width: int, reject: bool) -> None:
         dut._log.info(
             f"mcause={values[MCAUSE]} mepc={values[MEPC]:#x} mtval={values[MTVAL]:#x}"
         )
-        assert len(traps) == 1 and replies[0][0] < traps[0]
+        assert len(faults) == len(traps) == 1
+        assert clears == [faults[0] + 1]
+        assert replies[0][0] < faults[0] < clears[0] < traps[0] < reads[-1]
         assert DONE not in values and MMIO + 0x38 not in values
         assert (values[MCAUSE], values[MEPC], values[MTVAL]) == (7, pc, NORMAL)
         assert backing == old
-        assert all(data == old for _, data in hits)
+        assert not hits
     else:
+        assert not faults and not clears
         assert not traps and values[MMIO + 0x38] == 0
         assert backing == updated
         # Only LR and, for SC.W, the priming LD may read AXI. The final

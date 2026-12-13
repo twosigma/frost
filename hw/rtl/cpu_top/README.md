@@ -235,8 +235,10 @@ through `0x18fff` bypass L0.
 A Normal SC that passes its reservation check updates L0 at write launch.
 SC.D can allocate a dword and SC.W merges its bytes into a matching entry.
 On OKAY, a subsequent load can hit that entry without another AXI read.
-On a write error, the core invalidates the dword before redirecting to the
-store access fault handler, so the handler cannot read the rejected bytes.
+On a write error, the first SQ result cycle arms an L0 invalidation for
+the next cycle. The dword clears before the store access fault redirects
+fetch. The SC blocks younger retirement until the trap squashes any
+speculative reads of the rejected bytes. The handler reads unchanged RAM.
 
 Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 
