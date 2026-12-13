@@ -6628,7 +6628,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
-        "buffered stores, fences, reset, precise atomic errors and split fetch faults",
+        "buffered stores, fences, reset, precise atomic errors, split fetch faults and "
+        "the fetch pause after compressed traps",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",

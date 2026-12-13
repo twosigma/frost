@@ -6496,3 +6496,146 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                 raise AssertionError(
                     f"split fetch timeout {low=:#x} {pending=} {armed=} {refill=}"
                 )
+
+    class _LateTrapHoldError(Exception):
+        """Younger parcels drain before the slot-2 trap reaches ID."""
+
+    async def _compressed_window(dut: Any, trap: int, *, second: bool) -> None:
+        """Check IF delivery and the committed stream through the two handler stores."""
+        s = System(dut)
+        window = s.boot + 32
+        first_pair = (1, trap) if second else (trap, 1)
+        epc = window + 2 * second
+        expected = (3, epc, epc) if trap == 0x9002 else (2, epc, 0)
+        s.program(
+            [
+                enc_lui(5, HANDLER >> 12),
+                csr(0, 5, 0x305),
+                enc_lui(6, 0x40000),
+                addi(1, 0, 17),
+                addi(2, 0, 23),
+                0x13,
+                0x13,
+                0x13,
+            ]
+        )
+        # Drain the boot stream first. Pad with C.NOP so the following window
+        # cannot set the slot-1 hold while the initial trap reaches ID.
+        s.read_delays[window] = 64
+        s.program(
+            [first_pair[0] | first_pair[1] << 16, 0x01050085] + [0x00010001] * 6, window
+        )
+        s.program([store(1, 6, 0x18, 3), store(2, 6, 0x20, 3), 0x6F], HANDLER)
+        await s.reset()
+        dut.i_disable_branch_prediction.value = 1
+        cpu = dut.hart.cpu_inst
+        front = cpu.if_stage_inst
+        one = _PackedStruct(cpu.from_if_to_pd, IF_TO_PD_FIELDS, "IF slot 1")
+        two = _PackedStruct(cpu.from_if_to_pd_2, IF_TO_PD_FIELDS, "IF slot 2")
+        pd2 = _PackedStruct(cpu.from_pd_to_id_2, PD_TO_ID_FIELDS, "PD slot 2")
+        start = flushed = handler = 0
+        saved = late = False
+        paused = (1, 1, 1, 0, 0)
+        retired: list[int] = []
+        for _ in range(2000):
+            await s.step()
+            a, b = int(one.handle.value), int(two.handle.value)
+            nops = one.field(a, "sel_nop"), two.field(b, "sel_nop")
+            if not nops[0] and one.field(a, "program_counter") == window:
+                assert not start and not cpu.dbg_pipeline_stall.value
+                assert not (front.any_redirect.value or cpu.fetch_trap_hold_q.value)
+                assert not front.q_count_ge.value and int(front.q_avail.value) == 4
+                assert int(front.q_pop_count.value) == 2 and not nops[1]
+                assert two.field(b, "program_counter") == window + 2
+                assert (
+                    one.field(a, "raw_parcel"),
+                    two.field(b, "raw_parcel"),
+                ) == first_pair
+                start = s.cycle
+                cocotb.log.info("c%d IF pair %04x %04x", start, *first_pair)
+            if start and 1 <= s.cycle - start <= 3:
+                status = (
+                    int(cpu.fetch_trap_hold_q.value),
+                    *nops,
+                    int(front.q_pop_count.value),
+                    int(front.f0_launch.value),
+                )
+                id2 = bool(cpu.id_slot2_uncond_trap.value)
+                cocotb.log.info(
+                    "c%d hold/nops/pop/launch=%s ID2 trap=%d", s.cycle, status, id2
+                )
+                if s.cycle == start + 1:
+                    assert not (
+                        cpu.dbg_pipeline_stall.value or front.any_redirect.value
+                    )
+                    assert int(front.q_count_ge.value) == 0b0011  # two parcels left
+                    assert (one.field(a, "raw_parcel"), two.field(b, "raw_parcel")) == (
+                        0x0085,
+                        0x0105,
+                    )
+                    pd = int(pd2.handle.value)
+                    assert bool(pd2.field(pd, "inject_nop")) != second
+                    if second:
+                        assert pd2.field(pd, "raw_parcel") == trap
+                        assert pd2.field(pd, "program_counter") == epc
+                    if status != paused:
+                        assert second and status == (0, 0, 0, 2, 1)
+                        late = True
+                elif s.cycle == start + 2:
+                    assert id2 == second and cpu.id_trap_hold_valid.value
+                    assert not cpu.if_s1_trap_hold_set.value
+                    if not late:
+                        assert status == paused
+                else:
+                    assert status == paused
+            if trap_save := _save(cpu):
+                assert start and not saved and trap_save == expected
+                saved = True
+                cocotb.log.info(
+                    "c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap_save
+                )
+            if saved and front.pqueue_flush.value and not flushed:
+                flushed = s.cycle
+            if flushed and s.cycle == flushed + 1:
+                assert not front.q_count_ge.value
+            for pc in s.committed_pcs():
+                if pc == HANDLER:
+                    assert flushed and not handler
+                    handler = s.cycle
+                retired.append(pc)
+            if HANDLER + 4 in retired:
+                assert handler and handler - start <= 1024
+                assert retired == [
+                    *range(s.boot, window, 4),
+                    *([window] if second else []),
+                    HANDLER,
+                    HANDLER + 4,
+                ], retired
+                assert [(addr, value) for _, addr, value in s.effects] == [
+                    (s.device_base + 0x18, 17),
+                    (s.device_base + 0x20, 23),
+                ]
+                cocotb.log.info(
+                    "queue flush c%d handler c%d stores=%s", flushed, handler, s.effects
+                )
+                if late:
+                    raise _LateTrapHoldError(
+                        "IF drains both younger instructions after the slot-2 trap"
+                    )
+                return
+        raise AssertionError(
+            f"compressed trap timeout {start=} {saved=} {handler=} {retired=}"
+        )
+
+    @cocotb.test()
+    @cocotb.parametrize(trap=[0x9002, 0])
+    async def slot1_rvc_trap_stops_next_drain(dut: Any, trap: int) -> None:
+        """Check that PD suppresses slot 2 and IF pauses after a slot-1 trap."""
+        await _compressed_window(dut, trap, second=False)
+
+    # cpu_ooo checks slot 1 at acceptance, so a slot-2 trap waits for ID.
+    @cocotb.test(expect_error=_LateTrapHoldError)
+    @cocotb.parametrize(trap=[0x9002, 0])
+    async def slot2_rvc_trap_stops_next_drain(dut: Any, trap: int) -> None:
+        """Check the next drain separately from precise slot-2 trap retirement."""
+        await _compressed_window(dut, trap, second=True)

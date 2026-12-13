@@ -741,6 +741,13 @@ raises MTIP while an older store drains. Both low halfwords should allow
 the timer first. Only `0x202f` currently raises the AMO shield and lets the
 page fault go first (expected failure).
 
+The same group places C.EBREAK or the illegal halfword `0x0000` in either
+slot of an aligned compressed window with prediction disabled. The bench
+checks the next IF drain, the trap save and the first handler retirements.
+Slot 1 pauses fetch immediately. For slot 2, IF currently drains the two
+younger increments before ID requests the pause (expected failure). The
+handler must store both original register values in all four cases.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
