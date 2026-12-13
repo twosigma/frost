@@ -307,6 +307,14 @@ module cpu_top #(
     $fatal(1, "cpu_top: FROST_RVY=1 cannot be built with the vector unit (VECTOR=1)");
   end
 
+  // Zyhybrid is an option of the RVY build, and is on when defined as 1.
+  if (riscv_pkg::RvyHybridDefined && !riscv_pkg::RVY) begin : gen_rvy_hybrid_needs_rvy
+    $fatal(1, "cpu_top: FROST_RVY_HYBRID=1 needs FROST_RVY=1");
+  end
+  if (riscv_pkg::RvyHybridDefine != 1) begin : gen_rvy_hybrid_define_refused
+    $fatal(1, "cpu_top: define FROST_RVY_HYBRID as 1 for Zyhybrid, or leave it undefined");
+  end
+
   initial begin
     if (riscv_pkg::PhysAddrBits > 56)
       $fatal(1, "cpu_top: configured physical address width exceeds the Sv39 PTE format");

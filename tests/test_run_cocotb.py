@@ -155,13 +155,16 @@ class CocotbRunConfig:
     unit_shard: str | None = None
 
 
-def rvy_design_enabled(verilator_args: Iterable[str]) -> bool:
-    """Return whether the Verilator arguments define FROST_RVY as 1.
+def rvy_design_profile(verilator_args: Iterable[str]) -> str:
+    """Return the RVY build profile the Verilator arguments select.
 
-    RVY is on exactly when FROST_RVY is defined as 1 (+define+FROST_RVY=1 or
-    -DFROST_RVY=1); the last definition wins, as it does in Verilator.
+    The profile is rvy0 without RVY, purecap with FROST_RVY defined as 1, and
+    hybrid with FROST_RVY_HYBRID defined as 1 as well (+define+NAME=1 or
+    -DNAME=1); the last definition of each wins, as it does in Verilator.
+    FROST_RVY_HYBRID defined otherwise, or without RVY, does not build
+    (cpu_top stops), so it raises ValueError.
     """
-    enabled = False
+    values: dict[str, str] = {}
     for argument in verilator_args:
         if argument.startswith("+define+"):
             definitions = argument.split("+")[2:]
@@ -171,9 +174,25 @@ def rvy_design_enabled(verilator_args: Iterable[str]) -> bool:
             continue
         for definition in definitions:
             name, _, value = definition.partition("=")
-            if name == "FROST_RVY":
-                enabled = value == "1"
-    return enabled
+            if name in ("FROST_RVY", "FROST_RVY_HYBRID"):
+                values[name] = value
+    rvy = values.get("FROST_RVY") == "1"
+    if "FROST_RVY_HYBRID" not in values:
+        return "purecap" if rvy else "rvy0"
+    if values["FROST_RVY_HYBRID"] != "1":
+        raise ValueError("define FROST_RVY_HYBRID as 1, or leave it undefined")
+    if not rvy:
+        raise ValueError("FROST_RVY_HYBRID=1 needs FROST_RVY=1")
+    return "hybrid"
+
+
+def rvy_design_enabled(verilator_args: Iterable[str]) -> bool:
+    """Return whether the Verilator arguments select an RVY build.
+
+    RVY is on exactly when FROST_RVY is defined as 1 (+define+FROST_RVY=1 or
+    -DFROST_RVY=1), purecap or hybrid (rvy_design_profile).
+    """
+    return rvy_design_profile(verilator_args) != "rvy0"
 
 
 # FROST_COVERAGE=1 builds simulations with line and branch coverage and the cover
@@ -11610,7 +11629,8 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # The RVY directed programs (sw/apps/rvy_directed): one lane for each program
 # of tests/MANIFEST and each build profile the design has, purecap on a build
 # with FROST_RVY=1 and rvy0 on a build without RVY. The manifest's hybrid and
-# hybridcap profiles have no lane: there is no hybrid build of the design.
+# hybridcap profiles have no lane yet: the hybrid build (FROST_RVY_HYBRID=1)
+# does not yet switch to integer pointer mode, which their programs need.
 # A lane does not choose the build; like every other lane it runs on the one
 # FROST_VERILATOR_EXTRA_ARGS selects (+define+FROST_RVY=1 for purecap). Each
 # program prints one line per check and <<PASS>> or <<FAIL>>;

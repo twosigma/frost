@@ -2038,8 +2038,8 @@ def test_application_snapshot_leaves_out_documentation(
         (("-DFROST_ENABLE_FD=0", "+define+A=2+FROST_RVY=1"), True),
         (("+define+FROST_RVY=0",), False),
         (("+define+FROST_RVY",), False),
-        (("+define+FROST_RVY_HYBRID=1",), False),
         (("+define+FROST_RVY=1", "-DFROST_RVY=0"), False),
+        (("+define+FROST_RVY=1+FROST_RVY_HYBRID=1",), True),
     ],
 )
 def test_rvy_design_enabled_reads_the_define(
@@ -2047,6 +2047,39 @@ def test_rvy_design_enabled_reads_the_define(
 ) -> None:
     """RVY is on exactly when FROST_RVY is defined as 1."""
     assert test_run_cocotb.rvy_design_enabled(arguments) is enabled
+
+
+@pytest.mark.parametrize(
+    ("arguments", "profile"),
+    [
+        ((), "rvy0"),
+        (("+define+FROST_RVY=1",), "purecap"),
+        (("+define+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
+        (("-DFROST_RVY_HYBRID=1", "+define+A=2+FROST_RVY=1"), "hybrid"),
+    ],
+)
+def test_rvy_design_profile_reads_both_defines(
+    arguments: tuple[str, ...], profile: str
+) -> None:
+    """FROST_RVY_HYBRID=1 beside FROST_RVY=1 selects the hybrid build."""
+    assert test_run_cocotb.rvy_design_profile(arguments) == profile
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("+define+FROST_RVY_HYBRID=1",),
+        ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1", "-DFROST_RVY=0"),
+        ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=0"),
+        ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID"),
+    ],
+)
+def test_rvy_design_profile_rejects_what_does_not_build(
+    arguments: tuple[str, ...],
+) -> None:
+    """FROST_RVY_HYBRID without RVY, or not defined as 1, is an error."""
+    with pytest.raises(ValueError):
+        test_run_cocotb.rvy_design_profile(arguments)
 
 
 @pytest.mark.parametrize(

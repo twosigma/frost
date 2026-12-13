@@ -40,8 +40,8 @@ from test_run_cocotb import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "sw/apps/rvy_directed"
-# The build profiles of the manifest that have no lane: there is no hybrid
-# build of the design to run them on.
+# The build profiles of the manifest that have no lane: the hybrid build of
+# the design does not yet switch pointer mode, which their programs need.
 PROFILES_WITHOUT_A_DESIGN = {"hybrid", "hybridcap"}
 
 

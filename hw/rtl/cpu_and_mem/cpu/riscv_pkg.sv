@@ -40,6 +40,14 @@ package riscv_pkg;
 `else
   `define FROST_RVY_ON 0
 `endif
+  // Zyhybrid, the hybrid build of RVY, is on exactly when FROST_RVY_HYBRID
+  // is defined, as 1, beside FROST_RVY (cpu_top rejects it without RVY and
+  // rejects other values).
+`ifdef FROST_RVY_HYBRID
+  `define FROST_RVY_HYBRID_ON 1
+`else
+  `define FROST_RVY_HYBRID_ON 0
+`endif
 
   // ===========================================================================
   // Section 1: Instruction Opcodes
@@ -3547,6 +3555,17 @@ package riscv_pkg;
   localparam int RvyDefine = `FROST_RVY;
 `else
   localparam int RvyDefine = 1;
+`endif
+  // Zyhybrid (riscv-hybrid-integration.adoc): FROST_RVY_HYBRID=1 with
+  // FROST_RVY=1 adds integer pointer mode to the RVY build. Hybrid logic is
+  // selected by RVYHybrid, so the purecap build is unchanged by it.
+  // RvyHybridDefined and RvyHybridDefine are for cpu_top's checks.
+  localparam bit RvyHybridDefined = (`FROST_RVY_HYBRID_ON != 0);
+  localparam bit RVYHybrid = RVY && RvyHybridDefined;
+`ifdef FROST_RVY_HYBRID
+  localparam int RvyHybridDefine = `FROST_RVY_HYBRID;
+`else
+  localparam int RvyHybridDefine = 1;
 `endif
 
   // An RV64Y integer register value: the 64-bit address, the 64 metadata bits
