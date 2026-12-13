@@ -596,3 +596,24 @@ async def mie_enable_before_wfi(dut: Any) -> None:
         raise SkippedWfiError("MSI skipped and counted the uncommitted WFI")
     assert saved == ("m", (IRQ | 3, 0, pc + 4), MTVEC)
     assert count == expected
+
+
+class LrFaultBeforeMsiError(AssertionError):
+    """A misaligned LR.D takes its address fault ahead of the newly enabled MSI."""
+
+
+@cocotb.test(expect_error=LrFaultBeforeMsiError)
+async def mie_enable_before_misaligned_lr(dut: Any) -> None:
+    """Take MSI before LR.D can report a misaligned address."""
+    b = TrapBench(dut)
+    b.setup += [addi(10, 10, 1), addi(6, 0, 99)]
+    pc, allocated = await enable_msi(b, atomic(2, 6, 10))
+    assert b.reg(10) == DATA + 1 and b.reg(6) == 99
+    if allocated:
+        assert b.rob.head_is_lr.value and b.cpu.rob_head_is_amo.value
+    saved = await b.first_save()
+    assert b.retired == [pc] and b.reg(6) == 99
+    assert all(addr < DATA for _, _, addr, *_ in b.transactions)
+    if allocated and saved == ("m", (4, DATA + 1, pc + 4), MTVEC):
+        raise LrFaultBeforeMsiError("misaligned LR.D reported cause 4 before MSI")
+    assert saved == ("m", (IRQ | 3, 0, pc + 4), MTVEC)
