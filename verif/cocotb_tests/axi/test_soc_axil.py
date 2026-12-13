@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise the SoC's MMIO and AXI4-Lite windows through its public AXI port."""
+"""Exercise local registers and Debug-Mode BRAM stores through the SoC AXI port."""
 
 import os
 import random
@@ -765,6 +765,55 @@ async def _run_with_soc_clock(b: Bench, coro: Any) -> Any:
         await task
 
 
+async def _reset_with_writer(b: Bench) -> None:
+    """Clock both sides of the slice writer through reset and release."""
+    await b.reset()
+    for _ in range(12):
+        await b.step(rst=1, power_on_rst=1)
+    for _ in range(16):
+        await b.step(rst=0, power_on_rst=0)
+
+
+@cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
+async def debug_store_stalled_aw(dut: Any) -> None:
+    """Each store keeps its Debug-Mode bit from the first AWVALID cycle."""
+    b = Bench(dut)
+    div4_task = cocotb.start_soon(_drive_div4(dut))
+    first, second = 0x1E040, 0x1E080
+    try:
+        await _reset_with_writer(b)
+        # Leave the CPU's AWUSER at zero throughout, as in cpu_axi_master.
+        await b.write(first, 1, debug_mode=1)
+        b.set_debug_mode(0)
+        await b.address("aw", first, size=2)
+        # The ordinary store occupies the AW slot. Present a Debug-Mode AW
+        # while completing that store's W, then drop Debug Mode before AWREADY.
+        sample = await b.step(
+            debug_mode=1,
+            axi_awvalid=1,
+            axi_awaddr=second,
+            axi_awsize=2,
+            axi_wvalid=1,
+            axi_wdata=2,
+            axi_wstrb=0xF,
+        )
+        assert not sample["awready"] and sample["wready"]
+        sample = await b.step(debug_mode=0, axi_wvalid=0)
+        assert sample["awready"]
+        dut.i_axi_awvalid.value = 0
+        await b.response("b", 0, None, False)
+        sample = await b.step(axi_wvalid=1, axi_wdata=3, axi_wstrb=0xF)
+        assert sample["wready"]
+        dut.i_axi_wvalid.value = 0
+        await b.response("b", 0, None, False)
+        assert await b.read(first) == 2
+        assert await b.read(first, prot=4) == 1
+        assert await b.read(second) == 3
+        assert await b.read(second, prot=4) == 3
+    finally:
+        div4_task.cancel()
+
+
 async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> None:
     """Exercise a Debug-Mode AW accepted under local port busy, followed by W."""
     b = Bench(dut)
@@ -777,13 +826,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
     new_word = 0x01100293
 
     try:
-        await b.reset()
-        # Hold reset long enough for two i_clk_div4 edges so slice writer resets cleanly.
-        for _ in range(12):
-            await b.step(rst=1, power_on_rst=1)
-        for _ in range(16):
-            await b.step(rst=0, power_on_rst=0)
-
+        await _reset_with_writer(b)
         jtag = JtagDriver(dut, half_period=4 if b.cpu_period else 1)
         dm = DebugModule(Dtm(jtag, idle_cycles=2 if b.cpu_period else 0), cocotb.log)
         await _run_with_soc_clock(b, jtag.reset())
@@ -798,14 +841,12 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
             if int(dut.slice_all_done.value) and not int(dut.slice_req_valid.value):
                 break
         else:
-            raise RuntimeError(
-                "UNDECIDED: slice_writer did not drain initial seed writes"
-            )
+            raise RuntimeError("slice_writer did not drain initial seed writes")
 
         if await b.read(target_addr, prot=0) != old_word:
-            raise RuntimeError("UNDECIDED: initial data copy seed failed")
+            raise RuntimeError("initial data copy seed failed")
         if await b.read(target_addr, prot=4) != old_word:
-            raise RuntimeError("UNDECIDED: initial instruction copy seed failed")
+            raise RuntimeError("initial instruction copy seed failed")
 
         events: dict[str, Any] = {
             "mirror_pushes": 0,
@@ -842,6 +883,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                     "debug_mode": int(dut.i_debug_mode.value),
                     "awuser": int(slave.i_axi_awuser.value),
                     "wvalid": int(slave.i_axi_wvalid.value),
+                    "local_user": int(dut.local_req_user.value),
                 }
 
             while True:
@@ -867,6 +909,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
 
                 if pre["wvalid"] and pre["wready"]:
                     events["w_debug_mode"] = pre["debug_mode"]
+                    events["w_user"] = pre["local_user"] & 1
 
                 await RisingEdge(dut.i_clk)
                 await ReadOnly()
@@ -893,7 +936,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                 await b.step()
             else:
                 raise RuntimeError(
-                    "UNDECIDED: instruction-line read did not occupy bus_slave.local_busy_q"
+                    "instruction-line read did not occupy bus_slave.local_busy_q"
                 )
 
         # 2. Present Debug-Mode store (AWUSER[0]=1, i_debug_mode=1) to another BRAM line; accept AW, hold W.
@@ -905,7 +948,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                 break
             await b.step()
         else:
-            raise RuntimeError("UNDECIDED: bus_slave did not latch accepted AW")
+            raise RuntimeError("bus_slave did not latch accepted AW")
 
         # Drain the instruction-line read response while keeping W held off.
         for _ in range(50):
@@ -916,10 +959,10 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                 dut.i_axi_rready.value = 0
                 break
         else:
-            raise RuntimeError("UNDECIDED: instruction-line R did not complete")
+            raise RuntimeError("instruction-line R did not complete")
 
         if int(dut.bus_slave.aw_valid_q.value) != 1:
-            raise RuntimeError("UNDECIDED: AW slot dropped before core reset phase")
+            raise RuntimeError("AW slot dropped before core reset phase")
 
         # 3. Either drop i_debug_mode + pulse core reset as ndmreset does, or hold i_debug_mode=1 (control).
         if pulse_core_reset:
@@ -950,7 +993,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                 dut.i_axi_wvalid.value = 0
                 break
         else:
-            raise RuntimeError("UNDECIDED: W handshake timed out")
+            raise RuntimeError("W handshake timed out")
 
         bresp: int | None = None
         for _ in range(64):
@@ -960,7 +1003,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                 dut.i_axi_bready.value = 0
                 break
         else:
-            raise RuntimeError("UNDECIDED: B response did not arrive")
+            raise RuntimeError("B response did not arrive")
 
         b.set_debug_mode(0)
         for _ in range(64):
@@ -968,7 +1011,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
             if int(dut.slice_all_done.value) and not int(dut.slice_req_valid.value):
                 break
         else:
-            raise RuntimeError("UNDECIDED: slice_writer failed to settle after W")
+            raise RuntimeError("slice_writer failed to settle after W")
 
         data_val = await b.read(target_addr, prot=0)
         insn_val = await b.read(target_addr, prot=4)
@@ -985,54 +1028,39 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
             events,
         )
 
-        # Cover preconditions so a missed setup reports UNDECIDED rather than PASS.
+        # Check the busy read and both handshakes independently of BRAM data.
         if not events["aw_while_busy"]:
             raise RuntimeError(
-                "UNDECIDED: AW was not accepted while instruction-line read occupied local_busy_q"
+                "AW was not accepted while instruction-line read occupied local_busy_q"
             )
         if not events["aw_saw_wready_zero"]:
             raise RuntimeError(
-                "UNDECIDED: o_axi_wready was not held low while local port was busy"
+                "o_axi_wready was not held low while local port was busy"
             )
         if not events["aw_saw_debug_mode"] or not events["aw_saw_user"]:
-            raise RuntimeError(
-                f"UNDECIDED: AW did not see Debug Mode + AWUSER=1 ({events})"
-            )
+            raise RuntimeError(f"AW did not see Debug Mode + AWUSER=1 ({events})")
         if pulse_core_reset:
             if not (events["core_reset_high"] and events["core_reset_cleared"]):
-                raise RuntimeError(f"UNDECIDED: core reset did not pulse ({events})")
+                raise RuntimeError(f"core reset did not pulse ({events})")
             if events["saw_debug_soc_rst"] or events["saw_soc_axi_rst"]:
                 raise RuntimeError(
-                    f"UNDECIDED: ndmreset unexpectedly asserted debug/axi reset ({events})"
+                    f"ndmreset unexpectedly asserted debug/axi reset ({events})"
                 )
             if events["w_debug_mode"] != 0:
                 raise RuntimeError(
-                    f"UNDECIDED: W did not arrive after i_debug_mode dropped ({events})"
+                    f"W did not arrive after i_debug_mode dropped ({events})"
                 )
         elif events["w_debug_mode"] != 1:
             raise RuntimeError(
-                f"UNDECIDED: no-reset control dropped i_debug_mode before W ({events})"
+                f"no-reset control dropped i_debug_mode before W ({events})"
             )
 
         assert bresp == 0, f"unexpected AXI BRESP {bresp}"
-        if not pulse_core_reset:
-            assert events["mirror_pushes"] == 1, (
-                f"expected 1 mirror push without reset, got {events['mirror_pushes']}"
-            )
-            assert data_val == new_word and insn_val == new_word, (
-                f"no-reset control mismatch: data={data_val:#x} insn={insn_val:#x}"
-            )
-        else:
-            assert (data_val == new_word and insn_val == new_word) or (
-                data_val == old_word and insn_val == old_word
-            ), (
-                f"data and instruction copies diverged after ndmreset: "
-                f"pushes={events['mirror_pushes']} bresp={bresp} "
-                f"data={data_val:#x} insn={insn_val:#x}"
-            )
-            assert events["mirror_pushes"] == 1 and data_val == new_word, (
-                f"expected mirror push and updated copies in both modes, got {events}"
-            )
+        assert events["w_user"] == 1, f"lost AW tag at W acceptance: {events}"
+        assert events["mirror_pushes"] == 1, f"expected one mirror push: {events}"
+        assert data_val == new_word and insn_val == new_word, (
+            f"expected patched BRAM copies, data={data_val:#x} insn={insn_val:#x}"
+        )
     finally:
         b.set_debug_mode(0)
         if monitor_task is not None:
@@ -1046,12 +1074,9 @@ async def debug_store_aw_before_w_no_reset(dut: Any) -> None:
     await _run_debug_store_aw_before_w(dut, pulse_core_reset=False)
 
 
-@cocotb.test(
-    expect_fail=True,
-    skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")),
-)
+@cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
 async def debug_store_aw_before_w_core_reset_sync(dut: Any) -> None:
-    """Common-clock store whose W arrives after core reset clears Debug Mode leaves imem stale."""
+    """Check the common-clock Debug-Mode AW tag through core reset."""
     await _run_debug_store_aw_before_w(dut, pulse_core_reset=True)
 
 

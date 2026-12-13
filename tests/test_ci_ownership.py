@@ -51,7 +51,7 @@ LOCAL = {
         mem_divergence_probe window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous reset and clock-ratio experiments": """
-        frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
+        debug_fence_async frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
     """.split(),
     "Legacy directed benches, covered by ISA and real programs": [
         "compressed",

@@ -43,8 +43,11 @@ register banks, ignored partial wide stores, error responses, CPU
 backpressure, subsystem reset during reads and writes, and instruction-mirror
 coherence when a Debug-Mode store's write address is accepted during an
 instruction read and its write data arrives after a core reset clears Debug
-Mode (with no-reset and `soc_axil_async_7000` asynchronous-clock controls). Both `soc_axil`
-and `soc_axil_no_cached_tier` check the NIC-access guard. The
+Mode. The bench also checks the no-reset case and runs both cases with an
+asynchronous CPU clock in `soc_axil_async_7000`. A common-clock case stalls AW
+and changes Debug Mode between two writes, checking that only the tagged
+write updates the instruction copy. Both `soc_axil` and
+`soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
@@ -624,15 +627,17 @@ instruction through the misaligned-access engine, and checks that the same
 load from the program buffer, in Debug Mode, reports an exception.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
-case stalls the mirror through programming-port backpressure and checks fence
-completion ordering. It also phases sibling partial stores to both halves of one
-BRAM code dword around `MirrorRead` in both orders across empty and queued slice
-writer FIFOs, marking colliding dual-clock RAM reads arbitrary, and tests a
-program-buffer word store whose write address is accepted while an instruction
-fetch holds the local port and whose write data arrives after `dmcontrol.ndmreset`
-clears Debug Mode (with a no-reset control). `debug_fence_async` runs the suite
-with an asynchronous CPU clock (`FROST_CPU_PERIOD_PS=7000`) to verify mirror
-response serialization before `FENCE.I` and sibling store ordering.
+case stalls the programming port and checks that the store response and
+fence wait for both mirror words. The sibling-store sweep writes the two
+halves of one BRAM row in both orders, varying the delay and issuing zero,
+one or five preceding stores. Each trial checks port-B strobes, a drained
+writer at each store, the port-A `MirrorRead` sample and instruction writes,
+and the execution result after FENCE.I. A program-buffer word store also
+presents AW and W together while a fetch holds the local port. The test
+accepts AW before `dmcontrol.ndmreset` clears Debug Mode and W afterwards.
+Both this case and its no-reset control require one mirror push, updated
+data and execution of the new instruction. `debug_fence_async` runs the
+patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.

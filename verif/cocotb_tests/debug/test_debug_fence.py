@@ -20,7 +20,6 @@ import os
 from typing import Any
 
 import cocotb
-from cocotb.handle import Immediate
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from encoders.instruction_encode import (
@@ -82,7 +81,6 @@ async def test_debug_fence(dut: Any) -> None:
     await dm.write_gpr(dm.S1, addi(5, 0, 17) | (addi(5, 5, 23) << 32))
     hart = dut.cpu_and_memory_subsystem.cpu.hart
     soc = dut.cpu_and_memory_subsystem.soc
-    asynchronous = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
 
     async def hold_mirror() -> None:
         for _ in range(200000):
@@ -105,17 +103,14 @@ async def test_debug_fence(dut: Any) -> None:
             assert not int(hart.fence_i_sync_done.value), (
                 "fence passed an outstanding mirror"
             )
-            if asynchronous:
-                # The store holds B before the serializer can request a fence.
-                assert not int(soc.local_resp_valid.value), (
-                    "store response passed an outstanding mirror"
-                )
-                waited |= not int(soc.debug_store_done.value)
-            else:
-                waited |= bool(int(hart.fence_i_sync_req.value))
+            # Both clock configurations hold B through the store drain.
+            assert not int(soc.local_resp_valid.value), (
+                "store response passed an outstanding mirror"
+            )
+            waited |= not int(soc.debug_store_done.value)
         await FallingEdge(dut.i_clk)
         dut.i_instr_mem_en.value = 0
-        assert waited, "store drain or fence did not wait for the stalled mirror"
+        assert waited, "store did not wait for the stalled mirror"
         for _ in range(10000):
             await RisingEdge(cpu_clock(dut))
             await ReadOnly()
@@ -177,81 +172,42 @@ _INSN_OLD4 = addi(5, 5, 2)
 _INSN_NEW0 = addi(5, 0, 17)
 _INSN_NEW4 = addi(5, 5, 23)
 _INSN_RET = 0x00008067
-_INSN_POISON0 = addi(5, 0, 2047)
-_INSN_POISON4 = addi(5, 5, 2047)
-_POISON_DWORD = _INSN_POISON0 | (_INSN_POISON4 << 32)
 _SW_NOP = 0x00000013
 
 
 @dataclass
-class _SiblingTrial:
-    """Timing and outcome of one two-store sibling-mirror trial."""
+class _MirrorStore:
+    """One Port-B word store and its subsequent programming-port events."""
 
-    order: tuple[int, int]
-    backlog: int
-    k: int
-    store1_push_cycle: int | None = None
-    store1_fifo_occ: int = 0
-    store1_inflight: int = 0
-    store2_port_b_cycle: int | None = None
-    d3_cycle: int | None = None
-    d4_cycle: int | None = None
-    phase: str | None = None
-    poisoned_d4: bool = False
-    poison_consumed: bool = False
-    imem_write_data: int | None = None
-    result_x5: int | None = None
+    address: int
+    store_cycle: int
+    read_cycle: int | None = None
+    write_cycle: int | None = None
+    imem_data: int | None = None
 
 
 class _MirrorPhaseMonitor:
-    """Track debug_slice_writer mirror phases and dual-port BRAM collisions."""
+    """Match every store to its mirror, including the restores and result stores."""
 
-    def __init__(self, dut: Any, inject_poison: bool) -> None:
+    def __init__(self, dut: Any) -> None:
         self.dut = dut
         self.soc = dut.cpu_and_memory_subsystem.soc
         self.writer = self.soc.u_slice_writer
-        self.fifo = self.writer.u_req_fifo
         self.dmem = self.soc.data_memory
-        self.inject_poison = inject_poison
-        self.patch_word0 = _BRAM_PATCH_ADDR >> 2
-        self.patch_word1 = (_BRAM_PATCH_ADDR + 4) >> 2
-        self.patch_dword = _BRAM_PATCH_ADDR >> 3
-        self.results_word = _BRAM_RESULTS_ADDR >> 2
-        self.active_order: tuple[int, int] = (0, 4)
-        self.active_backlog: int = 0
-        self.next_k: int = 0
-        self.sweep_phase = "IDLE"
-        self.restore_seen = 0
-        self.inject_trials: list[_SiblingTrial] = []
-        self.current_trial: _SiblingTrial | None = None
-        self.fifo_shadow: deque[tuple[str, _SiblingTrial | None]] = deque()
+        self.stores: list[_MirrorStore] = []
+        self.pending: deque[tuple[int, _MirrorStore | None]] = deque()
         self.reqs_accepted = 0
         self.imem_writes = 0
-        self.exact_d4_collisions = 0
-        self.in_window_collisions = 0
         self._running = False
         self._task: Any = None
 
-    def begin_sweep(self, order: tuple[int, int], backlog: int, k_start: int) -> None:
-        """Configure metadata for the next Debug-Mode sweep."""
-        self.active_order = order
-        self.active_backlog = backlog
-        self.next_k = k_start
-        self.sweep_phase = "RESTORE"
-        self.restore_seen = 0
-        self.current_trial = None
-
     def start(self) -> None:
-        """Start the clock-edge monitor task."""
         self._running = True
         self._task = cocotb.start_soon(self._run())
 
     async def stop(self) -> None:
-        """Stop the monitor task cleanly."""
         self._running = False
-        if self._task is not None:
-            await self._task
-            self._task = None
+        await self._task
 
     def _sample(self) -> dict[str, int]:
         return {
@@ -260,8 +216,7 @@ class _MirrorPhaseMonitor:
             "req_ready": int(self.writer.o_req_ready.value),
             "req_mirror": int(self.writer.i_req_mirror.value),
             "req_word": int(self.writer.i_req_word_addr.value),
-            "req_data": int(self.writer.i_req_data.value),
-            "fifo_occ": int(self.fifo.write_occupancy.value),
+            "fifo_occ": int(self.writer.u_req_fifo.write_occupancy.value),
             "req_cnt": int(self.writer.req_count_q.value),
             "done_cnt": int(self.writer.done_count_core.value),
             "state": int(self.writer.state_q.value),
@@ -270,8 +225,8 @@ class _MirrorPhaseMonitor:
             "port_a_addr": int(self.writer.o_port_a_byte_addr.value),
             "port_a_data": int(self.writer.o_port_a_data.value),
             "b_we": int(self.dmem.i_port_b_byte_write_enable.value),
-            "a_word": int(self.dmem.port_a_word_address.value),
-            "b_word": int(self.dmem.port_b_word_address.value),
+            "a_row": int(self.dmem.port_a_word_address.value),
+            "b_row": int(self.dmem.port_b_word_address.value),
         }
 
     async def _run(self) -> None:
@@ -281,113 +236,49 @@ class _MirrorPhaseMonitor:
         while self._running:
             await RisingEdge(self.dut.i_clk)
             cycle += 1
-            need_poison = False
-
-            # 1. Core-domain slice_writer push (same i_clk edge as BRAM Port B write).
-            if prev["req_valid"] and prev["req_ready"]:
-                self.reqs_accepted += 1
-                off1, off2 = self.active_order
-                word1 = self.patch_word0 if off1 == 0 else self.patch_word1
-                word2 = self.patch_word0 if off2 == 0 else self.patch_word1
-                if prev["req_mirror"] and prev["req_word"] in (
-                    self.patch_word0,
-                    self.patch_word1,
-                ):
-                    if self.sweep_phase == "RESTORE":
-                        self.restore_seen += 1
-                        if self.restore_seen >= 2:
-                            self.sweep_phase = "TRIAL_S1"
-                        self.fifo_shadow.append(("other", None))
-                    elif self.sweep_phase == "TRIAL_S1" and prev["req_word"] == word1:
-                        inflight = (prev["req_cnt"] - prev["done_cnt"]) & 0xFF
-                        rec = _SiblingTrial(
-                            order=self.active_order,
-                            backlog=self.active_backlog,
-                            k=self.next_k,
-                            store1_push_cycle=cycle,
-                            store1_fifo_occ=prev["fifo_occ"],
-                            store1_inflight=inflight,
-                        )
-                        self.next_k += 1
-                        self.current_trial = rec
-                        self.inject_trials.append(rec)
-                        self.sweep_phase = "TRIAL_S2"
-                        self.fifo_shadow.append(("store1", rec))
-                    elif (
-                        self.sweep_phase == "TRIAL_S2"
-                        and prev["req_word"] == word2
-                        and self.current_trial is not None
-                    ):
-                        if prev["b_we"] != 0 and prev["b_word"] == self.patch_dword:
-                            self.current_trial.store2_port_b_cycle = cycle
-                        self.sweep_phase = "WAIT_RESULT"
-                        self.fifo_shadow.append(("store2", self.current_trial))
-                    else:
-                        self.fifo_shadow.append(("other", None))
-                elif prev["req_mirror"] and prev["req_word"] >= self.results_word:
-                    if self.sweep_phase == "WAIT_RESULT":
-                        self.sweep_phase = "RESTORE"
-                        self.restore_seen = 0
-                    self.fifo_shadow.append(("other", None))
-                else:
-                    self.fifo_shadow.append(("other", None))
-
             await ReadOnly()
             now = self._sample()
-
-            # 2. div4-domain FSM transitions & data_memory Port A read/collision check.
-            if prev["div4"] == 0 and now["div4"] == 1:
-                head_kind, head_rec = (
-                    self.fifo_shadow[0] if self.fifo_shadow else ("empty", None)
+            div4_edge = not prev["div4"] and now["div4"]
+            # Both clocks sample the pre-edge values. A same-row write makes
+            # the entire read undefined, regardless of the simulator's data.
+            if div4_edge and prev["state"] == 1 and not prev["port_busy"]:
+                assert now["state"] == 2 and self.pending
+                address, store = self.pending[0]
+                assert store is not None and store.read_cycle is None
+                assert prev["a_row"] == address >> 3
+                assert not (prev["b_we"] and prev["b_row"] == prev["a_row"]), (
+                    f"Port-B write collided with MirrorRead at {address:#x}, cycle {cycle}"
                 )
-                if prev["state"] == 0 and now["state"] == 1:
-                    if head_kind == "store1" and head_rec is not None:
-                        head_rec.d3_cycle = cycle
-                elif prev["state"] == 1 and not prev["port_busy"] and now["state"] == 2:
-                    same_word_b_now = (
-                        prev["b_we"] != 0 and prev["b_word"] == prev["a_word"]
-                    )
-                    if head_kind == "store1" and head_rec is not None:
-                        head_rec.d4_cycle = cycle
-                        s2_cyc = head_rec.store2_port_b_cycle
-                        if same_word_b_now or s2_cyc == cycle:
-                            head_rec.phase = "colliding_d4"
-                            self.exact_d4_collisions += 1
-                            if self.inject_poison:
-                                head_rec.poisoned_d4 = True
-                                need_poison = True
-                        elif (
-                            s2_cyc is not None
-                            and head_rec.d3_cycle is not None
-                            and head_rec.d3_cycle <= s2_cyc < cycle
-                        ):
-                            head_rec.phase = "in_window"
-                            self.in_window_collisions += 1
-                        elif s2_cyc is not None and s2_cyc < cycle:
-                            head_rec.phase = "before"
-                        else:
-                            head_rec.phase = "after"
-                if prev["imem_we"] == 1:
-                    self.imem_writes += 1
-                    if self.fifo_shadow:
-                        pop_kind, pop_rec = self.fifo_shadow.popleft()
-                        if pop_kind == "store1" and pop_rec is not None:
-                            pop_rec.imem_write_data = prev["port_a_data"]
-                            poison_exp = (
-                                _INSN_POISON4
-                                if pop_rec.order[0] == 4
-                                else _INSN_POISON0
-                            )
-                            pop_rec.poison_consumed = (
-                                pop_rec.poisoned_d4
-                                and prev["port_a_data"] == poison_exp
-                            )
+                store.read_cycle = cycle
 
-            if need_poison:
-                # D5 is 4 i_clk cycles away; corrupt Port A's colliding read response before MirrorWrite consumes it.
-                await FallingEdge(self.dut.i_clk)
-                self.dmem.o_port_a_read_data.value = Immediate(_POISON_DWORD)
+            if div4_edge and prev["imem_we"]:
+                self.imem_writes += 1
+                address, store = self.pending.popleft()
+                assert prev["port_a_addr"] == address
+                if store is not None:
+                    assert store.read_cycle is not None
+                    assert store.store_cycle < store.read_cycle < cycle
+                    store.write_cycle = cycle
+                    store.imem_data = prev["port_a_data"]
 
+            # Every store in the sweep is a single sw. Check the matching
+            # port, row, byte enables and outstanding depth on that very edge.
+            push = prev["req_valid"] and prev["req_ready"]
+            assert bool(prev["b_we"]) == bool(push and prev["req_mirror"])
+            if push:
+                self.reqs_accepted += 1
+                address = prev["req_word"] << 2
+                store = None
+                if prev["req_mirror"]:
+                    assert prev["b_row"] == address >> 3
+                    assert prev["b_we"] == 0xF << (address & 4)
+                    assert (
+                        prev["fifo_occ"] == 0 and prev["req_cnt"] == prev["done_cnt"]
+                    ), f"write at {address:#x} bypassed an earlier mirror: {prev}"
+                    assert not self.pending
+                    store = _MirrorStore(address, cycle)
+                    self.stores.append(store)
+                self.pending.append((address, store))
             prev = now
 
 
@@ -487,8 +378,8 @@ async def _run_sibling_sweep(
     k_start: int,
     k_end: int,
     phase_p: int = 0,
-) -> list[_SiblingTrial]:
-    """Execute one calibrated Debug-Mode sweep and return recorded trial metadata."""
+) -> None:
+    """Vary store spacing and check both halves and execution in each trial."""
     off1, off2 = order
     val1 = _INSN_NEW0 if off1 == 0 else _INSN_NEW4
     val2 = _INSN_NEW0 if off2 == 0 else _INSN_NEW4
@@ -504,244 +395,123 @@ async def _run_sibling_sweep(
     await dm.write_gpr(18, _BRAM_PATCH_ADDR + off1)
     await dm.write_gpr(29, phase_p)
 
-    start_idx = len(mon.inject_trials)
-    mon.begin_sweep(order, backlog, k_start)
+    start_idx = len(mon.stores)
     await dm.exec_progbuf([enc_i_jalr(0, 23, 22)])
     await dm.fence_i()
 
-    sweep_trials = mon.inject_trials[start_idx:]
-    expected_count = k_end - k_start
-    if len(sweep_trials) != expected_count:
-        raise RuntimeError(
-            f"UNDECIDED: expected {expected_count} sibling-store trials for "
-            f"order={order} backlog={backlog}, saw {len(sweep_trials)}"
+    stores = mon.stores[start_idx:]
+    prefix = [(_BRAM_QUEUE_BASE + 8 * i, _SW_NOP) for i in reversed(range(backlog))]
+    per_trial = 5 + backlog
+    count = k_end - k_start
+    assert len(stores) == count * per_trial, (order, backlog, len(stores))
+    gaps = []
+    for idx in range(count):
+        trial = stores[idx * per_trial : (idx + 1) * per_trial]
+        expected = [
+            (_BRAM_PATCH_ADDR, _INSN_OLD0),
+            (_BRAM_PATCH_ADDR + 4, _INSN_OLD4),
+            *prefix,
+            (_BRAM_PATCH_ADDR + off1, val1),
+            (_BRAM_PATCH_ADDR + off2, val2),
+            (_BRAM_RESULTS_ADDR + 4 * idx, 40),
+        ]
+        assert [(s.address, s.imem_data) for s in trial] == expected, (
+            f"order={order} prefix={backlog} k={k_start + idx} stores={trial}"
         )
+        first, second = trial[-3:-1]
+        assert first.read_cycle is not None and first.write_cycle is not None
+        assert first.read_cycle < first.write_cycle < second.store_cycle, trial
+        gaps.append(second.store_cycle - first.store_cycle)
 
-    read_indices: set[int]
-    if expected_count <= 4:
-        read_indices = set(range(expected_count))
-    else:
-        read_indices = {0, len(sweep_trials) - 1}
-        for want_phase in ("before", "colliding_d4", "after"):
-            for idx, rec in enumerate(sweep_trials):
-                if rec.phase == want_phase:
-                    read_indices.add(idx)
-                    if want_phase != "colliding_d4":
-                        break
-
+    # Independently read the executed x5 results back through the data port.
     await dm.write_gpr(dm.S0, _BRAM_RESULTS_ADDR)
-    for idx in sorted(read_indices):
-        await dm.exec_progbuf([load(dm.S1, dm.S0, 4, imm=idx * 4, unsigned=True)])
-        sweep_trials[idx].result_x5 = await dm.read_gpr(dm.S1)
-    return sweep_trials
+    for idx in range(0, count, 2):
+        size = 8 if idx + 1 < count else 4
+        await dm.exec_progbuf([load(dm.S1, dm.S0, size, imm=idx * 4)])
+        result = await dm.read_gpr(dm.S1)
+        assert result == (40 | (40 << 32) if size == 8 else 40), (
+            f"order={order} prefix={backlog} k={k_start + idx} result={result:#x}"
+        )
+    cocotb.log.info(
+        "order=%s prefix=%d phase=%d trials=%d store gaps=%s, all mirrors drained and x5=40",
+        order,
+        backlog,
+        phase_p,
+        count,
+        gaps,
+    )
 
 
-@cocotb.test(
-    expect_fail=True,
-    skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")),
-)
-@takes_last_edge
-async def test_debug_mirror_sibling_store_phases_sync(dut: Any) -> None:
-    """Siblings stored around MirrorRead corrupt the earlier half in common-clock mode."""
+async def _check_sibling_stores(dut: Any, *, asynchronous: bool) -> None:
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
     await _reset(dut)
-    jtag = JtagDriver(dut, half_period=1)
+    jtag = JtagDriver(dut, half_period=2 if asynchronous else 1)
     await jtag.reset()
-    dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
+    dm = DebugModule(Dtm(jtag, idle_cycles=int(asynchronous)), cocotb.log)
     await dm.activate()
     await dm.halt()
-
     await _install_sibling_mirror_helper(dm)
 
-    mon = _MirrorPhaseMonitor(dut, inject_poison=True)
+    mon = _MirrorPhaseMonitor(dut)
     mon.start()
-
-    sweeps = (
-        (0, -1, 10, (0, 1)),
-        (1, 10, 26, (0, 1)),
-        (5, 50, 66, (0, 1)),
-    )
-    all_trials: list[_SiblingTrial] = []
+    # Keep the delay ranges that previously put the sibling write before,
+    # during and after MirrorRead. The prefix stores now drain individually.
     for order in ((0, 4), (4, 0)):
-        for backlog, k_start, k_end, phases_p in sweeps:
-            group_trials: list[_SiblingTrial] = []
-            for p_idx in phases_p:
-                group_trials.extend(
-                    await _run_sibling_sweep(
-                        dm, mon, order, backlog, k_start, k_end, phase_p=p_idx
-                    )
-                )
-                seen_phases = {t.phase for t in group_trials}
-                if {"before", "colliding_d4", "after"}.issubset(seen_phases):
-                    break
-            all_trials.extend(group_trials)
-
+        for backlog, start, end in ((0, -1, 10), (1, 10, 26), (5, 50, 66)):
+            if asynchronous:
+                await _run_sibling_sweep(dm, mon, order, backlog, -1, 2)
+            else:
+                for phase in (0, 1):
+                    await _run_sibling_sweep(dm, mon, order, backlog, start, end, phase)
     await mon.stop()
     await ClockCycles(dut.i_clk, 16)
+    assert int(mon.writer.o_all_done.value) == 1
+    assert not mon.pending
+    assert mon.reqs_accepted == mon.imem_writes
 
-    soc = dut.cpu_and_memory_subsystem.soc
-    if int(soc.u_slice_writer.o_all_done.value) != 1:
-        raise RuntimeError("UNDECIDED: debug_slice_writer never reached o_all_done")
-    if mon.fifo_shadow:
-        raise RuntimeError(
-            f"UNDECIDED: {len(mon.fifo_shadow)} slice_writer requests unpopped"
-        )
 
-    # Verify precondition coverage across both orders and all FIFO backlogs.
-    zero_gap = [t for t in all_trials if t.backlog == 0 and t.k == -1]
-    min_spacing = [
-        (t.order, t.store2_port_b_cycle - t.store1_push_cycle, t.phase, t.d4_cycle)
-        for t in zero_gap
-        if t.store1_push_cycle is not None and t.store2_port_b_cycle is not None
-    ]
-    cocotb.log.info(f"Minimum CPU 0-gap Debug-Mode sw spacing: {min_spacing}")
-
-    missing_msg: str | None = None
-    for order in ((0, 4), (4, 0)):
-        for backlog in (0, 1, 5):
-            group = [t for t in all_trials if t.order == order and t.backlog == backlog]
-            phases = {t.phase for t in group}
-            occs = {t.store1_fifo_occ for t in group}
-            inflights = {t.store1_inflight for t in group}
-            colliders = [t for t in group if t.phase == "colliding_d4"]
-            deltas = [
-                (
-                    t.k,
-                    (t.store2_port_b_cycle or 0) - (t.store1_push_cycle or 0),
-                    (t.d3_cycle or 0) - (t.store1_push_cycle or 0),
-                    (t.d4_cycle or 0) - (t.store1_push_cycle or 0),
-                    t.phase,
-                )
-                for t in group[:16]
-            ]
-            cocotb.log.info(
-                f"order={order} backlog={backlog}: phases={sorted(str(p) for p in phases)}, "
-                f"fifo_occs={sorted(occs)}, inflight={sorted(inflights)}, "
-                f"sample_deltas={deltas}, "
-                f"colliders={[(t.k, t.store1_push_cycle, t.d4_cycle, t.store2_port_b_cycle, hex(t.imem_write_data or 0), t.result_x5) for t in colliders]}"
-            )
-            if backlog == 0 and 0 not in occs and missing_msg is None:
-                missing_msg = (
-                    f"UNDECIDED: order={order} backlog=0 missed fifo_occ==0 ({occs})"
-                )
-            if (
-                backlog == 1
-                and 1 not in occs
-                and 1 not in inflights
-                and missing_msg is None
-            ):
-                missing_msg = f"UNDECIDED: order={order} backlog=1 missed queued request ({occs}, {inflights})"
-            if backlog == 5 and not any(o >= 2 for o in occs) and missing_msg is None:
-                missing_msg = f"UNDECIDED: order={order} backlog=5 missed multiple queued requests ({occs})"
-            if (
-                not {"before", "colliding_d4", "after"}.issubset(phases)
-                and missing_msg is None
-            ):
-                missing_msg = f"UNDECIDED: order={order} backlog={backlog} missed phases ({phases})"
-            if not all(t.poison_consumed for t in colliders) and missing_msg is None:
-                missing_msg = f"UNDECIDED: order={order} backlog={backlog} colliding read did not reach imem"
-
-    if missing_msg is not None:
-        raise RuntimeError(missing_msg)
-
-    if mon.reqs_accepted != mon.imem_writes:
-        raise RuntimeError(
-            f"UNDECIDED: mirror completion mismatch accepted={mon.reqs_accepted} imem_writes={mon.imem_writes}"
-        )
-    checked = [t for t in all_trials if t.result_x5 is not None]
-    if not checked:
-        raise RuntimeError(
-            "UNDECIDED: no sampled results read back from results buffer"
-        )
-    non_colliding_bad = [
-        t for t in checked if t.phase != "colliding_d4" and t.result_x5 != 40
-    ]
-    if non_colliding_bad:
-        raise RuntimeError(
-            f"UNDECIDED: unexpected non-colliding failure: {non_colliding_bad[0]}"
-        )
-    stale = [t for t in checked if t.result_x5 != 40]
-    assert not stale, (
-        f"colliding MirrorRead left one half stale in {len(stale)} cases; "
-        f"example order={stale[0].order} backlog={stale[0].backlog} k={stale[0].k} x5={stale[0].result_x5}"
-    )
+@cocotb.test(skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")))
+@takes_last_edge
+async def test_debug_mirror_sibling_store_phases_sync(dut: Any) -> None:
+    """Both common-clock sibling-store orders wait for each preceding mirror."""
+    await _check_sibling_stores(dut, asynchronous=False)
 
 
 @cocotb.test(skip=not bool(os.environ.get("FROST_CPU_PERIOD_PS")))
 @takes_last_edge
 async def test_debug_mirror_sibling_store_phases_async(dut: Any) -> None:
-    """Asynchronous CPU clock serializes Debug-Mode stores and prevents MirrorRead collision."""
-    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
-    start_cpu_clock(dut)
-    cocotb.start_soon(generate_divided_clock(dut))
-    await _reset(dut)
-    jtag = JtagDriver(dut, half_period=2)
-    await jtag.reset()
-    dm = DebugModule(Dtm(jtag, idle_cycles=1), cocotb.log)
-    await dm.activate()
-    await dm.halt()
-
-    await _install_sibling_mirror_helper(dm)
-
-    mon = _MirrorPhaseMonitor(dut, inject_poison=True)
-    mon.start()
-
-    all_trials: list[_SiblingTrial] = []
-    for order in ((0, 4), (4, 0)):
-        for backlog in (0, 1, 5):
-            all_trials.extend(await _run_sibling_sweep(dm, mon, order, backlog, -1, 2))
-
-    await mon.stop()
-    await ClockCycles(dut.i_clk, 16)
-
-    soc = dut.cpu_and_memory_subsystem.soc
-    if not all_trials:
-        raise RuntimeError("UNDECIDED: no async sibling-store trials recorded")
-    if int(soc.u_slice_writer.o_all_done.value) != 1:
-        raise RuntimeError("UNDECIDED: debug_slice_writer never reached o_all_done")
-    assert mon.reqs_accepted == mon.imem_writes
-    assert mon.exact_d4_collisions == 0 and mon.in_window_collisions == 0
-    for t in all_trials:
-        assert t.store1_fifo_occ == 0 and t.store1_inflight == 0, (
-            f"unexpected queued FIFO entry under ASYNC_CPU_CLOCK=1: {t}"
-        )
-        assert t.d4_cycle is not None and t.store2_port_b_cycle is not None
-        assert t.store2_port_b_cycle > t.d4_cycle, (
-            f"Store 2 bypassed MirrorRead in async mode: {t}"
-        )
-        assert t.result_x5 == 40, f"bad instruction result x5={t.result_x5} in {t}"
+    """An asynchronous CPU clock also serializes sibling Debug-Mode stores."""
+    await _check_sibling_stores(dut, asynchronous=True)
 
 
 class _NdmresetMonitor:
     """Observe local AXI transactions, core resets, and slice-writer pushes."""
 
-    def __init__(self, dut: Any, target_addr: int, fetch_line_addr: int) -> None:
+    def __init__(self, dut: Any, target_addr: int, work_line: int) -> None:
         self.dut = dut
         self.soc = dut.cpu_and_memory_subsystem.soc
         self.target_addr = target_addr
         self.target_word_addr = target_addr >> 2
-        self.fetch_line_addr = fetch_line_addr
+        self.work_line = work_line
         self.cycle = 0
         self.cmd_start_cycle: int | None = None
-        self.fetch_ar_cycles: list[tuple[int, int]] = []
         self.local_busy_windows: list[tuple[int, int, int]] = []
         self._busy_start: int | None = None
-        self._busy_is_insn = 0
-        self._idle_run = 0
+        self._busy_address = 0
         self.work_fetch_cycle: int | None = None
         self.aw_accept_cycle: int | None = None
         self.aw_saw_debug_mode = False
         self.aw_saw_local_busy = False
-        self.aw_saw_fetch_holding = False
-        self.aw_saw_wready_zero = False
+        self.aw_fetch_address: int | None = None
+        self.aw_saw_w_stall = False
         self.aw_saw_user = 0
         self.rst_core_cycle: int | None = None
         self.dbg_drop_cycle: int | None = None
         self.w_fire_cycle: int | None = None
         self.w_debug_mode: int | None = None
-        self.w_local_debug_q: int | None = None
+        self.w_user: int | None = None
         self.b_fire_cycle: int | None = None
         self.bresp: int | None = None
         self.saw_debug_soc_rst = False
@@ -776,30 +546,22 @@ class _NdmresetMonitor:
             if self.cmd_start_cycle is None and int(dm_rtl.cmd_busy.value) == 1:
                 self.cmd_start_cycle = cyc
 
-            if int(soc.axi_arvalid.value) == 1 and int(soc.axi_arready.value) == 1:
-                self.fetch_ar_cycles.append((cyc, int(soc.axi_araddr.value)))
-
-            busy_now = int(slave.local_busy_q.value) == 1
-            if busy_now:
-                if (
-                    self.cmd_start_cycle is not None
-                    and self.work_fetch_cycle is None
-                    and bool(self.local_busy_windows)
-                    and self._idle_run >= 40
-                ):
-                    self.work_fetch_cycle = cyc
-                self._idle_run = 0
+            if int(slave.local_busy_q.value):
                 if self._busy_start is None:
                     self._busy_start = cyc
-                    self._busy_is_insn = int(soc.local_read_instruction_q.value)
-            else:
-                if self.cmd_start_cycle is not None:
-                    self._idle_run += 1
-                if self._busy_start is not None:
-                    self.local_busy_windows.append(
-                        (self._busy_start, cyc - 1, self._busy_is_insn)
-                    )
-                    self._busy_start = None
+                    self._busy_address = int(soc.local_addr.value)
+                    if (
+                        self.cmd_start_cycle is not None
+                        and self.work_fetch_cycle is None
+                        and int(soc.local_instruction.value)
+                        and self._busy_address == self.work_line
+                    ):
+                        self.work_fetch_cycle = cyc
+            elif self._busy_start is not None:
+                self.local_busy_windows.append(
+                    (self._busy_start, cyc - 1, self._busy_address)
+                )
+                self._busy_start = None
 
             if (
                 self.aw_accept_cycle is None
@@ -810,8 +572,14 @@ class _NdmresetMonitor:
                 self.aw_accept_cycle = cyc
                 self.aw_saw_debug_mode = int(soc.dbg_debug_mode.value) == 1
                 self.aw_saw_local_busy = int(slave.local_busy_q.value) == 1
-                self.aw_saw_fetch_holding = int(soc.local_read_instruction_q.value) == 1
-                self.aw_saw_wready_zero = int(slave.o_axi_wready.value) == 0
+                if int(soc.local_read_instruction_q.value) and int(
+                    soc.local_instruction.value
+                ):
+                    self.aw_fetch_address = int(soc.local_addr.value)
+                self.aw_saw_w_stall = (
+                    int(slave.i_axi_wvalid.value) == 1
+                    and int(slave.o_axi_wready.value) == 0
+                )
                 self.aw_saw_user = int(slave.i_axi_awuser.value) & 1
 
             if self.cmd_start_cycle is not None:
@@ -837,14 +605,16 @@ class _NdmresetMonitor:
                 ):
                     self.w_fire_cycle = cyc
                     self.w_debug_mode = int(soc.dbg_debug_mode.value)
-                    self.w_local_debug_q = int(soc.local_debug_q.value)
+                    self.w_user = int(soc.local_req_user.value) & 1
 
                 if (
                     self.w_fire_cycle is not None
                     and self.b_fire_cycle is None
                     and cyc >= self.w_fire_cycle
                     and int(slave.o_axi_bvalid.value) == 1
+                    and int(slave.i_axi_bready.value) == 1
                 ):
+                    assert int(writer.o_all_done.value), "B preceded mirror completion"
                     self.b_fire_cycle = cyc
                     self.bresp = int(soc.o_axi_bresp.value)
 
@@ -861,6 +631,9 @@ class _NdmresetMonitor:
                 and int(soc.dbg_bram_store_addr.value) == self.target_addr
             ):
                 self.dbg_bram_store_hits += 1
+                assert int(soc.local_debug_q.value) == 1, (
+                    "lost tag on staged BRAM write"
+                )
 
 
 async def _preshift_dmcontrol_exit1_dr(dtm: Dtm, data: int) -> None:
@@ -887,7 +660,7 @@ async def _setup_progbuf_sw_stub(
     work_line: int,
     cold_line: int,
 ) -> None:
-    """Install a countdown loop jumping to a work line followed sequentially by cold_line."""
+    """Install the countdown, store and two sequential cold instruction lines."""
     loop_words = [
         addi(7, 7, -1),
         enc_b(0, 7, Funct3.BNE, -4),
@@ -940,7 +713,7 @@ async def _run_progbuf_sw_case(
     await dm.write_gpr(7, 200)
     await dm.write_progbuf([enc_i_jalr(0, 18, 1), INSN_EBREAK])
 
-    mon = _NdmresetMonitor(dut, target_addr, cold_line)
+    mon = _NdmresetMonitor(dut, target_addr, work_line)
     mon.start()
     cmd_word = dm.access_register(0, write=False, transfer=False, postexec=True)
     await dm.dtm.write(DM_COMMAND, cmd_word)
@@ -958,7 +731,7 @@ async def _run_progbuf_sw_case(
             await RisingEdge(dut.i_clk)
         if mon.cmd_start_cycle is None:
             await mon.stop()
-            raise RuntimeError("UNDECIDED: cmd_busy never asserted")
+            raise RuntimeError("cmd_busy never asserted")
 
         await _preshift_dmcontrol_exit1_dr(
             dm.dtm, DMCONTROL_DMACTIVE | DMCONTROL_NDMRESET
@@ -969,22 +742,33 @@ async def _run_progbuf_sw_case(
             await RisingEdge(dut.i_clk)
         if mon.work_fetch_cycle is None:
             await mon.stop()
-            raise RuntimeError("UNDECIDED: did not reach work fetch window")
+            raise RuntimeError("did not reach work fetch window")
         target_trig_cycle = mon.work_fetch_cycle + trigger_after_work
         if mon.cycle > target_trig_cycle:
             await mon.stop()
             raise RuntimeError(
-                f"UNDECIDED: Exit1-DR preshift finished too late: cyc={mon.cycle} target={target_trig_cycle}"
+                f"Exit1-DR preshift finished too late: cyc={mon.cycle} target={target_trig_cycle}"
             )
         while mon.cycle < target_trig_cycle:
             await RisingEdge(dut.i_clk)
 
-        cmd_busy_at_ndmreset = (
-            int(dut.cpu_and_memory_subsystem.soc.u_debug_module.cmd_busy.value) == 1
-        )
-        await jtag.clock(1, 0)  # Update-DR
-        await jtag.clock(0, 0)  # RTI
-        await ClockCycles(dut.i_clk, 32)
+        # dtm_core samples the update on the rising TCK edge leaving Update-DR.
+        async def sample_busy_on_update() -> bool:
+            await RisingEdge(dut.i_jtag_tck)
+            await ReadOnly()
+            return (
+                int(dut.cpu_and_memory_subsystem.soc.u_debug_module.cmd_busy.value) == 1
+            )
+
+        await jtag.clock(1, 0)  # Enter Update-DR
+        busy_sample = cocotb.start_soon(sample_busy_on_update())
+        await jtag.clock(0, 0)  # Update-DR -> Run-Test/Idle
+        cmd_busy_at_ndmreset = await busy_sample
+        # B now waits for the div4 programming port and completion crossing.
+        for _ in range(128):
+            await RisingEdge(dut.i_clk)
+            if mon.b_fire_cycle is not None:
+                break
         await mon.stop()
 
         await dm.dtm.write(
@@ -1008,7 +792,7 @@ async def _run_progbuf_sw_case(
 
     cocotb.log.info(
         "progbuf ndmreset=%s: cmd=%s work=%s trig=%s busy_wins=%s aw=%s rst=%s dbg_drop=%s w=%s b=%s "
-        "bresp=%s pushes=%s w_dbg=%s w_local_dbg=%s aw_user=%s data=0x%08x insn_x5=%s cmd_busy=%s",
+        "bresp=%s pushes=%s w_dbg=%s w_user=%s aw_user=%s data=0x%08x insn_x5=%s cmd_busy=%s",
         pulse_ndmreset,
         mon.cmd_start_cycle,
         mon.work_fetch_cycle,
@@ -1026,7 +810,7 @@ async def _run_progbuf_sw_case(
         mon.bresp,
         mon.mirror_pushes,
         mon.w_debug_mode,
-        mon.w_local_debug_q,
+        mon.w_user,
         mon.aw_saw_user,
         data_val,
         insn_x5,
@@ -1039,50 +823,49 @@ async def _run_progbuf_sw_case(
         or mon.b_fire_cycle is None
     ):
         raise RuntimeError(
-            f"UNDECIDED: incomplete store handshake aw={mon.aw_accept_cycle} w={mon.w_fire_cycle} b={mon.b_fire_cycle}"
+            f"incomplete store handshake aw={mon.aw_accept_cycle} w={mon.w_fire_cycle} b={mon.b_fire_cycle}"
         )
+    # The first cold line holds ret. Its sequential prefetch of the next
+    # 32-byte line owns the local port when the patch address is accepted.
+    expected_fetch = cold_line + 0x20
     if not (
         mon.aw_saw_debug_mode
         and mon.aw_saw_local_busy
-        and mon.aw_saw_fetch_holding
-        and mon.aw_saw_wready_zero
+        and mon.aw_fetch_address == expected_fetch
+        and mon.aw_saw_w_stall
     ):
         raise RuntimeError(
-            "UNDECIDED: store AW missed fetch-busy Debug-Mode window: "
+            "store AW missed fetch-busy Debug-Mode window: "
             f"dbg={mon.aw_saw_debug_mode} busy={mon.aw_saw_local_busy} "
-            f"fetch={mon.aw_saw_fetch_holding} wready0={mon.aw_saw_wready_zero}"
+            f"fetch={mon.aw_fetch_address} expected={expected_fetch} w_stalled={mon.aw_saw_w_stall}"
         )
+    assert mon.aw_accept_cycle < mon.w_fire_cycle < mon.b_fire_cycle
+    assert not mon.saw_debug_soc_rst and not mon.saw_soc_axi_rst
+    assert mon.aw_saw_user == mon.w_user == 1, "lost Debug-Mode AW tag"
     if pulse_ndmreset:
-        if not cmd_busy_at_ndmreset:
-            raise RuntimeError(
-                "UNDECIDED: dmcontrol.ndmreset was not issued while cmd_busy == 1"
-            )
-        if mon.rst_core_cycle is None or mon.dbg_drop_cycle is None:
-            raise RuntimeError("UNDECIDED: core reset did not clear Debug Mode")
-        if mon.saw_debug_soc_rst or mon.saw_soc_axi_rst:
-            raise RuntimeError(
-                "UNDECIDED: unexpected debug or AXI fabric reset during ndmreset"
-            )
-        if (
-            not (mon.aw_accept_cycle < mon.dbg_drop_cycle <= mon.w_fire_cycle)
-            or mon.w_debug_mode != 0
-        ):
-            raise RuntimeError(
-                f"UNDECIDED: W beat did not arrive after Debug Mode cleared: aw={mon.aw_accept_cycle} "
-                f"dbg_drop={mon.dbg_drop_cycle} w={mon.w_fire_cycle} w_dbg={mon.w_debug_mode}"
-            )
-    else:
-        assert mon.mirror_pushes == 1, (
-            f"expected 1 mirror push, got {mon.mirror_pushes}"
+        assert cmd_busy_at_ndmreset, "command was idle at the ndmreset update"
+        assert mon.rst_core_cycle is not None and mon.dbg_drop_cycle is not None
+        assert (
+            mon.aw_accept_cycle
+            < mon.rst_core_cycle
+            < mon.dbg_drop_cycle
+            <= mon.w_fire_cycle
+            and mon.w_debug_mode == 0
+        ), (
+            f"expected reset between AW and W acceptance: aw={mon.aw_accept_cycle} "
+            f"rst={mon.rst_core_cycle} dbg_drop={mon.dbg_drop_cycle} "
+            f"w={mon.w_fire_cycle} w_dbg={mon.w_debug_mode}"
         )
-        assert mon.w_debug_mode == 1
+    else:
+        assert mon.rst_core_cycle is None and mon.w_debug_mode == 1
 
     assert mon.bresp == 0, f"unexpected BRESP={mon.bresp}"
-    assert (data_val == _INSN_NEW0 and insn_x5 == 17) or (
-        data_val == _INSN_OLD0 and insn_x5 == 1
-    ), (
-        "program-buffer data and instruction copies diverged after ndmreset: "
-        f"pushes={mon.mirror_pushes} bresp={mon.bresp} data=0x{data_val:08x} insn_x5={insn_x5}"
+    assert mon.dbg_bram_store_hits == 1, (
+        f"expected one write, got {mon.dbg_bram_store_hits}"
+    )
+    assert mon.mirror_pushes == 1, f"expected one mirror push, got {mon.mirror_pushes}"
+    assert data_val == _INSN_NEW0 and insn_x5 == 17, (
+        f"program-buffer patch missing: data=0x{data_val:08x} insn_x5={insn_x5}"
     )
 
 
@@ -1100,10 +883,10 @@ async def test_debug_progbuf_sw_no_reset(dut: Any) -> None:
     )
 
 
-@cocotb.test(expect_fail=True, skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")))
+@cocotb.test(skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")))
 @takes_last_edge
 async def test_debug_progbuf_sw_ndmreset_sync(dut: Any) -> None:
-    """Common-clock core reset between AW and W skips mirroring for a Debug-Mode sw."""
+    """A core reset between AW and W acceptance preserves the Debug-Mode patch."""
     await _run_progbuf_sw_case(
         dut,
         pulse_ndmreset=True,
