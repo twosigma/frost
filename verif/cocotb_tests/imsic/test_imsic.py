@@ -925,13 +925,9 @@ async def test_msi_clear_collisions_at_word_boundaries(dut: Any) -> None:
                 assert await bench.claim(level, hart) == 0
 
 
-class InterruptStarvedError(AssertionError):
-    """Fixed IMSIC priority lets a refreshed low identity win every claim."""
-
-
-@cocotb.test(expect_error=InterruptStarvedError)
+@cocotb.test()
 async def test_refreshed_interrupt_priority(dut: Any) -> None:
-    """Keep ID 63 pending while replenishing ID 1 on each claim edge."""
+    """AIA priority keeps ID 63 pending while each claim of ID 1 is refreshed."""
     b = Bench(dut)
     await b.start()
     level, hart = FILES[0]
@@ -949,4 +945,5 @@ async def test_refreshed_interrupt_priority(dut: Any) -> None:
     assert await b.claim(level, hart) == topei_value(1)
     assert await b.claim(level, hart) == topei_value(63)
     assert await b.claim(level, hart) == 0
-    raise InterruptStarvedError("ID 63 lost 1025 claims before service")
+    assert await b.read(level, hart, EIP0) == 0
+    assert not b.line(level, hart)
