@@ -28,8 +28,8 @@ which cancels the reservation in both whether it succeeds or not, so none is
 open outside a window.
 
 An SC uses the last LR's address and width, or an address outside its
-32-byte reservation set. The model matches SC addresses by reservation set;
-the cached CPU interface requires an exact address and width match.
+32-byte reservation set. The model matches SC addresses by reservation set.
+FROST requires an exact physical address and width match in both BRAM and DDR.
 
 Each window, and each setup of a base register, is a `.noshrink` strand,
 which QuickCheckVEngine's shrinking neither removes nor rewrites, so a shrunk

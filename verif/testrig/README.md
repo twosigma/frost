@@ -427,9 +427,10 @@ an LR and the SC that closes it go only operations that cannot trap or flush:
 integer operations, branches, JAL and JALR, FENCE, another LR, and loads,
 stores, and AMOs to valid aligned addresses, some to the reserved line.
 The SC uses the last LR's exact address and width or a different 32-byte line.
-The model matches SC by reservation set; the cached CPU interface requires
-an exact address and width match. Differing SC widths and offsets within a
-reserved line are covered by the cache and full-CPU atomic benches.
+The model matches SC by reservation set. FROST requires an
+exact physical address and width match in both BRAM and DDR. Differing SC widths
+and offsets within a reserved line are covered by the cache and full-CPU
+atomic benches.
 An LR outside such a window always faults, so no reservation is open where
 a trap can happen. Base registers hold fixed addresses in DDR, low BRAM,
 the device quadrant, and unmapped space, and only their setup writes them.

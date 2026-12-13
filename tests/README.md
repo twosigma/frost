@@ -656,8 +656,8 @@ Every AMO operator runs at W/D widths, both word offsets and all aq/rl encodings
 produce a same-set grant during local SC ownership. The grant and a DMA probe remain held
 through installation while an interrupt or debug request waits. The CPU
 retires SC and supplies its tagged write without waiting for either contender.
-The fault bench checks exact address and W/D size matching for cached SC and doubleword
-matching for uncached SC, including the stored value after each operation.
+The fault bench checks exact address and W/D size matching for both cached and
+uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without
 translation. A delayed SC refill also checks that debug entry follows the
 exact selected write and release. Single-step cases execute LR before SC or

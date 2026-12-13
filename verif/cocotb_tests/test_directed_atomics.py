@@ -14,8 +14,8 @@
 
 """Directed LR.W/SC.W tests with explicit reservation tracking.
 
-LR.W sign-extends a word to XLEN and reserves its aligned doubleword. SC.W
-stores rs2 and writes 0 to rd if the reservation covers its address;
+LR.W sign-extends a word to XLEN and records its exact address. SC.W
+stores rs2 and writes 0 to rd if the reservation matches its address,
 otherwise it writes 1 without storing. Either outcome clears the reservation.
 
 LR and SC resolve at the ROB head. Register checks wait for the registered
@@ -585,20 +585,14 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
     # ========================================================================
     # Test Case 6: LR.W and SC.W to different words of one doubleword
     # ========================================================================
-    # The reservation covers the aligned doubleword (sc_pending_unit compares
-    # addr[XLEN-1:3]), so the SC.W to the LR.W's neighboring word succeeds.
-    # It stores test_value_1, which neither word of the doubleword holds, so
-    # the readback below shows that it wrote the upper word and only that.
+    # Use a distinct value so readback catches a stray write to either word.
     assert test_value_1 not in (
         mem_model.read_word(test_address_1),
         mem_model.read_word(test_address_1 + 4),
     ), "Test Case 6 needs SC.W data that differs from both words it could hit"
-    cocotb.log.info(
-        "=== Test Case 6: LR.W addr1, SC.W addr1+4 (same doubleword, should "
-        "succeed) ==="
-    )
+    cocotb.log.info("=== Test Case 6: LR.W and SC.W on neighboring words must fail ===")
 
-    # LR.W x17, (x10) - reserve the doubleword holding test_address_1
+    # LR.W x17, (x10)
     await execute_lr_sc_instruction(
         dut_if,
         state,
@@ -611,7 +605,7 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
         expected_sc_success=None,
     )
 
-    # SC.W x18, x20, (x22) - store test_value_1 to test_address_1 + 4
+    # SC.W x18, x20, (x22) targets test_address_1 + 4.
     await execute_lr_sc_instruction(
         dut_if,
         state,
@@ -620,25 +614,15 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
         rd=18,
         rs1=22,
         rs2=20,
-        expected_rd_value=0,  # 0 = success
-        expected_sc_success=True,
+        expected_rd_value=1,
+        expected_sc_success=False,
     )
 
     await wait_for_int_reg_commit(
         dut, dut_if, state, 18, "Test Case 6 SC.W x18 to commit"
     )
-    x18_value = dut_if.read_register(18)
-    assert x18_value == 0, (
-        f"SC.W Test Case 6 failed: x18 = {x18_value}, expected 0 (success "
-        "within the reserved doubleword)"
-    )
-    cocotb.log.info(f"SC.W x18 = {x18_value} (success in the reserved doubleword)")
+    check_int_register(dut_if, state, 18, "Test Case 6 failed SC.W")
     check_int_register(dut_if, state, 17, "Test Case 6 LR.W")
-
-    await wait_for_memory_writes(
-        dut_if, state, "Test Case 6 SC.W store to reach memory"
-    )
-    check_memory_dword(dut, mem_model, test_address_1, "Test Case 6 SC.W store")
 
     # ========================================================================
     # Cleanup: Drain pending instructions with NOPs
@@ -647,6 +631,7 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
     for _ in range(10):
         await execute_nop(dut_if, state)
 
+    check_memory_dword(dut, mem_model, test_address_1, "Test Case 6 failed SC.W")
     cocotb.log.info("=== All LR.W/SC.W directed tests passed! ===")
 
 

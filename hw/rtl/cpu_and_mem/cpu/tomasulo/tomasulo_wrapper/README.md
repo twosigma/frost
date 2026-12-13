@@ -397,8 +397,9 @@ register. Aligned power-of-two cached regions use an address mask; empty,
 unaligned, non-power-of-two or wrapping regions use the unsigned range
 comparison.
 
-A cached SC compares the exact physical address
-and W/D size recorded by LR. The reservation set is a 32-byte sector. Local
+Every SC requires the exact physical address and W/D size recorded by LR.
+An SC.W to the other word in the same doubleword fails in both BRAM and
+DDR. The reservation set is a 32-byte sector. Local
 writes and DMA invalidations to that sector clear it; read probes preserve
 it. The SC table holds the virtual address for access-fault completion.
 A selected SC owns an immutable request and result context independently
@@ -411,7 +412,6 @@ that write blocks younger retirement and drain completion until it finishes.
 The reservation clears at the exact write-complete edge. A failed SC drops
 its SQ entry without a write. Ungranted AMO and LR candidates yield probes.
 
-An uncached SC compares the aligned doubleword of the reservation.
 With `MEM_RESPONSE_ERRORS=1`, a successful uncached SC authorizes its SQ
 write and waits for the AXI B response before reporting success or an
 access fault. A failed SC reports failure without issuing a write. At its
