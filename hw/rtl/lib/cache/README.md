@@ -506,8 +506,10 @@ writeback occupancy and drain state. LR and AMO retries read their credits from
 a flop per read slot, and their lookups recheck the credit before acquiring.
 An LR also rechecks when reserving the slot in Acquire. If a load grant
 arrived on the LR's lookup edge and needs the last slot, the LR returns to
-Idle to let that grant install first. Frozen slots remain occupied through
-WA. A head store that misses while every writeback slot is live or reserved
+Idle to let that grant install first. Each frozen slot retains its own
+victim address and data through WA. A later eviction from the same physical
+way can use the other slot while the first PutM is still outstanding.
+A head store that misses while every writeback slot is live or reserved
 waits in Acquire for endpoint 0's permission, which an acknowledgement returns,
 so a lookahead lookup does not take the controller ahead of it and the head
 does not look up again; a probe, a selectable grant or a waiting read ends the
