@@ -3578,6 +3578,36 @@ clock, CPU state on the first two resumed CPU edges, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
+The board reset benches use the physical tops with clock and DDR peers and a
+four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
+and lock loss and sweeps calibration bounces at all four CPU/4 phases.
+`x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
+`x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
+and restart clocks with pending writes and ECC reads, check the resets
+and AXI offers at the interconnect, and test recalibration. The X3 peer
+shortens the poll interval to 16 cycles. A passive copy of the subsystem's
+programming reset flops checks the first uninterrupted reset interval.
+Both boards require 20 good CPU clocks after the last sampled calibration
+drop. X3 also checks at least 16 overlapping CPU/4 reset edges, loss of a
+pending ECC read on a controller UI reset and a delayed reply through
+calibration loss alone. A separate negative control discards accepted sweep
+work without signaling reset and verifies that the CPU stays held. The
+models exercise these inputs independently of the generated IP. Missing
+setup, early releases and timeouts fail the run.
+
+`frost_reset_release` checks the reset pipelines in FROST. Its explicit
+external-DDR variants `frost_reset_release_x3` and
+`frost_reset_release_vcu118` exercise the 30- and 31-bit apertures with
+the core held during scrub responses. BRAM programs then demand a line,
+dirty it and force its eviction. The X3 variant also replays short pulses
+directly at FROST, checking the first BRAM byte delivered to the UART
+with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
+a write-back DECERR under backpressure in separate boots without an ECC
+reader. These two additional full-system builds are opt-in because each
+requires a separate compilation of FROST. Initial local runs including
+compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
+`./scripts/frost.py cocotb <name>`.
+
 `ddr_reset_distribution` and `ddr_reset_distribution_async` check the external
 DDR reset with common and independent CPU clocks. Both entries enable RTL
 assertions. They pulse fabric reset with the SoC clock stopped and repeat
@@ -4143,7 +4173,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 448 benches, with 234 in A, 194 in B, 15 in C, two in D
+The five jobs run 452 benches, with 238 in A, 194 in B, 15 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
@@ -4161,9 +4191,10 @@ runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead in any of the six jobs. The service counter bench
 uses 120 seconds based on the other home variants, pending hosted measurements.
-Pending hosted measurements, the
-initial allowances for `fetch_parcel_queue`, `cpu_debug_slice_cross_page`
-and `nic_mac_cdc` are 60, 45 and 60 seconds, respectively. The memory-order
+The initial allowances for `fetch_parcel_queue`, `cpu_debug_slice_cross_page`
+and `nic_mac_cdc` are 60, 45 and 60 seconds, respectively. The four X3 reset
+benches allow 40 seconds each and the expanded VCU118 reset bench allows
+36 seconds pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
@@ -4191,7 +4222,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (146 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (147 ceilings of
 1.5 GB or 2.0 GB). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal
 visibility. A bench-specific estimate takes precedence over its toplevel

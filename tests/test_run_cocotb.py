@@ -6406,6 +6406,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         description="i_rst_n release edges at both synchronizers and their consumers",
     ),
+    "frost_reset_release_x3": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_frost_ddr_reset",
+        hdl_toplevel_module="frost",
+        description="Live X3 DDR during core reset, first fills and eviction, UART and BRAM restart",
+        verilator_extra_args=(
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GUSE_BEHAVIORAL_DDR=0",
+        ),
+        extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
+        include_in_pytest=False,
+    ),
+    "frost_reset_release_vcu118": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_frost_ddr_reset",
+        hdl_toplevel_module="frost",
+        description="Live VCU118 DDR during core reset, handoff, read fault and fatal writeback",
+        verilator_extra_args=(
+            "../verif/cocotb_tests/frost_ddr_reset.vlt",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GL1I_CACHE_BYTES=32768",
+            "-GL2_CACHE_BYTES=4194304",
+        ),
+        extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "31"),),
+        include_in_pytest=False,
+    ),
     "async_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_async_fifo",
         hdl_toplevel_module="async_fifo",
@@ -7088,10 +7113,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "x3_ddr_init": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="x3_ddr_init",
-        description=(
-            "X3 DDR initialization writes the full region and waits for completion "
-            "under stalls"
-        ),
+        description="X3 DDR sweep, stalls, errors and asynchronous restart",
         verilator_extra_args=("-GREGION_BYTES=4096", "-GMAX_OUTSTANDING=4"),
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
@@ -7106,14 +7128,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
             ("DDR_INIT_MAX_OUTSTANDING", "4"),
-            ("DDR_INIT_ASYNC_RESET", "1"),
         ),
     ),
+    **{
+        ("x3_frost_reset" if div == 1 else f"x3_frost_reset_div{div}"): CocotbRunConfig(
+            python_test_module="cocotb_tests.test_x3_frost_reset",
+            hdl_toplevel_module="x3_frost",
+            description=f"X3 divider {div} clock restart, stalled AXI, calibration and ECC polling",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+                "--assert",
+                f"-GCPU_CLK_DIV={div}",
+            ),
+            extra_env=(("X3_RESET_DIV", str(div)),),
+        )
+        for div in (1, 2, 3, 4)
+    },
     "vcu118_ddr_init_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_vcu118_ddr_init_reset",
         hdl_toplevel_module="vcu118_frost",
         description=(
-            "VCU118 controller reset, ECC rescrub, calibration-only interruption "
+            "VCU118 split writes at reset, ECC rescrub, calibration dips "
             "and core and JTAG release with running or stopped clocks"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),
@@ -7156,7 +7191,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="x3_ecc_reader",
         description=(
             "X3 ECC poller reports the controller's error counts and addresses "
-            "and keeps the JTAG check's evidence"
+            "and keeps the JTAG check's evidence, with split-write reset coverage"
         ),
         verilator_extra_args=("-GPOLL_CYCLES=64",),
         extra_env=(("ECC_READER_POLL_CYCLES", "64"),),

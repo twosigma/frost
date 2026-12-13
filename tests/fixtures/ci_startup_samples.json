@@ -2518,7 +2518,11 @@
     "x3_ddr_init",
     "x3_ddr_init_shallow",
     "x3_ddr_init_two_beats",
-    "x3_ecc_reader"
+    "x3_ecc_reader",
+    "x3_frost_reset",
+    "x3_frost_reset_div2",
+    "x3_frost_reset_div3",
+    "x3_frost_reset_div4"
    ],
    "ddr": []
   },
@@ -2971,7 +2975,11 @@
     "x3_ddr_init",
     "x3_ddr_init_shallow",
     "x3_ddr_init_two_beats",
-    "x3_ecc_reader"
+    "x3_ecc_reader",
+    "x3_frost_reset",
+    "x3_frost_reset_div2",
+    "x3_frost_reset_div3",
+    "x3_frost_reset_div4"
    ],
    "ddr": []
   }

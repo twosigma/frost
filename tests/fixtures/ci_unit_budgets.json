@@ -365,7 +365,7 @@
     "tomasulo_wrapper_wbuf": 256,
     "trap_unit": 17,
     "vcu118_ddr_init": 15,
-    "vcu118_ddr_init_reset": 16,
+    "vcu118_ddr_init_reset": 36,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
@@ -467,6 +467,10 @@
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
     "x3_ecc_reader": 15,
+    "x3_frost_reset": 40,
+    "x3_frost_reset_div2": 40,
+    "x3_frost_reset_div3": 40,
+    "x3_frost_reset_div4": 40,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
@@ -660,7 +664,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9475,
+    "Unit Tests A": 9596,
     "Unit Tests B": 9733,
     "Unit Tests C": 9575,
     "Unit Tests D": 4710,
@@ -699,7 +703,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (146 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (147 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1571,6 +1575,10 @@
       "source": "assumed"
     },
     "x3_ddr_init": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "x3_frost": {
       "bytes": 1500000000,
       "source": "assumed"
     },
