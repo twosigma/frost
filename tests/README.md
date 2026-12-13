@@ -1163,8 +1163,9 @@ controls that must fail after reset with their original diagnostics, and
 one that must complete with arming deliberately withheld. BRAM-tier models
 reserve no control starts. The runner adds up the wall time of the sweeps
 across a job's models, including time spent competing with other builds and
-simulations. The default hard limit is 300 seconds per active worker, up to
-1,200 seconds for four workers. All workers share this limit.
+simulations. With neither an explicit seed count nor a timeout override, the
+hard limit is 300 seconds per active worker, up to 1,200 seconds. All workers
+share this limit.
 `tests/ci_parallel.py` exports the active count in `FROST_PARALLEL_WORKERS`.
 The 180-second estimate used to select seeds stays the same at every worker
 count. Each process gets at most 120 seconds or the remaining job allowance,
@@ -1181,10 +1182,12 @@ Verilator seed, and a failing run prints its exact command for the image.
 `FROST_STARTUP_SEEDS=201` selects the full sweep in the same CI check.
 An explicit count from 1 through 201 sets a 1,800-second estimate budget,
 including controls. The serial cumulative limit defaults to 1,800 seconds
-for these runs. `FROST_STARTUP_TIMEOUT_SEC` overrides the serial limit.
-When either the seed count or the timeout is explicit, the runner multiplies
-the serial limit by `1.00`, `1.35`, `1.75`, or `2.10` for one through four
-workers.
+for these runs. `FROST_STARTUP_TIMEOUT_SEC` sets the serial limit. When a seed
+count or timeout is set, the runner multiplies the serial limit by `1.00`,
+`1.35`, `1.75`, or `2.10` for one through four workers and rounds up to a whole
+second. Jobs with more than four workers use the four-worker multiplier.
+`FROST_STARTUP_TIMEOUT_SEC=300` gives a four-worker job a 630-second shared
+limit.
 A selected set that cannot fit one seed and its controls, or the requested
 full sweep, fails before starting its samples. Restrict the selected builds
 or run one compiled model directly for a full sweep that exceeds the job allocation.
