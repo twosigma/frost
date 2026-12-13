@@ -628,14 +628,41 @@ module dmmu (
     (* keep = "true" *) logic [7:0] p_any;
     (* keep = "true" *) logic [7:0] p_clean;
     (* keep = "true" *) logic [7:0] p_dev;
-    logic [7:0] p_io;
+    (* keep = "true" *) logic [7:0] p_io;
     (* keep = "true" *) logic [8*PpnBits-1:0] p_ppn;
     for (genvar p = 0; p < 8; p++) begin : gen_pair
       assign p_any[p] = issue_match[2*p] || issue_match[2*p+1];
+`ifdef FROST_XILINX_PRIMS
+      // The late VPN matches also select PPN and IO payloads. Keep the
+      // permissions independent of those matches until a single LUT per
+      // verdict. The even entry wins even when its permission is false.
+      // I0 ? I1 : (I2 && I3).
+      (* dont_touch = "true" *)
+      LUT4 #(
+          .INIT(16'hD888)
+      ) u_pair_clean (
+          .I0(issue_match[2*p]),
+          .I1(entry_clean[2*p]),
+          .I2(issue_match[2*p+1]),
+          .I3(entry_clean[2*p+1]),
+          .O (p_clean[p])
+      );
+      (* dont_touch = "true" *)
+      LUT4 #(
+          .INIT(16'hD888)
+      ) u_pair_device (
+          .I0(issue_match[2*p]),
+          .I1(entry_device[2*p]),
+          .I2(issue_match[2*p+1]),
+          .I3(entry_device[2*p+1]),
+          .O (p_dev[p])
+      );
+`else
       assign p_clean[p] = issue_match[2*p] ? entry_clean[2*p] :
           (issue_match[2*p+1] && entry_clean[2*p+1]);
       assign p_dev[p] = issue_match[2*p] ? entry_device[2*p] :
           (issue_match[2*p+1] && entry_device[2*p+1]);
+`endif
       assign p_io[p] = issue_match[2*p] ? entry_pbmt_io[2*p] : entry_pbmt_io[2*p+1];
       assign p_ppn[p*PpnBits+:PpnBits] =
           issue_match[2*p] ? entry_eff_ppn[2*p] : entry_eff_ppn[2*p+1];

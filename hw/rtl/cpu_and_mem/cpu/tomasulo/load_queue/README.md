@@ -569,8 +569,10 @@ launch. The launch cycle reads and compares the store's tag and registers a
 verdict: update (a full dword, or a partial store that hits), clear (a
 same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
 leaves its state unknown) or nothing (the entry holds another dword or none).
-It is formed both with and without the cycle's fill, and the fill kill
-selects between the two at its last gate. The next cycle applies the verdict
+The L0 computes the verdicts with and without a fill in parallel. The load
+queue's fill permission and invalidation checks select between them at the
+last gate, keeping the response owner's validity out of the store hit
+comparison. The next cycle applies the verdict
 through the store port, so every store term at an L0 LUTRAM write port or
 valid bit comes from a register, and the store's tag hit no longer selects the
 write address of every LUTRAM bank. A lookup of the store's dword misses in
@@ -816,6 +818,10 @@ response decision, then selects a response at the final mux unless a queued
 completion has priority. This preserves the same capture edge and result.
 
 The completion-valid output is the stage-valid bit gated by `!i_flush_en`.
+An available stage sets valid for either a queued result or a bypass.
+Only the payload and entry release need the winner. This keeps the late
+L0 hit out of the priority chain for the valid bit. A stalled stage
+holds its result unless a flush discards it.
 Partial-flush tag comparisons determine whether the staged result is discarded.
 The wrapper's CDB arbiter suppresses full-flush broadcasts.
 
