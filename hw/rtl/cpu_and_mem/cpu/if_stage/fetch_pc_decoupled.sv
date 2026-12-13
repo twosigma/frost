@@ -77,6 +77,9 @@ module fetch_pc_decoupled #(
     input logic i_ex_redirect_protect = 1'b0,
     input logic i_pd_redirect_protect = 1'b0,
     input logic i_f0_launch,
+    // The F0 candidate is valid on launch. Stalls and cached retargets
+    // instead use i_force_short, which includes the live translation tag.
+    input logic i_f0_split_tier,
     input logic i_force_short,
     input logic i_f1_collapsed_accept,
 
@@ -140,9 +143,11 @@ module fetch_pc_decoupled #(
   // and predicted transfers, including a transfer back to the same PC.
   localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic pc_short_window;
+  // The launch enable already checks the translation tag. Keep that wide
+  // comparison out of the sequential PC and both even index data paths.
   // A collapsed response consumes the width already armed on the stall.
   assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) &&
-      (o_realign_allowed || (i_force_short && !i_f1_collapsed_accept));
+      (o_realign_allowed || (i_f0_split_tier && !i_f1_collapsed_accept));
   logic [XLEN-1:0] seq_next_pc;
   assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 

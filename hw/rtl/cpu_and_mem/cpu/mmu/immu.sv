@@ -86,6 +86,9 @@ module immu #(
     output logic o_fault1,
     output logic o_fault1_page,
     output logic o_split_tier,
+    // F0 steering candidates. Consume only with o_pa_valid.
+    output logic o_fault0_early,
+    output logic o_split_tier_early,
     output logic o_line_after_ok,
 
     // Shared page-table walker port; cpu_ooo arbitrates it with the data side.
@@ -968,8 +971,8 @@ module immu #(
 
   // ---------------------------------------------------------------------------
   // Outputs. While a translated result is invisible, the PA bits may be stale
-  // and o_pa_valid and every fault bit are low, so no consumer can act on a
-  // result for the wrong tag.
+  // and o_pa_valid and the reported faults are low. The early steering bits
+  // travel with the PA payload and can also be stale until o_pa_valid.
   // ---------------------------------------------------------------------------
   // Translation preserves the page offset and visible tags match i_pc, so
   // both modes can use the live PC's offset.
@@ -993,8 +996,13 @@ module immu #(
         (riscv_pkg::XLEN'({i_pc[XLEN-1:12], 12'b0}) == riscv_pkg::DdrBase - 4096)) ||
        ((riscv_pkg::DdrLimit == riscv_pkg::PmaUncachedBase) &&
         (riscv_pkg::XLEN'({i_pc[XLEN-1:12], 12'b0}) == riscv_pkg::DdrLimit - 4096)));
-  assign o_split_tier = pc_page_cross &&
-      (i_active ? (translated_visible && split_tier_q) : bare_split_tier);
+  // Calculate the F0 candidates in parallel with the tag match. A live
+  // offset can reuse a captured crossing for an intra-page fetch, so the
+  // split bit still needs the live low bits. A stall can update entry
+  // protection without launching F0 and must use the qualified result.
+  assign o_split_tier_early = pc_page_cross && (i_active ? split_tier_q : bare_split_tier);
+  assign o_fault0_early = i_active ? f0_q : bare_verdict.bare_fault0;
+  assign o_split_tier = o_pa_valid && o_split_tier_early;
 
   // Apply the live-PC compare last, for timing.
   (* keep = "true" *) logic visible_before_pc_compare;
@@ -1023,9 +1031,8 @@ module immu #(
     assign o_pa_valid_copy[copy] = pa_valid_copy;
   end
   wire  live_after_ok = (i_pc[11:5] != 7'h7F) || (i_pc[4:2] == 3'b111);
-  // The fetch PC's fault reaches the branch predictor's disable, so it too
-  // takes the live-PC compare last: translated_visible is i_active,
-  // visible_before_pc_compare and pc_match.
+  // Apply the live-PC compare last to the reported word-0 fault. This
+  // verdict also guards speculative RAS updates on a collapsed response.
   (* keep = "true" *)logic fault0_before_pc_compare;
   assign fault0_before_pc_compare = visible_before_pc_compare && f0_q;
   always_comb begin
@@ -1155,6 +1162,8 @@ module immu #(
     if (f_offset_past_valid) begin
       p_captured_word1_page_exact : assert (pa1_ppn == f_pa1_ppn_ref_q);
       p_key_cross_exact : assert (key_cross_q == &key_va_q[11:2]);
+      p_early_steering_exact :
+      assert (!o_pa_valid || {o_fault0_early, o_split_tier_early} == {o_fault0, o_split_tier});
       p_captured_split_exact :
       assert (!resolved_q || !key_cross_q ||
           split_tier_q == (!f0_q && !f1_q &&

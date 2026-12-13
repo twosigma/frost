@@ -1039,6 +1039,8 @@ module immu #(
     output logic                                                o_fault1,
     output logic                                                o_fault1_page,
     output logic                                                o_split_tier,
+    output logic                                                o_fault0_early,
+    output logic                                                o_split_tier_early,
     output logic                                                o_line_after_ok,
     output logic                                                o_walk_req_valid,
     input  logic                                                i_walk_req_ready,
@@ -1049,6 +1051,7 @@ module immu #(
   (* anyseq *) logic [riscv_pkg::PhysAddrBits-1:0] f_pa0, f_pa1;
   (* anyseq *) logic f_pa_valid, f_fault0, f_fault0_page, f_fault1, f_fault1_page, f_line_ok;
   (* anyseq *) logic f_walk_req;
+  (* anyseq *) logic f_stale_fault, f_stale_split;
   (* anyseq *) logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn;
   assign o_pa0 = f_pa0;
   assign o_pa1 = f_pa1;
@@ -1065,6 +1068,9 @@ module immu #(
   ) != riscv_pkg::pma_cached_ok(
       riscv_pkg::XLEN'(f_pa1)
   ));
+  // Outside a valid translation neither early candidate is constrained.
+  assign o_fault0_early = f_pa_valid ? f_fault0 : f_stale_fault;
+  assign o_split_tier_early = f_pa_valid ? o_split_tier : f_stale_split;
   assign o_line_after_ok = f_line_ok;
   assign o_walk_req_valid = f_walk_req;
   assign o_walk_vpn = f_walk_vpn;

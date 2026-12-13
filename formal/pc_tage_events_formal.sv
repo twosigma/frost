@@ -44,6 +44,7 @@ module pc_tage_events_formal #(
     input logic               i_pd_redirect_protect,
     input logic               i_f0_launch,
     input logic               i_force_short,
+    input logic               i_unmatched_split,
     input logic               i_f1_collapsed_accept,
     input logic               i_f0_span_btb_fire,
     input logic               i_collapsed_span_btb_fire,
@@ -60,6 +61,7 @@ module pc_tage_events_formal #(
   logic [XLEN-1:0] o_pc;
   logic o_realign_allowed;
   logic [BimBits-3:0] o_even_dir_idx;
+  logic [BtbIndexBits-2:0] o_even_btb_idx;
   logic [XLEN-1:0] o_next_pc;
   logic o_pc_update_en;
   logic o_tage_hist_push;
@@ -99,6 +101,9 @@ module pc_tage_events_formal #(
       .i_ex_redirect_protect,
       .i_pd_redirect_protect,
       .i_f0_launch,
+      // The IF width proof establishes agreement on launch. Otherwise
+      // allow an unrelated candidate even during a collapsed transfer.
+      .i_f0_split_tier(i_f0_launch ? i_force_short : i_unmatched_split),
       .i_force_short,
       .i_f1_collapsed_accept,
       .i_f0_span_btb_fire,
@@ -115,7 +120,7 @@ module pc_tage_events_formal #(
       .o_pc,
       .o_realign_allowed,
       .o_pc_tage_lookup(),
-      .o_pc_even_btb_idx(),
+      .o_pc_even_btb_idx(o_even_btb_idx),
       .o_pc_even_dir_idx(o_even_dir_idx),
       .o_next_pc,
       .o_pc_update_en,
@@ -245,6 +250,7 @@ module pc_tage_events_formal #(
         assert (o_even_dir_idx == prev_even_dir_q +
                 (BimBits - 2)'(!((&prev_pc_q[4:2]) &&
                  (prev_realign_q || (prev_force_short_q && !prev_collapsed_accept_q)))));
+        p_sequence_btb_index : assert (o_even_btb_idx == o_even_dir_idx[BtbIndexBits-2:0]);
       end
       cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && prev_realign_q);
       cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && !prev_realign_q && !prev_force_short_q);

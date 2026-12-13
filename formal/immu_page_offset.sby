@@ -26,7 +26,7 @@ setundef -undriven -anyseq
 ~cover: opt
 cover: opt -keepdc
 prep -top immu
-select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 11 t:$check r:FLAVOR=assert %i
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]

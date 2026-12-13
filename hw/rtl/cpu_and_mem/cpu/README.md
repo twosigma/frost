@@ -198,6 +198,14 @@ including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
 
+The IMMU supplies the registered first-word fault and port-change bits to
+F0 in parallel with the translation tag comparison. Bare mode uses the
+live PMA check. F0 computes the sequential PC, both even predictor indices
+and the required window width before the tag match. A matching translation
+enables launch and request capture. A provider cannot publish an unresolved
+pair. A stalled entry uses the tag-qualified port change to release protection,
+and a collapsed response uses the width captured on the stall.
+
 The PC's span and prediction qualifiers omit the served-word comparison from
 span cancellation. When that comparison fails on a valid F1 response, the
 higher-priority resteer selects the PC instead. Request capture and RAS updates
