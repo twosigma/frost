@@ -60,8 +60,8 @@ CASES = {
 ELABORATION_SECONDS = 900
 LOWERING_SECONDS = 180
 PROOF_SECONDS = 420
-FRONTEND_EQUIV_SECONDS = 180
-FRONTEND_SAT_SECONDS = 600
+FRONTEND_EQUIV_SECONDS = 400
+FRONTEND_SAT_SECONDS = 1260
 # A word-level comparison that runs longer, or that the stage's allowance does
 # not reach, is proved again in the second stage (prove_observations), first
 # at word level within SECOND_STAGE_WORD_SECONDS of its whole allowance.

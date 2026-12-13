@@ -1804,6 +1804,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 280
             pytest_filter: "store_wbuf_bmc_deep"
+          - shard: Store boundary 2d
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: "coherence_store_boundary_bmc_four_value_2_w"
           - shard: Store boundary heavy 1a
             workers: 1
             budget_convention: measured
@@ -1839,16 +1844,16 @@ jobs:
             budget_convention: measured
             timeout_minutes: 290
             pytest_filter: "((csr_file_bmc and not csr_file_bmc_perf_off) or (coherence_l1d and coh_l1d_local and prove) or (coherent_local_atomic and sc_cover)) or (csr_file_bmc_perf_off or (coherent_local_atomic and (amo_bmc or reservation_prove)))"
-          - shard: Store boundary 2b
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 245
-            pytest_filter: "(coherence_store_boundary and bmc_amo_other and not (fatal or home or c2b)) or (coherence_store_boundary_bmc_four_value_2)"
           - shard: Coherence L1D heavy 3a
             workers: 1
             budget_convention: measured
             timeout_minutes: 255
             pytest_filter: "(coh_l1d_withdraw_full_bmc)"
+          - shard: Store boundary 2b
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 300
+            pytest_filter: "test_formal[coherence_store_boundary_bmc_amo_other]"
           - shard: Load queue
             workers: 1
             budget_convention: measured
@@ -2124,11 +2129,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 240
             pytest_filter: "test_formal[rs_payload_twin_bmc_commit_2] or (rob_retire_successor)"
-          - shard: Coherence grant line
+          - shard: Coherence L1D grant line A
             workers: 1
             budget_convention: measured
-            timeout_minutes: 295
-            pytest_filter: "coherence_l1d_grant_line"
+            timeout_minutes: 182
+            pytest_filter: "test_formal[coherence_l1d_grant_line_snapshot_prove] or test_formal[coherence_l1d_grant_line_zero_cover]"
           - shard: Vector floating-point
             workers: 1
             budget_convention: measured
@@ -2189,6 +2194,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 205
             pytest_filter: "(zkt_ or zvkt_) or (rs_int_equiv) or (dmmu_ppn_equiv)"
+          - shard: Coherence L1D grant line B
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 180
+            pytest_filter: "coherence_l1d_grant_line and not (test_formal[coherence_l1d_grant_line_snapshot_prove] or test_formal[coherence_l1d_grant_line_zero_cover])"
           - shard: Vector 2a
             workers: 1
             budget_convention: measured

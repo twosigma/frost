@@ -204,7 +204,7 @@ breaks out the active cycles before the stop marker and the drain window
 | Summary field | Meaning |
 | --- | --- |
 | `Simulated cycles` | Total rising edges of `i_clk` from time zero, including the 20-cycle cold reset sequence before `i_rst_n` releases (plus any post-marker drain cycles, and advanced cycles when resuming from a checkpoint) |
-| `CoreMark ticks` | Value of `Total 64-bit ticks` printed by CoreMark, read from the simulated CPU's `mcycle` CSR around the timed CoreMark loop without C startup or UART report printing |
+| `CoreMark ticks` | Validated value of `Total 64-bit ticks` from the simulated CPU's cycle counter around the timed loop, excluding C startup and UART printing |
 | `RTL assertions` | Runtime assertion state (`enabled after reset` in checked runs once cold reset completes, `disabled` when `--no-assert` or `+verilator+noassert` is passed, `disabled (not compiled)` when built with `ASSERTIONS=0`) |
 | `Wall time` | Host elapsed time spent in the simulation loop, excluding software and Verilator compilation |
 | `Simulation speed` | Simulated clock cycles per host second (`Simulated cycles` divided by `Wall time`, or advanced cycles divided by `Wall time` after `--restore`) |
@@ -216,9 +216,10 @@ and memory-tier activity; RTL simulation is far slower than hardware.
 Bare-metal CoreMark prints `Baremetal Coremark 1 iterations, assuming 10000 Hz
 FPGA clock` because simulation builds compile CoreMark with `ITERATIONS=1` and
 a nominal 10 kHz constant to satisfy CoreMark's minimum-time check in a single
-iteration. The printed `Total time`, `Iterations/Sec`, and `CoreMark 1.0` score
-lines are not meaningful at simulation speed; `CoreMark ticks` (`Total ticks`)
-is the simulated CPU's cycle count for that iteration.
+iteration. The raw UART seconds and throughput use that synthetic frequency.
+The runner reports CoreMark ticks in its text and JSON summaries after checking
+the upstream validation line, reference CRCs and both UART tick counts.
+A completed CoreMark run that fails those checks exits with an error.
 
 ## Standalone Demo Image
 
