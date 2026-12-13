@@ -1703,8 +1703,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_dma_ingress.sby",
-        "DMA issue order, opaque identities, independent completion, and reset ownership; "
-        "the same for the hart's two- and eight-identity line client.",
+        "DMA and hart line client issue order, opaque identities, independent completion, "
+        "held demands during fatal stop and reset ownership.",
         tasks=(
             "coh_dma_ingress_prove",
             "coh_dma_ingress_cover",
@@ -2713,7 +2713,7 @@ FORMAL_TARGETS = [
         "line_client_link.sby",
         "The hart's line client through its links at zero and one stage against an "
         "abstract home: legal identities, never one already live, C after G, every "
-        "always-taken G and U taken, one response per request",
+        "always-taken G and U taken, one response per request and D held across fatal stop",
         tasks=(
             "line_link0_bmc",
             "line_link0_cover",
@@ -15239,6 +15239,7 @@ def test_store_home_cover_budgets() -> None:
             assert "chparam -set LINK_STAGES 1 coherence_store_home_formal" in script
         assert "peepopt" not in script
         if timeout == 2400:
+            assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
             assert not any("chformal" in line for line in script)
             assert "abc" not in script
             continue
@@ -15253,7 +15254,7 @@ def test_store_home_cover_budgets() -> None:
             "abc",
             "opt -keepdc -mux_bool -fine",
             "setundef -undriven -anyseq",
-            "select -assert-count 1 t:$check r:FLAVOR=cover %i",
+            "select -assert-count 4 t:$check r:FLAVOR=cover %i",
             "select -assert-count 1 t:$check r:FLAVOR=assume %i",
             "select -clear",
         )
@@ -15289,7 +15290,7 @@ def test_store_home_cover_budgets() -> None:
         assert (stall in script) == ("pressure" in task)
         assert "abc" not in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
 
     bounded_tasks = (
         ("bmc_siblings", 240),
@@ -17921,6 +17922,7 @@ def test_composed_grant_history_contracts() -> None:
                 assert source in read.split()
             reads.append(read.replace("-GCOVER_MODE=1", "-GCOVER_MODE=0"))
         assert reads[0] == reads[1]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
         assert "chformal -assert -remove" not in bounded["[script]"]
         for name in (
             "p_history_grant_keeps_modified",
@@ -17994,7 +17996,7 @@ def test_composed_grant_routes_contract() -> None:
         "select -assert-count 1 c:p_routes_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
         in bounded["[script]"]
     )
-    assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
 
 
 def test_home_grant_contract_model() -> None:

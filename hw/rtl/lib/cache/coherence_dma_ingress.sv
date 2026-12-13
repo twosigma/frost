@@ -526,6 +526,10 @@ module coherence_dma_ingress #(
       f_released <= '0;
     end else begin
       if (accept_request) assume (i_req_addr[4:0] == 0);
+      if (i_fatal_stop) begin
+        p_stop_no_admission : assert (!o_req_ready);
+        p_stop_no_new_d : assert (!o_d_valid || $past(!i_rst && o_d_valid && !i_d_ready));
+      end
       // The home's contract (checked as an assertion in simulation): a G or
       // U that names a slot by identity carries that slot's address and, for
       // G, its grant opcode. coherence_home_completions proves the G's q,
@@ -629,6 +633,14 @@ module coherence_dma_ingress #(
       // A slot whose U arrives before its response responds the next cycle.
       if ($past(|release_due))
         assert (o_resp_valid && $past(release_due) == (SLOTS'(1) << response_slot_q));
+`ifdef COHERENCE_DMA_INGRESS_CONTRACT
+      c_d_stop_hold : cover ($past(o_d_valid && !i_d_ready) && i_fatal_stop && o_d_valid);
+      c_d_stop_transfer : cover ($past(o_d_valid && !i_d_ready) && i_fatal_stop && accept_demand);
+      c_d_stop_successor :
+      cover ($past(
+          i_fatal_stop && d_stalled_q && accept_demand && queued_q > 1
+      ) && i_fatal_stop && queued_q != 0 && !o_d_valid);
+`endif
 `ifndef COHERENCE_DMA_SOC_COVER
       cover (o_resp_valid && phase_q[response_slot_q] != Respond);
       cover (pulse_free && |release_free);
@@ -649,9 +661,9 @@ module coherence_dma_ingress #(
     end
   end
 `ifdef COHERENCE_DMA_SOC_COVER
-  // The cover driver fills the issue queue, drains writes through G/C/U,
-  // and reuses the first ID. The proof tasks permit arbitrary input traffic.
-  (* anyconst *) logic f_cover_overlap;
+  // After filling the queue, either stop on the first D transfer or drain
+  // through G/C/U and reuse the first ID. Proof tasks permit arbitrary traffic.
+  (* anyconst *) logic f_cover_overlap, f_cover_stop;
   logic [15:0] f_old_ids_q;
   logic [SlotBits-1:0] f_cover_id_q;
   logic f_cover_g_valid, f_cover_u_valid;
@@ -684,7 +696,8 @@ module coherence_dma_ingress #(
     end
     assume (i_rst == !f_past_valid);
     if (!i_rst) begin
-      assume (!i_fatal_stop && i_c_ready);
+      assume (i_fatal_stop == (f_cover_stop && f_full_q));
+      assume (i_c_ready);
       assume (i_req_write && i_req_addr == 0 && i_req_data == 0 && (&i_req_mask));
       assume (i_req_id == 4'(f_cover_id_q));
       assume (i_req_valid == (!f_full_q || f_drained_q || f_cover_overlap));
