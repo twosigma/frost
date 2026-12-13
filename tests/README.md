@@ -2724,11 +2724,11 @@ traffic cannot consume the weekly queue. The main and pull-request policies
 above still apply outside the ordinary execution group.
 
 Two weekly slots preserve six for ordinary work while keeping the combined
-limit at eight. The current complete pass is forecast at 34.4 runner-hours:
-17.36 hours on the weekly queue or 6.05 hours on the ordinary queue, including
-image/preparation, per-shard handling, cleanup and baseline recording. These
-forecasts start when a pipeline enters its execution group and assume its runner slots
-are available; prior queued work and contention from other workflows add wait
+limit at eight. The profiled complete pass is forecast to use 34.4 runner-hours
+and take 17.36 hours on the weekly queue or 6.05 hours on the ordinary queue,
+including image/preparation, per-shard handling, cleanup and baseline recording.
+These forecasts start when a pipeline enters its execution group and assume its
+runner slots are available. Prior queued work and contention from other workflows add wait
 time. Nine of thirteen sampled main commit runs selected the complete pass;
 the latest three CI-triggered runs lacked a valid baseline. A docs-only selection
 with a valid baseline costs about 0.065 runner-hours and 3.9 minutes after admission.
@@ -2944,9 +2944,9 @@ mismatched initialization, tool errors and timeouts fail the job.
 
 The [shard planner](yosys_equivalence_shards.py) uses the
 [recorded job and memory measurements](fixtures/ci_yosys_equivalence_shards.json)
-to pack the current complete pass of 4,827 comparisons into 128 jobs. It groups comparisons by
-source view and safe worker count, allocates shards by measured work, and
-places the longest comparisons first on the least-loaded worker lanes.
+to pack the profiled complete pass of 4,827 comparisons into 128 jobs. It groups
+comparisons by source view and safe worker count, allocates shards by measured
+work, and places the longest comparisons first on the least-loaded worker lanes.
 Partial selections scale the shard count by their estimated work relative to
 that complete pass, retaining at least one shard per selected view/memory class.
 A small selection in one class shares one shard; an empty selection creates none.
@@ -2980,9 +2980,9 @@ comparison budget and runs alone.
 The retry state/mux-bit budget remains a separate work bound, not a RAM bound.
 
 Each extraction, collection and optional memory mapping retains 180 seconds.
-The ordinary equivalence attempt retains 180 seconds, word-level SAT 600
-seconds and the second stage 1,200 seconds, including its word-level queries.
-Each comparison also has a 3,120-second supervisor watchdog (all 3,060 seconds
+The ordinary equivalence attempt has 400 seconds, word-level SAT has 1,260
+seconds and the second stage has 1,200 seconds, including its word-level queries.
+Each comparison also has a 4,000-second supervisor watchdog (all 3,940 seconds
 of stage allowances plus 60 seconds of bookkeeping). Predicted shard time plus
 600 seconds of setup must stay below 80% of the 360-minute job ceiling. A
 350-minute shard deadline records every unfinished or unstarted module as a
@@ -3069,12 +3069,12 @@ fix regression fails with its fix reverted. Unit tests keep the dead parts of a 
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
-completed representative stages and peak memory. A fast test requires
-at least 2.2 times every recorded duration in its process limit. Refresh
-these receipts from hosted results as coverage grows.
-The receipts include complete preparation in all five views, sample
-proofs covering every ASIC variant requiring generate-path normalization,
-and the longest second stage of complete local runs.
+representative stage durations and Yosys peak memory. A fast test requires
+each process limit to be at least 2.2 times every recorded duration it covers.
+The first complete passing hosted run supplied the longest stages and highest
+Yosys peak from all five views. The fixture also records earlier local
+preparation and proof samples, including every ASIC variant requiring
+generate-path normalization. [GitHub Actions run 48935664500](https://github.com/twosigma/frost/actions/runs/48935664500)
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather
