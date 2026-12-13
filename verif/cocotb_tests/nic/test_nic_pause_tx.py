@@ -22,14 +22,10 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly
 
 
-class FirstBeatStarvedError(AssertionError):
-    """Received PAUSE renewals or generated controls take priority at frame start."""
-
-
-@cocotb.test(expect_error=FirstBeatStarvedError)
+@cocotb.test()
 @cocotb.parametrize(generate=[False, True])
 async def test_first_beat_under_pause_traffic(dut: Any, generate: bool) -> None:
-    """Hold data at the FIFO head through received or generated control frames."""
+    """Hold data under received PAUSE per 802.3x, and admit TX data after one generated control."""
     dut.i_rst.value = 1
     dut.i_tick.value = dut.i_t_ready.value = 1
     dut.i_mac.value = 0x1122_3344_5566
@@ -45,47 +41,69 @@ async def test_first_beat_under_pause_traffic(dut: Any, generate: bool) -> None:
     dut.i_pause_ev.value = int(not generate)
     await FallingEdge(dut.i_clk)
     dut.i_f_valid.value = 1
-    frames = 0
-    clocks = 2050 if generate else 2048
-    stalled = None
-    for cycle in range(clocks):
-        # One decision, three beats and one stall per control frame.
-        # Alternate the requested level at each frame boundary.
-        dut.i_want_pause.value = int(generate and cycle % 10 < 5)
-        dut.i_t_ready.value = int(not generate or cycle % 5 != 2)
-        dut.i_pause_ev.value = int(not generate and cycle % 96 == 95)
-        await ReadOnly()
-        assert bool(dut.o_paused.value) != generate
-        assert not dut.o_f_ready.value
-        if stalled is not None:
-            assert dut.o_t_valid.value and int(dut.o_t_word.value) == stalled
-            stalled = None
-        if not dut.i_t_ready.value:
-            assert dut.o_t_valid.value
-            stalled = int(dut.o_t_word.value)
-        if dut.o_tx_pause_ev.value:
-            assert generate and dut.o_t_valid.value
-            assert int(dut.o_t_word.value) == (9 << 64) | (0 if frames % 2 else 0x3412)
-            frames += 1
-        await FallingEdge(dut.i_clk)
-    if generate:
-        assert frames == 409 and dut.o_tx_pause_ev.value
-        assert dut.o_t_valid.value and int(dut.o_t_word.value) == 9 << 64
-    else:
+    if not generate:
+        for cycle in range(2048):
+            dut.i_pause_ev.value = int(cycle % 96 == 95)
+            await ReadOnly()
+            assert dut.o_paused.value and not dut.o_f_ready.value
+            await FallingEdge(dut.i_clk)
         dut.i_pause_interval.value = 0
         dut.i_pause_ev.value = 1
         await FallingEdge(dut.i_clk)
-    assert dut.o_f_ready.value
-    # A new pause cannot split a data frame already admitted.
-    dut.i_pause_ev.value = int(not generate)
-    dut.i_pause_interval.value = 16
-    await FallingEdge(dut.i_clk)
-    dut.i_want_pause.value = int(generate)
-    assert dut.o_t_valid.value and int(dut.o_t_word.value) == (7 << 64) | 0xCAFE
-    assert dut.o_f_ready.value
-    dut.i_f_word.value = (15 << 64) | 0xBEEF
-    await FallingEdge(dut.i_clk)
-    assert dut.o_t_valid.value and int(dut.o_t_word.value) == (15 << 64) | 0xBEEF
-    raise FirstBeatStarvedError(
-        f"generate={generate}, first beat waited {clocks + int(not generate)} clocks"
+        assert dut.o_f_ready.value
+        # A new pause cannot split a data frame already admitted.
+        dut.i_pause_ev.value = 1
+        dut.i_pause_interval.value = 16
+        await FallingEdge(dut.i_clk)
+        assert dut.o_t_valid.value and int(dut.o_t_word.value) == (7 << 64) | 0xCAFE
+        assert dut.o_f_ready.value
+        dut.i_f_word.value = (15 << 64) | 0xBEEF
+        await FallingEdge(dut.i_clk)
+        assert dut.o_t_valid.value and int(dut.o_t_word.value) == (15 << 64) | 0xBEEF
+        dut._log.info("RX pause held for 2048 clocks per 802.3x and released intact")
+        return
+
+    frames = 0
+    admitted: list[int] = []
+    stalled = None
+    in_frame = False
+    for cycle in range(64):
+        dut.i_want_pause.value = int(cycle % 10 < 5)
+        dut.i_t_ready.value = int(cycle % 5 != 2)
+        await ReadOnly()
+        assert not dut.o_paused.value
+        if stalled is not None:
+            assert dut.o_t_valid.value and int(dut.o_t_word.value) == stalled
+            stalled = None
+        if not dut.i_t_ready.value and dut.o_t_valid.value:
+            stalled = int(dut.o_t_word.value)
+        if dut.o_tx_pause_ev.value:
+            assert dut.o_t_valid.value
+            assert int(dut.o_t_word.value) == (9 << 64) | (0 if frames % 2 else 0x3412)
+            frames += 1
+        ready_now = bool(dut.o_f_ready.value)
+        if ready_now:
+            admitted.append(cycle)
+            assert len(admitted) <= 2 or (cycle - admitted[-2]) <= 12
+        await FallingEdge(dut.i_clk)
+        if ready_now:
+            if not in_frame:
+                in_frame = True
+                dut.i_f_word.value = (15 << 64) | 0xBEEF
+            else:
+                in_frame = False
+                dut.i_f_word.value = (7 << 64) | 0xCAFE
+        if len(admitted) >= 6 and not in_frame and frames >= 2:
+            break
+    else:
+        raise AssertionError(
+            f"Data or control starved: admitted={admitted}, frames={frames}"
+        )
+    assert admitted[0] < 12 and frames >= 2
+    dut._log.info(
+        "TX data beat 0 admitted after %d clocks; %d beats and %d control frames in %d clocks",
+        admitted[0],
+        len(admitted),
+        frames,
+        admitted[-1],
     )

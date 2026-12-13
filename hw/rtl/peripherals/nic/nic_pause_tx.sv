@@ -30,7 +30,10 @@
  * pause request frame (pause_time = i_interval_cfg) and then repeats it every pause_time / 2 while the level
  * stays high, so the peer is held without gaps; when the level falls (or i_tx_en clears) after a
  * pause request, one release frame (pause_time 0) follows. Pause frames go out between frames, never inside
- * one. Nothing is sent without i_tx_en, except the release frame that ends a pause already sent.
+ * one. When a FIFO frame already waits at frame start and no receive pause is active, finishing a
+ * generated pause or release frame sets data_turn_q to grant one TX frame admission before the next
+ * generated control frame can start, preventing starvation under toggling i_want_pause. Nothing is
+ * sent without i_tx_en, except the release frame that ends a pause already sent.
  *
  * The MAC side is registered (a one-entry pipeline stage), so the multiplexing between FIFO and
  * pause frames stays out of the MAC's input timing.
@@ -97,7 +100,7 @@ module nic_pause_tx #(
   logic pause_sent_q, kind_release_q;
   logic [TimerBits-2:0] refresh_q;
   logic [15:0] interval_q;
-  logic f_at_start_q;
+  logic f_at_start_q, data_turn_q;
 
   // The configured pause interval arrives whole (a mailbox message from the core). A zero
   // interval keeps the previous one.
@@ -114,13 +117,16 @@ module nic_pause_tx #(
   assign pending      = pend_pause || pend_release;
 
   logic sel_gen, blk, up_ready, m_valid, out_valid_q;
+  logic data_turn_active;
   logic [$bits(o_t_word)-1:0] m_word, out_word_q;
-  assign sel_gen   = (gen_q != G_IDLE);
-  // A frame is held back at its first beat while paused or while a pause frame is due.
-  assign blk       = f_at_start_q && (paused || pending);
+  assign sel_gen          = (gen_q != G_IDLE);
+  assign data_turn_active = data_turn_q && !paused;
+  // A frame is held back at its first beat while paused, or while a pause frame is due without
+  // an earned post-control data turn.
+  assign blk              = f_at_start_q && (paused || (pending && !data_turn_q));
   // The pipeline stage takes a beat when it is empty or the MAC takes its beat.
-  assign up_ready  = !out_valid_q || i_t_ready;
-  assign o_f_ready = !sel_gen && !blk && up_ready;
+  assign up_ready         = !out_valid_q || i_t_ready;
+  assign o_f_ready        = !sel_gen && !blk && up_ready;
 
   logic [15:0] interval_sent;
   assign interval_sent = kind_release_q ? 16'h0 : interval_q;
@@ -178,14 +184,17 @@ module nic_pause_tx #(
       kind_release_q <= 1'b0;
       refresh_q      <= '0;
       f_at_start_q   <= 1'b1;
+      data_turn_q    <= 1'b0;
       o_tx_pause_ev  <= 1'b0;
     end else begin
       o_tx_pause_ev <= 1'b0;
       if (refresh_q != '0 && i_tick) refresh_q <= refresh_q - 1'b1;
       if (i_f_valid && o_f_ready) f_at_start_q <= i_f_word[67];
+      if (gen_q == G_B2 && up_ready) data_turn_q <= i_f_valid && !paused;
+      else if (paused || !i_f_valid || (i_f_valid && o_f_ready)) data_turn_q <= 1'b0;
       unique case (gen_q)
         G_IDLE: begin
-          if (f_at_start_q && pending) begin
+          if (f_at_start_q && pending && !data_turn_active) begin
             kind_release_q <= pend_release && !pend_pause;
             gen_q          <= G_B0;
           end

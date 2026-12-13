@@ -535,7 +535,11 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   01-80-C2-00-00-01, SA the station address) goes out between frames when the FIFO occupancy
   reaches PAUSE_HIGH_WATER; while it stays above PAUSE_LOW_WATER the pause request is repeated every PAUSE_INTERVAL / 2;
   when it falls to PAUSE_LOW_WATER a single release frame (pause_time 0) follows. Clearing the bit after a pause frame still
-  sends the release frame. Nothing is sent otherwise.
+  sends the release frame. Nothing is sent otherwise. When a TX FIFO frame already waits at frame
+  start and no receive pause is active, completing one generated pause or release frame grants that
+  frame an admission turn (`data_turn_q`) ahead of any further generated control frame, alternating
+  at most one generated control frame per waiting TX data frame while received `o_paused` still
+  holds new TX data unconditionally as IEEE 802.3x requires.
 - *Headroom.* The occupancy that counts is the FIFO's, measured against the runtime limit
   (RX_FIFO_LIMIT), but the receive MAC's 4096-word store-and-forward buffer sits behind a full
   FIFO and absorbs frames before any is lost. After high-water crosses, the link can still deliver, at
