@@ -10,6 +10,10 @@
       {
         "seconds": 536.77,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 1040.199,
+        "source": "local-aligned-integer-loads"
       }
     ]
   }

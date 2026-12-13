@@ -4068,7 +4068,7 @@ module load_queue #(
         32'hFFFF_FFFF, fp_box_upper16(issued_size, lu_data_out[31:16]), lu_data_out[15:0]
       };
     end else begin
-      // INT / LR: zero-extend byte/half/word extracted value
+      // INT / LR: load_unit already selected the lane and extension
       resp_bypass_value = FLEN'(lu_data_out);
     end
   end
@@ -4182,6 +4182,37 @@ module load_queue #(
   end
 `endif
 `ifdef F_LQ_RESPONSE_FINAL_PROOF
+`ifdef F_LQ_RAM_PAYLOAD_PROOF
+  // Independent little-endian reference for every aligned integer load.
+  // Shift the beat first, then extend the selected low field. Check both
+  // bypass values and the corresponding RAM write payloads.
+  function automatic logic [FLEN-1:0] f_int_load(input logic [63:0] beat,
+                                                input logic [2:0] offset,
+                                                input riscv_pkg::mem_size_e size,
+                                                input logic sign_ext);
+    logic [63:0] lane;
+    lane = beat >> {offset, 3'b000};
+    case (size)
+      riscv_pkg::MEM_SIZE_BYTE: f_int_load = {{56{sign_ext && lane[7]}}, lane[7:0]};
+      riscv_pkg::MEM_SIZE_HALF: f_int_load = {{48{sign_ext && lane[15]}}, lane[15:0]};
+      riscv_pkg::MEM_SIZE_WORD: f_int_load = {{32{sign_ext && lane[31]}}, lane[31:0]};
+      default: f_int_load = lane;
+    endcase
+  endfunction
+
+  wire [FLEN-1:0] f_hit_value = f_int_load(cache_lookup_data, sq_check_addr_q[2:0],
+                                         sq_check_size_q, sq_check_sign_ext_q);
+  wire [FLEN-1:0] f_read_value = f_int_load(i_mem_read_data, issued_addr[2:0],
+      riscv_pkg::mem_size_e'(issued_size), issued_sign_ext);
+  always_comb begin
+    if (!sq_check_is_fp_q && !is_load_misaligned(sq_check_size_q, sq_check_addr_q))
+      p_hit_extension : assert (cache_hit_bypass_value == f_hit_value &&
+          (!ram_cache_payload_select || ram_sq_payload == f_hit_value));
+    if (!issued_is_fp && !is_load_misaligned(riscv_pkg::mem_size_e'(issued_size), issued_addr))
+      p_read_extension : assert (resp_bypass_value == f_read_value &&
+          lq_data_wd[0] == f_read_value);
+  end
+`endif
   always_comb begin
     if (issue_cdb_fire || bypass_fire)
     p_response_final_mux_exact :
@@ -4438,56 +4469,65 @@ module load_queue #(
       (!sq_check_entry_valid || cache_hit_fast_path || sq_do_forward ||
        launch_mem_issue || probe_settle || misalign_bypass_fire || older_amo_write_pending);
 
-  // Prepare exclusions one edge early. A live SQ scan or a lookup after the
-  // age/priority mux is too late, so check the arriving address in parallel.
-  logic [DEPTH-1:0] plain_ld;
-  for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_plain_ld
-    assign plain_ld[entry] = !lq_is_fp[entry] && !lq_is_amo[entry] && !lq_is_lr[entry] &&
-        lq_size[entry] == riscv_pkg::MEM_SIZE_DOUBLE;
-  end
-  logic sq_exclude_clear;
-  lq_sq_exclusion #(
-      .DEPTH(DEPTH)
-  ) u_exclusion (
-      .i_clk,
-      .i_rst_n,
-      .i_flush_all,
-      .i_live(lq_valid),
-      .i_plain_ld(plain_ld),
-      .i_sq_live(i_sq_exclude_live),
-      .i_sq_single(i_sq_exclude_single),
-      .i_sq_key(i_sq_exclude_key),
-      .i_match(addr_update_pre_match_q),
-      .i_key(i_addr_update.address[8:3]),
-      .o_clear(sq_exclude_clear)
-  );
-  // Keep alignment, the beat miss and the fault check off the late PMA path.
-  (* keep = "true" *) wire update_prechecked;
-  assign update_prechecked = sq_exclude_clear && i_addr_update.address[2:0] == '0 &&
-      i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-  wire update_clear = update_prechecked && !i_addr_update.is_mmio && coherent_update_class[3];
-
-  // A negative stays true for the life of this load. No later dispatch
-  // creates an older store. Save the result if the address waits in the
-  // queue and recheck buffer emptiness and translation at actual capture.
+  logic sq_exclude_hit;
   logic [DEPTH-1:0] stored_clear_q;
-  always_ff @(posedge i_clk) begin
-    for (int e = 0; e < DEPTH; e++) begin
-      if (!i_rst_n || i_flush_all || !lq_valid[e]) stored_clear_q[e] <= 1'b0;
-      else if (!lq_addr_valid[e])
-        stored_clear_q[e] <= i_sq_exclude_enable && i_addr_update.valid &&
-                             addr_update_pre_match_q[e] && update_clear;
+  if (CACHE_NORMAL_MEMORY) begin : gen_sq_exclusion
+    // Prepare the beat exclusions one edge early. Qualify each pre-match
+    // alongside the key lookup, without waiting for the issue winner. The
+    // two size bits encode log2(bytes), giving masks 000, 001, 011 and 111.
+    wire [DEPTH-1:0] plain_load = ~(lq_is_fp | lq_is_amo | lq_is_lr);
+    logic [DEPTH-1:0] aligned_match;
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_aligned_match
+      wire [MemSizeWidth-1:0] size = lq_size[entry];
+      wire [2:0] align_mask = {&size, size[1], |size};
+      assign aligned_match[entry] = addr_update_pre_match_q[entry] &&
+          !(|(i_addr_update.address[2:0] & align_mask));
     end
+    logic sq_exclude_clear;
+    lq_sq_exclusion #(
+        .DEPTH(DEPTH)
+    ) u_exclusion (
+        .i_clk,
+        .i_rst_n,
+        .i_flush_all,
+        .i_live(lq_valid),
+        .i_plain_load(plain_load),
+        .i_sq_live(i_sq_exclude_live),
+        .i_sq_single(i_sq_exclude_single),
+        .i_sq_key(i_sq_exclude_key),
+        .i_match(aligned_match),
+        .i_key(i_addr_update.address[8:3]),
+        .o_clear(sq_exclude_clear)
+    );
+    // Alignment is part of the pre-match. Keep the beat miss and fault
+    // check in parallel with the late PMA and MMIO classification.
+    (* keep = "true" *) wire beat_prechecked;
+    assign beat_prechecked = sq_exclude_clear && i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
+    wire update_clear = beat_prechecked && !i_addr_update.is_mmio && coherent_update_class[3];
+
+    // A negative stays true for the life of this load. No later dispatch
+    // creates an older store. Save the result if the address waits in the
+    // queue and recheck buffer emptiness and translation at actual capture.
+    always_ff @(posedge i_clk) begin
+      for (int e = 0; e < DEPTH; e++) begin
+        if (!i_rst_n || i_flush_all || !lq_valid[e]) stored_clear_q[e] <= 1'b0;
+        else if (!lq_addr_valid[e])
+          stored_clear_q[e] <= i_sq_exclude_enable && i_addr_update.valid &&
+                               addr_update_pre_match_q[e] && update_clear;
+      end
+    end
+    // Require a negative for *every* possible winner. Counting even a
+    // blocked competitor can only fall back to the normal probe. Neither
+    // the late winner nor the live committed-drain decision feeds this test.
+    wire [DEPTH-1:0] stored_waiting = lq_valid & lq_addr_valid & ~lq_issued & ~lq_data_valid &
+        ~sq_check_in_flight_mask;
+    (* keep = "true" *) wire stored_candidates_clear;
+    assign stored_candidates_clear = i_sq_exclude_enable && !(|(stored_waiting & ~stored_clear_q));
+    assign sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
+  end else begin : gen_no_sq_exclusion
+    assign sq_exclude_hit = 1'b0;
+    assign stored_clear_q = '0;
   end
-  // Require a negative for *every* possible winner. Counting even a
-  // blocked competitor can only fall back to the normal probe. Neither
-  // the late winner nor the live committed-drain decision feeds this test.
-  wire [DEPTH-1:0] stored_waiting = lq_valid & lq_addr_valid & ~lq_issued & ~lq_data_valid &
-      ~sq_check_in_flight_mask;
-  (* keep = "true" *) wire stored_candidates_clear;
-  assign stored_candidates_clear = CACHE_NORMAL_MEMORY && i_sq_exclude_enable &&
-      !(|(stored_waiting & ~stored_clear_q));
-  wire sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
   // Only initialize the two existing staged bits. In particular the late
   // take still selects prepared data and the empty-SQ indication elsewhere
   // retains its original meaning (including the write buffer).
@@ -5170,15 +5210,24 @@ module load_queue #(
   // The whole-queue contract supplies unique live tags and a matching
   // look-ahead for each arriving address. Local free-state proofs do not.
   if (CACHE_NORMAL_MEMORY) begin : gen_check_exclusion
+    // Check the actual payload mux against the final age pick. The last
+    // byte's carry is an independent check that no second beat is needed.
+    wire [IdxWidth-1:0] payload_idx = issue_mem_from_update ?
+        update_issue_payload_idx : issue_mem_stored_idx;
+    wire [3:0] last_byte = {1'b0, issue_mem_addr[2:0]} +
+        ((4'd1 << issue_mem_size_bits) - 4'd1);
     always_ff @(posedge i_clk) begin
       if (sim_reset_seen_q && i_rst_n && !i_flush_all &&
           sq_check_payload_en && sq_exclude_hit) begin
         p_sq_exclude_exact_candidate :
         assert ((issue_mem_from_update ? issue_mem_onehot == addr_update_pre_match_q :
                  stored_clear_q[issue_mem_idx]) &&
-                issue_mem_size_bits == riscv_pkg::MEM_SIZE_DOUBLE &&
+                payload_idx == issue_mem_idx &&
+                issue_mem_size_bits == lq_size[issue_mem_idx] &&
+                issue_mem_sign_ext == lq_sign_ext[issue_mem_idx] &&
+                !is_load_misaligned(sq_check_size_next, issue_mem_addr) && !last_byte[3] &&
                 !issue_mem_is_fp && !issue_mem_is_lr && !issue_mem_is_amo && !issue_mem_is_mmio &&
-                issue_mem_fault_kind == riscv_pkg::DFAULT_NONE && issue_mem_addr[2:0] == '0 &&
+                issue_mem_fault_kind == riscv_pkg::DFAULT_NONE &&
                 riscv_pkg::pma_writethrough_ok(issue_mem_addr));
 `ifdef FORMAL
         cover_exclude_arriving : cover (!i_sq_empty && |i_sq_exclude_live && issue_mem_from_update);
@@ -7930,7 +7979,7 @@ module lq_sq_exclusion #(
     input logic i_rst_n,
     input logic i_flush_all,
     input logic [DEPTH-1:0] i_live,
-    input logic [DEPTH-1:0] i_plain_ld,
+    input logic [DEPTH-1:0] i_plain_load,
     input logic [STORES-1:0] i_sq_live,
     input logic [STORES-1:0] i_sq_single,
     input logic [STORES*6-1:0] i_sq_key,
@@ -7957,7 +8006,7 @@ module lq_sq_exclusion #(
   (* anyconst *) logic [$clog2(DEPTH)-1:0] f_load;
   (* anyconst *) logic [$clog2(STORES)-1:0] f_store;
   logic f_started = 1'b0;
-  logic f_live, f_watched, f_ld, f_single;
+  logic f_live, f_watched, f_plain_load, f_single;
   logic [5:0] f_key;
   logic [DEPTH-1:0] f_column;
 `endif
@@ -7973,8 +8022,8 @@ module lq_sq_exclusion #(
       if (!i_rst_n || i_flush_all || !i_live[entry]) older_q <= '1;
       else older_q <= older;
       for (int k = 0; k < 16; k++) begin
-        clear_a_q[k] <= i_live[entry] && i_plain_ld[entry] && !(|(older & hits_a[k]));
-        clear_b_q[k] <= i_live[entry] && i_plain_ld[entry] && !(|(older & hits_b[k]));
+        clear_a_q[k] <= i_live[entry] && i_plain_load[entry] && !(|(older & hits_a[k]));
+        clear_b_q[k] <= i_live[entry] && i_plain_load[entry] && !(|(older & hits_b[k]));
       end
     end
     assign clear_row[entry] = clear_a_q[i_key[3:0]] || clear_b_q[{i_key[5:4], i_key[2:1]}];
@@ -7993,7 +8042,7 @@ module lq_sq_exclusion #(
       f_live <= i_live[f_load];
       f_watched <= i_live[f_load] && i_sq_live[f_store] && (!f_live || f_watched);
     end
-    f_ld <= i_plain_ld[f_load];
+    f_plain_load <= i_plain_load[f_load];
     f_single <= i_sq_single[f_store];
     f_key <= i_sq_key[f_store*6+:6];
   end
@@ -8001,7 +8050,7 @@ module lq_sq_exclusion #(
     if (f_started) begin
       p_watch_lifetime : assert (f_column[f_load] == (!f_live || f_watched));
       if (f_live && i_match == (DEPTH'(1) << f_load) && o_clear) begin
-        p_clear_ld : assert (f_ld);
+        p_clear_plain_load : assert (f_plain_load);
         p_clear_disjoint : assert (!f_watched || (f_single && f_key != i_key));
         cover_disjoint : cover (f_watched);
         cover_reuse : cover (!f_watched && i_sq_live[f_store] && !i_sq_single[f_store]);

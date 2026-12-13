@@ -766,7 +766,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 1800,
+    ("load_queue", "bmc"): 3300,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy"): 2520,
@@ -775,7 +775,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config_amo"): 720,
+    ("load_queue", "bmc_core_config_amo"): 1800,
     ("load_queue", "bmc_core_config_queue"): 2400,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
@@ -2071,7 +2071,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_ram_payload.sby",
-        "Load-result RAM writes and CDB values match reference selection",
+        "Load-result RAM writes, CDB selection and aligned integer load extension",
         tasks=("bmc", "bmc_forward", "bmc_forward_only", "bmc_core", "cover"),
     ),
     FormalTarget(
@@ -7276,7 +7276,7 @@ SBY_TASKS = [
     ),
     (
         "cover_core_config",
-        "Core load-queue reachability including arriving and queued LD exclusions.",
+        "Core load-queue reachability including SQ exclusion for arriving and queued integer loads.",
     ),
     (
         "cover_depth14",
