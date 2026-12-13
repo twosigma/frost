@@ -1101,7 +1101,7 @@ def test_real_programs_with_the_same_build_are_collected_together() -> None:
 
 
 def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> None:
-    """rerun_after_reset=False runs an application once; the default keeps two."""
+    """Both the rerun flag and an explicit run count can select one run."""
     monkeypatch.delenv("COCOTB_NUM_RUNS", raising=False)
     config = test_run_cocotb.CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1117,6 +1117,17 @@ def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "COCOTB_NUM_RUNS" not in dict(twice.extra_env)
     assert dict(once.extra_env)["COCOTB_NUM_RUNS"] == "1"
     assert "COCOTB_NUM_RUNS" not in os.environ
+
+    # DDR forces one run regardless of the entry's override.
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    monkeypatch.setenv("COCOTB_NUM_RUNS", "3")
+    explicit = test_run_cocotb.CocotbRunner.from_config(
+        replace(config, extra_env=(("COCOTB_NUM_RUNS", "1"),))
+    )
+    try:
+        assert explicit.setup_environment()["COCOTB_NUM_RUNS"] == "1"
+    finally:
+        explicit.restore_environment()
 
 
 def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:

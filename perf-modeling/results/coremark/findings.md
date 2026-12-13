@@ -9,7 +9,9 @@
 
 ## 1. Reproduction Commands
 
-To reproduce the exact simulation and trace capture from scratch:
+These commands capture and compare a current run using the bench's symbol-based
+timed window. The checked-in historical manifest predates `coremark_uart` and
+`trace_sha256`. Run a fresh capture to supply both fields for comparison.
 
 ```bash
 # 1. Ensure docker image tag is ready
@@ -19,9 +21,6 @@ docker tag frost-dev:latest frost:latest
 FROST_CALIBRATION_TRACE_PATH=perf-modeling/results/coremark/coremark_timed.jsonl \
 FROST_CALIBRATION_COUNTERS_PATH=perf-modeling/results/coremark/pipeline_counters.json \
 FROST_CALIBRATION_MANIFEST_PATH=perf-modeling/results/coremark/manifest.json \
-FROST_CALIBRATION_TARGET_RUN=2 \
-FROST_CALIBRATION_START_PC=0x5848 \
-FROST_CALIBRATION_STOP_PC=0x584c \
 FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 ./scripts/frost.py cocotb coremark
 
@@ -33,6 +32,7 @@ python3 perf-modeling/frost_perf_model.py run \
 # 4. Validate schema contract and compute calibration metrics
 python3 perf-modeling/tools/run_calibration.py \
     --trace perf-modeling/results/coremark/coremark_timed.jsonl \
+    --manifest perf-modeling/results/coremark/manifest.json \
     --out perf-modeling/results/coremark/calibration.json \
     --rtl-commit $(git rev-parse HEAD) \
     --model-run perf-modeling/results/coremark/model_coremark_output.json

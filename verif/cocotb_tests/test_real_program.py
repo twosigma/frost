@@ -16,7 +16,8 @@
 
 Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
-writeback stop; hello_world passes on "Hello, world!". CoreMark uses ITERATIONS=1 in simulation.
+writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
+iteration in simulation and also requires its own validation and reference CRCs.
 Each program runs twice by default, with reset between runs.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
@@ -50,6 +51,7 @@ from typing import Any, TextIO
 
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
+from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
 from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
@@ -2982,7 +2984,7 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                     # Interactive test handled separately (UART input injection)
                     return (None, None, False, app_name)
                 else:
-                    # All other tests (including coremark) have pass/fail markers
+                    # CoreMark's pass marker ends capture for report validation.
                     return (PASS_MARKER, None, True, app_name)
 
     return (PASS_MARKER, None, True, None)
@@ -3008,7 +3010,7 @@ async def run_until_complete(
     raising the UART timeout. Raise AssertionError on failure or timeout.
     """
     test_passed = False
-    test_failed = False
+    failure_reason: str | None = None
     cycle = 0
     retired_count = 0
     last_progress_retired = 0
@@ -5595,7 +5597,7 @@ async def run_until_complete(
         # The failure marker is checked first, so it wins if both appear.
         if output_changed and uart_monitor.contains(FAIL_MARKER):
             cocotb.log.error(f"Run {run_number} FAILED: Program printed failure marker")
-            test_failed = True
+            failure_reason = "program printed <<FAIL>> marker"
             break
 
         if fatal_line is not None and (
@@ -5624,6 +5626,15 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if app_name == "coremark":
+                    try:
+                        parse_coremark_simulation_reports(
+                            uart_monitor.get_output(),
+                            seed_set=os.environ.get("COREMARK_SEED_SET", "performance"),
+                        )
+                    except ValueError as error:
+                        failure_reason = f"CoreMark validation failed: {error}"
+                        break
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
@@ -5651,7 +5662,7 @@ async def run_until_complete(
 
     if test_passed and fefuzz_activity is not None:
         fefuzz_activity.verify(run_number, uart_monitor.get_output())
-    if not test_failed and os.environ.get("FROST_EXPECT_PERF_COUNTERS") == "1":
+    if failure_reason is None and os.environ.get("FROST_EXPECT_PERF_COUNTERS") == "1":
         # Profiling entries (-GPERF_COUNTERS=1) must not pass on zero data:
         # the report's presence line carries the hardware's mperfcount.
         presence = re.search(r"Profiling counters: (\d+)", uart_monitor.get_output())
@@ -5660,7 +5671,7 @@ async def run_until_complete(
                 f"Run {run_number}: FROST_EXPECT_PERF_COUNTERS=1 but the program "
                 "did not report present profiling counters"
             )
-    if test_failed:
+    if failure_reason is not None:
         if is_coremark_like and coremark_return_events:
             cocotb.log.error(
                 "Coremark return trace:\n" + "\n".join(coremark_return_events)
@@ -5708,9 +5719,7 @@ async def run_until_complete(
         if case_note is not None:
             cocotb.log.error(case_note)
         suffix = f"; {case_note}" if case_note is not None else ""
-        raise AssertionError(
-            f"Run {run_number} failed: program printed <<FAIL>> marker{suffix}"
-        )
+        raise AssertionError(f"Run {run_number} failed: {failure_reason}{suffix}")
 
     if not test_passed:
         if is_coremark_like and retired_pc_hist:
