@@ -301,6 +301,62 @@ async def test_autoexec_both_halves_stream(dut: Any) -> None:
     observer.cancel()
 
 
+@cocotb.test()
+@takes_last_edge
+async def test_postexec_once_three_endings(dut: Any) -> None:
+    """Transfer x5 before a single increment and stop at each kind of break."""
+    dm = await _halted_debugger(dut)
+    assert await dm.dmstatus() & DMSTATUS_IMPEBREAK
+    assert (await dm.abstractcs() >> 24) & 31 == 8
+    dpc, dcsr = await dm.read_dpc(), await dm.read_dcsr()
+    marker = 0xA55A5AA5
+    old, new = 0x1234_5678_0000_0007, 0x9ABC_DEF0_0000_002A
+    await dm.write_mem(DDR_SCRATCH_ADDR, 4, marker, fence=False)
+    assert await dm.read_mem(DDR_SCRATCH_ADDR, 4) == marker
+    await dm.write_gpr(7, DDR_SCRATCH_ADDR)
+    inc = addi(5, 5, 1)
+    sw = store(5, 7, 4)
+    programs = {
+        "ebreak": [inc, INSN_EBREAK, sw, INSN_EBREAK],
+        # Put the marker store immediately after the compressed instruction.
+        "compressed ebreak": [
+            inc,
+            INSN_C_EBREAK | ((sw & 0xFFFF) << 16),
+            (sw >> 16) | (INSN_C_EBREAK << 16),
+        ],
+        "implicit": [inc, *(addi(6, 6, 1 << i) for i in range(7))],
+    }
+    runs: list[list[tuple[int, int]]] = []
+    observer = cocotb.start_soon(_trace_commands(dut, runs))
+    for ending, program in programs.items():
+        for write in (False, True):
+            await dm.write_gpr(5, old)
+            await dm.write_gpr(6, 0)
+            await dm.write_progbuf(program)
+            await dm.dtm.write(DM_DATA0, new & 0xFFFFFFFF)
+            await dm.dtm.write(DM_DATA1, new >> 32)
+            runs.clear()
+            await dm.command(
+                dm.access_register(GPR_REGNO_BASE + 5, write=write, postexec=True)
+            )
+            assert len(runs) == 1 and await dm.is_halted()
+            count = 8 if ending == "implicit" else 1
+            expected = [PROGBUF_PC + 4 * i for i in range(count)]
+            assert [pc for pc, _ in runs[0] if pc in expected] == expected
+            if not write:
+                lo = await dm.dtm.read(DM_DATA0)
+                hi = await dm.dtm.read(DM_DATA1)
+                assert lo | (hi << 32) == old
+            assert await dm.read_gpr(5) == (new if write else old) + 1
+            assert await dm.read_gpr(6) == (127 if ending == "implicit" else 0)
+            assert await dm.read_mem(DDR_SCRATCH_ADDR, 4) == marker
+            assert (await dm.read_dpc(), await dm.read_dcsr()) == (dpc, dcsr)
+        cocotb.log.info(
+            "%s read and write each ran once, dpc=%#x dcsr=%#x", ending, dpc, dcsr
+        )
+    observer.cancel()
+
+
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
     """Step over a misaligned ld and sd to DDR, then try one in Debug Mode."""
     lo, mid, hi = 0x0123456789ABCDEF, 0x8877665544332211, 0xF0E0D0C0B0A09080
