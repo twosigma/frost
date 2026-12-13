@@ -964,15 +964,49 @@ including exact major-interrupt selection in `mtopi` and `stopi`, read-only
 zero major priorities and `mvien`, and `mvip` aliases of software pending
 bits. The Sscofpmf local counter-overflow interrupt (13) has the lowest
 default priority in both; `mvip` bit 13 reads zero because `mvien` bit 13
-does. Interrupt takes recheck the selected source's current pending bit,
-local enable and delegation, so a `mip` or `sip` clear already in the CSR
-commit path cancels a stale registered request. A registered post-CSR window
-also refreshes interrupt cause and vector selection before a take, so a write
-enabling a higher-priority source cannot enter under the old priority. The
-window retains the interrupt's commit hold, including when committed stores
-are already drained. It does not stall ordinary CSR retirement, exceptions,
-debug entry or xRET. The ROB samples
-indirect-access legality at allocation. Serialized
+does. The trap unit samples the locally enabled sources for each target
+and registers one source, cause and vector offset per target. On the take
+edge it rechecks that source's pending bit, enable and delegation. The
+live check can cancel the take. Only the registered choice supplies the
+cause and vector offset.
+
+If the armed choice withdraws while another sampled source survives,
+commit stays held and no head exception or xRET enters. The trap unit
+registers the highest-priority survivor for the next cycle. Each further
+withdrawal costs one cycle and removes at least one source from the same
+set. A returning level cannot starve a steady request by rejoining that
+set. If the set empties, only sources present in both the latest sample
+and the current levels can continue the retry. Debug requests retain
+priority, and the AMO and device-read shields still allow retirement.
+
+The M priority block is sampled alongside the sources. An M request
+already sampled blocks an armed S interrupt even while M arms. When the
+last M source falls, S waits one cycle for the block to clear. If MTIP
+first rises on the edge that would take an armed delegated STI over a
+head ECALL, STI enters. MTIP participates at the next interrupt decision.
+
+Progress assumes level-sensitive sources. If different M sources pulse
+on alternate cycles with no overlap, every sample blocks S but no M
+source survives to its take edge. That pattern can hold an armed S
+interrupt until one M level persists or a sample has no M request.
+
+The cycle after a CSR write refreshes that sample before any M or S
+interrupt can enter. At CSR commit the core registers a dispatch hold
+for the refresh if any source is pending. A level can first rise during
+the refresh, even after an unrelated CSR. To cover that case the core
+also reserves the cycle when a local enable is set or the CSR writes
+`mie` or `sie`, provided the hart is below M or `mstatus.MIE` is set.
+Status writes already cause a full flush. This keeps a younger atomic
+operation from acquiring its interrupt shield ahead of the interrupt.
+
+The trap unit checks the updated state during the refresh, including new
+arrivals. Only its drain request extends the hold through arming and store
+drain. Without that request the reservation costs at most one dispatch
+cycle, overlapping register writeback when the CSR has a destination.
+The refresh leaves the CSR's own retirement and the exception, debug and
+xRET take paths unchanged.
+
+The ROB samples indirect-access legality at allocation. Serialized
 select writes prevent a younger access from using stale legality. The files
 report `*topei` and their lines from their registers a cycle late. CSR commits
 never come in consecutive cycles, which a simulation assertion checks, so
@@ -2046,7 +2080,8 @@ the resolved target of a taken branch or jump. Slot 2 must sit at slot 1's
 next PC. A trap, interrupt or Debug Mode entry must save that next PC, and an
 xRET must sit at it. The trap or xRET target then becomes the next PC, and
 reset restarts the check. Two takes save a different PC: an interrupt or halt
-request taken while a legal WFI waits at the head saves the PC past the WFI,
+request taken while a legal WFI waits at the head saves the PC past the WFI
+(a second WFI held behind the woken WFI has yet to execute),
 and a fault of the misaligned-access engine saves the PC of the instruction
 its assist took. The check tracks both cases itself rather than reading the
 core's own state for them. A Debug Mode go discards its saved PC and is not

@@ -31,6 +31,7 @@ class FirstBeatStarvedError(AssertionError):
 async def test_first_beat_under_pause_traffic(dut: Any, generate: bool) -> None:
     """Hold data at the FIFO head through received or generated control frames."""
     dut.i_rst.value = 1
+    dut.i_tx_busy.value = dut.i_tx_no_prefetch.value = 0
     dut.i_tick.value = dut.i_t_ready.value = 1
     dut.i_mac.value = 0x1122_3344_5566
     dut.i_tx_en.value = int(generate)

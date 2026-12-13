@@ -1118,8 +1118,10 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A head WFI cannot retire during an early redirect, "
-        "commit recovery, or flush.",
+        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "the PC. A WFI behind a store can seed during drain. A waiting WFI "
+        "retains its wake across recovery and cannot retire during a redirect "
+        "or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
@@ -2619,7 +2621,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception and interrupt handling, the CSR entry enables in "
+        "Trap-unit exceptions, interrupt withdrawal and priority, CSR entry enables in "
         "every state, and the trap value with its pointer-masking transform after "
         "the register",
         tasks=("bmc", "cover", "prove"),
@@ -11029,7 +11031,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=13,
-        all_points=31826,
+        all_points=31866,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11043,7 +11045,7 @@ TWIN_COMPARISONS = {
         clock="i_clk",
         paired_free=475,
         gold_only_free=57,
-        gate_only_free=161,
+        gate_only_free=155,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11052,7 +11054,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=16,
-        all_points=41472,
+        all_points=41514,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11066,7 +11068,7 @@ TWIN_COMPARISONS = {
         clock="i_clk",
         paired_free=493,
         gold_only_free=52,
-        gate_only_free=180,
+        gate_only_free=150,
         equiv_free=28,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11075,7 +11077,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=18,
-        all_points=65346,
+        all_points=65388,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11089,7 +11091,7 @@ TWIN_COMPARISONS = {
         clock="i_clk",
         paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11098,7 +11100,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=18,
-        all_points=65323,
+        all_points=65365,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11112,7 +11114,7 @@ TWIN_COMPARISONS = {
         clock="i_clk",
         paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,

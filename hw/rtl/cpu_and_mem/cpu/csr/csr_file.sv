@@ -44,7 +44,8 @@
 
   mstatus.MPRV makes data accesses use MPP. MPP and dcsr.prv fold reserved
   2'b10 to U. FS resets to Initial and becomes Dirty on FP state writes;
-  SD is set while FS or VS is Dirty. misa is read-only RV64 IMAFDC+B+S+U.
+  SD is set while FS or VS is Dirty. Read-only misa reports RV64 IMAFDC+B+S+U,
+  plus X for the custom profiling counters and V when advertised.
 
   VECTOR=1 adds the vector state: mstatus.VS and its sstatus view, vstart,
   vxsat, vxrm, vcsr, and the read-only vl, vtype and vlenb. VS resets to Off,
@@ -921,12 +922,12 @@ module csr_file #(
   // mvien is read-only zero; Smstateen controls S-mode file access.
   assign o_stopei_illegal = o_stateen_blocked[0];
 
-  // misa is read-only: IMAFDC + B + S + U (= GCB with Supervisor and User
-  // modes), and V (bit 21) when the build advertises the vector unit. Bit 0 (A), Bit 1 (B), Bit 2 (C), Bit 3 (D), Bit 5 (F),
-  // Bit 8 (I), Bit 12 (M), Bit 18 (S), Bit 20 (U) = 0x0014_112F; MXL sits
-  // in the top two bits (2 = 64-bit at [63:62]).
+  // RV64 IMAFDC + B + S + U, with independent V and X bits. The custom
+  // mperf* extension is present only when the profiling state is built.
+  // The zero-only CSR stubs and standard HPM counters do not set X.
   localparam logic [XLEN-1:0] MisaValue =
-      XLEN'(64'h8000_0000_0014_112F) | (XLEN'(VECTOR && VECTOR_ADVERTISE) << 21);
+      XLEN'(64'h8000_0000_0014_112F) | (XLEN'(VECTOR && VECTOR_ADVERTISE) << 21) |
+      (XLEN'(PerfCountersPresent) << 23);
 
   // Output CSRs for trap unit
   assign o_mstatus = mstatus;

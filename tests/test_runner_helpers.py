@@ -94,6 +94,30 @@ def test_misa_expectation_follows_simulation_parameters(
 
 
 @pytest.mark.parametrize(
+    ("arguments", "external", "expected"),
+    [
+        ((), "", "0"),
+        (("-GPERF_COUNTERS=1",), "", "1"),
+        (("-GPERF_COUNTERS=1",), "-GPERF_COUNTERS=0", "0"),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GPERF_COUNTERS=1", "1"),
+    ],
+)
+def test_debug_misa_x_follows_profiling(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[str, ...],
+    external: str,
+    expected: str,
+) -> None:
+    """Debug reads include X exactly when the build has profiling counters."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external)
+    runner = _soc_runner(arguments)
+    try:
+        assert runner.setup_environment()["FROST_EXPECT_MISA_X"] == expected
+    finally:
+        runner.restore_environment()
+
+
+@pytest.mark.parametrize(
     ("arguments", "external"),
     [
         (("-GVECTOR_ADVERTISE=1",), ""),

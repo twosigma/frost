@@ -410,6 +410,7 @@ module cpu_ooo #(
   (* max_fanout = 32 *) logic serializing_alloc_fire;
   logic csr_commit_fire;  // driven by commit_actions below
   logic csr_irq_update_q;
+  logic csr_irq_dispatch_hold_q;
   logic branch_resolved_correct;  // branch resolved correctly at execute time
   logic [riscv_pkg::CheckpointIdWidth-1:0] branch_resolved_checkpoint_id;  // its checkpoint
 
@@ -3524,7 +3525,7 @@ module cpu_ooo #(
       // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
       // with the RS router: the router's hold alone drops RS writes while
       // allowing ROB allocation.
-      .i_hold (backend_recovery_hold || ma_hold_q),
+      .i_hold (backend_recovery_hold || ma_hold_q || csr_irq_dispatch_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3932,10 +3933,31 @@ module cpu_ooo #(
   // CSR storage consumes the registered commit bus. On that same edge the
   // trap unit still samples the old interrupt priorities. Keep its M/S take
   // quiet for the following cycle, so a write enabling a higher source cannot
-  // enter under the old cause or vector. This adds no ordinary CSR stall.
+  // enter under the old cause or vector.
   always_ff @(posedge i_clk) begin
     if (i_rst) csr_irq_update_q <= 1'b0;
     else csr_irq_update_q <= csr_commit_fire;
+  end
+
+  // Register the dispatch hold on the CSR write edge. A younger atomic
+  // could otherwise acquire its shield during the refresh, before the
+  // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
+  // A pending bit can first rise during the refresh, even after an
+  // unrelated CSR. Reserve that cycle whenever delivery is possible.
+  // Only mie and sie can enable a source with all local enables clear.
+  // In M with MIE clear, enabling interrupts requires a status write,
+  // which already flushes younger work.
+  logic csr_irq_enable_write, csr_irq_possible;
+  assign csr_irq_enable_write = (|rob_commit.csr_op[1:0]) &&
+      (rob_commit.csr_addr == riscv_pkg::CsrMie || rob_commit.csr_addr == riscv_pkg::CsrSie);
+  assign csr_irq_possible = (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct) &&
+      ((|csr_mie) || csr_irq_enable_write);
+  always_ff @(posedge i_clk) begin
+    if (i_rst || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
+    else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
+    // Only the trap unit can extend the hold through arming and store drain.
+    else
+      csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
   end
 
   always_ff @(posedge i_clk) begin
@@ -4013,6 +4035,7 @@ module cpu_ooo #(
   logic            trap_or_xret_taken;
   // A legal WFI waits at the ROB head (see the seed arm below).
   logic            wfi_resume_seed;
+  logic            wfi_wake_consumed_q;
   // The seed arm was the last to write interrupt_resume_pc, so a take now
   // saves wfi_pc+4: the WFI retires with it.
   logic            resume_pc_past_wfi_q;
@@ -5858,6 +5881,13 @@ module cpu_ooo #(
   logic [XLEN-1:0] next_pc_assist_pc_q;
   // A legal WFI at the architectural next PC waits at the ROB head.
   logic next_pc_wfi_waiting_q;
+  // Independently remember what retired at the last open boundary.
+  logic next_pc_last_wfi_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || flush_all) next_pc_last_wfi_q <= 1'b0;
+    else if (!trap_mret_commit_hold_q)
+      next_pc_last_wfi_q <= rob_commit_valid_raw && rob_head_is_wfi;
+  end
   // The take is an M or S interrupt or a Debug Mode halt request.
   logic next_pc_take_async;
   assign next_pc_take_async = (trap_cause_internal[XLEN-1] && !trap_to_d && !trap_no_csr) ||
@@ -5974,6 +6004,7 @@ module cpu_ooo #(
       if (trap_or_xret_taken || rob_commit_2_valid_raw || rob_commit_valid_raw) begin
         next_pc_wfi_waiting_q <= 1'b0;
       end else if (rob_head_is_wfi && head_valid && (rob_trap_cause == '0) && !flush_all &&
+                   !(trap_mret_commit_hold_q && next_pc_last_wfi_q) &&
                    !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q &&
                    next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q)) begin
         next_pc_wfi_waiting_q <= 1'b1;
@@ -6264,8 +6295,20 @@ module cpu_ooo #(
 `endif
 `endif
 
+  // A wake can retire a waiting WFI on the same edge that starts an
+  // interrupt hold. Keep its successor PC for the entire hold, even if
+  // the new head is another WFI. A store retiring on that edge consumes
+  // no wake: a WFI behind it can still wait while the store drains.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || flush_all) wfi_wake_consumed_q <= 1'b0;
+    else
+      wfi_wake_consumed_q <= trap_drain_wait && !coherent_head_protected &&
+          (wfi_wake_consumed_q || (rob_commit_valid_raw && rob_head_is_wfi));
+  end
+
   assign wfi_resume_seed = rob_head_is_wfi && head_valid && (rob_trap_cause == '0) &&
-      !flush_all && !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q;
+      !wfi_wake_consumed_q && !flush_all && !mispredict_recovery_pending &&
+      !csr_debug_mode && !step_armed_q;
 
   // Mirrors the arms above: only the seed sets the flag, and every
   // higher-priority arm clears it.
@@ -6392,13 +6435,15 @@ module cpu_ooo #(
 
   // An interrupt at a waiting legal WFI must save PC+4. An illegal WFI must
   // remain at its own PC so it traps after return. Require the same head to
-  // have waited a cycle without retirement, trap, or flush, allowing the seed
-  // to settle. WFI has a nonzero cause only when allocation marks it illegal.
+  // have waited a cycle without retirement, trap, or flush. A successor
+  // held behind a woken WFI has not started its own wait.
+  // WFI has a nonzero cause only when allocation marks it illegal.
   logic wfi_waiting_q;
   logic wfi_waiting_legal_q;
   logic [XLEN-1:0] wfi_waiting_pc_q;
   always_ff @(posedge i_clk) begin
     wfi_waiting_q <= !i_rst && rob_head_is_wfi && head_valid &&
+                     (!wfi_wake_consumed_q || rob_trap_cause != '0) &&
                      !rob_commit_valid_raw && !trap_taken && !xret_taken &&
                      !flush_all && !flush_en && !mispredict_recovery_pending;
     wfi_waiting_legal_q <= (rob_trap_cause == '0);
@@ -6591,6 +6636,11 @@ module cpu_ooo #(
       p_fence_class_quiesce_blocks_control_take :
       assert (!fence_class_quiesce || !(trap_taken || xret_taken));
       p_csr_write_excludes_control_take : assert (!(csr_commit_fire && (trap_taken || xret_taken)));
+      // Check against the updated enables, including the CSR's own write.
+      p_csr_refresh_holds_dispatch :
+      assert (!(csr_irq_update_q && !flush_all && (|csr_mie) &&
+                (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct)) ||
+              csr_irq_dispatch_hold_q);
     end
   end
 `endif

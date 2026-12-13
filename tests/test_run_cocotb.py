@@ -4991,8 +4991,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.control.test_trap_unit",
         hdl_toplevel_module="trap_unit",
         description=(
-            "Trap, standard and counter-overflow interrupts, return arbitration "
-            "and store draining"
+            "Traps, interrupt progress and priority when MEIP or SEIP changes, "
+            "counter overflow, return arbitration and store draining"
         ),
     ),
     "packed_tag_uram_13": CocotbRunConfig(
@@ -6881,14 +6881,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
-        description="SoC register mapping, empty FIFO reads, CPU backpressure and alias recovery after an accepted-transfer reset",
+        description=(
+            "SoC register mapping, empty FIFO reads, CPU backpressure and alias "
+            "recovery after an accepted-transfer reset, with expected failures "
+            "for narrow timer stores"
+        ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
     **{
         f"soc_axil_async_{period}": CocotbRunConfig(
             python_test_module="cocotb_tests.axi.test_soc_axil",
             hdl_toplevel_module="soc_top",
-            description="AXI4-Lite registers and accepted alias-transfer reset recovery across the asynchronous CPU memory boundary",
+            description=(
+                "AXI4-Lite registers and accepted alias-transfer reset recovery "
+                "across the asynchronous CPU memory boundary, with expected "
+                "failures for narrow timer stores"
+            ),
             verilator_extra_args=(
                 "-GENABLE_CACHED_TIER=1",
                 "-GUSE_BEHAVIORAL_DDR=0",
@@ -7457,8 +7465,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_csr_half",
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
-            "Performance CSR half reads, HPM cache selector changes and inhibition, Sscofpmf "
-            "overflow/filtering, SRET attribution and privilege masks"
+            "Performance CSR half reads and misa.X, HPM cache selector changes and "
+            "inhibition, Sscofpmf overflow/filtering, SRET attribution and privilege masks"
         ),
     ),
     "perf_held_jalr_link": CocotbRunConfig(
@@ -7728,7 +7736,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_DISPATCH_DONE_REPAIR=1",
         ),
     ),
-    # Directed machine-mode trap/interrupt tests on the cpu_tb harness, which
+    # Directed trap and interrupt tests on the cpu_tb harness, which
     # feeds one instruction per ready cycle into the cpu_ooo core. Pytest
     # collects this entry so CI notices when the cpu_tb harness breaks.
     # Filter to a single function with --testcase when running by hand.
@@ -7736,7 +7744,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_directed_traps",
         hdl_toplevel_module="cpu_tb",
         description=(
-            "Precise trap and interrupt entry, WFI resume, and MRET in cpu_tb"
+            "Precise trap entry, interrupt priority, WFI wake and resume, "
+            "delegation changes and MRET in cpu_tb"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(
@@ -8877,9 +8886,9 @@ class CocotbRunner:
             + (7 if parameters["DDR_MODEL_REORDER"] else 0)
         )
 
-    def _expected_misa_v(self) -> int:
-        """Return misa.V from the frost build parameters, including external overrides."""
-        parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0}
+    def _misa_parameters(self) -> dict[str, int]:
+        """Resolve the frost parameters that affect misa, including external overrides."""
+        parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0, "PERF_COUNTERS": 0}
         arguments = (
             *self.verilator_extra_args,
             *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
@@ -8888,6 +8897,11 @@ class CocotbRunner:
             name, _, value = argument.removeprefix("-G").partition("=")
             if argument.startswith("-G") and name in parameters:
                 parameters[name] = int(value, 0)
+        return parameters
+
+    def _expected_misa_v(self) -> int:
+        """Return misa.V from the frost build parameters, including external overrides."""
+        parameters = self._misa_parameters()
         if parameters["VECTOR_ADVERTISE"] and not parameters["VECTOR"]:
             raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
         return int(bool(parameters["VECTOR_ADVERTISE"]))
@@ -8969,6 +8983,9 @@ class CocotbRunner:
             )
         if self.hdl_toplevel_module == "frost":
             environment_variables["FROST_EXPECT_MISA_V"] = str(self._expected_misa_v())
+            environment_variables["FROST_EXPECT_MISA_X"] = str(
+                int(bool(self._misa_parameters()["PERF_COUNTERS"]))
+            )
 
         seed = os.environ.get(RANDOM_START_SEED_VARIABLE, "").strip()
         if seed:

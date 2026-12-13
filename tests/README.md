@@ -50,6 +50,24 @@ streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
 `EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`.
 
+`soc_axil` and its asynchronous variants check byte and halfword stores
+to `mtimecmp` and `mtime` across the CLINT and native aliases. These narrow
+stores use `@cocotb.xfail` to match the known whole-word overwrite. An
+unexpected pass or a different error fails the run.
+
+`trap_unit` checks steady MTIP under alternating MEIP and delegated
+STI, SSI and LCOFI under alternating SEIP. The withdrawal cases check
+that commit stays closed and that a head exception or xRET cannot pass
+the interrupt during the one-cycle retry. They check the surviving
+timer's cause and PC on the next cycle, including MTI over delegated
+SSIP. Other cases alternate higher-priority levels in opposite phases,
+restore withdrawn levels during repeated retries and vary the arrival
+of MTIP relative to an armed STI and a head ECALL. When MTIP first rises
+on the STI take edge, the test keeps STIP asserted with SIE clear. It
+checks the two commit holds and MTI entry at the S handler PC four
+cycles after STI. The vectored-entry test checks both targets for every
+cause, including a carry out of the low four word-address bits.
+
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
