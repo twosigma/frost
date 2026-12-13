@@ -1906,6 +1906,15 @@ completed decision either that cycle or the next. This frees W one cycle
 later and leaves a gap in returning hits after the data read latency.
 Neither port reserves a gap without a waiting miss.
 
+`frost_cache_errors` holds a miss in ID 7 and recycles the other seven IDs
+across four hot sets. It checks installation under stores, replies under
+read hits and replies competing only with queued store acknowledgements
+(at most one loss). The CPU instantiates this cache for the read-only L1I.
+With one of `fetch_provider`'s two fill engines waiting on the miss, only
+the other can send a hit, and it must wait for its reply before reuse. It
+cannot keep the reply port busy every cycle. The write cases exercise the
+generic cache ports in isolation.
+
 ### Probes
 
 The L1D (`NUM_PROBE > 0`) takes per-line coherence probes on its upstream
