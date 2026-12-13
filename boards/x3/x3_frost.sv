@@ -250,19 +250,30 @@ module x3_frost #(
   logic [L2LineBytes-1:0] ddr_axi_wstrb;
   logic [4:0] ddr_axi_awid, ddr_axi_arid, ddr_axi_bid, ddr_axi_rid;
 
-  logic mem_ok;
-  // Synchronize DDR calibration from ui_clk before using it in CPU reset.
-  // x3.xdc cuts this crossing with asynchronous clock groups and a dedicated
-  // false path, retained in case those groups are narrowed.
-  (* ASYNC_REG = "TRUE" *) logic [1:0] mem_ok_synchronizer;
-  always_ff @(posedge main_clock) begin
-    mem_ok_synchronizer <= {mem_ok_synchronizer[0], mem_ok};
+  // Capture loss of lock even if the MMCM pulse falls entirely between
+  // edges. Keep the CPU-side transport and its masters reset together until
+  // the clock has returned. Only the final register distributes reset.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] lock_sync_q = '0;
+  logic cpu_side_aresetn = 1'b0;
+  always_ff @(posedge main_clock or negedge cpu_clock_locked) begin
+    if (!cpu_clock_locked) begin
+      lock_sync_q <= '0;
+      cpu_side_aresetn <= 1'b0;
+    end else begin
+      lock_sync_q <= {lock_sync_q[0], 1'b1};
+      cpu_side_aresetn <= lock_sync_q[1];
+    end
   end
-  logic mem_ok_synced;
-  assign mem_ok_synced = mem_ok_synchronizer[1];
 
-  logic cpu_side_aresetn;
-  assign cpu_side_aresetn = cpu_clock_locked;
+  // Flush both calibration samples on reset. A stale high must not start
+  // the next sweep. x3.xdc cuts the crossing from ui_clk to the first stage.
+  logic mem_ok, mem_ok_synced;
+  (* ASYNC_REG = "TRUE" *) logic [1:0] mem_ok_synchronizer = '0;
+  always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) mem_ok_synchronizer <= '0;
+    else mem_ok_synchronizer <= {mem_ok_synchronizer[0], mem_ok};
+  end
+  assign mem_ok_synced = mem_ok_synchronizer[1];
 
   // Initialize ECC before any read. Hold FROST and the JTAG DDR loader in
   // reset until x3_ddr_init finishes; keep SmartConnect running for its writes.
@@ -285,7 +296,7 @@ module x3_frost #(
       .BEATS_PER_BURST(1)
   ) ddr_initializer (
       .i_clk    (main_clock),
-      .i_rst_n  (cpu_clock_locked),
+      .i_rst_n  (cpu_side_aresetn),
       .i_start  (mem_ok_synced),
       .o_busy   (ddr_init_busy),
       .o_done   (ddr_init_done),
@@ -328,10 +339,18 @@ module x3_frost #(
   assign s00_wlast = ddr_init_busy ? init_wlast : ddr_axi_wlast;
   assign s00_bready = ddr_init_busy ? init_bready : ddr_axi_bready;
 
-  // Synchronize main-clock ddr_init_done into the JTAG loader's CPU/4 domain.
+  // Both requesters assert reset without a clock. Calibration alone holds
+  // the CPU but leaves the initialized loader and transport running.
+  logic frost_rst_n = 1'b0;
+  always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) frost_rst_n <= 1'b0;
+    else frost_rst_n <= mem_ok_synced && ddr_init_done;
+  end
+
   (* ASYNC_REG = "TRUE" *) logic [1:0] jtag_aresetn_synchronizer = '0;
-  always_ff @(posedge divided_clock_by_4) begin
-    jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], cpu_side_aresetn & ddr_init_done};
+  always_ff @(posedge divided_clock_by_4 or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) jtag_aresetn_synchronizer <= '0;
+    else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], ddr_init_done};
   end
 
   // The ECC reader polls the controller's ECC registers through the block
@@ -348,7 +367,7 @@ module x3_frost #(
   logic [63:0] ecc_ce_addr, ecc_ue_addr;
   x3_ecc_reader ecc_reader (
       .i_clk(main_clock),
-      .i_rst(!cpu_clock_locked),
+      .i_rst(!cpu_side_aresetn),
       .i_enable(ddr_init_done),
       .o_awvalid(ecc_awvalid),
       .i_awready(ecc_awready),
@@ -483,7 +502,7 @@ module x3_frost #(
   ) subsystem (
       .i_clk(main_clock),
       .i_clk_div4(divided_clock_by_4),
-      .i_rst_n(cpu_clock_locked & mem_ok_synced & ddr_init_done),
+      .i_rst_n(frost_rst_n),
       // The SmartConnect's CPU-side reset.
       .i_ddr_axi_rst_n(cpu_side_aresetn),
       .o_uart_tx,

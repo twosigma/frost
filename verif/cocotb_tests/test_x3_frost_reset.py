@@ -34,12 +34,8 @@ from cocotb_tests.x3_board import (
 )
 
 
-class RestartOrderError(Exception):
-    """The requesters did not wait for a new sweep."""
-
-
 class AxiResetError(Exception):
-    """An old offer survived interconnect reset."""
+    """An old offer survived reset or the common hold ended early."""
 
 
 class ShortResetError(Exception):
@@ -184,24 +180,9 @@ async def _rejoin(dut: Any, form: str, phase: int, booted: bool) -> None:
     fresh = b.addresses == b.responses == WORDS and b.beats == 4
     released = b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
     old_jtag = any(ch.startswith("J") for ch in b.accepted)
-    if GTY or form == "running":
-        # Do not let the known loader lag mask any other regression when
-        # the initializer and reader actually sample the reset.
-        assert fresh and released and b.polls and not old_poll
-        assert not early and not old_core and not old_jtag
-        assert all(ch.startswith("J") for pins in stale for ch in pins)
-    if (
-        early_loader
-        or old_core
-        or early
-        or old_poll
-        or stale
-        or old_jtag
-        or not fresh
-        or not released
-        or not b.polls
-    ):
-        raise RestartOrderError(trace)
+    assert fresh and released and b.polls and not old_poll, trace
+    assert not early_loader and not early and not old_core, trace
+    assert not stale and not old_jtag and not any(s.calibrated for s in resumed), trace
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
@@ -211,18 +192,14 @@ async def test_running_sweep_restart(dut: Any, phase: int) -> None:
     await _rejoin(dut, "running", phase, False)
 
 
-# Only raw MMCM lock can leave the initializer without a reset edge.
-@cocotb.test(
-    expect_error=() if GTY else RestartOrderError, timeout_time=10, timeout_unit="us"
-)
+@cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(form=("stopped", "between"), phase=(0, 1, 2, 3))
 async def test_interrupted_sweep(dut: Any, form: str, phase: int) -> None:
     """A fresh sweep must start at zero after the source returns."""
     await _rejoin(dut, form, phase, False)
 
 
-# The loader lacks asynchronous assertion, and MMCM lock can also preserve DONE.
-@cocotb.test(expect_error=RestartOrderError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(form=("running", "stopped", "between"), phase=(0, 1, 2, 3))
 async def test_booted_restart(dut: Any, form: str, phase: int) -> None:
     """Interrupt a stalled loader and an ECC poll with the CPU released."""
@@ -262,7 +239,7 @@ async def _stall(b: X3Board, channel: str) -> None:
     assert b.sample().valid == (channel,) and channel not in b.accepted[count:]
 
 
-# The writer and reader reset synchronously. The loader has a delayed reset pin.
+# The writer and reader still need asynchronous assertion and a longer common hold.
 @cocotb.test(expect_error=AxiResetError, timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(channel=CHANNELS, form=("between", "stopped", "running"))
 async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
@@ -292,9 +269,12 @@ async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
     assert "JB" not in b.accepted
     if form == "running":
         assert min(low[:3]) >= 16 and low[-1] > 0
+    # The source returned at phase zero. Count overlapping CPU/4 edges
+    # after that point, excluding any edges during a long source pulse.
+    overlap = sum(not s.fabric and not s.loader for s in resumed[::4])
     trace = (
         f"div={DIV} {channel} {form} VALID@reset={sorted(during)} "
-        f"low(cpu,/4,ui,init,reader,loader,overlap)={low} PG247>=16={min(low[:3]) >= 16} "
+        f"low(cpu,/4,ui,init,reader,loader,overlap)={low} returning overlap={overlap} "
         f"first active edge={first + 1} VALID={resumed[first].valid} "
         f"old accepted={old} post={b.accepted[:10]}"
     )
@@ -303,7 +283,7 @@ async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
         assert b.addresses == b.responses == WORDS and b.polls
         if form == "running" or not channel.startswith("J"):
             assert not old
-    if during or old:
+    if during or old or overlap < 16:
         raise AxiResetError(trace)
     assert b.responses == b.addresses == WORDS and b.polls
 

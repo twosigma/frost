@@ -55,7 +55,7 @@ module x3_ddr_init #(
     parameter logic [ID_BITS-1:0] WRITE_ID = '0
 ) (
     input logic i_clk,
-    input logic i_rst_n,  // board clock generation is locked
+    input logic i_rst_n,  // released with the CPU-side DDR interconnect
     input logic i_start,  // DDR4 calibration reported, in this clock domain
 
     output logic o_busy,  // the write channels below are this module's

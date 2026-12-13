@@ -51,9 +51,12 @@ JTAG master and the ECC reader.
 After calibration, `x3_ddr_init` zeroes the region so every word has valid ECC
 (about 0.1 seconds). It writes whole 512-bit controller words, one per beat:
 a partial-word write would make the controller read the uninitialized rest of
-the word to recompute ECC. Calibration starts the initializer. The CPU
-waits for clock lock, calibration and initialization. The DDR loader
-synchronizes clock lock and initialization done into the CPU/4 domain.
+the word to recompute ECC. Loss of CPU clock lock asserts reset even when
+the clocks stop. It clears the calibration samples and holds the transport,
+initializer, ECC reader and both requesters in reset across clock restart.
+After fresh calibration the initializer starts over at offset zero. The CPU
+waits for calibration and the final write acknowledgement. The DDR loader
+leaves reset two CPU/4 edges after initialization completes.
 A loss of calibration alone after initialization can hold the CPU in reset
 while the DDR loader's reset stays released. Check for ECC errors with
 `fpga/ddr_ecc/ddr_ecc_status.py`.
