@@ -910,6 +910,20 @@ so no response comes later than the cycle after its U. A slot and its opaque ID
 return at the later of the response edge and the U.
 Different sectors can complete out of order. The AXI bridge buffers read lines
 by ID and presents AXI read beats and write responses in burst order.
+
+Fatal stop immediately lowers the ingress's request ready and prevents it
+from starting another D offer. A D already waiting for ready keeps its valid
+and payload until acceptance or reset. The cluster arbiter can already hold
+that packet, and the home can take it on the first stop edge. In that case
+the ingress advances the head to Sent on the same edge. The remaining
+queued requests wait for reset.
+
+Stop leaves G, C, U and the response register active for existing slots.
+A read grant supplies the final data and error status. A write becomes
+eligible on release. The ingress still sends each eligible response once
+with its original ID, even if stop coincides with selection or the pulse
+itself. Reset cancels any work still outstanding.
+
 Channel arbiters capture the payload with the selected input and hold both
 through a stalled presentation.
 The home's probe, tag, update and PutAck arbiters use their captured

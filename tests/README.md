@@ -361,7 +361,14 @@ and `imem_predecode_capacity` enable the optional metadata banks and apply
 that rule through programming writes, bank swaps and overlay boundaries.
 
 `coherence_dma_ingress` and `coherence_dma_ingress_8` issue all four or eight credits before G and check reordered
-G/C/U, full identities, streaming hints and reset at response presentation. The
+G/C/U, full identities, streaming hints and reset at response presentation.
+They check stop before the first stalled edge, hold a stalled D through
+stop and keep its queued successor off D. When two write releases compete
+with a read during stop, the tests check the order, data and error bit of
+all three responses. `frost_cluster_memory` checks that the ingress and
+home accept the same selected read or write on the first stop edge. It
+also checks for exactly one response when stop follows a read grant or
+coincides with a write release, then verifies ID reuse after reset. The
 `coherent_axi_ingress` benches connect the AXI bridge to that ingress with
 independent home peers. They hold four results behind C, reorder line replies,
 and check AXI burst order, byte masks, allocation hints, errors and reset on both bus widths.

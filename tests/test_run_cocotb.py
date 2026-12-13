@@ -5693,13 +5693,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_dma_ingress": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_dma_ingress",
         hdl_toplevel_module="coherence_dma_ingress",
-        description="Four DMA credits, opaque identities, completion delay, and reset",
+        description="Four DMA credits, opaque identities, completion delay, fatal stop and reset",
         verilator_extra_args=("--assert", "-GADDR_WIDTH=56"),
     ),
     "coherence_dma_ingress_8": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_dma_ingress",
         hdl_toplevel_module="coherence_dma_ingress",
-        description="Eight DMA credits, as the cluster builds them",
+        description="Eight DMA credits with backpressure, fatal stop and reset",
         verilator_extra_args=("--assert", "-GADDR_WIDTH=56", "-GSLOTS=8"),
     ),
     "coherence_home_completions": CocotbRunConfig(
@@ -6893,7 +6893,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
-            "hart/DMA/line-client transitions, G/U routing, and prefetcher training"
+            "hart/DMA/line-client transitions, DMA at fatal stop, G/U routing, "
+            "and prefetcher training"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
