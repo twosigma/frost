@@ -2147,11 +2147,11 @@ module coherence_l1d #(
           ep_borrowed_done_next[ep] = 1'b1;
         if (twin_install && twin_ep_q == EpBits'(ep))
           ep_borrowed_done_next[ep] = 1'b1;
-
         // Prepare the exclusions in parallel with endpoint admission.
-        borrowed_younger_eligible[ep] = !ep_borrowed_done_next[ep] &&
-            !store_grant_head_next[ep] &&
-            !(twin_fill_next && twin_ep_next == EpBits'(ep));
+        if (!ep_borrowed_done_next[ep]) begin
+          if (!store_grant_head_next[ep] && !(twin_fill_next && twin_ep_next == EpBits'(ep)))
+            borrowed_younger_eligible[ep] = 1'b1;
+        end
         borrowed_count_next = borrowed_count_next + 4'(ep_borrowed_next[ep]);
       end
     end
