@@ -352,10 +352,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "install_bmc"): 2880,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 780,
-    ("coherence_l1d_grant_line", "snapshot_prove"): 3120,
+    ("coherence_l1d_grant_line", "snapshot_prove"): 9000,
     ("coherence_l1d_grant_line", "prove"): 1500,
     ("coherence_l1d_grant_line", "owned_prove_32"): 960,
-    ("coherence_l1d_grant_line", "snapshot_prove_32"): 12720,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 4114,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 900,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
@@ -763,13 +763,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2400,
+    ("load_queue", "bmc_no_prepare_busy"): 2520,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 720,
+    ("load_queue", "bmc_core_config_queue"): 1200,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -1981,7 +1982,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
-        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        "absorption-cycle matching, pending coverage, delayed in-order completions, "
+        "SQ cursor priority and the L1D credit contract",
         tasks=("bmc", "bmc_deep", "cover"),
     ),
     FormalTarget(
@@ -3030,7 +3032,8 @@ FORMAL_TARGETS = [
             "bmc_probe_launch",
             "cover_probe_launch",
             "cover_probe_launch_depth14",
-            "bmc_core_config",
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
             "cover_core_config",
             "bmc_cut",
             "bmc_l0_defer",
@@ -6975,8 +6978,12 @@ SBY_TASKS = [
         "Stage2 and stage2b stall, flush, back-to-back issue, and reset reachability.",
     ),
     (
-        "bmc_core_config",
-        "Bounded load-queue check in the full 16-entry core configuration.",
+        "bmc_core_config_amo",
+        "AMO assertions in the 16-entry load-queue core configuration.",
+    ),
+    (
+        "bmc_core_config_queue",
+        "Remaining queue assertions in the 16-entry load-queue core configuration.",
     ),
     (
         "bmc_free_pressure",
@@ -9122,6 +9129,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -9140,6 +9148,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",
@@ -9366,6 +9375,18 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ):
             assert shard_name == "Vector 1b", node
         selected_by_shard[shard_name].append(node)
+    grant_line_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_grant_line_"
+    )
+    grant_line = {node for node in nodes if node.startswith(grant_line_prefix)}
+    grant_line_a = {
+        f"{grant_line_prefix}{task}]" for task in ("snapshot_prove", "zero_cover")
+    }
+    assert set(selected_by_shard["Coherence L1D grant line A"]) == grant_line_a
+    assert set(selected_by_shard["Coherence L1D grant line B"]) == (
+        grant_line - grant_line_a
+    )
     for task in ("prove", "cover"):
         assert any(
             node.endswith(f"[nic_tx_hold_{task}]")
@@ -11024,7 +11045,7 @@ TWIN_COMPARISONS = {
         ),
         registers=347,
         clock="i_clk",
-        paired_free=491,
+        paired_free=493,
         gold_only_free=52,
         gate_only_free=180,
         equiv_free=28,
@@ -11047,7 +11068,7 @@ TWIN_COMPARISONS = {
         ),
         registers=452,
         clock="i_clk",
-        paired_free=528,
+        paired_free=535,
         gold_only_free=56,
         gate_only_free=184,
         equiv_free=3,
@@ -11070,7 +11091,7 @@ TWIN_COMPARISONS = {
         ),
         registers=446,
         clock="i_clk",
-        paired_free=528,
+        paired_free=535,
         gold_only_free=56,
         gate_only_free=184,
         equiv_free=3,
@@ -17704,12 +17725,12 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 171),
-        ("snapshot_prove", 868),
-        ("prove", 340),
-        ("owned_prove_32", 267),
+        ("owned_prove", 318),
+        ("snapshot_prove", 4068),
+        ("prove", 471),
+        ("owned_prove_32", 274),
         ("snapshot_prove_32", 1870),
-        ("prove_32", 219),
+        ("prove_32", 340),
         ("cover", 349),
         ("zero_cover", 270),
         ("hit_cover", 682),

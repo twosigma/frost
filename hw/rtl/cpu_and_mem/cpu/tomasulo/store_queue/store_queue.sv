@@ -1177,7 +1177,6 @@ module store_queue #(
       .i_upd_valid (1'b0),
       .i_upd_idx   ('0),
       .i_upd_addr  ('0),
-      .i_upd_size  ('0),
       .i_addr_flat (sq_address_flat),
       .i_size_flat (sq_size_flat),
       .i_addr_valid(sq_addr_valid),

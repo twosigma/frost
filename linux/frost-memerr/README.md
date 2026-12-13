@@ -42,9 +42,9 @@ logs what arrived since the last one: an uncorrectable error at `KERN_CRIT`,
 with its address or, when the controller's capture was lost, without one;
 the number of corrected errors, and each newly captured corrected-error
 address, as rate-limited warnings; and DDR error responses with the latest
-one's response code and AXI id as a rate-limited error. A read that ends in an
-error response still delivers its data. The driver reports the error without
-stopping the kernel.
+one's response code and AXI ID as a rate-limited error. A failed DDR read fill
+leaves the line out of the cache and a CPU load waiting for the data takes an
+access fault. A failed dirty writeback can stop the hart.
 
 Each new corrected-error address queues a scrub in a work item. The driver
 maps its page with `vmap(..., PAGE_KERNEL)` and performs an `atomic64_add(0)`
@@ -84,7 +84,7 @@ read-only attributes:
 | Attribute | Contents |
 |---|---|
 | `ecc_active` | 1 if a board's ECC reader is active (on the X3: polling, with checking on) |
-| `ecc_polls` | The reader's completed polls, which advance about once a millisecond on the X3 |
+| `ecc_polls` | Completed ECC polls. The X3 reader waits 262,144 CPU clocks between polls. |
 | `ce_count`, `ue_count` | Corrected errors, and uncorrectable errors the reader reported |
 | `axi_read_errors`, `axi_write_errors` | DDR error responses to the cache hierarchy's reads and writes |
 | `ce_addr`, `ue_addr` | The physical address of the 64-byte line of the latest error of each kind with a captured address |
