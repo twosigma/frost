@@ -355,11 +355,13 @@ The standalone bench executes real instructions while an external AXI model vari
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
+| Loads after a read fence | `cpu_top_boundary` checks the flag and data retired after a peer publishes data, and checks the peer's read of an older store against the hart's data load. It covers R,R, TSO, I,I with FIOM, I,R, W,R and O,R. Empty predecessor and NOP controls allow early reads. |
+| Boot port and cached Normal data | `platform_dma_reset` and `platform_dma_reset_async` wait for the VCU118 boot writer to drain, then check that a load after `FENCE I,R` sees the programmed word both cold and after a prior L0 fill. |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |
 | Configurable PMA | `cpu_top_custom_map` checks relocated regions. `cpu_top_boundary` and `cpu_top_strict_map` check rejection outside the device windows with both address decoders |
-| Optional Normal read caching | `cpu_top_writethrough` repeats the standalone boundary cases and checks FENCE.I, read faults, precise SC/AMO errors, fatal buffered writes and a device read parked behind the post-commit write buffer. `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
+| Optional Normal read caching | `cpu_top_writethrough` repeats the shared boundary cases and checks FENCE.I, read faults, precise SC/AMO errors, fatal buffered writes and a device read parked behind the post-commit write buffer. `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
 | Read-cache coherence and fills | `load_queue_writethrough` prevents stale responses from replacing newer store data; `lq_l0_cache_128` / `256` / `512` check byte updates and invalidation priority; `fetch_provider_direct` checks hits, conflicts, straddles, late fills and executable-region limits |
 
 The full-platform `debug_openocd_test` additionally checks halt, resume,
