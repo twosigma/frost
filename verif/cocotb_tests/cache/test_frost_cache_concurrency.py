@@ -1328,7 +1328,6 @@ async def _run_probe_ack_sequence(
     id_b = 1
     id_c = 0
     read_idx = 0
-    read_id_idx = 0
 
     await FallingEdge(dut.i_clk)
     wup_id = _ids.take("wup")
@@ -1347,29 +1346,29 @@ async def _run_probe_ack_sequence(
     wup_done = False
     wb_seen = False
     blocked = 0
-    hits_stopped_rel = 3 + stream_cycles
+    stalls = 0
+    end_step = 3 + stream_cycles
 
-    for cycle in range(1, wb_delay + stream_cycles + 64):
+    for cycle in range(1, wb_delay + 2 * stream_cycles + 64):
         rel = cycle - wb_delay + 2
+        # Advance the request sequence only on a handshake. In particular,
+        # keep the last read stable if ready falls at the end of the stream.
+        step = rel - stalls
         await FallingEdge(dut.i_clk)
         dut.i_wup_req_valid.value = 0
 
-        if (
-            rel == -1
-            or rel == 1
-            or (3 <= rel < hits_stopped_rel and not (idle_after_c and rel == 3))
+        if step in (-1, 1) or (
+            3 <= step < end_step and not (idle_after_c and step == 3)
         ):
-            req_id = read_ids[read_id_idx % len(read_ids)]
-            read_id_idx += 1
+            req_id = read_ids[read_idx % len(read_ids)]
             addr = hot[read_idx % len(hot)]
-            read_idx += 1
             assert req_id not in live, f"id {req_id} still active at rel={rel}"
             dut.i_up_req_valid.value = 1
             dut.i_up_req_write.value = 0
             dut.i_up_req_addr.value = addr
             dut.i_up_req_wstrb.value = 0
             dut.i_up_req_id.value = req_id
-        elif rel == 0:
+        elif step == 0:
             assert id_b not in live
             dut.i_up_req_valid.value = 1
             dut.i_up_req_write.value = 1
@@ -1377,7 +1376,7 @@ async def _run_probe_ack_sequence(
             dut.i_up_req_wdata.value = store_b
             dut.i_up_req_wstrb.value = FULL
             dut.i_up_req_id.value = id_b
-        elif rel == 2:
+        elif step == 2:
             assert id_c not in live
             dut.i_up_req_valid.value = 1
             dut.i_up_req_write.value = 1
@@ -1390,12 +1389,15 @@ async def _run_probe_ack_sequence(
 
         await ReadOnly()
         req_valid_now = int(dut.i_up_req_valid.value)
-        if req_valid_now:
-            assert int(l1.up_req_fire.value) == 1, f"request stalled at rel={rel}"
+        if req_valid_now and int(dut.o_up_req_ready.value):
             live[int(dut.i_up_req_id.value)] = (
                 int(dut.i_up_req_addr.value),
                 bool(dut.i_up_req_write.value),
             )
+            if not int(dut.i_up_req_write.value):
+                read_idx += 1
+        elif req_valid_now:
+            stalls += 1
 
         if int(l1.resp_is_wb.value) == 1:
             assert rel == 2, f"probe writeback ack arrived at rel={rel}, expected 2"
@@ -1405,27 +1407,34 @@ async def _run_probe_ack_sequence(
             assert probe_ack_rel is None
             probe_ack_rel = rel
 
+        hit = int(l1.resp_data_now.value)
+        queued = int(l1.ack_nonempty.value)
+        pop = int(l1.ack_pop.value)
         if int(dut.o_up_resp_valid.value) == 1:
             assert not int(dut.o_up_resp_error.value)
             rid = int(dut.o_up_resp_id.value)
             target, is_write = live.pop(rid)
+            if is_write:
+                assert queued and pop and not hit, f"invalid store pop at rel={rel}"
             if rid == id_b:
                 b_ack_rel = rel
             elif rid == id_c:
+                assert b_ack_rel is not None, "store C acknowledged before B"
                 c_ack_rel = rel
-            elif not is_write:
+            else:
                 assert int(dut.o_up_resp_rdata.value) == target
+                # B has popped and C is the only outstanding store. Count
+                # actual read responses, including the pipeline drain.
+                if (
+                    b_ack_rel is not None
+                    and id_c in live
+                    and queued
+                    and hit
+                    and not pop
+                ):
+                    blocked += 1
 
-        if (
-            not idle_after_c
-            and 5 < rel < hits_stopped_rel
-            and int(l1.ack_nonempty.value) == 1
-            and int(l1.resp_data_now.value) == 1
-            and int(l1.ack_pop.value) == 0
-        ):
-            blocked += 1
-
-        if -1 <= rel <= 8 or (hits_stopped_rel - 2 <= rel <= hits_stopped_rel + 6):
+        if -1 <= rel <= 8 or end_step - 2 <= step <= end_step + 6:
             dut._log.info(
                 f"{'ctrl' if idle_after_c else 'main'} rel={rel} "
                 f"req={req_valid_now}:{int(dut.i_up_req_id.value) if req_valid_now else '-'} "
@@ -1439,20 +1448,24 @@ async def _run_probe_ack_sequence(
             assert int(dut.o_wup_resp_id.value) == wup_id
             wup_done = True
 
-        if wup_done and not req_valid_now and not live:
+        if step >= end_step and wup_done and not live:
             break
+    else:
+        raise AssertionError(
+            f"probe or upstream traffic failed to drain: {live=}, {stalls=}"
+        )
 
     await FallingEdge(dut.i_clk)
     dut.i_up_req_valid.value = 0
     await _settle(dut, 20)
     assert wb_seen and wup_done
     assert probe_ack_rel is not None and b_ack_rel is not None and c_ack_rel is not None
-    return probe_ack_rel, b_ack_rel, c_ack_rel, hits_stopped_rel, blocked
+    return probe_ack_rel, b_ack_rel, c_ack_rel, end_step + stalls, blocked
 
 
 @cocotb.test(expect_error=StoreAckStarvedError)
 async def test_cache_store_ack_after_probe(dut: Any) -> None:
-    """Confirm store C ack stalls behind continuous read hits after probe ack preemption."""
+    """Require bounded, ordered store acks under continuous read offers after a probe."""
     await _setup(dut)
     l1 = dut.cache_hierarchy.hart_cache.l1_cache
     col = _Collector(dut, "up")
@@ -1479,7 +1492,7 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
 
     wb_delay = await _measure_probe_writeback_delay(dut, probe_calib)
 
-    ctrl_probe, ctrl_b, ctrl_c, ctrl_stop, _ = await _run_probe_ack_sequence(
+    ctrl_probe, ctrl_b, ctrl_c, ctrl_stop, ctrl_blocked = await _run_probe_ack_sequence(
         dut,
         hot=hot,
         store_b=store_b,
@@ -1488,10 +1501,7 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
         wb_delay=wb_delay,
         idle_after_c=True,
     )
-    assert ctrl_probe == 3 and ctrl_b == 5
-    assert ctrl_c < ctrl_stop, (
-        f"control idle cycle failed to release store C (c_ack={ctrl_c}, stop={ctrl_stop})"
-    )
+    assert ctrl_b < ctrl_c <= 16, f"control store acknowledgements: {ctrl_b}, {ctrl_c}"
 
     main_probe, main_b, main_c, main_stop, blocked = await _run_probe_ack_sequence(
         dut,
@@ -1502,13 +1512,21 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
         wb_delay=wb_delay,
         idle_after_c=False,
     )
-    assert main_probe == 3 and main_b == 5
     dut._log.info(
         f"probe={main_probe} b_ack={main_b} c_ack={main_c} "
         f"hits_stop={main_stop} blocked={blocked} (ctrl c_ack={ctrl_c})"
     )
     assert int(l1.ack_nonempty.value) == 0
-    if main_c >= main_stop:
+    # Only the original collision qualifies. The idle control frees the
+    # response at 6. With no idle, every slot from 6 through the last hit
+    # blocks C, which pops in the first empty slot three cycles after stop.
+    if (
+        (ctrl_probe, ctrl_b, ctrl_c, ctrl_blocked) == (3, 5, 6, 0)
+        and (main_probe, main_b) == (3, 5)
+        and ctrl_stop == main_stop == 515
+        and main_c == main_stop + 3
+        and blocked == main_c - 6
+    ):
         raise StoreAckStarvedError(
             f"Store C acknowledgement waited until read hits stopped "
             f"(c_ack=rel+{main_c}, hits_stop=rel+{main_stop}, blocked={blocked} cycles)"

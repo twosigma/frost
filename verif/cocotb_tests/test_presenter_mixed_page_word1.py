@@ -31,6 +31,11 @@ DDR_CTRL_WORD_ADDR = 0x4000_4FFC
 
 SPLIT_PA0 = 0x0001_0FFE
 SPLIT_PA1 = 0x8002_4000
+EXPECTED_PA = {
+    BRAM_CTRL_VA: (0x0001_2FFE, 0x0001_4000),
+    DDR_CTRL_VA: (0x8002_2FFE, SPLIT_PA1),
+    SPLIT_VA: (SPLIT_PA0, SPLIT_PA1),
+}
 BRAM_ALIAS_HALFWORD = 0x0020
 EXPECTED_INSN = 0x0010_0093
 ALIAS_INSN = 0x0020_0093
@@ -52,19 +57,19 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     provider = gen_fetch.u_fetch_provider
     cpu = platform.cpu_inst
 
-    need_word1_seen: set[int] = set()
+    # The low overlay can publish the VA while translation is still pending.
+    # Count only responses between a matching physical request and retirement.
+    pending: dict[int, tuple[int, int]] = {}
     published_windows: dict[int, list[tuple[int, int, int, int, int, int]]] = {
         BRAM_CTRL_WORD_ADDR: [],
         DDR_CTRL_WORD_ADDR: [],
         SPLIT_WORD_ADDR: [],
     }
-    retired_x1: dict[int, int] = {}
+    retired: dict[int, tuple[int, int, int]] = {}
     traps: list[tuple[int, int]] = []
     cached_line_reqs_during_split: list[int] = []
-    split_active = False
 
     async def monitor() -> None:
-        nonlocal split_active
         cycle = 0
         while True:
             await FallingEdge(dut.i_clk)
@@ -78,8 +83,11 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             pa1 = int(platform.fetch_pa1.value)
             need_w1 = int(platform.fetch_need_word1.value)
 
-            if pa_valid and pc in (BRAM_CTRL_VA, DDR_CTRL_VA, SPLIT_VA) and need_w1:
-                need_word1_seen.add(pc)
+            if pa_valid and pc in EXPECTED_PA and need_w1:
+                assert (pa0, pa1) == EXPECTED_PA[pc], (
+                    f"unexpected translation at {pc:#x}: PA0={pa0:#x} PA1={pa1:#x}"
+                )
+                pending[pc] = (pa0, pa1)
                 cocotb.log.info(
                     "cycle %d F0 request pc=%#x pa0=%#x pa1=%#x need_word1=%d cached0=%d owner_low=%d",
                     cycle,
@@ -90,8 +98,6 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                     int(platform.fetch_pa0_is_cached.value),
                     int(presenter.i_owner_low.value),
                 )
-            if pa_valid and pa0 == SPLIT_PA0 and pa1 == SPLIT_PA1:
-                split_active = True
 
             imem_pa0 = int(imem.i_port_b_byte_address.value)
             imem_pa1 = int(imem.i_port_b_next_byte_address.value)
@@ -108,7 +114,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                 )
 
             if (
-                split_active
+                SPLIT_VA in pending
                 and int(provider.o_line_req_valid.value)
                 and int(provider.i_line_req_ready.value)
             ):
@@ -128,7 +134,8 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                     )
                     << 2
                 )
-                if served_word in published_windows:
+                entry = served_word + 2
+                if entry in pending and pending[entry] == EXPECTED_PA[entry]:
                     instr = int(platform.instruction.value)
                     lo_hw = (instr >> 16) & 0xFFFF
                     hi_hw = (instr >> 32) & 0xFFFF
@@ -168,11 +175,13 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             ):
                 if int(valid_sig.value):
                     cpc = int(pc_sig.value)
-                    if cpc in (BRAM_CTRL_VA, DDR_CTRL_VA, SPLIT_VA):
+                    if cpc in EXPECTED_PA:
                         val = int(val_sig.value)
                         dv = int(dv_sig.value)
                         rd = int(rd_sig.value)
-                        retired_x1[cpc] = val
+                        assert cpc not in retired, f"duplicate retirement at {cpc:#x}"
+                        retired[cpc] = (dv, rd, val)
+                        pending.pop(cpc, None)
                         cocotb.log.info(
                             "cycle %d retire pc=%#x rd_valid=%d rd=x%d val=%#x",
                             cycle,
@@ -181,8 +190,6 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                             rd,
                             val,
                         )
-                        if cpc == SPLIT_VA:
-                            split_active = False
 
             if int(cpu.dbg_trap_taken_raw.value):
                 tpc = int(cpu.dbg_trap_pc_internal.value)
@@ -207,8 +214,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
         ("BRAM control", BRAM_CTRL_VA, BRAM_CTRL_WORD_ADDR, 0),
         ("DDR control", DDR_CTRL_VA, DDR_CTRL_WORD_ADDR, 1),
     ):
-        assert entry_va in need_word1_seen, f"{label} did not request word 1"
-        assert retired_x1.get(entry_va) == 1, f"{label} x1={retired_x1.get(entry_va)}"
+        assert retired.get(entry_va) == (1, 1, 1), f"{label}: {retired}"
         assert any(
             served_high == expect_high
             and w1_ready == 1
@@ -218,7 +224,6 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             for _, served_high, w1_ready, f0, f1, insn in published_windows[word_addr]
         ), f"{label} did not publish {EXPECTED_INSN:#x}: {published_windows[word_addr]}"
 
-    assert SPLIT_VA in need_word1_seen, "split fetch did not request word 1"
     alias_certified = [
         rec
         for rec in published_windows[SPLIT_WORD_ADDR]
@@ -229,23 +234,21 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
         and rec[5] == ALIAS_INSN
     ]
     cocotb.log.info(
-        "Split summary: published=%s retired_x1=%s cached_reqs_during_split=%s",
+        "Split summary: published=%s retired=%s cached_reqs_during_split=%s",
         published_windows[SPLIT_WORD_ADDR],
-        retired_x1.get(SPLIT_VA),
+        retired.get(SPLIT_VA),
         [hex(a) for a in cached_line_reqs_during_split],
     )
     if alias_certified:
         raise LowBramAliasCertifiedError(
             f"Fixture certified low-BRAM alias {BRAM_ALIAS_HALFWORD:#06x} as word 1 "
-            f"(published={published_windows[SPLIT_WORD_ADDR]}, retired x1={retired_x1.get(SPLIT_VA)})"
+            f"(published={published_windows[SPLIT_WORD_ADDR]}, retired={retired.get(SPLIT_VA)})"
         )
 
     assert any(
         w1_ready == 1 and f0 == 0 and f1 == 0 and insn == EXPECTED_INSN
         for _, _, w1_ready, f0, f1, insn in published_windows[SPLIT_WORD_ADDR]
     ), f"split did not certify {EXPECTED_INSN:#x}: {published_windows[SPLIT_WORD_ADDR]}"
-    if retired_x1.get(SPLIT_VA) != 1:
-        cocotb.log.info(
-            "Separate hart behavior: split retired x1=%s instead of 1",
-            retired_x1.get(SPLIT_VA),
-        )
+    assert retired.get(SPLIT_VA) == (1, 1, 1), (
+        f"expected x1=1 at {SPLIT_VA:#x}, got (valid, rd, value)={retired.get(SPLIT_VA)}"
+    )
