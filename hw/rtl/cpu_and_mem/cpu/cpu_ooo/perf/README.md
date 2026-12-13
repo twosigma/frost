@@ -378,9 +378,10 @@ The L1D passes its events through a sample register and an output register.
 A merged load with no earlier lookup counts a hit if the row answers it
 and a miss if it attaches. Those pulses wait for an unused main-access
 cycle, with misses first. Each merged hit uses the outstanding count at
-the shared lookup for hit-under-miss. The count reported alongside a
-deferred pulse can change between lookup and emission. L2 event bundles
-also cross any configured link stages before reaching the CPU counters.
+the shared lookup for hit-under-miss. Deferred hits under a miss take
+priority over other deferred hits, even older ones. The outstanding count
+can change between lookup and emission. L2 event bundles also cross any
+configured link stages before reaching the CPU counters.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
@@ -405,7 +406,7 @@ also cross any configured link stages before reaching the CPU counters.
 | 124 | 18 | `L1D_SLOT_FULL_STALL` | cycle | At a read or head-store tag miss, the selected class's endpoint, writeback or conflict check reports contention. A head store can count because endpoint 0 is busy even if it borrows a load endpoint immediately. With multiple endpoints, ordinary loads check endpoints 1 through `MISSES-1`. Counts per lookup and excludes look-ahead stores. |
 | 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A demand lookup cannot proceed and neither allocates nor joins a fill. Blocked demand hits count. Prefetches and maintenance retries are excluded. This event can overlap `L2_CONFLICT_STALL`. |
 | 126 | 20 | `L1D_CONFLICT_STALL` | cycle | The L1D is idle with no probe, grant or atomic write to serve, and its pending store waits because the store's sector is still in a writeback slot |
-| 127 | 21 | `L2_CONFLICT_STALL` | cycle | Work in progress blocks the requested line or prevents an otherwise eligible fill from taking its selected victim. A lookup counts at most once. |
+| 127 | 21 | `L2_CONFLICT_STALL` | cycle | Work in progress blocks the requested line or prevents an otherwise eligible fill from taking its selected victim. Each lookup, including a prefetch or maintenance lookup, counts at most once. |
 | 128 | 22 | `L1D_MISS_OVERLAP_CYCLES` | cycle | Two or more L1D misses were outstanding |
 | 129 | 23 | `L2_MISS_OVERLAP_CYCLES` | cycle | At least two non-CMO home fills are occupied |
 | 130 | 24 | `L2_WRITE_FILL` | event | The L2 home allocates a DMA-write fill |

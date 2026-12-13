@@ -826,6 +826,8 @@ the row answers it, a miss when it attaches. Its events wait for a cycle
 without another access event. The serializer captures merge identities and
 the outstanding count together. It tracks how many deferred hits resolved
 under a miss at that lookup and emits those hits first among deferred hits.
+When hits from two lookups are pending, a counter read can include a newer
+hit under a miss while an older hit with no miss outstanding still waits.
 A later miss or completion leaves their classification unchanged. The
 outstanding count continues to sample each cycle independently. Slot reuse
 preserves captured events, and reset clears both captured and owed events.
@@ -849,12 +851,12 @@ included, is at most `L2_NUM_MSHR`. The home counts a conflict when an
 owner blocks the requested line or keeps an otherwise eligible fill from
 replacing its victim. A PutM holding the victim can therefore count both
 a conflict and a slot-full stall on the same demand retry. A hit that can
-proceed beside a PutM to the other sector counts neither. A blocked
-prefetch counts a conflict and never a slot-full stall. A maintenance
-retry, including a clean waiting for a writeback slot, also leaves the
-demand slot-full stall count unchanged. A DMA write miss
-contributes a write-fill event. Probe data merges add no demand. Events
-are registered at their source and use the cache-counter ABI.
+proceed beside a PutM to the other sector counts neither. Prefetch and
+maintenance lookups follow the same conflict rule but never count as
+demand slot-full stalls. A clean that retries solely because no writeback
+slot is free counts neither stall. A DMA write miss contributes a write-fill
+event. Probe data merges add no demand. Events are registered at their
+source and use the cache-counter ABI.
 
 The refill pulses count line reads rather than lookup misses. The L1I
 counts allocations that fetch data from below, including the fetch
