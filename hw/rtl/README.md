@@ -162,10 +162,14 @@ store with two fill engines in front of the L1I. See the
 writes, invalidates the L1I, and flushes the fetch buffer before refetch.
 The home probes L1D for instruction refills and PTE reads, so dirty data can
 remain in L1D. Reset invalidates the caches.
-With `ENABLE_CACHED_TIER=0` there is no hierarchy: cached-region loads return
-zero, stores complete without effect, fetch uses low BRAM only, and the NIC
-and DMA test engine windows read zero. `USE_BEHAVIORAL_DDR=0` connects the
-DDR bridge to the board's `o_ddr_axi_*` ports.
+
+With `ENABLE_CACHED_TIER=0`, fetch uses low BRAM only. The load queue
+rejects DDR loads and LR with a load access fault (cause 5) and AMOs with
+a store/AMO access fault (cause 7). Vector DDR loads and stores fault on
+DECERR from the uncached port. Plain scalar DDR stores complete without
+writing data. The NIC and DMA test engine windows read zero. With the
+cached tier enabled, `USE_BEHAVIORAL_DDR=0` connects the DDR bridge to the
+board's `o_ddr_axi_*` ports.
 
 MMIO registers:
 
@@ -322,9 +326,11 @@ asynchronous boundary, a FIFO carries the MSI stores to that decoder.
 MMIO is strongly ordered: accesses from one hart complete in program order
 without fences. Uncached stores retire only after B; reads wait for R. Errors
 raise precise access faults. Failed cached reads do not fill caches, and late
-errors on buffered cached stores stop the CPU with a sticky fatal indication. A device read waits for committed stores to drain and is
-shielded from interrupt replay, so a destructive read (the UART RX pop, a
-APLIC claim) happens exactly once. See the
+errors on buffered cached stores stop the CPU with a sticky fatal indication.
+Scalar reads of physical devices and Svpbmt IO pages wait for committed
+stores to drain. The interrupt and debug shield stays up from before
+acceptance through retirement, so a UART RX pop or an APLIC claim happens
+exactly once. NC memory loads remain replayable. See the
 [load queue guide](cpu_and_mem/cpu/tomasulo/load_queue/README.md).
 
 ## Debug

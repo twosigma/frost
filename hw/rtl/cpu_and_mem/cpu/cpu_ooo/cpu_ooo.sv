@@ -46,10 +46,8 @@ module cpu_ooo #(
     // uncached response; its zero setting retains the one-cycle test profile.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
-    // 1 when the hart's coherence line client is present for cached DDR
-    // (frost_hart ENABLE_CACHED_TIER != 0). Standalone cpu_ooo benches leave
-    // it 0 so vector memory ops fault cleanly instead of waiting on an unwired
-    // line client.
+    // The hart has a cached DDR tier. Without it scalar DDR reads fault
+    // at the load queue and vector memory cannot use the line client.
     parameter bit CACHED_TIER_EN = 1'b0,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
@@ -278,6 +276,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_uncached_addr,
     output logic o_uncached_read_enable,
     output riscv_pkg::mem_size_e o_uncached_read_size,
+    output logic o_uncached_read_device,
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
@@ -2612,6 +2611,7 @@ module cpu_ooo #(
   logic lq_mem_request_valid;
   logic cached_read_held;
   logic lq_device_request_pending;
+  logic router_data_mem_read_enable;
   logic uncached_store_pending;
 
   // AMO memory interface
@@ -2815,6 +2815,7 @@ module cpu_ooo #(
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .INT_RS_DEPTH(INT_RS_DEPTH),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
@@ -3648,6 +3649,24 @@ module cpu_ooo #(
 `else
         $error("cpu_ooo: drained held LQ request remained write-blocked");
 `endif
+      // The walker aliases IO over DDR or faults. Check the resulting L1D
+      // input contract here, where cached enable and kind meet. The scalar
+      // router also accepts IO over RAM without a peripheral read pulse.
+      if (o_data_mem_cached_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: device read kind reached the cached L1D port");
+`else
+        $error("cpu_ooo: device read kind reached the cached L1D port");
+`endif
+      if (router_data_mem_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice &&
+          !device_read_shield_q)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`else
+        $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`endif
       // Device-read interrupt shield (trap_unit.i_device_read_at_head or
       // vec_head_shield for head-executed vector device reads): a device read
       // must never happen before a shield is up.
@@ -4431,7 +4450,6 @@ module cpu_ooo #(
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_per_byte_wr_en;
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_bram_byte_wr_en;
   logic router_data_mem_bram_write_any;
-  logic router_data_mem_read_enable;
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;
@@ -4551,6 +4569,12 @@ module cpu_ooo #(
       .o_lq_mem_read_is_cached(lq_mem_read_is_cached),
       .o_lq_mem_read_id(lq_mem_read_id)
   );
+
+  // Scalar IO reads always park in the router before acceptance. Use the
+  // held kind with its address, so an unrelated live LQ kind cannot change
+  // the AXI attributes of a vector read on the shared port.
+  assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(o_uncached_addr) ||
+      (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
 
   // Share the uncached data port with head-executed vector uncached elements
   // when VECTOR=1. Cached-tier requests (o_data_mem_cached_* and, in

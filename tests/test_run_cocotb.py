@@ -295,6 +295,51 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("_async", "independent", (("FROST_CPU_PERIOD_PS", "7000"),)),
         )
     },
+    "platform_asic_bram": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_memory_regions",
+        hdl_toplevel_module="platform_top",
+        description="Low BRAM boundary loads with the ASIC platform defaults",
+        include_in_pytest=False,
+        extra_env=(("COCOTB_TEST_FILTER", "asic_bram_boundary$"),),
+        verilator_extra_args=(
+            # The ASIC defines exclude sc_check_armed, used by a Verilator-only check.
+            "-UVERILATOR",
+            "+define+SYNTHESIS",
+            "+define+FROST_SRAM_MACROS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GL2_CACHE_BYTES=262144",
+        ),
+    ),
+    "platform_no_cached_tier": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_memory_regions",
+        hdl_toplevel_module="platform_top",
+        description="DDR load, LR, AMO and vector load faults without the cached tier",
+        include_in_pytest=False,
+        extra_env=(("COCOTB_TEST_FILTER", "ddr_without_cached_tier$"),),
+        verilator_extra_args=(
+            "-GENABLE_CACHED_TIER=0",
+            "-GMISALIGNED_HW=0",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GVECTOR=1",
+        ),
+    ),
+    "rvfi_no_cached_tier": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_memory_regions",
+        hdl_toplevel_module="frost_rvfi_platform",
+        description="RVFI upper BRAM reads and vector DDR faults without the cached tier",
+        include_in_pytest=False,
+        extra_env=(("COCOTB_TEST_FILTER", "rvfi_"),),
+        verilator_extra_args=(
+            "--assert",
+            "+define+FROST_RVFI_MEMORY",
+            "-GENABLE_CACHED_TIER=0",
+            "-GMISALIGNED_HW=0",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GVECTOR=1",
+            str(RVFI_DII_HARNESS.with_name("frost_rvfi_platform.sv")),
+        ),
+    ),
     **{
         f"platform_dma_reset{suffix}": CocotbRunConfig(
             python_test_module="cocotb_tests.integration.test_platform_dma_reset",
@@ -4920,7 +4965,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.memory.test_data_mem_request_router_axi",
         hdl_toplevel_module="data_mem_request_router",
         description=(
-            "Variable-latency uncached reads and writes, device read arming, "
+            "Variable-latency uncached reads and writes, IO read arming and live NC reads, "
             "flush cancellation, response arbitration, and AXI error delivery"
         ),
         verilator_extra_args=("-GVARIABLE_UNCACHED=1",),
@@ -5226,7 +5271,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cpu_faults": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_coherent_cpu_faults",
         hdl_toplevel_module="cpu_top",
-        description="Coherent atomic faults, NC/IO alias-load replay on IRQ/debug entry, parked-hart DMA service and reset.",
+        description="Coherent atomic faults, exactly-once IO loads and replayable NC memory "
+        "loads across interrupts and debug entry, parked-hart DMA service and reset.",
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -6632,7 +6678,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
-        "buffered stores, fences, reset and precise atomic errors",
+        "buffered stores, fences, reset, precise atomic errors and Svpbmt BRAM accesses",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",

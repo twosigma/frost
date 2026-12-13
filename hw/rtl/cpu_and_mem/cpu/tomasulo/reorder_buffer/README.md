@@ -151,7 +151,7 @@ either CDB lane; the two lanes always carry different tags. The others:
 | JAL | At allocation: ID computes its link address and target |
 | JALR, conditional branch | On its branch update |
 | FENCE, FENCE.I, SFENCE.VMA, WFI, xRET | At allocation; the serializer handles them at the head |
-| Cached store, buffered Normal write-through store, or Zicbom (and uncached stores when `MEM_RESPONSE_ERRORS=0`), other than SC | When it issues without a fault, on a direct store-completion port instead of the CDB (with `MEM_RESPONSE_ERRORS=1`, precise Device and strict uncached stores complete on the MEM CDB slot after their write response) |
+| Cached store, buffered write-through store, or Zicbom (and uncached stores when `MEM_RESPONSE_ERRORS=0`), other than SC | When it issues without a fault, on a direct store-completion port instead of the CDB (with `MEM_RESPONSE_ERRORS=1`, precise Device and strict uncached stores complete on the MEM CDB slot after their write response) |
 
 Allocation writes the link address into the value field of every branch and
 jump, so JAL and JALR hold their register result from the start. It also

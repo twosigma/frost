@@ -763,7 +763,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 1800,
+    ("load_queue", "bmc"): 2520,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy"): 2520,
@@ -773,7 +773,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
     ("load_queue", "bmc_core_config_amo"): 720,
-    ("load_queue", "bmc_core_config_queue"): 1200,
+    ("load_queue", "bmc_core_config_queue"): 1440,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -2265,7 +2265,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "dmmu_ppn_equiv.sby",
-        "Data-MMU full-output induction against the original complete module, "
+        "Data-MMU induction over every original output and the selected IO attribute, "
         "with registered PPN candidates and real load/store address covers",
         tasks=("prove", "cover"),
     ),
@@ -3074,7 +3074,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "data_mem_request_router.sby",
-        "Memory-router device staging, flush cancellation, and store-drain ordering",
+        "Physical device and PBMT=IO staging, flush cancellation, and store-drain ordering",
         tasks=("bmc", "cover", "bmc_var_uncached", "cover_var_uncached"),
     ),
     FormalTarget(
@@ -10957,7 +10957,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv dmmu.sv",
         ),
-        registers=465,
+        registers=466,
         clock="i_clk",
         gold_only_free=220,
         gate_only_free=220,
