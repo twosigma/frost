@@ -7536,7 +7536,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_cdb_progress": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.test_cdb_progress",
         hdl_toplevel_module="cpu_tb",
-        description="Oldest square root under younger result traffic and partial recovery",
+        description="Head square root and last INT row under younger result and issue "
+        "traffic, with and without early recovery",
     ),
     # CLI-only cpu_tb suites wait on commit events through DUTInterface.
     "directed_atomics": CocotbRunConfig(

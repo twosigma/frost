@@ -668,17 +668,22 @@ same options as the failing run.
 
 The arbitration tests hold a request through sustained competition, then
 remove the competing traffic and check delivery. Reproduce a case with
-`./scripts/frost.py cocotb <target>`. Tests for known long waits expect a
-case-specific exception ending in `StarvedError` after the wait and drain checks.
-A different error or an unexpected pass fails the test. These finite traces
-measure delays at the tested interface. Core retirement and client refill
-limits can prevent a unit's traffic pattern in a complete system.
+`./scripts/frost.py cocotb <target>`. Some tests expect a case-specific
+exception ending in `StarvedError` after the wait and drain checks. In those
+tests a different error or an unexpected pass fails the run.
+
+The result and issue tests compare a stream that recycles tags at the unit
+inputs with a single window of 32 distinct ROB tags. Only the former can
+keep both lanes busy for thousands of clocks. See the [CDB
+arbiter](../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/README.md) and
+[reservation station](../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/README.md)
+for the limits that retirement and recovery impose on a running program.
 
 | Contention | Targets |
 | --- | --- |
 | Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `coherence_home` |
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
-| Result lanes, low issue indices and a head square root | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
+| Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
 | PAUSE and data frames | `nic_pause_tx` |
 | Gather reads and sector writeback | `vec_vrf_read_arbiter`, `vec_vmu_v128` |
@@ -3967,9 +3972,10 @@ vector coverage; the added benches alone do not explain the increase.
 The five jobs run 443 benches, with 232 in A, 193 in B, 14 in C and two each
 in D and E. A includes `cpu_top_writethrough` to keep the expanded coverage
 run within budget. C contains the other five `cpu_top_*` cases, the four
-`platform_*_reset*` cases, the three `coherence_stale_line*` cases and
-`cpu_cdb_progress` and `directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
-benches. The shard checks require each unit bench to appear once.
+`platform_*_reset*` cases, the three `coherence_stale_line*` cases,
+`cpu_cdb_progress` and `directed_traps`. D and E split the four VLEN 256 and
+512 vector FP executor benches. The shard checks require each unit bench to
+appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to

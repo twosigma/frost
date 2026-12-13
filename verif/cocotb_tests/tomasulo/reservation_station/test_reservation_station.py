@@ -2489,13 +2489,10 @@ async def test_capacity_with_second_port_and_dual_issue(dut: Any) -> None:
     capacity(0)
 
 
-class HighIndexStarvedError(AssertionError):
-    """A pair of ready low entries wins both issue positions on every refill."""
-
-
-@cocotb.test(expect_error=HighIndexStarvedError)
-async def test_low_entry_reuse_under_dual_issue(dut: Any) -> None:
-    """Fill the INT station, open four low holes, then reuse two on each edge."""
+@cocotb.test()
+@cocotb.parametrize(recycle=[False, True])
+async def test_low_entry_reuse_under_dual_issue(dut: Any, recycle: bool) -> None:
+    """Refill low rows from one ROB of tags or recycle them independently of retirement."""
     rs, _ = await setup_test(dut)
     live: set[int] = set()
 
@@ -2519,12 +2516,15 @@ async def test_low_entry_reuse_under_dual_issue(dut: Any) -> None:
     assert rs.full
     rs.set_fu_ready()
     dut.i_fu_ready_2.value = 1
-    bound = 2048
+    # Two clocks open four low holes. Each subsequent pair consumes
+    # two more tags until the ROB fills or the synthetic stream stops.
+    free_tags = MASK_TAG + 1 - RS_DEPTH
+    stop = 2048 if recycle else 2 + free_tags // 2
     waited = -1
-    for cycle in range(bound + 10):
-        if 2 <= cycle < bound:
+    for cycle in range(stop + 10):
+        if 2 <= cycle < stop:
             assert not rs.full_for_2
-            tag = 8 + (2 * cycle) % 24
+            tag = RS_DEPTH + (2 * (cycle - 2)) % free_tags
             rs.drive_dispatch(**packet(tag))
             rs.drive_dispatch_2(intent_1=True, **packet(tag + 1))
         else:
@@ -2532,6 +2532,7 @@ async def test_low_entry_reuse_under_dual_issue(dut: Any) -> None:
             rs.clear_dispatch_2()
         await Timer(1, unit="ns")
         for op in (rs.read_issue(), unpack_rs_issue(int(dut.o_issue_2.value))):
+            assert bool(op["valid"]) == (1 <= cycle <= stop + 2)
             if op["valid"]:
                 tag = int(op["rob_tag"])
                 assert op["src1_value"] == tag + 1
@@ -2539,6 +2540,8 @@ async def test_low_entry_reuse_under_dual_issue(dut: Any) -> None:
                 if tag == RS_DEPTH - 1:
                     waited = cycle
         await rs.step()
-    assert not live and rs.empty and waited >= 0
-    if waited >= bound:
-        raise HighIndexStarvedError(f"Entry 7 first delivered after {waited} clocks")
+    assert not live and rs.empty
+    dut._log.info("recycle=%s entry 7 delivered at clock %d", recycle, waited)
+    # Delivery follows selection by one stage. With no tag reuse the
+    # other 31 instructions can win at most 15 complete issue pairs.
+    assert waited == (stop + 2 if recycle else MASK_TAG // 2 + 1)
