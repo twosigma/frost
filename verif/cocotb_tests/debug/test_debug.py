@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import cocotb
-from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.debug.jtag_dtm import (
     CMDERR_EXCEPTION,
@@ -149,6 +149,60 @@ async def _reset(dut: Any) -> None:
 
 def _cause(dcsr: int) -> int:
     return (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
+
+
+async def _halted_debugger(dut: Any) -> DebugModule:
+    """Start a fresh JTAG session and wait for the hart to park."""
+    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+    start_cpu_clock(dut)
+    cocotb.start_soon(generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=1)
+    await jtag.reset()
+    dm = DebugModule(Dtm(jtag, idle_cycles=5))
+    await dm.activate()
+    await dm.halt()
+    assert int(dut.cpu_and_memory_subsystem.soc.u_debug_module.i_parked.value)
+    assert await dm.dtm.read(DM_ABSTRACTAUTO) == 0
+    return dm
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_gpr_roundtrip_first_idle(dut: Any) -> None:
+    """Store each newly written GPR and sample its read result as busy clears."""
+    dm = await _halted_debugger(dut)
+    module = dut.cpu_and_memory_subsystem.soc.u_debug_module
+
+    async def first_idle() -> int:
+        await RisingEdge(module.cmd_busy)
+        await FallingEdge(module.cmd_busy)
+        await ReadOnly()
+        return int(module.o_data.value)
+
+    values = [0xA510_0000_5ACE_0000 + (n << 32) + n for n in range(32)]
+    # Store x0 after a nonzero word. Borrow x30 for the last address.
+    for n in [*range(1, 31), 0, 31]:
+        base = 30 if n == 31 else 31
+        await dm.write_gpr(base, DDR_SCRATCH_ADDR)
+        await dm.write_gpr(n, values[n])
+        assert int(module.o_data.value) == values[n], f"x{n} write changed data"
+        await dm.exec_progbuf([store(n, base, 8)])
+        expected = values[n] if n else 0
+        # Make both halves distinguishable from the result before issuing the read.
+        await dm.dtm.write(DM_DATA0, 0x11223344)
+        await dm.dtm.write(DM_DATA1, 0x55667788)
+        assert int(module.o_data.value) == 0x5566778811223344
+        sample = cocotb.start_soon(first_idle())
+        got = await dm.read_gpr(n)
+        assert sample.done(), f"x{n} read did not pulse busy"
+        assert sample.result() == got == expected, (n, sample.result(), got)
+        await dm.exec_progbuf([load(base, base, 8)])
+        assert await dm.read_gpr(base) == expected, f"sd x{n} readback"
+    await dm.write_gpr(30, values[30])
+    for n in range(1, 32):
+        assert await dm.read_gpr(n) == values[n], f"x{n} changed"
+    cocotb.log.info("All 32 GPR stores and first-idle results matched, x31=%#x", got)
 
 
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
