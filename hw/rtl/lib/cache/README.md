@@ -409,9 +409,12 @@ grant is eligible or no read candidate waits; store lookups, look-ahead lookups
 and store grant pops set the turn, while an unattached speculative grant leaves
 it intact. When a waiting store grant competes with an eligible demand load
 grant (including a speculative endpoint that already has an attached demand
-load), a registered hold flag (`demand_load_grant_hold_q`) gives demand load
-grants priority for one turn and then yields to the waiting store grant through
-`grant_store_turn_q`. Lookahead lookups and store grant installations also
+load), the registered `demand_load_grant_hold_q` flag includes grants
+accepted into endpoints on the preceding edge, even on a probe reply. After
+one demand turn, `grant_store_turn_q` excludes competing nonzero load grants
+from selection and bypass while the head store grant is eligible. This gives
+the head its turn even on a borrowed endpoint above the load endpoints.
+Lookahead lookups and store grant installations also
 yield to waiting reads. Probes and atomic operations have priority. A selected
 array operation completes before probe capture; queued bytes and held grants
 are excluded from probe replies.

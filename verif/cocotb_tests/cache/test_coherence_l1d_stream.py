@@ -4463,10 +4463,6 @@ async def _queue_behind_reply(b: GrantBench, start: int) -> int:
     return b.watch.cycle
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="A store turn lifts the hold on endpoint 3 but endpoint 2 still wins by index.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS not in (4, 8))
 async def borrowed_ep3_two_lower_load_grants(dut: Any) -> None:
     """Check the second grant turn with a held probe or an overlapping store."""
@@ -4510,9 +4506,7 @@ async def borrowed_ep3_two_lower_load_grants(dut: Any) -> None:
     assert data == bytes([0xA5, *range(1, 31), 0x5A if late_store else 31])
     order = [first.ep, second.ep, last.ep]
     dut._log.info("Reopened at %d, order %s, B = %s", reopened, order, data.hex())
-    if order != [1, 3, 2]:
-        assert order == [1, 2, 3] and second.offered == 12
-        raise GrantPolicyError("A second demand won despite the borrowed store's turn")
+    assert order == [1, 3, 2]
 
 
 @cocotb.test(skip=_GRANT_ENDPOINTS != 8)

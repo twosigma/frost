@@ -1819,10 +1819,8 @@ module coherence_l1d #(
     assign ep_done_status[ep] = coherence_pkg::Consumed;
     assign ep_write_done[ep] = ld_store_q[ep] && ld_done_q[ep];
   end
-  // Endpoint 0's grant goes first, then the lowest-numbered load grant.
-  // A credited read cannot acquire while a grant is selectable.
-  // A load grant also needs a free WB slot.
-  // An endpoint's store kind changes only at acquisition, when it holds no grant.
+  // Nonzero load grants need a free WB slot. A credited read cannot acquire
+  // while a grant is selectable. Endpoint kind is stable throughout Grant.
   assign load_grant_waiting = Multi && |(ep_grant_valid[EpSlots-1:1] & ~ep_store[EpSlots-1:1]);
   // Eligibility precedes priority. A held younger store grant cannot block
   // the head's lookup or a load grant that can install.
@@ -1860,12 +1858,14 @@ module coherence_l1d #(
           demand_load_grant_eligible |= ep_grant_valid[ep] || (i_g_valid && ep_g_ready[ep]);
       end
   end
+  wire store_grant_open = !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
   always_comb begin
     for (int ep = 0; ep < EpSlots; ep++) begin
       grant_offer[ep] = ep_grant_valid[ep];
       if (ep_store[ep])
-        grant_offer[ep] &= store_grant_head_q[ep] &&
-            !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
+        grant_offer[ep] &= store_grant_head_q[ep] && store_grant_open;
+      else if (ep != 0)
+        grant_offer[ep] &= !(grant_store_turn_q && store_grant_head_waiting && store_grant_open);
     end
   end
   coherence_grant_select #(
@@ -1921,7 +1921,7 @@ module coherence_l1d #(
     grant_word_offset = '0;
     for (int ep = 1; ep < MISSES; ep++) begin
       for (int k = 1; k < ep; k++) bypass_lower_offer[ep] |= grant_offer[k];
-      bypass_ep_win[ep] = ep_grant_valid[ep] && ep_bypass_ready[ep] &&
+      bypass_ep_win[ep] = grant_offer[ep] && ep_bypass_ready[ep] &&
           !bypass_lower_offer[ep];
       if (bypass_ep_win[ep]) begin
         bypass_slot |= ld_read_q[ep];
