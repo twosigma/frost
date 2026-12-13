@@ -5610,16 +5610,16 @@ module load_queue #(
     end
   end
 
-  // -----------------------------------------------------------------
-  // Internal data: CDB completion stage result
-  // -----------------------------------------------------------------
+  // Queued results and bypasses both set valid. Keep their priority on
+  // the payload path so a late hit only joins the ready and hold terms.
+  (* keep = "true" *) wire cdb_stage_hold = !cdb_stage_slot_available &&
+      !cdb_stage_result_flushed;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       cdb_stage_valid <= 1'b0;
-    end else if (issue_cdb_fire || bypass_fire) begin
-      cdb_stage_valid <= 1'b1;
-    end else if (i_result_accepted || cdb_stage_result_flushed) begin
-      cdb_stage_valid <= 1'b0;
+    end else begin
+      cdb_stage_valid <= cdb_stage_hold ||
+          (completion_ready && (issue_cdb_found || bypass_source));
     end
   end
 

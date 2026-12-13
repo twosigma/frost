@@ -124,13 +124,12 @@ async def vector_ddr_without_cached_tier(dut: Any) -> None:
     assert reads == [(0x80000000, 3)] and trap == (5, 20, 0x80000000)
 
 
-@cocotb.test()
-@cocotb.parametrize(write=[False, True])
-async def rvfi_vector_ddr_fault(dut: Any, write: bool) -> None:
-    """Check that vector DDR beats cannot alias the RVFI fixture's low RAM."""
-    # VSE64 or VLE64 at 0x80000000 would alias the first two instructions.
-    program = _ddr_program(0x0204F4A7 if write else 0x0204F487)
-    image = [(4 * i, word) for i, word in enumerate([*program, 0x00000073])]
+async def _run_rvfi(
+    dut: Any, program: list[int], data: tuple[tuple[int, int], ...] = ()
+) -> tuple[list[tuple[int, int, int]], list[tuple[int, int]], tuple[int, int, int]]:
+    """Collect uncached requests, responses and the first trap on the RVFI platform."""
+    image = list(data)
+    image.extend((4 * i, word) for i, word in enumerate([*program, 0x00000073]))
     dut.i_rst.value = 1
     dut.i_power_on_rst.value = 1
     dut.i_instr_mem_en.value = 0
@@ -167,8 +166,37 @@ async def rvfi_vector_ddr_fault(dut: Any, write: bool) -> None:
             dut._log.info(
                 "RVFI requests=%s responses=%s trap=%s", requests, responses, trap
             )
-            assert requests == [(0x80000000, write, 0)]
-            assert responses == [(3, 0)]
-            assert trap == (7 if write else 5, 20, 0x80000000)
-            return
+            return requests, responses, trap
     raise AssertionError(f"No trap, requests={requests} responses={responses}")
+
+
+@cocotb.test()
+async def rvfi_bram_boundary(dut: Any) -> None:
+    """Read the first and last doublewords of the upper half of low BRAM."""
+    program = [
+        enc_lui(5, 0x20),
+        enc_i_load(0, 5, 3, 6),
+        0x0FF0000F,  # fence iorw,iorw
+        enc_lui(5, 0x40),
+        enc_i_load(-8, 5, 3, 7),
+    ]
+    data = ((0x20000, 0xA5), (0x20004, 0), (0x3FFF8, 0x5A), (0x3FFFC, 0))
+    requests, responses, trap = await _run_rvfi(dut, program, data)
+    assert requests == [(0x20000, 0, 0), (0x3FFF8, 0, 0)]
+    assert [(status, value & ((1 << 64) - 1)) for status, value in responses] == [
+        (0, 0xA5),
+        (0, 0x5A),
+    ]
+    assert trap == (11, 20, 0)
+
+
+@cocotb.test()
+@cocotb.parametrize(write=[False, True])
+async def rvfi_vector_ddr_fault(dut: Any, write: bool) -> None:
+    """Check that vector DDR beats cannot alias the RVFI fixture's low RAM."""
+    # VSE64 or VLE64 at 0x80000000 would alias the first two instructions.
+    program = _ddr_program(0x0204F4A7 if write else 0x0204F487)
+    requests, responses, trap = await _run_rvfi(dut, program)
+    assert requests == [(0x80000000, write, 0)]
+    assert responses == [(3, 0)]
+    assert trap == (7 if write else 5, 20, 0x80000000)

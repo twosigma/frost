@@ -119,14 +119,15 @@ tracks its older-VMT row while sector derivation and range overlap run only for
 the drain cursor, and registers the hold before the drain check). The unknown
 overlap holds the cursor while its address and `is_mmio` mature; the conservative
 NC/IO hold then continues without changing the forwarding address.
-Cached and buffered Normal entries require commit; precise uncached entries require ROB-head
-permission and the shield.
+Cached and buffered write-through entries require commit. Precise uncached
+entries require ROB-head permission and the shield.
 Entry, ordering and FIFO checks prepare launch and cursor completion before
 coherent store credit arrives. Credit qualifies the cached arm last.
 Explicit store credit and precise-store permission enter the final launch and
 cursor-completion selection directly; implicit SC credit is prepared separately.
-Cached and buffered-Normal address classes are evaluated when an entry's address
-is written and held in per-entry registers. Aligned
+When the SQ writes an entry's address, it records whether the address is
+cached and whether it permits write-through. NC and IO mappings of eligible
+low BRAM retain write-through permission but exclude concurrent L0 hits. Aligned
 power-of-two cached regions use a mask comparison; other maps retain the
 general range comparison, including empty or wrapping ranges.
 Each entry prepares its cached serial, uncached serial, buffered overlap and
