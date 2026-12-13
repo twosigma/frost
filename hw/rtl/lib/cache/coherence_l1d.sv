@@ -3407,18 +3407,18 @@ module coherence_l1d #(
       path_addr_q <= i_address;
     end
   end
-  // Stage 1 takes a load that read selection could take in the same cycle:
-  // no probe in service, no owner of its slot, and no holder of its sector by
-  // read_select's rule for the buffered write.
+  // Stage 1 uses read_select's sector rule. Compare addresses in parallel
+  // with the atomic ownership check, then mask the matches by validity.
+  // A retained offer can outlive the lower zero write. Its upper sector
+  // stays blocked even before the store buffer allocates the twin.
+  (* keep = "true" *) logic [6:0] path_sector_match;
   always_comb begin
-    // A retained offer can outlive the lower zero write. Its upper sector
-    // is excluded before the store buffer allocates the twin's record.
-    path_blocked = store_twin_pending && path_addr_q[5+:18] == store_twin_addr[5+:18];
     for (int holder = 0; holder < 4; holder++)
-      path_blocked |= o_block_valid[holder] &&
-          path_addr_q[5+:18] == o_block_addr[holder][5+:18];
+      path_sector_match[holder] = path_addr_q[5+:18] == o_block_addr[holder][5+:18];
     for (int slot = 0; slot < 2; slot++)
-      path_blocked |= wb_live[slot] && path_addr_q[5+:18] == wb_addr[slot][5+:18];
+      path_sector_match[4+slot] = path_addr_q[5+:18] == wb_addr[slot][5+:18];
+    path_sector_match[6] = path_addr_q[5+:18] == store_twin_addr[5+:18];
+    path_blocked = |(path_sector_match & {store_twin_pending, wb_live, o_block_valid});
   end
   // Stage-1 early same-line attachment: while the controller is busy
   // (phase_q != Idle, so read selection cannot launch path_id_q on the same

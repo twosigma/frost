@@ -762,14 +762,19 @@ module trap_unit #(
   // Include raw interrupt samples: the ROB can release WFI a cycle before
   // registered eligibility rises. Otherwise the following instruction could
   // retire in that gap and advance the interrupt resume PC.
-  assign o_trap_drain_wait = irq_wait ||
-      ((d_int_eligible || m_int_eligible || s_int_eligible || exception_pending ||
-        i_mret_start || i_sret_start || i_dret_start) && !i_sq_committed_empty) ||
+  // The xRET starts depend on commit backpressure. Resolve the trap hold
+  // independently so a late return only adds its store-drain requirement.
+  (* keep = "true" *) logic trap_wait;
+  assign trap_wait = irq_wait ||
+      ((d_int_eligible || m_int_eligible || s_int_eligible || exception_pending) &&
+       !i_sq_committed_empty) ||
       ((d_int_pending_comb || d_int_eligible) && !d_take_armed_q) ||
       ((m_int_pending_comb || m_int_eligible) &&
        (!m_take_armed_q || !m_latched_source_enabled || i_csr_irq_update)) ||
       ((s_int_pending_comb || s_int_eligible) &&
        (!s_take_armed_q || !s_latched_source_enabled || i_csr_irq_update));
+  assign o_trap_drain_wait = trap_wait ||
+      ((i_mret_start || i_sret_start || i_dret_start) && !i_sq_committed_empty);
 
   assign o_trap_taken = take_trap;
   assign o_trap_to_s = trap_to_s;

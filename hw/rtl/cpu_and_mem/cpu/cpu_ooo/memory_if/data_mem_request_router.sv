@@ -444,15 +444,19 @@ module data_mem_request_router #(
   // A shielded read of RAM must still take its data from memory.
   assign lq_pending_mmio_read_accepted = lq_pending_read_accepted && lq_pending_physical_device;
 
+  // Prepare the other port users' address independently of the SQ drain.
+  // The store buffer and load queue both compare the selected sector on
+  // this cycle, so apply the SQ priority only at the final address mux.
+  (* keep = "true" *) logic [XLEN-1:0] non_sq_addr;
+  assign non_sq_addr = i_amo_mem_write_en ? amo_mem_write_addr :
+      (lq_mem_request_valid || lq_mem_addr_valid) ? lq_mem_request_addr_eff : '0;
+
   always_comb begin
     o_data_mem_read_enable = lq_mem_read_accepted;
 
     // Address changes without read_enable are harmless; select independently
     // of the read-accept gate, for timing.
-    o_data_mem_addr = i_sq_mem_write_en ? sq_mem_write_addr :
-                      i_amo_mem_write_en ? amo_mem_write_addr :
-                      (lq_mem_request_valid || lq_mem_addr_valid) ?
-                      lq_mem_request_addr_eff : '0;
+    o_data_mem_addr = i_sq_mem_write_en ? sq_mem_write_addr : non_sq_addr;
 
     o_data_mem_wr_data = i_sq_mem_write_en ? sq_mem_write_data :
                          i_amo_mem_write_en ? amo_mem_write_data : '0;
