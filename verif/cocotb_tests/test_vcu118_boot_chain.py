@@ -401,7 +401,9 @@ class Dram:
             assert self.stage < 4 and not self.fence
             self.pending.append((pc, cycle))
         if pc == self.image.fence_pc:
-            cover(commit["is_fence"] and not self.fence, "payload fence retirement")
+            cover(
+                commit["is_fence"] == 1 and not self.fence, "payload fence retirement"
+            )
             assert (
                 not self.pending
                 and self.drained
@@ -457,7 +459,7 @@ class Dram:
         if pc == OPENSBI and not self.entry:
             assert self.mode == "reboot" and self.fence_i
             cover(
-                commit["valid"]
+                commit["valid"] == 1
                 and slot in (1, 2)
                 and 10 in boot.regs
                 and 11 in boot.regs,
@@ -823,7 +825,9 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                 cover(boot.dram.wfi, "FSBL halted at WFI")
                 cover(boot.dram.failure != 0, "failed header or CRC comparison")
                 assert boot.dram.stage == 1
-                assert boot.dram.copied == (len(image.payloads[1]) if mode == "crc" else 0)
+                assert boot.dram.copied == (
+                    len(image.payloads[1]) if mode == "crc" else 0
+                )
                 assert (
                     not boot.dram.entry
                     and not boot.dram.pending
