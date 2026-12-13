@@ -557,7 +557,8 @@ module coherence_l1d #(
       bypass_cand, bypass_path_s3, bypass_fill, bypass_hit, bypass_valid, grant_bypass_cand,
       grant_bypass, single_demand_grant, rd_all_owned;
   (* keep = "true" *) logic grant_bypass_ep_any, grant_bypass_ctx;
-  logic [EpSlots-1:0] ep_bypass_ready, demand_grant_mask, bypass_lower_offer, bypass_ep_win;
+  (* keep = "true" *) logic [EpSlots-1:0] bypass_ep_win;
+  logic [EpSlots-1:0] ep_bypass_ready, demand_grant_mask, bypass_lower_offer;
   logic [1:0] ep_grant_offset[EpSlots], grant_word_offset;
   logic [63:0] grant_word, bypass_data;
   logic [2:0] hit_read_slot, bypass_id_local, bypass_slot, bypass_id;
@@ -580,7 +581,6 @@ module coherence_l1d #(
       bypass_cand_fill ? grant_q.data[64*rd_addr_q[fill_read_slot][4:3]+:64] :
       (phase_q == LocalReadReady ? image_q[64*atomic_addr_q[4:3]+:64] :
        array_data[64*rd_addr_q[selected_read_q][4:3]+:64]);
-
   coherence_read_flags read_flags (
 `ifndef SYNTHESIS
 `ifndef FORMAL
