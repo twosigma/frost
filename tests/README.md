@@ -803,6 +803,30 @@ requests, invalid writes, reset state and BRAM retention. Its marker is
 part of both load images, so loading the program clears state from an
 earlier invocation without clearing it on the resets under test.
 
+Run `./scripts/frost.py cocotb vcu118_boot_chain` separately from regular
+CI. This long test starts `frost` in the BRAM boot ROM. A mode-0 SPI NOR
+serves an image packed by `fpga/flash/make_flash_image.py` with the FSBL,
+the compiled VCU118 device tree and small OpenSBI and U-Boot stand-ins.
+It checks the SPI startup and clock divider at both board clock periods,
+the bytes received by the ROM and the first firmware retirement in either
+slot. The stand-ins check the images with CPU loads, write back a marker
+and a changed entry word, request SYSRESET, and check the reload. Bad
+OpenSBI bounds must halt before copying. A bad CRC must halt after the
+copy, fence and readback, before the DTB or U-Boot copy.
+
+A short FSBL fixture checks both physical SRAM write paths and executes
+the final word after a delayed programming completion. The test sweeps
+the response to the programming store by 0, 1, 2, 4 and 8 CPU clocks.
+At four added clocks the two ports can write the same bytes on the same
+edge. Only this collision is an expected failure. Equal data and matching
+raw memories do not establish the result of a physical collision.
+
+The bench uses sparse 2 GiB behavioral DDR with both ready bits asserted,
+the scalar core and simulation cache sizes. It shortens UART transmit bits
+to keep the serial drain within the progress deadline. The board clock
+generator, STARTUPE3, real DDR initialization, clock skew and flash startup
+in continuous-read or deep-power-down mode are outside the simulation.
+
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown
 returns `SBI_ERR_NOT_SUPPORTED`. Its misaligned loads and stores to DDR (phase F) run on

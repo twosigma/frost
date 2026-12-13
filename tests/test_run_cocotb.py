@@ -3241,6 +3241,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "overwritten"
         ),
     ),
+    "vcu118_boot_chain": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_vcu118_boot_chain",
+        hdl_toplevel_module="frost",
+        app_name="bootrom",
+        description=(
+            "VCU118 SPI boot, both SRAM write paths, FSBL image checks, "
+            "OpenSBI entry and SYSRESET reload"
+        ),
+        include_in_pytest=False,
+        nic_mac_clocks=False,
+        rerun_after_reset=False,
+        extra_env=(("FROST_COCOTB_MEM_CONFIG", "bram"),),
+        verilator_extra_args=(
+            "-GENABLE_1G_ETH=1",
+            "-DFROST_WIDE_DDR_TEST",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+        ),
+    ),
     # Linux boots in fpga/hw_regression.py and fpga/linux_boot_soak.py.
     # Simulation exercises OpenSBI and isolated kernel instruction patterns.
     "opensbi_smoke": CocotbRunConfig(
