@@ -253,16 +253,16 @@ module lq_l0_cache #(
     // empty; an AMO invalidation, or a fill of the store's own dword, leaves
     // it unknown (clear); another dword's fill replaces it; the previous
     // store's update leaves its own dword and a clear leaves none.
-    // The fill kill is the LQ's late response compare, so the verdict is
-    // formed with the fill written (i_fill_write) and with no fill, and the
-    // kill selects last: i_fill_valid is i_fill_write && !i_fill_kill.
+    // Both the response owner's validity and the invalidation compares
+    // arrive late. Compare the fill address before either arrives, then
+    // let fill permission and kill select together at the last gate.
     wire st_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
     wire st_full = &i_store_strb;
     wire st_partial = (|i_store_strb) && !st_full;
-    wire fill_now = i_fill_write && !s_update;
+    wire take_fill = i_fill_write && !i_fill_kill;
     wire line_same = i_invalidate_line_valid && (line_index == inv_index[IndexWidth-1:2]);
     wire inv2_same = i_invalidate2_valid && (inv2_index == inv_index);
-    wire fill_same = fill_now && (fill_index == inv_index);
+    wire fill_same = !s_update && (fill_index == inv_index);
     wire fill_same_dword = fill_same && (fill_tag == inv_tag);
     wire update_same = s_update && (s_index == inv_index);
     wire clear_same = s_clear && (s_index == inv_index);
@@ -276,8 +276,8 @@ module lq_l0_cache #(
         (st_full || (st_partial && hit_fill));
     assign clear_nofill = st_launch && !update_nofill && (inv2_same || hit_nofill);
     assign clear_fill = st_launch && !update_fill && (inv2_same || fill_same_dword || hit_fill);
-    wire update_d = i_fill_kill ? update_nofill : update_fill;
-    wire clear_d = i_fill_kill ? clear_nofill : clear_fill;
+    wire update_d = take_fill ? update_fill : update_nofill;
+    wire clear_d = take_fill ? clear_fill : clear_nofill;
     logic update_q, clear_q;
     logic [IndexWidth-1:0] index_q;
     logic [TagWidth-1:0] tag_q;

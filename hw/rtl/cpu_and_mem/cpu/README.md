@@ -662,6 +662,8 @@ On Sv39 issue the data MMU compares the address base and offset with all
 carry required at every bit. Adjacent carry checks run in parallel, with
 one shared carry into each field. The leaf level selects which fields must
 match. The lowest matching slot has the same priority as the S1 lookup.
+On Xilinx the two matches in each pair select the clean and device verdicts
+in one LUT each. The IO bit follows the PPN in parallel with these checks.
 
 A clean, uniform hit enters S2 directly if the skid is empty and S1 is
 empty or killed. Its PPN comes from the winning entry, with VPN offset
