@@ -651,6 +651,12 @@ an ordinary read turn only without a ready head. Both late signals enter one
 final selection at the operation register's input, and their Lookup phase is
 the controller's last assignment to the phase.
 
+On Xilinx, the controller computes the store miss, multi-endpoint read miss
+and Acquire hold decisions in parallel with the other phase transitions.
+Each can contribute only Acquire or Idle. Idle encodes zero, so these
+decisions combine with the separately prepared Idle selection and the
+remaining transitions by bitwise OR before the final phase selector.
+
 Each read slot's kind registers on its allocation edge, so selection reads the
 slot's kind without selecting from the buffered payload. Each slot has a local
 data-source selection for the hit path, array row, grant and local atomic
@@ -1198,10 +1204,10 @@ and every byte in the sibling sector. A miss reads the victim and fills the
 requested row before applying the write. GrantAck has zero data.
 
 The home arbitrates held probe packets from engines and fill controls.
-The fatal stop qualifies probe service. The L1D computes incoming invalidate
-eligibility from its phase, probe occupancy, reply occupancy, opcode and fatal
-stop. Probe validity qualifies that eligibility before it combines with the
-resident invalidation hold.
+The fatal stop qualifies probe service. The L1D checks probe validity, opcode,
+probe and reply occupancy, the local turn and the registered stop condition
+in parallel with the Idle decode. An eligible invalidation in Idle asserts the
+cut hold on the capture cycle. A resident cut holds it until CutDone.
 
 The CPU cut stops local load launches at invalidation-probe capture. No read merging
 crosses the cut. The capture address marks matching response owners before

@@ -224,10 +224,10 @@ module coherence_l1d #(
     LookaheadOp,
     TwinOp
   } operation_t;
-  // One-hot state keeps each transition, including the W-dependent probe
-  // absorption, to a single term of its next state. The Idle bit enables the
-  // lookup and grant captures, several hundred flops that the per-slot answer
-  // selections spread out, so the state bits replicate.
+  // Request one-hot encoding when the tool infers a state machine. The FPGA
+  // phase selectors below use the four encoded bits directly. Idle enables
+  // several hundred lookup and grant flops across the per-slot answer logic,
+  // so the phase bits replicate.
   (* fsm_encoding = "one_hot", max_fanout = 64 *) phase_t phase_q;
   cut_phase_t cut_phase_q;
   operation_t operation_q;
@@ -1566,14 +1566,14 @@ module coherence_l1d #(
     else if (probe_reply_start) o_r_valid <= 1'b1;
     else if (o_r_valid && i_r_ready) o_r_valid <= 1'b0;
   end
-  (* keep = "true" *) wire invalidate_eligible;
-  assign invalidate_eligible = active &&
-      phase_q == Idle && !probe_valid_q && !o_r_valid && !local_turn_q &&
+  // Prepare the offer and resident cut in parallel with the Idle decode.
+  (* keep = "true" *) wire invalidate_eligible, invalidate_offer, cut_pending;
+  assign invalidate_eligible = active && !probe_valid_q && !o_r_valid && !local_turn_q &&
       probe_in.opcode == coherence_pkg::ProbeInvalidate;
-  assign o_cut_hold = (i_p_valid && invalidate_eligible) ||
-      (cut_phase_q != CutIdle && cut_phase_q != CutDone);
-  // The absorption claim for the probed slot, with a simultaneous W
-  // acceptance of that slot applied last: W acceptance wins.
+  assign invalidate_offer = i_p_valid && invalidate_eligible;
+  assign cut_pending = cut_phase_q != CutIdle && cut_phase_q != CutDone;
+  assign o_cut_hold = cut_pending || (phase_q == Idle && invalidate_offer);
+  // W acceptance of the probed slot overrides its absorption claim.
   (* keep = "true" *) logic absorb_take;
   logic absorb_go;
   assign absorb_take = wb_absorb_offer[probe_put_q];
@@ -4026,20 +4026,32 @@ module coherence_l1d #(
 `undef FROST_L1D_LOOKUP_SELECT_CHECK
 `endif
 `ifdef FROST_XILINX_PRIMS
-  // Prepare the next phase without the look-ahead retry, probe-absorption
-  // readiness and late Idle Lookup overrides, which settle late and select
-  // at the phase register's input.
+  // Compute credit-dependent Acquire transitions alongside the other phases.
+  // The matching phase_base branches and the unselected Idle contribution
+  // return Idle (zero), so the disjoint results combine before the final LUT.
+  (* keep = "true" *) wire phase_store_miss, phase_read_miss, phase_acquire_hold;
+  assign phase_store_miss = acq_lw_store_zero || (acq_lw_store_miss && head_store_borrow);
+  // acq_lw_read_miss excludes shadows that hit, AMOs, same-line merges and
+  // single-endpoint reads. The single-endpoint case uses wb_free below.
+  assign phase_read_miss = acq_lw_read_miss && !load_block && (selected_kind_q == ReadLR ?
+      !request_live && ep0_wb_ok : load_ep_free && !load_acquire_block &&
+      !(look_yield_open && !look_read_turn_q));
+  assign phase_acquire_hold = active && phase_q == Acquire &&
+      (ep0_credit_wait ? !ep0_credit_yield : !acquire_ready &&
+       (acq_ep_q == '0 || !load_acquire_block) &&
+       (!StreamEnabled || operation_q != PrefetchOp || prefetch_acquire_ok));
+  // Look-ahead retry, probe absorption and late Idle Lookup select last.
   localparam logic [3:0] LookupCode = Lookup, ProbeReplyCode = ProbeReply;
   (* keep = "true" *) wire phase_look_retry_en, phase_probe_absorb_en;
   assign phase_look_retry_en = active && phase_q == LookupWait &&
       array_valid && operation_q == LookaheadOp && look_read_turn_q;
   assign phase_probe_absorb_en = active && phase_q == ProbeAbsorb;
-  logic [3:0] phase_base;
+  (* keep = "true" *) logic [3:0] phase_base;
   always_comb begin
     phase_base = phase_q;
     if (active) begin
       case (phase_q)
-        Idle: phase_base = idle_phase_rest;
+        Idle, Acquire: phase_base = Idle;
         Lookup: if (update_ready) phase_base = LookupWait;
         LookupWait:
         if (array_valid) begin
@@ -4054,12 +4066,8 @@ module coherence_l1d #(
               if (array_available) phase_base = victim_dirty ? Freeze : Update;
               else phase_base = Idle;
             end
-            StoreOp: begin
-              if (array_hit && array_state == coherence_pkg::Modified) phase_base = Update;
-              else
-                phase_base = ((!request_live && !store_same_line_q && store_credit_enter) ||
-                    head_store_borrow) ? Acquire : Idle;
-            end
+            StoreOp: phase_base = array_hit && array_state == coherence_pkg::Modified ?
+                Update : Idle;
             LookaheadOp:
             phase_base = (!array_hit || array_state != coherence_pkg::Modified) &&
                 acquire_ready && !same_line ? Acquire : Idle;
@@ -4083,12 +4091,6 @@ module coherence_l1d #(
               else if (selected_kind_q == ReadAMO) phase_base = LocalCheck;
               else if (array_hit) phase_base = Idle;
               else if (!Multi) phase_base = !request_live && wb_free ? Acquire : Idle;
-              else if (same_line) phase_base = Idle;
-              else if (selected_kind_q == ReadLR)
-                phase_base = !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
-              else if (load_ep_free && !load_block && !load_acquire_block &&
-                  !(look_yield_open && !look_read_turn_q))
-                phase_base = Acquire;
               else phase_base = Idle;
             end
           endcase
@@ -4109,12 +4111,6 @@ module coherence_l1d #(
         LocalMerge: if (!(atomic_sc_q && !local_sc_match)) phase_base = Update;
         LocalFail: if (o_sc_result_valid && i_sc_result_ready) phase_base = LocalRelease;
         LocalRelease: phase_base = Idle;
-        Acquire:
-        if (ep0_credit_wait ? ep0_credit_yield :
-            ((acq_ep_q != '0 && load_acquire_block) ||
-             (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok) ||
-             acquire_ready))
-          phase_base = Idle;
         Freeze: if (wb_freeze_ready[freeze_slot_q])
           phase_base = eviction_update && update_ready ? UpdateWait : Update;
         Update:
@@ -4138,12 +4134,16 @@ module coherence_l1d #(
       endcase
     end
   end
+  // When inactive only phase_base contributes, holding the current phase.
+  wire [3:0] phase_credit = (phase_store_miss || phase_read_miss || phase_acquire_hold) ?
+      Acquire : Idle;
+  wire [3:0] phase_choice = phase_base | idle_phase_rest | phase_credit;
   wire [3:0] phase_next;
   for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : gen_phase_select
     (* dont_touch = "true" *) LUT6 #(
         .INIT({{32{LookupCode[bit_index]}}, {8{ProbeReplyCode[bit_index]}}, 24'h2a2a2a})
     ) u_select (
-        .I0(phase_base[bit_index]),
+        .I0(phase_choice[bit_index]),
         .I1(phase_look_retry_en),
         .I2(rd_load_miss),
         .I3(phase_probe_absorb_en),
