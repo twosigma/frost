@@ -152,6 +152,8 @@
   "estimated": {
     "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout.",
     "Coherence L1D 4c": "The shard is newer than the run; half its 274-minute timeout.",
+    "Coherence L1D grant line A": "Run 48847619461, job 150207785342. The two pytest calls took 3134.31 s. Add 150 s for setup and round up.",
+    "Coherence L1D grant line B": "Run 48847619461, job 150207785342. The other seven pytest calls took 1826.19 s. Add 150 s for setup and round up.",
     "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout.",
     "Vector 1a": "The 2700 s baseline estimate plus 1418.332 s of additional local task budget above 501.915 s, scaled by the recorded hosted/local BMC ratio 12942.92 / 6140. The expanded shard has no hosted measurement.",
     "Coherence L1D 3c": "Its recorded 4130 s plus 1296 s for the new progress tasks.",
@@ -159,6 +161,7 @@
     "Other tasks": "Its recorded 5044 s scaled by its planned time after the task changes, 7653 s to 8187 s.",
     "Vector 1b": "Its recorded 3323 s scaled by its planned time after the task changes, 9071 s to 6993 s.",
     "Vector floating-point": "Its recorded 2904 s scaled by its planned time after the task changes, 7781 s to 8474 s.",
+    "Store boundary 2c": "Two workers put the longest task on its own worker. Allow 1.10 times its 2748.79 s plus 91 s of job overhead from hosted run 48847619461.",
     "Vector 2a": "Its recorded 2881 s scaled by its planned time after the task changes, 9726 s to 6553 s.",
     "Vector 1c": "Its recorded 2803 s scaled by its planned time after the task changes, 6900 s to 4778 s.",
     "Vector 2c": "Its recorded 2644 s scaled by its planned time after the task changes, 8419 s to 8735 s.",
@@ -174,7 +177,9 @@
     "Memory management and interrupts overflow": "The #707 integration shard has no hosted sample; half its 187-minute timeout.",
     "Store boundary 1a overflow": "The #707 integration shard has no hosted sample; half its 228-minute timeout.",
     "Store boundary 3b overflow": "The #707 integration shard has no hosted sample; half its 182-minute timeout.",
-    "Coherence home overflow": "The #707 integration shard has no hosted sample; half its 181-minute timeout."
+    "Coherence home overflow": "The #707 integration shard has no hosted sample; half its 181-minute timeout.",
+    "Store boundary 2b": "The AMO flow now runs alone. Its largest measured duration plus 600 seconds for setup rounds up to 7200 seconds.",
+    "Store boundary 2d": "The four watched-store 2 windows have no hosted sample yet. The two-worker plan with 10% contention and 600 seconds for setup rounds up to 8324 seconds."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -202,6 +207,8 @@
     "Coherence L1D 8c": 6652,
     "Coherence L1D 8d": 5121,
     "Coherence L1D 9a": 9150,
+    "Coherence L1D grant line A": 3285,
+    "Coherence L1D grant line B": 1977,
     "Coherence L1D heavy 1a": 2459,
     "Coherence L1D heavy 1b": 6729,
     "Coherence L1D heavy 2a": 3948,
@@ -214,7 +221,6 @@
     "Coherence core 1": 5100,
     "Coherence core 2": 5198,
     "Coherence grant history": 1589,
-    "Coherence grant line": 3210,
     "Coherence grant ownership": 1026,
     "Coherence harts 1": 6112,
     "Coherence harts heavy 1": 6363,
@@ -239,8 +245,9 @@
     "Store boundary 1b": 6106,
     "Store boundary 1c": 7040,
     "Store boundary 2a": 6507,
-    "Store boundary 2b": 7752,
-    "Store boundary 2c": 5560,
+    "Store boundary 2b": 7200,
+    "Store boundary 2c": 3115,
+    "Store boundary 2d": 8324,
     "Store boundary 3a": 6333,
     "Store boundary 3b": 8513,
     "Store boundary heavy 1a": 8283,
@@ -270,5 +277,5 @@
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430
   },
-  "source": "Main CI run 48467437493 (commit c62e8730f): seconds from the start to the end of each job, setup included. The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }

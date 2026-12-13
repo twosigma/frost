@@ -25,7 +25,7 @@ module platform_top #(
     // Number of 32-byte Normal-memory instruction-cache lines.
     parameter int unsigned NORMAL_FETCH_LINES = 256,
     parameter logic [63:0] BOOT_ADDR = 64'd0,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     // Simulation mtime multiplier; use 1 for synthesis.
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     // Cached address range; requests complete with variable latency.
@@ -117,8 +117,8 @@ module platform_top #(
     // SoC clock frequency; sets the NIC's default TICK (cycles per
     // microsecond).
     parameter int unsigned CLK_FREQ_HZ = 322265625,
-    // The NIC's raw TX-to-RX loopback (see frost.sv): 1 for one MAC clock
-    // shared by both directions, 0 for independent TX and RX clocks.
+    // Raw TX-to-RX loopback requires one clock on both 10G MAC ports.
+    parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
     // Optional secondary 1G SGMII NIC @ 0x4002_2000 (VCU118); 0 omits it.
     parameter int unsigned ENABLE_1G_ETH = 0,
@@ -617,6 +617,7 @@ module platform_top #(
       .DEBUG_JTAG_TAP(DEBUG_JTAG_TAP),
       .POWER_ON_RESET_ENABLE(POWER_ON_RESET_ENABLE),
       .CLK_FREQ_HZ(CLK_FREQ_HZ),
+      .MAC_CLOCKS_SHARED(MAC_CLOCKS_SHARED),
       .RAW_LOOPBACK(RAW_LOOPBACK),
       .ENABLE_1G_ETH(ENABLE_1G_ETH),
       .EXT_DMA_PORTS(EXT_DMA_PORTS),
