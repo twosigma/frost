@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any
 
 import cocotb
+import pytest
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
@@ -4377,3 +4378,127 @@ async def held_d_same_sector_across_invalidate(dut: Any) -> None:
             assert joined is not None and len(b.requests) == 1
         elif joined is not None:
             raise ReadOrderError(f"ID 1 joined endpoint {ep} after release")
+
+
+# Reusing a bypassed owner's ID can let it pass an attached waiter twice.
+@cocotb.test(skip=_STREAM_ENDPOINTS != 2, expect_error=ReadOrderError)
+async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
+    """Count transfers ahead of waiter 7 after owner 6 bypasses on grant lookup."""
+    if _STREAM_ENDPOINTS != 2:
+        pytest.skip("requires MISSES=2")
+    x = 0x80000000
+    x_image = int.from_bytes(
+        b"".join(
+            AttachedMemory.word(x + 8 * w).to_bytes(8, "little") for w in range(4)
+        ),
+        "little",
+    )
+    bypass_violation: list[int] | None = None
+
+    for early_reuse in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        b.write(x, x_image, 0xFFFFFFFF)
+        b.write(x, x_image, 0xFFFFFFFF, home=True)
+        assert b.get("rd_response_rr_q") == 0
+        assert not b.get("o_read_valid") and not b.get("rd_ready_q")
+        await b.set(i_read_ready=0, i_d_ready=3, i_w_ready=1)
+
+        await b.issue(6, x + 16)
+        await b.until(lambda: len(b.requests) == 1)
+        ep, req = b.requests[0]
+        assert ep == 1 and req[0] == 0 and req[2] == x
+        for slot in (0, 1, 2, 3, 4, 5, 7):
+            await b.issue(slot, x + 8 * (slot % 4))
+        await b.attached(0xBF, ep, merged=False)
+        assert b.get("rd_valid_q") == 0xFF and b.get("rd_wait_q") == 0xBF
+
+        await b.send_grant(0)
+        grant_accept_cycle = bypass_cycle = None
+        for _ in range(32):
+            if b.get("grant_valid") and b.get("grant_accept"):
+                grant_accept_cycle = b.cycles
+                assert not b.get("grant_bypass"), "unexpected acceptance-edge bypass"
+                assert not b.get("o_read_valid")
+            if (
+                b.get("o_read_valid")
+                and b.get("o_read_id") == 6
+                and b.get("rd_ready_q") == 0xBF
+            ):
+                bypass_cycle = b.cycles
+                break
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"early_reuse={early_reuse}: owner 6 bypass did not stage waiters: "
+                f"o_read_valid={b.get('o_read_valid')} o_read_id={b.get('o_read_id')} "
+                f"rd_ready_q={b.get('rd_ready_q'):#x}"
+            )
+        assert grant_accept_cycle is not None
+        assert b.get("rd_valid_q") == 0xBF
+        rr_after_bypass = b.get("rd_response_rr_q")
+
+        await b.complete(0)
+        assert b.get("o_read_valid") and b.get("o_read_id") == 6
+        assert b.get("rd_ready_q") == 0xBF and not b.get("live")
+
+        # Consume only 6a, moving buffered 0 into the output register.
+        await b.set(i_read_ready=1)
+        await b.tick()
+        await b.set(i_read_ready=0)
+        assert len(b.responses) == 1 and b.responses[0] == (6, b.word(x + 16), 0)
+        assert b.get("o_read_valid") and b.get("o_read_id") == 0
+        assert b.get("rd_ready_q") == 0xBE and b.get("rd_valid_q") == 0xBE
+        assert not (b.get("rd_valid_q") >> 6 & 1)
+        assert b.get("rd_response_rr_q") == 1
+
+        if early_reuse:
+            await b.issue(6, x + 8)
+            await b.until(lambda: (b.get("rd_ready_q") >> 6) & 1, limit=64)
+            assert b.get("rd_ready_q") == 0xFE
+            assert b.get("o_read_valid") and b.get("o_read_id") == 0
+            assert len(b.requests) == 1
+
+        resume_cycle = b.cycles
+        await b.set(i_read_ready=1)
+        target_count = 9 if early_reuse else 8
+        await b.until(lambda: len(b.responses) >= target_count, limit=64)
+        drain_cycles = b.cycles - resume_cycle
+        if early_reuse:
+            assert drain_cycles <= 32, f"drain took {drain_cycles} cycles (> 32)"
+
+        if not early_reuse:
+            await b.issue(6, x + 8)
+            await b.until(lambda: len(b.responses) == 9, limit=64)
+
+        await b.quiet()
+        assert len(b.requests) == 1
+        assert [slot for slot, _, _ in b.responses[:1]] == [6]
+        ids = [slot for slot, _, _ in b.responses]
+        second_6 = ids.index(6, 1)
+        assert b.responses[second_6] == (6, b.word(x + 8), 0)
+        assert len(b.responses) == 9
+
+        pos7 = ids.index(7)
+        ahead = ids[:pos7]
+        dut._log.info(
+            "FILL_BYPASS early_reuse=%d rr_after_bypass=%d grant_accept=%d bypass=%d "
+            "drain=%d order=%s ahead_of_7=%s",
+            early_reuse,
+            rr_after_bypass,
+            grant_accept_cycle,
+            bypass_cycle,
+            drain_cycles,
+            ids,
+            ahead,
+        )
+        if not early_reuse:
+            assert ahead == [6, 0, 1, 2, 3, 4, 5] and ids == [6, 0, 1, 2, 3, 4, 5, 7, 6]
+        elif len(ahead) > 7 or len(set(ahead)) != len(ahead):
+            bypass_violation = ahead
+
+    if bypass_violation is not None:
+        raise ReadOrderError(
+            f"Waiter 7 saw {len(bypass_violation)} transfers ahead with repeated ID: "
+            f"{bypass_violation}"
+        )
