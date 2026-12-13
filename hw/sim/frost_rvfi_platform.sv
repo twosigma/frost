@@ -578,7 +578,7 @@ module frost_rvfi_platform #(
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
-  logic fetch_pa_valid;
+  logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
@@ -1133,6 +1133,7 @@ module frost_rvfi_platform #(
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_split_hint(fetch_split_hint),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(fetch_fault0_page),
       .o_fetch_fault1(fetch_fault1),
@@ -1363,8 +1364,8 @@ module frost_rvfi_platform #(
     (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_instr_q;
     (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_sideband_q;
     (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_pc_metadata_q;
-    wire fetch_high_transition = fetch_high_valid_q != fetch_high;
-    wire split_retarget = fetch_high_transition && ((^fetch_high_valid_q) || (^fetch_high));
+    wire tier_change = fetch_high_valid_q[0] != fetch_pa0_is_cached;
+    logic split_retarget_q;
     logic [63:0] cached_fetch_instr;
     logic [riscv_pkg::ImemFetchSidebandWidth-1:0] cached_fetch_sideband;
     logic [7:0] cached_fetch_pc_metadata;
@@ -1396,12 +1397,9 @@ module frost_rvfi_platform #(
     end
     assign cached_fetch_valid_local = cached_fetch_valid_local_q && !fence_i_flush;
 
-    // The low address pins (PA bits [15:0], retargeted only by
-    // i_address_retarget) may finish a held low request on a low-to-high
-    // crossing. The upper PA bits take the full retarget and mark that read
-    // high, so it can neither hit the low overlay nor match a later low
-    // response identity. A mixed crossing still needs one low word, so
-    // retarget both halves of the BRAM address on that transition.
+    // Switching entirely to the cached tier can leave the low address
+    // pins on a held read. A split needs one BRAM word, so reload both
+    // halves with the cached provider on the registered retarget.
     low_bram_fetch_presenter #(
         .SEPARATE_ADDRESS_RETARGET(1'b1)
     ) u_low_bram_fetch_presenter (
@@ -1412,8 +1410,8 @@ module frost_rvfi_platform #(
         .i_response_claim(fetch_live_claim),
         .i_publish_hold(low_bram_pipeline_stall_q),
         .i_owner_low(!(&fetch_high)),
-        .i_retarget(fetch_redirect || fetch_high_transition),
-        .i_address_retarget(fetch_redirect || split_retarget),
+        .i_retarget(fetch_redirect || tier_change || split_retarget_q),
+        .i_address_retarget(fetch_redirect || split_retarget_q),
         .i_pc(program_counter),
         .i_pa0(fetch_pa0[31:0]),
         .i_pa1(fetch_pa1[31:0]),
@@ -1445,21 +1443,25 @@ module frost_rvfi_platform #(
     };
     always_ff @(posedge i_clk) begin
       if (rst_core) begin
+        split_retarget_q         <= 1'b0;
         fetch_high_valid_q       <= '0;
         fetch_high_instr_q       <= '0;
         fetch_high_sideband_q    <= '0;
         fetch_high_pc_metadata_q <= '0;
       end else begin
-        fetch_high_valid_q       <= fetch_high;
-        fetch_high_instr_q       <= fetch_high;
-        fetch_high_sideband_q    <= fetch_high;
+        split_retarget_q <= (fetch_high_valid_q != fetch_high) &&
+            ((^fetch_high_valid_q) || (^fetch_high));
+        fetch_high_valid_q <= fetch_high;
+        fetch_high_instr_q <= fetch_high;
+        fetch_high_sideband_q <= fetch_high;
         fetch_high_pc_metadata_q <= fetch_high;
       end
     end
 
-    // Suppress stale replies on a crossing. For a split, neither provider
-    // can publish alone. Word 0 supplies the virtual identity and bank bit.
-    assign instruction_valid = !fetch_high_transition &&
+    // Match frost_hart on both the live transition and the reload cycle.
+    // A split needs both replies. Word 0 supplies the VA tag and bank bit.
+    assign instruction_valid = !tier_change && ((^fetch_high_valid_q) == fetch_split_hint) &&
+        !split_retarget_q &&
         ((&fetch_high_valid_q) || low_bram_response_valid) &&
         (!(|fetch_high_valid_q) || cached_fetch_valid_local);
     assign instruction_word1_ready = fetch_high_valid_q[1] ? cached_fetch_word1_ready :
@@ -1503,6 +1505,9 @@ module frost_rvfi_platform #(
         assert (cached_fetch_valid_local == cached_fetch_valid);
         p_fetch_high_pc_metadata_select_aligned :
         assert (fetch_high_pc_metadata_q == fetch_high_valid_q);
+        if (fetch_pa_valid) begin
+          p_split_hint_exact : assert (fetch_split_hint == (^fetch_high));
+        end
         if (instruction_valid && (^fetch_high_valid_q)) begin
           p_split_window_aligned :
           assert (bram_fetch_served_word_q == cached_fetch_served_word && instruction_word1_ready);
@@ -1533,7 +1538,7 @@ module frost_rvfi_platform #(
         .i_fault1(fetch_fault1),
         .i_fault1_page(fetch_fault1_page),
         .i_line_after_ok(fetch_line_after_ok),
-        .i_retarget(fetch_cached_retarget || split_retarget),
+        .i_retarget(fetch_cached_retarget || split_retarget_q),
         .i_xret_retarget(fetch_xret_retarget),
         .i_fetch_replay_consume(fetch_replay_consume),
         .i_pipeline_stall(pipeline_stall),

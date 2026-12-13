@@ -106,6 +106,7 @@ module if_stage #(
     output logic o_fetch_need_word1,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,
+    output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,
     output logic o_fetch_fault0,
     output logic o_fetch_fault0_page,
@@ -893,6 +894,7 @@ module if_stage #(
       .o_pa0(fetch_pa0_live),
       .o_pa1(fetch_pa1_live),
       .o_pa_valid(fetch_pa_valid),
+      .o_split_hint(o_fetch_split_hint),
       .o_pa_valid_copy(),
       .o_fault0(fetch_fault0_live),
       .o_fault0_page(o_fetch_fault0_page),

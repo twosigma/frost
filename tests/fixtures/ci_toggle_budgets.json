@@ -296,6 +296,8 @@
             "odd_halfword_pred_test_fetch_fuzz": 540,
             "served_window_resteer_fetch_fuzz": 2232,
             "wfi_seed_recovery": 2700,
+            "hart_mixed_page_word1": 2700,
+            "presenter_mixed_page_word1": 1800,
             "rvfi_memory": 900,
             "rvfi_memory_l1i32": 900
           }

@@ -40,6 +40,8 @@
  * tiers. Each provider fills and presents only its own word in that case.
  * The caller holds the PC until both parts are valid and joins their data,
  * sideband and fault bits using the registered per-word provider selects.
+ * Each port advances on its own valid, so the caller must also retarget
+ * both ports when changing split windows, even if the owners stay the same.
  *
  * Each slot has one fill engine. The window's two lines can fill concurrently;
  * a non-straddling window may prefetch the following line. A straddling
@@ -763,7 +765,7 @@ module fetch_provider #(
   // ===========================================================================
   // Each parity can fill concurrently from the registered request. A
   // straddle uses word 1's physical line, including across pages. Otherwise
-  // prefetch requires i_line_after_ok and a representable successor.
+  // prefetch requires i_line_after_ok and a representable, same-tier successor.
   // The two lines have opposite parity because each page has an even number
   // of lines. Candidate selection trails a new request by one cycle.
   logic [LineAddrBits-1:0] fill_line0, fill_line_after;
@@ -784,7 +786,8 @@ module fetch_provider #(
   end
 `endif
 
-  // Faulted words are not fetched; prefetch must stay inside the page.
+  // Faulted words are not fetched. A Bare prefetch may cross a page
+  // boundary, but must stay on this provider's bus.
   // cand_line_q holds the candidate selected by straddle and parity.
   logic [1:0] cand_is_line0;
   logic [1:0][LineAddrBits-1:0] cand_line;
@@ -792,6 +795,8 @@ module fetch_provider #(
   logic [1:0] cand_fetchable;
   always_comb begin
     for (int p = 0; p < 2; p++) begin
+      logic [riscv_pkg::XLEN-1:0] candidate_pa;
+      candidate_pa = riscv_pkg::XLEN'({cand_line_q[p], {OffsetBits{1'b0}}});
       cand_is_line0[p] = (fill_line0[0] == 1'(p));
       cand_line[p] = cand_line_q[p];
       if (cand_is_line0[p]) begin
@@ -800,7 +805,8 @@ module fetch_provider #(
         cand_fetchable[p] = (owns_line0 ^ ask_split_q) && !ask_fault0_q && !ask_fault1_q;
       end else begin
         cand_fetchable[p] = owns_line0 && !ask_fault0_q && ask_after_ok_q &&
-            riscv_pkg::pma_fetch_ok(riscv_pkg::XLEN'({cand_line_q[p], {OffsetBits{1'b0}}}));
+            riscv_pkg::pma_fetch_ok(candidate_pa) &&
+            (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(candidate_pa));
       end
       // Include validity in the tag comparison, for timing.
       cand_present[p] = DIRECT_LOOKUP ?

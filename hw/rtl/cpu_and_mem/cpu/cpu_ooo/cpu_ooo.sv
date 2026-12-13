@@ -135,6 +135,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_pc,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,  // PA of the window's word 0
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,  // PA of the next word
+    output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,  // always with translation off; Sv39: o_pc's result is visible
     output logic o_fetch_fault0,  // word 0 unfetchable (deliver a fault-tagged window)
     output logic o_fetch_fault0_page,  // ...page fault (else access fault)
@@ -962,6 +963,7 @@ module cpu_ooo #(
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,
+      .o_fetch_split_hint,
       .o_fetch_fault0,
       .o_fetch_fault0_page,
       .o_fetch_fault1,

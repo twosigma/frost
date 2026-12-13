@@ -21,6 +21,33 @@
     .4byte 0x00010020   /* alias halfword 0x0020 at 0x4000 + c.nop at 0x4002 */
     .4byte 0x00000073   /* ecall at 0x4004 */
 
+    /* Both loops return to ...ff4 without leaving the translated page.
+     * Copy these same twelve bytes to DDR for the reverse crossings. */
+    .section .bram_span, "ax", @progbits
+    .global span_loop
+    .option rvc
+span_loop:
+    c.addi ra, 1
+    c.addi a1, -1
+    c.nop
+    .option norvc
+    bne a1, zero, span_loop    /* ...ffa, spans the two fetch windows */
+    .option rvc
+    c.nop
+
+    .section .bram_compact, "ax", @progbits
+    .global compact_loop
+compact_loop:
+    c.addi ra, 1
+    c.addi a1, -1
+    c.nop
+    c.nop
+    c.bnez a1, compact_loop    /* ...ffc, entirely within word 0 */
+    c.nop
+
+    .section .bram_exit, "ax", @progbits
+    ecall
+
     .section .bram_split, "ax", @progbits
     .4byte 0x00930001   /* c.nop at 0x10ffc + low halfword 0x0093 at 0x10ffe */
 

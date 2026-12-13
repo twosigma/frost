@@ -7942,7 +7942,7 @@ for _name, _size in (
         _base_config,
         python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
         app_name="fetch_prefetch_physical_limit_carry",
-        description=f"Bare cached fetch successor at 0xffffffe0 with {_size[0]} GiB DDR",
+        description=f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR",
         rerun_after_reset=False,
         extra_env=(
             *_base_config.extra_env,
@@ -7966,15 +7966,14 @@ TEST_REGISTRY["presenter_mixed_page_word1"] = replace(
     python_test_module="cocotb_tests.test_presenter_mixed_page_word1",
     app_name="presenter_mixed_page_word1",
     description=(
-        "Cross-tier Sv39 fetch certificates and retirement on the RVFI memory fixture"
+        "Cross-tier Sv39 fetch, same-page loops and retirement on the RVFI memory fixture"
     ),
-    include_in_pytest=False,
     rerun_after_reset=False,
 )
 
 TEST_REGISTRY["hart_mixed_page_word1"] = replace(
     TEST_REGISTRY["presenter_mixed_page_word1"],
-    description="Cross-tier Sv39 fetch routing and retirement on the production hart",
+    description="Cross-tier Sv39 fetch, same-page loops and retirement on the production hart",
     verilator_extra_args=(),
     nic_mac_clocks=False,
 )
@@ -8358,7 +8357,7 @@ UNIT_TEST_PARAMS = [
 #   - ddr_*: already DDR-focused (execute-from-DDR, SMC, cached-region writes at
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
-#   - rvfi_memory*: real-DDR fixture checks already select their memory tier.
+#   - rvfi_memory* and the mixed-page programs already select their memory tier.
 #   - ecc_scrub_test: the patterned line must be at CACHED_BASE, with the
 #     program in BRAM, so the write-error plusarg counts only its writebacks.
 #   - fencei_jit_bench: the BRAM driver already executes its generated code
@@ -8379,7 +8378,9 @@ DDR_TIER_EXCLUDE = {
         "cache_counters_openocd",
         "device_shield_test",
         "fencei_jit_bench",
+        "hart_mixed_page_word1",
         "hw_debug_check_openocd",
+        "presenter_mixed_page_word1",
     }
 }
 

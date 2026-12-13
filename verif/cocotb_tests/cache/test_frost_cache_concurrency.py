@@ -1502,6 +1502,9 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
     assert ctrl_probe < ctrl_b < ctrl_c <= 16, (
         f"control responses: {ctrl_probe=}, {ctrl_b=}, {ctrl_c=}"
     )
+    assert ctrl_blocked == 0, (
+        f"read hits displaced C after B in control: {ctrl_blocked}"
+    )
 
     main_probe, main_b, main_c, main_stop, blocked = await _run_probe_ack_sequence(
         dut,
@@ -1522,3 +1525,4 @@ async def test_cache_store_ack_after_probe(dut: Any) -> None:
     assert main_probe < main_b < main_c <= 16, (
         f"responses under continuous read offers: {main_probe=}, {main_b=}, {main_c=}"
     )
+    assert blocked == 0, f"read hits displaced C after B: {blocked}"

@@ -550,7 +550,7 @@ cannot be fetched. FROST enables the optional Normal cache; its entries survive
 branches and invalidate on FENCE.I, reset, and debug GO requests. The
 [debug GO contract](../../cpu_top/README.md#optional-normal-read-caching-and-write-through-stores)
 orders invalidation before CPU acceptance. Next-line prefetches require
-an executable PMA and a successor within the physical address width.
+an executable successor in the same tier and within the physical address width.
 A carry out of the last line suppresses prefetch even if address zero is
 executable. A demand across a page still uses the translated second PA.
 The standalone
@@ -558,16 +558,24 @@ CPU defaults to strict uncached access. The `low_bram_fetch_presenter` serves
 the RVFI fixtures and component tests.
 
 At a translated page boundary, the two words may use different providers.
-Each fills its own physical line. When entering or leaving a split, the
-hart discards the first response and reloads both providers together.
-This keeps the second translation's fault checks off the PC steering path.
+Each fills its own physical line. A jump within the first page can reuse
+a resolved crossing translation even when the new window no longer crosses.
+The IMMU combines the saved page pair and fault bits with the live page
+offset to indicate a split before the virtual page comparison finishes.
+The hart holds fetch on a change of word-0 owner or split state. On the
+following cycle a registered change involving a split suppresses any held
+reply and reloads both providers at the same PC. Only the full translation
+can authorize reads. A different Sv39 page drops translation validity,
+so even consecutive splits with the same owners pass through a single-owner
+selection. Bare fetch can split only at adjacent executable regions.
 For a split, the hart waits for both responses and
 selects the bytes, predecode sideband and access fault of each word from its
 owner. Word 0 supplies the virtual window tags. A translation fault needs
 no read for the faulted word, so the word-0 provider carries the fault.
 The real-memory RVFI fixture joins the low BRAM and cached responses the
 same way. The directed `hart_mixed_page_word1` and
-`presenter_mixed_page_word1` tests check both directions of the crossing.
+`presenter_mixed_page_word1` tests check both directions, including loops
+from a spanning branch at `…ffa` or a compressed branch at `…ffc` back to `…ff4`.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line

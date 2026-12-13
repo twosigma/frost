@@ -198,7 +198,7 @@ module frost_hart #(
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
-  logic fetch_pa_valid;
+  logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
@@ -447,6 +447,7 @@ module frost_hart #(
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_split_hint(fetch_split_hint),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(fetch_fault0_page),
       .o_fetch_fault1(fetch_fault1),
@@ -589,9 +590,10 @@ module frost_hart #(
   // Independent select copies keep drain and BTB validation input muxes local.
   (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
   (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
-  // The second translation includes the IMMU tag and fault checks. Sample
-  // changes to a split window here so none of those checks feed F1 steering
-  // or either provider's live retarget input.
+  // Register the exact owner change for the reload. Distinct split words
+  // with the same owners are on different pages. The IMMU drops PA validity
+  // on such a page change, collapsing provider_sel to a single owner before
+  // the next split. Bare has at most one boundary per direction.
   logic split_retarget_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -606,11 +608,13 @@ module frost_hart #(
       provider_btb_q <= provider_sel;
     end
   end
-  // The first response after entering or leaving a split can contain a
-  // held word from the old request. Discard it and reload both providers
-  // together on this edge. F1 still checks the word-0 VA tag on delivery.
+  // Stop F0 on the transition itself, even on an intra-page jump with
+  // uninterrupted PA validity. Otherwise the registered reload would
+  // sample the following PC and discard the request F0 just launched.
+  // During the reload, suppress any held response from the previous ask.
   wire response_ready = fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
-  assign instruction_valid = (provider_q[0] == fetch_pa0_is_cached) && response_ready &&
+  assign instruction_valid = (provider_q[0] == fetch_pa0_is_cached) &&
+      ((^provider_q) == fetch_split_hint) && response_ready &&
       !split_retarget_q && !fetch_fatal_q[0];
   for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
     localparam int Word = bit_index / 32;
@@ -1133,6 +1137,9 @@ module frost_hart #(
     if (check_reset_seen_q && i_rst)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
+    if (check_reset_seen_q && !i_rst && fetch_pa_valid) begin
+      p_split_hint_exact : assert (fetch_split_hint == (^provider_sel));
+    end
     if (check_reset_seen_q && !i_rst && instruction_valid && (^provider_q)) begin
       p_split_window_aligned :
       assert (served_word[0] == served_word[1] && fetch_word1_ready[provider_q[1]]);

@@ -810,7 +810,8 @@ Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
-`rvfi_memory` and `rvfi_memory_l1i32`, which already run from DDR,
+`rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1` and
+`presenter_mixed_page_word1`, which already run from DDR,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
 and `vec_perf_bench_v*` and `vec_perf_bench_shapes_v*`, which always
@@ -2480,6 +2481,12 @@ configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
 They force full VPI visibility to inspect fixture geometry and fetch activity.
 The fixture keeps response-error reporting disabled; production provider and
 memory-error benches cover that policy.
+
+`presenter_mixed_page_word1` runs an Sv39 program on the real-memory fixture.
+`hart_mixed_page_word1` runs the same image on the production hart. Both
+check split instruction bytes in each direction between BRAM and DDR and
+count eight iterations of each same-page loop at a mixed boundary. Each
+configuration runs once on the BRAM axis of CI with a fixed DDR driver.
 
 ```bash
 ./scripts/frost.py run make -C tests clean

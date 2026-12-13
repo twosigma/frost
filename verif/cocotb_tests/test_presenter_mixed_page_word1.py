@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check both directions of split-page fetch on the hart and RVFI memory fixture."""
+"""Check split-page fetch and same-page backedges on the hart and RVFI fixture."""
 
 from typing import Any
 
@@ -34,11 +34,19 @@ EXPECTED_PA = {
     REVERSE_VA: (0x8002_2FFE, 0x0001_4000),
 }
 EXPECTED_INSN = 0x0010_0093
+# Each loop runs eight times without a trampoline between iterations.
+# Map its ...ff4 entry to the physical pair at ...ffc and the branch PC.
+LOOPS = {
+    0x4000_AFF4: (0x0000_CFFC, 0x8002_C000, 0x4000_AFFA),
+    0x4000_CFF4: (0x8002_8FFC, 0x0001_6000, 0x4000_CFFA),
+    0x4000_EFF4: (0x0000_EFFC, 0x8002_C000, 0x4000_EFFC),
+    0x4001_0FF4: (0x8002_AFFC, 0x0001_6000, 0x4001_0FFC),
+}
 
 
 @cocotb.test()
 async def presenter_mixed_page_word1(dut: Any) -> None:
-    """Check the physical request, complete response and x1 write at each entry."""
+    """Check both physical words, each x1 increment and every loop branch."""
     subsystem = dut.cpu_and_memory_subsystem
     fixture = hasattr(subsystem, "gen_fetch_provider")
     if fixture:
@@ -60,13 +68,19 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     retired: dict[int, tuple[int, int, int]] = {}
     traps: list[tuple[int, int]] = []
     cached_line_reqs_during_split: set[int] = set()
+    loop_writes: dict[int, list[int]] = {entry: [] for entry in LOOPS}
+    branches = {branch: 0 for _, _, branch in LOOPS.values()}
+    crossings: set[int] = set()
+    live_returns = dict.fromkeys(LOOPS, 0)
 
     async def monitor() -> None:
         cycle = 0
+        last_valid_pc = None
         while True:
             await FallingEdge(dut.i_clk)
             cycle += 1
             if int(reset.value):
+                last_valid_pc = None
                 continue
 
             pc = int(platform.program_counter.value)
@@ -74,6 +88,16 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             pa0 = int(platform.fetch_pa0.value)
             pa1 = int(platform.fetch_pa1.value)
             need_w1 = int(platform.fetch_need_word1.value)
+
+            if pa_valid and pc - 8 in LOOPS:
+                assert (pa0, pa1) == LOOPS[pc - 8][:2], f"wrong split pair at {pc:#x}"
+                crossings.add(pc - 8)
+            if pa_valid and pc in LOOPS and last_valid_pc == pc + 8:
+                live_returns[pc] += 1
+                assert not int(platform.instruction_valid.value), (
+                    f"fetch advanced on split exit at {pc:#x}, cycle {cycle}"
+                )
+            last_valid_pc = pc if pa_valid else None
 
             if pa_valid and pc in EXPECTED_PA and need_w1:
                 assert (pa0, pa1) == EXPECTED_PA[pc], (
@@ -156,6 +180,11 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             ):
                 if int(valid_sig.value):
                     cpc = int(pc_sig.value)
+                    if cpc in loop_writes:
+                        assert int(dv_sig.value) and int(rd_sig.value) == 1
+                        loop_writes[cpc].append(int(val_sig.value))
+                    if cpc in branches:
+                        branches[cpc] += 1
                     if cpc in EXPECTED_PA:
                         val = int(val_sig.value)
                         dv = int(dv_sig.value)
@@ -175,7 +204,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             if int(cpu.dbg_trap_taken_raw.value):
                 tpc = int(cpu.dbg_trap_pc_internal.value)
                 tcause = int(cpu.dbg_trap_cause_internal.value)
-                if 0x4000_0000 <= tpc < 0x4000_A000:
+                if 0x4000_0000 <= tpc < 0x4001_2000:
                     traps.append((tpc, tcause))
                     cocotb.log.info("cycle %d trap pc=%#x cause=%d", cycle, tpc, tcause)
 
@@ -185,9 +214,22 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     finally:
         task.cancel()
 
-    assert traps == [(pc + 6, 9) for pc in EXPECTED_PA], (
-        f"unexpected trap list: {traps}"
-    )
+    expected_traps = [(pc + 6, 9) for pc in EXPECTED_PA]
+    expected_traps.extend((pc + 12, 9) for pc in LOOPS)
+    assert traps == expected_traps, f"unexpected trap list: {traps}"
+    for entry, (_, _, branch) in LOOPS.items():
+        cocotb.log.info(
+            "loop %#x branch %#x retired %d times, x1=%s, live split exits=%d",
+            entry,
+            branch,
+            branches[branch],
+            loop_writes[entry],
+            live_returns[entry],
+        )
+        assert entry in crossings, f"no translated crossing for loop {entry:#x}"
+        assert live_returns[entry], f"no live split exit to {entry:#x}"
+        assert loop_writes[entry] == list(range(1, 9)), f"loop at {entry:#x}"
+        assert branches[branch] == 8, f"branch at {branch:#x}"
     assert DDR_WORD1 in cached_line_reqs_during_split, "no DDR fill for split word 1"
     for pc in EXPECTED_PA:
         assert pc in certified, f"no matching certificate at {pc:#x}"

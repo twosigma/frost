@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise the cached fetch successor of the last 32-byte line below 4 GiB."""
+"""Check speculative and translated demand fetches at the line below 4 GiB."""
 
 from typing import Any
 
@@ -23,6 +23,8 @@ from cocotb_tests import test_real_program as program
 
 ENTRY = 0xFFFF_FFE0
 SUCCESSOR = 0x1_0000_0000
+STRADDLE_VA = 0x4000_0FFC
+SECOND_PA = 0x8100_4000
 
 
 async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
@@ -39,18 +41,50 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
     cache_reads: list[int] = []
     if_training: list[int] = []
     lookahead = False
+    demand = False
+    delivered = False
+    bare_counts: tuple[int, ...] | None = None
+    buses = {
+        "L1I": l1i_reads,
+        "home": home_requests,
+        "CPU AR": cache_reads,
+        "L2 instruction training": if_training,
+    }
     traps: list[tuple[int, int]] = []
 
     async def monitor() -> None:
-        nonlocal lookahead
+        nonlocal lookahead, demand, delivered, bare_counts
         cycle = 0
         while True:
             await FallingEdge(dut.i_clk)
             cycle += 1
             if int(hart.i_rst.value):
                 continue
-            if int(provider.i_pa_valid.value) and int(provider.i_pa0.value) == ENTRY:
-                lookahead |= bool(int(provider.i_line_after_ok.value))
+            pc = int(provider.i_pc.value)
+            if pc == 0x4000_0000 and bare_counts is None:
+                # Freeze the Bare control before any translated fetch activity.
+                bare_counts = tuple(map(len, buses.values()))
+            if int(provider.i_pa_valid.value):
+                pa0 = int(provider.i_pa0.value)
+                if bare_counts is None and pa0 == ENTRY:
+                    lookahead |= bool(int(provider.i_line_after_ok.value))
+                if pc == STRADDLE_VA and int(provider.i_need_word1.value):
+                    assert pa0 == 0xFFFF_FFFC and int(provider.i_pa1.value) == SECOND_PA
+                    carry = int(provider.load_line_carry.value)
+                    assert carry == int(not wider_address)
+                    if not demand:
+                        cocotb.log.info(
+                            "Sv39 demand %#x -> %#x carry=%d", pa0, SECOND_PA, carry
+                        )
+                    demand = True
+            if (
+                demand
+                and int(provider.o_instr_valid.value)
+                and int(provider.o_served_word.value) == STRADDLE_VA >> 2
+            ):
+                assert int(provider.o_instr_word1_ready.value)
+                assert int(provider.o_instr.value) == 0x0001_02A0_0513_0001
+                delivered = True
             if int(l1i.i_up_req_valid.value) and int(l1i.o_up_req_ready.value):
                 address = int(l1i.i_up_req_addr.value)
                 l1i_reads.append(address)
@@ -106,38 +140,36 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
     finally:
         task.cancel()
 
-    assert not traps, traps
-    assert lookahead and ENTRY in l1i_reads, "last line was not fetched with lookahead"
+    assert traps == [(0x4000_1004, 9)], traps
+    assert demand and delivered, "missing translated word-1 demand or response"
+    assert bare_counts is not None and lookahead, "missing Bare lookahead"
     cocotb.log.info(
         "L2 instruction training addresses %s", [hex(a) for a in if_training]
     )
     ddr_base = 0x8000_0000
     ddr_limit = ddr_base + (4 if wider_address else 2) * (1 << 30)
-    assert ENTRY in home_requests and ENTRY in if_training
-    assert cache_reads, "no cache AXI reads observed"
-    for name, addresses in (
-        ("L1I", l1i_reads),
-        ("home", home_requests),
-        ("CPU AR", cache_reads),
-        ("L2 instruction training", if_training),
-    ):
+    for (name, addresses), count in zip(buses.items(), bare_counts, strict=True):
+        assert ENTRY in addresses[:count], f"{name} missed Bare entry"
         for address in addresses:
             assert ddr_base <= address < ddr_limit, (
                 f"{name} outside DDR at {address:#x}"
             )
         if wider_address:
-            assert SUCCESSOR in addresses, (
+            assert SUCCESSOR in addresses[:count], (
                 f"{name} missed legal successor {SUCCESSOR:#x}"
             )
+    assert SECOND_PA in l1i_reads[bare_counts[0] :], (
+        "no L1I demand for translated word 1"
+    )
 
 
 @cocotb.test()
 async def fetch_prefetch_physical_limit_carry(dut: Any) -> None:
-    """Check the successor of the final 2 GiB DDR line for address wrap."""
+    """Reject wrapped prefetch and require the translated second word despite carry."""
     await _run_fetch(dut, wider_address=False)
 
 
 @cocotb.test()
 async def fetch_prefetch_physical_limit_carry_4g(dut: Any) -> None:
-    """Check the same fetch address with room for the successor in DDR."""
+    """Check both requests with room for the physical successor in DDR."""
     await _run_fetch(dut, wider_address=True)
