@@ -1875,8 +1875,8 @@ module tomasulo_wrapper #(
   // reservations fail. Spike follows this rule; Linux futex COW depends on it.
   //
   // PMA faults (cause 7) share the misalignment strobe. Faulting stores never
-  // commit or drain. Without translation, PMA faults outrank misalignment
-  // (the privileged spec allows either order; the MMU checks alignment first).
+  // commit or drain. In both Bare and Sv39, PMA faults outrank misalignment.
+  // With translation, page permissions are checked before PMA.
   // PMA checks apply even when i_trap_misaligned_accesses is clear. SC uses the
   // atomic map, which excludes the device quadrant.
   //

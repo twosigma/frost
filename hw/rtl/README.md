@@ -120,9 +120,10 @@ remain valid when they are inside the configured aperture. At the default
 1 GiB capacity, `0xc000_0000` and higher addresses fault (the Svpbmt alias
 above DDR is reached only through an NC or IO page). Fetch also faults
 in the low BRAM above its 128 KiB code region `[0, 0x2_0000)`. Under Sv39
-the data MMU checks alignment before translation and page permissions before
-the physical address. For an untranslated access, the access fault takes
-priority over misalignment.
+the scalar data MMU checks translation and page permissions before physical
+access permissions. In both Bare and Sv39, an access fault takes priority
+over misalignment. A denied Sv39 permission raises a page fault even when
+the physical address would be unmapped.
 
 The ROM, DEBUG, and RAM regions divide the 256 KiB low BRAM as the unified
 linker script (`sw/common/link.ld`) does. Low BRAM holds separate instruction

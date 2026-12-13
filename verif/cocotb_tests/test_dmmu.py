@@ -121,8 +121,6 @@ def _device_ok(pa: int) -> bool:
 def _expected(op: Op, leaf: Leaf) -> tuple[int, int, int]:
     """Return architectural address, fault, and MMIO classification."""
     va = op.va & XLEN_MASK
-    if op.trap_misaligned and va % (1 << op.size):
-        return va, MISALIGN, 0
     canonical = va < (1 << 38) or va >= (1 << 64) - (1 << 38)
     if not canonical:
         return va, PAGE, 0
@@ -148,6 +146,8 @@ def _expected(op: Op, leaf: Leaf) -> tuple[int, int, int]:
     mapped = (memory and not leaf.pbmt) or (not op.atomic and device)
     if not mapped:
         return va, ACCESS, 0
+    if op.trap_misaligned and va % (1 << op.size):
+        return va, MISALIGN, 0
     return pa, NONE, int(device)
 
 
@@ -341,8 +341,15 @@ async def test_hit_and_walk_resolution_matrix(dut: Any) -> None:
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x48000)),
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x481FF)),
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x7FFFF)),
-        # At the same unmapped PA, denied writes take a page fault and a
-        # misaligned VA traps before either the permission or the PMA check.
+        # Denied permissions beat PMA, and both beat misalignment on a hit
+        # and on a walk. Keep the unaligned VA in every fault payload.
+        (replace(base_op, va=base_op.va + 1), replace(base_leaf, ppn=0x40031)),
+        (replace(base_op, va=base_op.va + 1), replace(base_leaf, r=0)),
+        (
+            replace(base_op, va=base_op.va + 1, atomic=1),
+            replace(base_leaf, ppn=0x40000),
+        ),
+        (replace(base_op, va=base_op.va + 1), replace(base_leaf, ppn=0x40000)),
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x40031, w=0)),
         (
             replace(base_op, needs_sq=1, store=1, va=base_op.va + 1),

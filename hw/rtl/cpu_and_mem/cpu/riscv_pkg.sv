@@ -2036,7 +2036,7 @@ package riscv_pkg;
   // cause is derived from {kind, is_amo/is_store} at completion.
   typedef enum logic [1:0] {
     DFAULT_NONE = 2'd0,
-    DFAULT_MISALIGN = 2'd1,  // VA-domain misalignment (checked before translation)
+    DFAULT_MISALIGN = 2'd1,  // VA misalignment on an otherwise permitted access
     DFAULT_PAGE = 2'd2,  // page fault: walk-refused, non-canonical, or permission
     DFAULT_ACCESS = 2'd3  // access fault: PTE address or leaf PA outside the PMA map
   } data_fault_kind_e;

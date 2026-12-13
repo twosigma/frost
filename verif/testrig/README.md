@@ -804,11 +804,9 @@ Several architectural and harness rules keep the comparison deterministic:
   `cmo.py` exercises `cbo.zero` across `CBZE` privilege gates and Bare and Sv39
   access and page faults; retiring 64-byte zeroing is checked by the Zicboz
   cocotb benches.
-- Under Sv39, FROST checks alignment before the page-table walk for misaligned
-  atomics (and in `MISALIGNED_HW=0` builds), whereas `ma_engine` walks the page
-  tables before checking region alignment for plain misaligned loads and stores.
-  Sail walks the page tables before checking alignment. Translated strands place
-  misaligned checks on valid pages.
+- Under Sv39, both FROST and Sail translate scalar accesses before reporting
+  misalignment, including atomics and builds without the misaligned-access
+  engine. Translated strands place alignment checks on valid pages.
 
 ## Saved counterexamples
 

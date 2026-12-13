@@ -34,10 +34,6 @@ LEAF_RW = 0xC7
 LEAF_XO = 0x49
 
 
-class MisalignedCauseDifferenceError(AssertionError):
-    """The same misaligned access reports different exception causes by path."""
-
-
 def _write_pt(system: System, leaf_flags: int) -> None:
     """Install a 3-level Sv39 map from VA_UNMAPPED to PA_UNMAPPED."""
     for addr, pte in (
@@ -86,8 +82,7 @@ async def _run_case(
     return cause, epc, tval
 
 
-# Bare PMA checks outrank alignment while Sv39 checks alignment before translation or assist recheck.
-@cocotb.test(expect_error=MisalignedCauseDifferenceError)
+@cocotb.test()
 async def misaligned_causes_by_path(dut: Any) -> None:
     """Compare Bare and Sv39 trap causes for loads, stores and atomics at PA 0x40031001."""
     assist = bool(int(dut.MISALIGNED_HW.value))
@@ -96,38 +91,30 @@ async def misaligned_causes_by_path(dut: Any) -> None:
     lr_insn = (2 << 27) | (4 << 15) | (2 << 12) | (5 << 7) | 0x2F
     amo_insn = (1 << 27) | (7 << 20) | (4 << 15) | (2 << 12) | (6 << 7) | 0x2F
 
-    cases = (
-        ("lw_bare", lw_insn, None, 5),
-        ("lw_sv39_rw", lw_insn, LEAF_RW, 5 if assist else 4),
-        ("lw_sv39_xo", lw_insn, LEAF_XO, 13 if assist else 4),
-        ("lr_bare", lr_insn, None, 5),
-        ("lr_sv39_xo", lr_insn, LEAF_XO, 4),
-        ("sw_bare", sw_insn, None, 7),
-        ("sw_sv39_rw", sw_insn, LEAF_RW, 7 if assist else 6),
-        ("sw_sv39_xo", sw_insn, LEAF_XO, 15 if assist else 6),
-        ("amo_bare", amo_insn, None, 7),
-        ("amo_sv39_xo", amo_insn, LEAF_XO, 6),
-    )
+    sc_insn = (3 << 27) | (7 << 20) | (4 << 15) | (2 << 12) | (6 << 7) | 0x2F
 
-    observed: dict[str, int] = {}
-    for label, insn, flags, expected in cases:
-        cause, epc, tval = await _run_case(dut, insn, flags)
-        dut._log.info(
-            "assist=%d %-12s cause=%d epc=%#x tval=%#x",
-            int(assist),
-            label,
-            cause,
-            epc,
-            tval,
-        )
-        assert cause == expected, (label, cause, expected)
-        observed[label] = cause
-
-    load_causes = {observed[k] for k in observed if k.startswith(("lw_", "lr_"))}
-    store_causes = {observed[k] for k in observed if k.startswith(("sw_", "amo_"))}
-    if len(load_causes) > 1 or len(store_causes) > 1:
-        raise MisalignedCauseDifferenceError(
-            f"assist={int(assist)} load_causes={sorted(load_causes)} "
-            f"store_causes={sorted(store_causes)}"
-        )
-    assert len(load_causes) == 1 and len(store_causes) == 1
+    # Sv39 must first grant the access. The execute-only leaf denies both
+    # reads and writes. With permission, PMA rejects the same PA as Bare.
+    for name, insn, access_fault, page_fault in (
+        ("lw", lw_insn, 5, 13),
+        ("lr", lr_insn, 5, 13),
+        ("sw", sw_insn, 7, 15),
+        ("sc", sc_insn, 7, 15),
+        ("amo", amo_insn, 7, 15),
+    ):
+        for mode, flags, expected in (
+            ("bare", None, access_fault),
+            ("sv39_rw", LEAF_RW, access_fault),
+            ("sv39_xo", LEAF_XO, page_fault),
+        ):
+            cause, epc, tval = await _run_case(dut, insn, flags)
+            dut._log.info(
+                "assist=%d %s_%s cause=%d epc=%#x tval=%#x",
+                int(assist),
+                name,
+                mode,
+                cause,
+                epc,
+                tval,
+            )
+            assert cause == expected, (name, mode, cause, expected)
