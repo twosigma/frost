@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run actual instructions against only cpu_top's documented external ports."""
+"""Drive cpu_top through its public ports and observe recovery inside the hart."""
 
 from typing import Any
 
@@ -758,3 +758,191 @@ async def uncached_byte_lanes_and_retained_memory_after_reset(dut: Any) -> None:
                 assert observed_counts[access] == count, access
         if NORMAL_CACHE:
             assert observed_counts[("read", 0x5100, 3, 14)] >= 1
+
+
+# AXI load response delays in clocks. Use separate PCs for each case so that
+# the direction counters trained by a previous run cannot predict this branch.
+_PD_DELAYS = {
+    "early_edge": 10,
+    "early_next": 11,
+    "early_stall": 32,
+    "early_target": 32,
+    "commit_edge": 28,
+    "commit_next": 29,
+    "commit_stall": 55,
+    "commit_target": 55,
+    "control": 10,
+}
+
+
+@cocotb.test(skip=NORMAL_CACHE)
+@cocotb.parametrize(case=list(_PD_DELAYS))
+async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
+    """Check PC selection and retirement when an older redirect meets a backing call."""
+    from encoders.instruction_encode import enc_b, enc_i, enc_i_jalr, enc_j, enc_lui
+
+    commit = case.startswith("commit")
+    stall = case.endswith("stall")
+    control = case == "control"
+    index = list(_PD_DELAYS).index(case)
+    site = 0x1200 + index * 0x80
+    call = site + 4
+    target = 0x3000 + index * 0x20
+    good = site + 0x600
+    entry = site - (24 if commit else 16)
+    branch = entry + 8
+    s = System(dut, boot=call)
+    # Train the backing BTB after initialization. FENCE.I clears the fast BTB.
+    # On the second visit an unpredicted JALR can hold the call in PD while
+    # the older branch still waits for the load.
+    s.read_delays[site] = 520
+    s.program(
+        [
+            enc_i_jalr(0, 5, 0) if stall else addi(7, 0, 7),
+            enc_j(1, target - call),
+            0x13,
+            0x13,
+        ],
+        site,
+    )
+    s.program(
+        [
+            0x100F,
+            enc_lui(4, 0x40000),
+            enc_i(1, 4, 1, 4),
+            addi(10, 0, 1),
+            enc_j(0, entry - (target + 16)),
+        ],
+        target,
+    )
+    s.read_delays[0x80000040] = _PD_DELAYS[case]
+    # BEQ redirects early. For commit recovery BNE falls through and the
+    # staged JAL waits for it. Two younger BNEs issue on consecutive cycles,
+    # keeping the recovery payload busy until the JAL reaches the ROB head.
+    body = [0x13, load(5, 4, 64, 3), enc_b(0, 5, int(commit or control), good - branch)]
+    if commit:
+        body += [enc_j(0, good - (branch + 4)), enc_b(0, 5, 1, 16), enc_b(0, 5, 1, 16)]
+    else:
+        body.append(0x13)
+    s.program(body, entry)
+    s.program([addi(11, 11, 1)] * 10, good)
+    expected = [entry, entry + 4, branch]
+    if control:
+        expected += [branch + 4, site, call, target + 4]
+    else:
+        if commit:
+            expected.append(branch + 4)
+        expected += list(range(good, good + 24, 4))
+
+    await s.reset()
+    cpu = dut.hart.cpu_inst
+    pc = cpu.if_stage_inst.pc_controller_inst
+    pd = cpu.pd_stage_inst
+    early = cpu.early_misprediction_recovery_inst
+    dut.i_disable_branch_prediction.value = 1
+    # In a close collision only the sequential fetch has left IF. Also
+    # exercise a later recovery after an actual call-target read has issued.
+    delayed = target if case.endswith("target") else site + 8
+    delayed_id = None
+    request = reply = release = recovery = held = marker = 0
+    waited = jal_waited = False
+    retired: list[int] = []
+    next_pc = None
+    for _ in range(1200):
+        await s.step()
+        if s.accepted_read:
+            addr, ident = s.accepted_read
+            if addr == site:
+                if site in s.read_delays:
+                    del s.read_delays[site]
+                else:
+                    dut.i_disable_branch_prediction.value = 0
+                    s.read_delays[delayed] = 48
+            if addr == delayed and delayed in s.read_delays:
+                assert not request
+                request, delayed_id = s.cycle, ident
+        # step clears the pending response only on an R handshake.
+        if (
+            request
+            and not reply
+            and dut.i_axi_rvalid.value
+            and s.r is None
+            and int(dut.i_axi_rid.value) == delayed_id
+        ):
+            reply = s.cycle
+        if (
+            cpu.dbg_rs_dispatch_valid.value
+            and int(cpu.dbg_rs_dispatch_pc.value) == branch
+        ):
+            waited = not cpu.dbg_rs_dispatch_src1_ready.value
+        pcs = s.committed_pcs()
+        if good in pcs:
+            marker = s.cycle
+        if retired or entry in pcs:
+            retired.extend(pcs)
+        if not waited:
+            continue
+        if early.jal_q_valid.value and int(early.jal_q_pc.value) == branch + 4:
+            jal_waited |= bool(early.jal_older_unresolved.value)
+        if next_pc is not None:
+            assert int(pc.pc_q.value) == next_pc
+            next_pc = None
+        assert not cpu.trap_save_m.value
+        if cpu.pd_redirect.value:
+            assert not release, "PD replayed the call"
+            assert (
+                pd.o_pd_backing_refresh.value
+                and int(pd.o_pd_backing_refresh_pc.value) == call
+            )
+            assert (
+                cpu.pd_redirect_ras_push.value
+                and bool(cpu.pd_redirect_slot2.value) != stall
+            )
+            assert int(pc.i_pd_redirect_target.value) == target
+            if cpu.dbg_pipeline_stall.value:
+                assert not pc.i_pd_redirect.value
+                held += 1
+            else:
+                assert pc.i_pd_redirect.value
+                release = s.cycle
+        elif held and not release:
+            raise AssertionError("PD lost the held call")
+        if pc.i_branch_taken.value:
+            assert not control and not recovery
+            assert int(pc.i_branch_target.value) == good
+            assert bool(cpu.mispredict_recovery_pending.value) == commit
+            assert bool(cpu.early_mispredict_active.value) != commit
+            if commit:
+                assert jal_waited and branch + 4 in pcs
+            else:
+                assert int(cpu.early_mispredict_pc.value) == branch
+            assert int(pc.npc_sel.value) == 1 << 3
+            recovery, next_pc = s.cycle, good
+        elif pc.i_pd_redirect.value:
+            assert int(pc.npc_sel.value) == 1 << 4
+            next_pc = target
+        if len(retired) >= len(expected):
+            break
+    assert waited and release, f"missed branch wait or backing call in {case}"
+    assert (held >= 3) if stall else (held == 0)
+    if not control:
+        if delayed == target:
+            assert release < request < recovery
+        else:
+            assert recovery == release + int(case.endswith("next"))
+        assert request and reply >= request + 48 and recovery < reply < s.cycle
+        assert recovery < marker < s.cycle
+    assert retired == expected
+    cocotb.log.info(
+        "%s PD=%d held=%d recovery=%d AXI[%#x]=%d/%d marker=%d last=%d retired=%s",
+        case,
+        release,
+        held,
+        recovery,
+        delayed,
+        request,
+        reply,
+        marker,
+        s.cycle,
+        list(map(hex, retired)),
+    )

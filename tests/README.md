@@ -730,6 +730,15 @@ next-cycle acknowledgements for comparable drain counts.
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
 Zicbom, CBO.ZERO and MMIO stores.
+
+`cpu_top_boundary` checks a [backing-BTB call](../verif/cocotb_tests/integration/test_cpu_top.py)
+on the wrong path of an older branch. Early and commit recovery coincide
+with PD release, follow it by one cycle, or release PD after a stall. The
+bench delays a fetch reply for the sequential PC or the call target and
+checks PC selection, exactly one retirement at the correct successor and
+continued retirement. With the older prediction correct, PD must redirect
+once and the call must retire.
+
 `cpu_top_writethrough` checks device-read acceptance at the router. Its
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page

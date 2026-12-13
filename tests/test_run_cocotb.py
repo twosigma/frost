@@ -6685,7 +6685,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_strict_map"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, errors, and inactive coherence",
+        description=(
+            "Standalone CPU boot, cached/narrow traffic, fences, errors, inactive "
+            "coherence and backing-BTB calls during early and commit recovery"
+        ),
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
