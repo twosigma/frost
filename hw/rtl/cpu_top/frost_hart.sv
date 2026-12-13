@@ -587,26 +587,31 @@ module frost_hart #(
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
   // Independent select copies keep drain and BTB validation input muxes local.
-  (* max_fanout = 16, keep = "true" *)logic [1:0] provider_ctl_q;
-  (* max_fanout = 16, keep = "true" *)logic [1:0] provider_btb_q;
+  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
+  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
+  // The second translation includes the IMMU tag and fault checks. Sample
+  // changes to a split window here so none of those checks feed F1 steering
+  // or either provider's live retarget input.
+  logic split_retarget_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
+      split_retarget_q <= 1'b0;
       provider_q <= '0;
       provider_ctl_q <= '0;
       provider_btb_q <= '0;
     end else begin
+      split_retarget_q <= (provider_q != provider_sel) && ((^provider_q) || (^provider_sel));
       provider_q <= provider_sel;
       provider_ctl_q <= provider_sel;
       provider_btb_q <= provider_sel;
     end
   end
-  // Entering or leaving a mixed window realigns both providers to the same
-  // request. Suppress the old response on the crossing cycle, then hold F0
-  // until each provider has the word it owns. Word 0 supplies the VA tags.
-  wire provider_change = provider_q != provider_sel;
-  wire split_retarget = provider_change && ((^provider_q) || (^provider_sel));
-  assign instruction_valid = !provider_change && !fetch_fatal_q[0] &&
-      fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
+  // The first response after entering or leaving a split can contain a
+  // held word from the old request. Discard it and reload both providers
+  // together on this edge. F1 still checks the word-0 VA tag on delivery.
+  wire response_ready = fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
+  assign instruction_valid = (provider_q[0] == fetch_pa0_is_cached) && response_ready &&
+      !split_retarget_q && !fetch_fatal_q[0];
   for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
     localparam int Word = bit_index / 32;
     if ((bit_index % 16) < 2) begin : gen_length
@@ -690,7 +695,7 @@ module frost_hart #(
       .i_fault1(fetch_fault1),
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(CACHE_NORMAL_MEMORY && fetch_line_after_ok),
-      .i_retarget(fetch_cached_retarget || split_retarget),
+      .i_retarget(fetch_cached_retarget || split_retarget_q),
       .i_xret_retarget(1'b0),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[1]),
@@ -747,7 +752,7 @@ module frost_hart #(
       .i_fault1(fetch_fault1),
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(fetch_line_after_ok),
-      .i_retarget(fetch_cached_retarget || split_retarget),
+      .i_retarget(fetch_cached_retarget || split_retarget_q),
       .i_xret_retarget(fetch_xret_retarget),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[2]),

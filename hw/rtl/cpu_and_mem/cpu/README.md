@@ -558,7 +558,10 @@ CPU defaults to strict uncached access. The `low_bram_fetch_presenter` serves
 the RVFI fixtures and component tests.
 
 At a translated page boundary, the two words may use different providers.
-Each fills its own physical line. The hart waits for both responses and
+Each fills its own physical line. When entering or leaving a split, the
+hart discards the first response and reloads both providers together.
+This keeps the second translation's fault checks off the PC steering path.
+For a split, the hart waits for both responses and
 selects the bytes, predecode sideband and access fault of each word from its
 owner. Word 0 supplies the virtual window tags. A translation fault needs
 no read for the faulted word, so the word-0 provider carries the fault.
