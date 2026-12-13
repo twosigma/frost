@@ -3248,9 +3248,11 @@ no-store stream model uses the same split at depth 24
 (`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
 
-The four-record store-boundary BMC runs to depth 114 as eight independent
-tasks; its depth-120 cover task reaches handoff at frame 57 and drain at frame
-92 (restoring the BMC to depth 120 is an open
+The four-record store-boundary BMC runs to depth 114 as eleven independent
+tasks. One checks control for all watched stores. The value check uses four
+load-issue windows each for stores 0 and 2 and one unrestricted task each for
+stores 1 and 3. The depth-120 cover task reaches handoff at frame 57 and
+drain at frame 92 (restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification)). The intervening-load BMC
 keeps depth 140 as five BMC tasks and a sticky-fatal induction. The
 same-sector and different-sector AMO assertions, fatal/sticky checks,
