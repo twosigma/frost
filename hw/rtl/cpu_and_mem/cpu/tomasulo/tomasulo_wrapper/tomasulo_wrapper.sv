@@ -1678,6 +1678,7 @@ module tomasulo_wrapper #(
   // SQ <-> LQ Internal Wiring (store-to-load forwarding)
   // ===========================================================================
   logic sq_check_valid;
+  logic sq_check_result_ready;
   logic sq_check_capture_valid;  // flush-free capture-enable variant
   logic [riscv_pkg::XLEN-1:0] sq_check_addr;
   // Identical same-edge LQ address copies, one per SQ CAM quarter, for fanout.
@@ -4544,6 +4545,7 @@ module tomasulo_wrapper #(
       // SQ disambiguation (internal wiring to store_queue)
       .o_sq_check_valid          (sq_check_valid),
       .o_sq_check_capture_valid  (sq_check_capture_valid),
+      .o_sq_check_result_ready   (sq_check_result_ready),
       .o_sq_check_addr           (sq_check_addr),
       .o_sq_check_addr_b         (sq_check_addr_b),
       .o_sq_check_addr_c         (sq_check_addr_c),
@@ -5872,7 +5874,7 @@ module tomasulo_wrapper #(
           .i_mem_adapter_result_pending(mem_adapter_result_pending),
           .i_fp_rs_fu_ready(fp_rs_fu_ready),
           .i_o_fp_rs_empty(o_fp_rs_empty),
-          .i_sq_check_valid(sq_check_valid),
+          .i_sq_check_result_valid(sq_check_valid && sq_check_result_ready),
           .i_sq_all_older_addrs_known(sq_all_older_addrs_known),
           .i_sq_committed_empty(sq_committed_empty),
           .i_o_sq_mem_write_en(sq_wr_en),
@@ -5918,6 +5920,7 @@ module tomasulo_wrapper #(
           1'b0, i_perf_snapshot_capture, i_perf_counter_select, rob_perf_events,
           int_rs_fu_ready, o_rs_empty, mul_rs_fu_ready, o_mul_rs_empty, mem_fu_to_adapter,
           mem_adapter_result_pending, fp_rs_fu_ready, o_fp_rs_empty, sq_check_valid,
+          sq_check_result_ready,
           sq_all_older_addrs_known, sq_committed_empty, o_sq_mem_write_en, o_lq_mem_read_en,
           o_rob_count, o_lq_count, o_sq_count, o_rs_count, o_mul_rs_count, o_mem_rs_count,
           o_fp_rs_count, lq_l0_hit, lq_l0_fill,
