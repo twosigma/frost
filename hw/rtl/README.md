@@ -192,9 +192,17 @@ MMIO registers:
 | `0x4001_BFF8`/`BFFC` | CLINT MTIME_LO/HI | SiFive CLINT alias of MTIME |
 | `0x4002_0000`–`0057` | DMA test engine | Legacy CTRL/ACK/SRC/DST/LEN/MODE/PATTERN/STATUS_ADDR/STATUS_VALUE/LINES plus versioned ABI_CTRL and SRC64/DST64/STATUS_ADDR64 (`dma_test_engine.sv`, `sw/lib/include/dma_engine.h`) |
 | `0x4002_1000`–`1038` | Memory error unit | CAPS/STATUS/IRQ_EN/CE_COUNT/UE_COUNT/AXI_RD_ERRS/AXI_WR_ERRS/CE_ADDR/UE_ADDR/AXI_ERR/ECC_POLLS (`memory_error_unit.sv`, `sw/lib/include/memory_error.h`) |
+| `0x4002_2000`–`2FFF` | 1G NIC | Secondary SGMII port with coherent DMA and shared APLIC source 2 (VCU118, `ENABLE_1G_ETH=1`) |
+| `0x4002_3000`–`3017` | Boot SPI controller | Flash control, boot status, byte and word transfers, and instruction SRAM address and data (VCU118, `ENABLE_1G_ETH=1`) |
 | `0x4002_4000`–`7FFF` | External AXI4-Lite window | Optional 16 KiB board peripheral window (`EXT_AXIL_WINDOW=1`) behind an `axil_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `0x4002_F000` | SYSRESET | Stores at this address with both low byte strobes set and low 16 bits `0x7777` reset the core domain like `ndmreset`, including doubleword stores; upper data bits are ignored and reads return zero. The CPU restarts at the boot address. BRAM and DDR storage survive, but dirty cache lines are discarded. OpenSBI uses it through `syscon-reboot` (see [reset contract](soc_top/README.md)). |
 | `0x4003_0000`–`0FFF` | NIC | 4 KiB window: control and status, station address, rings, link and PHY, 64-bit counters (`peripherals/nic/nic_pkg.sv`, `sw/lib/include/nic.h`) |
+
+The [VCU118 device tree](../../boards/vcu118/dts/frost_vcu118.dts) describes
+both `ethernet@40022000` and `spi@40023000`. The boot ROM, FSBL and U-Boot
+use the SPI controller. The [Linux DTB generator](../../linux/buildroot-external/board/frost/frost_boot_image.py)
+includes the 1G NIC on VCU118 and omits `spi@40023000` because the Linux
+image has no driver for `frost,boot-spi`.
 
 The UART console runs at 115200 baud, 8N1. For Linux, the same UART also
 appears as an ns16550a at `0x4000_1000` (word stride: device tree
@@ -523,7 +531,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `MISALIGNED_HW` | `0` | Enables hardware completion of plain misaligned loads and stores to cached DDR. Requires `ENABLE_CACHED_TIER`. The X3, VCU118 and simulation defaults enable it ([CPU README](cpu_and_mem/cpu/README.md#misaligned-accesses)) |
 | `frost.sv` | `DEBUG_JTAG_TAP` | `1` | 1 uses the generic TAP on `i_jtag_*`; 0 takes the BSCAN bundle from the board |
 | `frost.sv` | `RAW_LOOPBACK` | `1` | 1 builds the NIC's raw TX-to-RX loopback, which needs one clock on both MAC clock ports; 0 for a transceiver's independent clocks |
-| `frost.sv` | `ENABLE_1G_ETH` | `0` | 1 instantiates the secondary 1 Gb/s GMII NIC (`nic_engine` + `nic_mac_1g`) at `0x4002_2000` (VCU118); 0 omits it |
+| `frost.sv` | `ENABLE_1G_ETH` | `0` | 1 enables the secondary 1 Gb/s GMII NIC (`nic_engine` + `nic_mac_1g`) at `0x4002_2000` and the boot SPI controller at `0x4002_3000` (VCU118). 0 omits both. |
 | `frost.sv` | `EXT_DMA_PORTS` / `EXT_DMA_ID_BITS` | `0` / `3` | Number and ID width of optional external 256-bit coherent AXI4 DMA slave ports, each behind an `axi_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `frost.sv` | `EXTERNAL_MAC` | `0` | 1 omits `nic_mac_10g` and exports the primary `nic_engine`'s core-clock AXI4-Stream TX/RX and MAC sideband ports |
 | `frost.sv` | `EXT_AXIL_WINDOW` | `0` | 1 exposes a 16 KiB 64-bit AXI4-Lite master window at `0x4002_4000`–`0x4002_7FFF` behind an `axil_register_slice` |
