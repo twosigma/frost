@@ -14,6 +14,7 @@
 
 """Run the VCU118 ROM and FSBL from flash, stopping at test firmware or HALT."""
 
+import os
 import zlib
 from collections import deque
 from typing import Any
@@ -24,7 +25,7 @@ from cocotb.triggers import (
     FallingEdge,
     ReadOnly,
     RisingEdge,
-    ValueChange,
+    Timer,
     with_timeout,
 )
 
@@ -38,6 +39,7 @@ from cocotb_tests.test_real_program import (
     prepare_program_start,
     read_low_bram_words,
     start_clocks,
+    start_cpu_clock,
     wait_for_power_on_reset,
 )
 from cocotb_tests.vcu118_flash import (
@@ -61,6 +63,7 @@ SCRUB = ((OPENSBI, 0x40000), (UBOOT, 0x200000), (DTB, 0x20000))
 STALL = 1 << 20
 SCALAR = 200_000_000
 VECTOR = 162_500_000
+ASYNC_CPU = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
 EXC_MEM_REPLAY = 24
 
 
@@ -69,18 +72,19 @@ def cover(condition: bool, message: str) -> None:
     assert condition, f"undecided (missing coverage): {message}"
 
 
-async def _fast_uart(dut: Any) -> None:
-    """Shorten each TX bit to one divided clock, retaining the FIFO and TEMT."""
-    counter = dut.uart_transmitter.baud_rate_prescaler_counter
-    while True:
-        await ValueChange(counter)
-        if int(counter.value):
-            counter.value = 0
-
-
-async def _reset(dut: Any, period: int) -> None:
-    await prepare_program_start(dut)
+async def start_flash(dut: Any, nor: SpiNor, *, reload_images: bool) -> None:
+    """Release reset on a known phase and serve the flash from the first command."""
     soc = dut.cpu_and_memory_subsystem.soc
+    if reload_images:
+        # Multiple boot cases can share one simulator process.
+        await prepare_program_start(dut)
+        soc.data_memory.sim_load_image.value = 0
+        soc.gen_behavioral_ddr.ddr_model.sim_load_image.value = 0
+    else:
+        # Standalone SRAM cases use the RTL's power-up images and pins only.
+        dut.i_rst_n.value = 0
+        dut.i_instr_mem_en.value = 0
+        await Timer(1, unit="ps")
     hold_nic_without_mac_clocks(dut, (soc.nic_access_q,))
     dut.i_instr_mem_we.value = 0
     dut.i_uart_rx.value = 1
@@ -88,43 +92,27 @@ async def _reset(dut: Any, period: int) -> None:
     dut.i_ddr_status.value = 3
     dut.i_external_interrupt.value = 0
     dut.i_power_on_rst.value = 1
-    soc.data_memory.sim_load_image.value = 0
-    soc.gen_behavioral_ddr.ddr_model.sim_load_image.value = 0
-    start_clocks((dut.i_clk,), period)
-    start_clocks((dut.i_clk_div4,), 4 * period)
+    start_clocks((dut.i_clk,), nor.period_ps)
+    start_cpu_clock(dut)
+    start_clocks((dut.i_clk_div4,), 4 * nor.period_ps)
     await ClockCycles(dut.i_clk, 8)
     dut.i_power_on_rst.value = 0
     await ClockCycles(dut.i_clk, 12)
     await wait_for_power_on_reset(dut)
     await FallingEdge(dut.i_clk)
-    load_program_images(dut)
+    if reload_images:
+        load_program_images(dut)
+    else:
+        # Only the independent-clock build asserts this reset pair.
+        assert bool(dut.async_soc_reset.value) == ASYNC_CPU
     enable_simulation_assertions()
-    cocotb.start_soon(_fast_uart(dut))
     # Use actual divided edges to establish phase zero for the monitor.
     await RisingEdge(dut.i_clk_div4)
     await ClockCycles(dut.i_clk, 3)
     await FallingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
-
-
-async def _delay_responses(dut: Any, delay: int) -> None:
-    """Stretch local response latency without replaying the MMIO request."""
-    soc = dut.cpu_and_memory_subsystem.soc
-    while True:
-        await RisingEdge(soc.local_resp_valid)
-        addr = int(soc.local_addr.value)
-        # A one-clock delay makes the steady copy loop exactly 500 clocks.
-        # Shift the preceding SPI receive by one clock too in that case.
-        if (addr == PROGRAM and soc.local_write.value) or (
-            delay == 1 and addr == WORD and not soc.local_write.value
-        ):
-            await FallingEdge(dut.i_clk)
-            assert int(soc.local_state_q.value) == 3
-            soc.local_resp_valid.value = 0
-            await ClockCycles(dut.i_clk, delay, rising=False)
-            assert int(soc.local_state_q.value) == 3 and not soc.local_resp_valid.value
-            soc.local_resp_valid.value = 1
-            await FallingEdge(soc.local_resp_valid)
+    cocotb.start_soon(nor.clock())
+    cocotb.start_soon(nor.select())
 
 
 class PortCollisionError(AssertionError):
@@ -134,7 +122,7 @@ class PortCollisionError(AssertionError):
 class Programming:
     """Scoreboard the independent ports at their respective rising edges."""
 
-    def __init__(self, dut: Any, data: bytes, delay: int | None) -> None:
+    def __init__(self, dut: Any, data: bytes, *, hold_last: bool = False) -> None:
         """Start with empty physical traces and a known payload."""
         self.dut = dut
         self.soc = dut.cpu_and_memory_subsystem.soc
@@ -143,7 +131,7 @@ class Programming:
         self.words = [
             int.from_bytes(data[i : i + 4], "little") for i in range(0, len(data), 4)
         ]
-        self.delay = delay
+        self.hold_last = hold_last
         self.requests: list[int] = []
         self.responses: list[int] = []
         self.accept: list[int] = []
@@ -152,7 +140,6 @@ class Programming:
         self.done = 0
         self.blocked = 0
         self.tail_busy = False
-        self.collisions: list[tuple[int, int, int, int]] = []
 
     def _write(
         self,
@@ -172,11 +159,11 @@ class Programming:
         )
         trace.append((cycle, row, mask, value))
 
-    def sample(self, cycle: int, phase: int) -> None:
+    def sample(self, cycle: int) -> None:
         """Sample handshakes before the edge, including both ports on phase zero."""
         soc, mem, writer = self.soc, self.mem, self.writer
-        if self.delay is not None:
-            assert int(self.dut.i_clk_div4.value) == int(phase < 2), (cycle, phase)
+        phase = (cycle - 1) % 4
+        assert int(self.dut.i_clk_div4.value) == int(phase < 2), (cycle, phase)
         if (
             soc.local_valid.value
             and soc.local_ready.value
@@ -184,9 +171,18 @@ class Programming:
         ):
             if int(soc.local_req_addr.value) == PROGRAM:
                 self.requests.append(cycle)
-                if self.delay is not None and len(self.requests) == len(self.words):
+                if self.hold_last and len(self.requests) == len(self.words):
                     # Reserve port A with all loader write strobes low.
                     self.dut.i_instr_mem_en.value = 1
+        if (
+            soc.local_resp_valid.value
+            and soc.local_resp_ready.value
+            and soc.local_write.value
+            and int(soc.local_addr.value) == PROGRAM
+        ):
+            start = self.requests[len(self.responses)]
+            assert cycle - start == 4, (cycle, start)
+            self.responses.append(cycle)
         if writer.accept.value and soc.boot_sram_slice_valid.value:
             assert soc.slice_req_ready.value
             index = len(self.accept)
@@ -195,7 +191,7 @@ class Programming:
             assert int(soc.boot_sram_wdata_q.value) == self.words[index]
             self.accept.append(cycle)
         if (
-            self.delay is not None
+            self.hold_last
             and len(self.requests) == len(self.words)
             and cycle == self.requests[-1] + 128
         ):
@@ -222,12 +218,18 @@ class Programming:
                 self._write(
                     self.b, cycle, row, b_mask, int(mem.i_port_b_write_data.value)
                 )
-                if self.a and self.a[-1][0] == cycle and self.a[-1][1] == row:
-                    if self.a[-1][2] & b_mask:
-                        self.collisions.append(self.a[-1])
-                        cocotb.log.warning(
-                            "Same-edge collision A=%s B=%s", self.a[-1], self.b[-1]
-                        )
+                if self.a and self.a[-1][:2] == (cycle, row) and self.a[-1][2] & b_mask:
+                    index = len(self.b) - 1
+                    request = self.requests[index]
+                    collision = PortCollisionError(
+                        f"Same-edge SRAM writes at SoC clock {cycle}, row {row:#x}, "
+                        f"mask {self.a[-1][2] & b_mask:#x}, A={self.a[-1][3]:#018x} "
+                        f"B={self.b[-1][3]:#018x}, request={request} "
+                        f"phase={(request - 1) % 4} writer={self.accept[index]} "
+                        f"response={self.responses[index]}"
+                    )
+                    cocotb.log.warning("%s", collision)
+                    raise collision
         if len(self.requests) == len(self.words):
             assert cycle - self.requests[-1] <= 512, "SRAM drain deadline"
             if (
@@ -256,17 +258,16 @@ class Programming:
             ), (row, i, word)
             phase = (self.requests[i] - 1) % 4
             writer_phase = (self.accept[i] - 1) % 4
-            distance = abs(self.a[i][0] - self.b[i][0])
-            if i < len(self.words) - 1:
+            distance = self.a[i][0] - self.b[i][0]
+            if not self.hold_last or i < len(self.words) - 1:
                 closest[phase] = min(closest.get(phase, distance), distance)
                 writer_phases.add(writer_phase)
             assert self.requests[i] < self.accept[i] <= self.a[i][0]
             assert self.requests[i] < self.responses[i] < self.b[i][0]
-            if self.delay is not None:
+            if self.hold_last:
                 cocotb.log.info(
-                    "delay=%d phase=%d request=%d writer=%d writer_phase=%d response=%d "
+                    "phase=%d request=%d writer=%d writer_phase=%d response=%d "
                     "pop/A=(%d,%#x,%#x,%#018x) B=(%d,%#x,%#x,%#018x)",
-                    self.delay,
                     phase,
                     self.requests[i],
                     self.accept[i],
@@ -276,18 +277,22 @@ class Programming:
                     *self.b[i],
                 )
         cocotb.log.info(
-            "SRAM %d words, delay=%s, minimum separation by phase %s, drain=%d, held=%d",
+            "SRAM %d words, minimum A minus B clocks by phase %s, drain=%d, held=%d",
             len(self.words),
-            self.delay,
             closest,
             cycle - self.requests[-1],
             self.blocked,
         )
-        if self.delay is not None:
-            cover(
-                set(closest) == set(range(4)), f"delay {self.delay} reached {closest}"
-            )
-            cover(writer_phases == set(range(4)), f"slice phases {writer_phases}")
+        # The shared-clock CPU writes B at request + 14. The programming
+        # FIFO reaches A at request + 20 - phase. Keep the signed margin
+        # so a change in write order cannot hide a loss of separation.
+        if ASYNC_CPU:
+            return
+        for phase, margin in closest.items():
+            assert margin >= 6 - phase, f"SRAM write margin shrank: {closest}"
+        cover(set(closest) == set(range(4)), f"request phases {closest}")
+        cover(writer_phases == set(range(4)), f"slice phases {writer_phases}")
+        if self.hold_last:
             cover(self.blocked > 0 and self.tail_busy, "ROM polling delayed last write")
             assert self.a[-1][0] >= self.requests[-1] + 128
 
@@ -388,11 +393,13 @@ class Dram:
     def retire(self, boot: "Boot", commit: dict[str, int], slot: int) -> None:
         """Tag the payload stores and require load, drain, fence and CRC in order."""
         pc, cycle = commit["pc"], boot.cycle
-        if pc == self.image.bounds_pc:
+        bounds = self.image.bounds_branch
+        if pc == bounds.pc:
             assert self.region == len(SCRUB)
             if self.mode == "bounds":
                 cover(
-                    (boot.regs[15], boot.regs[12]) == (SLOT - 32, SLOT - 31),
+                    (boot.regs[bounds.rs1], boot.regs[bounds.rs2])
+                    == (SLOT - 32, SLOT - 31),
                     "compare the corrupted length with the OpenSBI capacity",
                 )
                 assert commit["branch_taken"]
@@ -418,7 +425,8 @@ class Dram:
             if self.checked == 1:
                 cocotb.log.info("CRC readback starts at clock %d", cycle)
             boot.progress = cycle
-        if pc == self.image.compare_pc:
+        crc = self.image.crc_branch
+        if pc == crc.pc:
             data = self.image.payloads[self.stage]
             cover(self.checked == len(data), "complete CRC readback")
             assert self.first <= self.last < self.drained <= self.fence < cycle
@@ -427,7 +435,10 @@ class Dram:
                 "little",
             )
             actual = zlib.crc32(data)
-            assert (boot.regs[11] & 0xFFFFFFFF, boot.regs[12] & 0xFFFFFFFF) == (
+            assert (
+                boot.regs[crc.rs1] & 0xFFFFFFFF,
+                boot.regs[crc.rs2] & 0xFFFFFFFF,
+            ) == (
                 expected,
                 actual,
             )
@@ -585,9 +596,7 @@ class Writebacks:
 class Boot:
     """Observe a boot from reset through the last requested milestone."""
 
-    def __init__(
-        self, dut: Any, nor: SpiNor, hz: int, delay: int | None, mode: str
-    ) -> None:
+    def __init__(self, dut: Any, nor: SpiNor, hz: int, mode: str) -> None:
         """Use a new architectural shadow and scoreboards for each boot."""
         self.dut = dut
         self.soc = dut.cpu_and_memory_subsystem.soc
@@ -595,7 +604,9 @@ class Boot:
         self.nor = nor
         self.image = nor.image
         self.hz = hz
-        self.prog = Programming(dut, self.image.payloads[0], delay)
+        self.prog = Programming(
+            dut, self.image.payloads[0], hold_last=mode == "signature"
+        )
         self.regs = IntegerRegisters()
         self.uart = ""
         self.cycle = self.progress = 0
@@ -622,20 +633,11 @@ class Boot:
             assert tx == b"\x13" + (FLASH_BASE + offset).to_bytes(4, "big") + bytes(
                 size
             )
-            assert rx[5:] == self.image.flash[offset : offset + size]
+            assert rx == b"\xff" * 5 + self.image.flash[offset : offset + size]
 
     def _response(self) -> None:
         soc = self.soc
         addr = int(soc.local_addr.value)
-        if soc.local_write.value:
-            if addr == PROGRAM:
-                start = self.prog.requests[len(self.prog.responses)]
-                assert self.cycle - start == 4 + (self.prog.delay or 0), (
-                    self.cycle,
-                    start,
-                )
-                self.prog.responses.append(self.cycle)
-            return
         if addr not in (STATUS, BYTE, WORD):
             return
         value = (int(soc.local_resp_data.value) >> (8 * (addr & 4))) & 0xFFFFFFFF
@@ -683,7 +685,10 @@ class Boot:
             self.fsbl = True
             self.progress = self.cycle
             cocotb.log.info("FSBL retirement at clock %d", self.cycle)
-        if self.prog.delay is not None and pc == FSBL + len(self.image.payloads[0]) - 4:
+        if (
+            self.dram.mode == "signature"
+            and pc == FSBL + len(self.image.payloads[0]) - 4
+        ):
             cover(self.fsbl and self.regs[26] == FSBL + 4, "signature entry")
             assert (
                 commit["dest_valid"]
@@ -698,12 +703,12 @@ class Boot:
                 commit["value"],
                 self.cycle,
             )
-        if self.fsbl and self.prog.delay is None:
+        if self.fsbl and self.dram.mode != "signature":
             self.dram.retire(self, commit, slot)
         if not commit["is_csr"]:
             self.regs.retire(commit)
 
-    def sample(self, phase: int) -> None:
+    def sample(self) -> None:
         """Observe the two commit slots in age order before their effects."""
         soc, core = self.soc, self.core
         if soc.o_uart_wr_en.value:
@@ -714,7 +719,11 @@ class Boot:
                 assert not self.uart.endswith(("FAIL\n", "!\n"))
                 if "[FSBL] HALT" in self.uart:
                     assert self.dram.failure, self.uart
-        if soc.local_resp_valid.value and soc.local_resp_ready.value:
+        if (
+            soc.local_resp_valid.value
+            and soc.local_resp_ready.value
+            and not soc.local_write.value
+        ):
             self._response()
         if not self.prog.done:
             # Also check the individual bytes the ROM stores into its header
@@ -736,7 +745,7 @@ class Boot:
                     self.header.append(
                         (int(core.sq_mem_write_data.value) >> (8 * (addr & 7))) & 255
                     )
-            self.prog.sample(self.cycle, phase)
+            self.prog.sample(self.cycle)
             if self.prog.a and not self.started:
                 cover(len(self.nor.frames) == 4, "three commands and one FSBL header")
                 cover(self.status is not None, "ROM status read")
@@ -758,7 +767,7 @@ class Boot:
                 self.started = True
             if self.prog.a and self.prog.a[-1][0] == self.cycle:
                 self.progress = self.cycle
-        if self.fsbl and self.prog.delay is None:
+        if self.fsbl and self.dram.mode != "signature":
             self.dram.sample(self)
         if core.trap_taken.value:
             pc = int(core.trap_pc_internal.value)
@@ -783,7 +792,7 @@ class Boot:
                 self._retire(fields(COMMIT_FIELDS, packet), slot)
 
 
-async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) -> None:
+async def _run(dut: Any, image: Image, hz: int, mode: str) -> None:
     period = round(1e12 / hz)
     nor = SpiNor(dut, image, period)
     total = (
@@ -793,12 +802,8 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
     )
 
     async def simulate() -> None:
-        await _reset(dut, period)
-        cocotb.start_soon(nor.clock())
-        cocotb.start_soon(nor.select())
-        if delay:
-            cocotb.start_soon(_delay_responses(dut, delay))
-        boot = Boot(dut, nor, hz, delay, mode)
+        await start_flash(dut, nor, reload_images=True)
+        boot = Boot(dut, nor, hz, mode)
         writes = Writebacks(dut)
         restart = 0
         pulse = 0
@@ -817,11 +822,10 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                             "U-Boot reset request",
                         )
                         assert boot.replay_pc is None
-                        assert not boot.prog.collisions
                         nor.restart()
                         restart = cycle
                         cocotb.log.info("SYSRESET at clock %d", cycle)
-                        boot = Boot(dut, nor, hz, delay, mode)
+                        boot = Boot(dut, nor, hz, mode)
                         boot.progress = cycle
                     pulse += 1
                     assert pulse <= 64
@@ -835,16 +839,9 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                     if cycle == restart + pulse:
                         cocotb.log.info("SYSRESET released after %d clocks", pulse)
             boot.cycle = cycle
-            phase = (cycle - 1) % 4
-            if cycle <= 8:
-                assert int(dut.i_clk_div4.value) == int(phase < 2)
-            boot.sample(phase)
+            boot.sample()
             if (mode == "start" and boot.started) or boot.signature:
                 await ReadOnly()
-                if boot.prog.collisions:
-                    raise PortCollisionError(
-                        f"first (clock,row,mask,data): {boot.prog.collisions[0]}"
-                    )
                 return
             if boot.dram.halt and cycle - boot.dram.halt == 4096:
                 cover(boot.dram.wfi, "FSBL halted at WFI")
@@ -853,11 +850,7 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                 assert boot.dram.copied == (
                     len(image.payloads[1]) if mode == "crc" else 0
                 )
-                assert (
-                    not boot.dram.entry
-                    and not boot.dram.pending
-                    and not boot.prog.collisions
-                )
+                assert not boot.dram.entry and not boot.dram.pending
                 boot.check_reads(4 if mode == "crc" else 3)
                 cocotb.log.info(
                     "%s copied=%d checked=%d, no firmware retirement through clock %d",
@@ -873,7 +866,7 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                     boot.dram.entry and boot.dram.uboot and "PASS\n" in boot.uart,
                     "reloaded firmware and marker",
                 )
-                assert writes.saved[MARKER] == KEEP and not boot.prog.collisions
+                assert writes.saved[MARKER] == KEEP
                 cocotb.log.info(
                     "Retained marker and restored entry after reboot at clock %d", cycle
                 )
@@ -892,31 +885,23 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
 @cocotb.parametrize(hz=[SCALAR, VECTOR])
 async def bootrom_spi_first_read(dut: Any, hz: int) -> None:
     """Check SPI framing, ID, all header receives and the first SRAM word."""
-    await _run(dut, build_image(), hz, None, "start")
+    await _run(dut, build_image(vector=hz == VECTOR), hz, "start")
 
 
 @cocotb.test()
-@cocotb.parametrize(delay=[0, 1, 2, 8])
-async def bootrom_dual_port_overlap(dut: Any, delay: int) -> None:
-    """Sweep the local response and execute the final delayed word."""
-    await _run(dut, build_image(True), SCALAR, delay, "signature")
-
-
-# Four extra response clocks align the CPU store with the port A FIFO take.
-@cocotb.test(expect_error=PortCollisionError)
-async def bootrom_dual_port_collision(dut: Any) -> None:
-    """Report equal-data overlap even when both raw copies read back correctly."""
-    await _run(dut, build_image(True), SCALAR, 4, "signature")
+async def bootrom_dual_port_margin(dut: Any) -> None:
+    """Check all four programming phases and execute the delayed final word."""
+    await _run(dut, build_image(signature=True), SCALAR, "signature")
 
 
 @cocotb.test()
 async def opensbi_entry_and_sysreset(dut: Any) -> None:
     """Observe both firmware handoffs across a CPU-requested reboot."""
-    await _run(dut, build_image(), SCALAR, None, "reboot")
+    await _run(dut, build_image(), SCALAR, "reboot")
 
 
 @cocotb.test()
 @cocotb.parametrize(fault=["crc", "bounds"])
 async def fsbl_bad_image(dut: Any, fault: str) -> None:
     """Distinguish a post-copy CRC failure from a pre-copy bounds rejection."""
-    await _run(dut, build_image().corrupt(fault), SCALAR, None, fault)
+    await _run(dut, build_image().corrupt(fault), SCALAR, fault)

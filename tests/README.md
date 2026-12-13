@@ -804,35 +804,51 @@ part of both load images, so loading the program clears state from an
 earlier invocation without clearing it on the resets under test.
 
 Run `./scripts/frost.py cocotb vcu118_boot_chain` separately from regular
-CI. The ten cases took about 86 minutes of simulation time in total on a
-shared host, excluding compilation.
+CI. Allow over an hour of simulation time on a shared host for the six
+cases, most of it for the two boots and the two rejected images.
 
 The test starts `frost` in the BRAM boot ROM. A mode-0 SPI NOR
 serves an image packed by `fpga/flash/make_flash_image.py` with the FSBL,
 the compiled VCU118 device tree and small OpenSBI and U-Boot stand-ins.
-It checks the SPI startup and clock divider at both board clock periods,
-the bytes received by the ROM and the first firmware retirement in either
-slot. The stand-ins check the images with CPU loads, write back a marker
-and a changed entry word, request SYSRESET, and check the reload. If the
-core retries a U-Boot load after a cache flush, the monitor checks that
-the load retires at the same PC without a machine trap save. Bad
-OpenSBI bounds must halt before copying. A bad CRC must halt after the
-copy, fence and readback, before the DTB or U-Boot copy.
+At each board clock period the test checks the SPI startup sequence and
+compares SCK with the limit in the matching scalar or vector device tree.
+It checks the bytes received by the ROM and the first firmware retirement
+in either slot. The stand-ins check the images with CPU loads, write
+back a marker and a changed entry word, request SYSRESET, and check
+the reload. If the core retries a U-Boot load after a cache flush, the
+monitor checks that it retires at the same PC without a machine trap
+save. Bad OpenSBI bounds must halt before copying. A bad CRC must halt
+after the copy, fence and readback, before the DTB or U-Boot copy.
 
-A short FSBL fixture checks both physical SRAM write paths and executes
-the final word after a delayed programming completion. The test sweeps
-the response to the programming store by 0, 1, 2, 4 and 8 CPU clocks.
-The one-clock case also delays the preceding SPI word receive by one
-clock to reach all four phases of the divided clock.
-At four added clocks the two ports can write the same bytes on the same
-edge. Only this collision is an expected failure. Equal data and matching
-raw memories do not establish the result of a physical collision.
+The ROM writes each word to `BOOT_SRAM_DATA_REG` and then stores the same
+word through the CPU. It polls SRAM busy before the pair and after the
+copy. With the shared VCU118 clock, CPU port B writes 3 to 6 SoC clocks
+before programming port A. The bench requires at least 6, 5, 4 and 3
+clocks respectively for request phases 0 through 3, with phase 0 on a
+rising `i_clk_div4` edge. Moving the CPU store later can consume that
+margin. A short FSBL fixture also reserves port A through the loader
+input for the final word, checks the ROM's busy poll and executes that
+word after FENCE.I.
 
-The bench uses sparse 2 GiB behavioral DDR with both ready bits asserted,
-the scalar core and simulation cache sizes. It shortens UART transmit bits
-to keep the serial drain within the progress deadline. The board clock
-generator, STARTUPE3, real DDR initialization, clock skew and flash startup
-in continuous-read or deep-power-down mode are outside the simulation.
+Two shorter runs isolate the SRAM copy with the loader idle. Both use the
+scalar board's clock period, UART setting, 32 KiB L1I and 4 MiB L2.
+They drive only top-level pins and check the four-clock local response.
+
+- `./scripts/frost.py cocotb vcu118_boot_sram` checks the margin on the
+  shared CPU and SoC clock used by the VCU118.
+- `./scripts/frost.py cocotb vcu118_boot_sram_async` uses FROST's optional
+  independent CPU clock (3,000 ps period, 700 ps offset). The AXI clock
+  crossing delays the CPU store until both ports write the same bytes on
+  one edge. Only this configuration expects a `PortCollisionError`. The
+  VCU118 wrapper leaves `ASYNC_CPU_CLOCK` at zero.
+
+Equal data on the two buses cannot establish the result in physical RAM.
+All three runs use sparse 2 GiB behavioral DDR with both ready bits asserted
+and the scalar core. The full chain uses simulation cache sizes and sets
+`CLK_FREQ_HZ` to 3,686,400 for the timer and UART so that the serial drain
+fits the progress deadline. The board clock generator, STARTUPE3, real
+DDR initialization, clock skew and flash startup in continuous-read or
+deep-power-down mode are outside the simulation.
 
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown

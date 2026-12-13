@@ -43,6 +43,15 @@ JEDEC = bytes.fromhex("20 bb 21")
 
 
 @dataclass(frozen=True)
+class Branch:
+    """Identify a comparison and its two source registers in the FSBL."""
+
+    pc: int
+    rs1: int
+    rs2: int
+
+
+@dataclass(frozen=True)
 class Image:
     """Freeze the packed bytes and the independent inputs before driving reset."""
 
@@ -52,8 +61,8 @@ class Image:
     copy_pc: int
     fence_pc: int
     crc_load_pc: int
-    compare_pc: int
-    bounds_pc: int
+    crc_branch: Branch
+    bounds_branch: Branch
 
     def corrupt(self, fault: str) -> "Image":
         """Change only the expected CRC or the first out-of-bounds length."""
@@ -98,16 +107,22 @@ def _link(work: Path, name: str, address: int, **constants: int) -> Path:
     return binary
 
 
-def _fsbl_pcs(elf: Path) -> tuple[int, int, int, int, int]:
-    """Find the payload SW, CRC byte load and comparison in the built FSBL."""
+def _fsbl_pcs(elf: Path) -> tuple[int, int, int, Branch, Branch]:
+    """Find the copy, fence, CRC load and both comparisons in the built FSBL."""
     listing = subprocess.check_output(
         [CROSS + "objdump", "-d", "--disassemble=load_and_verify_flash_image", elf],
         text=True,
     )
-    ops = [
-        (int(pc, 16), op)
-        for pc, op in re.findall(r"^\s*([0-9a-f]+):\s+[0-9a-f]+\s+(\S+)", listing, re.M)
-    ]
+    ops = []
+    branches = {}
+    for addr, code, op in re.findall(
+        r"^\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S+)", listing, re.M
+    ):
+        pc = int(addr, 16)
+        ops.append((pc, op))
+        if op in {"bltu", "beq", "bne"}:
+            insn = int(code, 16)
+            branches[pc] = Branch(pc, (insn >> 15) & 31, (insn >> 20) & 31)
     # The copy advances its destination before storing the received word.
     (store,) = re.findall(r"^\s*([0-9a-f]+):\s+\w+\s+sw\s+\w+,-4\(\w+\)", listing, re.M)
     (fence,) = [pc for pc, op in ops if op == "fence"]
@@ -116,11 +131,11 @@ def _fsbl_pcs(elf: Path) -> tuple[int, int, int, int, int]:
     compare = next(pc for pc, op in ops if pc > invert and op in {"beq", "bne"})
     assert int(store, 16) < fence < load < compare
     (bounds,) = [pc for pc, op in ops if pc < fence and op == "bltu"]
-    return int(store, 16), fence, load, compare, bounds
+    return int(store, 16), fence, load, branches[compare], branches[bounds]
 
 
 @cache
-def build_image(signature: bool = False) -> Image:
+def build_image(signature: bool = False, *, vector: bool = False) -> Image:
     """Build the stock FSBL or a short programming pattern and pack all four slots."""
     with TemporaryDirectory() as directory:
         work = Path(directory)
@@ -134,14 +149,19 @@ def build_image(signature: bool = False) -> Image:
                 "MEM_CONFIG=bram",
                 f"EXECUTABLE_ELF_FILE={elf}",
                 f"RAW_BINARY_FILE={binary}",
-                f"BUILD_CONFIG_FILE={work / 'fsbl.config'}",
-                f"DEPENDENCY_FILE={work / 'fsbl.d'}",
+                f"BUILD_CONFIG_FILE={work / '.frost-build-config.bin'}",
+                f"DEPENDENCY_FILE={work / '.frost-deps.o'}",
                 binary,
             ],
             cwd=ROOT / "sw/apps/fsbl",
             check=True,
         )
         fsbl = _link(work, "signature", FSBL) if signature else binary
+        dts = (
+            "boards/vcu118/dts/frost_vcu118_vector.dts"
+            if vector
+            else "boards/vcu118/dts/frost_vcu118.dts"
+        )
         dtb = work / "vcu118-boot.dtb"
         subprocess.run(
             [
@@ -153,7 +173,7 @@ def build_image(signature: bool = False) -> Image:
                 "dtb",
                 "-o",
                 dtb,
-                ROOT / "boards/vcu118/dts/frost_vcu118.dts",
+                ROOT / dts,
             ],
             check=True,
         )
@@ -177,6 +197,7 @@ def build_image(signature: bool = False) -> Image:
             [
                 sys.executable,
                 ROOT / "fpga/flash/make_flash_image.py",
+                *(["--vector"] if vector else []),
                 "--output",
                 out,
                 "--fsbl",
@@ -228,6 +249,7 @@ class SpiNor:
         self.tx = bytearray()
         self.rx = bytearray()
         self.received: deque[int] = deque()
+        self.reply = 0xFF
         self.bits = 0
         self.address = 0
 
@@ -252,6 +274,7 @@ class SpiNor:
                 self.frames.append((bytes(self.tx), bytes(self.rx)))
                 self.tx.clear()
                 self.rx.clear()
+                self.reply = 0xFF
                 self.dut.i_spi_miso.value = 1
 
     def _next_byte(self) -> int:
@@ -276,7 +299,6 @@ class SpiNor:
         dut = self.dut
         tx = rx = 0
         previous = 0
-        reply = 255
         while True:
             await RisingEdge(dut.o_spi_sck)
             now = int(get_sim_time(unit="ps"))
@@ -295,19 +317,19 @@ class SpiNor:
                     self.tx.append(tx)
                     self.rx.append(rx)
                 self.received.append(rx)
-                reply = self._next_byte()
+                self.reply = self._next_byte()
                 self.bits = tx = rx = 0
-            dut.i_spi_miso.value = (reply >> (7 - self.bits)) & 1
+            dut.i_spi_miso.value = (self.reply >> (7 - self.bits)) & 1
 
     def check_start(self, cpu_hz: int) -> None:
         """Check all startup framing, pin data and the measured intra-byte SCK."""
         assert self.high == b"\xff\xff"
         assert [tx for tx, _ in self.frames[:3]] == [b"\xff", b"\x9f\0\0\0", b"\xb7"]
-        assert self.frames[1][1][1:] == JEDEC and self.four_byte
+        assert self.frames[1][1] == b"\xff" + JEDEC and self.four_byte
         assert self.frames[3][0] == bytes.fromhex("13 04 00 00 00") + bytes(32)
-        assert self.frames[3][1][5:] == self.image.flash[:32]
+        assert self.frames[3][1] == b"\xff" * 5 + self.image.flash[:32]
         assert self.tx == bytes.fromhex("13 04 00 00 20") + bytes(4)
-        assert self.rx[5:] == self.image.payloads[0][:4]
+        assert self.rx == b"\xff" * 5 + self.image.payloads[0][:4]
         assert self.periods == {12 * self.period_ps}, self.periods
         (period,) = self.periods
         assert 10**12 <= self.image.max_hz * period
