@@ -2726,6 +2726,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Program-buffer BRAM and cached patches, delayed mirror and fence completion"
         ),
     ),
+    "debug_fence_async": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_fence",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        description=(
+            "Program-buffer BRAM and sibling-word mirror checks under an asynchronous CPU clock"
+        ),
+        include_in_pytest=False,
+        extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
+    ),
     "debug_progbuf_btb_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_progbuf_btb",
         hdl_toplevel_module="frost",

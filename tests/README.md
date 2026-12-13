@@ -622,8 +622,11 @@ load from the program buffer, in Debug Mode, reports an exception.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror through programming-port backpressure and checks fence
-completion ordering. With asynchronous clocks, it checks the store response
-held before fence entry.
+completion ordering. It also phases sibling partial stores to both halves of one
+BRAM code dword around `MirrorRead` in both orders across empty and queued slice
+writer FIFOs, marking colliding dual-clock RAM reads arbitrary. `debug_fence_async`
+runs the suite with an asynchronous CPU clock (`FROST_CPU_PERIOD_PS=7000`) to
+verify mirror response serialization before `FENCE.I` and sibling store ordering.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
