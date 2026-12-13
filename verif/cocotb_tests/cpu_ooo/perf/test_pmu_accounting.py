@@ -48,10 +48,6 @@ class A1SelectorOverflowError(Exception):
     """The inhibited selector's last pulse overflowed HPM3."""
 
 
-class A2MaintenanceStallError(Exception):
-    """Event 125 counted the clean's retry as a demand stall."""
-
-
 class A3ResetAccessError(Exception):
     """Event 114 retained one access across a two-edge reset."""
 
@@ -161,7 +157,7 @@ async def maintenance_writeback(dut: Any, operation: str) -> None:
     assert count == 1
 
 
-@cocotb.test(expect_error=A2MaintenanceStallError)
+@cocotb.test()
 async def maintenance_retry(dut: Any) -> None:
     """Exclude a clean retrying for a writeback slot from demand stalls."""
     s = System(dut, coherence=True)
@@ -208,8 +204,6 @@ async def maintenance_retry(dut: Any) -> None:
     dut._log.info(
         "clean retries=%s pulses=%s L2_SLOT_FULL_STALL=%d", retries, pulses, count
     )
-    if count == len(retries) and pulses == [cycle + 1 for cycle in retries]:
-        raise A2MaintenanceStallError("One registered stall per clean retry")
     assert count == 0 and not pulses
 
 

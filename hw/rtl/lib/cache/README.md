@@ -850,7 +850,9 @@ owner blocks the requested line or keeps an otherwise eligible fill from
 replacing its victim. A PutM holding the victim can therefore count both
 a conflict and a slot-full stall on the same demand retry. A hit that can
 proceed beside a PutM to the other sector counts neither. A blocked
-prefetch counts a conflict and never a slot-full stall. A DMA write miss
+prefetch counts a conflict and never a slot-full stall. A maintenance
+retry, including a clean waiting for a writeback slot, also leaves the
+demand slot-full stall count unchanged. A DMA write miss
 contributes a write-fill event. Probe data merges add no demand. Events
 are registered at their source and use the cache-counter ABI.
 

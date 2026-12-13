@@ -403,7 +403,7 @@ also cross any configured link stages before reaching the CPU counters.
 | 122 | 16 | `L1D_HIT_UNDER_MISS` | event | An L1D hit resolved while at least one L1D miss was outstanding. Each merged load answered by that lookup counts separately. |
 | 123 | 17 | `L2_HIT_UNDER_MISS` | event | Always 0: the L2 coherence home does not report hits under a miss |
 | 124 | 18 | `L1D_SLOT_FULL_STALL` | cycle | At a read or head-store tag miss, the selected class's endpoint, writeback or conflict check reports contention. A head store can count because endpoint 0 is busy even if it borrows a load endpoint immediately. With multiple endpoints, ordinary loads check endpoints 1 through `MISSES-1`. Counts per lookup and excludes look-ahead stores. |
-| 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A demand lookup cannot proceed and neither allocates nor joins a fill. Blocked tag hits count, and this can overlap `L2_CONFLICT_STALL` |
+| 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A demand lookup cannot proceed and neither allocates nor joins a fill. Blocked demand hits count. Prefetches and maintenance retries are excluded. This event can overlap `L2_CONFLICT_STALL`. |
 | 126 | 20 | `L1D_CONFLICT_STALL` | cycle | The L1D is idle with no probe, grant or atomic write to serve, and its pending store waits because the store's sector is still in a writeback slot |
 | 127 | 21 | `L2_CONFLICT_STALL` | cycle | Work in progress blocks the requested line or prevents an otherwise eligible fill from taking its selected victim. A lookup counts at most once. |
 | 128 | 22 | `L1D_MISS_OVERLAP_CYCLES` | cycle | Two or more L1D misses were outstanding |
