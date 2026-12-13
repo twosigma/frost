@@ -663,13 +663,13 @@ final scan.
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
-| `nic_pause_gmii`, `nic_pause_10g` | Pause reception through blocked RX and MAC overflow, timer duration, generation, refresh, release, and publication of the interval with its completed-frame event |
+| `nic_pause_gmii`, `nic_pause_10g` | PAUSE reception through blocked RX and MAC overflow, publication of the interval, station updates, timer duration, wire start deadlines, refresh spacing under load and release |
 | `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters |
-| `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery |
+| `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
 | `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model: every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, and TX abort signalling |
-| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
+| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, PAUSE counting and DMA across station updates, reordering AXI4 responses and DMA errors |
 | `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0` |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |
