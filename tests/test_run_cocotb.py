@@ -7866,6 +7866,17 @@ TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
     ),
 )
 
+TEST_REGISTRY["presenter_mixed_page_word1"] = replace(
+    TEST_REGISTRY["rvfi_memory"],
+    python_test_module="cocotb_tests.test_presenter_mixed_page_word1",
+    app_name="presenter_mixed_page_word1",
+    description=(
+        "BRAM-to-DDR split fetch word-1 readiness and alias check on the RVFI memory fixture"
+    ),
+    include_in_pytest=False,
+    rerun_after_reset=False,
+)
+
 # Independent CPU clocks use each program's checks and peripheral settings.
 for _program, _period in (
     ("hello_world", 3000),
