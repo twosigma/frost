@@ -705,7 +705,20 @@ def run_startup_sweep(
 
 def main() -> int:
     """Use a registry entry's environment with an already compiled model."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "The shared job limit uses up to four active workers from "
+            "FROST_PARALLEL_WORKERS (default 1). With no timeout override or explicit "
+            "seed count, the limit is 300 seconds per worker. "
+            "When FROST_STARTUP_TIMEOUT_SEC, --count, or FROST_STARTUP_SEEDS is set, "
+            "the runner multiplies the serial limit by 1.00, 1.35, 1.75, or 2.10 "
+            "for one through four workers and rounds up to a whole second. "
+            "The serial limit is FROST_STARTUP_TIMEOUT_SEC when set, or 1800 seconds "
+            "when only the seed count is set. "
+            "FROST_STARTUP_TIMEOUT_SEC=300 gives 630 seconds with four workers."
+        ),
+    )
     parser.add_argument("--test", help="registry entry used for the build")
     parser.add_argument(
         "--plan", nargs="+", help="registry entries sharing the job budget"
@@ -723,7 +736,13 @@ def main() -> int:
         default=None,
         help="number of derived seeds (201 for a full sweep)",
     )
-    parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="number of seeded starts to run in parallel within this sweep",
+    )
     parser.add_argument(
         "--seed", type=int, action="append", help="explicit Verilator seed; repeatable"
     )
