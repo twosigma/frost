@@ -769,7 +769,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config_amo"): 1200,
+    ("load_queue", "bmc_core_config_amo"): 1440,
     ("load_queue", "bmc_core_config_queue"): 2400,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,

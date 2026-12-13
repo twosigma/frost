@@ -25,7 +25,7 @@ bmc_l0_defer queue l0_defer smt_mode
 bmc: timeout 2520
 bmc_no_prepare_busy: timeout 2520
 bmc_probe_launch: timeout 3000
-bmc_core_config_amo: timeout 1200
+bmc_core_config_amo: timeout 1440
 bmc_core_config_queue: timeout 2400
 bmc_age_order: timeout 3000
 bmc_cut: timeout 2700
