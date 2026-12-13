@@ -29,6 +29,7 @@ from typing import Any
 import cocotb
 
 from cocotb_tests.cache.test_coherence_cbo_zero import BLOCK, ZeroCluster, line_pattern
+from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
 MASK64 = (1 << 64) - 1
@@ -1048,4 +1049,265 @@ async def cbo_flush_two_reads_across_cut(dut: Any) -> None:
     if attached_across_cut:
         raise FlushOrderError(
             "ID 1 joined pre-flush GetS(X) endpoint after cut release"
+        )
+
+
+class ZeroCArbCluster(FullCluster):
+    """Trace L1D C0 stalls, W/WA transfers, and requests through real home and C arbitration."""
+
+    def __init__(self, dut: Any) -> None:
+        """Initialize per-channel cycle logs."""
+        super().__init__(dut)
+        self.c0_valid_cycles: list[int] = []
+        self.c0_stall_cycles: list[int] = []
+        self.c0_fire_cycles: list[int] = []
+        self.puts: list[tuple[int, int]] = []
+        self.was: list[tuple[int, int]] = []
+        self.grants: list[tuple[int, int, int, int, int]] = []
+        self.read_results: list[tuple[int, int, int, int]] = []
+        self.line_resps: list[int] = []
+        self.cmo_dones: list[int] = []
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample L1D C0, W, WA, G, read, line-client, and CMO events."""
+        for _ in range(count):
+            if not self.get("i_rst"):
+                hart = self.dut.hart
+                c_valid = int(hart.o_c_valid.value)
+                c_ready = int(hart.i_c_ready.value)
+                if c_valid & 1:
+                    self.c0_valid_cycles.append(self.cycle)
+                    if c_ready & 1:
+                        self.c0_fire_cycles.append(self.cycle)
+                    else:
+                        self.c0_stall_cycles.append(self.cycle)
+                if int(hart.o_w_valid.value) and int(hart.i_w_ready.value):
+                    put = unpack(int(hart.o_w.value), (1, 1, 1, self.p, 256, 1))
+                    self.puts.append((self.cycle, put[3]))
+                if int(hart.i_wa_valid.value) and int(hart.o_wa_ready.value):
+                    ack = unpack(int(hart.i_wa.value), (1, 1, 1, self.p, 1, 6, 1))
+                    self.was.append((self.cycle, ack[3]))
+                if self.get("g_valid") and self.get("g_ready"):
+                    g = unpack(self.get("grant"), (3, 9, 6, self.p, 256, 1))
+                    self.grants.append((self.cycle, g[0], g[1], g[2], g[3]))
+                if self.get("o_read_valid") and self.get("i_read_ready"):
+                    self.read_results.append(
+                        (
+                            self.cycle,
+                            self.get("o_read_id"),
+                            self.get("o_read_data"),
+                            self.get("o_read_error"),
+                        )
+                    )
+                if self.get("o_line_resp_valid"):
+                    self.line_resps.append(self.cycle)
+                if self.get("o_cmo_done"):
+                    self.cmo_dones.append(self.cycle)
+            await super().tick()
+
+
+@cocotb.test(skip=not _PRESSURE_L1D)
+async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
+    """Replay Case 6 with real home and C arbitration on coherence_full_line_pressure."""
+    x = 0x80000000
+    upper = x + 32
+    evictor = x + 160  # Same set 1 as x+32 in 128B 1-way L1D, distinct home line.
+    load2_addr = 0x80001040
+    cmo_addr = 0x80001140
+    line_addr = 0x80001240
+    agent_addr = 0x80001340
+
+    for contend_c in (False, True):
+        b = ZeroCArbCluster(dut)
+        await b.reset()
+        await b.set(i_read_ready=1)
+        for addr in (x, x + 128, load2_addr, cmo_addr, line_addr, agent_addr):
+            b.preload(addr, 0x10 + ((addr >> 5) & 0xFF))
+
+        # Wait until cbo.zero(X) is accepted, then issue evictor load X+160 on ep1.
+        await b.wait("o_store_ready")
+        await b.tick()
+        await b.set(
+            i_address=x,
+            i_write_data=0,
+            i_write_mask=255,
+            i_write_atomic=0,
+            i_write_sc=0,
+            i_write_zero=1,
+            i_write_tag=5,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_zero=0)
+
+        for _ in range(256):
+            if any(op == 10 and addr == x for _, _, op, addr, _ in b.requests):
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"No GetMZero(X) emitted: {b.requests}")
+
+        # Issue same-set evictor load X+160 on slot 0 (maps to ep1) immediately.
+        await b.set(
+            i_read_valid=1,
+            i_read_id=0,
+            i_read_kind=0,
+            i_read_size=3,
+            i_address=evictor,
+        )
+        await b.tick()
+        await b.set(i_read_valid=0)
+
+        agent_q = pack((2, 2), (2, 3), (4, 13), (1, 0))
+        agent_req = pack(
+            (4, 7),
+            (9, agent_q),
+            (b.p, agent_addr),
+            (5, 0),
+            (3, 5),
+            (32, 0),
+            (1, 0),
+            (1, 0),
+            (1, 0),
+            (256, 0),
+        )
+        send_load2 = contend_c
+        send_cmo = contend_c
+        send_line = contend_c
+        send_agent = contend_c
+        agent_c_done = not contend_c
+        agent_u_done = not contend_c
+        upper_issued = False
+
+        if send_load2:
+            for _ in range(32):
+                if (
+                    b.cycle
+                    >= next(c for c, _, op, a, _ in b.requests if op == 10 and a == x)
+                    + 16
+                ):
+                    break
+                await b.tick()
+            await b.set(
+                i_read_valid=1,
+                i_read_id=1,
+                i_read_kind=0,
+                i_read_size=3,
+                i_address=load2_addr,
+            )
+            await b.tick()
+            await b.set(i_read_valid=0)
+
+        pending_agent_c = 0
+        for _ in range(512):
+            if send_cmo:
+                await b.set(i_cmo_valid=1, i_cmo_kind=0, i_cmo_addr=cmo_addr)
+            if send_line:
+                await b.set(
+                    i_line_req_valid=1,
+                    i_line_req_write=0,
+                    i_line_req_addr=line_addr,
+                    i_line_req_id=0,
+                )
+            if send_agent:
+                await b.set(i_agent_valid=1, i_agent_d=agent_req)
+            if contend_c:
+                await b.set(i_agent_g_ready=1, i_agent_u_ready=1)
+
+            cmo_ack = send_cmo and bool(b.get("o_cmo_ready"))
+            line_ack = send_line and bool(b.get("o_line_req_ready"))
+            agent_ack = send_agent and bool(b.get("o_agent_ready"))
+            agent_g_ack = contend_c and bool(b.get("o_agent_g_valid"))
+            agent_c_ack = bool(b.get("i_agent_c_valid")) and bool(
+                b.get("o_agent_c_ready")
+            )
+            agent_u_ack = contend_c and bool(b.get("o_agent_u_valid"))
+            if agent_g_ack:
+                g_fields = unpack(b.get("o_agent_g"), (3, 9, 6, b.p, 256, 1))
+                pending_agent_c = pack(
+                    (9, g_fields[1]),
+                    (6, g_fields[2]),
+                    (b.p, agent_addr),
+                    (2, 0),
+                    (1, 0),
+                )
+
+            # Issue load to X+32 as soon as PutM(X+32) is emitted.
+            if not upper_issued and any(addr == upper for _, addr in b.puts):
+                await b.set(
+                    i_read_valid=1,
+                    i_read_id=2,
+                    i_read_kind=0,
+                    i_read_size=3,
+                    i_address=upper,
+                )
+                upper_read_ack = True
+            else:
+                upper_read_ack = False
+
+            await b.tick()
+
+            if cmo_ack:
+                send_cmo = False
+                await b.set(i_cmo_valid=0)
+            if line_ack:
+                send_line = False
+                await b.set(i_line_req_valid=0)
+            if agent_ack:
+                send_agent = False
+                await b.set(i_agent_valid=0)
+            if agent_g_ack:
+                await b.set(i_agent_c_valid=1, i_agent_c=pending_agent_c)
+            if agent_c_ack:
+                await b.set(i_agent_c_valid=0)
+                agent_c_done = True
+            if agent_u_ack:
+                agent_u_done = True
+            if upper_read_ack:
+                await b.set(i_read_valid=0)
+                upper_issued = True
+
+            if (
+                upper_issued
+                and agent_c_done
+                and agent_u_done
+                and any(slot == 2 for _, slot, _, _ in b.read_results)
+                and not int(dut.hart.live.value)
+                and not int(dut.hart.rd_valid_q.value)
+                and not int(dut.home.completions.live.value)
+                and not int(dut.hart.wb_valid.value)
+            ):
+                break
+        else:
+            raise AssertionError(
+                f"contend_c={contend_c}: did not finish: reqs={b.requests} "
+                f"puts={b.puts} was={b.was} c0_fire={b.c0_fire_cycles} "
+                f"res={b.read_results}"
+            )
+
+        await b.set(i_agent_u_ready=0, i_agent_c_valid=0, i_agent_g_ready=0)
+        await b.tick(16)
+
+        getmzero_d = next(c for c, _, op, a, _ in b.requests if op == 10 and a == x)
+        putm_x32 = next(c for c, a in b.puts if a == upper)
+        wa_x32 = next(c for c, a in b.was if a == upper)
+        upper_ds = [c for c, _, op, a, _ in b.requests if a == upper]
+        r_upper = next(d for _, slot, d, e in b.read_results if slot == 2 and e == 0)
+        assert r_upper == 0, f"expected 0 for X+32, got {r_upper:#x}"
+        assert len(b.c0_fire_cycles) == 1
+        c0_fire = b.c0_fire_cycles[0]
+        assert not upper_ds or c0_fire < upper_ds[0], (
+            f"X+32 D={upper_ds} preceded C0 fire={c0_fire}"
+        )
+        dut._log.info(
+            "ZERO_UPPER_REPLAY contend_c=%d getmzero_d=%d c0_valid=%d..%d "
+            "c0_stalls=%d c0_fire=%d putm_x32=%d wa_x32=%d upper_d=%s",
+            int(contend_c),
+            getmzero_d,
+            b.c0_valid_cycles[0],
+            b.c0_valid_cycles[-1],
+            len(b.c0_stall_cycles),
+            c0_fire,
+            putm_x32,
+            wa_x32,
+            upper_ds,
         )

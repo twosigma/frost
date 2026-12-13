@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any
 
 import cocotb
+from cocotb.regression import SimFailure
 import pytest
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
@@ -4958,3 +4959,226 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
 
     if late_drain_capture is not None:
         raise ReadOrderError(late_drain_capture)
+
+
+def _is_two_set_zero_geom(dut: Any) -> bool:
+    """Return True only when built as the 64B 1-way 8-endpoint 64B-home bench."""
+    try:
+        return (
+            len(dut.o_d_valid) == 8
+            and int(dut.CACHE_BYTES.value) == 64
+            and int(dut.WAYS.value) == 1
+            and int(dut.HOME_LINE_BYTES.value) == 64
+        )
+    except AttributeError:
+        return False
+
+
+# Holding C0 lets a same-set fill evict X+32 via PutM+WA before C0 transfers, clearing upper-sector exclusion.
+@cocotb.test(expect_error=(ReadOrderError, SimFailure))
+async def upper_sector_load_before_zero_done(dut: Any) -> None:
+    """Check whether GetS(X+32) is accepted after twin eviction while GetMZero(X) C0 is stalled."""
+    if not _is_two_set_zero_geom(dut):
+        pytest.skip("requires CACHE_BYTES=64 WAYS=1 MISSES=8 HOME_LINE_BYTES=64")
+
+    x_addr = 0x80000000
+    upper_addr = x_addr + 32
+    evictor_addr = x_addr + 96
+    early_upper_d: str | None = None
+
+    for hold_c0 in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        c_ready_mask = ((1 << b.endpoints) - 1) & (~1 if hold_c0 else ~0)
+        await b.set(
+            i_read_ready=1,
+            i_d_ready=(1 << b.endpoints) - 1,
+            i_w_ready=0,
+            i_c_ready=c_ready_mask,
+            i_atomic_protected=1,
+        )
+        for addr in (x_addr, upper_addr, evictor_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # Issue cbo.zero(X) after o_store_ready is asserted for one cycle.
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(x_addr, 0, 0xFFFFFFFF)
+        b.write(upper_addr, 0, 0xFFFFFFFF)
+        await b.set(
+            i_address=x_addr,
+            i_write_mask=255,
+            i_write_zero=1,
+            i_write_data=0,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_zero=0)
+
+        await b.requests_at_least(1)
+        ep0, req0 = b.requests[0]
+        assert ep0 == 0 and req0[0] == 10 and req0[2] == x_addr, b.requests
+        getmzero_d_cycle = b.cycles
+        b.write(x_addr, 0, 0xFFFFFFFF, home=True)
+        b.write(upper_addr, 0, 0xFFFFFFFF, home=True)
+        await b.send_grant(0, opcode=6)  # GrantMZero
+
+        c0_transfer_cycle: int | None = None
+        for _ in range(256):
+            c0_fire = bool(b.get("o_c_valid") & c_ready_mask & 1)
+            if c0_fire and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+            ready_now = (
+                b.get("done_q")
+                and not b.get("twin_fill_q")
+                and not b.get("store_twin_pending")
+                and not b.get("store_count")
+            )
+            if hold_c0 and ready_now and (b.get("o_c_valid") & 1):
+                break
+            await b.tick()
+            if not hold_c0 and c0_transfer_cycle is not None:
+                break
+        else:
+            raise AssertionError("GetMZero did not install twin and reach Done")
+
+        if not hold_c0:
+            # Release ep0 via U in the control run before evicting the twin.
+            await b.set(
+                i_u_valid=1,
+                i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
+            )
+            await b.wait("o_u_ready")
+            await b.tick()
+            await b.set(i_u_valid=0)
+
+        # Fill set 1 with evictor_addr (X+96) to evict the Modified zero twin X+32.
+        await b.issue(0, evictor_addr)
+        putms: list[tuple[int, int]] = []
+        handled: set[int] = {0}
+        evictor_granted = False
+        upper_issued = False
+        upper_req_idx: int | None = None
+        upper_d_cycle: int | None = None
+        c0_released = not hold_c0
+
+        for _ in range(512):
+            cur_mask = ((1 << b.endpoints) - 1) & (
+                ~1 if (hold_c0 and not c0_released) else ~0
+            )
+            await b.set(i_c_ready=cur_mask)
+            if (b.get("o_c_valid") & cur_mask & 1) and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                putms.append((put[3], put[4]))
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+                continue
+
+            # Check for newly accepted requests on endpoints > 0.
+            for idx in range(len(b.requests)):
+                if idx in handled:
+                    continue
+                ep, req = b.requests[idx]
+                if not evictor_granted and req[2] == evictor_addr:
+                    assert ep > 0 and req[0] == 0
+                    await b.send_grant(idx)
+                    await b.complete(idx)
+                    await b.set(i_c_ready=cur_mask)
+                    handled.add(idx)
+                    evictor_granted = True
+                elif upper_issued and req[2] == upper_addr and upper_req_idx is None:
+                    upper_req_idx = idx
+                    upper_d_cycle = b.cycles
+
+            if (
+                evictor_granted
+                and not upper_issued
+                and not b.get("o_w_valid")
+                and not b.get("wb_valid")
+                and any(addr == upper_addr for addr, _ in putms)
+                and any(slot == 0 for slot, _, _ in b.responses)
+            ):
+                assert len(putms) == 1 and putms[0] == (upper_addr, 0)
+                if hold_c0:
+                    assert c0_transfer_cycle is None and (b.get("o_c_valid") & 1)
+                await b.issue(1, upper_addr)
+                upper_issued = True
+                continue
+
+            if upper_issued and upper_req_idx is not None:
+                if hold_c0 and not c0_released:
+                    # Now release C0 + U0 after observing GetS(X+32) while C0 was stalled.
+                    c0_released = True
+                    await b.set(i_c_ready=(1 << b.endpoints) - 1)
+                    for _ in range(32):
+                        if (b.get("o_c_valid") & 1) and c0_transfer_cycle is None:
+                            c0_transfer_cycle = b.cycles
+                            await b.tick()
+                            break
+                        await b.tick()
+                    await b.set(
+                        i_u_valid=1,
+                        i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
+                    )
+                    await b.wait("o_u_ready")
+                    await b.tick()
+                    await b.set(i_u_valid=0)
+                await b.send_grant(upper_req_idx)
+                await b.complete(upper_req_idx)
+                handled.add(upper_req_idx)
+                break
+
+            req_accept = b.get("ep_request_valid") & b.get("ep_request_ready")
+            if upper_issued and hold_c0 and not c0_released and req_accept:
+                dut._log.info(
+                    "ZERO_UPPER_LOAD hold_c0=1 getmzero_d=%d c0=held putm=%s "
+                    "accept_ep_mask=%#x lookup_addr=%#x f_zero_open=%#x at_cycle=%d",
+                    getmzero_d_cycle,
+                    [(hex(a), d) for a, d in putms],
+                    req_accept,
+                    b.get("lookup_addr_q"),
+                    b.get("f_zero_open_q"),
+                    b.cycles,
+                )
+
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"hold_c0={hold_c0}: did not observe evict/upper sequence: "
+                f"reqs={b.requests} putms={putms} wb={b.get('wb_valid')}"
+            )
+
+        await b.set(i_wa_valid=0, i_c_ready=(1 << b.endpoints) - 1)
+        await b.checked()
+        await b.quiet()
+        assert b.responses[-1] == (1, 0, 0)
+        assert c0_transfer_cycle is not None and upper_d_cycle is not None
+        dut._log.info(
+            "ZERO_UPPER_LOAD hold_c0=%d getmzero_d=%d c0=%d putm=%s upper_d=%d upper_ep=%d",
+            int(hold_c0),
+            getmzero_d_cycle,
+            c0_transfer_cycle,
+            [(hex(a), d) for a, d in putms],
+            upper_d_cycle,
+            b.requests[upper_req_idx][0] if upper_req_idx is not None else -1,
+        )
+        if not hold_c0:
+            assert c0_transfer_cycle < upper_d_cycle
+        elif upper_d_cycle < c0_transfer_cycle:
+            early_upper_d = (
+                f"GetS(X+32) accepted on ep {b.requests[upper_req_idx][0]} at cycle "
+                f"{upper_d_cycle} while GetMZero(X) C0 waited until cycle {c0_transfer_cycle}"
+            )
+
+    if early_upper_d is not None:
+        raise ReadOrderError(early_upper_d)
