@@ -627,28 +627,31 @@ set_max_delay -datapath_only 80.0 -from [get_cells u_eth1g/u_mdio/mdc_q_reg] -to
 set_max_delay -datapath_only 80.0 -from [get_cells {u_eth1g/u_mdio/mdio_o_q_reg u_eth1g/u_mdio/mdio_t_q_reg}] -to [get_ports io_phy_mdio]
 set_max_delay -datapath_only 80.0 -from [get_ports io_phy_mdio] -to [get_pins u_eth1g/u_mdio/mdio_i_s1_q_reg/D]
 
-# Runtime mode-0 SPI through STARTUPE3 (XAPP1280). Firmware uses D >= 6
-# at <=200 MHz. MISO must arrive D-2 cycles after the falling SCK launch
-# because the shifter consumes the old second stage. Worst case at 0.85 V
-# (DS923 -2, MT25QU01G STR, <=30 pF), assuming <=1 ns per board trace:
-#   1 fabric + 6.5 USRCCLKO + 2 board + 6 tCLQV + 3.1 DI + 1 fabric
-#   = 19.6 ns < 4 x 4.999 ns. The register-to-register stage stays timed.
-# CS and MOSI have a half cycle (>=29.99 ns) on each side of SCK rising.
+# Runtime mode-0 SPI through STARTUPE3 (XAPP1280). Keep SCK with its
+# synchronous feedback logic in SLR2. SCK and MISO each cross to or from
+# the fixed configuration site in SLR1. The shifter consumes the old
+# second stage, so MISO must reach stage 0 within D-2 CPU cycles of the
+# falling SCK launch. The ROM, FSBL and U-Boot enforce D >= 8 at 200 MHz
+# and D >= 7 at 162.5 MHz. At 0.85 V (DS923 -2, MT25QU01G STR, <=30 pF)
+# with <=1 ns per board trace, the round trip in ns is
+#   5.5 fabric + 6.5 USRCCLKO + 2 board + 6 tCLQV + 3.1 DI + 5.5 fabric
+#   = 28.6 < 6 x 4.999 (scalar) and 5 x 6.153 (vector).
+# CS and MOSI have a half cycle (>=39.99 ns) on each side of SCK rising.
 # 8 fabric + 7.7 max DO/FCSBO + 1 board + 3.375 setup fits. Even with
-# zero data delay, 1 + 6.5 + 1 ns clock delay leaves >21 ns hold.
+# zero data delay, 5.5 + 6.5 + 1 ns clock delay leaves >26 ns hold.
 # These pins deliberately end/start timing at the fabric boundary
 # (Vivado 18-514/515). STARTUPE3 has no internal STA arcs for these paths.
-set_max_delay -datapath_only 1.0 -from $core_clk -to [get_pins u_startup/USRCCLKO]
-set_max_delay -datapath_only 1.0 -from [get_pins {u_startup/DI[1]}] \
+set_max_delay -datapath_only 5.5 -from $core_clk -to [get_pins u_startup/USRCCLKO]
+set_max_delay -datapath_only 5.5 -from [get_pins {u_startup/DI[1]}] \
     -to [get_pins -hierarchical -filter {NAME =~ "*gen_boot_spi.spi_miso_sync_q_reg[0]/D"}]
 set_max_delay -datapath_only 8.0 -from $core_clk -to [get_pins {u_startup/DO[0] u_startup/FCSBO}]
 
 # -----------------------------------------------------------------------------
 # 9. Floorplanning
 # -----------------------------------------------------------------------------
-# Movable logic in the subsystem, DDR controller and initializer uses SLR2.
-# Clock-generator placement follows the dedicated clock-routing rules.
-create_pblock pblock_slr2
+# Keep the subsystem, DDR controller and initializer in SLR2 by default.
+# Opt and place restore existing regions from the prior checkpoint.
+expr {[get_pblocks -quiet pblock_slr2] eq "" ? [create_pblock pblock_slr2] : ""}
 resize_pblock pblock_slr2 -add {SLR2}
 add_cells_to_pblock [get_pblocks pblock_slr2] [get_cells -quiet {u_frost_subsystem gen_real_ddr.ddr_subsystem gen_real_ddr.u_ddr_init}]
 # Configuration primitives use their fixed device sites.

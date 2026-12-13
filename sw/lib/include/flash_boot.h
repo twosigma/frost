@@ -26,6 +26,14 @@
 #define IMAGE_VERSION 1u
 #define FLASH_STAGE_CAPACITY (0x100000u - 32u)
 
+/* Allow 29 ns for the 28.6 ns round trip in vcu118.xdc, then two CPU
+ * cycles for the MISO synchronizer. D counts CPU cycles per half SCK. */
+static inline uint32_t flash_spi_min_div(uint32_t clock_hz)
+{
+    uint32_t div = 2 + (29ULL * clock_hz + 999999999ULL) / 1000000000ULL;
+    return div < 6 ? 6 : div;
+}
+
 /*
  * The boot partition (FSBL, OpenSBI, device tree, U-Boot; four 1 MiB slots) starts above the
  * FPGA configuration image: 64 MiB of the 128 MiB configuration flash holds the bitstream.

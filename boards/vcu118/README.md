@@ -82,8 +82,10 @@ Zvl256b, and omit `svpbmt`.
 
 The PCS/PMA IP supplies the SGMII reference clock constraint. The reset
 button and UART receive input are asynchronous inputs; the UART receiver
-uses a two-register synchronizer. MDC and MDIO form a write-only PHY
-bootstrap interface, with MDIO data updated while MDC is low.
+uses a two-register synchronizer. MDC clocks the bidirectional MDIO
+interface. The sequencer drives MDIO during the startup writes and releases
+it during read turnaround. After startup it polls the PHY's receive-error
+counter and clears it after each acknowledged read.
 
 ## Memory and reset
 
@@ -220,6 +222,13 @@ The boot stages reject invalid bounds and
 checksums. The ROM loads the FSBL at reset; the FSBL enters OpenSBI, which
 starts U-Boot in supervisor mode. No JTAG software load is needed for this
 path. The FSBL is a flash stage, not a standalone JTAG application.
+
+Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
+STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
+28.6 ns for that round trip and two CPU cycles for synchronization, the
+boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about
+11.61 MHz at 162.5 MHz (divider 7). A divider counts CPU cycles per
+half SCK period.
 
 | Stage | Flash offset | Load address | Maximum payload |
 |---|---|---|---|

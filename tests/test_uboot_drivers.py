@@ -68,7 +68,8 @@ struct driver { const char *name; int id; const struct udevice_id *of_match;
 static inline void *dev_get_priv(struct udevice *d) {return d->priv;}
 static inline void *dev_get_plat(struct udevice *d) {return d->plat;}
 static inline uintptr_t dev_read_addr(struct udevice *d) {return d->addr;}
-static inline u32 dev_read_u32_default(struct udevice *d,const char *n,u32 v) {return 200000000;}
+static u32 clock_hz=200000000;
+static inline u32 dev_read_u32_default(struct udevice *d,const char *n,u32 v) {return clock_hz;}
 static unsigned allocations, frees, fail_allocation;
 static void *test_memalign(size_t alignment,size_t size) {
  return ++allocations == fail_allocation ? NULL : aligned_alloc(alignment,size);
@@ -156,22 +157,35 @@ int main(void) {
 
 
 def test_spi_select_speed_mode_and_timeout(tmp_path: Path) -> None:
-    """CS follows transaction flags, rates are bounded, and failures deselect flash."""
+    """Match the ROM and FSBL dividers and check bus selection and timeout handling."""
     compile_and_run(
         tmp_path,
         "frost_spi.c",
+        f'#include "{ROOT / "sw/lib/include/flash_boot.h"}"\n'
         r"""
 int main(void) {
- u32 regs[8]={0}; struct frost_spi_priv priv={.regs=regs,.clk_div=6,.clock_hz=200000000};
- struct udevice bus={.priv=&priv}; struct udevice dev={.parent=&bus}; u8 tx=0x9f;
+ const u32 hz[]={100000000,162500000,200000000,240000000,250000000,280000000};
+ const u32 min_div[]={6,7,8,9,10,11};
+ for (unsigned i=0; i<sizeof(hz)/sizeof(hz[0]); ++i) {
+  assert(flash_spi_min_div(hz[i])==min_div[i]);
+  assert(frost_spi_min_div(hz[i])==min_div[i]);
+ }
+ u32 regs[8]={0}; struct frost_spi_priv priv={0}; struct frost_spi_plat plat={.regs=regs};
+ struct udevice bus={.priv=&priv,.plat=&plat}; struct udevice dev={.parent=&bus}; u8 tx=0x9f;
+ assert(frost_spi_probe(&bus)==0 && priv.clk_div==8 && regs[0]==0x801);
  assert(frost_spi_claim_bus(&dev)==0 && (regs[0]&1));
  assert(frost_spi_set_mode(&bus,0)==0);
  assert(frost_spi_set_mode(&bus,1)==-EINVAL);
  assert(frost_spi_set_speed(&bus,0)==-EINVAL);
  assert(frost_spi_set_speed(&bus,1000)==-EINVAL);
  assert(frost_spi_set_speed(&bus,10000000)==0 && priv.clk_div==10);
- assert(frost_spi_set_speed(&bus,20000000)==0 && priv.clk_div==6);
+ assert(frost_spi_set_speed(&bus,20000000)==0 && priv.clk_div==8 && regs[0]==0x801);
+ clock_hz=162500000;
+ assert(frost_spi_probe(&bus)==0 && priv.clk_div==7 && regs[0]==0x701);
+ assert(frost_spi_set_speed(&bus,10000000)==0 && priv.clk_div==9);
+ assert(frost_spi_set_speed(&bus,20000000)==0 && priv.clk_div==7 && regs[0]==0x701);
  assert(frost_spi_xfer(&dev,8,&tx,NULL,SPI_XFER_BEGIN)==0 && !(regs[0]&1));
+ assert(regs[0]==0x700);
  assert(frost_spi_xfer(&dev,0,NULL,NULL,SPI_XFER_END)==0 && (regs[0]&1));
  regs[1]=SYS_STATUS_SPI_BUSY;
  assert(frost_spi_xfer(&dev,8,&tx,NULL,SPI_XFER_BEGIN)==-ETIMEDOUT && (regs[0]&1));
