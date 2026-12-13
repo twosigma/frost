@@ -308,7 +308,7 @@ different implementation choice:
 | Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
-| Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
+| Misaligned accesses | Sv39 checks translation and permissions before PMA. Bare mode starts with PMA. Both checks take priority over scalar misalignment, including for atomics and builds with `MISALIGNED_HW=0`. The assist handles plain loads and stores to cached DDR (`Zicclsm` in `sail_frost.json`). Permitted misaligned accesses to low BRAM and device windows trap. Atomics bypass `ma_engine`. |
 | `mtval` | The faulting instruction's bits for illegal instructions (Sstvala) |
 | `mstatus.FS` | Dirty when an FP instruction raises a flag, even one already set |
 | `mstatus.VS` | Read-only zero in the scalar fixture. The vector overlays allow all four VS states |

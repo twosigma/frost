@@ -118,9 +118,10 @@ the IMSIC window `[0x4800_0000, 0x4820_0000)`, and the configured cached
 DDR aperture. An access outside these regions, including the gaps in the
 device quadrant `[0x4000_0000, 0x8000_0000)`, raises a precise access
 fault (cause 1, 5, or 7 for a fetch, load, or store) with the faulting
-address in the trap value register. Under Sv39 the data MMU checks alignment
-before translation and page permissions before the physical address. For an
-untranslated access, the access fault takes priority over misalignment.
+address in the trap value register. Under Sv39, scalar loads, stores and
+atomics check translation and page permissions first, then physical access
+permissions, then alignment. Bare mode skips translation. Access faults take
+priority over misalignment in both modes, including with `MISALIGNED_HW=0`.
 Device windows permit loads and stores. Fetch, AMO, LR and SC to those
 windows raise causes 1, 7, 5 and 7, respectively. Addresses outside the map never alias
 onto it.
