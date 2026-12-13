@@ -24,10 +24,11 @@ from typing import Any
 
 import cocotb
 from cocotb.handle import Force, Release
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, Event, FallingEdge, RisingEdge
 
 from cocotb_tests.debug.jtag_dtm import DM_PROGBUF0, DebugModule, addi
-from cocotb_tests.debug.test_debug import (
+from cocotb_tests.debug.test_debug_progbuf import (
+    PROGBUF_END,
     PROGBUF_PC,
     _halted_debugger,
     _trace_commands,
@@ -61,8 +62,10 @@ async def _stalled_rewrite(
     module = soc.u_debug_module
     hart = dut.cpu_and_memory_subsystem.cpu.hart
     line = PROGBUF_PC + 3 * 4
+    fill_held = Event()
+    replacement_go = Event()
 
-    async def stall_prefetch() -> None:
+    async def hold_prefetch() -> None:
         while True:
             await FallingEdge(dut.i_clk)
             if (
@@ -70,25 +73,35 @@ async def _stalled_rewrite(
                 and int(soc.local_read_instruction_q.value)
                 and int(soc.mmio_load_addr.value) == line
             ):
-                assert int(soc.local_resp_data.value) & 0xFFFFFFFF == old[3]
-                assert int(soc.bus_slave.o_local_resp_ready.value)
-                soc.bus_slave.o_local_resp_ready.value = Force(0)
-                return
-
-    # A transfer-only command runs in the first line and prefetches the second.
-    stall = cocotb.start_soon(stall_prefetch())
-    assert await dm.read_gpr(SCRATCH) == 8
-    assert stall.done(), "old branch line was not prefetched"
-    assert int(soc.local_resp_valid.value)
-    soc.u_slice_writer.o_req_ready.value = Force(0)
-    await dm.dtm.write(DM_PROGBUF0 + 3, old[3])
-    assert int(soc.slice_req_valid.value) and not int(module.sync_fire.value)
+                break
+        assert int(soc.local_resp_data.value) & 0xFFFFFFFF == old[3]
+        ready = soc.bus_slave.o_local_resp_ready
+        assert int(ready.value)
+        try:
+            ready.value = Force(0)
+            fill_held.set()
+            await replacement_go.wait()
+            await RisingEdge(hart.debug_fetch_invalidate)
+            await ClockCycles(dut.i_clk, 4)
+            await FallingEdge(dut.i_clk)
+            assert int(soc.local_resp_valid.value)
+            assert int(soc.local_resp_data.value) & 0xFFFFFFFF == old[3]
+        finally:
+            ready.value = Release()
+        await RisingEdge(dut.i_clk)
+        assert int(ready.value)
 
     async def accept_on_rewrite() -> None:
-        await RisingEdge(module.dmi_write)
-        await FallingEdge(dut.i_clk)
-        assert int(module.i_dmi_req_addr.value) == DM_PROGBUF0 + 3
-        soc.u_slice_writer.o_req_ready.value = Release()
+        ready = soc.u_slice_writer.o_req_ready
+        try:
+            ready.value = Force(0)
+            # The first write queues the old word. Release on the replacement.
+            await RisingEdge(module.dmi_write)
+            await RisingEdge(module.dmi_write)
+            await FallingEdge(dut.i_clk)
+            assert int(module.i_dmi_req_addr.value) == DM_PROGBUF0 + 3
+        finally:
+            ready.value = Release()
         for word in (old[3], new[3]):
             await RisingEdge(dut.i_clk)
             assert int(module.sync_fire.value)
@@ -96,29 +109,36 @@ async def _stalled_rewrite(
             assert int(module.o_slice_data.value) == word
             assert int(module.dmi_write.value) == (word == old[3])
 
-    overlap = cocotb.start_soon(accept_on_rewrite())
-    await dm.dtm.write(DM_PROGBUF0 + 3, new[3])
-    assert overlap.done(), "rewrite missed the acceptance cycle"
-    for index in (1, 5):
-        await dm.dtm.write(DM_PROGBUF0 + index, new[index])
-
-    async def release_fill() -> None:
-        await RisingEdge(hart.debug_fetch_invalidate)
-        await ClockCycles(dut.i_clk, 4)
-        await FallingEdge(dut.i_clk)
-        assert int(soc.local_resp_valid.value)
-        assert int(soc.local_resp_data.value) & 0xFFFFFFFF == old[3]
-        soc.bus_slave.o_local_resp_ready.value = Release()
-        await RisingEdge(dut.i_clk)
-        assert int(soc.bus_slave.o_local_resp_ready.value)
-
     runs: list[list[tuple[int, int]]] = []
-    trace = cocotb.start_soon(_trace_commands(dut, runs))
-    release = cocotb.start_soon(release_fill())
-    await dm.command(dm.access_register(0, write=False, transfer=False, postexec=True))
-    trace.cancel()
-    assert release.done() and len(runs) == 1
-    pcs = [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_PC + 32]
+    # A transfer-only command runs in the first line and prefetches the second.
+    fill = cocotb.start_soon(hold_prefetch())
+    try:
+        assert await dm.read_gpr(SCRATCH) == 8
+        assert fill_held.is_set(), "old branch line was not prefetched"
+        assert int(soc.local_resp_valid.value)
+        overlap = cocotb.start_soon(accept_on_rewrite())
+        try:
+            await dm.dtm.write(DM_PROGBUF0 + 3, old[3])
+            assert int(soc.slice_req_valid.value) and not int(module.sync_fire.value)
+            await dm.dtm.write(DM_PROGBUF0 + 3, new[3])
+            assert overlap.done(), "rewrite missed the acceptance cycle"
+        finally:
+            overlap.cancel()
+        for index in (1, 5):
+            await dm.dtm.write(DM_PROGBUF0 + index, new[index])
+
+        trace = cocotb.start_soon(_trace_commands(dut, runs))
+        try:
+            replacement_go.set()
+            await dm.command(
+                dm.access_register(0, write=False, transfer=False, postexec=True)
+            )
+        finally:
+            trace.cancel()
+        assert fill.done() and len(runs) == 1
+    finally:
+        fill.cancel()
+    pcs = [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_END]
     assert pcs == [PROGBUF_PC + 4 * i for i in range(8)], pcs
     assert await dm.read_gpr(SCRATCH) == 127
     cocotb.log.info(

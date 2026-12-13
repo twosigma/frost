@@ -624,9 +624,15 @@ executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror through programming-port backpressure and checks fence
 completion ordering. With asynchronous clocks, it checks the store response
 held before fence entry.
-`debug_progbuf_btb_test` runs a program buffer whose taken branches train the
-BTB, rewrites those words as `addi`s, and checks that no old entry redirects
-them.
+`debug_progbuf` checks abstract register transfers, both autoexec data
+halves, explicit and implicit breaks, precise exceptions, and Debug Mode
+CSR access. It checks that WFI retires without a pending interrupt and
+checks interrupt masking and MPRV translation with a timer interrupt
+pending. It also checks BRAM and DDR byte lanes through resume and fences
+across stalled FIFO responses.
+`debug_progbuf_btb_test` trains the BTB with taken branches and checks that
+the `addi` instructions that replace them each retire once, even with a
+delayed instruction fill and a slice write overlapping the rewrite.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
@@ -3746,7 +3752,7 @@ initramfs validation logic with fixtures.
 | Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check and QEMU boots with 256 MiB and 3 GiB to check Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 39 jobs into a report |
+| Coverage | One job merges coverage from 40 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -3819,7 +3825,8 @@ The coverage selection comes from a report covering 34 simulating jobs that
 retained 99.9% of the line, branch and cover points, with no cover point lost.
 The crypto interrupt sweep now has a separate covered shard, retaining those
 programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
-(I B C / bram); the Real Programs jobs Debug and UART, Debug and UART (OpenOCD and GDB), both OpenSBI smoke
+(I B C / bram); the Real Programs jobs Debug and UART, Debug and UART (OpenOCD and GDB),
+Debug program buffer, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
 fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, and the remaining
@@ -3933,7 +3940,11 @@ both OpenSBI smoke variants use that ceiling. `debug_openocd_test` runs alone
 in its own 1-worker shard (`Debug and UART, OpenOCD and GDB`, 240-minute default
 timeout) so OpenOCD and GDB retain full runner headroom for the 1800-second
 real-time GDB session limit, while the remaining 12 Debug and UART tests run at
-four workers under the 240-minute default. CoreMark-PRO loops has a
+four workers under the 240-minute default. Debug program buffer runs
+`debug_progbuf` and `debug_progbuf_btb_test` together in both memory tiers,
+with BRAM coverage. The two cases share one job-local model configured for
+handshake forcing and one startup sweep. The ordinary and toggle plans
+include the local build cost. CoreMark-PRO loops has a
 340-minute exception for its single workload. The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
