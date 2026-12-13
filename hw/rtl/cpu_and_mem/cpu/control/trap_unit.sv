@@ -737,10 +737,17 @@ module trap_unit #(
   // No xRET may take in the cycle after a trap: the full flush removes it,
   // but the commit hold does not cover this cycle, so the ROB may still
   // raise a start. Taking it would return before the handler runs.
+  // The ROB start arrives through commit backpressure. Prepare permission
+  // independently so each start gates just the final return select. A due
+  // interrupt either wins or holds for a retry, so both block a return
+  // without waiting for priority resolution.
+  (* keep = "true" *) logic xret_allowed;
+  assign xret_allowed = base_take_gate && !trap_taken_prev && !exception_pending &&
+      !d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw && !m_due_raw && !s_due_raw;
   logic take_mret, take_sret, take_dret;
-  assign take_mret = i_mret_start && take_gate && !take_trap && !trap_taken_prev;
-  assign take_sret = i_sret_start && take_gate && !take_trap && !trap_taken_prev;
-  assign take_dret = i_dret_start && take_gate && !take_trap && !trap_taken_prev;
+  assign take_mret = i_mret_start && xret_allowed;
+  assign take_sret = i_sret_start && xret_allowed;
+  assign take_dret = i_dret_start && xret_allowed;
 
   // Compute the resume-PC write enable before take arbitration, for timing.
   assign o_trap_or_xret_taken = take_gate &&
