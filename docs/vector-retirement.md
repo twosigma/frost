@@ -33,9 +33,11 @@ Each queued instruction captures `vl`, `vtype`, `vstart`, `vxrm` and `frm`
 before a younger CSR or configuration instruction can change them.
 Vector-to-scalar operations complete through CDB after their register and
 configuration hazards clear. A granted scalar result can admit the next
-pending scalar-result tag on the same edge. Its operand check and synchronous
-VRF read still precede completion; CDB backpressure retains the current tag
-and value, and a partial flush pauses both completion and new admission.
+pending scalar-result tag on the same edge. The unit prepares local result
+priority and next-tag eligibility in parallel with CDB arbitration. Only
+replacement of a pending output needs the grant. The new tag's operand check
+and synchronous VRF read still precede completion. CDB backpressure retains
+the current tag and value. A partial flush pauses completion and admission.
 Vector memory uses the VMT and head MMU. Once a span has retired, a younger
 VIQ group may issue beside it when the registered mask check finds no shared
 load destination or overwritten store source. A second queued descriptor or

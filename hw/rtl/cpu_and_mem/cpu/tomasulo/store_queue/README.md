@@ -136,9 +136,10 @@ Cached and buffered-Normal address classes are evaluated when an entry's address
 is written and held in per-entry registers. Aligned
 power-of-two cached regions use a mask comparison; other maps retain the
 general range comparison, including empty or wrapping ranges.
-Each entry prepares its cached serial, uncached serial, buffered overlap and
-precise serial decisions independently of its address class. The cursor and
-entry-specific conditions are included before the class bits select those decisions.
+Each entry checks the cursor, commitment and ordering before applying its
+address class. The queue reduces the eligible serial and overlapping writes
+separately for each completion source. FIFO space, including a slot returned
+by a simultaneous completion, qualifies each group once after reduction.
 A precise uncommitted entry is uncached and cannot use buffered overlap, so
 its permission does not pass through the overlapping launch checks. Shared
 ROB-head permission and shield checks qualify the precise arm after its

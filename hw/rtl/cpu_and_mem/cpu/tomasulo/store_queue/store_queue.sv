@@ -1351,13 +1351,11 @@ module store_queue #(
   (* keep = "true" *) logic cached_launch_qualified, committed_uncached_launch;
   (* keep = "true" *) logic committed_uncached_complete;
   (* keep = "true" *) logic precise_launch_qualified, precise_complete_qualified;
-  (* keep = "true" *) logic [DEPTH-1:0] cached_serial_local, uncached_serial_local;
-  (* keep = "true" *) logic [DEPTH-1:0] uncached_overlap_local, precise_entry_local;
-  (* keep = "true" *)logic [DEPTH-1:0] uncached_serial_complete_local;
-  (* keep = "true" *)logic [DEPTH-1:0] uncached_overlap_complete_local;
+  (* keep = "true" *) logic [DEPTH-1:0] cached_local, uncached_local, uncached_complete_local;
+  (* keep = "true" *) logic [DEPTH-1:0] precise_entry_local;
   (* keep = "true" *)logic [DEPTH-1:0] precise_entry_complete_local;
-  (* keep = "true" *) logic [DEPTH-1:0]
-      committed_uncached_launch_terms, committed_uncached_complete_terms;
+  (* keep = "true" *) logic cached_serial, cached_overlap, uncached_serial, uncached_overlap;
+  (* keep = "true" *) logic uncached_serial_last, uncached_overlap_last;
   logic [2:0] write_fifo_occupancy_after_current_bus;
 
   // Zero-block drain. A cached cbo.zero entry is one write at its block base,
@@ -1511,37 +1509,32 @@ module store_queue #(
   assign mem_write_cached_overlap_ready = mem_write_overlap_ready && write_inflight_cached;
   assign mem_write_uncached_overlap_ready = mem_write_overlap_ready &&
       (mem_write_launch_serial_next || !write_inflight_cached);
-  // Prepare every non-address condition per entry. Cached writes complete in
-  // one beat; a cached plain write may also overlap cached plain writes in
-  // flight, and a cached SC or cbo.zero uses the serial arm. Precise uncommitted writes are
-  // uncached and cannot use the Normal-memory overlap arm. Their class bits
-  // select these decisions after local qualification. The shared permission
-  // for precise writes applies after their per-entry reduction.
+  // Reduce the eligible entries for each class before applying FIFO credit.
+  // This keeps the returning write completion out of the per-slot checks.
+  // Cached SC and cbo.zero use the serial arm. Only plain writes of the
+  // same class may overlap. Precise stores retain their own serial check.
   for (genvar slot = 0; slot < DEPTH; slot++) begin : gen_drain_class_cofactors
     wire committed_ready = drain_entry_ready[slot] && sq_committed[slot] && drain_sc_order_ok[slot];
     wire uncached_last = !sq_is_zero[slot] || zero_beat_last;
-    assign cached_serial_local[slot] = committed_ready && (mem_write_launch_serial_next ||
-        (sq_cached_plain_class[slot] && mem_write_cached_overlap_ready)) &&
-        (!i_coherent_store_pending || !sq_is_sc[slot]);
-    assign uncached_serial_local[slot] = committed_ready && mem_write_launch_serial_next &&
-        !i_coherent_store_pending;
-    assign uncached_overlap_local[slot] = committed_ready && mem_write_uncached_overlap_ready &&
-        !i_coherent_store_pending;
+    assign cached_local[slot] = committed_ready && (!i_coherent_store_pending || !sq_is_sc[slot]);
+    assign uncached_local[slot] = committed_ready && !i_coherent_store_pending;
+    assign uncached_complete_local[slot] = uncached_local[slot] && uncached_last;
     assign precise_entry_local[slot] = precommit_local_ready[slot] &&
         drain_sc_order_ok[slot] && mem_write_launch_serial_next && !i_coherent_store_pending;
-    assign uncached_serial_complete_local[slot] = uncached_serial_local[slot] && uncached_last;
-    assign uncached_overlap_complete_local[slot] = uncached_overlap_local[slot] && uncached_last;
     assign precise_entry_complete_local[slot] = precise_entry_local[slot] && uncached_last;
-    assign committed_uncached_launch_terms[slot] =
-        (uncached_serial_local[slot] && !sq_cached_class[slot]) ||
-        (uncached_overlap_local[slot] && sq_plain_fast_class[slot]);
-    assign committed_uncached_complete_terms[slot] =
-        (uncached_serial_complete_local[slot] && !sq_cached_class[slot]) ||
-        (uncached_overlap_complete_local[slot] && sq_plain_fast_class[slot]);
   end
-  assign cached_launch_qualified = |(cached_serial_local & sq_cached_class);
-  assign committed_uncached_launch = |committed_uncached_launch_terms;
-  assign committed_uncached_complete = |committed_uncached_complete_terms;
+  assign cached_serial = |(cached_local & sq_cached_class);
+  assign cached_overlap = |(cached_local & sq_cached_class & sq_cached_plain_class);
+  assign uncached_serial = |(uncached_local & ~sq_cached_class);
+  assign uncached_overlap = |(uncached_local & sq_plain_fast_class);
+  assign uncached_serial_last = |(uncached_complete_local & ~sq_cached_class);
+  assign uncached_overlap_last = |(uncached_complete_local & sq_plain_fast_class);
+  assign cached_launch_qualified = (cached_serial && mem_write_launch_serial_next) ||
+      (cached_overlap && mem_write_cached_overlap_ready);
+  assign committed_uncached_launch = (uncached_serial && mem_write_launch_serial_next) ||
+      (uncached_overlap && mem_write_uncached_overlap_ready);
+  assign committed_uncached_complete = (uncached_serial_last && mem_write_launch_serial_next) ||
+      (uncached_overlap_last && mem_write_uncached_overlap_ready);
   assign precise_launch_qualified = |(precise_entry_local & sq_precise_class);
   assign precise_complete_qualified = |(precise_entry_complete_local & sq_precise_class);
   assign mem_write_precommit_fire_next = precommit_shared_ready && precise_launch_qualified;
