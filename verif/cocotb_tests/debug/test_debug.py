@@ -92,6 +92,7 @@ from cocotb_tests.test_real_program import (
     takes_last_edge,
     wait_for_power_on_reset,
 )
+from encoders.instruction_encode import enc_b, enc_r
 
 BANNER_START = "debug_target: start"
 BANNER_PHASE_U = "debug_target: phase U"
@@ -547,6 +548,107 @@ async def test_progbuf_wfi_pending_irq_mprv(dut: Any) -> None:
             "MTIP pending, MPRV=%d, shift=%#x load=%#x", mprv, 0x1234 << 40, expected
         )
     observer.cancel()
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_memory_lanes_resume(dut: Any) -> None:
+    """Check each aligned store with all load widths and two resumed checksums."""
+    dm = await _halted_debugger(dut)
+    saved = {n: await dm.read_gpr(n) for n in range(5, 15)}
+    bases = (0x30000, DDR_SCRATCH_ADDR)
+    widths = (1, 2, 4, 8)
+    lanes = [(size, lane) for size in widths for lane in range(0, 8, size)]
+    loads = [(w, signed) for w in widths for signed in (True, False) if signed or w < 8]
+    mask = (1 << 64) - 1
+    sums = []
+    guard = bytes.fromhex("1021324354657607")
+    await dm.write_gpr(6, int.from_bytes(guard, "little"))
+
+    async def data_access() -> None:
+        bus = dut.cpu_and_memory_subsystem.cpu
+        cpu = bus.hart.cpu_inst
+        while True:
+            await RisingEdge(cpu_clock(dut))
+            if (
+                int(bus.data_req_valid.value)
+                or int(cpu.o_data_mem_cached_read_enable.value)
+                or int(cpu.u_tomasulo.u_lq.o_l0_hit.value)
+                or int(cpu.sq_count.value)
+            ):
+                return
+
+    for index, base in enumerate(bases):
+        await dm.write_gpr(5, base)
+        payload = (0xFEDCBA9889ABCDEF - index * 0x0101010101010101).to_bytes(
+            8, "little"
+        )
+        await dm.write_progbuf([store(6, 5, 8), load(8, 5, 8), INSN_EBREAK])
+        access = cocotb.start_soon(data_access())
+        await dm.write_gpr(7, int.from_bytes(payload, "little"))
+        assert await dm.read_gpr(5) == base
+        assert not access.done(), "transfer without postexec accessed memory"
+        await dm.command(
+            dm.access_register(0, write=False, transfer=False, postexec=True)
+        )
+        assert access.done() and await dm.read_gpr(8) == int.from_bytes(guard, "little")
+        # Each case has its own doubleword so all effects survive until resume.
+        for start in (1, 9):
+            await dm.exec_progbuf(
+                [
+                    store(6, 5, 8, i * 8)
+                    for i in range(start, min(start + 8, len(lanes)))
+                ]
+            )
+        checksum = 0
+        for i, (size, lane) in enumerate(lanes):
+            row = bytearray(guard)
+            row[lane : lane + size] = payload[:size]
+            checksum += int.from_bytes(row, "little")
+            program = [store(7, 5, size, i * 8 + lane)]
+            expected = []
+            for rd, (width, signed) in enumerate(loads, 8):
+                offset = lane - lane % width
+                program.append(load(rd, 5, width, i * 8 + offset, unsigned=not signed))
+                expected.append(
+                    int.from_bytes(
+                        row[offset : offset + width], "little", signed=signed
+                    )
+                    & mask
+                )
+            await dm.exec_progbuf(program)
+            got = [await dm.read_gpr(rd) for rd in range(8, 15)]
+            assert got == expected, (base, size, lane, got, expected)
+        sums.append(checksum & mask)
+
+    # Sum the two arrays independently in ordinary execution, then halt at EBREAK.
+    pc = 0x1E000
+    loop = [
+        load(25, 20, 8),
+        load(26, 21, 8),
+        enc_r(0, 25, 22, 0, 22),
+        enc_r(0, 26, 23, 0, 23),
+        addi(20, 20, 8),
+        addi(21, 21, 8),
+        addi(24, 24, -1),
+        enc_b(0, 24, 1, -28),
+        INSN_EBREAK,
+    ]
+    for i, word in enumerate(loop):
+        await dm.write_mem(pc + i * 4, 4, word, fence=False)
+    await dm.fence_i()
+    for rd, value in enumerate((*bases, 0, 0, len(lanes)), 20):
+        await dm.write_gpr(rd, value)
+    await dm.set_step(False)
+    await dm.write_dpc(pc)
+    for rd, value in saved.items():
+        await dm.write_gpr(rd, value)
+    await dm.resume(wait_halted=True)
+    assert await dm.read_dpc() == pc + 4 * (len(loop) - 1)
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+    assert await dm.read_gpr(24) == 0
+    assert [await dm.read_gpr(rd) for rd in (22, 23)] == sums
+    cocotb.log.info("15 lanes and 105 loads per region, resumed sums %#x %#x", *sums)
 
 
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
