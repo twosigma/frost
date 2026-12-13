@@ -550,12 +550,13 @@ launch. The launch cycle reads and compares the store's tag and registers a
 verdict: update (a full dword, or a partial store that hits), clear (a
 same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
 leaves its state unknown) or nothing (the entry holds another dword or none).
-The next cycle applies the verdict through the store port, so every store
-term at an L0 LUTRAM write port or valid bit comes from a register, and the
-store's tag hit no longer selects the write address of every LUTRAM bank. A
-lookup of the store's dword misses in both cycles. A pending update also
-answers the coherence line query, and a cbo.zero block clear stays in the
-launch cycle.
+It is formed both with and without the cycle's fill, and the fill kill
+selects between the two at its last gate. The next cycle applies the verdict
+through the store port, so every store term at an L0 LUTRAM write port or
+valid bit comes from a register, and the store's tag hit no longer selects the
+write address of every LUTRAM bank. A lookup of the store's dword misses in
+both cycles. A pending update also answers the coherence line query, and a
+cbo.zero block clear stays in the launch cycle.
 
 A memory response fills its line with the whole beat, except on a full-flush
 cycle, when the response is being drained (apart from the partial-flush case
