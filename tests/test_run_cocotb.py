@@ -6304,6 +6304,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("DMI reset, registered GO, slice stalls and dirty-word priority"),
         verilator_extra_args=("--assert",),
     ),
+    "debug_slice_writer": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_slice_writer",
+        hdl_toplevel_module="debug_slice_writer",
+        description="Loader arbitration during low and high word instruction mirroring",
+        verilator_extra_args=("--assert",),
+    ),
     "hang_triage": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",

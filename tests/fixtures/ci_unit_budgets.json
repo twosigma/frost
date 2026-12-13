@@ -169,6 +169,7 @@
     "ddr_dma_reset_stopped": 569,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
+    "debug_slice_writer": 16,
     "decoded_bundle_queue": 17,
     "decoded_bundle_queue_depth2": 17,
     "decoded_bundle_queue_split_stall": 17,
@@ -651,7 +652,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9776,
+    "Unit Tests A": 9787,
     "Unit Tests B": 9648,
     "Unit Tests C": 8962,
     "Unit Tests D": 4710,
@@ -1058,6 +1059,10 @@
       "source": "assumed"
     },
     "debug_module": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "debug_slice_writer": {
       "bytes": 1500000000,
       "source": "assumed"
     },

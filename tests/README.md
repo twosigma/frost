@@ -987,6 +987,9 @@ early recovery.
 withdrawal, acknowledgement without replay, and reset in each request phase.
 Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
+`debug_slice_writer` interrupts each mirror phase with one or four loader
+cycles. It checks that each half of a BRAM row reaches the instruction copy
+once and leaves the data copy alone.
 `debug_module` checks DMI replies and registered command/resume GO requests,
 including waiting for slice completion, stable targets, acknowledgement, reset and
 module deactivation. It also drives the hart's fatal-stop input: the unavailable
