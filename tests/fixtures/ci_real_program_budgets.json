@@ -2251,7 +2251,7 @@
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
       "RVA23 privilege properties": 4050,
-      "Runtime and other": 2585,
+      "Runtime and other": 3103,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
       "Self-modifying code and fence.i": 5659,
