@@ -28,6 +28,7 @@ PERIOD_PS = 3104 * DIV
 WORDS = [0, 64, 128, 192]
 ON_OFF, STATUS, COUNT = 0x40000008, 0x40000000, 0x4000000C
 POLL = 16
+HOLD_CYCLES = 20
 CHANNELS = ("AW", "W", "AR", "JAW", "JW")
 
 
@@ -328,7 +329,11 @@ class X3Board:
         self.stall.clear()
         await self.tick()
         assert self.responses == WORDS and not self.init.o_done.value
-        await self.advance(10)
+        await self.tick()
+        assert self.init.o_done.value
+        for _ in range(HOLD_CYCLES):
+            assert not self.cpu.i_rst_n.value
+            await self.tick()
         assert (
             self.init.o_done.value
             and self.cpu.i_rst_n.value

@@ -347,14 +347,19 @@ module x3_frost #(
   assign s00_wlast = ddr_init_busy ? init_wlast : ddr_axi_wlast;
   assign s00_bready = ddr_init_busy ? init_bready : ddr_axi_bready;
 
-  // Both requesters assert reset without a clock. Calibration alone holds
-  // the CPU but leaves the initialized loader and transport running.
-  logic frost_rst_n = 1'b0;
+  // A drop of either qualifier restarts the whole FROST reset interval,
+  // even if it lasts only one CPU clock. Twenty consecutive good samples
+  // guarantee at least five CPU/4 edges before the registered release.
+  logic [19:0] release_q = '0;
   always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
-    if (!cpu_side_aresetn) frost_rst_n <= 1'b0;
-    else frost_rst_n <= mem_ok_synced && ddr_init_done;
+    if (!cpu_side_aresetn) release_q <= '0;
+    else if (!ddr_init_done || !mem_ok_synced) release_q <= '0;
+    else release_q <= {release_q[18:0], 1'b1};
   end
+  logic frost_rst_n;
+  assign frost_rst_n = release_q[19];
 
+  // Calibration alone leaves the initialized loader and transport running.
   (* ASYNC_REG = "TRUE" *) logic [1:0] jtag_aresetn_synchronizer = '0;
   always_ff @(posedge divided_clock_by_4 or negedge cpu_side_aresetn) begin
     if (!cpu_side_aresetn) jtag_aresetn_synchronizer <= '0;

@@ -290,8 +290,8 @@
     <text x="74" y="1303" class="label">Board reset release</text>
     <text x="74" y="1331" class="small">Sync mem_ok from DDR UI clock</text>
     <text x="74" y="1357" class="xs">Hold ddr_smc for 16 CPU/4 edges.</text>
-    <text x="74" y="1378" class="xs">ddr_init_done releases CPU, DDR JTAG</text>
-    <text x="74" y="1399" class="xs">and x3_ecc_reader. Subsystem adds</text>
+    <text x="74" y="1378" class="xs">DONE enables DDR JTAG and polls.</text>
+    <text x="74" y="1399" class="xs">CPU waits 20 good clocks, then the</text>
     <text x="74" y="1420" class="xs">16-bit startup &amp; 27-bit image holds.</text>
 
     <rect x="438" y="1272" width="332" height="174" rx="14" class="memory"/>

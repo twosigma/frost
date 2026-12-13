@@ -24,6 +24,7 @@ from cocotb_tests.x3_board import (
     COUNT,
     DIV,
     GTY,
+    HOLD_CYCLES,
     ON_OFF,
     PERIOD_PS,
     POLL,
@@ -32,10 +33,6 @@ from cocotb_tests.x3_board import (
     Sample,
     X3Board,
 )
-
-
-class ShortResetError(Exception):
-    """A sampled calibration drop did not meet the FROST hold time."""
 
 
 class LostPollError(Exception):
@@ -138,8 +135,10 @@ async def _rejoin(dut: Any, form: str, phase: int, booted: bool) -> None:
     b = X3Board(dut)
     if booted:
         await b.boot()
-        await b.loader_write("JAW")
+        # Polling starts at DONE, before the CPU hold expires. Stall the
+        # next STATUS before setting up the independent loader write.
         b.stall.add("R")
+        await b.loader_write("JAW")
         for _ in range(2 * POLL):
             await b.tick()
             if b.r == STATUS:
@@ -285,6 +284,7 @@ async def _dip(dut: Any, width: int, phase: int) -> None:
     # clocks the real two-stage sampler and the terminal count in the
     # subsystem, with the BRAM loader idle throughout.
     probe = b.cpu.programming
+    await b.advance(8)
     assert probe.rst_n_div4.value and not probe.programming_reset_n.value
     assert len(probe.programming_reset_counter) == 16
     probe.programming_reset_counter.value = 0xFFFE
@@ -307,30 +307,28 @@ async def _dip(dut: Any, width: int, phase: int) -> None:
             sampled.append(int(s.core))
     assert raw == [0] * width + [1] * 40
     assert core[-1] and sampled[-1] and b.responses == WORDS
-    count, divided = core.count(0), sampled.count(0)
-    assert bool(probe.programming_reset_n.value) == (divided == 0)
-    # A sampled low can restart the timer *after* a gap. A second reset
-    # cannot extend the first one retroactively.
-    start = effective.index(0) if count else len(effective)
+    # Measure the input itself before checking the timer's contribution.
+    # A second pulse cannot extend the first one retroactively.
+    start = core.index(0)
+    count = core.index(1, start) - start
+    divided = sampled.count(0)
+    assert not probe.programming_reset_n.value
     end = next(
         (n for n in range(start, len(effective)) if effective[n]), len(effective)
     )
     slow_low = sum((phase + n) % 4 == 0 for n in range(start, end))
     trace = (
         f"div={DIV} phase={phase} mem_ok low={width} "
-        f"i_rst_n={''.join(map(str, core[: width + 6]))} "
+        f"i_rst_n={''.join(map(str, core[: width + HOLD_CYCLES + 6]))} "
         f"low(main,/4)={count}/{divided} timer restarted={bool(divided)} "
         f"first combined reset={end - start}/{slow_low} loader stayed released"
     )
     dut._log.info(trace)
-    if width == 20:
-        assert count >= 20 and divided >= 5
-    if count and (end - start < 20 or slow_low < 5):
-        raise ShortResetError(trace)
+    assert count == core.count(0) == width - 1 + HOLD_CYCLES and divided >= 5, trace
+    assert end - start >= HOLD_CYCLES and slow_low >= 5, trace
 
 
-# The synchronized calibration qualifier feeds i_rst_n without a minimum hold.
-@cocotb.test(expect_error=ShortResetError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(width=(1, 2, 3, 4), phase=(0, 1, 2, 3))
 async def test_short_calibration_dip(dut: Any, width: int, phase: int) -> None:
     """Check both domains before the subsystem's programming timer can intervene."""
@@ -342,6 +340,24 @@ async def test_short_calibration_dip(dut: Any, width: int, phase: int) -> None:
 async def test_long_calibration_dip(dut: Any, phase: int) -> None:
     """The minimum-length pulse must span five CPU/4 edges."""
     await _dip(dut, 20, phase)
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(phase=(0, 1, 2, 3))
+async def test_calibration_bounce(dut: Any, phase: int) -> None:
+    """Revoke the last pending release and restart the full interval."""
+    b = X3Board(dut)
+    await b.boot()
+    await b.align(phase)
+    good = HOLD_CYCLES
+    for ready, cycles in ((False, 1), (True, HOLD_CYCLES - 1), (False, 1), (True, 32)):
+        await b.calibration(ready)
+        for _ in range(cycles):
+            s = await b.tick()
+            assert s.fabric and s.loader and not s.busy
+            good = good + 1 if s.calibrated else 0
+            assert bool(b.cpu.i_rst_n.value) == (good >= HOLD_CYCLES)
+    assert b.cpu.i_rst_n.value and b.responses == WORDS
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")

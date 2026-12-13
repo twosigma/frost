@@ -58,11 +58,12 @@ The initializer and reader discard pending requests as soon as reset
 asserts. The controller and SmartConnect share a hold of at least 16
 returning CPU/4 edges. SmartConnect and its CPU-side masters then leave
 reset together on the CPU clock.
-After fresh calibration the initializer starts over at offset zero. The CPU
-waits for calibration and the final write acknowledgement. The DDR loader
-leaves reset two CPU/4 edges after initialization completes.
-A loss of calibration alone after initialization can hold the CPU in reset
-while the DDR loader's reset stays released. Check for ECC errors with
+After fresh calibration the initializer starts over at offset zero. The DDR
+loader leaves reset two CPU/4 edges after initialization completes. The CPU
+requires 20 consecutive clocks with initialization complete and synchronized
+calibration high, spanning at least five CPU/4 edges. Even one low sample
+restarts that hold. Calibration loss alone after initialization leaves
+the DDR loader released. Check for ECC errors with
 `fpga/ddr_ecc/ddr_ecc_status.py`.
 
 Once initialization is done, `x3_ecc_reader` polls the ECC registers.
