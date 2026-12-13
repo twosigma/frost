@@ -5182,3 +5182,293 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
 
     if early_upper_d is not None:
         raise ReadOrderError(early_upper_d)
+
+
+# Holding C0 lets a borrowed store to X+96 evict X+32 via PutM+WA, then store X+32 borrows an endpoint and emits GetM(X+32).
+@cocotb.test(expect_error=(ReadOrderError, SimFailure))
+async def upper_sector_store_before_zero_done(dut: Any) -> None:
+    """Check whether borrowed GetM(X+32) is accepted after twin eviction while GetMZero(X) C0 is stalled."""
+    if not _is_two_set_zero_geom(dut):
+        pytest.skip("requires CACHE_BYTES=64 WAYS=1 MISSES=8 HOME_LINE_BYTES=64")
+
+    x_addr = 0x80000000
+    upper_addr = x_addr + 32
+    evictor_addr = x_addr + 96
+    evictor_byte = 0x5A
+    upper_byte = 0xA5
+    early_upper_d: str | None = None
+
+    for hold_c0 in (False, True):
+        b = ReadOrder(dut)
+        await b.reset()
+        c_ready_mask = ((1 << b.endpoints) - 1) & (~1 if hold_c0 else ~0)
+        await b.set(
+            i_read_ready=1,
+            i_d_ready=(1 << b.endpoints) - 1,
+            i_w_ready=0,
+            i_c_ready=c_ready_mask,
+            i_atomic_protected=1,
+        )
+        for addr in (x_addr, upper_addr, evictor_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # 1. cbo.zero(X) emits GetMZero(X) on ep0; GrantMZero installs lower X and twin X+32.
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(x_addr, 0, 0xFFFFFFFF)
+        b.write(upper_addr, 0, 0xFFFFFFFF)
+        await b.set(
+            i_address=x_addr,
+            i_write_mask=255,
+            i_write_zero=1,
+            i_write_data=0,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_zero=0)
+
+        await b.requests_at_least(1)
+        ep0, req0 = b.requests[0]
+        assert ep0 == 0 and req0[0] == 10 and req0[2] == x_addr, b.requests
+        getmzero_d_cycle = b.cycles
+        b.write(x_addr, 0, 0xFFFFFFFF, home=True)
+        b.write(upper_addr, 0, 0xFFFFFFFF, home=True)
+        await b.send_grant(0, opcode=6)  # GrantMZero
+
+        c0_transfer_cycle: int | None = None
+        for _ in range(256):
+            if (b.get("o_c_valid") & c_ready_mask & 1) and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+            ready_now = (
+                b.get("done_q")
+                and not b.get("twin_fill_q")
+                and not b.get("store_twin_pending")
+                and not b.get("store_count")
+            )
+            if hold_c0 and ready_now and (b.get("o_c_valid") & 1):
+                break
+            await b.tick()
+            if not hold_c0 and c0_transfer_cycle is not None:
+                break
+        else:
+            raise AssertionError("GetMZero did not install twin and reach Done")
+
+        if not hold_c0:
+            await b.set(
+                i_u_valid=1,
+                i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
+            )
+            await b.wait("o_u_ready")
+            await b.tick()
+            await b.set(i_u_valid=0)
+
+        # 2. Issue store to X+96 (borrows nonzero endpoint when C0 is held) to evict X+32.
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(evictor_addr, evictor_byte, 0x01)
+        await b.set(
+            i_address=evictor_addr,
+            i_write_mask=0x01,
+            i_write_zero=0,
+            i_write_data=evictor_byte,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0)
+
+        putms: list[tuple[int, int]] = []
+        handled: set[int] = {0}
+        evictor_granted = False
+        upper_issued = False
+        upper_req_idx: int | None = None
+        upper_d_cycle: int | None = None
+        c0_released = not hold_c0
+        evictor_ep = -1
+
+        for _ in range(512):
+            cur_mask = ((1 << b.endpoints) - 1) & (
+                ~1 if (hold_c0 and not c0_released) else ~0
+            )
+            await b.set(i_c_ready=cur_mask)
+            if (b.get("o_c_valid") & cur_mask & 1) and c0_transfer_cycle is None:
+                c0_transfer_cycle = b.cycles
+
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                putms.append((put[3], put[4]))
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+                continue
+
+            for idx in range(len(b.requests)):
+                if idx in handled:
+                    continue
+                ep, req = b.requests[idx]
+                if not evictor_granted and req[2] == evictor_addr:
+                    assert req[0] == 1 and (ep > 0 if hold_c0 else ep == 0)
+                    evictor_ep = ep
+                    await b.send_grant(idx, opcode=2)  # GrantM
+                    b.write(evictor_addr, evictor_byte, 0x01, home=True)
+                    await b.complete(idx)
+                    await b.set(i_c_ready=cur_mask)
+                    handled.add(idx)
+                    evictor_granted = True
+                elif upper_issued and req[2] == upper_addr and upper_req_idx is None:
+                    upper_req_idx = idx
+                    upper_d_cycle = b.cycles
+
+            if (
+                evictor_granted
+                and not upper_issued
+                and not b.get("o_w_valid")
+                and not b.get("wb_valid")
+                and not b.get("store_count")
+                and any(addr == upper_addr for addr, _ in putms)
+                and b.get("o_store_ready")
+            ):
+                assert len(putms) == 1 and putms[0] == (upper_addr, 0)
+                if hold_c0:
+                    assert c0_transfer_cycle is None and (b.get("o_c_valid") & 1)
+                await b.tick()
+                b.write(upper_addr, upper_byte, 0x01)
+                await b.set(
+                    i_address=upper_addr,
+                    i_write_mask=0x01,
+                    i_write_zero=0,
+                    i_write_data=upper_byte,
+                )
+                await b.tick()
+                await b.set(i_write_mask=0)
+                upper_issued = True
+                continue
+
+            if upper_issued and upper_req_idx is not None:
+                if hold_c0 and not c0_released:
+                    c0_released = True
+                    await b.set(i_c_ready=(1 << b.endpoints) - 1)
+                    for _ in range(32):
+                        if (b.get("o_c_valid") & 1) and c0_transfer_cycle is None:
+                            c0_transfer_cycle = b.cycles
+                            await b.tick()
+                            break
+                        await b.tick()
+                    await b.set(
+                        i_u_valid=1,
+                        i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
+                    )
+                    await b.wait("o_u_ready")
+                    await b.tick()
+                    await b.set(i_u_valid=0)
+                await b.send_grant(upper_req_idx, opcode=2)  # GrantM
+                b.write(upper_addr, upper_byte, 0x01, home=True)
+                await b.complete(upper_req_idx)
+                handled.add(upper_req_idx)
+                break
+
+            req_accept = b.get("ep_request_valid") & b.get("ep_request_ready")
+            if upper_issued and hold_c0 and not c0_released and req_accept:
+                dut._log.info(
+                    "ZERO_UPPER_STORE hold_c0=1 getmzero_d=%d c0=held evictor_ep=%d "
+                    "putm=%s accept_ep_mask=%#x lookup_addr=%#x f_zero_open=%#x at_cycle=%d",
+                    getmzero_d_cycle,
+                    evictor_ep,
+                    [(hex(a), d) for a, d in putms],
+                    req_accept,
+                    b.get("lookup_addr_q"),
+                    b.get("f_zero_open_q"),
+                    b.cycles,
+                )
+
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"hold_c0={hold_c0}: did not observe evict/upper store sequence: "
+                f"reqs={b.requests} putms={putms} wb={b.get('wb_valid')}"
+            )
+
+        await b.set(i_wa_valid=0, i_c_ready=(1 << b.endpoints) - 1)
+        # Drain pending store installation and read back X, X+32 (all 4 dwords) and X+96.
+        for _ in range(256):
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+            if not b.get("store_count") and not b.get("live") and not b.get("wb_valid"):
+                break
+            await b.tick()
+        else:
+            raise AssertionError("store buffers did not drain before readback")
+
+        expected_x_dwords: list[int] = [0, upper_byte, 0, 0, 0]
+        await b.issue(0, x_addr)
+        for dword_idx in range(4):
+            await b.issue(1 + dword_idx, upper_addr + 8 * dword_idx)
+        await b.issue(5, evictor_addr)
+
+        # Service misses on readback while keeping WB drained.
+        readback_handled = set(handled)
+        for _ in range(512):
+            if b.get("o_w_valid"):
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                b.write(put[3], put[4], 0xFFFFFFFF, home=True)
+                await b.set(i_w_ready=1)
+                await b.tick()
+                await b.set(i_w_ready=0)
+                await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+                await b.wait("o_wa_ready")
+                await b.tick()
+                await b.set(i_wa_valid=0)
+                continue
+            for idx in range(len(b.requests)):
+                if idx not in readback_handled:
+                    await b.send_grant(idx)
+                    await b.complete(idx)
+                    readback_handled.add(idx)
+            if (
+                not b.expected
+                and not b.get("o_w_valid")
+                and not b.get("wb_live")
+                and not b.get("live")
+            ):
+                break
+            await b.tick()
+
+        await b.checked()
+        await b.quiet()
+        got_by_id = {slot: data for slot, data, err in b.responses[-6:] if err == 0}
+        assert [got_by_id[s] for s in range(5)] == expected_x_dwords, got_by_id
+        assert c0_transfer_cycle is not None and upper_d_cycle is not None
+        dut._log.info(
+            "ZERO_UPPER_STORE hold_c0=%d getmzero_d=%d c0=%d evictor_ep=%d putm=%s "
+            "upper_d=%d upper_ep=%d x32_dw0=%#x",
+            int(hold_c0),
+            getmzero_d_cycle,
+            c0_transfer_cycle,
+            evictor_ep,
+            [(hex(a), d) for a, d in putms],
+            upper_d_cycle,
+            b.requests[upper_req_idx][0] if upper_req_idx is not None else -1,
+            got_by_id[1],
+        )
+        if not hold_c0:
+            assert c0_transfer_cycle < upper_d_cycle
+        elif upper_d_cycle < c0_transfer_cycle:
+            early_upper_d = (
+                f"GetM(X+32) accepted on ep {b.requests[upper_req_idx][0]} at cycle "
+                f"{upper_d_cycle} while GetMZero(X) C0 waited until cycle {c0_transfer_cycle}"
+            )
+
+    if early_upper_d is not None:
+        raise ReadOrderError(early_upper_d)
