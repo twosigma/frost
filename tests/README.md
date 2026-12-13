@@ -726,6 +726,10 @@ reference banks across allocation, staged-drain and CDB collisions.
 `tomasulo_wrapper_split_rs` configuration. It checks both CDB lanes when
 held ALU results span a tag wrap, then checks JAL link repair and retirement
 after early recovery, a full flush and recovery at branch retirement.
+`reservation_station_fp` uses six entries and one issue port. It checks FMA
+source 3 when a partial flush coincides with the forward wake or the
+following data word. A surviving entry can use the delayed CDB broadcast,
+and a discarded entry must stay absent after row reuse.
 
 `store_wbuf` checks merging, byte ordering and load forwarding while two
 drains can await delayed completions. Its two merge-rate benchmarks keep
@@ -3989,7 +3993,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 440 benches, with 228 in A, 194 in B, 13 in C, two in D
+The five jobs run 441 benches, with 229 in A, 194 in B, 13 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
@@ -4009,7 +4013,8 @@ than the observed overhead in any of the six jobs. The new
 allowance of 60 seconds, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The shared-link wrapper uses the 144-second
-split-RS wrapper allowance.
+split-RS wrapper allowance. The six-entry FP station uses the 24-second
+reservation station allowance.
 The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also

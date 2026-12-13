@@ -18,6 +18,7 @@
 becomes ready one cycle after the entry is written.
 """
 
+import os
 import random
 import re
 from pathlib import Path
@@ -149,6 +150,89 @@ def check_issue(dut_issue: dict, model_issue: dict | None, label: str) -> None:
 # =============================================================================
 # Basic Tests
 # =============================================================================
+
+
+@cocotb.test(skip=os.getenv("FROST_TEST_FP_RS") != "1")
+async def rs_fp_forward_partial_survivor(dut: Any) -> None:
+    """Check that a partial flush suppresses a new wake and preserves a due capture."""
+    rs, _ = await setup_test(dut)
+    fma = _parse_op_value("FMADD_D")
+    word = 0x4008_0000_0000_0030
+
+    for tag, cut_delay in ((31, None), (31, 0), (31, 1), (1, 0), (1, 1)):
+        await rs.reset_dut()
+        dut.i_rob_head_tag.value = 30
+        dut.i_fwd_wake_valid.value = 0
+        dut.i_fwd_wake_tag.value = 30
+        dut.i_fwd_value.value = 0
+        rs.drive_dispatch(
+            rob_tag=tag, op=fma, src1_ready=True, src2_ready=True, src3_tag=30
+        )
+        await rs.step()
+        rs.clear_dispatch()
+        assert rs.count == 1 and not rs.issue_valid
+        dut.i_fwd_wake_valid.value = 1
+        if cut_delay == 0:
+            rs.set_fu_ready()
+            rs.drive_partial_flush(0, 30)
+        await Timer(1, unit="ns")
+        assert dut.i_rob_head_tag.value == 30 and dut.i_flush_tag.value == 0
+        assert int(dut.i_flush_en.value) == int(cut_delay == 0)
+        assert dut.src3_fwd_wake.value == 1 and not dut.issue_fire.value, (
+            "undecided: the FMA must match the forward wake while resident"
+        )
+        await rs.step()
+        assert not rs.issue_valid
+        pending = int(dut.src3_fwd_pend.value)
+        assert pending == int(cut_delay != 0)
+
+        dut.i_fwd_wake_valid.value = 0
+        dut.i_fwd_value.value = word
+        rs.set_fu_ready()
+        if cut_delay == 1:
+            rs.drive_partial_flush(0, 30)
+        else:
+            rs.clear_partial_flush()
+        await Timer(1, unit="ns")
+        assert int(dut.i_flush_en.value) == int(cut_delay == 1)
+        await rs.step()
+        rs.clear_partial_flush()
+        dut.i_fwd_value.value = word ^ MASK_XLEN
+        assert not dut.src3_fwd_pend.value
+        assert not rs.issue_valid
+        assert rs.count == int(tag == 31)
+        if tag == 31:
+            assert int(dut.rs_src3_ready.value) & 1 == pending
+        else:
+            # Reuse row zero with a distinct ready operand before the late CDB.
+            rs.drive_dispatch(
+                rob_tag=2,
+                op=fma,
+                src1_ready=True,
+                src2_ready=True,
+                src3_ready=True,
+                src3_value=123,
+            )
+
+        issues = []
+        for cycle in range(9):
+            if cycle == 4:
+                rs.drive_cdb(30, word)
+            await rs.step()
+            rs.clear_dispatch()
+            rs.clear_cdb()
+            issue = rs.read_issue()
+            if issue["valid"]:
+                assert issue["op"] == fma
+                issues.append((cycle, issue["rob_tag"], issue["src3_value"]))
+        cocotb.log.info(f"tag={tag} cut={cut_delay} pending={pending} issues={issues}")
+        # A simultaneous flush defers issue to the CDB. The other survivors
+        # use the captured word on the first cycle after its arrival.
+        if tag == 31:
+            expected = (4 if cut_delay == 0 else 0, 31, word)
+        else:
+            expected = (1, 2, 123)
+        assert issues == [expected] and rs.empty
 
 
 @cocotb.test()

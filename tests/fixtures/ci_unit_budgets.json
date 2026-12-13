@@ -316,6 +316,7 @@
     "register_alias_table": 17,
     "reorder_buffer": 37,
     "reservation_station": 24,
+    "reservation_station_fp": 24,
     "return_address_stack": 15,
     "rob_link_value_ram": 17,
     "rob_link_value_ram_onehot": 18,
@@ -652,7 +653,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9776,
+    "Unit Tests A": 9792,
     "Unit Tests B": 9749,
     "Unit Tests C": 8962,
     "Unit Tests D": 4710,

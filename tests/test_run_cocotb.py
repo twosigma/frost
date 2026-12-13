@@ -4023,6 +4023,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GTAG_INDEXED_BRANCH_PAYLOAD=1",
         ),
     ),
+    "reservation_station_fp": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.reservation_station.test_reservation_station",
+        hdl_toplevel_module="reservation_station",
+        description="FP source 3 forward wake and capture across a partial flush",
+        extra_env=(
+            ("FROST_TEST_FP_RS", "1"),
+            ("COCOTB_TEST_FILTER", "rs_fp_forward_partial_survivor$"),
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GDEPTH=6",
+            "-GFWD_WAKE=1",
+            "-GHAS_SRC3=1",
+            "-GDUAL_ISSUE=0",
+        ),
+    ),
     "rs_issue2_shamt": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_rs_issue2_shamt",
         hdl_toplevel_module="reservation_station",
