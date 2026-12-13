@@ -1161,14 +1161,15 @@ SRAM and large-cache models use their own per-seed cost estimates.
 The allocation reserves three starts per cached-tier model: two assertion
 controls that must fail after reset with their original diagnostics, and
 one that must complete with arming deliberately withheld. BRAM-tier models
-reserve no control starts. The cumulative startup time across a job's models has a 300-second serial hard
-limit; when `tests/ci_parallel.py` runs concurrent workers, it exports
-`FROST_PARALLEL_WORKERS` so `tests/random_start_sweep.py` scales that
-cumulative hard limit by the calibrated 4-vCPU contention factor (`1.00x`,
-`1.35x`, `1.75x`, and `2.10x` for one to four workers: `300`, `405`, `525`, and
-`630` seconds) without reducing the 180-second seed allocation, preserving at
-least 2.2x margin under worst-case parallel load. Exceeding the limit fails the
-check.
+reserve no control starts. The runner adds up the wall time of the sweeps
+across a job's models, including time spent competing with other builds and
+simulations. The default hard limit is 300 seconds per active worker, up to
+1,200 seconds for four workers. All workers share this limit.
+`tests/ci_parallel.py` exports the active count in `FROST_PARALLEL_WORKERS`.
+The 180-second estimate used to select seeds stays the same at every worker
+count. Each process gets at most 120 seconds or the remaining job allowance,
+whichever is smaller. A timeout fails the check and identifies the limit
+that expired.
 
 Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
@@ -1180,8 +1181,10 @@ Verilator seed, and a failing run prints its exact command for the image.
 `FROST_STARTUP_SEEDS=201` selects the full sweep in the same CI check.
 An explicit count from 1 through 201 sets a 1,800-second estimate budget,
 including controls. The serial cumulative limit defaults to 1,800 seconds
-for these runs. `FROST_STARTUP_TIMEOUT_SEC` overrides the serial limit. The
-worker factors scale the hard limit for parallel runs.
+for these runs. `FROST_STARTUP_TIMEOUT_SEC` overrides the serial limit.
+When either the seed count or the timeout is explicit, the runner multiplies
+the serial limit by `1.00`, `1.35`, `1.75`, or `2.10` for one through four
+workers.
 A selected set that cannot fit one seed and its controls, or the requested
 full sweep, fails before starting its samples. Restrict the selected builds
 or run one compiled model directly for a full sweep that exceeds the job allocation.
