@@ -160,7 +160,10 @@ sample unchanged. The FCS diagnostic slots are reserved and read zero because
 this PHY exposes no FCS error count; use the MAC's `rx_mac_bad_fcs` instead. See the [NIC counter map](../../hw/rtl/peripherals/nic/README.md).
 
 The boot controller at `0x40023000` provides SPI transfers through STARTUPE3,
-DDR status and an instruction-SRAM programming port. The initial BRAM
+DDR status and a programming port that writes low data SRAM and the
+instruction copy in the code region. To consume programmed data, wait for
+bit 1 of `0x40023004` to clear, then execute `FENCE I,R` before reading
+it. Executing new code also requires `FENCE.I`. The initial BRAM
 application loads an FSBL from flash into executable SRAM. The FSBL loads
 OpenSBI, a device tree and U-Boot into DDR after checking their checksums.
 With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the

@@ -27,7 +27,10 @@ by four on acceptance. The writer updates the data copy throughout low RAM
 and the instruction copy in the code region. It runs on the divided clock
 while the hart executes. Bit 1 of `0x40023004` stays high until the writer
 drains. The boot ROM also stores each word through the CPU data path to
-keep L0 current.
+keep L0 current. Software reading data written through the boot port
+can wait for bit 1 to clear, then execute `FENCE I,R` before loading
+the programmed data. The platform enables `NORMAL_MEMORY_WRITER` with
+this controller. The fence holds younger loads and clears L0.
 
 The DMA test engine, both NICs, optional external DMA ports and the CPU's
 Svpbmt DDR alias share the bridge to cached DDR. None has a route to

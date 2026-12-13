@@ -29,9 +29,9 @@
  * MMIO addresses in the zero-extended 01 quadrant always miss; DDR is
  * cacheable even when its upper addresses share those low quadrant bits.
  *
- * i_flush_all clears every valid bit, but the LQ ties it to 0: L0 contents
- * always reflect architectural memory, so lines stay hot across pipeline
- * flushes.
+ * i_flush_all clears every valid bit. The LQ uses it for read fences
+ * when another writer can update cached Normal RAM. Lines stay hot
+ * across ordinary pipeline flushes.
  *
  * Invalidation has two per-address ports, one for SQ store-write launch and
  * one for AMO completion, plus a tag-blind line port for DMA writes. A cached

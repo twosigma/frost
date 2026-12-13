@@ -77,7 +77,9 @@ module tomasulo_wrapper #(
     // Committed cached stores leave the SQ into the coalescing post-commit
     // write buffer (store_wbuf), which owns the cached write port to the
     // router; cpu_ooo enables it with the coherent hierarchy.
-    parameter bit STORE_WBUF = 1'b0
+    parameter bit STORE_WBUF = 1'b0,
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0
 ) (
     // Coherent store ownership and selected atomic context.
     input logic i_coherent_store_pending = 1'b0,
@@ -4398,6 +4400,47 @@ module tomasulo_wrapper #(
   // ===========================================================================
   // Load Queue: Allocation from Dispatch
   // ===========================================================================
+  // The ROB drains older accesses before retiring FENCE. On a strict
+  // Normal port or a platform with a second writer, the LQ must also keep
+  // younger loads from sampling memory early. Include input successors
+  // conservatively for FIOM. Svinval also uses is_fence, with a CSR opcode.
+  logic read_fence_valid;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] read_fence_tag;
+  if (!CACHE_NORMAL_MEMORY || NORMAL_MEMORY_WRITER) begin : gen_read_fences
+    function automatic logic orders_reads(input riscv_pkg::reorder_buffer_alloc_req_t req);
+      orders_reads = req.is_fence && req.insn_bits[6:0] == riscv_pkg::OPC_MISC_MEM &&
+          (|req.insn_bits[27:24]) && (req.insn_bits[23] || req.insn_bits[21]);
+    endfunction
+
+    // Both dispatch lanes write on the same edge as the ROB. Its valid
+    // bits handle retirement, recovery and reset, including tag reuse.
+    logic [riscv_pkg::ReorderBufferDepth-1:0] orders_reads_q;
+    always_ff @(posedge i_clk) begin
+      if (i_alloc_req.alloc_valid && o_alloc_resp.alloc_ready)
+        orders_reads_q[o_alloc_resp.alloc_tag] <= orders_reads(i_alloc_req);
+      if (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready)
+        orders_reads_q[o_alloc_resp_2.alloc_tag] <= orders_reads(i_alloc_req_2);
+    end
+    // Only the oldest fence matters. Prefer live tags from head to
+    // the end of the ROB, then wrap and take the lowest remaining tag.
+    localparam int unsigned Entries = riscv_pkg::ReorderBufferDepth;
+    logic [Entries-1:0] live, before_wrap, candidates, oldest;
+    assign live = orders_reads_q & rob_entry_valid;
+    assign before_wrap = live & ({Entries{1'b1}} << head_tag);
+    assign candidates = |before_wrap ? before_wrap : live;
+    assign oldest = candidates & (~candidates + 1'b1);
+    assign read_fence_valid = |live;
+    always_comb begin
+      read_fence_tag = '0;
+      for (int unsigned t = 0; t < Entries; t++) begin
+        if (oldest[t]) read_fence_tag |= riscv_pkg::ReorderBufferTagWidth'(t);
+      end
+    end
+  end else begin : gen_private_normal
+    assign read_fence_valid = 1'b0;
+    assign read_fence_tag = '0;
+  end
+
   // Build either slot's LQ allocation from its routed MEM_RS packet.
   function automatic riscv_pkg::lq_alloc_req_t make_lq_alloc(
       input logic valid_routed, input riscv_pkg::rs_dispatch_t dispatch);
@@ -4602,8 +4645,10 @@ module tomasulo_wrapper #(
                                 store_misalign_fu_complete_reg.valid),
       .i_result_accepted(lq_result_accepted),
 
-      // ROB head tag (for MMIO ordering)
+      // ROB ordering for MMIO and read fences
       .i_rob_head_tag(head_tag),
+      .i_read_fence_valid(read_fence_valid),
+      .i_read_fence_tag(read_fence_tag),
 
       // Reservation register (LR/SC)
       .o_reservation_valid           (lq_reservation_valid),

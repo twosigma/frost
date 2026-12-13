@@ -79,6 +79,8 @@ module cpu_ooo #(
     parameter bit MISALIGNED_HW = 1'b0,
     // Zicbom: execute cbo.inval as cbo.flush at every privilege (csr_file).
     parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH),
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -2797,6 +2799,7 @@ module cpu_ooo #(
       i_coherent_twin_push;
   tomasulo_wrapper #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(CMO_HOME),
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
       .SPLIT_RS_DISPATCH(1'b1),

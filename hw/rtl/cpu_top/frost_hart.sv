@@ -56,6 +56,8 @@ module frost_hart #(
     // Request identities of the hart's line client: a power of two from 2 to
     // coherence_pkg::HartLineIds (8 with the vector unit: 2 misaligned + 6 VMU).
     parameter int unsigned LINE_CLIENT_IDS = VECTOR ? coherence_pkg::HartLineIds : 2,
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
     // Instruction, walker and line-client requests use 32-byte lines.
     localparam int unsigned L1LineBytes = 32,
     localparam int unsigned LineIdBits = 4,
@@ -347,6 +349,7 @@ module frost_hart #(
   logic [riscv_pkg::XLEN-1:0] cmo_addr;
   cpu_ooo #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .MEM_BYTE_ADDR_WIDTH(riscv_pkg::LowBramAddrBits),
       .VARIABLE_UNCACHED(1'b1),

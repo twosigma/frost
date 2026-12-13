@@ -21,9 +21,9 @@
  * adapter (advanced by i_result_accepted). Completed and flushed entries
  * leave holes that allocation reuses, so ring order is not age order: age
  * comes from ROB tags, and the ROB-head load has issue priority. Ordinary
- * loads issue out of order once the SQ check allows; device loads, LRs and
- * AMOs leave only from the ROB head, and the data-memory router holds a
- * device read until every committed store has drained.
+ * loads issue out of order once older read fences and the SQ allow. Device
+ * loads, LRs and AMOs leave only from the ROB head, and the data-memory
+ * router holds a device read until every committed store has drained.
  */
 
 module load_queue #(
@@ -228,6 +228,9 @@ module load_queue #(
     // ROB Head Tag (MMIO: must be at head to issue)
     // =========================================================================
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
+    // Oldest live FENCE with a predecessor and a read or input successor.
+    input logic i_read_fence_valid = 1'b0,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_read_fence_tag = '0,
 
     // =========================================================================
     // Reservation Register (LR/SC support)
@@ -588,10 +591,10 @@ module load_queue #(
   logic [DEPTH-1:0] older_amo_dep_q[DEPTH];
   logic [DEPTH-1:0] older_amo_dep_d[DEPTH];
   logic [DEPTH-1:0] older_amo_block_q;
-  // The issue selector's per-entry block: an older pending AMO or an older
-  // overlapping vector memory instruction, registered together.
+  // Register AMO, vector and read fence holds together before issue.
   logic [DEPTH-1:0] issue_block_q;
   logic [DEPTH-1:0] vec_hold_d;
+  logic [DEPTH-1:0] fence_hold_d;
   logic [DEPTH-1:0] older_amo_block_d;
   logic [DEPTH-1:0] pending_amo_phys;
   logic [DEPTH-1:0] dep_done_oh;
@@ -2821,11 +2824,10 @@ module load_queue #(
   assign sq_no_older_store = sq_check_no_older_store_q || i_sq_empty;
   assign sq_commit_interlock = sq_commit_check_block && sq_check_phase2;
 
-  // SQ disambiguation cannot see AMO writes held in the LQ, nor vector memory
-  // accesses. Select the staged entry's registered block bit (an older pending
-  // AMO or a vector range hold) in 3-entry groups so the reduction settles in
-  // two LUT levels. Program-order allocation prevents an older AMO or vector
-  // memory instruction from appearing after the entry stages.
+  // SQ disambiguation cannot see AMO writes, vector memory accesses or
+  // read fences. Select the staged entry's registered block bit in 3-entry
+  // groups so the reduction settles in two LUT levels. Program-order
+  // allocation prevents an older dependency appearing after staging.
   localparam int unsigned OlderAmoGroups = (DEPTH + 2) / 3;
   (* keep = "true" *) logic [OlderAmoGroups-1:0] older_amo_group;
   for (genvar g = 0; g < OlderAmoGroups; g++) begin : gen_older_amo_group
@@ -3192,11 +3194,14 @@ module load_queue #(
       .i_lookup_invalidate_addr (i_cache_invalidate_addr),
       .i_lookup_invalidate_block(i_cache_invalidate_block),
 
-      // L0 survives pipeline flushes. Stores and DMA invalidate stale lines,
-      // and response filtering prevents stale fills.
+      // A second BRAM port bypasses the store and DMA snoops. Clear L0
+      // while the fence owns the ROB head, after all older reads and
+      // before any younger read can consume a hit. Pipeline flushes alone
+      // still preserve the cache.
       .i_query_line_addr(i_coh_query_addr),
       .o_query_line_valid(l0_query_line_valid),
-      .i_flush_all(1'b0),
+      .i_flush_all(CACHE_NORMAL_MEMORY && i_read_fence_valid &&
+                   i_read_fence_tag == i_rob_head_tag),
 
       // Line invalidate: a DMA write to the line (lq_coherence_port).
       .i_invalidate_line_valid(i_coh_inval_valid),
@@ -4576,6 +4581,16 @@ module load_queue #(
       .o_hold_d   (vec_hold_d)
   );
 
+  // An address can arrive in the first valid cycle. Even if it stages
+  // immediately, the registered block is present for its first SQ check.
+  // Use ROB age so a fence in either dispatch lane holds only younger
+  // loads, including across wrap. A newly staged held load gives up the
+  // stage just like a load behind an AMO.
+  for (genvar i = 0; i < DEPTH; i++) begin : gen_read_fence_hold
+    assign fence_hold_d[i] = lq_valid[i] && i_read_fence_valid &&
+        is_younger(lq_rob_tag[i], i_read_fence_tag, i_rob_head_tag);
+  end
+
   // ===========================================================================
   // Older-AMO dependency masks
   // ===========================================================================
@@ -4636,7 +4651,7 @@ module load_queue #(
       end
     end else begin
       older_amo_block_q <= older_amo_block_d;
-      issue_block_q <= older_amo_block_d | vec_hold_d;
+      issue_block_q <= older_amo_block_d | vec_hold_d | fence_hold_d;
       for (int unsigned i = 0; i < DEPTH; i++) begin
         older_amo_dep_q[i] <= older_amo_dep_d[i];
       end

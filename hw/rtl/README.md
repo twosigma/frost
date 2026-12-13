@@ -129,9 +129,12 @@ linker script (`sw/common/link.ld`) does. Low BRAM holds separate instruction
 and data copies. The data copy covers all 256 KiB; the instruction copy
 covers only the first 128 KiB, the code region, which holds ROM, DEBUG, and
 the first 32 KiB of RAM. The JTAG loader writes both copies (the instruction
-copy only below 128 KiB), but outside Debug Mode CPU stores reach only the
-data copy, so code in low BRAM cannot be modified at run time; put
-self-modifying code in DDR. Low-BRAM data and instruction accesses cross
+copy only below 128 KiB). Outside Debug Mode, ordinary CPU stores reach
+only the data copy. The VCU118 [boot controller](soc_top/README.md) has
+a separate programming path to both copies. It reports completion through
+its status register. Use `FENCE I,R` after observing completion before
+reading the programmed data. Put self-modifying code in DDR.
+Low-BRAM data and instruction accesses cross
 the same variable-latency AXI boundary as other CPU requests. FROST enables
 Normal read caching: 32-byte fetches fill an 8 KiB direct instruction cache,
 and aligned dword data reads fill L0. Stores remain narrow write-through
