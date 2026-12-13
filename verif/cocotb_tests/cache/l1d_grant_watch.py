@@ -207,7 +207,7 @@ class GrantWatch:
 
     async def lr_window(
         self, early: bool, transfer: Callable[[], Awaitable[None]]
-    ) -> bool:
+    ) -> None:
         """Compare credit at the LR lookup and at endpoint 0's reservation edge."""
         g = self.get
 
@@ -263,14 +263,7 @@ class GrantWatch:
         )
         if early:
             assert self.turns[-1].cycle == decision + 1 and self.turns[-1].ep == 1
-        if after[0]:
-            assert before[4] and after == (1, 0, 1)
-            assert g("phase_q") == 0 and not g("grant_valid")
-            assert not (live & (1 << g("reserved_wb_q")))
-            assert not early
-            return True
-        assert not before[4] and after[1]
-        return False
+        assert not before[4] and after[:2] == (0, 1)
 
     def drained(self) -> None:
         """Require a completion and release for each grant and both slots free."""

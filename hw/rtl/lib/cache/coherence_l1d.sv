@@ -481,7 +481,7 @@ module coherence_l1d #(
   logic grant_valid, grant_ready, grant_accept, grant_read_failure, zero_grant_failed;
   logic grant_read_turn_q, grant_retry_q, grant_read_hold, grant_read_yield, load_acquire_block;
   logic atomic_sc_selected, read_selected, acquire_ready;
-  logic store_credit_enter, store_credit_wait, store_credit_yield;
+  logic store_credit_enter, ep0_credit_wait, ep0_credit_yield;
   logic [ADDR_WIDTH-1:0] lookup_prepared_addr;
   (* keep = "true" *) logic lookup_other_valid;
   logic grant_demand_waiter, grant_touch_q;
@@ -1309,7 +1309,7 @@ module coherence_l1d #(
       (store_pop && operation_q == StoreOp && store_continue));
   assign store_acquire = active && phase_q == Acquire &&
       (operation_q == StoreOp || operation_q == LookaheadOp) && acquire_ready &&
-      !store_credit_wait;
+      !ep0_credit_wait;
 `ifdef SNAPSHOT_OWNER_PROOF
   logic [1:0] f_store_next;
 `endif
@@ -1632,18 +1632,18 @@ module coherence_l1d #(
   assign request_live = live[0];
   // Every acquisition is a legal request, so an idle endpoint accepts it.
   assign acquire_ready = !live[acq_ep_q];
-  // A head store that misses while every write-back slot is live or reserved
-  // has no endpoint 0 credit until a WA frees a slot, which needs no
-  // controller: it enters Acquire and waits there, rather than returning to
-  // Idle, where a look-ahead lookup would take the controller and the head
-  // would look up again after it. When a slot is free but endpoint 0 leaves it
-  // to a waiting load grant, that grant can install at once, so the head
-  // returns to Idle. A probe, a selectable grant or a waiting read ends the
-  // wait; the head then looks up again once the credit returns.
+  // When all write-back slots are busy, a head store waits in Acquire for
+  // WA so a look-ahead lookup cannot pass it. A probe, selectable grant or
+  // waiting read ends the wait and the head looks up again once credit returns.
+  // A free slot held for a load grant sends the head straight back to Idle.
+  // Both the store and LR recheck credit at reservation. A load grant arriving
+  // on an LR's lookup edge can claim the last free slot before Acquire.
+  // That grant is selectable, so the LR returns to Idle and retries.
+  // Home AMO and SC acquisitions already require the load endpoints to drain.
   assign store_credit_enter = !(wb_free && load_grant_waiting && |wb_live);
-  assign store_credit_wait = active && phase_q == Acquire && operation_q == StoreOp &&
-      acq_ep_q == '0 && !ep0_wb_ok;
-  assign store_credit_yield = i_p_valid || grant_valid || read_waiting_q;
+  assign ep0_credit_wait = active && phase_q == Acquire && acq_ep_q == '0 && !ep0_wb_ok &&
+      (operation_q == StoreOp || (operation_q == ReadOp && selected_kind_q == ReadLR));
+  assign ep0_credit_yield = i_p_valid || grant_valid || read_waiting_q;
   assign any_live = |live;
   assign o_g_ready = |ep_g_ready;
   assign o_u_ready = |ep_u_ready;
@@ -1680,7 +1680,7 @@ module coherence_l1d #(
           (operation_q != PrefetchOp || prefetch_acquire_ok) && !load_acquire_block;
     end else begin : gen_demand_admission
       assign ep_request_valid[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
-          (ep == 0 ? !store_credit_wait : !load_acquire_block);
+          (ep == 0 ? !ep0_credit_wait : !load_acquire_block);
     end
     assign ep_grant_ready[ep] = grant_accept && pick_onehot[ep];
     if (ep > 0) begin : gen_load_done
@@ -1755,7 +1755,7 @@ module coherence_l1d #(
     for (int ep = 0; ep < MISSES; ep++) begin
       request_valid_ref[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
           (operation_q != PrefetchOp || prefetch_acquire_ok) &&
-          (ep == 0 ? !store_credit_wait : !load_acquire_block);
+          (ep == 0 ? !ep0_credit_wait : !load_acquire_block);
       request_ready_ref[ep] = !live[ep] &&
           acquisition.q == {2'b00, 2'b00, 4'(ep), 1'b0} &&
           coherence_pkg::legal_q(acquisition.q) &&
@@ -1790,7 +1790,7 @@ module coherence_l1d #(
                 (acquisition.opcode == coherence_pkg::GetS && acquisition.mask == 0));
           end
           if (!((acq_ep_q != 0 && load_acquire_block) ||
-              (operation_q == PrefetchOp && !prefetch_acquire_ok) || store_credit_wait))
+              (operation_q == PrefetchOp && !prefetch_acquire_ok) || ep0_credit_wait))
             p_acquire_request_valid : assert (ep_request_valid[acq_ep_q]);
         end
       end
@@ -4110,7 +4110,7 @@ module coherence_l1d #(
         LocalFail: if (o_sc_result_valid && i_sc_result_ready) phase_base = LocalRelease;
         LocalRelease: phase_base = Idle;
         Acquire:
-        if (store_credit_wait ? store_credit_yield :
+        if (ep0_credit_wait ? ep0_credit_yield :
             ((acq_ep_q != '0 && load_acquire_block) ||
              (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok) ||
              acquire_ready))
@@ -4738,9 +4738,9 @@ module coherence_l1d #(
 `endif
           end
           Acquire:
-          if (store_credit_wait) begin
+          if (ep0_credit_wait) begin
 `ifndef FROST_XILINX_PRIMS
-            if (store_credit_yield) phase_q <= Idle;
+            if (ep0_credit_yield) phase_q <= Idle;
 `endif
           end else if ((acq_ep_q != '0 && load_acquire_block) ||
               (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok)) begin

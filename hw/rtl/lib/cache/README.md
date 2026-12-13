@@ -503,7 +503,10 @@ last free slot from a waiting load grant, a nonzero endpoint in its grant phase
 that carries a load. `coherence_miss_credit` computes this permission and the
 Load, LR and AMO retry credits from that indication, endpoint ownership,
 writeback occupancy and drain state. LR and AMO retries read their credits from
-a flop per read slot, and their lookups recheck the credit before acquiring. Frozen slots remain occupied through
+a flop per read slot, and their lookups recheck the credit before acquiring.
+An LR also rechecks when reserving the slot in Acquire. If a load grant
+arrived on the LR's lookup edge and needs the last slot, the LR returns to
+Idle to let that grant install first. Frozen slots remain occupied through
 WA. A head store that misses while every writeback slot is live or reserved
 waits in Acquire for endpoint 0's permission, which an acknowledgement returns,
 so a lookahead lookup does not take the controller ahead of it and the head

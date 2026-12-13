@@ -19,7 +19,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
-from cocotb_tests.cache.l1d_grant_watch import GrantPolicyError, GrantWatch
+from cocotb_tests.cache.l1d_grant_watch import GrantWatch
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
@@ -1506,10 +1506,6 @@ class CreditCluster(Cluster):
         await self.tick()
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="LR reserves the last slot after a simultaneous load grant takes priority.",
-)
 @cocotb.test(skip=len(getattr(getattr(cocotb, "top", None), "hart_d_valid", ())) != 4)
 async def lr_last_wb_credit_on_load_arrival(dut: Any) -> None:
     """Check the last-slot rule with a real home grant one edge apart."""
@@ -1540,7 +1536,7 @@ async def lr_last_wb_credit_on_load_arrival(dut: Any) -> None:
         await b.issue_read(0, base + 288, 0)
         await w.until(lambda: bool(b.get("g_valid")))
         await b.issue_read(1, base + 448, 1)
-        blocked = await w.lr_window(early, b.release_grant)
+        await w.lr_window(early, b.release_grant)
         await b.set(i_hold_wa=0)
         assert w.get("i_wa_valid") and w.get("o_wa_ready")
         wa = w.cycle + 1
@@ -1564,10 +1560,4 @@ async def lr_last_wb_credit_on_load_arrival(dut: Any) -> None:
             w.completions[base + 288],
             w.completions[base + 448],
         )
-        if early:
-            assert load_turn < wa
-        if blocked:
-            assert load_turn > wa
-            raise GrantPolicyError(
-                "LR reserved the last free slot ahead of the held GrantS"
-            )
+        assert load_turn == wa - int(early)

@@ -4360,10 +4360,6 @@ class GrantBench(AttachedMemory):
         assert not self.get("rd_valid_q") and not self.get("rd_wait_q")
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="LR bypasses the lost-credit check in Acquire when G arrives on the miss decision.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS != 2)
 async def lr_last_put_slot_g_on_lookup(dut: Any) -> None:
     """Hold LR's G and the earlier WA while the ordinary grant seeks service."""
@@ -4380,9 +4376,9 @@ async def lr_last_put_slot_g_on_lookup(dut: Any) -> None:
         load = await b.miss(base + 288)
         assert b.requests[load][0] == 1
         await b.issue(1, base + 448, kind=1)
-        blocked = await w.lr_window(early, lambda: b.send_grant(load))
+        await w.lr_window(early, lambda: b.send_grant(load))
         await b.tick(12)
-        assert (base + 288 in b.insertions) != blocked
+        assert base + 288 in b.insertions
         b.hold_wa = False
         await w.until(lambda: len(b.requests) == load + 2)
         ep, req = b.requests[-1]
@@ -4390,8 +4386,6 @@ async def lr_last_put_slot_g_on_lookup(dut: Any) -> None:
         await b.send_grant(load + 1)
         await b.finish()
         assert w.acks == [base]
-        if blocked:
-            raise GrantPolicyError("Load could not install until WA or LR service")
 
 
 @cocotb.test(skip=_GRANT_ENDPOINTS != 2)
