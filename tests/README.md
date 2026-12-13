@@ -3469,7 +3469,11 @@ reset cancellation and reset release with a stopped clock. The explicit
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
 targets check register mapping, subsystem reset and fabric reset across the
 CPU boundary at those CPU periods in ps, with a SoC period of 3000 ps. The
-7000 ps configuration runs in the unit-test CI job.
+7000 ps configuration runs in the unit-test CI job. These targets and
+common-clock `soc_axil` check that a debug write to the unmapped address
+`0x4003_1000` returns one stable DECERR response across an external core
+reset. The controls check the same write without reset and without the
+debug tag, respectively.
 `soc_async_reset` checks retained writes and interrupted debug mirrors.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC
 clock, CPU state on the first two resumed CPU edges, and power-on reset
