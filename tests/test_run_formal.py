@@ -558,6 +558,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("tomasulo_wbuf", "wbuf_cover"): 2640,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -3447,6 +3448,19 @@ FORMAL_TARGETS = [
         "tomasulo_wrapper_commit_bus.sby",
         "Registered commit propagation from the Tomasulo ROB through the RAT and fence flush",
         tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "tomasulo_wbuf.sby",
+        "Tomasulo back end with the post-commit write buffer and deferred L0 store write: "
+        "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
+        tasks=(
+            "bmc",
+            "wbuf_bmc",
+            "drain_bmc",
+            "wbuf_cover",
+            "wbuf_cover_l0",
+            "wbuf_cover_drain",
+        ),
     ),
     FormalTarget(
         "coherence_home_engine_twin.sby",
@@ -6513,6 +6527,26 @@ SBY_TASKS = [
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
+    (
+        "wbuf_bmc",
+        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+    ),
+    (
+        "drain_bmc",
+        "Write buffer at wrapper level: the buffer drains once its gather window passes",
+    ),
+    (
+        "wbuf_cover",
+        "Write buffer at wrapper level: a stale load, a buffer forward and a retired load's L0 hit reached",
+    ),
+    (
+        "wbuf_cover_l0",
+        "Write buffer at wrapper level: L0 hits beside and after a drain reached",
+    ),
+    (
+        "wbuf_cover_drain",
+        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+    ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
