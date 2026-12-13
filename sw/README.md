@@ -439,7 +439,7 @@ can be debugged and where each one first stops.
 | `perf_off_test/` | Core built without profiling counters: `mperf*` CSRs read zero and ignore writes, while `cycle` and `instret` count |
 | `ssstateen_test/` | Smstateen/Ssstateen reset and WARL masks, M/S/U access with all CSR write forms, independent state gates, AIA selectors, absent H/high halves and denied-access side effects |
 | `imsic_csr_test/` | Smaia and Ssaia select legality, indirect registers, write-intent claims, virtual pending aliases, and major-interrupt priority |
-| `imsic_msi_test/` | MSI stores in both byte orders, ignored access sizes, translated accesses, delivery masks, thresholds, WFI and trap claims |
+| `imsic_msi_test/` | MSI stores in both byte orders, repeated claims with a refreshed lower identity, ignored access sizes, translated accesses, delivery masks, thresholds, WFI and trap claims |
 | `imsic_aplic_coexist_test/` | UART and DMA direct delivery at reset and supervisor direct delivery alongside machine MSIs, locked MSI destinations and APLIC forwarding |
 | `imsic_collision_test/` | Burst of APLIC MSIs overlapping IMSIC claims and pending-bit clears, checking identity coalescing |
 | `aplic_test/` | APLIC direct delivery, both domains, delegation, level claims, thresholds, forced interrupts, machine interrupt entry, and 32-bit access enforcement |

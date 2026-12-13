@@ -2832,7 +2832,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="imsic_msi_test",
         nic_mac_clocks=False,
-        description="IMSIC MSI stores, access sizes, byte orders, translated access and trap claims",
+        description=(
+            "IMSIC MSI stores, access sizes, byte orders, fixed priority under "
+            "repeated claims, translated access and trap claims"
+        ),
     ),
     "timer_replay_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

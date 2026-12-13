@@ -239,7 +239,9 @@ after the final 1 returns 63. More generally, with enables and threshold
 fixed and no new pending bits, eligible ID N loses at most N − 1 claims.
 
 `test_refreshed_interrupt_priority` checks 1,024 simultaneous claims and
-refreshes, then claims 1, 63 and zero.
+refreshes, then claims 1, 63 and zero. `imsic_msi_test` repeats the sequence
+with separate stores and CSR operations in the running core. It checks that
+only 63 remains pending after each of 64 claims of 1 in each file.
 
 ## Delivery
 
