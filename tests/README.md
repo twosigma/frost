@@ -44,9 +44,10 @@ backpressure, subsystem reset during reads and writes, and instruction-mirror
 coherence when a Debug-Mode store's write address is accepted during an
 instruction read and its write data arrives after a core reset clears Debug
 Mode. The bench also checks the no-reset case and runs both cases with an
-asynchronous CPU clock in `soc_axil_async_7000`. A common-clock case stalls AW
-and changes Debug Mode between two writes, checking that only the tagged
-write updates the instruction copy. Both `soc_axil` and
+asynchronous CPU clock in `soc_axil_async_7000`. A common-clock case changes
+Debug Mode in both directions while AWVALID is stalled. The mode on the
+first AWVALID cycle determines whether the store pushes a mirror and
+updates the instruction copy. Both `soc_axil` and
 `soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
@@ -633,8 +634,10 @@ halves of one BRAM row in both orders, varying the delay and issuing zero,
 one or five preceding stores. Each trial checks port-B strobes, a drained
 writer at each store, the port-A `MirrorRead` sample and instruction writes,
 and the execution result after FENCE.I. A program-buffer word store also
-presents AW and W together while a fetch holds the local port. The test
-accepts AW before `dmcontrol.ndmreset` clears Debug Mode and W afterwards.
+presents AW and W together while a fetch holds the local port. The jump to
+the store stub depends on the countdown reaching zero, preserving the cold
+fetch window across loop-branch mispredictions. The test accepts AW before
+`dmcontrol.ndmreset` clears Debug Mode and W afterwards.
 Both this case and its no-reset control require one mirror push, updated
 data and execution of the new instruction. `debug_fence_async` runs the
 patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.

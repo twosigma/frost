@@ -661,10 +661,17 @@ async def _setup_progbuf_sw_stub(
     cold_line: int,
 ) -> None:
     """Install the countdown, store and two sequential cold instruction lines."""
+    # Keep the seven instructions in one line. A speculative loop exit jumps
+    # back to loop_line (s2) until the counter reaches zero and selects s3's
+    # offset to work_line.
     loop_words = [
         addi(7, 7, -1),
         enc_b(0, 7, Funct3.BNE, -4),
-        enc_i_jalr(0, 19, 0),  # jalr x0, s3, 0 -> work_line
+        enc_i(1, 7, Funct3.SLTU, 30),  # sltiu t5, t2, 1
+        enc_r(0x20, 30, 0, Funct3.ADD_SUB, 30),  # sub t5, x0, t5
+        enc_r(0x00, 19, 30, Funct3.AND, 30),  # and t5, t5, s3
+        enc_r(0x00, 30, 18, Funct3.ADD_SUB, 30),  # add t5, s2, t5
+        enc_i_jalr(0, 30, 0),  # jalr x0, t5, 0
     ]
     work_words = [
         enc_r(0x00, 7, 8, Funct3.ADD_SUB, 8),
@@ -709,7 +716,7 @@ async def _run_progbuf_sw_case(
     await dm.write_gpr(dm.S0, target_addr)
     await dm.write_gpr(dm.S1, _INSN_NEW0)
     await dm.write_gpr(18, loop_line)
-    await dm.write_gpr(19, work_line)
+    await dm.write_gpr(19, work_line - loop_line)
     await dm.write_gpr(7, 200)
     await dm.write_progbuf([enc_i_jalr(0, 18, 1), INSN_EBREAK])
 

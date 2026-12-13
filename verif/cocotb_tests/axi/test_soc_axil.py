@@ -779,43 +779,76 @@ async def debug_store_stalled_aw(dut: Any) -> None:
     """Each store keeps its Debug-Mode bit from the first AWVALID cycle."""
     b = Bench(dut)
     div4_task = cocotb.start_soon(_drive_div4(dut))
+    monitor_task: Any = None
     first, second = 0x1E040, 0x1E080
+    writer = dut.u_slice_writer
+    mirror_pushes = 0
+
+    async def count_mirror_pushes() -> None:
+        nonlocal mirror_pushes
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            if (
+                int(writer.i_req_valid.value)
+                and int(writer.o_req_ready.value)
+                and int(writer.i_req_mirror.value)
+            ):
+                mirror_pushes += 1
+
     try:
         await _reset_with_writer(b)
         # Leave the CPU's AWUSER at zero throughout, as in cpu_axi_master.
         await b.write(first, 1, debug_mode=1)
-        b.set_debug_mode(0)
-        await b.address("aw", first, size=2)
-        # The ordinary store occupies the AW slot. Present a Debug-Mode AW
-        # while completing that store's W, then drop Debug Mode before AWREADY.
-        sample = await b.step(
-            debug_mode=1,
-            axi_awvalid=1,
-            axi_awaddr=second,
-            axi_awsize=2,
-            axi_wvalid=1,
-            axi_wdata=2,
-            axi_wstrb=0xF,
-        )
-        assert not sample["awready"] and sample["wready"]
-        sample = await b.step(debug_mode=0, axi_wvalid=0)
-        assert sample["awready"]
-        dut.i_axi_awvalid.value = 0
-        await b.response("b", 0, None, False)
-        sample = await b.step(axi_wvalid=1, axi_wdata=3, axi_wstrb=0xF)
-        assert sample["wready"]
-        dut.i_axi_wvalid.value = 0
-        await b.response("b", 0, None, False)
-        assert await b.read(first) == 2
-        assert await b.read(first, prot=4) == 1
-        assert await b.read(second) == 3
-        assert await b.read(second, prot=4) == 3
+        await b.write(second, 1, debug_mode=1)
+        monitor_task = cocotb.start_soon(count_mirror_pushes())
+        for stalled_debug_mode, first_data, second_data in ((0, 2, 3), (1, 4, 5)):
+            pushes_before = mirror_pushes
+            b.set_debug_mode(0)
+            await b.address("aw", first, size=2)
+            # The first store holds the AW slot while the second asserts AWVALID.
+            sample = await b.step(
+                debug_mode=stalled_debug_mode,
+                axi_awvalid=1,
+                axi_awaddr=second,
+                axi_awsize=2,
+            )
+            assert not sample["awready"]
+            # Toggle Debug Mode with AW still stalled. W releases the AW slot
+            # on this edge so the second address can handshake on the next.
+            sample = await b.step(
+                debug_mode=1 - stalled_debug_mode,
+                axi_wvalid=1,
+                axi_wdata=first_data,
+                axi_wstrb=0xF,
+            )
+            assert not sample["awready"] and sample["wready"]
+            assert int(dut.aw_debug_hold_q.value) == 1
+            assert int(dut.aw_debug_q.value) == stalled_debug_mode
+            sample = await b.step(axi_wvalid=0)
+            assert sample["awready"]
+            dut.i_axi_awvalid.value = 0
+            await b.response("b", 0, None, False)
+            sample = await b.step(axi_wvalid=1, axi_wdata=second_data, axi_wstrb=0xF)
+            assert sample["wready"]
+            dut.i_axi_wvalid.value = 0
+            await b.response("b", 0, None, False)
+            assert await b.read(first) == first_data
+            assert await b.read(first, prot=4) == 1
+            assert await b.read(second) == second_data
+            assert await b.read(second, prot=4) == (
+                second_data if stalled_debug_mode else 1
+            )
+            assert mirror_pushes - pushes_before == stalled_debug_mode
     finally:
+        b.set_debug_mode(0)
+        if monitor_task is not None:
+            monitor_task.cancel()
         div4_task.cancel()
 
 
 async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> None:
-    """Exercise a Debug-Mode AW accepted under local port busy, followed by W."""
+    """Accept AW with i_debug_mode high and CPU AWUSER zero, then send W."""
     b = Bench(dut)
     div4_task = cocotb.start_soon(_drive_div4(dut))
     monitor_task: Any = None
@@ -833,8 +866,8 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
         await _run_with_soc_clock(b, dm.activate())
 
         # Seed both BRAM lines cleanly with Debug-Mode stores and confirm OLD_WORD in both copies.
-        await b.write(fetch_line_addr, 0x00000013, awuser=1, debug_mode=1)
-        await b.write(target_addr, old_word, awuser=1, debug_mode=1)
+        await b.write(fetch_line_addr, 0x00000013, awuser=0, debug_mode=1)
+        await b.write(target_addr, old_word, awuser=0, debug_mode=1)
         b.set_debug_mode(0)
         for _ in range(64):
             await b.step()
@@ -939,10 +972,11 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                     "instruction-line read did not occupy bus_slave.local_busy_q"
                 )
 
-        # 2. Present Debug-Mode store (AWUSER[0]=1, i_debug_mode=1) to another BRAM line; accept AW, hold W.
+        # 2. Let i_debug_mode tag the store to the other BRAM line. Accept AW
+        # with CPU AWUSER zero, as in cpu_axi_master, and hold W.
         b.set_debug_mode(1)
         dut.i_axi_wvalid.value = 0
-        await b.address("aw", target_addr, size=2, prot=0, user=1)
+        await b.address("aw", target_addr, size=2, prot=0, user=0)
         for _ in range(20):
             if int(dut.bus_slave.aw_valid_q.value) == 1:
                 break
@@ -1038,7 +1072,9 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                 "o_axi_wready was not held low while local port was busy"
             )
         if not events["aw_saw_debug_mode"] or not events["aw_saw_user"]:
-            raise RuntimeError(f"AW did not see Debug Mode + AWUSER=1 ({events})")
+            raise RuntimeError(
+                f"AW was missing Debug Mode or its internal tag ({events})"
+            )
         if pulse_core_reset:
             if not (events["core_reset_high"] and events["core_reset_cleared"]):
                 raise RuntimeError(f"core reset did not pulse ({events})")
@@ -1070,7 +1106,7 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
 
 @cocotb.test()
 async def debug_store_aw_before_w_no_reset(dut: Any) -> None:
-    """Control without reset: AWUSER[0]=1/i_debug_mode=1 store mirrors both copies."""
+    """With Debug Mode high through AW and W, the store updates both copies."""
     await _run_debug_store_aw_before_w(dut, pulse_core_reset=False)
 
 
