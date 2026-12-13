@@ -388,6 +388,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for suffix, stages in (("", 0), ("_link", 1))
     },
+    "platform_fetch_tier_span": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_fetch_tier_span",
+        hdl_toplevel_module="platform_top",
+        description="Cross-tier BRAM/DDR Sv39 fetch windows on the full SoC platform",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GMEM_SIZE_BYTES=262144",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+            "-GL1_CACHE_BYTES=4096",
+            "-GL1I_CACHE_BYTES=4096",
+            "-GL2_CACHE_BYTES=16384",
+        ),
+    ),
     "soc_async_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_async_boundary",
         hdl_toplevel_module="soc_top",
@@ -6663,6 +6680,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=(
             "--assert",
             "-GMISALIGNED_HW=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
+    "cpu_top_fetch_dirty_span": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cpu_top_fetch_dirty_span",
+        hdl_toplevel_module="cpu_top",
+        description="BRAM-to-DDR straddle fetch after FENCE.I with a dirty DDR line in L1D",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GENABLE_CACHED_TIER=1",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
