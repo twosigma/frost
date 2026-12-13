@@ -948,6 +948,15 @@ matches the individual recovery pulses on every edge. It exercises early and
 retired mispredictions together with traps, xRETs, native and translation
 fences, and reset.
 
+`tage_history` checks path and direction history updates, reset, predecode and
+early recovery, and retirement restores. It covers saved lookup training for
+conditional branches and JALRs, slot-2 training hold, and freeing JAL entries.
+The commit recovery cases drive a registered conditional or JAL miss on the
+flush edge. They check the restored histories, training for the retiring
+conditional, and training after reuse of the squashed branch's ROB tag. Both
+speculative pointers and the first new owner use the retiring row while the
+commit pointer advances to the next row, including across the 63-to-0 wrap.
+
 The `early_redirect_completion` proof connects the early redirect and flush
 controllers. An accepted redirect flushes fetch and the next backend flush
 carries its ROB tag, unless an older full flush discards the entire window.

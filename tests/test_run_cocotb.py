@@ -4850,7 +4850,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tage_history": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.recovery.test_tage_history",
         hdl_toplevel_module="tage_history",
-        description="Tagged predictor path history, saved lookups, and training",
+        description="Predictor histories, saved lookup rewind at recovery, and retirement training",
     ),
     "branch_resolution": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.recovery.test_branch_resolution",
