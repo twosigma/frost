@@ -2328,6 +2328,12 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc_queued", "bmc_queued_vector"),
     ),
     FormalTarget(
+        "dispatch_station_bypass_copies.sby",
+        "All three station bypass valid and tag copies equal the generic requests "
+        "after one clock edge from any initial state",
+        tasks=("prove",),
+    ),
+    FormalTarget(
         "instr_operand_classifier.sby",
         "Direct instruction operand classes match operation decoding and fault "
         "overrides, without and with the vector floating-point decode",

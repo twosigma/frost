@@ -906,6 +906,7 @@
   "dispatch_exception_classes:bmc": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DDISPATCH_EXCEPTION_LOCAL_PROOF -sv dispatch.sv"],
   "dispatch_exception_classes:bmc_vector": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DDISPATCH_EXCEPTION_LOCAL_PROOF -sv dispatch.sv"],
   "dispatch_exception_classes:bmc_vector_registered": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DDISPATCH_EXCEPTION_LOCAL_PROOF -sv dispatch.sv"],
+  "dispatch_station_bypass_copies:prove": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -sv dispatch.sv"],
   "divider:bmc_width8": [],
   "divider:cover_width8": [],
   "divider:prove_width64": ["design 0 read 1: read -formal -DDIVIDER_FORMAL_NO_REFERENCE -sv riscv_pkg.sv divider.sv"],

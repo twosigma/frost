@@ -843,9 +843,15 @@ module tomasulo_wrapper #(
         i_station_bypass_valid[riscv_pkg::RepairCopyMem][ch] &&
         rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyMem][ch]];
   end
+`ifndef SYNTHESIS
+  // Arm diagnostic checks only after reset initializes the state.
+  /* verilator lint_off MULTIDRIVEN */
+  logic sc_check_armed;
+  /* verilator lint_on MULTIDRIVEN */
+`endif
   // Dispatch and early recovery drive each copy from the same D as the
-  // generic signal, so the copies always equal it: assumed at the wrapper's
-  // ports in formal, checked in simulation.
+  // generic signal. Equality is assumed at the wrapper's ports in formal
+  // and checked in simulation after reset.
 `ifdef FORMAL
   always_comb begin
     for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
@@ -859,7 +865,7 @@ module tomasulo_wrapper #(
 `elsif SYNTHESIS
 `else
   always @(posedge i_clk)
-    if (i_rst_n) begin
+    if (sc_check_armed && i_rst_n) begin
       for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++)
         assert (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
             i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1} &&
@@ -908,10 +914,6 @@ module tomasulo_wrapper #(
   assign cdb_kill = speculative_flush_all;
 
 `ifndef SYNTHESIS
-  // Arm diagnostic checks only after reset initializes the state.
-  /* verilator lint_off MULTIDRIVEN */
-  logic sc_check_armed;
-  /* verilator lint_on MULTIDRIVEN */
 `ifndef FORMAL
   always @(posedge i_clk) begin
     if (sc_check_armed && !$isunknown(
