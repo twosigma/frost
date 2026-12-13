@@ -1459,7 +1459,7 @@ async def pause_last_start_deadline(dut: Any, period: int, case: str) -> None:
 
 @cocotb.test()
 async def pause_holds_a_partial_packet(dut: Any) -> None:
-    """An idle MAC that has taken the first beat cannot start when the tail arrives."""
+    """Hold a partially buffered packet when its tail arrives during PAUSE."""
     trace = await _timed(dut, 1)
     bench = trace.bench
     bench.hold_tail = Event()
@@ -1477,7 +1477,7 @@ async def pause_holds_a_partial_packet(dut: Any) -> None:
 
 @cocotb.test()
 async def local_pause_passes_held_data(dut: Any) -> None:
-    """A local request and release can pass a banked packet during received PAUSE."""
+    """Let a local request and release pass a buffered packet during received PAUSE."""
     bench = Bench(dut)
     await bench.start()
     await bench.configure(CTRL_RX | CTRL_TX, 16, 8, 0xFFFF, 64)

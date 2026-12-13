@@ -339,7 +339,7 @@ async def tx_release_before_first_rx_edge(dut: Any) -> None:
 
 @cocotb.test()
 async def tx_restart_with_parked_rx(dut: Any) -> None:
-    """A previous healthy link cannot qualify TX after a reset without RX edges."""
+    """Keep TX in fault when RX stops after a healthy link and TX resets."""
     await initialize(dut)
     incoming = raw_stream([(0x0707070707070707, 255)] * 512)
     await exchange(dut, incoming, [], [], random.Random(1))
