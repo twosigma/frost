@@ -314,7 +314,6 @@ module fetch_provider #(
       ask_fault1_page_q <= 1'b0;
       ask_after_ok_q    <= 1'b1;
       ask_need_word1_q  <= 1'b0;
-      ask_split_q       <= 1'b0;
       cand_line_q[0]    <= '0;
       cand_line_q[1]    <= LineAddrBits'(1);
       ask_word1_pos_q   <= WordPosBits'(1);
@@ -332,13 +331,23 @@ module fetch_provider #(
       // speculative successor uses this permission. A straddle uses PA1.
       ask_after_ok_q    <= i_line_after_ok && !load_line_carry;
       ask_need_word1_q  <= i_need_word1;
-      ask_split_q       <= load_split;
       for (int p = 0; p < 2; p++) begin
         cand_line_q[p] <= load_cand_line[p];
       end
       ask_word1_pos_q <= load_word1_pos;
       ask_even_pos_q  <= load_even_pos;
     end
+  end
+
+  // Only a paired provider can owe a partial window. A standalone
+  // provider always owes the entire request, even while ask_load is low.
+  if (PAIRED_PROVIDER) begin : gen_split_request
+    always_ff @(posedge i_clk) begin
+      if (i_rst) ask_split_q <= 1'b0;
+      else if (ask_load) ask_split_q <= load_split;
+    end
+  end else begin : gen_single_provider
+    assign ask_split_q = 1'b0;
   end
 
   // A flush expires faults as well as data. Retained translation fields are
