@@ -22,6 +22,9 @@ from cocotb.triggers import FallingEdge
 from cocotb_tests import test_real_program as program
 
 ENTRY = 0xFFFF_FFE0
+# The cache reads a 64-byte line over AXI. The entry is its upper 32-byte
+# sector, which the L1I, home and instruction training identify directly.
+AXI_ENTRY = ENTRY & ~0x3F
 SUCCESSOR = 0x1_0000_0000
 STRADDLE_VA = 0x4000_0FFC
 SECOND_PA = 0x8100_4000
@@ -107,6 +110,9 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
                 address = int(soc.i_axi_araddr.value)
                 tag = int(soc.i_axi_arid.value)
                 if tag < 32:
+                    if address == AXI_ENTRY:
+                        assert int(soc.i_axi_arlen.value) == 0
+                        assert int(soc.i_axi_arsize.value) == 6
                     cache_reads.append(address)
                 cocotb.log.info(
                     "cycle %d CPU AR %#x id=%d len=%d size=%d prot=%#x",
@@ -149,7 +155,8 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
     ddr_base = 0x8000_0000
     ddr_limit = ddr_base + (4 if wider_address else 2) * (1 << 30)
     for (name, addresses), count in zip(buses.items(), bare_counts, strict=True):
-        assert ENTRY in addresses[:count], f"{name} missed Bare entry"
+        expected_entry = AXI_ENTRY if name == "CPU AR" else ENTRY
+        assert expected_entry in addresses[:count], f"{name} missed Bare entry"
         for address in addresses:
             assert ddr_base <= address < ddr_limit, (
                 f"{name} outside DDR at {address:#x}"
