@@ -6420,7 +6420,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_dma_front",
         hdl_toplevel_module="nic_dma_front",
         description=(
-            "NIC DMA reset history, request arbitration and response steering under backpressure"
+            "NIC DMA reset history, response steering and service within 57G cycles after "
+            "either continuously eligible engine gains priority when the port accepts "
+            "whatever is offered at least once every G cycles (1 <= G <= 64)"
         ),
     ),
     "nic_byte_pack": CocotbRunConfig(
@@ -6458,7 +6460,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_mac_gmii": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_gmii",
         hdl_toplevel_module="nic_mac_1g",
-        description="GMII framing, rate enables, CRC errors and receive backpressure",
+        description="GMII framing, rate enables, signal loss, CRC errors and receive backpressure",
     ),
     "nic_rx_fifo_limit": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_rx_fifo_limit",
@@ -6487,8 +6489,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_top_rx_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_top",
         hdl_toplevel_module="nic_top",
-        verilator_extra_args=("-GRX_FIFO_DEPTH=8192",),
-        description="NIC registers and traffic with the 8192-word RX FIFO and its limit register",
+        verilator_extra_args=(
+            "-GRX_FIFO_DEPTH=8192",
+            "../verif/cocotb_tests/nic/pause_ready.vlt",
+        ),
+        description="NIC registers, live MAC_LO and coalesced PAUSE writes with the 8192-word RX FIFO",
     ),
     "nic_top_gmii_diag": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_top_gmii_diag",
@@ -6505,14 +6510,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_pause_gmii": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_1g",
-        verilator_extra_args=("-GRX_FIFO_DEPTH=2048",),
-        description="802.3x pause on the GMII path: consume, honour, pause refresh and release",
+        verilator_extra_args=(
+            "-GRX_FIFO_DEPTH=2048",
+            "../verif/cocotb_tests/nic/pause_ready.vlt",
+        ),
+        description="802.3x pause on the GMII path: wire timing, TX replay, station and threshold updates, refresh and release",
     ),
     "nic_pause_10g": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_10g",
-        verilator_extra_args=("-GRAW_LOOPBACK=0", "-GRX_FIFO_DEPTH=2048"),
-        description="802.3x pause on the 10GBASE-R path: consume, honour, pause refresh and release",
+        verilator_extra_args=(
+            "-GRAW_LOOPBACK=0",
+            "-GRX_FIFO_DEPTH=2048",
+            "../verif/cocotb_tests/nic/pause_ready.vlt",
+        ),
+        description="802.3x pause on the 10GBASE-R path: wire timing, TX replay, station and threshold updates, refresh and release",
     ),
     "nic_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_engine",
@@ -6527,7 +6539,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_top",
         description=(
             "10G NIC registers, diagnostic slots, descriptor-starved overflow, "
-            "DMA allocation hints, and frame traffic"
+            "PAUSE across station changes, DMA allocation hints, and frame traffic"
         ),
     ),
     "nic_top_64g": CocotbRunConfig(
@@ -6570,6 +6582,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "resets with independent TX/RX clocks running or stopped"
         ),
         verilator_extra_args=("-GRAW_LOOPBACK=0",),
+    ),
+    "nic_mac_cdc": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_mac_cdc",
+        hdl_toplevel_module="nic_mac_cdc",
+        description="Fresh reset acknowledgement, FIFO and counter recovery on TX or RX clock return",
     ),
     "nic_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_reset",
@@ -6693,8 +6710,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_writethrough_adapter": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_writethrough_adapter",
         hdl_toplevel_module="cpu_uncached_adapter",
-        description="Normal read-cache attributes, narrow stores, delayed completion and buffered versus precise errors",
+        description="Normal read-cache attributes, default debug page, narrow stores, delayed completion and buffered versus precise errors",
         verilator_extra_args=("-GCACHE_NORMAL_MEMORY=1",),
+    ),
+    "cpu_debug_slice_cross_page": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cpu_debug_slice",
+        hdl_toplevel_module="cpu_uncached_adapter",
+        description="Widened debug byte read across a 4 KiB boundary with Normal caching enabled (expected failure)",
+        verilator_extra_args=(
+            "-GCACHE_NORMAL_MEMORY=1",
+            '"-DFROST_CPU_DEBUG_BASE=32\'h17fe0"',
+        ),
     ),
     "fetch_provider_direct": CocotbRunConfig(
         python_test_module=(
@@ -6765,7 +6791,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ma_engine",
         description=(
             "Misaligned-access engine against a reference: faults and trap values, "
-            "split sector request cycles and backpressure, loaded values and stored bytes"
+            "split sector requests, backpressure, loads, stores and concurrent hart stop with write failure"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -6911,7 +6937,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_uncached_adapter",
         description=(
             "Uncached CPU reads and stores: exact narrow byte lanes, two-store queue, "
-            "variable response latency, errors, and side-effect-free backpressure"
+            "strict debug reads, variable response latency, errors, and side-effect-free backpressure"
         ),
     ),
     "line_port_axi_bridge": CocotbRunConfig(
@@ -7002,7 +7028,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "axil_reg_bridge": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axil_reg_bridge",
         hdl_toplevel_module="axil_reg_bridge",
-        description="AXI4-Lite register mapping, channel skew, response continuity through stalls and reset",
+        description="AXI4-Lite register mapping, channel skew, response continuity through stalls, reset and bounded read service under continuous writes",
     ),
     "axi_register_slice": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axi_register_slice",
@@ -8354,6 +8380,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
+        "vec_integer_exec_v256",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter

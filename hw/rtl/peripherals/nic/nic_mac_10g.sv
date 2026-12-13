@@ -81,16 +81,18 @@ module nic_mac_10g #(
     output logic        o_rx_block_lock  // PCS block lock, synchronized to i_clk (a flop)
 );
   logic tx_rst, rx_rst;
+  logic mac_tx_pause, tx_paused;
   logic mac_tx_tvalid, mac_tx_tready, mac_tx_tlast, mac_tx_tuser, mac_tx_csum_en;
   logic [63:0] mac_tx_tdata;
   logic [7:0] mac_tx_tkeep, mac_tx_csum_start, mac_tx_csum_offset;
   logic mac_rx_tvalid, mac_rx_tready, mac_rx_tlast;
   logic [63:0] mac_rx_tdata;
-  logic [7:0] mac_rx_tkeep;
+  logic [ 7:0] mac_rx_tkeep;
+  logic [1:0] rx_commit_tag, rx_packet_tag;
   logic [63:0] rx_wire_data;
   logic [7:0] rx_wire_ctrl;
   logic rx_wire_valid;
-  logic tx_tick;
+  logic tx_tick, tx_busy, tx_no_prefetch;
   logic rx_locked, rx_high_ber, rx_local_fault, rx_remote_fault, tx_link_ready;
   logic tx_drop, rx_bad_frame, rx_bad_fcs, rx_overflow, tx_bad_block, rx_bad_block;
   logic m_user;
@@ -146,15 +148,21 @@ module nic_mac_10g #(
       .o_mac_tx_tkeep          (mac_tx_tkeep),
       .o_mac_tx_tlast          (mac_tx_tlast),
       .o_mac_tx_tuser          (mac_tx_tuser),
+      .o_mac_tx_pause          (mac_tx_pause),
+      .o_tx_paused             (tx_paused),
       .o_mac_tx_csum_en        (mac_tx_csum_en),
       .o_mac_tx_csum_start     (mac_tx_csum_start),
       .o_mac_tx_csum_offset    (mac_tx_csum_offset),
       .i_tx_tick               (tx_tick),
+      .i_tx_busy               (tx_busy),
+      .i_tx_no_prefetch        (tx_no_prefetch),
       .i_mac_rx_tvalid         (mac_rx_tvalid),
       .o_mac_rx_tready         (mac_rx_tready),
       .i_mac_rx_tdata          (mac_rx_tdata),
       .i_mac_rx_tkeep          (mac_rx_tkeep),
       .i_mac_rx_tlast          (mac_rx_tlast),
+      .o_rx_commit_tag         (rx_commit_tag),
+      .i_mac_rx_tag            (rx_packet_tag),
       .i_rx_wire_data          (rx_wire_data),
       .i_rx_wire_ctrl          (rx_wire_ctrl),
       .i_rx_wire_valid         (rx_wire_valid),
@@ -218,6 +226,8 @@ module nic_mac_10g #(
       .i_tx_rst         (tx_rst),
       .i_rx_clk         (i_rx_clk),
       .i_rx_rst         (rx_rst),
+      .i_paused         (tx_paused),
+      .i_tx_pause       (mac_tx_pause),
       .s_axis_tdata     (mac_tx_tdata),
       .s_axis_tkeep     (mac_tx_tkeep),
       .s_axis_tvalid    (mac_tx_tvalid),
@@ -237,12 +247,16 @@ module nic_mac_10g #(
       .o_tx_raw_valid   (o_tx_raw_valid),
       .o_tx_link_ready  (tx_link_ready),
       .o_tx_word_tick   (tx_tick),
+      .o_tx_busy        (tx_busy),
+      .o_tx_no_prefetch (tx_no_prefetch),
       .i_rx_raw_data    (rx_raw_data),
       .i_rx_raw_valid   (rx_raw_valid),
       .i_rx_signal_ok   (rx_signal_ok),
       .o_rx_xgmii_data  (rx_wire_data),
       .o_rx_xgmii_ctrl  (rx_wire_ctrl),
       .o_rx_xgmii_valid (rx_wire_valid),
+      .i_rx_commit_tag  (rx_commit_tag),
+      .o_rx_packet_tag  (rx_packet_tag),
       .o_rx_locked      (rx_locked),
       .o_rx_high_ber    (rx_high_ber),
       .o_rx_local_fault (rx_local_fault),

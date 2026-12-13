@@ -38,6 +38,9 @@ concurrent reads and writes, response backpressure, and reset cancellation.
 Each byte offset sees delays of zero through three cycles. The AXI4-Lite
 peer checks for withdrawn, changed and duplicate responses between accesses
 as well as during them.
+With both responses accepted immediately, `continuous_writes_allow_pending_read`
+checks that one write wins, the waiting read is accepted on cycle 6, and
+all 1,024 writes complete.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
 backpressure, and subsystem reset during reads and writes. Both `soc_axil`
@@ -58,6 +61,19 @@ in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
 AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
+## Directed tests for known failures
+
+Run each target with `./scripts/frost.py cocotb <target>`. Each test below
+uses cocotb's `expect_error` with a distinct assertion type. Only the
+observed defect counts as an expected failure. A clean run of the test body
+or a different failure breaks the regression. Remove that expectation when
+fixing the defect.
+
+| Target | Test | Trace on `a95dd9f4b` |
+| --- | --- | --- |
+| `ma_engine` | `test_hart_stop_masks_upper_write_error` | Split SD returns ID 0 OK, ID 1 error. Stop on ID 1 leaves busy high and fatal low. Stop one cycle later or no stop latches fatal. |
+| `cpu_debug_slice_cross_page` | `cross_page_debug_byte_widens` | With debug base `0x17fe0` and Normal caching on, byte `0x17fff` stays narrow. Byte `0x18003` issues at `0x18000` with size 3 and cache `1110`. The default slice ends at `0x17fff`. With caching off both reads stay narrow. |
 
 ## Fast checks
 
@@ -1296,7 +1312,34 @@ The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `ni
 Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
 `nic_engine` checks PARAM lifetime, IPv4 segmentation metadata and TX completion
-counters against the descriptor status, interrupts and outgoing stream.
+counters against the descriptor status, interrupts and outgoing stream. It also checks external-MAC carrier.
+`nic_dma_front` checks tagged requests in both directions during 4,096-cycle
+streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
+31-cycle schedule of eight ready pulses three cycles apart followed by a
+ten-cycle gap. An adversarial port favors the peer until a deadline of up
+to 64 cycles, then accepts whatever is offered. The tests measure service
+from the point when the waiting engine gains priority.
+`nic_mac_cdc` stops either MAC clock with queued words, resets
+the subsystem, and varies the first returning edge relative to clock-OK.
+It checks fresh application, reset hold, READY, empty FIFOs, event totals
+and one new tagged transfer each way.
+The two PAUSE benches measure the gap after a busy transmitter, the last start
+after PAUSE reception and the spacing of refresh FCS ends under load. They use
+enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
+The receive tests check the full interval after transmission, immediate
+counting on idle, zero-quanta release during a frame and the start deadline
+for buffered packets. With both banks held, local requests, refreshes and
+releases must pass queued data even if a packet filled the last bank
+during the interframe gap.
+The refresh tests bound short-interval gaps and check the documented minimum
+with two full banks and a jumbo staged. They use `pause_ready.vlt` to hold
+MAC READY low for eight ticks. The benches also check TX replay with RX demand
+held, live station writes during a stalled TX beat or queued RX frame, and
+enable with new thresholds. `nic_top` compares counter 18 with promiscuous DMA
+and writes PAUSE_HIGH_WATER and PAUSE_CTRL while RX_FIFO_LIMIT is crossing.
+`nic_top_rx_fifo` also changes MAC_LO through AXI-Lite with PAUSE beat zero stalled.
+`nic_mac_gmii` checks signal loss mid-frame, including RX recovery with and
+without a successor.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. The unrelated-clock bench also checks LINK and
 its interrupt across resets with the MAC clocks stopped and with only clock-OK low.
@@ -4076,12 +4119,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 440 benches, with 228 in A, 194 in B, 13 in C, two in D
+The five jobs run 442 benches, with 229 in A, 194 in B, 14 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
-the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
-and `directed_traps`. D and E split the four VLEN 256 and 512 vector FP
-executor benches, and E also runs `perf_vector_and_store_accounting`.
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
+`directed_traps` and `vec_integer_exec_v256`. D and E split
+the four VLEN 256 and 512 vector FP executor benches, and E also runs
+`perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -4093,8 +4137,9 @@ runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead in any of the six jobs. The service counter bench
 uses 120 seconds based on the other home variants, pending hosted measurements.
-The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+Pending hosted measurements, the
+initial allowances for `fetch_parcel_queue`, `cpu_debug_slice_cross_page`
+and `nic_mac_cdc` are 60, 45 and 60 seconds, respectively. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
@@ -4119,7 +4164,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (142 ceilings of
 1.5 GB or 2.0 GB). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal
 visibility. A bench-specific estimate takes precedence over its toplevel

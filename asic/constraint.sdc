@@ -188,7 +188,8 @@ set rx_clocks {nic_rx_clk nic_rx_clk_io}
 # FIFO Gray pointers, event counts, held configuration and checksum data.
 bound_crossing $soc_clocks $tx_clocks
 bound_crossing $soc_clocks $rx_clocks
-# RX-to-TX pause mailbox and the return acknowledgement.
+# RX-to-TX pause mailbox, MAC/PCS startup_reply and fault_sync,
+# plus the return acknowledgement and TX-to-RX startup_request.
 bound_crossing $rx_clocks $tx_clocks
 
 set cpu_clocks $soc_clocks

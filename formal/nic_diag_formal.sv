@@ -15,9 +15,11 @@
  */
 
 module nic_diag_formal #(
-    parameter bit COVER_RESTART = 1'b0
+    parameter bit COVER_MODE = 1'b0
 ) (
-    input logic              i_clk,
+    (* gclk *) input logic gclk,
+
+    input logic              i_free_clk,
     input logic              i_free_rx_clk,
     input logic              i_free_tx_clk,
     input logic              i_free_rst,
@@ -35,10 +37,13 @@ module nic_diag_formal #(
     input logic              s_axis_tx_tuser,
     input logic              i_mac_tx_tready,
     input logic              i_tx_tick,
+    input logic              i_tx_busy,
+    input logic              i_tx_no_prefetch,
     input logic              i_mac_rx_tvalid,
     input logic [63:0]       i_mac_rx_tdata,
     input logic [ 7:0]       i_mac_rx_tkeep,
     input logic              i_mac_rx_tlast,
+    input logic [ 1:0]       i_mac_rx_tag,
     input logic [63:0]       i_free_rx_wire_data,
     input logic [ 7:0]       i_free_rx_wire_ctrl,
     input logic              i_free_rx_wire_valid,
@@ -50,47 +55,38 @@ module nic_diag_formal #(
     input logic [11:0]       i_offset,
     input logic [32:0]       i_phy_sample
 );
-  // The MAC covers need two fresh reset acknowledgements and a valid PAUSE.
-  // Supply a concrete legal input sequence for the reachability search.
-  // The proof uses the original unrestricted clocks and inputs.
-  logic i_rx_clk, i_tx_clk, i_rst, i_soft_rst, i_restart;
-  logic [63:0] i_rx_wire_data;
-  logic [7:0] i_rx_wire_ctrl;
-  logic i_rx_wire_valid;
-  if (COVER_RESTART) begin : g_restart
-    logic [6:0] cycle_q = '0;
-    always_ff @(posedge i_clk) cycle_q <= cycle_q + 1'b1;
-    assign i_rx_clk = i_clk;
-    assign i_tx_clk = i_clk;
-    assign i_rst = cycle_q < 4;
-    assign i_soft_rst = 1'b0;
-    assign i_restart = cycle_q == 4;
-    assign i_rx_wire_valid = 1'b1;
-    // After both domains are ready, send a multicast PAUSE for one quantum.
-    // XGMII lane 0 goes first. The last data word ends with the FCS.
-    always_comb begin
-      i_rx_wire_ctrl = 8'h00;
-      case (cycle_q)
-        34: {i_rx_wire_ctrl, i_rx_wire_data} = 72'h01_d5555555555555fb;
-        35: i_rx_wire_data = 64'h0002_0100_00c2_8001;
-        36: i_rx_wire_data = 64'h0100_0888_0100_0000;
-        37: i_rx_wire_data = 64'h0000_0000_0000_0100;
-        38, 39, 40, 41: i_rx_wire_data = '0;
-        42: i_rx_wire_data = 64'hc1ae_e1a2_0000_0000;
-        43: {i_rx_wire_ctrl, i_rx_wire_data} = 72'hff_07070707070707fd;
-        default: {i_rx_wire_ctrl, i_rx_wire_data} = 72'hff_0707070707070707;
-      endcase
-    end
-  end else begin : g_free
-    assign i_rx_clk = i_free_rx_clk;
-    assign i_tx_clk = i_free_tx_clk;
-    assign i_rst = i_free_rst;
-    assign i_soft_rst = i_free_soft_rst;
-    assign i_restart = i_free_restart;
-    assign i_rx_wire_valid = i_free_rx_wire_valid;
-    assign i_rx_wire_ctrl = i_free_rx_wire_ctrl;
-    assign i_rx_wire_data = i_free_rx_wire_data;
+  // The safety proof uses the free inputs. For the diagnostic covers,
+  // start both MAC clocks after the core restarts, then send a complete
+  // multicast PAUSE frame (one quantum, including its FCS) after release.
+  logic phase_q = 1'b0;
+  logic [5:0] cycle_q = '0;
+  always_ff @(posedge gclk) begin
+    phase_q <= !phase_q;
+    if (phase_q) cycle_q <= cycle_q + 1'b1;
   end
+  wire mac_clk = cycle_q >= 6 && phase_q;
+  wire i_clk = COVER_MODE ? phase_q : i_free_clk;
+  wire i_rx_clk = COVER_MODE ? mac_clk : i_free_rx_clk;
+  wire i_tx_clk = COVER_MODE ? mac_clk : i_free_tx_clk;
+  wire i_rst = COVER_MODE ? cycle_q < 4 : i_free_rst;
+  wire i_restart = COVER_MODE ? cycle_q == 5 : i_free_restart;
+  wire i_soft_rst = COVER_MODE ? cycle_q >= 5 && cycle_q < 9 : i_free_soft_rst;
+  // {control, data}, starting at lane 0. The default supplies zero padding.
+  logic [71:0] word;
+  always_comb begin
+    case (cycle_q)
+      36: word = 72'h01_d555_5555_5555_55fb;
+      37: word = 72'h00_0002_0100_00c2_8001;
+      38: word = 72'h00_0100_0888_0100_0000;
+      39: word = 72'h00_0000_0000_0000_0100;
+      44: word = 72'h00_c1ae_e1a2_0000_0000;
+      45: word = 72'hff_0707_0707_0707_07fd;
+      default: word = '0;
+    endcase
+  end
+  wire [63:0] i_rx_wire_data = COVER_MODE ? word[63:0] : i_free_rx_wire_data;
+  wire [7:0] i_rx_wire_ctrl = COVER_MODE ? word[71:64] : i_free_rx_wire_ctrl;
+  wire i_rx_wire_valid = COVER_MODE ? cycle_q >= 36 && cycle_q <= 45 : i_free_rx_wire_valid;
 
   logic clear;
   assign clear = i_rst || i_soft_rst;
@@ -126,9 +122,10 @@ module nic_diag_formal #(
     assert ((reset_history_q[3:1] & ~reset_history_q[2:0]) == '0);
   end
 
+  typedef logic [20:0][63:0] totals_t;
   for (genvar mode = 0; mode < 2; mode++) begin : g_mode
     localparam bit Gmii = mode != 0;
-    logic [20:0][63:0] totals;
+    totals_t totals;
     logic phy_ack;
     logic [63:0] rd;
     nic_mac_cdc #(
@@ -163,10 +160,13 @@ module nic_diag_formal #(
         .i_rx_clk_ok(1'b1),
         .i_mac_tx_tready(i_mac_tx_tready),
         .i_tx_tick(i_tx_tick),
+        .i_tx_busy(i_tx_busy),
+        .i_tx_no_prefetch(i_tx_no_prefetch),
         .i_mac_rx_tvalid(i_mac_rx_tvalid),
         .i_mac_rx_tdata(i_mac_rx_tdata),
         .i_mac_rx_tkeep(i_mac_rx_tkeep),
         .i_mac_rx_tlast(i_mac_rx_tlast),
+        .i_mac_rx_tag(i_mac_rx_tag),
         .i_rx_wire_data(i_rx_wire_data),
         .i_rx_wire_ctrl(i_rx_wire_ctrl),
         .i_rx_wire_valid(i_rx_wire_valid),
@@ -273,12 +273,12 @@ module nic_diag_formal #(
           assert (rd == (i_use_live_totals ? totals[e] : i_mac_totals[e]));
     end
 
-    always_comb begin
-      c_mac_totals_live :
+    always_comb begin : c_mac_totals_live
       cover (reset_history_q[3] && !clear && i_use_live_totals && (u_mac.o_ready == 2'b11) &&
              (totals[0] != 64'd0) && (totals[15] != 64'd0) && (i_offset == 12'h0d0) &&
              (rd == totals[0]));
-      c_pause_events_live :
+    end
+    always_comb begin : c_pause_events_live
       cover (reset_history_q[3] && !clear && (u_mac.o_ready == 2'b11) &&
              (u_mac.pause_rx_ev || u_mac.tx_pause_ev || u_mac.tx_paused));
     end
