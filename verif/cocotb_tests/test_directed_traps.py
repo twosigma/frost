@@ -44,6 +44,7 @@ from config import (
 )
 from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
+from models.rvy_cap_model import ROOT_META
 from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
 from cocotb_tests.test_state import TestState
 from cocotb_tests.test_common import (
@@ -2493,7 +2494,7 @@ async def test_single_cycle_csr_irq_refresh(dut: Any) -> None:
 # ============================================================================
 # RVY: capability CSRs through the whole core
 # ============================================================================
-RVY_ROOT_META = 0xF01F_E800_0000_0000  # riscv_pkg::YRootMeta, the Infinite capability
+RVY_ROOT_META = ROOT_META  # riscv_pkg::YRootMeta, the Infinite capability
 
 
 def rvy_value(addr: int, meta: int = 0, tag: int = 0) -> int:

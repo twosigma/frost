@@ -30,6 +30,7 @@ from utils.packed_structs import (
 )
 
 from config import RVY
+from models.rvy_cap_model import ROOT_META
 
 
 ROB_TAG_WIDTH = 5
@@ -101,9 +102,10 @@ def _read_branch_update_early(dut: Any) -> dict[str, Any]:
     return _unpack_struct(BRANCH_UPDATE_FIELDS, int(dut.o_branch_update_early.value))
 
 
-# RVY: the Infinite capability's metadata (riscv_pkg::YRootMeta). The bench
-# leaves i_rvy_pcc at its default, the Infinite capability installed at 0.
-Y_ROOT_META = 0xF01F_E800_0000_0000
+# RVY: the Infinite capability's metadata (riscv_pkg::YRootMeta, P set in the
+# hybrid build). The bench leaves i_rvy_pcc at its default, the Infinite
+# capability installed at 0.
+Y_ROOT_META = ROOT_META
 Y_META_CT = 27
 # riscv_pkg::YPccRoot as {meta, derived fields (YDrvZero), capability tag}.
 Y_DRV_ZERO = (52 << 19) | (0b01 << 17) | (0x3000 << 3) | (1 << 2) | (1 << 1)

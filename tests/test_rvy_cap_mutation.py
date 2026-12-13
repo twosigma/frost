@@ -102,7 +102,7 @@ def expect_failure(
         ),
         # The reserved P bit dropped from the integrity check.
         (
-            "(meta[42:28] != '0) || meta[YMetaP];",
+            "(meta[42:28] != '0) || (meta[YMetaP] && !RVYHybrid);",
             "(meta[42:28] != '0);",
             "p_malformed",
         ),

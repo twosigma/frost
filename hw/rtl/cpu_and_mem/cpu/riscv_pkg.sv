@@ -3631,8 +3631,10 @@ package riscv_pkg;
   // RV64Y capability format and helpers
   // ---------------------------------------------------------------------------
   // The functions below implement the RV64Y capability encoding of the
-  // riscv-cheri specification (rvy64-encoding.adoc), purecap with Zylg:
-  // without Zyhybrid the P bit is reserved. Only RVY logic calls them.
+  // riscv-cheri specification (rvy64-encoding.adoc) with Zylg, and with
+  // Zyhybrid in the hybrid build (RVYHybrid): there the P bit is the pointer
+  // mode, legal only with X, and without it P is reserved. Only RVY logic
+  // calls them.
   // formal/rvy_bounds_equiv.sby and formal/rvy_cap_equiv.sby prove them equal
   // to a plain transcription of the specification for every input.
 
@@ -3642,7 +3644,7 @@ package riscv_pkg;
   localparam int unsigned YMetaEF = 26;  // exponent format
   localparam int unsigned YMetaCT = 27;  // capability type: 1 is sealed
   localparam int unsigned YMetaG = 43;  // Zylg global flag
-  localparam int unsigned YMetaP = 44;  // Zyhybrid pointer mode: reserved here
+  localparam int unsigned YMetaP = 44;  // Zyhybrid pointer mode; reserved without it
   localparam int unsigned YMetaApLo = 45;
   localparam int unsigned YMetaX = YMetaApLo + 3;  // execute permission
   localparam int unsigned YMetaAsr = YMetaApLo + 4;  // system-register permission
@@ -3650,8 +3652,11 @@ package riscv_pkg;
   localparam int unsigned YMaxE = 52;  // CAP_MAX_E
 
   // The Infinite capability's metadata: every permission, global, unsealed,
-  // bounds covering the address space ("Infinite Capability Encoding").
-  localparam logic [YMetaW-1:0] YRootMeta = 64'hF01F_E800_0000_0000;
+  // bounds covering the address space ("Infinite Capability Encoding"). With
+  // Zyhybrid it has P set: a root granting X is in Integer Pointer Mode
+  // (riscv-hybrid-integration.adoc).
+  localparam logic [YMetaW-1:0] YRootMeta =
+      RVYHybrid ? 64'hF01F_F800_0000_0000 : 64'hF01F_E800_0000_0000;
 
   // Bounds fields decoded from the metadata alone, kept in yval_t.drv_x:
   // the exponent E (not meaningful when the capability is malformed), the
@@ -3700,10 +3705,11 @@ package riscv_pkg;
     // B[13] set, and E < 0.
     bounds_bad = !ef && (((ie == 6'd0) && (b != '0)) || ((ie == 6'd1) && b[YMW-1]) ||
                          (ie > 6'(YMaxE)));
-    reserved_bad = (meta[59:53] != '0) || (meta[42:28] != '0) || meta[YMetaP];
+    reserved_bad = (meta[59:53] != '0) || (meta[42:28] != '0) || (meta[YMetaP] && !RVYHybrid);
     {sl, lg, lm, asr, x, rd, w, c} = meta[YMetaApLo+:8];
+    // With Zyhybrid, Integer Pointer Mode needs X (Zyhybrid-1).
     perms_bad = (c && !(rd || w)) || (lm && !(c && rd)) || (asr && !x) ||
-                (lg && !(c && rd)) || (sl && !(c && w));
+                (lg && !(c && rd)) || (sl && !(c && w)) || (RVYHybrid && meta[YMetaP] && !x);
     yderive = {
       ef ? 6'd0 : 6'(YMaxE) - ie, t_msb, r, t < r, b < r, bounds_bad || reserved_bad || perms_bad
     };
@@ -3974,8 +3980,9 @@ package riscv_pkg;
   } ypermc_t;
 
   // Permission reduction: clear, then apply the permission rules so that the
-  // result is a legal combination. A capability failing integrity gets
-  // AP = SDP = P = 0 (acperm_32bit.adoc) and G reduced by the mask alone;
+  // result is a legal combination. With Zyhybrid, P survives only while X
+  // does (Zyhybrid-1). A capability failing integrity gets AP = SDP = P = 0
+  // (acperm_32bit.adoc) and G reduced by the mask alone;
   // ypermc_insn is the YPERMC instruction, this form is what a capability
   // load applies to the value it loads.
   function automatic ypermc_t ypermc(input logic [YMetaW-1:0] meta, input logic malformed,
@@ -3984,7 +3991,8 @@ package riscv_pkg;
     logic c, w, r, x, asr, lm, lg, sl;
     n = meta;
     n[YMetaG] = meta[YMetaG] & !m[4];
-    // P is reserved zero: a well-formed capability has it clear already.
+    // Without Zyhybrid P is reserved zero: a well-formed capability has it
+    // clear already.
     n[YMetaP] = 1'b0;
     if (malformed) begin
       n[63:60] = 4'b0;
@@ -4005,6 +4013,7 @@ package riscv_pkg;
       asr = asr & x;
       n[63:60] = meta[63:60] & ~m[9:6];
       n[YMetaApLo+:8] = {sl, lg, lm, asr, x, r, w, c};
+      if (RVYHybrid) n[YMetaP] = meta[YMetaP] & x;
     end
     ypermc = {n, (n[YMetaApLo+:8] != meta[YMetaApLo+:8]) || (n[63:60] != meta[63:60])};
   endfunction

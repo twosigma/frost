@@ -1,6 +1,0 @@
-{
-  "tests/test_rvy_cap_mutation.py::test_bounds_proof_rejects_mutation[(meta[42:28] != '0) || meta[YMetaP];-(meta[42:28] != '0);-p_malformed]": {
-    "seconds": 0.32,
-    "source": "local-rvy-formal"
-  }
-}

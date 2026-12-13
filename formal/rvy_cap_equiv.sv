@@ -146,8 +146,10 @@ module rvy_perm_equiv (
     if (d.malformed) begin
       p_ypermc_malformed_clears_g : assert (!impl_insn.meta[riscv_pkg::YMetaG]);
     end
-    // The result never has the reserved P bit set.
-    p_ypermc_p_clear : assert (!impl_insn.meta[riscv_pkg::YMetaP]);
+    // The result has P set only with Zyhybrid, and then only with X.
+    p_ypermc_p_clear :
+    assert (!impl_insn.meta[riscv_pkg::YMetaP] ||
+            (rvy_cap_reference::RefZyhybrid && impl_insn.meta[riscv_pkg::YMetaX]));
   end
 endmodule : rvy_perm_equiv
 
@@ -212,9 +214,11 @@ module rvy_ldst_equiv (
     if (!(tag && rvy_cap_reference::ref_mal(meta))) begin
       p_load_meta : assert (f.meta == ref_meta);
     end else begin
-      // Bounds, type and reserved bits are untouched; nothing is gained.
+      // Bounds, type and reserved bits are untouched; nothing is gained,
+      // P included.
       p_load_malformed_rest :
-      assert ((f.meta[59:53] == meta[59:53]) && (f.meta[42:0] == meta[42:0]));
+      assert ((f.meta[59:53] == meta[59:53]) && (f.meta[42:0] == meta[42:0]) &&
+              !(f.meta[44] && !meta[44]));
       p_load_malformed_perms :
       assert ((f.meta[52:45] & ~ref_meta[52:45]) == '0 && (f.meta[63:60] & ~meta[63:60]) == '0);
       p_load_malformed_g : assert (f.meta[43] == ref_meta[43]);

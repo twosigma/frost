@@ -29,6 +29,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from config import RVY
+from models.rvy_cap_model import ROOT_META as _ROOT_META
 
 DM_DATA0 = 0x04
 DM_DMCONTROL = 0x10
@@ -1098,10 +1099,10 @@ async def test_first_halt_before_park_write(dut: Any) -> None:
 
 DM_DATA1, DM_DATA2, DM_DATA3, DM_DATA4, DM_DATA9, DM_DATA10 = 5, 6, 7, 8, 13, 14
 CMDERR_BUSY, CMDERR_NOT_SUPPORTED = 1, 2
-# The Infinite capability's metadata (riscv_pkg::YRootMeta), the same without
-# the system-register permission, and with a reserved bit set (bit 53), which
-# fails the integrity check.
-ROOT_META = 0xF01F_E800_0000_0000
+# The Infinite capability's metadata (riscv_pkg::YRootMeta, P set in the
+# hybrid build), the same without the system-register permission, and with a
+# reserved bit set (bit 53), which fails the integrity check.
+ROOT_META = _ROOT_META
 NO_ASR_META = ROOT_META & ~(1 << 49)
 MALFORMED_META = ROOT_META | (1 << 53)
 ADDR = 0x0000_0000_8000_1234

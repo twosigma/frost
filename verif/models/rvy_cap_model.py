@@ -14,20 +14,21 @@
 
 """Reference model of the RV64Y capability format for the RVY unit benches.
 
-Written from the riscv-cheri specification (rvy64-encoding.adoc), purecap with
-Zylg and without Zyhybrid, with unbounded integers and no shared code with the
-RTL. A register value is packed as riscv_pkg::yval_t:
+Written from the riscv-cheri specification (rvy64-encoding.adoc) with Zylg,
+with unbounded integers and no shared code with the RTL. The build decides
+Zyhybrid (config.RVY_HYBRID): without it the P bit is reserved, with it P is
+the pointer mode, legal only with X (riscv-hybrid-integration.adoc). A
+register value is packed as riscv_pkg::yval_t:
 {drv_x[24:0], ctag, meta[63:0], addr[63:0]}.
 """
 
 from dataclasses import dataclass
 
+from config import RVY_HYBRID
+
 MASK64 = (1 << 64) - 1
 MAX_E = 52
 MW = 14
-
-ROOT_META = 0xF01F_E800_0000_0000
-"""Metadata of the Infinite capability: every permission, global, unsealed."""
 
 CT_BIT = 27
 G_BIT = 43
@@ -35,6 +36,20 @@ P_BIT = 44
 AP_LO = 45
 # AP bit order from AP_LO: C, W, R, X, ASR, LM, LG, SL.
 AP_C, AP_W, AP_R, AP_X, AP_ASR, AP_LM, AP_LG, AP_SL = range(8)
+
+ROOT_META_PURECAP = 0xF01F_E800_0000_0000
+"""Metadata of the Infinite capability: every permission, global, unsealed."""
+
+ROOT_META = ROOT_META_PURECAP | (int(RVY_HYBRID) << P_BIT)
+"""The build's Infinite capability: with Zyhybrid it is in Integer Pointer Mode."""
+
+P_INVALID_META = (
+    (ROOT_META & ~((1 << (AP_LO + AP_X)) | (1 << (AP_LO + AP_ASR)))) | (1 << P_BIT)
+    if RVY_HYBRID
+    else ROOT_META | (1 << P_BIT)
+)
+"""Metadata failing integrity through P alone: the reserved bit without
+Zyhybrid, P without X (Zyhybrid-1) with it."""
 
 # YPERMR / YPERMC bit field.
 PERM_W, PERM_LM, PERM_LG, PERM_SL, PERM_G, PERM_C = range(6)
@@ -60,7 +75,7 @@ def _ap(meta: int, bit: int) -> bool:
     return bool((meta >> (AP_LO + bit)) & 1)
 
 
-def decode(addr: int, meta: int) -> Decoded:
+def decode(addr: int, meta: int, hybrid: bool = RVY_HYBRID) -> Decoded:
     """Decode bounds and integrity ("Calculation of Variables" onwards)."""
     ef = (meta >> 26) & 1
     te = (meta >> 14) & 0x7
@@ -86,7 +101,7 @@ def decode(addr: int, meta: int) -> Decoded:
     reserved_bad = (
         ((meta >> 53) & 0x7F) != 0
         or ((meta >> 28) & 0x7FFF) != 0
-        or bool((meta >> P_BIT) & 1)
+        or (bool((meta >> P_BIT) & 1) and not hybrid)
     )
     c, w, r_perm, x = (_ap(meta, i) for i in (AP_C, AP_W, AP_R, AP_X))
     perms_bad = (
@@ -95,6 +110,7 @@ def decode(addr: int, meta: int) -> Decoded:
         or (_ap(meta, AP_ASR) and not x)
         or (_ap(meta, AP_LG) and not (c and r_perm))
         or (_ap(meta, AP_SL) and not (c and w))
+        or (hybrid and bool((meta >> P_BIT) & 1) and not x)
     )
     malformed = bounds_bad or reserved_bad or perms_bad
 

@@ -36,6 +36,7 @@ from typing import Any
 import cocotb
 
 from config import RVY
+from models.rvy_cap_model import ROOT_META as _ROOT_META
 
 from cocotb_tests.debug.jtag_dtm import (
     CMDERR_NOT_SUPPORTED,
@@ -74,15 +75,17 @@ from cocotb_tests.test_real_program import (
     takes_last_edge,
 )
 
-# The Infinite capability's metadata (riscv_pkg::YRootMeta), the same without
-# the system-register permission (a strict subset of the root), and with a
-# reserved bit set, which fails the integrity check.
-ROOT_META = 0xF01F_E800_0000_0000
+# The Infinite capability's metadata (riscv_pkg::YRootMeta, P set in the
+# hybrid build), the same without the system-register permission (a strict
+# subset of the root), and with a reserved bit set, which fails the integrity
+# check.
+ROOT_META = _ROOT_META
 NO_ASR_META = ROOT_META & ~(1 << 49)
 MALFORMED_META = ROOT_META | (1 << 53)
 # The PCC a purecap program runs main under: the root without write permission,
 # the capability its function pointers are made from (crt0_purecap.S).
-PROGRAM_PCC_META = 0xF00F_A800_0000_0000
+# W is metadata bit 46, and SL (bit 52) needs it.
+PROGRAM_PCC_META = ROOT_META & ~((1 << 46) | (1 << 52))
 ADDR_A = 0x0000_0000_8000_1230
 ADDR_B = 0x0000_0012_3456_7898
 S0, S1 = DebugModule.S0, DebugModule.S1

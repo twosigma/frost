@@ -45,7 +45,7 @@ from cocotb_tests.ex_stage.test_divider import (
     reference,
 )
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
-from config import RVY, XLEN
+from config import RVY, RVY_HYBRID, XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_muldiv_shim_interface import (
@@ -2074,6 +2074,7 @@ if RVY:
             # Reserved bits and the reserved P bit set: fails integrity.
             0x0FE0_17FF_F000_0000,
             _cap.ROOT_META | (1 << _cap.P_BIT),
+            _cap.P_INVALID_META,
             # An exponent-0 capability (EF = 1) with T and B low bits in TE/BE.
             (_cap.ROOT_META & ~0x7FF_FFFF)
             | (1 << 26)
@@ -2185,8 +2186,9 @@ if RVY:
         assert (_cap.meta_of(bad) >> _cap.G_BIT) & 1 == 0, "G survived a malformed cs1"
         assert (_cap.meta_of(bad) >> _cap.AP_LO) & 0xFF == 0
         assert (_cap.meta_of(bad) >> 60) == 0
-        # The reserved P bit makes a capability fail integrity.
-        with_p = _cap.pack(0x2000, _cap.ROOT_META | (1 << _cap.P_BIT))
+        # P alone makes a capability fail integrity: the reserved bit, or with
+        # Zyhybrid P without X.
+        with_p = _cap.pack(0x2000, _cap.P_INVALID_META)
         assert not _cap.tag_of(await _cap_op(iface, "YPERMC", with_p, 0))
         assert await _cap_op(iface, "YPERMR", with_p) == _cap.PERM_ONES
         # Sealing; a sealed capability keeps its tag through YPERMC only if no
@@ -2210,8 +2212,36 @@ if RVY:
         assert rebuilt == small
         assert not _cap.tag_of(await _cap_op(iface, "YBLD", small, root ^ (1 << 128)))
         # YBLD never grants a tag to a capability failing integrity.
-        forged = _cap.pack(0x2000, _cap.ROOT_META | (1 << _cap.P_BIT), False)
+        forged = _cap.pack(0x2000, _cap.P_INVALID_META, False)
         assert not _cap.tag_of(await _cap_op(iface, "YBLD", root, forged))
+
+    if RVY_HYBRID:
+
+        @cocotb.test()
+        async def test_rvy_ypermc_keeps_the_pointer_mode_with_x(dut: Any) -> None:
+            """With Zyhybrid, YPERMC keeps P while X stays and clears it with X."""
+            iface = await setup(dut)
+            root = _cap.pack(0x2000)
+            assert (_cap.meta_of(root) >> _cap.P_BIT) & 1, (
+                "the root is not in integer pointer mode"
+            )
+            no_w = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_W)
+            _check_wellformed("YPERMC", no_w)
+            assert _cap.tag_of(no_w) and (_cap.meta_of(no_w) >> _cap.P_BIT) & 1
+            no_x = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_X)
+            _check_wellformed("YPERMC", no_x)
+            assert _cap.tag_of(no_x)
+            assert (_cap.meta_of(no_x) >> _cap.P_BIT) & 1 == 0, "P survived X"
+            assert (_cap.meta_of(no_x) >> (_cap.AP_LO + _cap.AP_ASR)) & 1 == 0
+            # A capability in capability mode stays there.
+            cap_mode = _cap.pack(0x2000, _cap.ROOT_META & ~(1 << _cap.P_BIT))
+            kept = await _cap_op(iface, "YPERMC", cap_mode, 1 << _cap.PERM_W)
+            assert _cap.tag_of(kept) and (_cap.meta_of(kept) >> _cap.P_BIT) & 1 == 0
+            # P without X fails integrity, so YPERMC clears it with the tag.
+            bad = await _cap_op(
+                iface, "YPERMC", _cap.pack(0x2000, _cap.P_INVALID_META), 0
+            )
+            assert not _cap.tag_of(bad) and (_cap.meta_of(bad) >> _cap.P_BIT) & 1 == 0
 
     @cocotb.test()
     async def test_rvy_shares_divider_port(dut: Any) -> None:

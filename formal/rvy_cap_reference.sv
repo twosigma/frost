@@ -21,8 +21,22 @@
 // (sail-riscv model/cheri/cheri_cap_common.sail). It is written independently
 // of riscv_pkg: a signed exponent, one wide sum for each bound, the operations
 // in the order the sources give them, and no precomputed terms. The
-// configuration is purecap with Zylg: no Zyhybrid, so the P bit is reserved.
+// configuration is Zylg, purecap unless FROST_RVY_HYBRID is defined, which
+// adds Zyhybrid (riscv-hybrid-integration.adoc): without it the P bit is
+// reserved, with it P is the pointer mode. The reference reads the define
+// itself, not riscv_pkg.
 package rvy_cap_reference;
+
+`ifdef FROST_RVY_HYBRID
+  localparam bit RefZyhybrid = 1'b1;
+`else
+  localparam bit RefZyhybrid = 1'b0;
+`endif
+
+  // The Infinite capability ("Infinite Capability Encoding"): SDP and AP all
+  // set, global, unsealed, E = CAP_MAX_E, T = B = 0. With Zyhybrid a root
+  // granting X resets in Integer Pointer Mode, P = 1.
+  localparam logic [63:0] RefRootMeta = {4'hF, 7'd0, 8'hFF, RefZyhybrid, 1'b1, 43'd0};
 
   // ---------------------------------------------------------------------------
   // Integrity
@@ -32,8 +46,8 @@ package rvy_cap_reference;
   // set ("Capability-Encoding Format": bits 59:53 and 42:28, and P, bit 44,
   // which is reserved zero without Zyhybrid), or its permissions are a
   // combination the permission rules exclude (riscv-cheri.adoc, permission
-  // rules base-1 to base-3; zylevels1.adoc, rules 1 and 2). Sail:
-  // capIsMalformed.
+  // rules base-1 to base-3; zylevels1.adoc, rules 1 and 2; with Zyhybrid,
+  // rule Zyhybrid-1). Sail: capIsMalformed.
   function automatic logic ref_mal(input logic [63:0] meta);
     logic ef;
     logic signed [7:0] e;
@@ -48,14 +62,15 @@ package rvy_cap_reference;
     // malformed    = !EF && (malformedMSB || malformedLSB)
     mal_bounds = !ef && (((e == 8'sd52) && (b != 14'd0)) || ((e == 8'sd51) && b[13]) ||
                          (e < 8'sd0));
-    mal_reserved = (meta[59:53] != 7'd0) || (meta[42:28] != 15'd0) || meta[44];
+    mal_reserved = (meta[59:53] != 7'd0) || (meta[42:28] != 15'd0) || (meta[44] && !RefZyhybrid);
     // AP bit i is metadata bit 45 + i: C, W, R, X, ASR, LM, LG, SL.
     {psl, plg, plm, pasr, px, pr, pw, pc} = meta[52:45];
     mal_perms = (pc && !pr && !pw)  // base-1: C needs R or W
     || (plm && !(pc && pr))  // base-2: LM needs C and R
     || (pasr && !px)  // base-3: ASR needs X
     || (plg && !(pc && pr))  // Zylg-1: LG needs C and R
-    || (psl && !(pc && pw));  // Zylg-2: SL needs C and W
+    || (psl && !(pc && pw))  // Zylg-2: SL needs C and W
+    || (RefZyhybrid && meta[44] && !px);  // Zyhybrid-1: Integer Pointer Mode needs X
     ref_mal = mal_bounds || mal_reserved || mal_perms;
   endfunction
 
@@ -316,7 +331,9 @@ package rvy_cap_reference;
       if (!(c && w)) sl = 1'b0;  // Zylg-2
       if (!x) asr = 1'b0;  // base-3
       n[52:45] = {sl, lg, lm, asr, x, r, w, c};
-      n[44] = 1'b0;  // no Zyhybrid: Capability Pointer Mode
+      // Zyhybrid-1: the mode is kept only with X; without Zyhybrid it is
+      // Capability Pointer Mode.
+      n[44] = RefZyhybrid && meta[44] && x;
       n[43] = g;
       n[63:60] = sdp;
     end
@@ -346,8 +363,8 @@ package rvy_cap_reference;
     p2 = ref_pack(m2, 1'b0);
     perms_subset = !mal1 && !mal2 && ((p2 & p1) == p2);
     level_subset = (m2[43] <= m1[43]);
-    reserved_valid = (m1[59:53] == 7'd0) && (m1[42:28] == 15'd0) && !m1[44] &&
-        (m2[59:53] == 7'd0) && (m2[42:28] == 15'd0) && !m2[44];
+    reserved_valid = (m1[59:53] == 7'd0) && (m1[42:28] == 15'd0) && (RefZyhybrid || !m1[44]) &&
+        (m2[59:53] == 7'd0) && (m2[42:28] == 15'd0) && (RefZyhybrid || !m2[44]);
     return bounds_subset && perms_subset && level_subset && reserved_valid;
   endfunction
 
@@ -403,7 +420,9 @@ package rvy_cap_reference;
       if (!(pc && pw)) psl = 1'b0;
       if (!px) pasr = 1'b0;
       n[52:45] = {psl, plg, plm, pasr, px, pr, pw, pc};
-      n[44] = 1'b0;
+      // setArchPerms keeps the mode (getCapMode: Capability Pointer Mode for
+      // a capability failing integrity), and Zyhybrid-1 keeps it only with X.
+      n[44] = RefZyhybrid && meta[44] && px;
     end
     ref_load_filter = {n, t};
   endfunction

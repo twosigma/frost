@@ -46,11 +46,11 @@ module rvy_bounds_equiv (
     // An integer, zero metadata and no tag, is zero above the address.
     p_integer_is_zero_extended : assert (v_int[riscv_pkg::YValW-1:64] == '0);
     // The constants: zero metadata and the Infinite capability decode to the
-    // same derived fields; the Infinite capability passes integrity, has P
-    // clear and bounds [0, 2^64].
+    // same derived fields; the Infinite capability is the reference's (P set
+    // only with Zyhybrid), passes integrity and has bounds [0, 2^64].
     p_zero_derived : assert (riscv_pkg::yderive(64'd0) == riscv_pkg::YDrvZero);
     p_root_derived : assert (d_root == riscv_pkg::YDrvZero);
-    p_root_meta : assert (riscv_pkg::YRootMeta == 64'hF01F_E800_0000_0000);
+    p_root_meta : assert (riscv_pkg::YRootMeta == rvy_cap_reference::RefRootMeta);
     p_root_wellformed : assert (!rvy_cap_reference::ref_mal(riscv_pkg::YRootMeta));
     p_root_value :
     assert (riscv_pkg::YRootVal == riscv_pkg::ymake(64'd0, riscv_pkg::YRootMeta, 1'b1));
