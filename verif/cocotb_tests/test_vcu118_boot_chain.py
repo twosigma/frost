@@ -455,6 +455,10 @@ class Dram:
             self.fence_i = True
         if pc == OPENSBI and not self.entry:
             assert self.mode == "reboot" and self.fence_i
+            cover(
+                commit["valid"] and slot in (1, 2) and 10 in boot.regs and 11 in boot.regs,
+                "firmware retirement with both arguments written",
+            )
             mode = int(boot.core.csr_priv.value)
             mstatus = int(boot.core.csr_mstatus.value)
             satp = int(boot.core.csr_file_inst.satp.value)
@@ -472,6 +476,11 @@ class Dram:
             )
             assert (boot.regs[10], boot.regs[11], mode, satp) == (0, DTB, 3, 0)
             assert mstatus & ((1 << 3) | (1 << 17)) == 0
+            assert (commit["dest_valid"], commit["dest_reg"], commit["value"]) == (
+                1,
+                5,
+                OPENSBI,
+            )
             assert (
                 boot.uart.count("CRC OK") == 3 and "Handing off to OpenSBI" in boot.uart
             )
@@ -480,6 +489,7 @@ class Dram:
             boot.progress = cycle
         if pc == UBOOT and not self.uboot:
             cover(self.entry, "retired firmware entry")
+            assert boot.uart.endswith("PASS\n"), "firmware load checks did not pass"
             self.uboot = True
             boot.progress = cycle
             cocotb.log.info("U-Boot retirement at clock %d", cycle)
@@ -731,7 +741,10 @@ class Boot:
                 self.progress = self.cycle
         if self.fsbl and self.prog.delay is None:
             self.dram.sample(self)
-        assert not core.trap_taken.value, (self.cycle, self.last_pc)
+        assert not core.trap_taken.value, (
+            f"clock {self.cycle} trap PC={int(core.trap_pc_internal.value):#x} "
+            f"cause={int(core.trap_cause_internal.value):#x} last PC={self.last_pc}"
+        )
         # commit_actions sends older delayed CSR and auxiliary results to
         # integer port 0. Sample them before this edge's raw ROB commits.
         if core.csr_wb_pending.value or core.ma_wb_valid_q.value:
