@@ -7604,9 +7604,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "directed_traps": CocotbRunConfig(
         python_test_module="cocotb_tests.test_directed_traps",
         hdl_toplevel_module="cpu_tb",
-        description=(
-            "Precise trap and interrupt entry, WFI resume, and MRET in cpu_tb"
-        ),
+        description="Trap entry, IMSIC priority, WFI resume and MRET in cpu_tb",
     ),
     # CLI-only cpu_tb suites wait on commit events through DUTInterface.
     "directed_atomics": CocotbRunConfig(

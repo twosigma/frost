@@ -2139,3 +2139,89 @@ async def test_directed_line_end_protected_entry(dut: Any) -> None:
                 f"{name} pc=0x{line_end + 4 * i:x}: x{reg_base + i}=0x{got:x}, "
                 f"expected 0x{want:x}"
             )
+
+
+class _TimerBeforeExternalError(Exception):
+    """The timer vector was taken with MEIP and MTIP both asserted."""
+
+
+# The post-CSR refresh still samples MTI one edge before the IMSIC line rises.
+@cocotb.test(timeout_time=10, timeout_unit="us", expect_error=_TimerBeforeExternalError)
+async def test_imsic_delivery_enable_vs_armed_mti(dut: Any) -> None:
+    """Enabling a pending MEI must refresh the cause and vector of an armed MTI."""
+    from encoders.instruction_encode import CSRAddress
+    from encoders.op_tables import CSRS
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    core = bench.core
+    trap = core.trap_unit_inst
+    imsic = core.gen_imsic[0].interrupt_file
+    base, miselect, mireg = 0x400, 0x350, 0x351
+    await bench.write_csr(CSRAddress.MTVEC, 1, base | 1)
+    # Disable reset's APLIC passthrough, then pend and enable identity 3.
+    for select, word in ((0x70, 0), (0x80, 8), (0xC0, 8)):
+        await bench.write_csr(miselect, 2, select)
+        await bench.write_csr(mireg, 3, word)
+    await bench.write_csr(miselect, 2, 0x70)
+    await bench.write_csr(CSRAddress.MIE, 4, 0x880)
+    await bench.write_csr(CSRAddress.MSTATUS, 5, 8)
+    for _ in range(12):
+        await bench.feed(bench.nop)
+    assert not bench.takes
+    assert trap.i_priv.value == 3 and trap.i_mstatus_mie_direct.value
+    assert trap.i_mie.value == 0x880 and trap.i_mtvec.value == base | 1
+    assert imsic.i_iselect.value == 0x70 and imsic.o_ireg.value == 0
+    assert imsic.eithreshold_q.value == 0 and imsic.top_q.value == 3
+    assert imsic.eip_q.value == imsic.eie_q.value == 8
+
+    await bench.feed(CSRS["csrrwi"](0, mireg, 1))
+    pc = int(dut.o_pc.value)
+    bench.dut_if.instruction = bench.nop
+    # Drive MTIP before the rising edge that retires the indirect CSR write.
+    for _ in range(32):
+        await FallingEdge(bench.clk)
+        if core.rob_commit_valid_raw.value and core.dbg_commit_pc.value == pc:
+            break
+    else:
+        raise AssertionError(f"undecided: no raw retirement at {pc:#x}")
+    assert not bench.takes and trap.i_interrupts.value == 0
+    dut.i_interrupts_reg.value = 0b010
+    cocotb.log.info(f"csrrwi x0,mireg,1 retiring at pc={pc:#x}")
+
+    for cycle in range(16):
+        await RisingEdge(bench.clk)
+        assert core.sq_empty.value and trap.i_sq_committed_empty.value
+        assert not (trap.i_amo_at_head.value or trap.i_device_read_at_head.value)
+        assert trap.mtip_enabled.value, (
+            "undecided: MTIP must stay enabled from retirement"
+        )
+        if cycle == 0:
+            assert core.rob_commit_valid_raw.value and core.dbg_commit_pc.value == pc
+            assert trap.i_interrupts.value == 0b010 and not imsic.deliver_q.value
+        if cycle == 1:
+            assert core.csr_commit_fire.value and imsic.wr_eidelivery.value
+            assert imsic.deliver_d.value and not imsic.deliver_q.value
+        if cycle == 2:
+            assert trap.i_csr_irq_update.value and trap.m_take_armed_q.value
+        cocotb.log.info(
+            f"retire+{cycle} irq={trap.i_interrupts.value} write={imsic.wr_eidelivery.value} "
+            f"delivery={imsic.deliver_q.value} refresh={trap.i_csr_irq_update.value} "
+            f"armed={trap.m_take_armed_q.value} selected={int(trap.m_int_cause.value):#x} "
+            f"take={trap.o_trap_taken.value}"
+        )
+        if trap.o_trap_taken.value:
+            assert cycle > 1 and trap.o_trap_save_m.value
+            assert trap.i_interrupts.value == 0b110 and imsic.deliver_q.value
+            assert trap.meip_enabled.value and imsic.o_eip.value
+            target = int(trap.o_trap_target.value)
+            await FallingEdge(bench.clk)
+            cause = int(core.csr_file_inst.mcause.value)
+            cocotb.log.info(f"first mcause={cause:#x} target={target:#x}")
+            if (cause, target) == ((1 << 63) | 7, base + 28):
+                raise _TimerBeforeExternalError(
+                    "MTI entered ahead of the newly enabled MEI"
+                )
+            assert (cause, target) == ((1 << 63) | 11, base + 44)
+            return
+    raise AssertionError("no trap with both interrupts pending")
