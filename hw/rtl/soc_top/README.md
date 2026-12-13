@@ -121,10 +121,11 @@ When `ASYNC_CPU_CLOCK=1`, `boards/x3/constr/cpu_clock_boundary.tcl` and
 held payloads) at 0.8 of the faster clock's period. On the X3,
 `boards/x3/constr/cpu_clock_boundary.tcl` always defines `cpu_dtm_tck` on the
 debug-transport `BSCANE2` primitives and bounds CPU/TCK toggle synchronizer
-inputs at 0.8 and held DMI payloads at 1.5 of the faster clock's period
-(`asic/constraint.sdc` still bounds CPU/TCK crossings at 0.8 only when the
-asynchronous CPU boundary is enabled). Clock-group exceptions must not
-override these bounds.
+inputs at 0.8 and held DMI payloads at 1.5 of the faster clock's period.
+The ASIC flow bounds both at 0.8 in both clock modes. Its
+[TAP reset contract](../../../asic/README.md#timing-constraints) also
+requires external TRST_N release while TCK is low. Clock-group exceptions
+must not override these bounds.
 
 The NIC and the DMA test engine are AXI4 masters with 256-bit data. Each
 moves a 32-byte line per beat, except in the engine's burst mode, which uses
@@ -162,9 +163,10 @@ the failure for platform diagnostics until CPU reset.
 `FETCH_VALID_FUZZ=1` delays local instruction completion using the configured
 LFSR seed; it never changes a presented AXI response or repeats a memory access.
 
-The APLIC has five sources and one hart, with direct and MSI delivery. Both
-domains reset to direct mode. The four MSI address registers reset to locked
-machine and supervisor IMSIC page addresses derived from the decoder bases
+The APLIC has five sources and `NUM_HARTS` hart targets (one by default),
+with direct and MSI delivery. The SoC exposes hart 0's direct interrupt
+lines to the CPU. Both domains reset to direct mode. The four MSI address
+registers reset to locked machine and supervisor IMSIC page addresses derived from the decoder bases
 and `NUM_HARTS`. Its machine
 and supervisor domains occupy 32 KiB at `0x4400_0000` and `0x4400_8000`.
 Only 32-bit accesses reach its registers. Other writes are ignored and other

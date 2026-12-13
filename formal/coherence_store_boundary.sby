@@ -5,7 +5,10 @@ bmc_four_value_0_w1 bmc regular load four four_partition four_value watched0 iss
 bmc_four_value_0_w2 bmc regular load four four_partition four_value watched0 issue_w2
 bmc_four_value_0_w3 bmc regular load four four_partition four_value watched0 issue_w3
 bmc_four_value_1 bmc regular load four four_partition four_value watched1
-bmc_four_value_2 bmc regular load four four_partition four_value watched2
+bmc_four_value_2_w0 bmc regular load four four_partition four_value watched2 issue_w0
+bmc_four_value_2_w1 bmc regular load four four_partition four_value watched2 issue_w1
+bmc_four_value_2_w2 bmc regular load four four_partition four_value watched2 issue_w2
+bmc_four_value_2_w3 bmc regular load four four_partition four_value watched2 issue_w3
 bmc_four_value_3 bmc regular load four four_partition four_value watched3
 cover_four cover lifecycle load four
 bmc_intervening_same_flow bmc regular intervening same int_partition int_flow
@@ -61,16 +64,19 @@ sc: depth 140
 timeout 2400
 # Opening undefined values with free_undefined.ys prevents merging duplicate
 # RAM write-enable muxes across the store queue, load queue and L1D. The
-# four-record and intervening-load tasks are split by assertion partition
-# (control/flow, value, and fatal) and watched-store / sector case so every
-# partition has an allowance of at most 16,200 s for slower runners.
+# four-record and intervening-load tasks split assertions and watched-store
+# or sector cases. For stores 0 and 2, split the single normal-load issue
+# across four windows. Each window includes traces with no load issue.
 bmc_four_control: timeout 5220
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 6000
 bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15000
 bmc_four_value_1: timeout 15540
-bmc_four_value_2: timeout 9480
+bmc_four_value_2_w0: timeout 6300
+bmc_four_value_2_w1: timeout 6600
+bmc_four_value_2_w2: timeout 14400
+bmc_four_value_2_w3: timeout 15000
 bmc_four_value_3: timeout 5400
 cover_four: timeout 7200
 bmc_intervening_same_flow: timeout 13080
@@ -80,7 +86,7 @@ bmc_intervening_other_value: timeout 17520
 bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 3780
 bmc_amo_same: timeout 17520
-bmc_amo_other: timeout 9660
+bmc_amo_other: timeout 16800
 bmc_amo_other_home_state: timeout 1380
 bmc_amo_other_home_id: timeout 16800
 bmc_amo_other_c2b: timeout 9360
@@ -225,6 +231,8 @@ int_fatal: select -assert-none t:$assume
 int_fatal: select -assert-none t:$check r:FLAVOR=assume %i
 watched0: select -assert-none t:$assume
 watched0: select -assert-none t:$check r:FLAVOR=assume %i
+watched2: select -assert-none t:$assume
+watched2: select -assert-none t:$check r:FLAVOR=assume %i
 sticky: select -assert-none t:$assume
 sticky: select -assert-none t:$check r:FLAVOR=assume %i
 memory_map

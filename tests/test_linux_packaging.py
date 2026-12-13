@@ -1050,8 +1050,10 @@ def test_advertised_isa_lists_agree() -> None:
     """Board DTs agree with the packer, and docs match the advertised ISAs.
 
     X3 and the opt-in VCU118 vector build also advertise V, its Zve and Zvl
-    subsets, and the implemented Zv extensions, which README.md lists. Also
-    checks that the predecode Python twin serializes the three Svinval words.
+    subsets, and the implemented Zv extensions. The README's V row matches
+    the highest Zvl*b entries, the loader and build width lists for VCU118,
+    and the VCU118 build default. Also checks that the predecode Python twin
+    serializes the three Svinval words.
     """
     packer = _load_module(SBI_PACKER)
     assert packer.ISA_BASE == "rv64i"
@@ -1153,6 +1155,24 @@ def test_advertised_isa_lists_agree() -> None:
         "zvl256b",
     }
 
+    def max_zvl(extensions: tuple[str, ...]) -> int:
+        return max(
+            int(match[1])
+            for extension in extensions
+            if (match := re.fullmatch(r"zvl(\d+)b", extension)) is not None
+        )
+
+    loader = _load_script("linux_packaging_loader", LOADER)
+    fpga_build = _load_script(
+        "linux_packaging_fpga_build", REPO_ROOT / "fpga" / "build" / "build.py"
+    )
+    advertised_vcu118_vlens = tuple(
+        max_zvl(
+            packer.vector_length_extensions(packer.VCU118_VECTOR_ISA_EXTENSIONS, vlen)
+        )
+        for vlen in loader.SUPPORTED_VECTOR_VLENS
+    )
+
     readme = (REPO_ROOT / "README.md").read_text()
     ext_section = readme.split("### Supported RISC-V Extensions\n", 1)[1].split(
         "\n### Microarchitecture", 1
@@ -1169,7 +1189,22 @@ def test_advertised_isa_lists_agree() -> None:
             elif token == "b":
                 readme_exts.update({"zba", "zbb", "zbs"})
             elif token == "v":
-                assert "VLEN 256" in desc
+                x3_width = re.search(r"\bX3\b[^.]*\bVLEN (\d+) bits\b", desc)
+                vcu118_widths = re.search(
+                    r"\bVCU118 vector builds\b[^.]*\bVLEN ([^.]+?) bits \(default (\d+)\)",
+                    desc,
+                )
+                assert x3_width is not None and vcu118_widths is not None
+                assert int(x3_width[1]) == max_zvl(packer.X3_ISA_EXTENSIONS)
+                readme_vlens = tuple(
+                    int(bits) for bits in re.findall(r"\d+", vcu118_widths[1])
+                )
+                assert readme_vlens == advertised_vcu118_vlens
+                assert readme_vlens == loader.SUPPORTED_VECTOR_VLENS
+                assert readme_vlens == fpga_build.VECTOR_VLENS
+                readme_default = int(vcu118_widths[2])
+                assert readme_default == max_zvl(packer.VCU118_VECTOR_ISA_EXTENSIONS)
+                assert readme_default == fpga_build.VCU118_VECTOR_VLEN
                 readme_exts.add("v")
                 readme_exts.update(x3_v_implied)
             elif token == "supervisor mode":
@@ -1181,8 +1216,7 @@ def test_advertised_isa_lists_agree() -> None:
                 readme_exts.add(token)
     # Supm is an execution-environment / user-ABI extension supplied by ssnpm
     # rather than a separate device-tree riscv,isa-extensions token.
-    # README.md describes the X3 configuration, which advertises V (VLEN 256)
-    # and the implemented Zv extensions.
+    # The README extension table lists the full set advertised on X3.
     readme_non_dt_exts = {"supm"}
     assert readme_non_dt_exts <= readme_exts
     assert not (readme_non_dt_exts & x3_advertised)

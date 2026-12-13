@@ -14,8 +14,9 @@
 
 """Check the RAM wrappers built from the ASIC flow's SRAM macros.
 
-Each bench builds one wrapper with FROST_SRAM_MACROS and the parameters of
-one of the design's memories, so that frost_sram_1w1r or frost_sram_2rw
+Each bench builds one wrapper with FROST_SRAM_MACROS. The shapes cover
+design memories and a 256 x 36 tile used only by the wrapper tests.
+For each shape, frost_sram_1w1r or frost_sram_2rw
 tiles it onto the OpenRAM macros in asic/sram/macros, whose Verilog models
 stand in for them. Random reads and writes over addresses at the edges of
 every macro, and some others, are checked against a model of the wrapper's
@@ -202,7 +203,7 @@ async def _sdp_ram_byte_en(dut: Any) -> None:
 
 
 async def _sdp_block_ram(dut: Any) -> None:
-    """Check the tags, replacement state, and BTB payloads: a read every cycle.
+    """Read an L1D tag or the standalone 256 x 36 tile every cycle.
 
     A quarter of the cycles write the word being read, which returns the old
     word, as from a block RAM, and some read the word written in the cycle
@@ -575,6 +576,36 @@ async def _tdp_bram_dc_byte_en(dut: Any) -> None:
         assert expected[port].checked > CYCLES // 40, (
             f"port {port}: {expected[port].checked} reads checked"
         )
+
+    # Fill the same offset in every bank before reading any of them through
+    # the other port. In particular, 0x3fff8 must not alias 0x1fff8. Keep
+    # the unused read port at zero and drain writes through the falling edge.
+    for writer, reader in (("a", "b"), ("b", "a")):
+        write_clk = getattr(dut, f"i_port_{writer}_clk")
+        read_clk = getattr(dut, f"i_port_{reader}_clk")
+        read_addr = getattr(dut, f"i_port_{reader}_byte_address")
+        write_mask = getattr(dut, f"i_port_{writer}_byte_write_enable")
+        read_addr.value = 0
+        getattr(dut, f"i_port_{reader}_byte_write_enable").value = 0
+        words = {
+            (row + 1) * tile_depth * lanes - lanes: (ord(writer) << 32) | row
+            for row in range(len(tiles))
+        }
+        for byte_address, value in words.items():
+            getattr(dut, f"i_port_{writer}_byte_address").value = byte_address
+            getattr(dut, f"i_port_{writer}_write_data").value = value
+            write_mask.value = (1 << lanes) - 1
+            await _start_cycle(write_clk)
+        write_mask.value = 0
+        await _start_cycle(write_clk)
+        for byte_address, value in words.items():
+            read_addr.value = byte_address
+            await _start_cycle(read_clk)
+            await _sample_point(CLOCK_PERIOD_NS * (4 if reader == "a" else 1))
+            got = int(getattr(dut, f"o_port_{reader}_read_data").value)
+            assert got == value, (
+                f"port {reader} read {got:#x} at {byte_address:#x}, expected {value:#x}"
+            )
 
 
 BENCHES = {
