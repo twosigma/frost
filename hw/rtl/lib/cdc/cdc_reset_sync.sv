@@ -24,10 +24,10 @@
  * chain carries ASYNC_REG; the request must be glitch-free (a register in
  * its own domain).
  *
- * o_rst_next is the stage before o_rst: it rises with o_rst and falls one
- * i_clk edge earlier. A register that loads it, and that sets asynchronously
- * while it is high, follows o_rst exactly, so a reset copy placed beside its
- * loads adds no cycle at assertion or release.
+ * With STAGES >= 3, o_rst_next rises with o_rst and falls one i_clk edge
+ * earlier. An asynchronously set register clearing on the next i_clk edge
+ * follows o_rst exactly. Two-stage users must leave o_rst_next open. In
+ * either case stage zero drives only the next ASYNC_REG flop.
  */
 module cdc_reset_sync #(
     parameter int unsigned STAGES = 2
@@ -52,5 +52,5 @@ module cdc_reset_sync #(
   end
   /* verilator lint_on SYNCASYNCNET */
   assign o_rst = chain_q[STAGES-1];
-  assign o_rst_next = chain_q[STAGES-2];
+  assign o_rst_next = STAGES >= 3 ? chain_q[STAGES-2] : 1'b1;
 endmodule : cdc_reset_sync

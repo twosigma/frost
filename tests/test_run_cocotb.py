@@ -409,7 +409,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="hello_world",
         include_in_pytest=False,
-        description="Power-on reset, stopped peers and the first two resumed CPU edges",
+        description="Power-on reset, stopped peers and staged fabric and CPU release",
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
         verilator_extra_args=("-GENABLE_CACHED_TIER=0", "-GMISALIGNED_HW=0"),
     ),
@@ -6332,7 +6332,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cdc_reset_pair": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_reset_pair",
         hdl_toplevel_module="cdc_reset_pair",
-        description="Reset release with either clock stopped",
+        description="Asynchronous reset, stopped peers and one-edge-early reset taps",
     ),
     "cdc_reset_pair_waves": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_reset_pair",

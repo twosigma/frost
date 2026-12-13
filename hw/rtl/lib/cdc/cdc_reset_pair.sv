@@ -28,37 +28,42 @@ module cdc_reset_pair (
     output logic o_a_rst_next,
     output logic o_b_rst_next
 );
+  localparam int unsigned Stages = 3;
   logic a_reset, b_reset;
-  logic b_reset_a, a_reset_b;
-  logic a_reset_next, b_reset_next;
-  logic b_reset_a_next, a_reset_b_next;
-  cdc_reset_sync reset_a (
+  cdc_reset_sync #(
+      .STAGES(Stages)
+  ) reset_a (
       .i_clk     (i_a_clk),
       .i_arst    (i_arst),
       .o_rst     (a_reset),
-      .o_rst_next(a_reset_next)
+      .o_rst_next()
   );
-  cdc_reset_sync reset_b (
+  cdc_reset_sync #(
+      .STAGES(Stages)
+  ) reset_b (
       .i_clk     (i_b_clk),
       .i_arst    (i_arst),
       .o_rst     (b_reset),
-      .o_rst_next(b_reset_next)
+      .o_rst_next()
   );
-  // Asynchronous assertion also covers a peer without any reset-time edges.
-  cdc_reset_sync peer_b (
+  // Each peer chain asserts asynchronously through the other clock's
+  // reset flop. It cannot start shifting until that clock has run, then
+  // still needs all three local edges. This covers the local chain too
+  // and leaves a single flop driving each reset and its early tap.
+  cdc_reset_sync #(
+      .STAGES(Stages)
+  ) peer_b (
       .i_clk     (i_a_clk),
       .i_arst    (b_reset),
-      .o_rst     (b_reset_a),
-      .o_rst_next(b_reset_a_next)
+      .o_rst     (o_a_rst),
+      .o_rst_next(o_a_rst_next)
   );
-  cdc_reset_sync peer_a (
+  cdc_reset_sync #(
+      .STAGES(Stages)
+  ) peer_a (
       .i_clk     (i_b_clk),
       .i_arst    (a_reset),
-      .o_rst     (a_reset_b),
-      .o_rst_next(a_reset_b_next)
+      .o_rst     (o_b_rst),
+      .o_rst_next(o_b_rst_next)
   );
-  assign o_a_rst = a_reset || b_reset_a;
-  assign o_b_rst = b_reset || a_reset_b;
-  assign o_a_rst_next = a_reset_next || b_reset_a_next;
-  assign o_b_rst_next = b_reset_next || a_reset_b_next;
 endmodule : cdc_reset_pair

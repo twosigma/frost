@@ -97,7 +97,6 @@ hw/rtl/soc_top/soc_top.sv: local_axil
 hw/rtl/soc_top/soc_top.sv: local_fire
 hw/rtl/soc_top/soc_top.sv: local_ready
 hw/rtl/soc_top/soc_top.sv: mmio_response_data
-hw/rtl/soc_top/soc_top.sv: o_cpu_rst
 hw/rtl/soc_top/soc_top.sv: o_cpu_rst_next
 hw/rtl/soc_top/soc_top.sv: reg_axil_bready
 hw/rtl/soc_top/soc_top.sv: reg_axil_done

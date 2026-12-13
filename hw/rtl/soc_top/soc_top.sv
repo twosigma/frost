@@ -404,7 +404,6 @@ module soc_top #(
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
   if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
-    logic core_reset_cpu, core_reset_cpu_next, cpu_axi_rst_next;
     cdc_reset_pair fabric_reset (
         .i_arst(fabric_reset_request),
         .i_a_clk(i_clk),
@@ -412,16 +411,20 @@ module soc_top #(
         .o_a_rst(soc_axi_rst),
         .o_b_rst(o_cpu_axi_rst),
         .o_a_rst_next(),
-        .o_b_rst_next(cpu_axi_rst_next)
+        .o_b_rst_next()
     );
+    // Include the fabric's paired CPU reset in the request so it holds
+    // CPU owners throughout transport reset, even if the clocks stop.
+    // One core-clock chain now drives both the DMA bridge reset and the
+    // preceding tap that asynchronously sets the distributed CPU leaves.
     cdc_reset_pair core_reset (
-        .i_arst(i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request),
+        .i_arst(i_rst || dbg_ndmreset || sysreset_q || o_cpu_axi_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(reset_request_soc),
-        .o_b_rst(core_reset_cpu),
+        .o_b_rst(o_cpu_rst),
         .o_a_rst_next(),
-        .o_b_rst_next(core_reset_cpu_next)
+        .o_b_rst_next(o_cpu_rst_next)
     );
     cdc_reset_pair debug_reset (
         .i_arst(i_rst),
@@ -432,10 +435,6 @@ module soc_top #(
         .o_a_rst_next(),
         .o_b_rst_next()
     );
-    assign o_cpu_rst = core_reset_cpu || o_cpu_axi_rst;
-    // The stages before the last of the same four chains: high whenever
-    // o_cpu_rst is, low one core edge before o_cpu_rst releases.
-    assign o_cpu_rst_next = core_reset_cpu_next || cpu_axi_rst_next;
   end else begin : gen_common_clock_resets
     assign soc_axi_rst = fabric_reset_request;
     assign o_cpu_axi_rst = soc_axi_rst;

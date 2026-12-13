@@ -83,9 +83,13 @@ address is constant throughout reset and execution.
 The memory FIFOs reset with the fabric. CPU-only reset leaves those FIFOs
 and the SoC slave running while the CPU master drains its requests. The
 DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
-With independent clocks, each domain leaves reset only after both clocks
-have advanced their reset chains. The two domains can leave reset on
-different edges.
+With independent clocks, each reset pair asserts asynchronously. Each
+domain releases after three edges of the other clock followed by three of
+its own. The two domains can leave reset on different edges. The CPU-side
+fabric reset holds the core reset pair asserted until transport release.
+The CPU peer chain's second stage drives the asynchronous set pins of the
+CPU reset leaves. Its third stage drives `o_cpu_rst` and the DMA bridge.
+The leaves and the bridge therefore release on the same CPU edge.
 MSI writes that execute while `soc_cpu_rst` is asserted complete without
 posting an interrupt. Presented AXI transactions can execute after reset
 release and have device side effects, as specified by the CPU's reset-drain
