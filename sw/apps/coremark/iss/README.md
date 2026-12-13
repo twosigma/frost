@@ -80,9 +80,9 @@ Makefile's `COREMARK_BASE_TUNE` and `COREMARK_CPU_TUNE`
 (`-mtune=sifive-7-series`).
 The PGO build, which is the published configuration
 ([CoreMark README](../README.md)),
-uses `COREMARK_PGO_CPU_TUNE` (`-mtune=generic-ooo`), but with the pinned GCC
-the tuning model does not change the profile: training with either gives the
-same counts and the same benchmark image.
+uses `COREMARK_PGO_CPU_TUNE` (`-mtune=generic-ooo`). Commit `a6b1bd595`
+records matching training counts and benchmark images for both tunes on the
+previous GCC release.
 
 These details of the training build are easy to get wrong:
 
@@ -90,6 +90,8 @@ These details of the training build are easy to get wrong:
   paths `../Makefile` uses. GCC folds the source path into each function's
   line-number checksum, so an absolute path makes every record mismatch under
   `-fbranch-probabilities`.
+- Search `iss/` first so the compiler uses the UART stub's declaration for
+  the training build.
 - GCC names each gcda file after the link output, so the training link writes
   `sw.elf` and the installed files are `sw.elf-<source>.gcda`.
 

@@ -467,7 +467,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="coremark",
         rerun_after_reset=False,
         nic_mac_clocks=False,
-        description=("CoreMark benchmark with profiling counters disabled"),
+        description="Validate one CoreMark iteration with profiling counters disabled",
     ),
     "coremark_profile": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -476,7 +476,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "CoreMark benchmark and profile report with profiling counters enabled"
+            "Validate one CoreMark iteration and its hardware profiling report"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
         extra_env=(("FROST_EXPECT_PERF_COUNTERS", "1"),),
@@ -2894,6 +2894,51 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
         ),
     ),
+    "ptw_fetch_bus_error_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="Fetch PTE read errors at all Sv39 levels and across an instruction page boundary",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=FETCH_WALK"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000000"),
+        ),
+    ),
+    "ptw_misaligned_bus_error_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="Misaligned load and store PTE read errors report the upper page and preserve data",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=MISALIGNED_WALK"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000000"),
+        ),
+    ),
+    "vec_ptw_bus_error_test_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="Vector upper-page PTE read errors report vstart or trim vl for fault-only-first",
+        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=VECTOR_WALK"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000000"),
+        ),
+    ),
+    "l2_prefetch_bus_error_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="L2 prefetch errors reach the DDR counters and a subsequent demand faults",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=PREFETCH_COUNTERS"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000540"),
+        ),
+    ),
     "memerr_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -5059,7 +5104,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (
                 "sram_macros_l1d_tags",
                 "sdp_block_ram",
-                "L1D tag array of one way",
+                "L1D tag or hit-copy array of one way",
                 "1x1",
                 ("-GADDR_WIDTH=10", "-GDATA_WIDTH=20"),
             ),
@@ -5073,14 +5118,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (
                 "sram_macros_btb_payload",
                 "sdp_block_ram",
-                "BTB slot-2 payload table",
+                "Legacy 256 x 36 BTB payload shape",
                 "1x1",
                 ("-GADDR_WIDTH=8", "-GDATA_WIDTH=36"),
             ),
             (
                 "sram_macros_nic_fifo",
                 "sdp_block_ram_dc",
-                "NIC FIFO storage",
+                "NIC transmit FIFO or one receive FIFO tile",
                 "1x1",
                 ("-GADDR_WIDTH=9", "-GDATA_WIDTH=68"),
             ),
@@ -5159,7 +5204,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",
-        description="Protected SC completes beside a same-set grant, home probe and control entry.",
+        description=(
+            "Protected SC completes beside a same-set grant, home probe and control entry; "
+            "an invalidating DMA probe held during initial memory-result contention makes "
+            "bounded progress with and without an interrupt drain."
+        ),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
@@ -5312,7 +5361,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_stream_dirty",
         hdl_toplevel_module="coherence_l1d",
-        description="Dirty ownership, full-store victim overlap, snapshot refresh and injected array backpressure",
+        description="Dirty ownership, full-store victim overlap, snapshot refresh, array backpressure and speculative grant errors",
     ),
     "coherence_cluster_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=8", "-GL1D_STREAM_PREFETCH=1"),
@@ -7268,6 +7317,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "overflow/filtering, SRET attribution and privilege masks"
         ),
     ),
+    "perf_held_jalr_link": CocotbRunConfig(
+        python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_held_jalr_link",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Second-slot commit opportunity and retirement with a held JALR link",
+        verilator_extra_args=("-GSPLIT_RS_DISPATCH=1", "-GPERF_COUNTERS=1", "--assert"),
+    ),
+    "perf_vector_and_store_accounting": CocotbRunConfig(
+        python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_vector_and_store_accounting",
+        hdl_toplevel_module="frost",
+        description="Vector head waits, committed store drain, and write-buffer CSR snapshots",
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GVECTOR=1",
+            "-GVECTOR_ADVERTISE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GDDR_MODEL_BYTES=65536",
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=0",
+            "-GDDR_MODEL_REORDER=0",
+        ),
+        extra_env=(("FROST_FULL_VISIBILITY", "1"),),
+    ),
     "ooo_pipeline_control": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.pipeline_control.test_ooo_pipeline_control",
         hdl_toplevel_module="ooo_pipeline_control",
@@ -8216,7 +8288,9 @@ UNIT_TESTS_IN_JOB_C = frozenset(
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
 # sweep in each.
 UNIT_TESTS_IN_JOB_D = frozenset({"vec_fp_exec_v512", "vec_fp_exec_reg_v256"})
-UNIT_TESTS_IN_JOB_E = frozenset({"vec_fp_exec_reg_v512", "vec_fp_exec_v256"})
+UNIT_TESTS_IN_JOB_E = frozenset(
+    {"perf_vector_and_store_accounting", "vec_fp_exec_reg_v512", "vec_fp_exec_v256"}
+)
 UNIT_TEST_PARAMS = [
     pytest.param(
         name,
