@@ -14,13 +14,15 @@
  *    limitations under the License.
  */
 
-module nic_diag_formal (
+module nic_diag_formal #(
+    parameter bit COVER_RESTART = 1'b0
+) (
     input logic              i_clk,
-    input logic              i_rx_clk,
-    input logic              i_tx_clk,
-    input logic              i_rst,
-    input logic              i_soft_rst,
-    input logic              i_restart,
+    input logic              i_free_rx_clk,
+    input logic              i_free_tx_clk,
+    input logic              i_free_rst,
+    input logic              i_free_soft_rst,
+    input logic              i_free_restart,
     input logic              i_use_live_totals,
     input logic [ 1:0]       i_pause_ctrl,
     input logic [ 4:0]       i_pause_high_water,
@@ -37,9 +39,9 @@ module nic_diag_formal (
     input logic [63:0]       i_mac_rx_tdata,
     input logic [ 7:0]       i_mac_rx_tkeep,
     input logic              i_mac_rx_tlast,
-    input logic [63:0]       i_rx_wire_data,
-    input logic [ 7:0]       i_rx_wire_ctrl,
-    input logic              i_rx_wire_valid,
+    input logic [63:0]       i_free_rx_wire_data,
+    input logic [ 7:0]       i_free_rx_wire_ctrl,
+    input logic              i_free_rx_wire_valid,
     input logic [ 5:0]       i_common_events,
     input logic [ 5:0]       i_gmii_events,
     input logic [ 4:0]       i_pcs_events,
@@ -48,6 +50,48 @@ module nic_diag_formal (
     input logic [11:0]       i_offset,
     input logic [32:0]       i_phy_sample
 );
+  // The MAC covers need two fresh reset acknowledgements and a valid PAUSE.
+  // Supply a concrete legal input sequence for the reachability search.
+  // The proof uses the original unrestricted clocks and inputs.
+  logic i_rx_clk, i_tx_clk, i_rst, i_soft_rst, i_restart;
+  logic [63:0] i_rx_wire_data;
+  logic [7:0] i_rx_wire_ctrl;
+  logic i_rx_wire_valid;
+  if (COVER_RESTART) begin : g_restart
+    logic [6:0] cycle_q = '0;
+    always_ff @(posedge i_clk) cycle_q <= cycle_q + 1'b1;
+    assign i_rx_clk = i_clk;
+    assign i_tx_clk = i_clk;
+    assign i_rst = cycle_q < 4;
+    assign i_soft_rst = 1'b0;
+    assign i_restart = cycle_q == 4;
+    assign i_rx_wire_valid = 1'b1;
+    // After both domains are ready, send a multicast PAUSE for one quantum.
+    // XGMII lane 0 goes first. The last data word ends with the FCS.
+    always_comb begin
+      i_rx_wire_ctrl = 8'h00;
+      case (cycle_q)
+        34: {i_rx_wire_ctrl, i_rx_wire_data} = 72'h01_d5555555555555fb;
+        35: i_rx_wire_data = 64'h0002_0100_00c2_8001;
+        36: i_rx_wire_data = 64'h0100_0888_0100_0000;
+        37: i_rx_wire_data = 64'h0000_0000_0000_0100;
+        38, 39, 40, 41: i_rx_wire_data = '0;
+        42: i_rx_wire_data = 64'hc1ae_e1a2_0000_0000;
+        43: {i_rx_wire_ctrl, i_rx_wire_data} = 72'hff_07070707070707fd;
+        default: {i_rx_wire_ctrl, i_rx_wire_data} = 72'hff_0707070707070707;
+      endcase
+    end
+  end else begin : g_free
+    assign i_rx_clk = i_free_rx_clk;
+    assign i_tx_clk = i_free_tx_clk;
+    assign i_rst = i_free_rst;
+    assign i_soft_rst = i_free_soft_rst;
+    assign i_restart = i_free_restart;
+    assign i_rx_wire_valid = i_free_rx_wire_valid;
+    assign i_rx_wire_ctrl = i_free_rx_wire_ctrl;
+    assign i_rx_wire_data = i_free_rx_wire_data;
+  end
+
   logic clear;
   assign clear = i_rst || i_soft_rst;
 

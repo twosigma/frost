@@ -70,19 +70,25 @@ module nic_domain_reset #(
   // These counters reset synchronously and matter only while the clock runs.
   logic [CountBits-1:0] assert_cnt_q, release_cnt_q;
   logic applied_q, applied_valid_q;
+  // Invalidate the old answer even with no MAC edges. After a core reset
+  // the first request can reuse the generation still held in applied_q.
+  // sync_core releases core_arst synchronously to this clock.
+  always_ff @(posedge i_clk or posedge core_arst) begin
+    if (core_arst) applied_valid_q <= 1'b0;
+    else if (req_arst && assert_cnt_q == CountBits'(HOLD_CYCLES)) applied_valid_q <= 1'b1;
+  end
+
   always_ff @(posedge i_clk) begin
     if (core_arst) begin
-      assert_cnt_q    <= '0;
-      release_cnt_q   <= '0;
-      applied_q       <= 1'b0;
-      applied_valid_q <= 1'b0;
+      assert_cnt_q  <= '0;
+      release_cnt_q <= '0;
+      applied_q     <= 1'b0;
     end else if (req_arst) begin
       release_cnt_q <= CountBits'(HOLD_CYCLES);
       if (assert_cnt_q != CountBits'(HOLD_CYCLES)) begin
         assert_cnt_q <= assert_cnt_q + 1'b1;
       end else begin
-        applied_q       <= gen_s;
-        applied_valid_q <= 1'b1;
+        applied_q <= gen_s;
       end
     end else begin
       assert_cnt_q <= '0;

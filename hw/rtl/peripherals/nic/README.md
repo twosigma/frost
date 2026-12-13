@@ -157,8 +157,10 @@ X3). Each MAC domain's reset comes from a handshake:
   without waiting for a clock edge, so a domain whose clock is absent still
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
-  `applied_valid` bit keeps the generation's reset value from ever counting
-  as an answer.
+  `applied_valid` bit distinguishes that answer from the reset value. Core
+  reset clears this bit asynchronously, even if the MAC clock has stopped.
+  This prevents a frozen acknowledgement from satisfying the first request
+  after reset when the generation bit repeats.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -170,6 +172,11 @@ FIFO half and the engines' MAC-facing state are held in reset, the register
 block refuses an enable, and the domain's event counters rebase. A clock loss
 in operation starts a new generation by itself, so nothing resumes on stale
 state when the clock returns.
+
+Losing either clock drops CARRIER and generates a LINK event if carrier was up.
+The MAC status bits in LINK[5:0] can retain their last samples while a clock is
+stopped. Neither a reset nor the return of clock-OK alone restores carrier.
+Both domains must be READY and report a healthy link before CARRIER rises again.
 
 From reset with both MAC clocks absent and their clock-OK levels low, as on
 a board with no link clock, both domains stay in reset with their requests
@@ -364,7 +371,8 @@ minus its headers, at most 65535). Its length word holds, above bit 18, `[25:19]
 offset / 2, `[29:26]` the transport header length / 4, `[30]` set for IPv6 and `[31]` set when a
 VLAN tag precedes the IP header (in the extended layout these are word 2 and word 0 is the
 low half of the address field). The parameter descriptor completes like any descriptor, with DONE and no
-error, and applies to the next frame only.
+error. The next FIRST consumes the parameters even if the engine rejects that
+descriptor. A later frame needs its own PARAM to request segmentation.
 
 `nic_tx_segment` cuts that frame, which arrives as one stream of headers then payload, into
 segments of at most MSS payload bytes. Each gets a copy of the headers with Linux's
@@ -374,9 +382,15 @@ only on the last segment, CWR only on the first, and the checksum field set to t
 pseudo-header sum plus the segment's TCP length. The software must write that field as
 the pseudo-header sum without the length. The MAC's checksum
 insertion, requested for every segment, then completes the TCP checksum over the segment.
-Headers up to 160 bytes are supported. A frame the stage cannot segment (MSS or payload 0,
-an oversize or inconsistent header, a frame shorter than its headers) is dropped; one whose
-payload differs from the declared length is padded with zeros or has the excess discarded.
+The stage requires nonzero MSS and declared payload, at most 160 bytes of headers
+and at least 20 bytes of TCP header. The IP header begins at byte 14, or 18 with
+VLAN. For IPv4 the version must be 4 and the L4 offset must match the end of the
+header given by IHL (20 to 60 bytes in four-byte steps). For IPv6 the L4 offset
+must allow at least 40 bytes for the IP header. Software must supply the correct
+VLAN and IP type, TCP header length and any IPv6 extension header lengths.
+
+The stage drops frames that fail these checks or end before the declared headers.
+If the payload differs from the declared length, the stage pads it with zeros or discards the excess.
 Either raises DESC_ERR. A segmented frame is the one place where a frame's status (DONE, the buffers
 were read) is written before every segment has left; the segments follow in order.
 
@@ -411,7 +425,7 @@ bits:
 | `0x020`–`0x02C` | RX_BASE, RX_SIZE, RX_TAIL, RX_HEAD | RX ring: base address, log2 of the entry count, producer index, consumer index (read-only) |
 | `0x030`–`0x03C` | TX_BASE, TX_SIZE, TX_TAIL, TX_HEAD | TX ring, same layout |
 | `0x040`–`0x058` | IRQ_STATUS, IRQ_MASK, RX_COALESCE, TX_COALESCE, TICK, IRQ_MASK_SET, IRQ_MASK_CLR | See [Interrupts](#interrupts) |
-| `0x060` | LINK | 0 RX_LOCKED, 1 RX_HIGH_BER, 2 RX_LOCAL_FAULT, 3 RX_REMOTE_FAULT, 4 TX_LINK_READY, 5 RX_SIGNAL_OK, 6 TX_CLK_OK, 7 RX_CLK_OK, 8 CARRIER (RX locked with no high BER or fault, and TX link ready) |
+| `0x060` | LINK | 0 RX_LOCKED, 1 RX_HIGH_BER, 2 RX_LOCAL_FAULT, 3 RX_REMOTE_FAULT, 4 TX_LINK_READY, 5 RX_SIGNAL_OK, 6 TX_CLK_OK, 7 RX_CLK_OK, 8 CARRIER (both clocks OK, both domains READY, RX locked with no high BER or fault, and TX link ready) |
 | `0x064` | PHY_CTRL | 0 MAC_LOOPBACK, 1 PHY_RESET, 2 PMA_LOOPBACK, 3 TX_DISABLE |
 | `0x068` | PHY_STATUS | 0 CLK_SHARED, 1 GT_RESET_DONE, 2 CDR_LOCK, 3 MODULE_PRESENT, 4 LOS |
 | `0x06C` | ABI_CTRL | R: bit 0 extended mode, bit 1 extended mode supported, bit 2 RX checksum enabled, bit 3 checksum offload supported, bit 4 packet segmentation supported, bit 5 pause supported, bit 6 long TX segments with descriptor chaining and frame abort supported; W: bits 0 and 2 change only while both directions are disabled and idle (bit 0 also clears the rings) |
@@ -481,8 +495,12 @@ The 33-bit management bus keeps its layout and drives its FCS field to zero;
 `0x0139` is the SecureOn password low word and is not polled. See the
 [DP83867IS register map](https://www.ti.com/lit/ds/symlink/dp83867is.pdf).
 
-The TX engine counters track descriptor completions and their buffer bytes, including parameter
-descriptors in `tx_frames`. A scatter-gather frame uses several descriptors, and a segmented frame
+Each successful TX status write response increments `tx_frames` and adds the
+descriptor's declared length to `tx_bytes`, even for DONE|ERR and DONE|ERR|ABORT.
+PARAM contributes one completion and zero bytes. A failed status write
+contributes neither. The additional counters classify an error as `tx_aborted`
+if ABORT is set or `tx_desc_err` otherwise.
+A scatter-gather frame uses several descriptors, and a segmented frame
 can produce several wire frames from one descriptor chain. These counters therefore differ from
 the Linux driver's packet counters. The GMII preamble counter counts a first byte other than
 `0x55` or a clean SFD, a later preamble byte other than `0x55` or a clean SFD,
@@ -638,16 +656,16 @@ final scan.
 | `nic_dma_front` | Tagged responses, fairness, aperture errors, drain, and the same-line order guard with its bound on waiting |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
-| `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
+| `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
 | `nic_pause_gmii`, `nic_pause_10g` | Pause reception through blocked RX and MAC overflow, timer duration, generation, refresh, release, and publication of the interval with its completed-frame event |
 | `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters |
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
-| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model: every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, and TX abort signalling |
+| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model covering every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX abort signalling, PARAM lifetime, IPv4 header consistency and TX descriptor error accounting |
 | `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
-| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0` |
+| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0`, plus LINK and its interrupt across clock loss, resets and recovery from either acknowledgement generation |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |

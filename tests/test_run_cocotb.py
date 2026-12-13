@@ -6518,8 +6518,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_engine",
         hdl_toplevel_module="nic_engine",
         description=(
-            "Standalone NIC engine over its core-clock AXI4-Stream and MAC sideband "
-            "boundary"
+            "Standalone NIC engine with core-clock AXI4-Stream and MAC sideband, "
+            "TX segmentation parameters and descriptor error accounting"
         ),
     ),
     "nic_top": CocotbRunConfig(
@@ -6566,8 +6566,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_top",
         hdl_toplevel_module="nic_top",
         description=(
-            "10G NIC wire traffic and descriptor-starved overflow "
-            "with independent TX/RX clocks"
+            "10G NIC wire traffic, descriptor-starved overflow and LINK across "
+            "resets with independent TX/RX clocks running or stopped"
         ),
         verilator_extra_args=("-GRAW_LOOPBACK=0",),
     ),
