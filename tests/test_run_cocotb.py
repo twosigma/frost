@@ -2894,6 +2894,51 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
         ),
     ),
+    "ptw_fetch_bus_error_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="Fetch PTE read errors at all Sv39 levels and across an instruction page boundary",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=FETCH_WALK"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000000"),
+        ),
+    ),
+    "ptw_misaligned_bus_error_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="Misaligned load and store PTE read errors report the upper page and preserve data",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=MISALIGNED_WALK"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000000"),
+        ),
+    ),
+    "vec_ptw_bus_error_test_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="Vector upper-page PTE read errors report vstart or trim vl for fault-only-first",
+        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=VECTOR_WALK"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000000"),
+        ),
+    ),
+    "l2_prefetch_bus_error_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bus_error_test",
+        nic_mac_clocks=False,
+        description="L2 prefetch errors reach the DDR counters and a subsequent demand faults",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DBUS_ERROR_CASE=PREFETCH_COUNTERS"),
+            ("COCOTB_PLUSARGS", "+axi_error_check=0 +axi_rd_error_addr=3000540"),
+        ),
+    ),
     "memerr_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -5312,7 +5357,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_stream_dirty",
         hdl_toplevel_module="coherence_l1d",
-        description="Dirty ownership, full-store victim overlap, snapshot refresh and injected array backpressure",
+        description="Dirty ownership, full-store victim overlap, snapshot refresh, array backpressure and speculative grant errors",
     ),
     "coherence_cluster_stream": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=8", "-GL1D_STREAM_PREFETCH=1"),

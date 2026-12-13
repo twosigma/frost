@@ -404,6 +404,10 @@ The `coherence_prefetch_contention*` benches report demand service for competing
 streams, dirty replacement, DMA and combined dirty/DMA pressure with
 prefetch enabled or disabled.
 
+`coherence_stream_dirty` injects a failed L1D hint grant with and without an
+attached load or LR. It checks the Error completion and release, then checks
+that the demand acquires the sector again and responds to its own grant.
+
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
 and CPU observation cuts; `coherence_home_rowread` runs the UltraRAM home with `PARALLEL_READ=0` so row reads after the decision and probe replies ahead of row data are exercised, and `coherence_cluster_misses` runs the cluster cases with three L1D request endpoints. `coherence_cluster_misses_link1` and `coherence_store_pressure_link1` repeat their cases with one register stage between the L1D and the home (the harness's `LINK_STAGES`). Home cases hold every memory fill while resident
@@ -3403,6 +3407,17 @@ errors shard runs this entry alongside `memerr_test`, whose seeds come from the 
 The eviction addresses depend on a CSR result after FENCE.I and on each
 preceding read, so speculative fills cannot warm the eviction set before
 the target store installs.
+
+The `bus_error_test` program has four registry entries that inject a DDR
+read error. `ptw_fetch_bus_error_test` checks S-mode fetch walks at each Sv39
+level and the trap address for a straddling 32-bit instruction.
+`ptw_misaligned_bus_error_test` checks the upper-page trap address and
+preservation of both halves of a split store.
+`vec_ptw_bus_error_test_v256` checks the faulting element's `vstart` on
+`vle8.v` and the trimmed `vl` on `vle8ff.v`.
+`l2_prefetch_bus_error_test` trains L2 with dependent loads one line apart.
+It checks the read-error counter and sticky status bit before a demand to
+the same line checks the precise access fault and another counted read error.
 
 The `async_hello_world`, `async_nic_loopback` and `async_dma_torture`
 program configurations exercise equal periods with a phase offset, a
