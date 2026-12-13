@@ -225,6 +225,8 @@
     "frost_cache_wide_addr": 59,
     "frost_cluster_memory": 55,
     "frost_reset_release": 581,
+    "frost_reset_release_vcu118": 600,
+    "frost_reset_release_x3": 600,
     "fu_cdb_adapter": 15,
     "fu_cdb_adapter_payload_no_refill": 14,
     "hang_triage": 14,
@@ -314,10 +316,13 @@
     "perf_csr_half": 25,
     "perf_held_jalr_link": 320,
     "perf_vector_and_store_accounting": 2500,
+    "platform_asic_bram": 560,
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
     "platform_ext_ddr_reset_link": 505,
+    "platform_no_cached_tier": 560,
+    "pmu_accounting": 840,
     "ptw_errors": 16,
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
@@ -329,6 +334,7 @@
     "rs_issue2_selector": 15,
     "rs_issue2_shamt": 26,
     "rvc_decompressor": 20,
+    "rvfi_no_cached_tier": 560,
     "rvfi_recorder": 22,
     "soc_axi_slave": 16,
     "soc_axil": 57,
@@ -667,7 +673,7 @@
     "Unit Tests A": 9596,
     "Unit Tests B": 9733,
     "Unit Tests C": 9575,
-    "Unit Tests D": 4710,
+    "Unit Tests D": 7374,
     "Unit Tests E": 8036
   },
   "parallel_benchmark": {
@@ -703,7 +709,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (147 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (148 ceilings: 8.7 GB for frost_rvfi_platform, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1153,6 +1159,10 @@
     "frost_rvfi_dii": {
       "bytes": 1300000000,
       "source": "measured"
+    },
+    "frost_rvfi_platform": {
+      "bytes": 8700000000,
+      "source": "assumed"
     },
     "fu_cdb_adapter": {
       "bytes": 1500000000,
