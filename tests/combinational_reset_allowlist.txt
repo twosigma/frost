@@ -22,6 +22,7 @@ hw/rtl/cpu_top/cpu_axi_master.sv: o_axi_bready
 hw/rtl/cpu_top/cpu_axi_master.sv: o_axi_rready
 hw/rtl/cpu_top/cpu_axi_master.sv: o_axi_wvalid
 hw/rtl/cpu_top/cpu_axi_master.sv: o_req_ready
+hw/rtl/cpu_top/cpu_top.sv: rst_leaf
 hw/rtl/cpu_top/frost_cluster_memory.sv: rst_leaf
 hw/rtl/cpu_top/frost_hart.sv: rst_leaf
 hw/rtl/lib/axi/axi_cdc.sv: ar_fifo.i_ready
@@ -42,6 +43,8 @@ hw/rtl/lib/cache/coherence_array.sv: hp_touch_we
 hw/rtl/lib/cache/coherence_array.sv: plru_we
 hw/rtl/lib/cache/coherence_array.sv: tag_we[way]
 hw/rtl/lib/cache/coherence_dma_ingress.sv: o_req_ready
+hw/rtl/lib/cache/coherence_home.sv: o_mem_req_valid
+hw/rtl/lib/cache/coherence_home.sv: read_arbiter.i_rst
 hw/rtl/lib/cache/coherence_home.sv: rst_leaf
 hw/rtl/lib/cache/coherence_home_array.sv: plru_we
 hw/rtl/lib/cache/coherence_home_array.sv: tag_we[way]
