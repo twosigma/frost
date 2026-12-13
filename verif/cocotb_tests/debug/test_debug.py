@@ -486,6 +486,69 @@ async def test_progbuf_csr_roundtrip(dut: Any) -> None:
     )
 
 
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_wfi_pending_irq_mprv(dut: Any) -> None:
+    """Run WFI, a wide shift and a translated load with an enabled timer pending."""
+    dm = await _halted_debugger(dut)
+    assert await dm.read_dcsr() & (1 << 4), "expected mprven=1"
+    root, middle, leaf = DDR_SCRATCH_ADDR, 0x80101000, 0x80102000
+    va, frame = 0x80200000, 0x80300000
+    physical, translated = 0xAA55_0011_2233_4455, 0x55AA_FFEE_DDCC_BBAA
+    # Map a supervisor page with VPN[2:0] = (2, 1, 0). Set A and D in advance.
+    for addr, value in (
+        (root + 2 * 8, (middle >> 2) | 1),
+        (middle + 8, (leaf >> 2) | 1),
+        (leaf, (frame >> 2) | 0xC7),
+        (va, physical),
+        (frame, translated),
+    ):
+        await dm.write_mem(addr, 8, value, fence=False)
+        assert await dm.read_mem(addr, 8) == value
+    satp = (8 << 60) | (root >> 12)
+    await dm.write_csr(0x180, satp)
+    assert await dm.read_csr(0x180) == satp
+    await dm.exec_progbuf([0x12000073])  # sfence.vma
+
+    handler = 0x1E000
+    await dm.write_mem(handler, 8, addi(28, 28, 1) | (0x6F << 32))
+    await dm.write_gpr(28, 0)
+    await dm.write_csr(CSR_MTVEC, handler)
+    assert await dm.read_csr(CSR_MTVEC) == handler
+    await dm.write_mem(0x40000018, 8, 0, fence=False)  # mtimecmp
+    await dm.write_csr(0x304, 1 << 7)  # mie.MTIE
+    assert await dm.read_csr(0x304) & (1 << 7)
+    await dm.write_gpr(7, va)
+    status = await dm.read_csr(CSR_MSTATUS)
+    mask = (1 << 17) | (3 << 11) | (1 << 3)
+    runs: list[list[tuple[int, int]]] = []
+    observer = cocotb.start_soon(_trace_commands(dut, runs))
+    for mprv, expected in enumerate((physical, translated)):
+        bits = (mprv << 17) | (1 << 11) | (1 << 3)  # MPP=S, MIE=1
+        await dm.write_csr(CSR_MSTATUS, (status & ~mask) | bits)
+        assert await dm.read_csr(CSR_MSTATUS) & mask == bits
+        assert await dm.read_csr(0x344) & (1 << 7)  # mip.MTIP
+        await dm.write_gpr(5, 0x1234)
+        await dm.write_gpr(6, 0)
+        runs.clear()
+        # wfi, slli x5,x5,40, ld x6,0(x7)
+        await dm.exec_progbuf([0x10500073, 0x02829293, load(6, 7, 8)])
+        assert len(runs) == 1 and all(pc != handler for pc, _ in runs[0])
+        assert [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_PC + 12] == [
+            PROGBUF_PC,
+            PROGBUF_PC + 4,
+            PROGBUF_PC + 8,
+        ]
+        assert await dm.read_gpr(5) == 0x1234 << 40
+        assert await dm.read_gpr(6) == expected
+        assert await dm.read_gpr(28) == 0 and await dm.is_halted()
+        assert await dm.read_csr(0x344) & (1 << 7)
+        cocotb.log.info(
+            "MTIP pending, MPRV=%d, shift=%#x load=%#x", mprv, 0x1234 << 40, expected
+        )
+    observer.cancel()
+
+
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
     """Step over a misaligned ld and sd to DDR, then try one in Debug Mode."""
     lo, mid, hi = 0x0123456789ABCDEF, 0x8877665544332211, 0xF0E0D0C0B0A09080
