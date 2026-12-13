@@ -817,6 +817,10 @@ response decision, then selects a response at the final mux unless a queued
 completion has priority. This preserves the same capture edge and result.
 
 The completion-valid output is the stage-valid bit gated by `!i_flush_en`.
+An available stage sets valid for either a queued result or a bypass.
+Only the payload and entry release need the winner. This keeps the late
+L0 hit out of the priority chain for the valid bit. A stalled stage
+holds its result unless a flush discards it.
 Partial-flush tag comparisons determine whether the staged result is discarded.
 The wrapper's CDB arbiter suppresses full-flush broadcasts.
 
