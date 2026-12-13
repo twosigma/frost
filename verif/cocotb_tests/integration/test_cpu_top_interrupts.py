@@ -526,3 +526,73 @@ async def retained_sei_vs_sti_on_sie_set(dut: Any) -> None:
 async def fresh_sei_vs_sti_on_sie_set(dut: Any) -> None:
     """Check M priority on enabling SIE with no retained S request."""
     await machine_before_supervisor(dut, sret=False, retained=False)
+
+
+async def enable_msi(b: TrapBench, successor: int) -> tuple[int, bool]:
+    """Write mie.MSIE with MSIP high and a ready successor in the decoded queue."""
+    b.setup += write_csr(0x300, 8) + [addi(8, 0, i) for i in range(4)]
+    pc = await b.start([csr(0, 8, 0x304, 6), successor, FENCE_I, 0x6F])
+    b.dut.i_interrupts.value = 1
+    r, cpu, t = b.rob, b.cpu, b.trap
+    await b.wait_for(
+        lambda: bool(r.head_valid.value) and int(r.head_pc.value) == pc, "mie at head"
+    )
+    assert int(cpu.csr_priv.value) == 3 and cpu.csr_mstatus_mie_direct.value
+    assert int(cpu.csr_mie.value) == 0 and int(b.file.mip.value) == 8
+    assert cpu.sq_committed_empty_for_trap.value and not cpu.flush_all.value
+    assert not b.file.mcountinhibit_ir.value
+    b.arm()
+    await b.wait_for(lambda: bool(cpu.csr_commit_fire.value), "MSIE write")
+    assert b.retired == [pc] and int(b.file.i_csr_address.value) == 0x304
+    assert cpu.decoded_queue_valid.value and int(cpu.dbg_id_pc.value) == pc + 4
+    assert int(cpu.dbg_id_instr.value) == successor
+    assert not t.m_int_pending.value
+    w = b.cycle + 1
+    await b.step()
+    assert cpu.csr_irq_update_q.value and int(cpu.csr_mie.value) == 8
+    assert t.m_int_pending_comb.value and cpu.u_dispatch.i_valid.value
+    allocated = bool(r.alloc_en.value)
+    assert allocated != bool(cpu.u_dispatch.i_hold.value)
+    await b.step()
+    assert t.m_int_pending.value and r.i_commit_hold.value
+    assert bool(r.head_valid.value) == allocated
+    if allocated:
+        assert int(r.head_pc.value) == pc + 4
+    b.dut._log.info(
+        "W=%d queued=%#x alloc=%d wfi_seed=%d instret=%d",
+        w,
+        pc + 4,
+        allocated,
+        int(cpu.wfi_resume_seed.value),
+        int(b.file.instret_counter.value),
+    )
+    return pc, allocated
+
+
+class SkippedWfiError(AssertionError):
+    """An MSI enabled by mie advances past WFI and counts it before execution."""
+
+
+@cocotb.test(expect_error=SkippedWfiError)
+async def mie_enable_before_wfi(dut: Any) -> None:
+    """Check the return PC and minstret when MSIE is enabled before WFI."""
+    b = TrapBench(dut)
+    # Read minstret in the first handler instruction, after the count pipeline drains.
+    b.program([csr(8, 0, 0xB02, 2), store(8, 1, 16, 3), 0x6F], MTVEC)
+    pc, allocated = await enable_msi(b, WFI)
+    if allocated:
+        assert b.cpu.rob_head_is_wfi.value and int(b.cpu.rob_trap_cause.value) == 0
+        assert int(b.rob.serial_state.value) == 0
+    saved = await b.first_save()
+    assert b.retired == [pc]
+    count = await b.until_write(b.device_base + 16, 1024)
+    expected = len(b.setup) + 1
+    dut._log.info("handler minstret=%d expected=%d", count, expected)
+    if (
+        allocated
+        and saved == ("m", (IRQ | 3, 0, pc + 8), MTVEC)
+        and count == expected + 1
+    ):
+        raise SkippedWfiError("MSI skipped and counted the uncommitted WFI")
+    assert saved == ("m", (IRQ | 3, 0, pc + 4), MTVEC)
+    assert count == expected
