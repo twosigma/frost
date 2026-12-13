@@ -96,7 +96,8 @@ module nic_mac_1g #(
   logic [7:0] mac_tx_tkeep, mac_tx_csum_start, mac_tx_csum_offset;
   logic mac_rx_tvalid, mac_rx_tready, mac_rx_tlast;
   logic [63:0] mac_rx_tdata;
-  logic [7:0] mac_rx_tkeep;
+  logic [ 7:0] mac_rx_tkeep;
+  logic [1:0] rx_commit_tag, rx_packet_tag;
   logic [63:0] xgmii_rx_data_q;
   logic [7:0] xgmii_rx_ctrl_q;
   logic xgmii_rx_en_q;
@@ -164,6 +165,8 @@ module nic_mac_1g #(
       .i_mac_rx_tdata          (mac_rx_tdata),
       .i_mac_rx_tkeep          (mac_rx_tkeep),
       .i_mac_rx_tlast          (mac_rx_tlast),
+      .o_rx_commit_tag         (rx_commit_tag),
+      .i_mac_rx_tag            (rx_packet_tag),
       .i_rx_wire_data          (xgmii_rx_data_q),
       .i_rx_wire_ctrl          (xgmii_rx_ctrl_q),
       .i_rx_wire_valid         (xgmii_rx_en_q),
@@ -482,6 +485,8 @@ module nic_mac_1g #(
       .i_enable     (xgmii_rx_en_q),
       .i_xgmii_data (xgmii_rx_data_q),
       .i_xgmii_ctrl (xgmii_rx_ctrl_q),
+      .i_commit_tag (rx_commit_tag),
+      .o_packet_tag (rx_packet_tag),
       .m_axis_tdata (mac_rx_tdata),
       .m_axis_tkeep (mac_rx_tkeep),
       .m_axis_tvalid(mac_rx_tvalid),

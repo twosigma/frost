@@ -1258,12 +1258,16 @@ and one new tagged transfer each way.
 The two PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
-The refresh test uses `pause_ready.vlt` to hold MAC READY low for eight ticks.
-The benches also compare PAUSE decisions across a station change while RX is
-stalled. `nic_top` checks the same change through counter 18 and promiscuous DMA.
+The refresh tests bound short-interval gaps and check the documented minimum
+with two full banks and a jumbo staged. They use `pause_ready.vlt` to hold
+MAC READY low for eight ticks. The benches also check TX replay with RX demand
+held, live station writes during a stalled TX beat or queued RX frame, and
+enable with new thresholds. `nic_top` compares counter 18 with promiscuous DMA
+and writes PAUSE_HIGH_WATER and PAUSE_CTRL while RX_FIFO_LIMIT is crossing.
+`nic_top_rx_fifo` also changes MAC_LO through AXI-Lite with PAUSE beat zero stalled.
 `nic_mac_gmii` checks signal loss mid-frame, including RX recovery with and
-without a successor. Expected failures identify timing and classification
-differences. Setup, packet integrity and control checks must still pass.
+without a successor. Expected failures cover received PAUSE timer and
+last-start timing. Setup, packet integrity and control checks must still pass.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.

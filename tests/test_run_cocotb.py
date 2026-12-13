@@ -6390,8 +6390,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_top_rx_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_top",
         hdl_toplevel_module="nic_top",
-        verilator_extra_args=("-GRX_FIFO_DEPTH=8192",),
-        description="NIC registers and traffic with the 8192-word RX FIFO and its limit register",
+        verilator_extra_args=(
+            "-GRX_FIFO_DEPTH=8192",
+            "../verif/cocotb_tests/nic/pause_ready.vlt",
+        ),
+        description="NIC registers, live MAC_LO and coalesced PAUSE writes with the 8192-word RX FIFO",
     ),
     "nic_top_gmii_diag": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_top_gmii_diag",
@@ -6412,7 +6415,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GRX_FIFO_DEPTH=2048",
             "../verif/cocotb_tests/nic/pause_ready.vlt",
         ),
-        description="802.3x pause on the GMII path: wire timing, station updates, refresh and release",
+        description="802.3x pause on the GMII path: wire timing, TX replay, station and threshold updates, refresh and release",
     ),
     "nic_pause_10g": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
@@ -6422,7 +6425,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GRX_FIFO_DEPTH=2048",
             "../verif/cocotb_tests/nic/pause_ready.vlt",
         ),
-        description="802.3x pause on the 10GBASE-R path: wire timing, station updates, refresh and release",
+        description="802.3x pause on the 10GBASE-R path: wire timing, TX replay, station and threshold updates, refresh and release",
     ),
     "nic_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_engine",

@@ -55,6 +55,9 @@ module eth10g_mac_pcs #(
     output logic [63:0] o_rx_xgmii_data,
     output logic [7:0] o_rx_xgmii_ctrl,
     output logic o_rx_xgmii_valid,
+    // Observer tag sampled at RX commit and returned with every packet beat.
+    input logic [1:0] i_rx_commit_tag,
+    output logic [1:0] o_rx_packet_tag,
     output logic o_rx_locked,
     output logic o_rx_high_ber,
     output logic o_rx_local_fault,
@@ -190,6 +193,8 @@ module eth10g_mac_pcs #(
       .i_enable(rx_enable),
       .i_xgmii_data(rx_data),
       .i_xgmii_ctrl(rx_ctrl),
+      .i_commit_tag(i_rx_commit_tag),
+      .o_packet_tag(o_rx_packet_tag),
       .m_axis_tdata(m_axis_tdata),
       .m_axis_tkeep(m_axis_tkeep),
       .m_axis_tvalid(m_axis_tvalid),

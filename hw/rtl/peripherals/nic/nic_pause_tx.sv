@@ -26,17 +26,19 @@
  * finishes (and the MAC may still hold up to two complete frames it took earlier). The timer only
  * runs while i_rx_en (honour pause) is set. Frames generated here are exempt.
  *
- * Generating pause. i_want_pause (a level from the receive half) while i_tx_en is set sends one
- * pause request frame (pause_time = i_interval_cfg) and then repeats it every pause_time / 2 while the level
- * stays high, so the peer is held without gaps; when the level falls (or i_tx_en clears) after a
- * pause request, one release frame (pause_time 0) follows. Pause frames go out between frames, never inside
- * one. Nothing is sent without i_tx_en, except the release frame that ends a pause already sent.
+ * Generating pause. The wrapper holds i_tx_en low until the TX configuration has been
+ * replayed. With i_tx_en and i_want_pause high, send a request between data frames.
+ * Each request, refresh or release samples the station and interval on leaving G_IDLE.
+ * Staging a request's last beat arms a refresh for half its advertised interval later.
+ * A due refresh still waits for a frame boundary, MAC admission and wire time. See the
+ * NIC README for the minimum interval for continuous coverage under load. When demand
+ * or i_tx_en falls after a request, send one release with pause_time zero.
  *
  * The MAC side is registered (a one-entry pipeline stage), so the multiplexing between FIFO and
  * pause frames stays out of the MAC's input timing.
  *
  * o_paused is high for every MAC clock the timer runs (the tx_paused_cycles counter's event);
- * o_tx_pause_ev pulses when a pause frame's last beat is accepted.
+ * o_tx_pause_ev pulses when a pause frame's last beat enters the output stage.
  */
 module nic_pause_tx #(
     // 1 = GMII (64 byte times per quantum), 0 = 10GBASE-R (8 words per quantum)
@@ -96,7 +98,8 @@ module nic_pause_tx #(
   gen_e gen_q;
   logic pause_sent_q, kind_release_q;
   logic [TimerBits-2:0] refresh_q;
-  logic [15:0] interval_q;
+  logic [47:0] frame_mac_q;
+  logic [15:0] interval_q, frame_interval_q;
   logic f_at_start_q;
 
   // The configured pause interval arrives whole (a mailbox message from the core). A zero
@@ -123,28 +126,17 @@ module nic_pause_tx #(
   assign o_f_ready = !sel_gen && !blk && up_ready;
 
   logic [15:0] interval_sent;
-  assign interval_sent = kind_release_q ? 16'h0 : interval_q;
+  assign interval_sent = kind_release_q ? 16'h0 : frame_interval_q;
   always_comb begin
     m_word  = i_f_word;
     m_valid = i_f_valid && !blk && !sel_gen;
     unique case (gen_q)
       G_B0: begin
-        m_word  = {16'b0, 4'h7, i_mac[15:8], i_mac[7:0], 8'h01, 8'h00, 8'h00, 8'hC2, 8'h80, 8'h01};
+        m_word  = {16'b0, 4'h7, frame_mac_q[15:0], 48'h0100_00C2_8001};
         m_valid = 1'b1;
       end
       G_B1: begin
-        m_word = {
-          16'b0,
-          4'h7,
-          8'h01,
-          8'h00,
-          8'h08,
-          8'h88,
-          i_mac[47:40],
-          i_mac[39:32],
-          i_mac[31:24],
-          i_mac[23:16]
-        };
+        m_word  = {16'b0, 4'h7, 32'h0100_0888, frame_mac_q[47:16]};
         m_valid = 1'b1;
       end
       G_B2: begin
@@ -186,8 +178,10 @@ module nic_pause_tx #(
       unique case (gen_q)
         G_IDLE: begin
           if (f_at_start_q && pending) begin
-            kind_release_q <= pend_release && !pend_pause;
-            gen_q          <= G_B0;
+            frame_mac_q      <= i_mac;
+            frame_interval_q <= (i_interval_cfg == '0) ? interval_q : i_interval_cfg;
+            kind_release_q   <= pend_release;
+            gen_q            <= G_B0;
           end
         end
         G_B0:    if (up_ready) gen_q <= G_B1;
@@ -200,8 +194,8 @@ module nic_pause_tx #(
               pause_sent_q <= 1'b0;
             end else begin
               pause_sent_q <= 1'b1;
-              // Refresh at half the pause time
-              refresh_q    <= (TimerBits - 1)'(interval_q) << (QShift - 1);
+              // Time the refresh from the interval advertised by this frame.
+              refresh_q    <= (TimerBits - 1)'(frame_interval_q) << (QShift - 1);
             end
           end
         end

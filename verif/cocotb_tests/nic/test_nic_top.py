@@ -30,6 +30,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Force, Release
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.axi.axil_model import AxilMaster
@@ -44,7 +45,7 @@ from cocotb_tests.nic.dma_model import (
     post_desc,
     post_desc64,
 )
-from cocotb_tests.nic.test_nic_pause import StationChange, StationMismatchError
+from cocotb_tests.nic.test_nic_pause import PAUSE_DA, StationChange, _check_pause_body
 from net10g.test_codec import encode_reference
 from net10g.test_integration import WireReceiver, frame_words
 from net10g.test_mac_rx import frame_symbols, pack_symbols
@@ -119,6 +120,11 @@ def _raw_loopback_built() -> bool:
 
 
 RAW_LOOPBACK = _raw_loopback_built()
+
+
+def _has_mac_ready_override() -> bool:
+    top: Any = getattr(cocotb, "top", None)
+    return hasattr(top, "RX_FIFO_DEPTH") and int(top.RX_FIFO_DEPTH.value) == 8192
 
 
 class _AxiPort:
@@ -1218,10 +1224,6 @@ async def test_reject_with_full_tx_fifo(dut: Any) -> None:
     nic.stop()
 
 
-@cocotb.xfail(
-    raises=StationMismatchError,
-    reason="PAUSE counter 18 and promiscuous DMA use different station snapshots.",
-)
 @cocotb.test(timeout_time=50, timeout_unit="us")
 @cocotb.parametrize(old_da=[True, False])
 async def test_pause_station_change_dma(dut: Any, old_da: bool) -> None:
@@ -1260,3 +1262,112 @@ async def test_pause_station_change_dma(dut: Any, old_da: bool) -> None:
     assert await nic.rd64(COUNTERS + 8 * 18) == count
     nic.stop()
     case.check(received, count)
+
+
+@cocotb.skipif(
+    not _has_mac_ready_override(),
+    reason="nic_top_rx_fifo provides the MAC READY override",
+)
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def test_pause_mac_lo_write(dut: Any) -> None:
+    """Hold PAUSE beat zero through one AXI-Lite MAC_LO write and TX capture."""
+    nic = await _start(dut, 52, loopback=False)
+    await nic.wr(PAUSE_INTERVAL, 0x1234)
+    await nic.wr(PAUSE_HIGH_WATER, 8)
+    await nic.wr(PAUSE_CTRL, 2)
+    await nic.wait_carrier()
+    await nic.cycles(100)
+    mac = dut.gen_mac_10g.u_mac
+    cdc = mac.u_cdc
+    ready = mac.u_mac.mac_tx.s_axis_tready
+    ready.value = Force(0)
+    try:
+        nic.wire.send([nic.frame(144)])
+        await RisingEdge(cdc.t_valid)
+        await FallingEdge(dut.i_tx_clk)
+        first = int(cdc.o_mac_tx_tdata.value)
+        assert first == int.from_bytes(PAUSE_DA + STATION[:2], "little")
+        new_lo = bytes.fromhex("06 aa bb cc")
+        await nic.wr(MAC_LO, int.from_bytes(new_lo, "little"))
+        await nic.cycles(64)
+        assert int(cdc.mac_tx_s.value) == int.from_bytes(new_lo + STATION[4:], "little")
+        assert int(cdc.t_valid.value) and not int(cdc.t_ready.value)
+        assert int(cdc.o_mac_tx_tdata.value) == first
+    finally:
+        await FallingEdge(dut.i_tx_clk)
+        ready.value = Release()
+    await nic.cycles(256)
+    nic.stop()
+    assert len(nic.wire.frames) == 1
+    _check_pause_body(nic.wire.frames[0], 0x1234)
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_pause_enable_while_limit_busy(dut: Any) -> None:
+    """Coalesce HIGH_WATER and PAUSE_CTRL behind an outstanding RX_FIFO_LIMIT."""
+    # Slow RX enough to complete both AXI-Lite writes before the first capture.
+    nic = await _start(dut, 51, loopback=False, rx_ps=24000)
+    await nic.program_rings()
+    await nic.wr(PAUSE_HIGH_WATER, 8)
+    await nic.wr(PAUSE_LOW_WATER, 4)
+    await nic.wait_carrier()
+    await nic.cycles(160)
+    cdc = dut.gen_mac_10g.u_mac.u_cdc
+    assert int(cdc.high_water_eff_q.value) == 8
+    assert int(cdc.low_water_eff_q.value) == 4
+    assert int(cdc.cfg_ctrl.value) == 0
+    frames = [nic.frame(144), nic.frame(128)]
+    nic.wire.send(frames[:1])
+    await nic.cycles(512)
+    assert int(cdc.rx_occupancy.value) == 16
+    assert not int(cdc.want_pause.value)
+    messages = []
+
+    async def observe() -> None:
+        while True:
+            await RisingEdge(dut.i_rx_clk)
+            if int(cdc.rx_limit_msg_valid.value):
+                await ReadOnly()
+                messages.append(
+                    tuple(
+                        int(s.value)
+                        for s in (
+                            cdc.rx_limit_q,
+                            cdc.cfg_high_water,
+                            cdc.cfg_low_water,
+                            cdc.cfg_ctrl,
+                        )
+                    )
+                )
+
+    monitor = cocotb.start_soon(observe())
+    await nic.wr(RX_FIFO_LIMIT, 512)
+    await nic.wr(PAUSE_HIGH_WATER, 32)
+    assert int(cdc.o_rx_fifo_limit_busy.value)
+    await nic.wr(PAUSE_CTRL, 2)
+    assert int(cdc.o_rx_fifo_limit_busy.value) and not messages
+    await nic.cycles(384)
+    monitor.cancel()
+    assert messages == [(512, 8, 4, 0), (512, 32, 4, 2)]
+    assert int(cdc.rx_occupancy.value) == 16
+    dut._log.info(
+        "RX messages %s, at 16 words want_pause=%d frames=%d",
+        messages,
+        int(cdc.want_pause.value),
+        len(nic.wire.frames),
+    )
+    assert not int(cdc.want_pause.value) and not nic.wire.frames
+    nic.wire.send(frames[1:])
+    await nic.cycles(512)
+    assert int(cdc.rx_occupancy.value) == 32 and int(cdc.want_pause.value)
+    assert len(nic.wire.frames) == 1
+    _check_pause_body(nic.wire.frames[0], 0xFFFF)
+    await nic.post_rx(2)
+    await nic.wr(CTRL, CTRL_RX_EN)
+    for index, frame in enumerate(frames):
+        assert await nic.wait_done(RX_RING, index) == DONE | len(frame)
+        assert nic.rx_frame(index) == frame
+    await nic.cycles(256)
+    assert not int(cdc.want_pause.value) and len(nic.wire.frames) == 2
+    _check_pause_body(nic.wire.frames[1], 0)
+    nic.stop()

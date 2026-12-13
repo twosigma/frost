@@ -70,6 +70,7 @@ top.
 | `o_tx_raw_data`, `o_tx_raw_valid` | `i_tx_clk` | Startup qualification followed by one raw word every clock; no backpressure |
 | `o_tx_word_tick` | `i_tx_clk` | One enabled XGMII word time, including gearbox cadence; protocol timers use this for decoded wire time |
 | `o_rx_xgmii_data`, `o_rx_xgmii_ctrl`, `o_rx_xgmii_valid` | `i_rx_clk` | Decoded words before packet storage; control observers validate framing and FCS independently of packet-output backpressure |
+| `i_rx_commit_tag`, `o_rx_packet_tag` | `i_rx_clk` | Two observer bits sampled on frame publication, one clock after the terminating XGMII word. The RX MAC returns them with every AXIS beat of that frame. Tie the input low when unused. |
 | `i_rx_raw_data`, `i_rx_raw_valid` | `i_rx_clk` | One raw word every clock during normal operation; valid permits startup/test gaps |
 | `i_rx_signal_ok` | `i_rx_clk` | Synchronized PMA/CDR readiness; deassert on signal or transceiver readiness loss |
 
@@ -136,7 +137,7 @@ least 60.
   An /S/ in the same word as a /T/ that ends a frame is ignored; no Clause 49
   block carries both.
 - RX publishes only complete frames with valid CRC and length. `tuser` is
-  therefore always zero. Data/keep/last remain stable while stalled.
+  therefore always zero. Data, keep, last and the packet tag remain stable while stalled.
 - RX storage exhaustion discards a whole frame; speculative writes are
   rolled back. Subsequent valid frames recover without external reset.
   Space that an AXIS handshake frees is available to XGMII words sampled on
