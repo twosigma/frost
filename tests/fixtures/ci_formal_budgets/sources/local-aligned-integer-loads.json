@@ -1,0 +1,5 @@
+{
+  "local-aligned-integer-loads": {
+    "description": "Successful load queue BMCs with aligned integer load capture on 2026-12-13. Each elapsed time includes container startup, the formal runner and a complete solve without result reuse in frost:toolchain-linux. One task ran per container, with at most one other container running concurrently."
+  }
+}

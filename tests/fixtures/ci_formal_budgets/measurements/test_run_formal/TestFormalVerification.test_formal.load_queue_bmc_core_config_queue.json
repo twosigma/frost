@@ -1,8 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config_queue]": {
-    "seconds": 959.699,
-    "source": "local-lq-core-config-queue-cadical",
+    "seconds": 1074.545,
+    "source": "local-aligned-integer-loads",
     "memory_peak_bytes": 1523068928,
+    "memory_source": "local-lq-core-config-queue-cadical",
     "observations": [
       {
         "seconds": 467.795,
