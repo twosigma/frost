@@ -925,7 +925,6 @@ async def _strict_order(
         )
 
 
-# A strict Normal load can retire its old response across a selected read fence.
 @cocotb.test(skip=NORMAL_CACHE)
 @cocotb.parametrize(name=["r,r", "tso", "i,i"])
 async def fence3_strict_normal_mp(dut: Any, name: str) -> None:
@@ -934,14 +933,12 @@ async def fence3_strict_normal_mp(dut: Any, name: str) -> None:
     await _strict_order(dut, "load", name, fences[name])
 
 
-# The younger Normal read can retain stale data across a Device input fence.
 @cocotb.test(skip=NORMAL_CACHE)
 async def fence3_strict_normal_input(dut: Any) -> None:
     """Read a Device flag that follows publication of Normal data."""
     await _strict_order(dut, "input", "i,r", 0x0820000F)
 
 
-# The younger Normal read can retire before the peer observes the older store.
 @cocotb.test(skip=NORMAL_CACHE)
 @cocotb.parametrize(kind=["store", "output"])
 async def fence3_strict_normal_sb(dut: Any, kind: str) -> None:
