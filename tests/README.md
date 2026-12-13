@@ -3969,12 +3969,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 437 benches, with 227 in A, 193 in B, 13 in C and two each
-in D and E. A includes `cpu_top_writethrough` to keep the expanded coverage
-run within budget. C contains the other five `cpu_top_*` cases, the four
-`platform_*_reset*` cases, the three `coherence_stale_line*` cases and
-`directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
-benches. The shard checks require each unit bench to appear once.
+The five jobs run 439 benches, with 228 in A, 193 in B, 13 in C, two in D
+and three in E. A includes `cpu_top_writethrough` to keep the expanded
+coverage run within budget. C contains the other five `cpu_top_*` cases,
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
+and `directed_traps`. D and E split the four VLEN 256 and 512 vector FP
+executor benches, and E also runs `perf_vector_and_store_accounting`.
+The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
@@ -4011,7 +4012,10 @@ headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
 under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
-1.5 GB or 2.0 GB); any unrecorded toplevel runs alone. `tests/ci_parallel_worker.py`
+1.5 GB or 2.0 GB). The vector and store accounting bench has its own
+`case_memory_peak_bytes` entry for its vector-enabled model with full signal
+visibility. A bench-specific estimate takes precedence over its toplevel
+estimate. Benches without either estimate run alone. `tests/ci_parallel_worker.py`
 samples and prints each test's cgroup and process-tree RSS peak so CI runs log
 live per-bench peaks. [ci_verilator.py](ci_verilator.py) scales concurrent
 compile-bound unit-case budgets by `UNIT_PARALLEL_FACTOR = 2.08` (measured across
@@ -4237,6 +4241,13 @@ checks write-response occupancy against independent memory handshakes.
 The aggregator bench checks all seven appended counter increments and the
 original indices. The prefetch pause belongs to the cluster event bundle;
 the standalone home reports zero for that field.
+
+`perf_held_jalr_link` checks that a held JALR link counts as a second-slot
+commit opportunity and that retirement waits for the link.
+`perf_vector_and_store_accounting` checks vector head waits during a page
+walk, store accounting after the store queue empties, and CSR snapshot
+readback for write-buffer occupancy and drains during a multi-entry burst.
+It also checks that the drain event is rejected as an HPM selector.
 
 The vector memory-order benches also hold a posted store and a second memory
 context through an FP divide and a full flush after retirement. They check

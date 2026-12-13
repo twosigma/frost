@@ -34,6 +34,7 @@ from ci_formal import (
     worst_case_concurrent_memory_bytes,
 )
 from ci_matrix import WORKFLOW, workflow_jobs
+from ci_parallel import _cocotb_memory_peaks
 from ci_sim_models import (
     DOWNLOAD_RETRY_DELAYS,
     DOWNLOAD_TIMEOUT_SECONDS,
@@ -829,10 +830,12 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     )
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
+    nodeids: dict[str, str] = {}
     for param in UNIT_TEST_PARAMS:
         name = str(param.values[0])
         marks = {"cocotb"} | {mark.name for mark in param.marks}
         node = f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{name}]"
+        nodeids[name] = node
 
         def matches_mark(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
             assert not kwargs
@@ -885,7 +888,6 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "update toplevel_memory_peak_bytes for unit toplevels"
     )
     assert measured_tops.keys() <= unit_toplevels
-    peak_bytes_by_top: dict[str, int] = {}
     for top, entry in top_peaks.items():
         assert isinstance(entry, dict) and set(entry) == {"bytes", "source"}, (
             top,
@@ -900,7 +902,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             assert pk == measured_tops[top]["planned_peak_bytes"], (top, entry)
         else:
             assert top not in measured_tops, (top, "measured toplevel marked assumed")
-        peak_bytes_by_top[top] = pk
+    peak_bytes_by_node = _cocotb_memory_peaks(list(nodeids.values()))
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
     toggle_unit_rows = {
         row["shard"]["name"]: row["shard"]
@@ -918,7 +920,10 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
         assert cases, job["name"]
-        expected_workers = min(UNIT_WORKERS, len(cases))
+        worker_limit = (
+            2 if job["name"] in {"Unit Tests D", "Unit Tests E"} else UNIT_WORKERS
+        )
+        expected_workers = min(worker_limit, len(cases))
         workers = int(job.get("workers", 1))
         assert workers == expected_workers, job["name"]
         memory_budget = job.get("memory_budget_bytes")
@@ -928,9 +933,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             toggle_unit_rows[job["name"]]["memory_budget_bytes"]
             == UNIT_MEMORY_BUDGET_BYTES
         )
-        peaks = [
-            peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module] for name in cases
-        ]
+        peaks = [peak_bytes_by_node[nodeids[name]] for name in cases]
         worst_mem, unrecorded = worst_case_concurrent_memory_bytes(
             peaks, workers, memory_budget
         )
@@ -942,8 +945,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         # simulation-dominated benches with REAL_PROGRAM_PARALLEL_FACTOR rather
         # than compile-bound UNIT_PARALLEL_FACTOR.
         mem_tasks = []
-        for name in cases:
-            pk = peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module]
+        for name, pk in zip(cases, peaks, strict=True):
             if name in measured:
                 hosted = Decimal(
                     ceil(Decimal(str(scale)) * Decimal(str(measured[name])))
