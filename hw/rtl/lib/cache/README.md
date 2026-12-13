@@ -328,8 +328,10 @@ lookup marked `i_req_no_touch` leaves replacement state unchanged on a hit; the
 L1D marks look-ahead lookups this way. `i_update_touch` makes one insertion
 promote its filled line; the L1D sets it for a fill with a read attached to its
 endpoint or another miss of its set not yet installed, which moves the fill off
-its set's next-victim position before the next installation in the set. Any
-other fill keeps bimodal insertion. The insertion sampler retains the
+its set's next-victim position before the next installation in the set.
+The promotion stays with the fill through victim capture and installation,
+even if the CPU reuses an attached read ID after its early answer.
+Any other fill keeps bimodal insertion. The insertion sampler retains the
 production reset seed and advances once per accepted insertion, including
 upgrade and explicit-touch insertions. Idle clocks and ordinary hit updates
 leave it unchanged, so equal insertion sequences use equal samples across

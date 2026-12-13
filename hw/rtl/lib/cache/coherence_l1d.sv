@@ -1246,14 +1246,13 @@ module coherence_l1d #(
           rd_wait_ep_q[slot] == grant_ep_q;
   end
   // Bimodal insertion usually leaves a filled sector its set's next victim
-  // until a hit moves it, and the next installation in the set can come
-  // before that hit. A fill with a read attached to its endpoint is about to
-  // be hit, and a fill with another miss of its set not yet installed can be
-  // replaced by that miss's installation, so such a fill updates replacement
-  // state at installation. Any other fill keeps bimodal insertion. Only the
-  // replacement write reads this flag, at the update, and the grant's lookup
-  // address and endpoint have held since the grant left Idle, at least two
-  // cycles by then.
+  // until a hit moves it. Promote a fill with an attached read or another
+  // uninstalled miss of the same set so the next fill cannot evict it first.
+  // Start each installation with a clear flag on leaving Idle. The lookup
+  // address and endpoint are then stable for at least two cycles before the
+  // replacement write. Remember the promotion through Freeze and Update
+  // even if the CPU has already reused the answered reader's slot and
+  // cleared its wait bit.
   logic [EpSlots-1:0] set_ep;
   always_comb begin
     set_ep = '0;
@@ -1262,7 +1261,8 @@ module coherence_l1d #(
           lookup_addr_q[5+:SetBits] ==
           (ep == 0 ? acquisition_q.addr[5+:SetBits] : ld_line_q[ep][SetBits-1:0]);
   end
-  always_ff @(posedge i_clk) grant_touch_q <= grant_demand_waiter || |set_ep;
+  always_ff @(posedge i_clk)
+    grant_touch_q <= phase_q != Idle && (grant_touch_q || grant_demand_waiter || |set_ep);
   assign grant_read_hold = StreamEnabled && grant_read_turn_q &&
       grant_valid && !ep_grant_valid[0] && !local_turn_q;
   assign grant_read_yield = grant_read_hold && rd_candidate && !prefetch_cancel;

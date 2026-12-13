@@ -4565,10 +4565,6 @@ async def same_set_promotion_last_zero_way0(dut: Any) -> None:
         assert b.rows[0, 0] == first and b.rows[0, 1] == second and not b.watch.puts
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="Recycling the answered ID clears the attachment before the dirty fill's Update.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS != 8)
 async def attached_id_reuse_dirty_install_nru(dut: Any) -> None:
     """Replay one dirty install with ID reuse at the reply or after Update."""
@@ -4628,12 +4624,8 @@ async def attached_id_reuse_dirty_install_nru(dut: Any) -> None:
         x, y = b.insertions[first], b.insertions[second]
         dut._log.info("Reuse early %s, B %s, next %s", early, x, y)
         assert x.nru == 12 and x.way == 0 and x.cycle == launch + 6
-        if not x.touch:
-            assert early and not x.promote and y.way == 0 and y.victim == first
-            raise GrantPolicyError(
-                "Recycling the attached ID cost the fill its promotion"
-            )
-        assert x.promote and y.way == 1
+        assert x.touch and x.promote and y.way == 1
+        assert b.rows[0, 0] == first and b.rows[0, 1] == second
 
 
 @cocotb.xfail(
