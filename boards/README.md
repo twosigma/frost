@@ -54,6 +54,10 @@ a partial-word write would make the controller read the uninitialized rest of
 the word to recompute ECC. Loss of CPU clock lock asserts reset even when
 the clocks stop. It clears the calibration samples and holds the transport,
 initializer, ECC reader and both requesters in reset across clock restart.
+The initializer and reader discard pending requests as soon as reset
+asserts. The controller and SmartConnect share a hold of at least 16
+returning CPU/4 edges. SmartConnect and its CPU-side masters then leave
+reset together on the CPU clock.
 After fresh calibration the initializer starts over at offset zero. The CPU
 waits for calibration and the final write acknowledgement. The DDR loader
 leaves reset two CPU/4 edges after initialization completes.

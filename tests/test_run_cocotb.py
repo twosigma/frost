@@ -6955,10 +6955,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "x3_ddr_init": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="x3_ddr_init",
-        description=(
-            "X3 DDR initialization writes the full region and waits for completion "
-            "under stalls"
-        ),
+        description="X3 DDR sweep, stalls, errors and asynchronous restart",
         verilator_extra_args=("-GREGION_BYTES=4096", "-GMAX_OUTSTANDING=4"),
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
@@ -6973,7 +6970,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
             ("DDR_INIT_MAX_OUTSTANDING", "4"),
-            ("DDR_INIT_ASYNC_RESET", "1"),
         ),
     ),
     **{
@@ -7037,7 +7033,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="x3_ecc_reader",
         description=(
             "X3 ECC poller reports the controller's error counts and addresses "
-            "and keeps the JTAG check's evidence"
+            "and keeps the JTAG check's evidence, with split-write reset coverage"
         ),
         verilator_extra_args=("-GPOLL_CYCLES=64",),
         extra_env=(("ECC_READER_POLL_CYCLES", "64"),),

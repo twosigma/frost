@@ -250,18 +250,26 @@ module x3_frost #(
   logic [L2LineBytes-1:0] ddr_axi_wstrb;
   logic [4:0] ddr_axi_awid, ddr_axi_arid, ddr_axi_bid, ddr_axi_rid;
 
-  // Capture loss of lock even if the MMCM pulse falls entirely between
-  // edges. Keep the CPU-side transport and its masters reset together until
-  // the clock has returned. Only the final register distributes reset.
-  (* ASYNC_REG = "TRUE" *) logic [1:0] lock_sync_q = '0;
-  logic cpu_side_aresetn = 1'b0;
-  always_ff @(posedge main_clock or negedge cpu_clock_locked) begin
-    if (!cpu_clock_locked) begin
-      lock_sync_q <= '0;
+  // SmartConnect spans the CPU, CPU/4 and DDR UI clock domains. After
+  // lock returns, overlap reset for 16 edges of its slowest clock (CPU/4).
+  // Loss of lock must clear the entire hold even if both CPU clocks stop.
+  (* ASYNC_REG = "TRUE" *) logic [15:0] ddr_hold_q = '0;
+  always_ff @(posedge divided_clock_by_4 or negedge cpu_clock_locked) begin
+    if (!cpu_clock_locked) ddr_hold_q <= '0;
+    else ddr_hold_q <= {ddr_hold_q[14:0], 1'b1};
+  end
+
+  // Synchronize release on the CPU clock before distributing reset to
+  // SmartConnect, the transport, the initializer and the ECC reader.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] fabric_sync_q = '0;
+  (* MAX_FANOUT = 256 *) logic cpu_side_aresetn = 1'b0;
+  always_ff @(posedge main_clock or negedge ddr_hold_q[15]) begin
+    if (!ddr_hold_q[15]) begin
+      fabric_sync_q <= '0;
       cpu_side_aresetn <= 1'b0;
     end else begin
-      lock_sync_q <= {lock_sync_q[0], 1'b1};
-      cpu_side_aresetn <= lock_sync_q[1];
+      fabric_sync_q <= {fabric_sync_q[0], 1'b1};
+      cpu_side_aresetn <= fabric_sync_q[1];
     end
   end
 
@@ -401,14 +409,13 @@ module x3_frost #(
   // a SmartConnect whose S00 is the FROST bridge below (its write channels
   // through the mux above), whose S01 is the JTAG DDR-image loader and whose
   // S02 (ECC_AXI) is the ECC reader.
-  // Addresses are region-relative. The X3 has no push-button reset, so the
-  // controller is held in reset until the CPU clock is running.
+  // The controller shares the lock-loss hold with the interconnect.
   ddr_subsys_wrapper ddr_subsystem (
       .cpu_clk(main_clock),
       .jtag_clk(divided_clock_by_4),
       .default_300mhz_clk0_clk_p(default_300mhz_clk0_clk_p),
       .default_300mhz_clk0_clk_n(default_300mhz_clk0_clk_n),
-      .sys_reset(~cpu_clock_locked),
+      .sys_reset(!ddr_hold_q[15]),
       .cpu_aresetn(cpu_side_aresetn),
       .jtag_aresetn(jtag_aresetn_synchronizer[1]),
       .mem_ok(mem_ok),

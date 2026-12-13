@@ -34,10 +34,6 @@ from cocotb_tests.x3_board import (
 )
 
 
-class AxiResetError(Exception):
-    """An old offer survived reset or the common hold ended early."""
-
-
 class ShortResetError(Exception):
     """A sampled calibration drop did not meet the FROST hold time."""
 
@@ -239,8 +235,7 @@ async def _stall(b: X3Board, channel: str) -> None:
     assert b.sample().valid == (channel,) and channel not in b.accepted[count:]
 
 
-# The writer and reader still need asynchronous assertion and a longer common hold.
-@cocotb.test(expect_error=AxiResetError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(channel=CHANNELS, form=("between", "stopped", "running"))
 async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
     """Check the reset interval and the first edge with READY high on each port."""
@@ -267,8 +262,6 @@ async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
     # never pair a resumed half-write with a half discarded at reset.
     assert len(b.responses) <= min(len(b.addresses), b.beats)
     assert "JB" not in b.accepted
-    if form == "running":
-        assert min(low[:3]) >= 16 and low[-1] > 0
     # The source returned at phase zero. Count overlapping CPU/4 edges
     # after that point, excluding any edges during a long source pulse.
     overlap = sum(not s.fabric and not s.loader for s in resumed[::4])
@@ -279,12 +272,9 @@ async def test_axi_reset(dut: Any, channel: str, form: str) -> None:
         f"old accepted={old} post={b.accepted[:10]}"
     )
     dut._log.info(trace)
-    if GTY or form == "running":
-        assert b.addresses == b.responses == WORDS and b.polls
-        if form == "running" or not channel.startswith("J"):
-            assert not old
-    if during or old or overlap < 16:
-        raise AxiResetError(trace)
+    assert not during and not old, trace
+    assert overlap >= 16 and min(low) >= 16, trace
+    assert low[0] == low[3] == low[4], trace
     assert b.responses == b.addresses == WORDS and b.polls
 
 

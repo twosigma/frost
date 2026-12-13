@@ -298,7 +298,12 @@ class X3Board:
         await self.supervisor(False)
         await self.advance(12)
         await self.supervisor(True)
-        await self.advance(8)
+        start = self.reset_counts()
+        while not self.d.cpu_aresetn.value:
+            assert self.sample() == Sample(False, False, False, True, False, ())
+            await self.tick()
+        low = tuple(end - old for end, old in zip(self.reset_counts(), start))
+        assert min(low) >= 16 and low[0] == low[3] == low[4], low
         assert self.sample() == Sample(True, False, False, True, False, ())
         assert not self.accepted and not self.init.started_q.value
 

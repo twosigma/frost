@@ -136,7 +136,9 @@ module x3_ddr_init #(
   assign o_busy = !done_q;
   assign o_done = done_q;
 
-  always_ff @(posedge i_clk) begin
+  // Drop both offers and discard all progress even if i_clk stops. The
+  // board synchronizes release with the CPU-side interconnect reset.
+  always_ff @(posedge i_clk or negedge i_rst_n) begin
     if (!i_rst_n) begin
       aw_q         <= '0;
       w_q          <= '0;
