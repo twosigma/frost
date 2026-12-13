@@ -633,6 +633,13 @@ Every AMO operator runs at W/D widths, both word offsets and all aq/rl encodings
 produce a same-set grant during local SC ownership. The grant and a DMA probe remain held
 through installation while an interrupt or debug request waits. The CPU
 retires SC and supplies its tagged write without waiting for either contender.
+A second case holds a DMA write's invalidating probe behind a local SC in
+`LocalWaitWrite` while younger misaligned load completions or registered store
+faults deny SC's initial memory result slots, with and without a machine software
+interrupt (MSIP) drain; it checks that the held probe overlaps the expected slot
+denial, that the drain overlaps the held-probe denial and protected SC commit
+before taking MSIP, and that the tagged write completes and the probe captures
+and returns `R` within bounded cycles.
 The fault bench checks exact address and W/D size matching for cached SC and doubleword
 matching for uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without

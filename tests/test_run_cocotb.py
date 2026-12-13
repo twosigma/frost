@@ -5204,7 +5204,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",
-        description="Protected SC completes beside a same-set grant, home probe and control entry.",
+        description=(
+            "Protected SC completes beside a same-set grant, home probe and control entry; "
+            "an invalidating DMA probe held during initial memory-result contention makes "
+            "bounded progress with and without an interrupt drain."
+        ),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
