@@ -157,6 +157,7 @@ module platform_top #(
 
     // UART RX interface - received data from UART
     input  logic [7:0] i_uart_rx_data,
+    input  logic       i_uart_rx_break,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
     output logic       o_uart_rx_clear,
@@ -642,6 +643,7 @@ module platform_top #(
       .i_uart_tx_ready(i_uart_tx_ready),
       .i_uart_tx_empty(i_uart_tx_empty),
       .i_uart_rx_data(i_uart_rx_data),
+      .i_uart_rx_break(i_uart_rx_break),
       .i_uart_rx_valid(i_uart_rx_valid),
       .o_uart_rx_ready(o_uart_rx_ready),
       .o_uart_rx_clear(o_uart_rx_clear),

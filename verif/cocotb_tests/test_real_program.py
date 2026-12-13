@@ -2489,15 +2489,19 @@ class UartRxDriver:
             if inter_byte_cycles > 0:
                 await self._wait_cycles(inter_byte_cycles)
 
+    async def send_break(self, low_bits: float, mark_bits: int) -> None:
+        """Hold RX low for the requested bit times, then return to mark."""
+        await FallingEdge(self.dut.i_clk_div4)
+        self.dut.i_uart_rx.value = 0
+        await self._wait_bit_edges(round(low_bits * self.bit_cycles))
+        self.dut.i_uart_rx.value = 1
+        await self._wait_bit_edges(mark_bits * self.bit_cycles)
+
     async def send_rx_probe(self, prolonged: bool) -> None:
         """Drive a break or a valid control frame during uart_echo's RX window."""
         await self._wait_bit_edges(3 * self.bit_cycles)
         if prolonged:
-            await FallingEdge(self.dut.i_clk_div4)
-            self.dut.i_uart_rx.value = 0
-            await self._wait_bit_edges(round(10.25 * self.bit_cycles))
-            self.dut.i_uart_rx.value = 1
-            await self._wait_bit_edges(12 * self.bit_cycles)
+            await self.send_break(10.25, 12)
         else:
             await self.send_byte(0xA5)
             await self._wait_bit_edges(2 * self.bit_cycles)
@@ -6192,7 +6196,7 @@ async def test_real_program(dut: Any) -> None:
 
 
 if get_expected_behavior()[3] == "uart_echo":
-    from cocotb_tests.uart_rx_probe import BreakRestartError, check_uart_receive
+    from cocotb_tests.uart_rx_probe import check_uart_receive
 
     async def _boot_uart_echo(dut: Any) -> UartRxDriver:
         """Boot a fresh copy of the echo firmware with all other inputs idle."""
@@ -6216,9 +6220,8 @@ if get_expected_behavior()[3] == "uart_echo":
         """Check one 8N1 frame, one RX interrupt and one RBR read."""
         await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=False)
 
-    # RX reuses the low stop as a start and delivers 0xff on break release.
-    @cocotb.test(expect_error=BreakRestartError)
+    @cocotb.test()
     @takes_last_edge
     async def uart_break_release(dut: Any) -> None:
-        """Releasing a break must not create a second frame on the old low level."""
+        """One break delivers one zero with FE and BI and one RX interrupt."""
         await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=True)

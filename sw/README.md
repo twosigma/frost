@@ -266,7 +266,10 @@ default. Hello World passes on its greeting. The `uart_echo` simulation
 checks the echo of injected input and builds with `UART_ECHO_RX_TEST` for
 separate valid-frame and break trials. In this build the firmware enables
 RX interrupts before the prompt and waits for the stimulus to end before
-reading the 16550 registers.
+reading the 16550 registers. The bench checks for one RX interrupt in
+each trial and one zero byte with LSR.FE and LSR.BI on break. Read LSR
+before RBR to see the [break status](../hw/rtl/README.md#memory-map)
+for the current byte.
 
 In the BRAM tier the harness runs most programs twice, with a reset but no
 reload in between, so a program must reinitialize its own state. `crt0.S`

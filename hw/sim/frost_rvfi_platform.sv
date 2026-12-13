@@ -150,6 +150,7 @@ module frost_rvfi_platform #(
 
     // UART RX interface - received data from UART
     input  logic [7:0] i_uart_rx_data,
+    input  logic       i_uart_rx_break,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
     output logic       o_uart_rx_clear,
@@ -844,16 +845,31 @@ module frost_rvfi_platform #(
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
   logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
   logic ns_fifo_enabled, ns_fifo_mode_change, ns_fcr_write;
+  logic ns_break, ns_break_ack;
+  logic [7:0] ns_lsr;
+  // A break sets BI and FE for its own byte. Reading LSR acknowledges
+  // both flags without consuming the byte or the data-ready interrupt.
+  assign ns_break = i_uart_rx_valid && i_uart_rx_break && !ns_break_ack;
+  assign ns_lsr   = {1'b0, i_uart_tx_empty, i_uart_tx_ready, {2{ns_break}}, 2'b00, i_uart_rx_valid};
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_break_ack <= 1'b0;
+    else if (o_uart_rx_ready || o_uart_rx_clear) ns_break_ack <= 1'b0;
+    else if (mmio_read_pulse && mmio_load_addr == Ns16550Lsr && ns_break) ns_break_ack <= 1'b1;
+  end
+
+  logic       ns_line_irq_pending;
   logic       ns_rx_irq_pending;
   logic       ns_tx_irq_pending;
   logic       ns_irq_pending;
   logic [7:0] ns_iir;
+  assign ns_line_irq_pending = ns_ier[2] && ns_break;
   assign ns_rx_irq_pending = ns_ier[0] && i_uart_rx_valid;
   assign ns_tx_irq_pending = ns_ier[1] && i_uart_tx_ready;
-  assign ns_irq_pending = ns_rx_irq_pending || ns_tx_irq_pending;
+  assign ns_irq_pending = ns_line_irq_pending || ns_rx_irq_pending || ns_tx_irq_pending;
   always_comb begin
     ns_iir[7:4] = {{2{ns_fifo_enabled}}, 2'b00};
-    if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
+    if (ns_line_irq_pending) ns_iir[3:0] = 4'h6;  // Receiver line status.
+    else if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
     else if (ns_tx_irq_pending) ns_iir[3:0] = 4'h2;  // THR empty.
     else ns_iir[3:0] = 4'h1;  // No interrupt pending.
   end
@@ -3542,14 +3558,7 @@ module frost_rvfi_platform #(
       // ns16550a UART face (aliases native UART TX/RX). DLAB selects DLL/DLM.
       {Ns16550ThrRbr[31:3], 3'b000} : mmio_read_data_comb = {ns_ier_dlm_word, ns_thr_rbr_word};
       {Ns16550IirFcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lcr}, {24'b0, ns_iir}};
-      // LSR: TEMT from transmitter-empty (bit 6), THRE from TX-ready (bit 5),
-      // DR from RX-valid (bit 0).
-      {
-        Ns16550Mcr[31:3], 3'b000
-      } :
-      mmio_read_data_comb = {
-        {24'b0, 1'b0, i_uart_tx_empty, i_uart_tx_ready, 4'b0, i_uart_rx_valid}, {24'b0, ns_mcr}
-      };
+      {Ns16550Mcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lsr}, {24'b0, ns_mcr}};
       {
         Ns16550Msr[31:3], 3'b000
       } :
