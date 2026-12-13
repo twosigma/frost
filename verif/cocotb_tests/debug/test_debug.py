@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import cocotb
+from cocotb.handle import Force, Release
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.debug.jtag_dtm import (
@@ -649,6 +650,86 @@ async def test_progbuf_memory_lanes_resume(dut: Any) -> None:
     assert await dm.read_gpr(24) == 0
     assert [await dm.read_gpr(rd) for rd in (22, 23)] == sums
     cocotb.log.info("15 lanes and 105 loads per region, resumed sums %#x %#x", *sums)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_fence_output_order(dut: Any) -> None:
+    """Wait for both FIFO responses and count each effect once through resume."""
+    dm = await _halted_debugger(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    module = soc.u_debug_module
+    fifo, pc = 0x40000008, 0x1E000
+    await dm.write_mem(pc, 8, addi(28, 28, 1) | (INSN_EBREAK << 32))
+    await dm.set_step(False)
+    await dm.write_gpr(28, 0)
+    await dm.write_gpr(5, fifo)
+    program = [load(6, 5, 4, unsigned=True), store(7, 5, 4), 0x0F40000F]  # fence iorw,o
+    expected = ["pop", "read ack", "push", "write ack"]
+
+    def fifo_response() -> bool:
+        return (
+            bool(int(soc.local_resp_valid.value))
+            and int(soc.mmio_load_addr.value) == fifo
+        )
+
+    async def stall(write: int) -> None:
+        while True:
+            await FallingEdge(dut.i_clk)
+            if fifo_response() and int(soc.local_write.value) == write:
+                break
+        assert int(soc.bus_slave.o_local_resp_ready.value)
+        soc.bus_slave.o_local_resp_ready.value = Force(0)
+        for _ in range(256):
+            await RisingEdge(dut.i_clk)
+            assert fifo_response() and int(soc.local_write.value) == write
+            assert not int(soc.bus_slave.o_local_resp_ready.value)
+            assert int(module.cmd_busy.value), "idle during a stalled device response"
+        await FallingEdge(dut.i_clk)
+        soc.bus_slave.o_local_resp_ready.value = Release()
+
+    async def observe(events: list[str]) -> None:
+        await RisingEdge(module.cmd_busy)
+        while True:
+            await RisingEdge(dut.i_clk)
+            if not int(module.cmd_busy.value):
+                assert events == expected, events
+            if int(soc.o_fifo0_rd_en.value):
+                events.append("pop")
+            if int(soc.o_fifo0_wr_en.value):
+                events.append("push")
+            if fifo_response() and int(soc.bus_slave.o_local_resp_ready.value):
+                events.append("write ack" if int(soc.local_write.value) else "read ack")
+
+    for write in (0, 1):
+        old, new = 0xAABB0001 + write, 0xCCDD0003 + write
+        assert int(soc.i_fifo0_empty.value)
+        await dm.write_mem(fifo, 4, old, fence=False)
+        assert not int(soc.i_fifo0_empty.value)
+        await dm.write_gpr(7, new)
+        await dm.write_dpc(pc)
+        events: list[str] = []
+        runs: list[list[tuple[int, int]]] = []
+        observer = cocotb.start_soon(observe(events))
+        delay = cocotb.start_soon(stall(write))
+        trace = cocotb.start_soon(_trace_commands(dut, runs))
+        await dm.exec_progbuf(program)
+        trace.cancel()
+        assert delay.done() and len(runs) == 1
+        assert [addr for addr, _ in runs[0]].count(PROGBUF_PC + 8) == 1
+        assert await dm.read_gpr(6) == old
+        await dm.resume(wait_halted=True)
+        assert await dm.read_dpc() == pc + 4
+        assert await dm.read_gpr(28) == 1 + write
+        observer.cancel()
+        assert events == expected
+        assert await dm.read_mem(fifo, 4) == new
+        assert int(soc.i_fifo0_empty.value)
+        cocotb.log.info(
+            "%s response held 256 cycles, through resume %s",
+            "write" if write else "read",
+            events,
+        )
 
 
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:

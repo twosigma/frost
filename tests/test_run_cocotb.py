@@ -2714,9 +2714,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), and reset"
+            "JTAG debug control, abstract transfers, program-buffer execution, "
+            "memory and device ordering, stepping (including misaligned accesses "
+            "and U pointer masking), and reset"
         ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
     "debug_fence_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_fence",
