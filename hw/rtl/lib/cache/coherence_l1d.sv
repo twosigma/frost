@@ -4289,15 +4289,15 @@ module coherence_l1d #(
       end
       if (!o_read_valid || i_read_ready) begin
         o_read_valid <= rd_response || bypass_cand;
+        o_read_error <= rd_response && rd_error_q[rd_result];
+
         if (rd_response) begin
           o_read_id <= rd_result;
           o_read_data <= rd_data_q[rd_result];
-          o_read_error <= rd_error_q[rd_result];
           rd_response_rr_q <= rd_result + 1'b1;
         end else if (bypass_cand) begin
           o_read_id <= bypass_id;
           o_read_data <= bypass_data;
-          o_read_error <= 1'b0;
         end
       end
       if (|i_write_mask) begin
