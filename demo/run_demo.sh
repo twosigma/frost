@@ -290,7 +290,7 @@ fi
 print_coremark_note() {
     cat <<'EOF'
 Note: Simulation compiles CoreMark for 1 CRC-checked iteration with a nominal
-20000 Hz clock constant to satisfy CoreMark's minimum-time check. The printed
+10000 Hz clock constant to satisfy CoreMark's minimum-time check. The printed
 Total time, Iterations/Sec, and CoreMark 1.0 score lines are not meaningful at
 simulation speed; Total ticks is the simulated CPU's cycle count for that
 iteration.

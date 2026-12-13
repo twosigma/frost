@@ -24,7 +24,7 @@ module soc_top #(
     parameter int unsigned NUM_HARTS = 1,
     parameter int unsigned AXI_ID_BITS = 6,
     parameter int unsigned AXI_USER_BITS = 1,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -47,6 +47,7 @@ module soc_top #(
     parameter int unsigned DEBUG_JTAG_TAP = 1,
     parameter int unsigned POWER_ON_RESET_ENABLE = 1,
     parameter int unsigned CLK_FREQ_HZ = 322265625,
+    parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
     parameter int unsigned ENABLE_1G_ETH = 0,
     // External AXI4 DMA slave ports into dma_interconnect, each behind an
@@ -444,11 +445,8 @@ module soc_top #(
   // Each instruction word holds four bytes.
   localparam int unsigned MemWordAddrWidth = MemByteAddrWidth - 2;
   // The instruction copy holds only the low BRAM's code region, the part
-  // instruction fetch can reach (riscv_pkg::pma_fetch_ok): 128 KiB, or all of
-  // a smaller low BRAM.
-  localparam int unsigned ImemByteAddrWidth =
-      (MemByteAddrWidth < riscv_pkg::LowBramCodeAddrBits) ?
-      MemByteAddrWidth : riscv_pkg::LowBramCodeAddrBits;
+  // instruction fetch can reach (riscv_pkg::pma_fetch_ok).
+  localparam int unsigned ImemByteAddrWidth = riscv_pkg::LowBramCodeAddrBits;
   localparam int unsigned ImemWordAddrWidth = ImemByteAddrWidth - 2;
   // Data-memory rows are MemDataBits dwords (hw/rtl/README.md, "Data-tier bus contract").
   localparam int unsigned MemDwordAddrWidth = MemByteAddrWidth - 3;
@@ -562,6 +560,8 @@ module soc_top #(
   // unmapped page on both sides (the store-issue page split in
   // tomasulo_wrapper).
   initial begin
+    if (64'(MEM_SIZE_BYTES) < riscv_pkg::PmaUncachedBytes)
+      $fatal(1, "soc_top: MEM_SIZE_BYTES must cover the entire low data PMA window");
     if ((MmioAddr != {riscv_pkg::MmioFirstPage, 12'h000}) ||
         ((MmioAddr + MmioSizeBytes) != {riscv_pkg::MmioLastPage + 20'd1, 12'h000}) ||
         ({AplicWindowSel, 22'h00_0000} != {riscv_pkg::AplicFirstPage, 12'h000}) ||
@@ -1799,8 +1799,9 @@ AxilPorts
 
     if (EXTERNAL_MAC == 0) begin : gen_nic_mac_10g
       nic_mac_10g #(
-          .RX_FIFO_DEPTH(NicRxFifoDepth),
-          .RAW_LOOPBACK (RAW_LOOPBACK)
+          .RX_FIFO_DEPTH    (NicRxFifoDepth),
+          .MAC_CLOCKS_SHARED(MAC_CLOCKS_SHARED),
+          .RAW_LOOPBACK     (RAW_LOOPBACK)
       ) nic_mac (
           .i_clk(i_clk),
           .i_rst(nic_mac_rst),

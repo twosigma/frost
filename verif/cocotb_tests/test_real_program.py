@@ -16,7 +16,8 @@
 
 Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
-writeback stop; hello_world passes on "Hello, world!". CoreMark uses ITERATIONS=1 in simulation.
+writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
+iteration in simulation and also requires its own validation and reference CRCs.
 Each program runs twice by default, with reset between runs.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
@@ -50,6 +51,7 @@ from typing import Any, TextIO
 
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
+from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
 from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
@@ -2487,6 +2489,19 @@ class UartRxDriver:
             if inter_byte_cycles > 0:
                 await self._wait_cycles(inter_byte_cycles)
 
+    async def send_rx_probe(self, prolonged: bool) -> None:
+        """Drive a break or a valid control frame during uart_echo's RX window."""
+        await self._wait_bit_edges(3 * self.bit_cycles)
+        if prolonged:
+            await FallingEdge(self.dut.i_clk_div4)
+            self.dut.i_uart_rx.value = 0
+            await self._wait_bit_edges(round(10.25 * self.bit_cycles))
+            self.dut.i_uart_rx.value = 1
+            await self._wait_bit_edges(12 * self.bit_cycles)
+        else:
+            await self.send_byte(0xA5)
+            await self._wait_bit_edges(2 * self.bit_cycles)
+
 
 async def wait_for_uart_text(
     dut: Any,
@@ -2982,7 +2997,7 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                     # Interactive test handled separately (UART input injection)
                     return (None, None, False, app_name)
                 else:
-                    # All other tests (including coremark) have pass/fail markers
+                    # CoreMark's pass marker ends capture for report validation.
                     return (PASS_MARKER, None, True, app_name)
 
     return (PASS_MARKER, None, True, None)
@@ -3008,7 +3023,7 @@ async def run_until_complete(
     raising the UART timeout. Raise AssertionError on failure or timeout.
     """
     test_passed = False
-    test_failed = False
+    failure_reason: str | None = None
     cycle = 0
     retired_count = 0
     last_progress_retired = 0
@@ -5595,7 +5610,7 @@ async def run_until_complete(
         # The failure marker is checked first, so it wins if both appear.
         if output_changed and uart_monitor.contains(FAIL_MARKER):
             cocotb.log.error(f"Run {run_number} FAILED: Program printed failure marker")
-            test_failed = True
+            failure_reason = "program printed <<FAIL>> marker"
             break
 
         if fatal_line is not None and (
@@ -5624,6 +5639,15 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if app_name == "coremark":
+                    try:
+                        parse_coremark_simulation_reports(
+                            uart_monitor.get_output(),
+                            seed_set=os.environ.get("COREMARK_SEED_SET", "performance"),
+                        )
+                    except ValueError as error:
+                        failure_reason = f"CoreMark validation failed: {error}"
+                        break
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
@@ -5651,7 +5675,7 @@ async def run_until_complete(
 
     if test_passed and fefuzz_activity is not None:
         fefuzz_activity.verify(run_number, uart_monitor.get_output())
-    if not test_failed and os.environ.get("FROST_EXPECT_PERF_COUNTERS") == "1":
+    if failure_reason is None and os.environ.get("FROST_EXPECT_PERF_COUNTERS") == "1":
         # Profiling entries (-GPERF_COUNTERS=1) must not pass on zero data:
         # the report's presence line carries the hardware's mperfcount.
         presence = re.search(r"Profiling counters: (\d+)", uart_monitor.get_output())
@@ -5660,7 +5684,7 @@ async def run_until_complete(
                 f"Run {run_number}: FROST_EXPECT_PERF_COUNTERS=1 but the program "
                 "did not report present profiling counters"
             )
-    if test_failed:
+    if failure_reason is not None:
         if is_coremark_like and coremark_return_events:
             cocotb.log.error(
                 "Coremark return trace:\n" + "\n".join(coremark_return_events)
@@ -5708,9 +5732,7 @@ async def run_until_complete(
         if case_note is not None:
             cocotb.log.error(case_note)
         suffix = f"; {case_note}" if case_note is not None else ""
-        raise AssertionError(
-            f"Run {run_number} failed: program printed <<FAIL>> marker{suffix}"
-        )
+        raise AssertionError(f"Run {run_number} failed: {failure_reason}{suffix}")
 
     if not test_passed:
         if is_coremark_like and retired_pc_hist:
@@ -6093,6 +6115,11 @@ async def test_real_program(dut: Any) -> None:
             if error is not None:
                 fatal_stop_errors.append(error)
         else:
+            dma_order = None
+            if app_name == "dma_torture":
+                from cocotb_tests.cache.dma_order import check_dma_order
+
+                dma_order = cocotb.start_soon(check_dma_order(dut))
             if nic_peer is not None:
                 nic_peer.start_run()
             if app_name == "fs_off_test":
@@ -6113,6 +6140,9 @@ async def test_real_program(dut: Any) -> None:
                     else None
                 ),
             )
+            if dma_order is not None:
+                assert dma_order.done(), "Missing DMA restart or copy trial"
+                await dma_order
             if nic_peer is not None:
                 nic_peer.verify()
             if arch_signature is not None:
@@ -6159,3 +6189,36 @@ async def test_real_program(dut: Any) -> None:
 
     assert not fatal_stop_errors, "\n".join(fatal_stop_errors)
     cocotb.log.info(f"=== All {num_runs} run(s) completed successfully ===")
+
+
+if get_expected_behavior()[3] == "uart_echo":
+    from cocotb_tests.uart_rx_probe import BreakRestartError, check_uart_receive
+
+    async def _boot_uart_echo(dut: Any) -> UartRxDriver:
+        """Boot a fresh copy of the echo firmware with all other inputs idle."""
+        await prepare_program_start(dut)
+        driver = UartRxDriver(dut)
+        dut.i_external_interrupt.value = 0
+        start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+        start_cpu_clock(dut)
+        cocotb.start_soon(generate_divided_clock(dut))
+        hold_nic_without_mac_clocks(
+            dut, (dut.cpu_and_memory_subsystem.soc.nic_access_q,)
+        )
+        await ClockCycles(dut.i_clk, RESET_CYCLES)
+        await wait_for_power_on_reset(dut)
+        dut.i_rst_n.value = 1
+        return driver
+
+    @cocotb.test()
+    @takes_last_edge
+    async def uart_rx_valid_frame(dut: Any) -> None:
+        """Check one 8N1 frame, one RX interrupt and one RBR read."""
+        await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=False)
+
+    # RX reuses the low stop as a start and delivers 0xff on break release.
+    @cocotb.test(expect_error=BreakRestartError)
+    @takes_last_edge
+    async def uart_break_release(dut: Any) -> None:
+        """Releasing a break must not create a second frame on the old low level."""
+        await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=True)
