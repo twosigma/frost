@@ -1031,13 +1031,18 @@ while prior operations drain. Masked updates preserve sibling sectors.
 The capture proofs leave RAM outputs free, so the array's byte proofs cover
 row and bank addresses by checking the returned bytes.
 
-The D channel's `non_alloc` hint restricts miss replacement to way 0.
-A streaming request that needs a replacement waits while way 0 is pinned.
-Hits use their resident way, including ways excluded from replacement.
-DMA reads and writes use private-cache probes and dirty-byte merging
-through the same service path as allocating requests. The hint controls
-replacement placement. Misses fetch and install cache lines, and
-unrestricted requests may allocate in any unpinned way.
+The D channel's `non_alloc` hint steers streaming DMA misses to way 0.
+A single held pin makes the miss retry. If a hit pins way 0 in the same
+hashed set after the request's first tag decision, the completion slot
+remembers that event until Release. Subsequent dispatches of that request
+use normal replacement, so alternating hits cannot keep an otherwise
+available way idle indefinitely. An attempt already in flight keeps its
+placement policy. The single-way configuration has no alternative way.
+
+Hits always use their resident way. All attempts respect completion pins,
+active fills, puts and victim conflicts. Streaming DMA reads and writes
+probe private caches and merge dirty bytes just like allocating requests.
+Misses still fetch and install cache lines.
 
 `L2_NUM_MSHR` fill controls own memory-read IDs 0 to `L2_NUM_MSHR - 1`. A
 fill has three read waiter seats. A demand fill's primary request, the
@@ -1114,7 +1119,15 @@ pins exclude valid victim lines. An invalid way's stored tag does not create an
 address conflict; physical way pins and fill claims govern its reuse.
 
 Two ordinary PutM controls have frozen payload storage and independent array
-service. Round-robin arbitration rotates tag decisions, row reads, masked
+service. The completion table reports all live non-prefetch matches for the
+selected 32-byte sector (`o_put_busy`). Only issued matches (`o_put_issued`)
+hold W. Dispatch or forwarding starts that protection and retry or Release
+ends it. A queued request can wait for a predecessor that needs to drain W.
+A PutM accepted before or alongside dispatch blocks the later tag decision
+through WA. A retry that parks behind a fill still observes the fill's block
+and victim locks. Probes already in service retain their absorption path.
+
+Round-robin arbitration rotates tag decisions, row reads, masked
 updates, probes and acknowledgements; results are taken as they are offered. Once the RAM samples a row,
 a masked update can proceed while its read result travels to the engine.
 An unresolved parallel read holds every way of its set.
@@ -1549,13 +1562,18 @@ through look-ahead under the same conditions, so cold blocks overlap their
 home transactions as ordinary stores do; the older-record condition keeps a
 look-ahead `GetMZero` from holding a sector that an older record still needs.
 
-**Home.** With 64-byte lines a `GetMZero` holds both sectors of its line: it
+**Home.** With 64-byte lines a `GetMZero` holds both sectors of its line. It
 waits for every earlier request to either sector, and every later request to
-either sector waits for its U. PutM is not ordered behind it, so a PutM of the
-upper sector that the L1D froze earlier still completes. Otherwise a
-`GetMZero` is a `GetM` for every rule of the home except the miss decision: a
-`GetMZero` whose decision allocates a fill starts that fill with its memory read
-done and clears its image on the next edge, so no read is sent. The fill recalls and writes back
+either sector waits for its U. A `GetMZero` at the lower address leaves an
+upper-sector PutM free to proceed. If an older store evicts that dirty
+sector, a DMA read queued behind the zero cannot hold W. The PutM drains,
+the L1D installs the twin and sends Done, and the DMA read can issue after
+Release to collect the newly installed bytes. With 32-byte lines each
+sector has its own order and grant.
+
+The home otherwise handles a `GetMZero` like a `GetM` except on a miss.
+A `GetMZero` that allocates a fill starts it with its memory read done and
+clears its image on the next edge, so no read is sent. The fill recalls and writes back
 a valid victim as any fill does, installs the line Modified, because only the
 L2 holds the zeros of the upper sector, and forwards the lower sector to its
 primary. Its grant, and a hit's, is `GrantMZero` with 64-byte lines and
@@ -1730,6 +1748,12 @@ the completion table takes it. A line the L2 lacks has no Modified copy, so
 its recall brings no data and the fill writes nothing. A CMO's fill holds only its
 primary seat. Readers of its home line wait for its U. A failed memory
 write stops the home with the line's address.
+
+A CMO that cannot allocate a fill retries. Between attempts it lets a
+matching PutM drain through the ordinary write-back control. This frees a
+private write-back slot even if every fill retains a DMA reader behind a
+load grant waiting to install. The CMO retries against the updated data.
+If the CMO acquires the line first, its recall can absorb the put.
 
 After a clean the L2 holds no copy and the L1D at most a Shared one, so no
 cache writes the block again until a later store; after a flush or an inval
@@ -2347,7 +2371,10 @@ to answer.
 | `coherence_prefetch_contention*` | Demand latency and bandwidth with competing streams, dirty victims and DMA, with and without prefetch |
 | `coherence_cluster_stress*` | Seeded CPU loads and stores with DMA and delayed channels, whole-prefix store visibility, hart load values bounded by DMA write acceptance and grant, hart reads to a DMA-written sector between grant and release, contributor counts, final sector data, and minimum counts for DMA read overlap and store acquisition scenarios |
 | `coherence_cluster_fill_cycle*` | Head store progress with two or four home fills while a younger store grant and a seated DMA reader share a fill |
+| `coherence_home_progress`, `coherence_home_progress_full` | CleanBlock with one or two seated DMA readers, normal and full main partitions, and streaming misses under alternating sector hits with the real L1D |
+| `frost_cluster_memory`, `coherence_home_progress_cpu` | Streaming misses under alternating hits with the production DMA ingress, a delayed probe responder or a hart in WFI, with allocation and Release during traffic |
 | `coherence_cbo_zero*` | Line-scope cbo.zero on the hart-and-home cluster with one and three L1D endpoints and 64- and 32-byte home lines: zero fills that read no memory, a DMA write or read of the upper sector at every delay after a cbo.zero (a zero-filled block keeps the later write), a stale Shared copy that the twin upgrades to Modified zeros, dirty resident blocks, and back-to-back blocks with stores and loads in program order |
+| `coherence_cbo_zero_misses`, `coherence_cbo_zero_links`, `coherence_cbo_zero_equal_lines` | With three endpoints, compare a DMA read queued behind the zero grant with a read after eviction. Cover direct and two-stage links and the separate upper acquisition with 32-byte lines |
 | `coherence_stale_line_prefetch_l2` | `cbo.zero` twin beside an L1D stream or flushed load retry on the cluster with eight L1D request endpoints, stream prefetching and a 64 KiB home: no stream prefetch acquires a sector held by a pending store record or waiting twin (including a `cbo.zero` pushed during the prefetch lookup); while a fourth-slot `cbo.zero`'s twin still waits behind an older head twin, look-ahead requests neither sector of its block, so a dropped wrong-path load retry cannot overwrite the zeroed twin sector, and the block acquires with `GetMZero` once its own twin allocates; no request for the upper sector is accepted while an endpoint holds `GetMZero` through Done |
 | `coherence_line_client*` | The hart's line client on the hart-and-home cluster at zero and one link stage: a sector read returns the L1D's dirty bytes, a masked sector write replaces only its bytes and later L1D reads see them, both identities in flight at once, a line read beside a DMA write, and random line reads and writes mixed with L1D loads and stores against a byte-level reference |
 | `coherence_cbo_mgmt*` | Zicbom write-back on the hart-and-home cluster with one and three L1D endpoints, direct tag launch in the home, 32- and 64-byte home lines and link stages: clean and flush of L1D-Modified, half-dirty and L2-only dirty blocks write the latest bytes to memory before done, inval leaves memory and the next load at memory's bytes, clean, resident and absent blocks write nothing, no eviction rewrites a cleaned block after a non-coherent write, DMA writes at every delay around a flush, a block whose dirty sector is leaving as a PutM, and stores, loads and CMOs in program order |

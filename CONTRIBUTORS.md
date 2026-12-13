@@ -73,9 +73,8 @@
 - Added the data MMU's last-page translation bypass, which saved a cycle
   on translated accesses to the most recently used page, and which the
   resident-hit bypass later generalized
-- Added streaming coherent DMA, which keeps DMA fills marked non-allocating
-  in one L2 way so that network traffic does not evict the CPU's lines from
-  the others
+- Added streaming coherent DMA, which steers fills marked non-allocating
+  toward one L2 way to reduce eviction of CPU lines by network traffic
 - Added the standard HPM counters 3 to 8 for branches, mispredictions, TLB
   walks, L1D misses and store-queue stalls, with their OpenSBI PMU mapping
 - Added the coherent prefetch agent, which trains a stream predictor on the

@@ -651,6 +651,41 @@ async def streaming_waits_for_its_pinned_way(dut: Any) -> None:
 
 
 @cocotb.test()
+async def streaming_write_retries_after_a_new_pin(dut: Any) -> None:
+    """Check that a new pin lets just this masked write use a spare way."""
+    b = Home(dut)
+    if b.line != 64:
+        return
+    await b.reset()
+    base = 0x80000000
+    target = base + b.conflict_stride
+    await b.submit(7, base, non_alloc=1)
+    held = await b.take_grant()
+    await b.submit(8, target, 0xAB, 1, slot=1, non_alloc=1)
+    await b.tick(50)
+    assert b.allocations == [(base, 0)]
+    await b.submit(7, base + 32, slot=2)
+    for _ in range(2):
+        grant = await b.take_grant()
+        assert grant[3] in (base + 32, target) and not grant[5]
+        if grant[3] == base + 32:
+            assert grant[4] == b.expected(base + 32)
+        await b.complete(grant)
+    assert len(b.allocations) == 2
+    assert b.allocations[1][0] == target and b.allocations[1][1] != 0
+
+    # Reuse the released write's slot with just the original pin left.
+    await b.submit(7, target + b.conflict_stride, slot=1, non_alloc=1)
+    await b.tick(50)
+    assert len(b.allocations) == 2 and not b.get("o_g_valid")
+    await b.complete(held)
+    waiting = await b.take_grant()
+    assert b.allocations[2:] == [(target + b.conflict_stride, 0)]
+    await b.complete(waiting)
+    assert await b.read(target) == (b.expected(target) & ~0xFF) | 0xAB
+
+
+@cocotb.test()
 async def streaming_waits_for_way_zero_beside_a_prefetch_fill(dut: Any) -> None:
     """Check streaming stalls beside a prefetch while way zero is pinned."""
     b = Home(dut)
@@ -885,6 +920,35 @@ async def recall_all_sectors_and_keep_victim_lock(dut: Any) -> None:
 
 
 @cocotb.test()
+async def put_before_dma_service(dut: Any) -> None:
+    """W beside a new DMA read owns the sector through ordinary WA."""
+    b = Home(dut)
+    await b.reset()
+    address = 0x80000000
+    dirty = int.from_bytes(bytes(range(32)), "little")
+    await b.read(address)
+    b.frozen[0] = (address, dirty)
+    await b.set(
+        i_w_valid=1,
+        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, dirty), (1, 0)),
+        i_wa_ready=0,
+    )
+    await b.submit(7, address)
+    assert b.get("o_w_ready") and b.get("put_busy") and not b.get("put_issued")
+    await b.tick()
+    assert b.accepted_puts == {0}
+    await b.wait("o_wa_valid")
+    await b.tick(10)
+    assert not b.probes and not b.get("o_g_valid")
+    await b.set(i_wa_ready=1)
+    await b.tick()
+    assert len(b.acks) == 1 and b.acks[0][3:5] == (address, 0)
+    grant = await b.take_grant()
+    assert grant[3:] == (address, dirty, 0)
+    await b.complete(grant)
+
+
+@cocotb.test()
 async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     """Absorbed data stays owned through cancellation and SC checks precede self reads."""
     b = Home(dut)
@@ -894,12 +958,12 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     await b.read(address + 32)
     b.frozen[0] = (address + 32, 0xFEED0001)
     b.frozen[1] = (address, 0x9876543210)
-    _, request = b.demand(7, address)
-    await b.set(i_d_valid=1, i_d=request)
-    await b.wait("o_d_ready")
-    await b.tick()
+    # Give the DMA read its engine before presenting W so the probe
+    # absorbs this slot even with direct tag launch disabled.
+    await b.submit(7, address)
+    await b.tick(2)
+    assert int(dut.completions.issued_q.value)
     await b.set(
-        i_d_valid=0,
         i_w_valid=1,
         i_w=pack((1, 0), (1, 1), (1, 0), (b.p, address), (256, 0x9876543210), (1, 0)),
         i_wa_ready=0,
@@ -912,6 +976,7 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
         assert not b.get("o_w_ready") and not b.get("o_g_valid")
     await b.set(i_wa_ready=1)
     await b.tick()
+    assert b.acks[0][3:5] == (address, 1)
     await b.wait("o_g_valid")
     grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
     assert grant[4] == 0x9876543210

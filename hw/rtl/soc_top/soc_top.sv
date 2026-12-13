@@ -2161,9 +2161,9 @@ AxilPorts
     // orders it with every cached copy: a read collects dirty L1D data, a
     // write invalidates the L1D copies and merges its bytes, and the B or R
     // comes back only after that. AxCACHE 0000 (Device Non-bufferable) asks
-    // for streaming placement (way 0) in the L2; the hart's L0 and L1D never
-    // hold the bytes through the alias. The local bus has one access in
-    // flight, so the master has one transfer and needs one ID. rst_core
+    // for streaming placement in the L2, preferring way 0. The hart's L0
+    // and L1D never hold the bytes through the alias. The local bus has one
+    // access in flight, so the master has one transfer and needs one ID. rst_core
     // resets the DMA interconnect; a registered abort ends the local wait
     // with OKAY and zero data.
     localparam int unsigned AliasLaneLsb = 3;

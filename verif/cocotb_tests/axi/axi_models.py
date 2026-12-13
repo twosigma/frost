@@ -29,12 +29,33 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import cocotb
-from cocotb.triggers import Event, FallingEdge, ReadOnly, RisingEdge
+from cocotb.triggers import Event, FallingEdge, ReadOnly, RisingEdge, Timer
 
 FIXED, INCR, WRAP = 0, 1, 2
 OKAY, EXOKAY, SLVERR, DECERR = 0, 1, 2, 3
 PAGE_BYTES = 4096
 LINE_BYTES = 32
+
+
+class ReadyPathError(AssertionError):
+    """An AXI input changed READY on the same interface between clock edges."""
+
+
+async def check_ready_path(source: Any, value: int, ready: Any) -> None:
+    """Probe one AXI interface with its clock and all other inputs held still."""
+    await Timer(1, unit="ns")
+    before = int(ready.value)
+    old = int(source.value)
+    assert old != value, f"{source._name} already at {value:#x}"
+    source.value = value
+    await Timer(1, unit="ns")
+    assert int(source.value) == value
+    after = int(ready.value)
+    cocotb.log.info(
+        "%s %#x->%#x, %s %d->%d", source._name, old, value, ready._name, before, after
+    )
+    if before != after:
+        raise ReadyPathError(f"combinational path from {source._name} to {ready._name}")
 
 
 def bus_rng(seed: int) -> random.Random:

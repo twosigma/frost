@@ -293,8 +293,9 @@ non-final beats contain eight bytes (code `0111`); final codes are `1000` throug
 beat with the abort flag set. The checksum request is consumed at frame start.
 
 Packet data requests carry AxCACHE `0011`. Descriptor and status requests
-carry `1111`. The coherent home restricts packet data miss allocations to
-way 0; descriptor and status misses may use any unpinned way. All requests
+carry `1111`. The coherent home steers packet data misses to way 0. A new
+hit pinning way 0 in the same set lets a retry use normal replacement.
+Descriptor and status misses may use any unpinned way. All requests
 probe private caches and can hit in any L2 way.
 
 `nic_dma_front` puts both engines on the one DMA port. Every request an

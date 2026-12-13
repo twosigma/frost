@@ -5161,6 +5161,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_fence_pair_drain",
+            hdl_toplevel_module="cpu_top",
+            description=f"{instruction} retirement behind a two-sector store during dirty "
+            "upper-sector replacement, with and without a queued DMA reader",
+            extra_env=(("COCOTB_TEST_FILTER", f"{name}$"),),
+            verilator_extra_args=(
+                "--assert",
+                "-GENABLE_COHERENCE=1",
+                "-GCACHE_NORMAL_MEMORY=1",
+                "-GL1D_NUM_MSHR=3",
+                "-GL1_CACHE_BYTES=128",
+                "-GL1D_WAYS=1",
+                "-GL1I_CACHE_BYTES=256",
+                "-GL1I_WAYS=1",
+                "-GL2_CACHE_BYTES=512",
+                "-GL2_WAYS=4",
+                "-GL2_PREFETCH=0",
+            ),
+        )
+        for name, instruction in (
+            ("fence_pair_drain", "FENCE RW,RW"),
+            ("fence_i_pair_drain", "FENCE.I"),
+        )
+    },
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",
@@ -5407,6 +5433,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for fills in (4, 2)
     },
+    **{
+        f"coherence_home_progress{suffix}": CocotbRunConfig(
+            verilator_extra_args=(
+                "--assert",
+                "-GL1D_MISSES=8",
+                "-GL1D_WAYS=1",
+                "-GHOME_CACHE_BYTES=8192",
+                "-GHOME_FILLS=2",
+                f"-GHOME_COMPLETIONS={slots}",
+            ),
+            python_test_module="cocotb_tests.cache.test_coherence_home_progress",
+            hdl_toplevel_module="coherence_cluster_test_harness",
+            description=(
+                f"CleanBlock behind two fills with DMA waiters and {slots - 4} "
+                "main slots, and streaming misses under rotating way-zero hits"
+            ),
+        )
+        for suffix, slots in (("", 24), ("_full", 10))
+    },
     "coherence_cluster_stress_direct_mapped": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
@@ -5457,14 +5502,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Line-scope cbo.zero with three L1D request endpoints and look-ahead",
+        description="Line-scope cbo.zero with three L1D endpoints and look-ahead, "
+        "including upper-sector DMA progress before and after a dirty eviction",
+    ),
+    "coherence_cbo_zero_links": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINK_STAGES=2"),
+        python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Line-scope cbo.zero and upper-sector DMA progress across two link stages",
     ),
     "coherence_cbo_zero_equal_lines": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINE_BYTES=32"),
         python_test_module="cocotb_tests.cache.test_coherence_cbo_zero",
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Line-scope cbo.zero with 32-byte home lines: two zero-filled lines "
-        "per block",
+        "per block and a DMA read queued behind the separate upper acquisition",
     ),
     "coherence_cbo_mgmt": CocotbRunConfig(
         verilator_extra_args=("--assert",),
@@ -5527,7 +5579,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_full_line",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Full-line stores in a two-set L1D: twins replace Modified victims",
+        description="Full-line stores in a direct-mapped L1D with dirty replacements "
+        "and a queued upper-sector DMA reader on direct links",
     ),
     **{
         f"coherence_stale_line{suffix}": CocotbRunConfig(
@@ -6785,7 +6838,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_soc_axi_slave",
         hdl_toplevel_module="soc_axi_slave",
         verilator_extra_args=("-GLOCAL_USER_ENABLE=1",),
-        description="FROST AXI decode, narrow lanes and concurrent read/write ownership under errors and backpressure",
+        description="FROST AXI decode, READY paths, narrow lanes and concurrent "
+        "read/write ownership under errors and backpressure",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -6802,8 +6856,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GFETCH_BYTES=32"),
         description="CPU fabric response ownership and word-lane selection for full fetch lines",
     ),
+    "coherence_home_progress_cpu": CocotbRunConfig(
+        include_in_pytest=False,
+        python_test_module="cocotb_tests.cache.test_streaming_way_zero",
+        hdl_toplevel_module="cpu_top",
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_CACHED_TIER=1",
+            "-GENABLE_COHERENCE=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=8192",
+            "-GL2_PREFETCH=0",
+            "-GSIM_FAST_MAINT=1",
+        ),
+        description="Streaming DMA progress under queued sector hits with the hart in WFI",
+    ),
     "frost_cluster_memory": CocotbRunConfig(
-        python_test_module="cocotb_tests.cache.test_frost_cluster_memory",
+        python_test_module=(
+            "cocotb_tests.cache.test_frost_cluster_memory,"
+            "cocotb_tests.cache.test_streaming_way_zero"
+        ),
         hdl_toplevel_module="frost_cluster_memory",
         verilator_extra_args=(
             "--assert",
@@ -6822,7 +6895,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
-            "hart/DMA/line-client transitions, G/U routing, and prefetcher training"
+            "hart/DMA/line-client transitions, G/U routing, prefetcher training, "
+            "and streaming DMA progress under rotating way-zero hits"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
@@ -6952,7 +7026,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="axi_mux_test_harness",
         description=(
             "Three AXI4 masters through the mux with exact AW/AR and W routing, "
-            "byte maps, interleaved reads, response prerequisites and reset cancellation"
+            "byte maps, interleaved reads, response prerequisites, "
+            "reset cancellation, data-first receiver progress and same-interface READY paths"
         ),
     ),
     "x3_ddr_init": CocotbRunConfig(
@@ -8073,6 +8148,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_home_array_reset_uram_fast",
         "coherence_home_array_reset_uram_sweep",
         "coherence_home_equal",
+        "coherence_home_progress",
         "coherence_l1d_stream_2",
         "coherence_l1d_stream_8",
         "coherence_line_client",
@@ -8231,6 +8307,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
 )
 UNIT_TESTS_IN_JOB_C = frozenset(
     {
+        "coherence_home_progress_full",
         "coherence_stale_line",
         "coherence_stale_line_prefetch_l2",
         "coherence_stale_line_pressure",
@@ -8241,6 +8318,8 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "cpu_top_strict_map",
         "cpu_top_writethrough_custom_map",
         "directed_traps",
+        "fence_i_pair_drain",
+        "fence_pair_drain",
         "platform_dma_reset",
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",

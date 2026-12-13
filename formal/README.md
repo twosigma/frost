@@ -629,13 +629,15 @@ prefetch decision edge, a zero twin still pending in the store buffer, a demand
 attaching to a prefetch, snapshot retention followed by clean/flush/regrant,
 and same-sector writeback exclusion alongside a different-sector load. LR and
 AMO histories check the old returned value, installed sector and subsequent
-local read; the AMO also checks its write. The SC history combines a retained
-snapshot, a dirty eviction and probe absorption. Both absorbed-W settings
-require an actually presented, unaccepted W offer; the two-stage link variant
-also requires its withdrawal. That variant stalls W ingress until the probe
-absorbs the offered record, before an empty link can accept it. The test
-harness otherwise leaves this optional stall disabled. Successful SC installation,
-atomic write and readback all have byte checks.
+local read. The AMO also checks its write. The SC history combines a retained
+DMA snapshot, a dirty eviction and probe absorption. The DMA result lets the
+SC issue, but the snapshot still blocks a same-sector writeback until Release.
+The driver delays DMA Done until the hart accepts the SC probe, so the dirty
+offer cannot transfer while the SC is still queued. Both link configurations
+require an unaccepted W offer, absorption and DMA Release. The two-stage
+variant also requires withdrawal and stalls W ingress until absorption so an
+empty link cannot accept the offer first. The direct link leaves W connected.
+Successful SC installation, atomic write and readback all have byte checks.
 
 The borrowed-pair history runs the Cartesian product of one/four L1D ways,
 32/64-byte home lines and zero/two link stages. Every upper way is dirtied with
@@ -749,7 +751,9 @@ input contracts become assertions. Each stage consumes only earlier results:
   thirteen array/controller phase, countdown, response-valid and probe-mask
   facts. These twenty-two assertions are proved without consuming any other stage.
 - `metadata_prove` (4 steps) checks 18 packet and controller facts using the
-  home results and the established input contracts.
+  home results and the established input contracts. For a selected PutM,
+  `p_sc_put_busy_exact` checks the live sector matches and the issued subset
+  that masks W against direct comparisons.
 - `owned_prove` (8 steps) rechecks the 50 read/local ownership facts under that
   same environment, without standalone L1D home premises.
 - `request_prove` (4 steps) uses the ownership result to check 31 request
@@ -792,7 +796,10 @@ The home results are the matched `range64_prove`, `boundary64_prove` and
 eight live endpoints, successful and failed SC grants, the checked SC read
 probe, same-sector ordinary and absorbed writeback acknowledgements before
 SC GrantM, and SC GrantM beside a live other-sector writeback. Twelve
-sticky-history checks witness eight events, and every trace replays. Cover
+sticky-history checks witness eight events, and every trace replays. In the
+direct and staged absorbed profiles, the DMA reader holds Done until the
+hart accepts the SC probe. The DMA result lets SC issue while the outstanding
+snapshot keeps the dirty writeback from transferring at the home. Cover
 schedules constrain only cover inputs. `test_l1d_home_composition_contract`
 audits the CPU wiring, parameters, assumption count and stage selections.
 
@@ -886,6 +893,7 @@ identity, controller phase constraints and probe-location uniqueness. Every live
 R register preserves the source's clear error bit and aligned address. This
 stage retains 25, 29 or 33 checks for one, two or three registers respectively.
 The metadata stage has 21, 23 or 25 checks according to the link depth.
+Each depth checks both PutM masks as in the direct composition.
 Environment, ownership and request retain 9, 50 and 31 assertions respectively.
 At two and three registers, an additional four-step `channel_prove` first proves
 FIFO positions, credits, packet headers and shared arbiter state. The routing
@@ -1271,6 +1279,8 @@ scalar-store configuration in `coherence_sc_wa`. This unbounded proof has
 zero assumptions and composes production `coherence_l1d`, production
 `coherence_home`, a legal DMA requester, a free-latency memory responder,
 and all eight real `coherence_link` channels for `LINK_STAGES` 0, 1, 2, and 3.
+For a selected PutM, the completion invariant checks the live match
+and requires every issued match to block W through the issued mask.
 It uses an eight-bit request-address domain, disables stream prefetching,
 zero stores and full-line stores, and issues no ordinary reads. It does not
 establish the eight-endpoint combined-feature premise; `coherence_l1d_home`

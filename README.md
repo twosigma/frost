@@ -318,8 +318,8 @@ through the configured VLEN.
   and has eight fills with data and instruction stream prefetching. The build
   connects one hart. Low BRAM uses an 8 KiB instruction cache and L0 data
   reads with write-through stores.
-  DMA is coherent with the data caches; fills marked non-allocating use
-  L2 way 0, while hits can use any way.
+  DMA is coherent with the data caches. Streaming misses prefer L2 way 0
+  and can use another way if hits keep pinning it. Hits can use any way.
 - X3 has 256 KiB of on-chip BRAM and a 1 GiB cached DDR4 aperture. The default
   dense cocotb DDR model uses the X3 [memory map](sw/README.md#memory-map) with
   64 MiB of backing storage. Addresses beyond the modeled backing wrap within

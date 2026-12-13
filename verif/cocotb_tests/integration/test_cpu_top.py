@@ -61,6 +61,7 @@ class System:
         self.coherent_requests: list[tuple[int, int]] = []
         self.coherent_responses: list[tuple[int, int, int]] = []
         self.before_edge: Callable[[], None] | None = None
+        self.fast_axi = False
         self.cycle = 0
         self.memory: dict[int, int] = {}
         self.aw: deque[tuple[int, int, int, int]] = deque()
@@ -140,7 +141,7 @@ class System:
         self.cycle += 1
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
-                not reset and self.cycle % period == 0
+                not reset and (self.fast_axi or self.cycle % period == 0)
             )
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]
@@ -212,7 +213,8 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = 2 if addr in self.error_reads else 0
-                self.reads.append((self.cycle + 9 + ident % 11, ident, value, status))
+                delay = 1 if self.fast_axi else 9 + ident % 11
+                self.reads.append((self.cycle + delay, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0
@@ -235,7 +237,9 @@ class System:
                 for n in range(64):
                     if (strb >> n) & 1:
                         self.memory[(addr & ~63) + n] = (value >> (8 * n)) & 255
-            self.replies.append((self.cycle + 43, ident, status, addr))
+            self.replies.append(
+                (self.cycle + (1 if self.fast_axi else 43), ident, status, addr)
+            )
         if self.r and int(d.o_axi_rready.value):
             self.r = None
         if self.b and int(d.o_axi_bready.value):

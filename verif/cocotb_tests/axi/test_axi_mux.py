@@ -17,7 +17,8 @@
 Each master works in its own pages, so a byte reference per master checks
 every read. The slave reorders responses across ids, the masters share id
 values, and W data often comes late, so B and R must route by port and W
-must follow the AW grants.
+must follow the AW grants. Separate directed tests check progress with a
+data-first receiver and probe READY between clock edges.
 """
 
 from collections import deque
@@ -37,10 +38,12 @@ from cocotb_tests.axi.axi_models import (
     WRAP,
     AxiMaster,
     AxiSlaveMemory,
+    ReadyPathError,
     apply_write,
     beat_addresses,
     beat_lanes,
     bus_rng,
+    check_ready_path,
 )
 
 PORTS = 3
@@ -300,6 +303,139 @@ async def _traffic(bench: _Bench, rounds: int, per_port: int) -> None:
         for port, txn in reads:
             bench.check_read(port, txn)
         bench.check_memory()
+
+
+async def _reset_directed(dut: Any) -> None:
+    """Start with no write owner or background bus drivers."""
+    for signal in dut:
+        if signal._name.startswith("i_"):
+            signal.value = 0
+    dut.i_rst.value = 1
+    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start(start_high=False)
+    await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    dut.i_up0_awsize.value = 3
+    dut.i_up0_awburst.value = INCR
+    dut.i_up0_wstrb.value = 0xFF
+    dut.i_dn_wready.value = 1
+
+
+class WriteDataWaitError(AssertionError):
+    """The first W beat needed the receiver to stop waiting and accept AW."""
+
+
+@cocotb.xfail(
+    reason="The mux waits for AWREADY before asserting downstream WVALID",
+    raises=WriteDataWaitError,
+)
+@cocotb.test()
+async def mux_issues_write_data_before_awready(dut: Any) -> None:
+    """Check write progress when the receiver waits for data before accepting AW."""
+    await _reset_directed(dut)
+    dut.i_up0_awvalid.value = 1
+    dut.i_up0_awaddr.value = 0x1000
+    dut.i_up0_wvalid.value = 1
+    dut.i_up0_wlast.value = 1
+    dut.i_up0_wdata.value = 0x12345678
+    # WREADY stays high. Accept AW after the first W transfer. If neither
+    # channel moves, release AWREADY as a control and check the same write.
+    limit = 16
+    aw_cycle = w_cycle = None
+    for cycle in range(2 * limit):
+        dut.i_dn_awready.value = int(w_cycle is not None or cycle >= limit)
+        await RisingEdge(dut.i_clk)
+        if cycle in (0, limit - 1, limit, limit + 1):
+            dut._log.info(
+                "cycle %d AW valid/ready=%s/%s W valid/ready=%s/%s",
+                cycle,
+                dut.o_dn_awvalid.value,
+                dut.i_dn_awready.value,
+                dut.o_dn_wvalid.value,
+                dut.i_dn_wready.value,
+            )
+        if int(dut.o_dn_awvalid.value) and int(dut.i_dn_awready.value):
+            assert aw_cycle is None and int(dut.o_dn_awaddr.value) == 0x1000
+            aw_cycle = cycle
+        if int(dut.o_dn_wvalid.value):
+            assert w_cycle is None and int(dut.o_dn_wlast.value)
+            assert int(dut.o_dn_wdata.value) == 0x12345678
+            assert int(dut.o_dn_wstrb.value) == 0xFF
+            w_cycle = cycle
+        if aw_cycle is not None and w_cycle is not None:
+            break
+        if int(dut.o_up0_awready.value):
+            dut.i_up0_awvalid.value = 0
+        if int(dut.o_up0_wready.value):
+            dut.i_up0_wvalid.value = 0
+        await FallingEdge(dut.i_clk)
+    assert aw_cycle is not None and w_cycle is not None, (
+        "write failed even with AWREADY"
+    )
+    if w_cycle >= limit:
+        assert aw_cycle == limit, "AW was missing when the receiver stopped waiting"
+        raise WriteDataWaitError(
+            f"no W for {limit} cycles until AWREADY was forced high, "
+            f"AW accepted at {aw_cycle}, W at {w_cycle}"
+        )
+
+
+@cocotb.xfail(
+    reason="Mux inputs can change READY on the same port between clock edges",
+    raises=ReadyPathError,
+)
+@cocotb.test()
+@cocotb.parametrize(
+    (
+        ("source", "ready"),
+        (
+            ("wvalid", "awready"),
+            ("arvalid", "arready"),
+            ("wvalid", "wready"),
+            ("bid", "bready"),
+            ("rid", "rready"),
+        ),
+    )
+)
+async def mux_ready_stays_stable_between_edges(
+    dut: Any, source: str, ready: str
+) -> None:
+    """Change one mux input and check READY on the same port with the clock held."""
+    await _reset_directed(dut)
+    dut.i_dn_awready.value = 1
+    dut.i_dn_arready.value = 1
+    if source in ("bid", "rid"):
+        # While idle, switch the return ID from stalled port 0 to ready port 1.
+        getattr(dut, f"i_up1_{ready}").value = 1
+        await check_ready_path(
+            getattr(dut, f"i_dn_{source}"),
+            1 << len(dut.i_up0_awid),
+            getattr(dut, f"o_dn_{ready}"),
+        )
+        return
+    if ready == "awready":
+        dut.i_up0_awvalid.value = 1
+        dut.i_up0_wlast.value = 1
+    elif ready == "wready":
+        # Accept AW and the first beat of a two-beat write. The second beat
+        # can arrive after a gap, with port 0 still owning W.
+        dut.i_up0_awvalid.value = 1
+        dut.i_up0_awlen.value = 1
+        dut.i_up0_wvalid.value = 1
+        for _ in range(16):
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_up0_awready.value):
+                dut.i_up0_awvalid.value = 0
+            if int(dut.o_up0_wready.value):
+                dut.i_up0_wvalid.value = 0
+                await FallingEdge(dut.i_clk)
+                break
+        else:
+            raise AssertionError("first W beat was never accepted")
+        dut.i_up0_wlast.value = 1
+    await check_ready_path(
+        getattr(dut, f"i_up0_{source}"), 1, getattr(dut, f"o_up0_{ready}")
+    )
 
 
 @cocotb.test()

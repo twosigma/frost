@@ -416,7 +416,9 @@ and within a set. Two DMA reads with an intervening clean,
 flush or invalidate check that the later reader leaves the fill's way
 available to the management request. Streaming cases check way-0 miss placement,
 CPU line residency, dirty hits in other ways and progress after a pinned
-way is released, including a live prefetch fill in another way. Prefetch
+way is released, including a live prefetch fill in another way. A masked
+DMA write uses a spare way after a new hit pins way 0. Reusing its slot
+must restore the original streaming preference. Prefetch
 cases check the completion slots
 kept for prefetches, the no-fill flag, prefetch fills, the fill reserve and
 the last way and write-back slot, and PutM and replacement beside live
@@ -430,9 +432,10 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-The coherence cluster stress and fill cases run in Cocotb Unit Tests B.
-The stale-line reuse cases and the three `ddr_dma_reset*` benches also run in B;
-see the [unit-bench shard budgets](#unit-bench-shard-budgets).
+`coherence_home_progress`, the cluster stress and fill cycle cases and
+the three `ddr_dma_reset*` benches run in Cocotb Unit Tests B.
+`coherence_home_progress_full` and the three stale-line reuse cases run in C.
+See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches a whole installed prefix of the CPU store stream, and check CPU
@@ -466,6 +469,13 @@ also requires AMOs and non-allocating DMA reads.
 FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stress
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_2
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_4
+./scripts/frost.py cocotb coherence_full_line_pressure --testcase fence_pair_upper_put_behind_reader
+./scripts/frost.py cocotb fence_pair_drain
+./scripts/frost.py cocotb fence_i_pair_drain
+./scripts/frost.py cocotb coherence_home_progress
+./scripts/frost.py cocotb coherence_home_progress_full
+./scripts/frost.py cocotb frost_cluster_memory --testcase streaming_miss_with_dma_ingress
+./scripts/frost.py cocotb coherence_home_progress_cpu
 ./scripts/frost.py cocotb coherence_cluster --testcase stores_combine_behind_a_held_grant
 ```
 
@@ -483,6 +493,45 @@ in its fill. The head store takes a second fill, both stores drain, and the
 reader observes the younger store's data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
+
+`coherence_full_line_pressure` delays one store miss that will replace a
+dirty upper sector. Eight consecutive stores to the original block acquire
+both sectors on a borrowed endpoint. The control returns the miss at
+GrantMZero. The reader case waits for the home to admit a DMA read behind
+GetMZero. The replaced line must write back so the upper sector can install.
+One completion and release must follow both installations, and the reader
+must see all four new upper doublewords.
+
+`fence_pair_drain` and `fence_i_pair_drain` replay both schedules on
+`cpu_top`. They check the fence PC at the ROB head while the upper sector
+is pending, committed-store drain, one retirement, eight retired load
+values and a final marker PC. Only FENCE.I requests instruction-cache
+sync, after drain and through sync completion. The tests sample both ROB
+retirement lanes before the FENCE.I flush masks the registered commit bus.
+
+`coherence_cbo_zero_misses` and `coherence_cbo_zero_links` queue an upper
+DMA read behind a look-ahead GetMZero with a dirty eviction pending, across
+zero and two link stages. W must transfer while the reader waits, and the
+reader must return zeros after Release. With 32-byte home lines,
+`coherence_cbo_zero_equal_lines` queues the read behind the upper record's
+separate acquisition. The control waits for eviction and installation first.
+
+`coherence_home_progress` checks CleanBlock behind two load fills with DMA
+waiters. The `_full` variant fills a six-slot main partition before returning
+the reads. Both require a drain within 1,024 cycles of the last load reply.
+The two-reader tests check ordinary PutM service both with free-running W
+and with W held until both grants and both dirty victims are live. The
+one-reader control runs freely and again with W held for recall to check
+absorption. In every case
+the clean must persist the dirty data before GrantAck.
+
+The same benches rotate hits to the two sectors of way 0 around an accepted
+streaming DMA miss. It must first retry, allocate once in a spare way and
+release during traffic within 1,024 cycles. `frost_cluster_memory` repeats
+the check with production DMA ingress, a single outstanding probe and a
+24-cycle reply delay. The opt-in `coherence_home_progress_cpu` runs the
+ingress and the hart together during WFI. They allow 4,096 and 6,144 cycles
+respectively and check one correct external response per request.
 
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.
@@ -3964,11 +4013,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 443 benches, with 232 in A, 193 in B, 14 in C and two each
+The five jobs run 448 benches, with 233 in A, 194 in B, 17 in C and two each
 in D and E. A includes `cpu_top_writethrough` to keep the expanded coverage
-run within budget. C contains the other five `cpu_top_*` cases, the four
-`platform_*_reset*` cases, the three `coherence_stale_line*` cases, `cpu_cdb_progress` and
-`directed_traps`. D and E split the four VLEN 256 and 512 vector FP executor
+run within budget. B includes `coherence_home_progress`. C contains the other
+five `cpu_top_*` cases, the four `platform_*_reset*` cases, the three
+`coherence_stale_line*` cases, `coherence_home_progress_full`, both fence
+retirement tests, `cpu_cdb_progress` and `directed_traps`. D and E split
+the four VLEN 256 and 512 vector FP executor
 benches. The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -3988,8 +4039,13 @@ seconds) are at least 2.2 times their local times with packed mask logic, also
 pending hosted measurements. The CPU result-arbitration bench uses the
 379-second allowance of the existing `directed_traps` CPU build. The five
 smaller arbitration benches allow 25–30 seconds each until hosted timings
-are available. The table shows earlier shard plans. The
-current plan is in `shard_planned_seconds` in
+are available. Each `coherence_home_progress` cluster
+configuration allows 180 seconds. The staged `coherence_cbo_zero_links`
+case shares a build with `coherence_cbo_mgmt_links` and adds a 17-second
+allowance. The two fence retirement tests share a CPU build and allow
+500 seconds for the first test and 20 for the second pending hosted
+measurements. The table shows earlier shard plans. The current plan is in
+`shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
