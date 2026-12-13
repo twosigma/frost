@@ -337,7 +337,7 @@ module coherence_l1d #(
   logic [TAG_BITS-1:0] pending_tag;
   logic [ADDR_WIDTH-1:0] tail_addr;
   logic tail_wb_blocked, tail_wb_blocked_q, tail_checked_q;
-  logic store_continue, atomic_done_q;
+  logic store_continue, atomic_done_q, read_masked_q, read_masked_defer_q;
   logic store_read_turn_q, read_waiting_q, grant_store_turn_q, demand_load_grant_hold_q;
   logic read_service_waiting, load_grant_eligible, demand_load_grant_eligible,
       store_grant_head_waiting, grant_store_turn_next;
@@ -357,7 +357,7 @@ module coherence_l1d #(
   logic atomic_q, atomic_sc_q, atomic_granted_q, atomic_written_q;
   logic atomic_local_q, sc_home_q, local_hit_q, local_conflict_q;
   logic local_admit, local_decision, local_sc_match, lookup_wb_conflict;
-  logic [2:0] atomic_read_q;
+  logic [2:0] atomic_read_q, read_masked_stores_q;
   // The local AMO's read slot, one-hot, written with atomic_read_q, so the
   // owned mask and the held hit do not decode it.
   logic [7:0] atomic_read_onehot_q;
@@ -3506,7 +3506,7 @@ module coherence_l1d #(
   end
   assign path_store_defer =
       (path_store_nonzero_q && pending_miss_q && path_hit_conf_q[PathConfMsb]) ||
-      path_store_four_q || store_stream_q;
+      path_store_four_q || store_stream_q || read_masked_defer_q;
   assign path_select_owned = path_owned | (path_store_defer ?
       ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
        (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
@@ -7588,6 +7588,33 @@ module coherence_l1d #(
 `ifdef GRANT_OWNER_PROOF
 `include "coherence_l1d_grant_properties.svh"
 `endif
+  // Bound read-path masking of another waiting load across store continuations
+  // and Idle store turns: after 8 store turns with rd_candidate masked by
+  // read_path_active, assert read_masked_defer_q into path_store_defer so the
+  // non-active waiting slot surfaces as rd_pick until a ReadOp completes or no
+  // non-deferred waiter remains.
+  wire read_masked_store_step = active && read_masked_q && store_read_turn_q &&
+      ((store_pop && operation_q == StoreOp && store_continue) ||
+       (phase_q == Idle && idle_store_turn && (store_head_ready || look_ready)));
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      read_masked_q        <= 1'b0;
+      read_masked_stores_q <= 3'd0;
+      read_masked_defer_q  <= 1'b0;
+    end else begin
+      read_masked_q <= active && !read_service_waiting && rd_candidate && read_path_active;
+      if (!pending_q ||
+          (active && phase_q == LookupWait && array_valid &&
+           operation_q == ReadOp && !read_yield_look) ||
+          (read_masked_defer_q && !rd_candidate)) begin
+        read_masked_stores_q <= 3'd0;
+        read_masked_defer_q  <= 1'b0;
+      end else if (read_masked_store_step) begin
+        if (read_masked_stores_q == 3'd7) read_masked_defer_q <= 1'b1;
+        else read_masked_stores_q <= read_masked_stores_q + 3'd1;
+      end
+    end
+  end
 `ifdef FORMAL
 `ifdef READ_ANSWER_PROOF
   always_ff @(posedge i_clk)

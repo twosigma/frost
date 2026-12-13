@@ -395,14 +395,18 @@ that pick does not assert read demand for the store turn even if another read
 waits; once the selector picks a read outside stages 1 and 2 (such as a load
 that missed past stage 2 or an atomic read), demand asserts normally. Because
 `coherence_read_select` picks by round-robin distance without prioritizing
-known misses, a waiting miss can stay invisible to the store turn while fresh
-loads keep taking the pick; `p_store_read_service_bound` resets its
+known misses, a waiting read can stay masked while fresh hitting loads keep
+taking the pick, and in speculative out-of-order issue an unretired load slot
+can hold a request outside stages 1 and 2 without stalling retirement. To bound
+that masking in the standalone controller as well, `read_masked_stores_q` counts
+store continuations and Idle store turns taken while `rd_candidate` is masked by
+`read_path_active` under `store_read_turn_q`. On the eighth masked store
+selection it asserts `read_masked_defer_q` into `path_store_defer`, so
+`coherence_read_select` skips hit-path stage 1 and stage 2 slots and surfaces
+the waiting read until the store buffer empties, a non-yielded `ReadOp` lookup
+completes, or no non-deferred waiter remains. `p_store_read_service_bound` resets its
 store-selection counter whenever `read_service_waiting` drops and
-`p_store_yields_read` narrows the same way, so the standalone L1D service bound
-is weaker than without hit-path hiding. At the system level the hiding is
-bounded: the store buffer holds four records, and a miss at the ROB head stops
-retirement, so no new stores arrive, and new loads stop once the load queue
-fills. Eligible demand load grants share that
+`p_store_yields_read` narrows the same way. Eligible demand load grants share that
 turn. A speculative grant that answers an attached demand load clears the turn
 only when the head store already holds a waiting grant and either another load
 grant is eligible or no read candidate waits; store lookups, look-ahead lookups

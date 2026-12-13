@@ -1971,22 +1971,15 @@ async def _lookup_pressure(dut: Any, depth: int, phase: int | None) -> int:
         continuations,
         peak,
     )
-    if waited >= 2048:
-        assert continuations >= 300 and masked >= 300 and peak <= 2
     return waited
 
 
-class LookupStarvedError(AssertionError):
-    """Earlier hits mask read demand at every store continuation decision."""
-
-
-@cocotb.test(expect_error=LookupStarvedError)
+@cocotb.test()
 @cocotb.parametrize(phase=[4, 5])
 async def test_lookup_behind_hit_traffic(dut: Any, phase: int) -> None:
     """Align either hit stage with the store arbiter's demand sample."""
     waited = await _lookup_pressure(dut, 3, phase)
-    if waited >= 2048:
-        raise LookupStarvedError(f"Read 7 waited {waited} clocks for lookup")
+    assert waited < 128, f"Read 7 waited {waited} clocks for lookup"
 
 
 @cocotb.test()
