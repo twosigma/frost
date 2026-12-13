@@ -27,7 +27,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
-from config import MASK_VAL, MASK_XLEN, RVY
+from config import MASK_VAL, MASK_XLEN, RVY, RVY_HYBRID
 
 from ..capacity import Offer, capacity_offers, check_capacity
 from .rs_interface import RSInterface, MASK_TAG, unpack_rs_issue
@@ -63,13 +63,14 @@ def _parse_op_value(name: str) -> int:
     if not m:
         raise RuntimeError("Could not find instr_op_e")
     val = 0
-    built = {"`ifdef FROST_RVY": RVY}
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
     skipped: list[bool] = []
     for line in m.group(1).splitlines():
         line = re.sub(r"//.*", "", line).strip().rstrip(",")
         if not line:
             continue
-        # The capability operations are members of an RVY build only.
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
         if line in built:
             skipped.append(not built[line])
             continue

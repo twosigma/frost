@@ -24,7 +24,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
-from config import MASK32, MASK_XLEN, RVY, VAL_W, XLEN, pma_cached_limit
+from config import MASK32, MASK_XLEN, RVY, RVY_HYBRID, VAL_W, XLEN, pma_cached_limit
 from models import rvy_cap_model
 from models.fp_model import fmadd_d
 
@@ -112,7 +112,7 @@ def _parse_instr_op_enum() -> dict[str, int]:
     body = m.group(1)
     result: dict[str, int] = {}
     next_val = 0
-    built = {"`ifdef FROST_RVY": RVY}
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
     skipped: list[bool] = []
     for line in body.splitlines():
         line = re.sub(r"//.*", "", line)  # strip comments
@@ -120,7 +120,8 @@ def _parse_instr_op_enum() -> dict[str, int]:
         line = line.strip().rstrip(",")
         if not line:
             continue
-        # The capability operations are members of an RVY build only.
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
         if line in built:
             skipped.append(not built[line])
             continue

@@ -118,7 +118,8 @@ endmodule : rvy_setb_equiv
 
 // YPERMR's bit field and permission reduction, as the YPERMC instruction
 // (ypermc_insn) and as the form a capability load applies (ypermc), for every
-// metadata word and mask.
+// metadata word and mask. In the hybrid build also YMODER and YMODEW, with
+// rs2[0] as the mode and rs2[1] as the capability tag.
 module rvy_perm_equiv (
     input logic [63:0] meta,
     input logic [63:0] rs2
@@ -131,6 +132,15 @@ module rvy_perm_equiv (
   assign ref_insn = rvy_cap_reference::ref_ypermc(meta, rs2, 1'b1);
   assign impl_load = riscv_pkg::ypermc(meta, d.malformed, rs2);
   assign ref_load = rvy_cap_reference::ref_ypermc(meta, rs2, 1'b0);
+`ifdef FROST_RVY_HYBRID
+  riscv_pkg::ymt_t impl_mw;
+  assign impl_mw = riscv_pkg::ymodew(meta, rs2[1], d.malformed, rs2[0]);
+  always_comb begin
+    p_ymoder : assert (riscv_pkg::ymoder(meta, d.malformed) == rvy_cap_reference::ref_ymoder(meta));
+    p_ymodew :
+    assert ({impl_mw.meta, impl_mw.ctag} == rvy_cap_reference::ref_ymodew(meta, rs2[1], rs2[0]));
+  end
+`endif
   always_comb begin
     p_perms_word :
     assert (riscv_pkg::yperms_word(

@@ -19,7 +19,17 @@ from pathlib import Path
 from typing import Any
 
 from cocotb.triggers import FallingEdge, RisingEdge
-from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK_VAL, MASK_XLEN, RVY, VAL_W, XLEN
+from config import (
+    FLEN,
+    INSTR_OP_WIDTH,
+    MASK32,
+    MASK_VAL,
+    MASK_XLEN,
+    RVY,
+    RVY_HYBRID,
+    VAL_W,
+    XLEN,
+)
 
 # =============================================================================
 # Width constants from riscv_pkg
@@ -254,7 +264,7 @@ def _parse_instr_op_enum() -> dict[str, int]:
     body = m.group(1)
     result: dict[str, int] = {}
     next_val = 0
-    built = {"`ifdef FROST_RVY": RVY}
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
     skipped: list[bool] = []
     for line in body.splitlines():
         line = re.sub(r"//.*", "", line)  # strip comments
@@ -262,7 +272,8 @@ def _parse_instr_op_enum() -> dict[str, int]:
         line = line.strip().rstrip(",")
         if not line:
             continue
-        # The capability operations are members of an RVY build only.
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
         if line in built:
             skipped.append(not built[line])
             continue

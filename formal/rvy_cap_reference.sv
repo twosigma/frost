@@ -344,6 +344,30 @@ package rvy_cap_reference;
   endfunction
 
   // ---------------------------------------------------------------------------
+  // Zyhybrid pointer mode
+  // ---------------------------------------------------------------------------
+  // YMODER (insns/gcmode_32bit.adoc): 1 for Integer Pointer Mode, 0 without X
+  // or for a capability failing integrity. Sail: getCapMode, which gives
+  // Capability Pointer Mode for a capability failing integrity.
+  function automatic logic ref_ymoder(input logic [63:0] meta);
+    ref_ymoder = !ref_mal(meta) && meta[44];
+  endfunction
+
+  // YMODEW (insns/scmode_32bit.adoc): the tag cleared if the capability is
+  // sealed or fails integrity; otherwise, if it grants X (AP bit 3, metadata
+  // bit 48), P set to the mode. Sail: clearTagIf, then setCapMode if canX.
+  // Returns {metadata, tag}.
+  function automatic logic [64:0] ref_ymodew(input logic [63:0] meta, input logic tag,
+                                             input logic mode);
+    logic cond;
+    logic [63:0] n;
+    cond = meta[27] || ref_mal(meta);
+    n = meta;
+    if (!cond && meta[48]) n[44] = mode;
+    ref_ymodew = {n, tag && !cond};
+  endfunction
+
+  // ---------------------------------------------------------------------------
   // Subset
   // ---------------------------------------------------------------------------
   // The capability subset test of YSS, YBLD and YUNSEALS (insns/scss_32bit.adoc,

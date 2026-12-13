@@ -189,17 +189,17 @@ def _verilog_define(name: str, default: int) -> int:
 RVY: Final[bool] = _verilog_define("FROST_RVY", 0) != 0
 """Whether the build selects RVY (riscv_pkg::RVY); off unless FROST_RVY=1."""
 
-INSTR_OP_WIDTH: Final[int] = 9 if RVY else 8
-"""Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth).
-
-An RVY build's capability operations need a ninth bit.
-"""
-
 RVY_HYBRID: Final[bool] = RVY and _verilog_define("FROST_RVY_HYBRID", 0) != 0
 """Whether the build is the hybrid RVY build (riscv_pkg::RVYHybrid).
 
 FROST_RVY_HYBRID=1 beside FROST_RVY=1 adds Zyhybrid, integer pointer mode;
 the design does not build with it alone.
+"""
+
+INSTR_OP_WIDTH: Final[int] = 9 if RVY else 8
+"""Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth).
+
+An RVY build's capability operations need a ninth bit.
 """
 
 RVY_TAG_TABLE: Final[bool] = RVY and _verilog_define("FROST_RVY_EXTERNAL_TAGS", 0) == 0

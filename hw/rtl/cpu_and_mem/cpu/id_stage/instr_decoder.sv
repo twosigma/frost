@@ -785,10 +785,11 @@ module instr_decoder #(
 
 `ifdef FROST_RVY
     // RVY capability operations (riscv-cheri, "RVY instruction encodings"),
-    // purecap with Zylg. Every encoding of this opcode that is not listed is
-    // illegal: the Zyhybrid forms (YMODEW and
-    // YMODESW at funct7 0101011, YMODER at funct5 00110), Zyseal's YUNSEALT
-    // and Zybndsrdw's YBNDSRDW, which are not implemented.
+    // with Zylg. Every encoding of this opcode that is not listed is
+    // illegal: Zyseal's YUNSEALT and Zybndsrdw's YBNDSRDW, which are not
+    // implemented, YMODESW (funct7 0101011 with rd = x0), and the other
+    // Zyhybrid forms (YMODEW at funct7 0101011, YMODER at funct5 00110)
+    // unless the build is the hybrid one.
     // Without RVY the opcode has no arm above, so it stays illegal and this
     // decode does not exist.
     if (riscv_pkg::RVY && (i_instr.opcode == riscv_pkg::OPC_RVY_A)) begin
@@ -821,6 +822,13 @@ module instr_decoder #(
           7'b0010111:
           if (i_instr.source_reg_1 == 5'd0) o_instr_op = riscv_pkg::YSEALE;
           else o_illegal = 1'b1;
+`ifdef FROST_RVY_HYBRID
+          // Zyhybrid's YMODEW defines rd as not x0: with rd = x0 the funct7
+          // holds YMODESW.
+          7'b0101011:
+          if (i_instr.dest_reg != 5'd0) o_instr_op = riscv_pkg::YMODEW;
+          else o_illegal = 1'b1;
+`endif
           // One-operand forms: bits 24:20 select the operation.
           7'b1111000:
           if (i_instr.source_reg_2 == 5'd0) o_instr_op = riscv_pkg::YAMASK;
@@ -834,6 +842,9 @@ module instr_decoder #(
             5'b00100: o_instr_op = riscv_pkg::YTAGR;
             5'b00101: o_instr_op = riscv_pkg::YTYPER;
             5'b00111: o_instr_op = riscv_pkg::YHIR;
+`ifdef FROST_RVY_HYBRID
+            5'b00110: o_instr_op = riscv_pkg::YMODER;
+`endif
             default:  o_illegal = 1'b1;
           endcase
           default: o_illegal = 1'b1;

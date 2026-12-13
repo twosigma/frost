@@ -1073,10 +1073,11 @@ package riscv_pkg;
   // Every instruction operation, grouped by extension. The decoder passes one
   // of these to the ALU and the other execution units.
 
-  // Explicit anchors (ROL = 8'd76, ADDIW = 8'd170) hold ROL..RORI and
+  // Explicit anchors (ROL = 76, ADDIW = 170) hold ROL..RORI and
   // SLLIW..RORIW at the ordinals projected_shift_controls decodes by bit
   // position (SLL..SRAI sit ahead of any folded member); alu.sv checks the
-  // table in simulation and formal verification (alu_shift_hint). Append
+  // table in simulation and formal verification (alu_shift_hint). The
+  // anchors are unsized, so they fit the hybrid build's width as well. Append
   // new members after the last member so none of the shift ordinals move.
   // Operations carry one enum member per operation across widths and CSR
   // source forms when width, sign or CSR operation travels in other fields
@@ -1168,7 +1169,7 @@ package riscv_pkg;
     MINU,
     SEXT_B,
     SEXT_H,
-    // Non-shift operations placed before ROL = 8'd76 to preserve shift ordinals
+    // Non-shift operations placed before ROL = 76 to preserve shift ordinals
     CLZW,                       // Zbb: count leading zeros in word
     CTZW,                       // Zbb: count trailing zeros in word
     CPOPW,                      // Zbb: population count of word
@@ -1179,7 +1180,7 @@ package riscv_pkg;
     REMW,                       // Remainder word signed (sext32 result)
     REMUW,                      // Remainder word unsigned (sext32 result)
     ILLEGAL,                    // Illegal instruction trap marker
-    // Zbb shifts/rotates (pinned at 8'd76..8'd78 for projected_shift_controls)
+    // Zbb shifts/rotates (pinned at 76..78 for projected_shift_controls)
     ROL              = 76,
     ROR,
     RORI,
@@ -1289,7 +1290,7 @@ package riscv_pkg;
                                 // INT_RS passes to the ROB for the engine
     VTOX,                       // V: vmv.x.s, vcpop.m, vfirst.m: executed off the ROB head
                                 // once source writes drain; no reservation station
-    // RV64I and B-extension word shifts/ops (pinned at 8'd170 for projected_shift_controls)
+    // RV64I and B-extension word shifts/ops (pinned at 170 for projected_shift_controls)
     ADDIW            = 'sd170,  // Add immediate word (sext32 result)
     SLLIW,                      // Shift left logical immediate word
     SRLIW,                      // Shift right logical immediate word
@@ -1397,6 +1398,10 @@ package riscv_pkg;
     YBNDSRW,                    // Set bounds, rounding
     YBLD,                       // Build a capability from a superset
     YSEALE,                     // Seal as a sentry
+`ifdef FROST_RVY_HYBRID
+    YMODER,                     // Zyhybrid: read the pointer mode
+    YMODEW,                     // Zyhybrid: write the pointer mode
+`endif
     YUNSEALS                    // Unseal with a superset authority
 `endif
   } instr_op_e;
@@ -4105,6 +4110,26 @@ package riscv_pkg;
   function automatic logic ystore_tag(input logic [YMetaW-1:0] meta, input logic ctag,
                                       input yauth_t a);
     ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
+  endfunction
+
+  // Zyhybrid's YMODER (insns/gcmode_32bit.adoc): the pointer mode of a
+  // capability, 1 for Integer Pointer Mode; 0 if it fails integrity or lacks
+  // X (P without X fails integrity).
+  function automatic logic ymoder(input logic [YMetaW-1:0] meta, input logic malformed);
+    ymoder = !malformed && meta[YMetaX] && meta[YMetaP];
+  endfunction
+
+  // Zyhybrid's YMODEW (insns/scmode_32bit.adoc): the capability loses its tag
+  // if it is sealed or fails integrity; otherwise, if it grants X, P becomes
+  // the mode. The result passes integrity if the capability does.
+  function automatic ymt_t ymodew(input logic [YMetaW-1:0] meta, input logic ctag,
+                                  input logic malformed, input logic mode);
+    logic keep;
+    logic [YMetaW-1:0] m;
+    keep = !meta[YMetaCT] && !malformed;
+    m = meta;
+    if (keep && meta[YMetaX]) m[YMetaP] = mode;
+    ymodew = {m, ctag && keep};
   endfunction
 
   // A capability as memory holds it: {tag, high dword, low dword}. The high

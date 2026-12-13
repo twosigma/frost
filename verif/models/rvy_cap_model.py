@@ -197,3 +197,23 @@ def representable(addr: int, new_addr: int, meta: int) -> bool:
         and old.base == new.base
         and old.top == new.top
     )
+
+
+def ymoder(meta: int) -> int:
+    """YMODER: 1 for Integer Pointer Mode; 0 without X or failing integrity."""
+    if decode(0, meta).malformed or not _ap(meta, AP_X):
+        return 0
+    return (meta >> P_BIT) & 1
+
+
+def ymodew(value: int, rs2: int) -> int:
+    """YMODEW of a packed value with rs2 (insns/scmode_32bit.adoc).
+
+    The tag is cleared if the capability is sealed or fails integrity;
+    otherwise a capability granting X takes rs2's bit 0 as P.
+    """
+    addr, meta, tag = addr_of(value), meta_of(value), tag_of(value)
+    cleared = bool((meta >> CT_BIT) & 1) or decode(addr, meta).malformed
+    if not cleared and _ap(meta, AP_X):
+        meta = (meta & ~(1 << P_BIT)) | ((rs2 & 1) << P_BIT)
+    return pack(addr, meta, tag and not cleared)

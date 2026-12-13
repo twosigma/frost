@@ -20,8 +20,9 @@
  * Executes the RVY instructions that inspect or manipulate a capability and
  * are not address arithmetic (that runs in the integer ALUs, int_alu_shim):
  * inspection (YBASER, YPERMR, YTOPR, YLENR, YTAGR, YTYPER, YHIR, YEQ, YSS,
- * YAMASK) and manipulation (YPERMC, YHIW, YBNDSW, YBNDSWI, YBNDSRW, YBLD,
- * YSEALE, YUNSEALS), as the riscv-cheri specification defines them
+ * YAMASK, and in the hybrid build YMODER) and manipulation (YPERMC, YHIW,
+ * YBNDSW, YBNDSWI, YBNDSRW, YBLD, YSEALE, YUNSEALS, and in the hybrid build
+ * YMODEW), as the riscv-cheri specification defines them
  * (src/cheri/insns). None of them traps: a failed check clears the result's
  * capability tag. The arithmetic is riscv_pkg's capability helpers, which
  * formal/rvy_bounds_equiv.sby and formal/rvy_cap_equiv.sby prove against the
@@ -196,6 +197,9 @@ module rvy_cap_unit (
   logic               [XLEN-1:0] rs2v;
   riscv_pkg::ydrv_t              d1;
   riscv_pkg::ydrv_t              d2;
+`ifdef FROST_RVY_HYBRID
+  riscv_pkg::ymt_t mw;
+`endif
   always_comb begin
     // Through variables: Yosys cannot select a member of a call's result.
     d1 = riscv_pkg::ydrv(a_c1);
@@ -204,10 +208,13 @@ module rvy_cap_unit (
     mal2 = d2.malformed;
     sealed1 = a_c1.meta[CT];
     sealed2 = a_c2.meta[CT];
-    rs2v = a_c2.addr;  // the integer rs2 of YPERMC and YHIW
+    rs2v = a_c2.addr;  // the integer rs2 of YPERMC, YHIW and YMODEW
     subset = riscv_pkg::ysubset_dec(a_b2, a_c2.meta, a_b1, a_c1.meta);
     sb = riscv_pkg::ysetbounds(a_base, a_len, a_top, a_e);
     pc = riscv_pkg::ypermc_insn(a_c1.meta, mal1, rs2v);
+`ifdef FROST_RVY_HYBRID
+    mw = riscv_pkg::ymodew(a_c1.meta, a_c1.ctag, mal1, rs2v[0]);
+`endif
     len65 = a_b1.top - {1'b0, a_b1.base};
     // The requested bounds [base, base + length) inside cs1's (65-bit, no wrap);
     // false for a cs1 failing integrity.
@@ -268,6 +275,15 @@ module rvy_cap_unit (
         // CT takes no part in the subset test
         res_tag = a_c1.ctag && !sealed1 && a_c2.ctag && sealed2 && subset;
       end
+`ifdef FROST_RVY_HYBRID
+      riscv_pkg::YMODER: res_addr = XLEN'(riscv_pkg::ymoder(a_c1.meta, mal1));
+      // The mode is rs2's bit 0.
+      riscv_pkg::YMODEW: begin
+        res_addr = a_c1.addr;
+        res_meta = mw.meta;
+        res_tag  = mw.ctag;
+      end
+`endif
       default: ;
     endcase
   end

@@ -20,7 +20,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-from config import MASK_XLEN, RVY, XLEN
+from config import MASK_XLEN, RVY, RVY_HYBRID, XLEN
 
 
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
@@ -2070,6 +2070,12 @@ if RVY:
         ("yamask a0, a1", 0xF005857B, "YAMASK", RS_MUL, True, False),
         ("yhir a0, a1", 0xF475857B, "YHIR", RS_MUL, True, False),
     )
+    # Zyhybrid's mode read and write, decoded only by the hybrid build (the
+    # assembler's encodings with +zyhybrid).
+    _RVY_HYBRID_ASSEMBLED = (
+        ("ymoder a0, a1", 0xF465857B, "YMODER", RS_MUL, True, False),
+        ("ymodew a0, a1, a2", 0x56C5857B, "YMODEW", RS_MUL, True, True),
+    )
 
     OPC_RVY_A = 0b1111011
 
@@ -2095,12 +2101,22 @@ if RVY:
         )
     )
 
-    # Encodings of the opcode that must not decode.
+    # Encodings of the opcode that must not decode. YMODESW (funct7 0101011
+    # with rd = x0) is not decoded by either build yet, and YMODEW's funct7
+    # with rd = x0 is reserved.
     _RVY_ILLEGAL = (
-        ("ymodew (Zyhybrid)", _rvy_r(0b0101011)),
+        *(
+            ()
+            if RVY_HYBRID
+            else (
+                ("ymodew (Zyhybrid)", _rvy_r(0b0101011)),
+                ("ymoder (Zyhybrid)", _rvy_r(0b1111010, rs2=6)),
+            )
+        ),
         ("ymodesw.y (Zyhybrid)", _rvy_r(0b0101011, rs2=0, rs1=0, rd=0)),
         ("ymodesw.i (Zyhybrid)", _rvy_r(0b0101011, rs2=1, rs1=0, rd=0)),
-        ("ymoder (Zyhybrid)", _rvy_r(0b1111010, rs2=6)),
+        ("ymodew to x0", _rvy_r(0b0101011, rd=0)),
+        ("ymodesw with rs2 = 2", _rvy_r(0b0101011, rs2=2, rs1=0, rd=0)),
         ("yunsealt (Zyseal)", _rvy_r(0b0011111)),
         ("ybndsrdw (Zybndsrdw)", _rvy_r(0b0110011)),
         ("yseale with rs1 != 0", _rvy_r(0b0010111, rs1=11)),
@@ -2135,8 +2151,12 @@ if RVY:
     async def test_rvy_capability_operations_decode(dut: Any) -> None:
         """Each implemented encoding gives its operation, station and operands."""
         await _setup_test(dut)
-        cases = _RVY_ASSEMBLED + tuple(
-            (asm, word, op, RS_INT, True, True) for asm, word, op in _RVY_SHIFT_ADD
+        cases = (
+            _RVY_ASSEMBLED
+            + tuple(
+                (asm, word, op, RS_INT, True, True) for asm, word, op in _RVY_SHIFT_ADD
+            )
+            + (_RVY_HYBRID_ASSEMBLED if RVY_HYBRID else ())
         )
         for index, (asm, word, op, rs_type, rs1, rs2) in enumerate(cases):
             packet = await _decode(dut, word, slot2=bool(index & 1))

@@ -2243,6 +2243,54 @@ if RVY:
             )
             assert not _cap.tag_of(bad) and (_cap.meta_of(bad) >> _cap.P_BIT) & 1 == 0
 
+        @cocotb.test()
+        async def test_rvy_ymoder_and_ymodew(dut: Any) -> None:
+            """YMODER reads and YMODEW writes the pointer mode as the model does."""
+            iface = await setup(dut)
+            rng = random.Random(cocotb.RANDOM_SEED)
+            root = _cap.pack(0x8000_1000)
+            cap_mode = _cap.pack(0x8000_1000, _cap.ROOT_META & ~(1 << _cap.P_BIT))
+            no_x = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_X)
+            sealed = await _cap_op(iface, "YSEALE", 0, root)
+            caps = [
+                root,
+                cap_mode,
+                root ^ (1 << 128),
+                no_x,
+                sealed,
+                _cap.pack(0x2000, _cap.P_INVALID_META),
+                _cap.pack(0x2000, _cap.ROOT_META | (1 << 30)),
+                0,
+            ]
+            for _ in range(16):
+                caps.append(
+                    _cap.pack(
+                        rng.getrandbits(64),
+                        rng.getrandbits(64),
+                        bool(rng.getrandbits(1)),
+                    )
+                )
+            for cap in caps:
+                meta = _cap.meta_of(cap)
+                mode = await _cap_op(iface, "YMODER", cap)
+                assert mode == _cap.ymoder(meta), f"YMODER({cap:#x}) = {mode}"
+                for rs2 in (0, 1, 2, _MASK64):
+                    written = await _cap_op(iface, "YMODEW", cap, rs2)
+                    _check_wellformed("YMODEW", written)
+                    expect = _cap.ymodew(cap, rs2)
+                    assert written == expect, (
+                        f"YMODEW({cap:#x}, {rs2:#x}) = {written:#x}, not {expect:#x}"
+                    )
+            # The root switches to capability mode and back, keeping its tag.
+            to_cap = await _cap_op(iface, "YMODEW", root, 0)
+            assert _cap.tag_of(to_cap) and await _cap_op(iface, "YMODER", to_cap) == 0
+            back = await _cap_op(iface, "YMODEW", to_cap, 1)
+            assert back == root
+            # No X: the mode cannot be set, and the tag stays.
+            assert await _cap_op(iface, "YMODEW", no_x, 1) == no_x
+            # Sealed: the tag is cleared and P is unchanged.
+            assert await _cap_op(iface, "YMODEW", sealed, 0) == sealed ^ (1 << 128)
+
     @cocotb.test()
     async def test_rvy_shares_divider_port(dut: Any) -> None:
         """A divide and capability operations complete on one port, each with its tag."""

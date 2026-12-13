@@ -25,7 +25,7 @@ import cocotb
 from pathlib import Path
 from typing import Any
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
-from config import MASK32, MASK_XLEN, RVY
+from config import MASK32, MASK_XLEN, RVY, RVY_HYBRID
 
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface import (
     pack_alloc_request,
@@ -96,13 +96,14 @@ def _parse_instr_op_enum() -> dict[str, int]:
 
     result: dict[str, int] = {}
     next_val = 0
-    built = {"`ifdef FROST_RVY": RVY}
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
     skipped: list[bool] = []
     for raw_line in match.group(1).splitlines():
         line = re.sub(r"//.*", "", raw_line).strip().rstrip(",")
         if not line:
             continue
-        # The capability operations are members of an RVY build only.
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
         if line in built:
             skipped.append(not built[line])
             continue

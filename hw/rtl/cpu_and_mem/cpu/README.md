@@ -871,11 +871,11 @@ optional instruction-memory metadata banks used by component tests.
 
 ### Operation encoding
 
-`id_stage/instr_decoder.sv` maps each instruction to an eight-bit
-`riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
+`id_stage/instr_decoder.sv` maps each instruction to an eight-bit (nine-bit
+in the hybrid RVY build) `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
 flags directly from the 32-bit instruction word in parallel. Explicit anchors
-in `instr_op_e` (`ROL = 8'd76` and `ADDIW = 8'd170`) hold `ROL..RORI` and
+in `instr_op_e` (`ROL = 76` and `ADDIW = 170`) hold `ROL..RORI` and
 `SLLIW..RORIW` at the ordinals `riscv_pkg::projected_shift_controls` decodes by
 bit position, while `SLL..SRAI` precede any folded member. New members are
 appended after the last member so an insertion or deletion never disturbs the

@@ -223,6 +223,9 @@ module instr_operand_classifier_equiv #(
 `endif
       riscv_pkg::VSETVLI, riscv_pkg::VSETIVLI, riscv_pkg::VSETVL:
       rs_type_pre = riscv_pkg::RS_MUL;
+`ifdef FROST_RVY_HYBRID
+      riscv_pkg::YMODER, riscv_pkg::YMODEW: rs_type_pre = riscv_pkg::RS_MUL;
+`endif
 
       riscv_pkg::LOAD, riscv_pkg::STORE,
       riscv_pkg::LOAD_FP, riscv_pkg::STORE_FP,
@@ -440,6 +443,9 @@ module instr_operand_classifier_equiv #(
 `endif
       riscv_pkg::VSETVLI, riscv_pkg::VSETIVLI, riscv_pkg::VSETVL, riscv_pkg::VTOX:
       has_int_dest_pre = 1'b1;
+`ifdef FROST_RVY_HYBRID
+      riscv_pkg::YMODER, riscv_pkg::YMODEW: has_int_dest_pre = 1'b1;
+`endif
       default: has_int_dest_pre = 1'b0;
     endcase
 
@@ -576,6 +582,9 @@ module instr_operand_classifier_equiv #(
 `ifdef FROST_RVY
       riscv_pkg::YADD, riscv_pkg::YBNDSW:
       uses_int_rs2_pre = !uses_fp_rs2_pre && (instruction.funct3 == 3'b000);
+`endif
+`ifdef FROST_RVY_HYBRID
+      riscv_pkg::YMODEW: uses_int_rs2_pre = !uses_fp_rs2_pre;
 `endif
       default: uses_int_rs2_pre = 1'b0;
     endcase
