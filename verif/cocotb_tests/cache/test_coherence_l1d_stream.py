@@ -4502,3 +4502,260 @@ async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
             f"Waiter 7 saw {len(bypass_violation)} transfers ahead with repeated ID: "
             f"{bypass_violation}"
         )
+
+
+# Continuous aliasing stores hold off a waiting load miss indefinitely at the L1D port.
+@cocotb.test(skip=_STREAM_ENDPOINTS != 2, expect_error=ReadOrderError)
+async def waiting_miss_continuous_alias_holds(dut: Any) -> None:
+    """Test whether continuous [22:5]-aliasing stores exclude a waiting load miss."""
+    if _STREAM_ENDPOINTS != 2:
+        pytest.skip("requires MISSES=2")
+    x = 0x80000000
+    w = 0x80000020
+    excluded_alias = False
+    summaries: list[str] = []
+
+    for alias in (False, True):
+        y = 0x80800000 if alias else 0x80800040
+        z = 0x81000000 if alias else 0x81000040
+        assert ((x ^ y) >> 5 & 0x3FFFF) == 0 if alias else ((x ^ y) >> 5 & 0x3FFFF) != 0
+        assert ((x ^ z) >> 5 & 0x3FFFF) == 0 if alias else ((x ^ z) >> 5 & 0x3FFFF) != 0
+
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(i_read_ready=1, i_d_ready=3, i_w_ready=1)
+        for addr in (x, w, y, z):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # Warm Y and Z to Modified so later stores hit locally.
+        for seq, addr in enumerate((y, z)):
+            await b.store(addr, 0xCAFE0000 + seq)
+            target_reqs = seq + 1
+            await b.until(lambda: len(b.requests) == target_reqs)
+            await b.send_grant(seq)
+            await b.complete(seq)
+            await b.until(lambda: not b.get("o_pending_store") and not b.get("live"))
+        base_reqs = len(b.requests)
+        assert base_reqs == 2
+
+        # Hold G for unrelated miss W on endpoint 1, then miss X on ID 1 without credit.
+        await b.issue(0, w)
+        await b.until(lambda: len(b.requests) == 3)
+        w_ep, w_req = b.requests[2]
+        assert w_ep == 1 and w_req[0] == 0 and w_req[2] == w
+        await b.issue(1, x)
+        await b.until(
+            lambda: (
+                (b.get("rd_valid_q") & 2)
+                and (b.get("rd_miss_q") & 2)
+                and not (b.get("rd_ready_q") & 2)
+                and not (b.get("rd_miss_retry") & 2)
+            )
+        )
+
+        # Inline store + channel driver keeps Y and Z records overlapping across W's U.
+        ready_prev = 0
+        store_step = 0
+        w_g_sent = w_c_sent = w_u_sent = False
+        w_u_cycle: int | None = None
+
+        async def step_traffic(keep_storing: bool) -> None:
+            nonlocal ready_prev, store_step, w_g_sent, w_c_sent, w_u_sent, w_u_cycle
+            write_now = keep_storing and bool(ready_prev)
+            if write_now:
+                target = y if store_step % 2 == 0 else z
+                val = ((0xA11A if alias else 0xC017) << 48) | store_step
+                b.write(target, val, 0xFF)
+                await b.set(i_address=target, i_write_mask=0xFF, i_write_data=val)
+                store_step += 1
+            else:
+                await b.set(i_write_mask=0)
+            ready_now = b.get("o_store_ready")
+
+            if not w_g_sent:
+                if not b.get("i_g_valid"):
+                    g_pkt = pack(
+                        (3, 0),
+                        (9, w_req[1]),
+                        (6, w_ep),
+                        (b.p, w_req[2]),
+                        (256, b.image(w_req[2], 32, home=True)),
+                        (1, 0),
+                    )
+                    await b.set(i_g_valid=1, i_g=g_pkt)
+                if b.get("o_g_ready"):
+                    w_g_sent = True
+            else:
+                await b.set(i_g_valid=0)
+
+            if w_g_sent and not w_c_sent and (b.get("o_c_valid") >> w_ep & 1):
+                await b.set(i_c_ready=1 << w_ep)
+                w_c_sent = True
+            else:
+                await b.set(i_c_ready=0)
+
+            if w_c_sent and not w_u_sent:
+                if not b.get("i_u_valid"):
+                    u_pkt = pack((9, w_req[1]), (6, w_ep), (b.p, w_req[2]))
+                    await b.set(i_u_valid=1, i_u=u_pkt)
+                if b.get("o_u_ready"):
+                    w_u_sent = True
+                    w_u_cycle = b.cycles
+            else:
+                await b.set(i_u_valid=0)
+
+            await b.tick()
+            if w_g_sent:
+                await b.set(i_g_valid=0)
+            if w_c_sent:
+                await b.set(i_c_ready=0)
+            if w_u_sent:
+                await b.set(i_u_valid=0)
+            ready_prev = ready_now
+
+        # Overlap Y and Z records before sending W's G through U.
+        overlap_ok = False
+        for _ in range(32):
+            write_now = bool(ready_prev)
+            if write_now:
+                target = y if store_step % 2 == 0 else z
+                val = ((0xA11A if alias else 0xC017) << 48) | store_step
+                b.write(target, val, 0xFF)
+                await b.set(i_address=target, i_write_mask=0xFF, i_write_data=val)
+                store_step += 1
+            else:
+                await b.set(i_write_mask=0)
+            ready_now = b.get("o_store_ready")
+            await b.tick()
+            ready_prev = ready_now
+            bv = b.get("o_block_valid")
+            baddrs = {
+                (int(dut.o_block_addr.value) >> (b.p * idx)) & ((1 << b.p) - 1)
+                for idx in range(4)
+                if bv >> idx & 1
+            }
+            if bv.bit_count() >= 2 and {y, z} <= baddrs:
+                overlap_ok = True
+                break
+        assert overlap_ok, "Y and Z store records did not overlap"
+
+        for _ in range(256):
+            if w_u_sent and not (b.get("live") >> w_ep & 1):
+                break
+            await step_traffic(True)
+        else:
+            raise AssertionError("unrelated miss W did not release")
+        assert w_u_cycle is not None
+
+        # 512-cycle service window from W's U release.
+        window_start = b.cycles
+        x_acq_offset: int | None = None
+        x_resp_offset: int | None = None
+        alias_gap = False
+        pops_in_window = 0
+        state_counts: dict[tuple[int, int, int, int, int, int], int] = {}
+
+        for offset in range(512):
+            if len(b.requests) == 3 and not b.get("ep_accept"):
+                free_ep = b.get("load_ep_free")
+                retry_x = b.get("rd_miss_retry") >> 1 & 1
+                valid_x = b.get("rd_valid_q") >> 1 & 1
+                miss_x = b.get("rd_miss_q") >> 1 & 1
+                ready_x = b.get("rd_ready_q") >> 1 & 1
+                owned_x = b.get("rd_owned") >> 1 & 1
+                wait_x = b.get("rd_wait_q") >> 1 & 1
+                bv = b.get("o_block_valid")
+                blocked_x = int(dut.read_select.blocked_parts[1].value)
+                pick_found = int(dut.read_select.o_found.value)
+                if free_ep and retry_x:
+                    if blocked_x == 0:
+                        alias_gap = True
+                    state = (
+                        free_ep,
+                        retry_x,
+                        bv,
+                        int(dut.store_head_index.value),
+                        blocked_x,
+                        pick_found,
+                    )
+                    state_counts[state] = state_counts.get(state, 0) + 1
+                assert valid_x and miss_x and not ready_x and not owned_x and not wait_x
+            if b.get("store_pop"):
+                pops_in_window += 1
+            if b.get("ep_accept") and x_acq_offset is None:
+                x_acq_offset = offset
+            if any(slot == 1 for slot, _, _ in b.responses) and x_resp_offset is None:
+                x_resp_offset = offset
+
+            write_now = bool(ready_prev)
+            if write_now:
+                target = y if store_step % 2 == 0 else z
+                val = ((0xA11A if alias else 0xC017) << 48) | store_step
+                b.write(target, val, 0xFF)
+                await b.set(i_address=target, i_write_mask=0xFF, i_write_data=val)
+                store_step += 1
+            else:
+                await b.set(i_write_mask=0)
+            ready_now = b.get("o_store_ready")
+            await b.tick()
+            ready_prev = ready_now
+            if len(b.requests) > 3 and x_acq_offset is None:
+                x_acq_offset = offset
+            if x_acq_offset is not None and not alias:
+                break
+
+        # Stop new stores at the limit; finish X, read back Y and Z, and drain within 512 cycles.
+        await b.set(i_write_mask=0)
+        drain_start = b.cycles
+        x_req_done = False
+        while b.expected or b.get("live") or b.get("o_pending_store"):
+            assert b.cycles - drain_start < 512, list(b.history)
+            if len(b.requests) > 3 and not x_req_done:
+                assert len(b.requests) == 4
+                assert b.requests[3][1][0] == 0 and b.requests[3][1][2] == x
+                if x_acq_offset is None:
+                    x_acq_offset = b.cycles - window_start
+                await b.send_grant(3)
+                await b.complete(3)
+                x_req_done = True
+            else:
+                await b.tick()
+        if x_resp_offset is None and any(slot == 1 for slot, _, _ in b.responses):
+            x_resp_offset = b.cycles - window_start
+        await b.issue(2, y)
+        await b.issue(3, z)
+        await b.checked()
+        await b.quiet()
+        assert len(b.requests) == 4, "stores missed Modified cache hits"
+        assert sorted(b.responses) == sorted(
+            [
+                (0, b.word(w), 0),
+                (1, b.word(x), 0),
+                (2, b.image(y, 8), 0),
+                (3, b.image(z, 8), 0),
+            ]
+        )
+
+        max_repeat = max(state_counts.values(), default=0)
+        summary = (
+            f"alias={int(alias)} x_acq={x_acq_offset} x_resp={x_resp_offset} "
+            f"pops={pops_in_window} alias_gap={int(alias_gap)} max_repeat={max_repeat}"
+        )
+        summaries.append(summary)
+        dut._log.info("ALIAS_HOLD %s", summary)
+
+        if not alias:
+            assert x_acq_offset is not None and x_acq_offset < 512
+        else:
+            assert not alias_gap, "alias coverage had a gap during the 512-cycle hold"
+            assert pops_in_window > 50 and max_repeat >= 4
+            assert x_acq_offset is not None
+            if x_acq_offset >= 512:
+                excluded_alias = True
+
+    if excluded_alias:
+        raise ReadOrderError(
+            f"X remained excluded for 512 cycles: {'; '.join(summaries)}"
+        )
