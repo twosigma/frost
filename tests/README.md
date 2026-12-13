@@ -610,9 +610,10 @@ instruction through the misaligned-access engine, and checks that the same
 load from the program buffer, in Debug Mode, reports an exception.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
-case stalls the mirror through programming-port backpressure and checks fence
-completion ordering. With asynchronous clocks, it checks the store response
-held before fence entry.
+case stalls the mirror, then gives it isolated openings between loader
+writes to a different row. It checks that both words drain before fence
+completion. With asynchronous clocks, it checks the store response held
+before fence entry.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
@@ -666,8 +667,8 @@ seeds in commands for the image's `tests/` directory. From the repository
 root, use `./scripts/frost.py cocotb <target> --random-seed=<seed>` with the
 same options as the failing run.
 
-The arbitration tests hold a request through sustained competition, then
-remove the competing traffic and check delivery. Reproduce a case with
+The arbitration tests hold a request through sustained competition and
+check delivery during contention or after release. Reproduce a case with
 `./scripts/frost.py cocotb <target>`. Some tests expect a case-specific
 exception ending in `StarvedError` after the wait and drain checks. In those
 tests a different error or an unexpected pass fails the run.
@@ -686,8 +687,8 @@ for the limits that retirement and recovery impose on a running program.
 | Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
 | PAUSE and data frames | `nic_pause_tx` |
-| Gather reads and sector writeback | `vec_vrf_read_arbiter`, `vec_vmu_v128` |
-| Interrupt claims and mirror copies | `imsic_default`, `debug_slice_writer` |
+| Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
+| Fixed interrupt priority and mirror copies in isolated openings | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`

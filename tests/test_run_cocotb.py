@@ -2723,7 +2723,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Program-buffer BRAM and cached patches, delayed mirror and fence completion"
+            "Program-buffer BRAM and cached patches, isolated mirror slots and fence completion"
         ),
     ),
     "debug_progbuf_btb_test": CocotbRunConfig(
@@ -6262,7 +6262,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Mirror writes under alternating loader traffic and delayed completion",
+        description="Mirror capture, loader collisions, isolated write slots and delayed completion",
         verilator_extra_args=("--assert",),
     ),
     "debug_module": CocotbRunConfig(

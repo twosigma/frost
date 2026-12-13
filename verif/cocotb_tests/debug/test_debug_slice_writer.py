@@ -22,18 +22,15 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
 
-class MirrorStarvedError(AssertionError):
-    """A loader access on each mirror write restarts the preceding read."""
-
-
-@cocotb.test(expect_error=MirrorStarvedError)
-async def test_mirror_under_alternating_loader(dut: Any) -> None:
-    """Present the upper dword half and give the writer every other div4 clock."""
+async def start_mirror(dut: Any, word: int) -> None:
+    """Queue one mirror and stop after the free edge that addresses its row."""
     clk = dut.i_clk_div4
     dut.i_rst.value = dut.i_rst_div4.value = 1
     dut.i_req_valid.value = dut.i_port_busy.value = 0
+    dut.i_loader_word_addr.value = 0
+    dut.i_loader_we.value = dut.i_loader_data.value = 0
     dut.i_req_mirror.value = 1
-    dut.i_req_word_addr.value = 0x101
+    dut.i_req_word_addr.value = word
     dut.i_req_data.value = 0
     dut.i_dmem_rd_data.value = 0xCAFE_BABE_1122_3344
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -50,30 +47,61 @@ async def test_mirror_under_alternating_loader(dut: Any) -> None:
     for _ in range(16):
         await FallingEdge(clk)
         if int(dut.state_q.value) == 1:  # MirrorRead
-            break
-    else:
-        raise AssertionError("Mirror did not reach the programming port")
+            assert int(dut.o_port_a_byte_addr.value) == word << 2
+            return
+    raise AssertionError("Mirror did not reach the programming port")
+
+
+@cocotb.test()
+async def test_mirror_under_alternating_loader(dut: Any) -> None:
+    """Keep alternating for 2,048 clocks and retire one upper word in the first gap."""
+    await start_mirror(dut, 0x101)
+    dut.i_loader_word_addr.value = 0x102
+    dut.i_loader_we.value = 0xF
+    dut.i_loader_data.value = 0xDEAD_BEEF
     for cycle in range(2048):
         dut.i_port_busy.value = cycle % 2
-        await ReadOnly()
-        assert not dut.o_dmem_we.value and not dut.o_all_done.value
-        assert int(dut.o_port_a_byte_addr.value) == 0x404
-        if dut.o_imem_we.value:
-            assert cycle % 2 == 0
-            return
-        assert not dut.fifo_pop.value
-        await FallingEdge(clk)
-    dut.i_port_busy.value = 0
-    for cycle in range(7):
+        if cycle == 2:
+            # The programming port has just accessed the loader's row.
+            dut.i_dmem_rd_data.value = 0xBAD0_BAD0_DEAD_BEEF
         await ReadOnly()
         assert not dut.o_dmem_we.value
-        assert bool(dut.o_imem_we.value) == bool(dut.fifo_pop.value) == (cycle == 1)
-        if cycle == 1:
-            assert int(dut.o_port_a_data.value) == 0xCAFE_BABE
+        assert bool(dut.o_imem_we.value) == bool(dut.fifo_pop.value) == (cycle == 2)
+        if cycle == 2:
             assert int(dut.o_port_a_byte_addr.value) == 0x404
-        assert int(dut.done_count_q.value) == int(cycle >= 4)
-        await FallingEdge(clk)
-    assert dut.o_all_done.value
-    raise MirrorStarvedError(
-        "2049 div4 clocks before write, including 1024 loader accesses"
-    )
+            assert int(dut.o_port_a_data.value) == 0xCAFE_BABE
+        assert int(dut.done_count_q.value) == int(cycle >= 5)
+        if cycle < 5:
+            assert not dut.o_all_done.value
+        if cycle >= 6:
+            assert dut.o_all_done.value
+        await FallingEdge(dut.i_clk_div4)
+
+
+@cocotb.test()
+async def test_mirror_with_loader_byte_writes(dut: Any) -> None:
+    """Keep newer bytes through capture and stalls, ignoring the other word."""
+    await start_mirror(dut, 0x100)
+    dut.i_port_busy.value = 1
+    for word, mask, data in (
+        (0x100, 0b0101, 0xFFAA_FFBB),
+        (0x101, 0b1111, 0xDEAD_BEEF),
+        (0x100, 0b0010, 0xFFFF_CCFF),
+        (0x100, 0b0000, 0),
+    ):
+        dut.i_loader_word_addr.value = word
+        dut.i_loader_we.value = mask
+        dut.i_loader_data.value = data
+        await ReadOnly()
+        assert not (dut.o_imem_we.value or dut.o_dmem_we.value or dut.fifo_pop.value)
+        assert not dut.o_all_done.value
+        await FallingEdge(dut.i_clk_div4)
+        # The ASIC memory has no specified read result after a write.
+        dut.i_dmem_rd_data.value = 0
+    dut.i_port_busy.value = 0
+    await ReadOnly()
+    assert dut.o_imem_we.value and dut.fifo_pop.value and not dut.o_dmem_we.value
+    assert int(dut.o_port_a_byte_addr.value) == 0x400
+    assert int(dut.o_port_a_data.value) == 0x11AA_CCBB
+    await ClockCycles(dut.i_clk_div4, 5)
+    assert dut.o_all_done.value and int(dut.done_count_q.value) == 1

@@ -378,10 +378,13 @@ A debugger write of the SYSRESET key executes through the program buffer and
 can leave its abstract command busy across the reset; halt the hart so it
 parks again and completes the command.
 
-`debug_slice_writer` writes the module's words into the slice through the
-BRAM programming port. It also mirrors Debug-Mode stores to the low BRAM's
-code region into the instruction copy, so software breakpoints and debugger
-writes to BRAM code are fetched. FENCE.I waits for the mirror completion
+[`debug_slice_writer`](cpu_and_mem/debug/README.md) programs the module's
+words through the BRAM programming port. It also mirrors Debug-Mode stores
+to the low BRAM's code region into the instruction copy, so software
+breakpoints and debugger writes to BRAM code are fetched. A mirror at the
+FIFO head can read and write in isolated openings between loader accesses.
+It captures the word one clock after the read and writes on the first free
+edge after capture. FENCE.I waits for the mirror completion
 before invalidating fetch state. With asynchronous CPU and SoC clocks, the
 store response waits for the mirror, so the committed-store drain supplies
 that ordering. For code in DDR, OpenOCD executes `fence.i`; refills obtain
