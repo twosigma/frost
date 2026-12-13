@@ -155,7 +155,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
-    "cpu_top_writethrough": 518,
+    "cpu_top_writethrough": 839,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
     "cpu_writethrough_adapter": 16,
@@ -353,6 +353,7 @@
     "tomasulo_wrapper_no_early_load": 157,
     "tomasulo_wrapper_probe_launch": 155,
     "tomasulo_wrapper_split_rs": 144,
+    "tomasulo_wrapper_wbuf": 256,
     "trap_unit": 17,
     "vcu118_ddr_init": 15,
     "vcu118_ddr_init_reset": 16,
@@ -459,7 +460,7 @@
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
     "lq_l0_cache_8_defer": 20,
-    "store_wbuf": 29,
+    "store_wbuf": 47,
     "vec_fp_overlap_reg_v128": 132,
     "vec_fp_overlap_reg_v256": 145,
     "vec_fp_overlap_reg_v512": 150
@@ -562,6 +563,16 @@
         "store_wbuf": 13.0
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean single-bench runs with assertions and line, branch, cover-point and toggle coverage in the pinned frost image on a shared host. The commit is the base of the write-buffer verification change. Planned seconds retain earlier floors and allow at least 2.2 times the complete local container wall time.",
+      "measured_seconds": {
+        "store_wbuf": 20.954,
+        "tomasulo_wrapper_wbuf": 116.325,
+        "cpu_top_writethrough": 380.972
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -638,9 +649,9 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 9558,
     "Unit Tests B": 9648,
-    "Unit Tests C": 9480,
+    "Unit Tests C": 8962,
     "Unit Tests D": 4710,
     "Unit Tests E": 6029
   },

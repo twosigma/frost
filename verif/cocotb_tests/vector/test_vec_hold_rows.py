@@ -25,8 +25,10 @@ when it was allocated (formed in the entry's first valid cycle, as the queue's
 valid mirror sees it), and expects a hold whenever one of them is still live and
 its range is unknown, the entry's address is unknown, the ranges overlap, or
 the entry is atomic, with the overlap and its validity taken from the state a
-cycle earlier. With DIRECT_ADDR (the store queue's form) the addresses come
-from per-entry inputs instead of the update port, a cycle later.
+cycle earlier. Without DIRECT_ADDR (the load queue's form) the update port
+carries the address, and the entry's size comes from the per-entry sizes. With
+DIRECT_ADDR (the store queue's form) the addresses come from per-entry inputs
+instead of the update port, a cycle later.
 """
 
 import random
@@ -69,7 +71,6 @@ async def test_vec_hold_rows_random(dut: Any) -> None:
         "i_upd_valid",
         "i_upd_idx",
         "i_upd_addr",
-        "i_upd_size",
         "i_vmt",
     ):
         getattr(dut, sig).value = 0
@@ -256,6 +257,10 @@ async def test_vec_hold_rows_random(dut: Any) -> None:
                 a_flat |= ent[i]["addr"] << (64 * i)
                 s_flat |= ent[i]["size"] << (2 * i)
                 a_valid |= 1 << i
+        if upd and not direct:
+            # The update's size comes from its entry's field of the per-entry
+            # sizes (the load queue holds each entry's size from allocation).
+            s_flat |= upd[2] << (2 * upd[0])
         dut.i_addr_flat.value = a_flat
         dut.i_size_flat.value = s_flat
         dut.i_addr_valid.value = a_valid
@@ -264,7 +269,7 @@ async def test_vec_hold_rows_random(dut: Any) -> None:
         )
         dut.i_upd_valid.value = 1 if upd and not direct else 0
         if upd:
-            dut.i_upd_idx.value, dut.i_upd_addr.value, dut.i_upd_size.value = upd
+            dut.i_upd_idx.value, dut.i_upd_addr.value = upd[0], upd[1]
 
         # Expected hold this cycle, from the model's registered state.
         exp = 0
