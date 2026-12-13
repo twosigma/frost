@@ -4759,3 +4759,202 @@ async def waiting_miss_continuous_alias_holds(dut: Any) -> None:
         raise ReadOrderError(
             f"X remained excluded for 512 cycles: {'; '.join(summaries)}"
         )
+
+
+# A waiting AMO sets amo_waiting one cycle before drain_q, so an already-missed load acquires.
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2, expect_error=ReadOrderError)
+async def amo_waiting_before_load_acquire(dut: Any) -> None:
+    """Sweep ReadAMO allocation across an ordinary load's LookupWait miss decision."""
+    if _STREAM_ENDPOINTS < 2:
+        pytest.skip("requires multiple endpoints")
+    a_addr = 0x80000000
+    b_addr = 0x80000100
+    new_b_val = 0xFEDCBA9876543210
+    late_drain_capture: str | None = None
+
+    for amo_delay in (2, 3, 4):
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(
+            i_read_ready=1,
+            i_d_ready=(1 << b.endpoints) - 1,
+            i_w_ready=1,
+            i_atomic_protected=1,
+        )
+        for addr in (a_addr, b_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        # Issue ordinary cold load A on ID 0, then ReadAMO B on ID 1 at issue + amo_delay.
+        issue_cycle = b.cycles
+        await b.issue(0, a_addr)
+        t_decision: int | None = None
+        decision_state: tuple[int, int, int] | None = None
+        acquire_state: tuple[int, int, int, int, int] | None = None
+        u_done_cycle: dict[int, int] = {}
+        handled: set[int] = set()
+        amo_write_sent = False
+        amo_driven = False
+
+        for _ in range(512):
+            if b.cycles == issue_cycle + amo_delay and not amo_driven:
+                b.expected[1] = b.image(b_addr, 8)
+                await b.set(
+                    i_read_valid=1,
+                    i_read_id=1,
+                    i_read_kind=2,
+                    i_read_size=3,
+                    i_address=b_addr,
+                )
+                amo_driven = True
+
+            phase = b.get("phase_q")
+            op = b.get("operation_q")
+            if (
+                t_decision is None
+                and phase == 2  # LookupWait
+                and op == 0  # ReadOp
+                and b.get("array_valid")
+                and b.get("selected_read_q") == 0
+                and not b.get("array_hit")
+            ):
+                t_decision = b.cycles
+                decision_state = (
+                    b.get("amo_waiting"),
+                    b.get("drain_q"),
+                    b.get("load_block"),
+                )
+            if (
+                t_decision is not None
+                and acquire_state is None
+                and phase == 3  # Acquire
+                and op == 0  # ReadOp
+                and b.get("selected_read_q") == 0
+                and b.get("ep_accept")
+            ):
+                acquire_state = (
+                    b.cycles,
+                    b.get("ep_accept"),
+                    b.get("amo_waiting"),
+                    b.get("drain_q"),
+                    b.get("load_block"),
+                )
+
+            if amo_driven and b.get("i_read_valid"):
+                await b.tick()
+                await b.set(i_read_valid=0)
+                continue
+
+            # Service whichever request appears first without stalling external channels.
+            idx = next(
+                (i for i in range(len(b.requests)) if i not in handled),
+                None,
+            )
+            if idx is not None:
+                ep, req = b.requests[idx]
+                if req[0] == 0:
+                    await b.send_grant(idx)
+                    assert len(b.requests) == idx + 1
+                    await b.complete(idx)
+                    u_done_cycle[req[2]] = b.cycles
+                    handled.add(idx)
+                    continue
+                if req[0] == 3:
+                    assert ep == 0
+                    await b.send_grant(idx)
+                    await b.until(
+                        lambda: (
+                            b.get("atomic_granted_q")
+                            and any(slot == 1 for slot, _, _ in b.responses)
+                        )
+                    )
+                    assert not amo_write_sent
+                    b.write(b_addr, new_b_val, 0xFF)
+                    await b.set(
+                        i_address=b_addr,
+                        i_write_mask=0xFF,
+                        i_write_data=new_b_val,
+                        i_write_atomic=1,
+                        i_write_sc=0,
+                        i_write_tag=0,
+                    )
+                    await b.tick()
+                    await b.set(i_write_mask=0, i_write_atomic=0)
+                    amo_write_sent = True
+                    assert len(b.requests) == idx + 1
+                    await b.complete(idx)
+                    u_done_cycle[req[2]] = b.cycles
+                    handled.add(idx)
+                    continue
+
+            if (
+                len(handled) == 2
+                and len(b.responses) == 2
+                and not b.get("live")
+                and not b.get("atomic_q")
+            ):
+                break
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"amo_delay={amo_delay}: pair did not complete in 512 cycles: "
+                f"reqs={b.requests} resps={b.responses}"
+            )
+
+        assert t_decision is not None and decision_state is not None
+        assert b.cycles - t_decision <= 512
+        assert len(b.requests) == 2
+        assert sorted(b.responses) == sorted(
+            [(0, b.word(a_addr), 0), (1, b.word(b_addr), 0)]
+        )
+
+        # Read back B on ID 2 and verify the new value and clean drain.
+        await b.issue(2, b_addr)
+        await b.checked()
+        await b.quiet()
+        assert b.responses[-1] == (2, new_b_val, 0)
+
+        first_ep, first_req = b.requests[0]
+        second_ep, second_req = b.requests[1]
+        dut._log.info(
+            "AMO_DRAIN delay=%d t=%d dec(amo,drain,blk)=%s acq=%s "
+            "order=[(ep%d,op%d,%#x),(ep%d,op%d,%#x)] u=%s",
+            amo_delay,
+            t_decision,
+            decision_state,
+            acquire_state,
+            first_ep,
+            first_req[0],
+            first_req[2],
+            second_ep,
+            second_req[0],
+            second_req[2],
+            {hex(k): v for k, v in u_done_cycle.items()},
+        )
+
+        if amo_delay == 2:
+            assert decision_state == (1, 1, 1)
+            assert acquire_state is not None
+            assert acquire_state[0] > u_done_cycle[b_addr] and acquire_state[3] == 0
+            assert first_req[0] == 3 and first_ep == 0
+            assert second_req[0] == 0 and second_ep != 0
+        elif amo_delay == 3:
+            assert decision_state == (1, 0, 0)
+            assert acquire_state is not None
+            _, acq_ep, acq_amo, acq_drain, acq_blk = acquire_state
+            assert first_req[0] == 0 and first_ep != 0
+            assert second_req[0] == 3 and second_ep == 0
+            if acq_drain and acq_blk and acq_ep != 1:
+                late_drain_capture = (
+                    f"delay=3 (t-1) captured ep_mask={acq_ep:#x} under "
+                    f"amo_waiting={acq_amo} drain_q={acq_drain} load_block={acq_blk} "
+                    f"with GetS(A) before Atomic(B)"
+                )
+        else:
+            assert decision_state == (0, 0, 0)
+            assert acquire_state is not None and acquire_state[3] == 0
+            assert first_req[0] == 0 and second_req[0] == 3
+
+    if late_drain_capture is not None:
+        raise ReadOrderError(late_drain_capture)
