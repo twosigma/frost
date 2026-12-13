@@ -385,7 +385,7 @@ module ptw #(
       !pte_reserved_bad && !pte_invalid && !pte_is_leaf && (level_q != 2'd0) &&
       ppn_addr_ok(
       pte_ppn
-  ) && !(|pte_ppn[riscv_pkg::PtePpnBits-1:PwcPpnBits]);
+  ) && !riscv_pkg::pte_ppn_out_of_range(pte_ppn);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       pwc_l1_sel_q   <= '0;

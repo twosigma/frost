@@ -6769,6 +6769,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Page-table bus errors at every level, discard and successful retry",
         verilator_extra_args=("-GENABLE_RESPONSE_ERRORS=1",),
     ),
+    **{
+        f"{unit}_pa56": CocotbRunConfig(
+            python_test_module="cocotb_tests.mmu.test_pa56",
+            hdl_toplevel_module=top,
+            description=f"Sv39 {unit.upper()} at the last page of a 56-bit physical map",
+            include_in_pytest=False,
+            extra_env=(("COCOTB_TEST_FILTER", f"{unit}_last_page$"),),
+            verilator_extra_args=(
+                '"-DFROST_PMA_CACHED_BASE=64\'h00ffffffc0000000"',
+                "--assert",
+            ),
+        )
+        for unit, top in (
+            ("ptw", "ptw"),
+            ("dmmu", "dmmu"),
+            ("immu", "immu_test_harness"),
+        )
+    },
     "ptw_relocated_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.mmu.test_ptw_relocated_ddr",
         hdl_toplevel_module="ptw",

@@ -402,7 +402,7 @@ module immu #(
           ((resp.fault_kind == riscv_pkg::DFAULT_ACCESS) && (resp.pbmt != riscv_pkg::PbmtPma)));
       hit_valid = hit && !invalidate;
       memo_match = memo_valid && !invalidate && (memo_vpn == vpn);
-      resp_hi_nonzero = |resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+      resp_hi_nonzero = riscv_pkg::pte_ppn_out_of_range(resp.ppn);
       resp_page_ppn = ppn_from_resp(resp, vpn);
       resp_perm_ok = resp.perm_x && (resp.perm_u == priv_u);
       // Instruction fetch from an NC or IO page (Svpbmt) is an access fault.
@@ -541,7 +541,7 @@ module immu #(
   end
   assign resp_super_ok = resp_for_live_key && (i_walk_resp.vpn == pc_vpn) &&
       (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && i_walk_resp.perm_x &&
-      (i_walk_resp.perm_u == i_priv_u) && !(|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) &&
+      (i_walk_resp.perm_u == i_priv_u) && !riscv_pkg::pte_ppn_out_of_range(i_walk_resp.ppn) &&
       (i_walk_resp.pbmt == riscv_pkg::PbmtPma) && riscv_pkg::pma_fetch_ok(
       riscv_pkg::XLEN'({resp_ppn, 12'h000})
   ) && !resp_super_end;

@@ -2069,16 +2069,21 @@ package riscv_pkg;
     logic perm_g;
   } ptw_resp_t;
 
+  // At the Sv39 maximum all 44 PPN bits are implemented. A shift also
+  // handles this case, where there is no upper slice to select.
+  function automatic logic pte_ppn_out_of_range(input logic [PtePpnBits-1:0] ppn);
+    pte_ppn_out_of_range = (XLEN'(ppn) >> (PhysAddrBits - 12)) != '0;
+  endfunction
+
   // Svpbmt classifies a clean leaf by its base PPN. On maps with an alias,
   // DDR and alias boundaries are 1 GiB aligned. An NC or IO leaf based in
   // DDR takes the alias PPN if covered and raises an access fault otherwise.
   function automatic logic pbmt_ddr_leaf(input logic [PtePpnBits-1:0] ppn);
-    pbmt_ddr_leaf = ({ppn, 12'h000} >= (PtePpnBits + 12)'(DdrBase)) &&
-        ({ppn, 12'h000} < (PtePpnBits + 12)'(DdrLimit));
+    // The exclusive limit can be 2**56 even though each PA fits in 56 bits.
+    pbmt_ddr_leaf = pma_cached_ok(XLEN'({ppn, 12'h000}));
   endfunction
   function automatic logic pbmt_alias_covered(input logic [PtePpnBits-1:0] ppn);
-    pbmt_alias_covered = PbmtAliasEnabled &&
-        ({ppn, 12'h000} < (PtePpnBits + 12)'(PbmtAliasCoverLimit));
+    pbmt_alias_covered = PbmtAliasEnabled && (XLEN'({ppn, 12'h000}) < PbmtAliasCoverLimit);
   endfunction
   function automatic logic [PtePpnBits-1:0] pbmt_leaf_ppn(input logic [PtePpnBits-1:0] ppn,
                                                           input logic [1:0] pbmt);

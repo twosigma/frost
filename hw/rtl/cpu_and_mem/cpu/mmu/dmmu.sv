@@ -435,7 +435,9 @@ module dmmu (
               i_walk_resp.perm_d
           )) begin
         walk_fault = riscv_pkg::DFAULT_PAGE;
-      end else if ((|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) || !leaf_pma_ok(
+      end else if (riscv_pkg::pte_ppn_out_of_range(
+              i_walk_resp.ppn
+          ) || !leaf_pma_ok(
               walk_atomic_page, walk_device_page
           )) begin
         walk_fault = riscv_pkg::DFAULT_ACCESS;
@@ -460,7 +462,9 @@ module dmmu (
       i_walk_resp.perm_x,
       i_walk_resp.perm_u,
       i_walk_resp.perm_d
-  ) && !(|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) && !s1_q.atomic && walk_device_page;
+  ) && !riscv_pkg::pte_ppn_out_of_range(
+      i_walk_resp.ppn
+  ) && !s1_q.atomic && walk_device_page;
   logic resolve_is_mmio;
 
   // Resolution select, in architectural priority order:
@@ -1110,7 +1114,7 @@ module dmmu (
     s1c_cap_data.asid = i_asid;
     s1c_cap_data.tag = i_walk_resp.vpn[riscv_pkg::Sv39VpnBits-1:S1cIdxBits];
     s1c_cap_data.ppn = i_walk_resp.ppn[PpnBits-1:0];
-    s1c_cap_data.hi_nonzero = |i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+    s1c_cap_data.hi_nonzero = riscv_pkg::pte_ppn_out_of_range(i_walk_resp.ppn);
     s1c_cap_data.pbmt = i_walk_resp.pbmt;
     s1c_cap_data.r = i_walk_resp.perm_r;
     s1c_cap_data.w = i_walk_resp.perm_w;
@@ -1224,9 +1228,8 @@ module dmmu (
     s1c_refill_leaf = '0;
     s1c_refill_leaf.fault_kind = riscv_pkg::DFAULT_NONE;
     s1c_refill_leaf.vpn = s1c_refill_vpn_q;
-    s1c_refill_leaf.ppn = {
-      {(riscv_pkg::PtePpnBits - PpnBits - 1) {1'b0}}, s1c_refill_rd.hi_nonzero, s1c_refill_rd.ppn
-    };
+    // At full width hi_nonzero is always zero and the cast drops it.
+    s1c_refill_leaf.ppn = riscv_pkg::PtePpnBits'({s1c_refill_rd.hi_nonzero, s1c_refill_rd.ppn});
     s1c_refill_leaf.level = 2'd0;
     s1c_refill_leaf.pbmt = s1c_refill_rd.pbmt;
     s1c_refill_leaf.perm_r = s1c_refill_rd.r;
