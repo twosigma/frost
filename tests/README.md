@@ -1895,11 +1895,11 @@ covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
 directory. All RTL file lists, modules and included headers for this model
 are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `frost_native.vlt`, the DPI glue in
+Makefile, `main.cpp`, `coremark_report.h`, `frost_native.vlt`, the DPI glue in
 `hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
-supply the build recipe, C++ harness, signal visibility, assertion control,
-and multithreaded mtask ID normalization. Build and consume artifacts in the
-pinned frost image.
+supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
+assertion control, and multithreaded mtask ID normalization. Build and
+consume artifacts in the pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
 and reordering settings in both backends. Give every shard the build job's
 DDR settings. Native simulations use synchronous clocks and a cold reset.
@@ -3716,13 +3716,12 @@ Standalone unit jobs use ordinary power-up. Unit benches can select random
 power-up with `FROST_RANDOM_START_SEED`.
 
 In the BRAM job of the CoreMark shard, the `coremark` test also records a
-calibration trace of CoreMark's timed region for the performance model in
-[`perf-modeling/`](../perf-modeling/README.md#calibration-check-in-ci), and
-a step after the tests checks it against the model. The step fails if the
-trace breaks its contract, lacks a required event class, or gives an IPC that
-differs from the model's by more than the tolerance in
-`perf-modeling/calibration/ci_baseline.json`, and it prints the figures and
-deltas either way.
+calibration trace of CoreMark's timed region and saves the validated UART
+report in its manifest. A later step requires that report and its trace hash
+before comparing measured IPC with the model. The comparison prints the
+figures and deltas and checks the trace contract, required event classes
+and tolerance in `perf-modeling/calibration/ci_baseline.json`. See the
+[`perf-modeling/` calibration check](../perf-modeling/README.md#calibration-check-in-ci).
 
 The coverage selection comes from a report covering 34 simulating jobs that
 retained 99.9% of the line, branch and cover points, with no cover point lost.

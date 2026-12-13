@@ -14,6 +14,8 @@
  *    limitations under the License.
  */
 
+#include "coremark_report.h"
+
 #include "Vtop.h"
 #include "Vtop___024root.h"
 #include "verilated.h"
@@ -89,34 +91,6 @@ std::string format_with_commas(uint64_t value)
         result.push_back(digits[i]);
     }
     return result;
-}
-
-std::optional<uint64_t> parse_coremark_ticks(const std::string &uart_text)
-{
-    for (const char *prefix : {"Total 64-bit ticks :", "Total ticks"}) {
-        size_t pos = uart_text.find(prefix);
-        if (pos == std::string::npos) {
-            continue;
-        }
-        size_t colon = uart_text.find(':', pos);
-        if (colon == std::string::npos) {
-            continue;
-        }
-        size_t idx = colon + 1;
-        while (idx < uart_text.size() && (uart_text[idx] == ' ' || uart_text[idx] == '\t')) {
-            ++idx;
-        }
-        if (idx >= uart_text.size() || uart_text[idx] < '0' || uart_text[idx] > '9') {
-            continue;
-        }
-        char *end = nullptr;
-        errno = 0;
-        unsigned long long parsed = std::strtoull(uart_text.c_str() + idx, &end, 10);
-        if (errno == 0 && end != uart_text.c_str() + idx) {
-            return static_cast<uint64_t>(parsed);
-        }
-    }
-    return std::nullopt;
 }
 
 bool parse_u64(const char *text, uint64_t *out)
@@ -240,6 +214,7 @@ bool setup_image_staging(const fs::path &mem_dir,
 bool write_run_outputs(const fs::path &uart_out_path,
                        const fs::path &summary_json_path,
                        const std::string &uart_output,
+                       std::optional<uint64_t> coremark_ticks,
                        uint64_t cycles,
                        uint64_t start_cycle,
                        bool marker_seen,
@@ -270,7 +245,6 @@ bool write_run_outputs(const fs::path &uart_out_path,
         const uint64_t advanced_cycles = cycles - start_cycle;
         const double cycles_per_second =
             wall_seconds > 0.0 ? static_cast<double>(advanced_cycles) / wall_seconds : 0.0;
-        const std::optional<uint64_t> coremark_ticks = parse_coremark_ticks(uart_output);
         json_out << "{\n"
                  << "  \"cycles\": " << cycles << ",\n"
                  << "  \"advanced_cycles\": " << advanced_cycles << ",\n"
@@ -966,7 +940,19 @@ int main(int argc, char **argv)
     const uint64_t advanced_cycles = cycles - start_cycle;
     const double cycles_per_second =
         wall_seconds > 0.0 ? static_cast<double>(advanced_cycles) / wall_seconds : 0.0;
-    const std::optional<uint64_t> coremark_ticks = parse_coremark_ticks(uart_output);
+    std::optional<uint64_t> coremark_ticks;
+    if (!failed && !missed_save_target && !g_interrupted &&
+        frost_coremark::has_report(uart_output) &&
+        uart_output.find("<<PASS>>") != std::string::npos) {
+        const auto report = frost_coremark::parse_report(uart_output);
+        if (report) {
+            coremark_ticks = report->ticks;
+        } else {
+            failed = true;
+            passed = false;
+            std::cerr << "Error: CoreMark validation or reference CRC check failed\n";
+        }
+    }
 
     assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
     if ((!kAssertionsCompiled || !arm_assertions_after_reset) && assertions_ever_enabled) {
@@ -982,6 +968,7 @@ int main(int argc, char **argv)
     if (!write_run_outputs(uart_out_path,
                            summary_json_path,
                            uart_output,
+                           coremark_ticks,
                            cycles,
                            start_cycle,
                            marker_seen,
