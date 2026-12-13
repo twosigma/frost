@@ -65,7 +65,8 @@ top.
 | Interface | Clock | Behavior |
 | --- | --- | --- |
 | `s_axis_*` | `i_tx_clk` | Ordinary valid/ready packet input; ready includes link readiness and gearbox cadence |
-| `i_paused`, `i_tx_pause` | `i_tx_clk` | Hold new data starts and identify a locally generated PAUSE packet on its accepted last beat. Tie both low without an external flow controller. |
+| `i_paused`, `i_tx_pause` | `i_tx_clk` | Hold new data starts and tag every beat of a locally generated PAUSE packet. Tie both low without an external flow controller. |
+| `o_tx_no_prefetch` | `i_tx_clk` | Keep the next data packet out of the upstream staging register while both banks could remain occupied. The current AXIS offer and locally generated PAUSE packets still use the usual handshake. |
 | `i_csum_en`, `i_csum_start`, `i_csum_offset` | `i_tx_clk` | Optional per-frame TX ones-complement checksum insertion sampled on the first accepted beat; tie `i_csum_en` low to disable |
 | `m_axis_*` | `i_rx_clk` | Ordinary valid/ready packet output; can drain on every clock, including PCS block pauses |
 | `o_tx_raw_data`, `o_tx_raw_valid` | `i_tx_clk` | Startup qualification followed by one raw word every clock; no backpressure |
@@ -129,8 +130,13 @@ least 60.
   zero and terminates on any lane.
 - TX samples `i_paused` at the decision to emit `/S/`. A hold leaves an
   active frame intact and keeps queued data in the two buffers. A packet
-  tagged with `i_tx_pause` can start during the hold, even behind buffered
-  data. The NIC supplies the tag and owns the PAUSE timer.
+  tagged with `i_tx_pause` can start during the hold. The NIC supplies the
+  tag and owns the PAUSE timer. If one bank holds data, the tagged packet
+  can pass it in the other bank. If both hold data, the MAC takes the
+  tagged packet in a reserved slot, leaving both data pointers and
+  checksum records intact. Keep the tag stable through stalls and supply
+  the 18-byte PAUSE without checksum offload. Optional padding may bring
+  it to 60 bytes. Complete any packet already offered to AXIS.
 - TX emits 12 to 19 idle characters between termination and the next
   start when another packet is queued and eligible. It does not implement deficit-idle
   counting. The encoded stream runs continuously, but this conservative
@@ -149,7 +155,9 @@ least 60.
   later clocks, not to a word sampled on the handshake's own clock.
 
 By default TX holds two complete frames of up to 9216 bytes each, in the two
-16 KiB halves of one RAM; RX has a 32 KiB circular data buffer and 512
+16 KiB halves of one RAM. The last eight words of the second half form
+the PAUSE slot. Each half is sized to the next power of two covering
+the frame limit and eight additional words. RX has a 32 KiB circular data buffer and 512
 descriptors. Both data stores use `sdp_block_ram_dc_init` with no initial
 image: one 64-bit TX memory with an enabled read and eight independently
 addressed RX byte memories that read every clock. Each memory's two ports
@@ -177,13 +185,30 @@ between the domains are listed below.
 | --- | --- | --- |
 | `fault_sync` | RX to TX, two stages | Sample the combinational fault monitor into RX registers, then synchronize both levels into TX. The reset value indicates local fault. |
 | `startup_request` | TX to RX, two stages | TX holds a low request until it sees a low reply, then requests a high reply. RX reset clears the reply. |
-| `startup_reply` | RX to TX, three stages | Return the registered request. Resetting the synchronizer high requires an observed low then high, and the extra stage lets the fault sample arrive first. |
+| `startup_reply` | RX to TX, three stages | Return the registered request. Resetting the synchronizer high requires an observed low then high. The extra stage allows one TX clock for relative path delay. |
 
 An unclocked RX cannot supply both reply levels, even if it retains healthy
 status from a previous run. Once qualified, normal fault changes still take
 one RX register and two TX synchronizer stages. If RX then stops, TX retains
 the last fault sample until RX returns or TX resets. Recovery always requires
 an enabled full idle with healthy synchronized status.
+
+The round trip establishes RX clock activity independently of fault-path
+skew. Ordering a fault launched on the very same RX edge as the reply
+also assumes the fault path to its first synchronizer stage trails the
+reply path by less than one TX period, allowing for clock uncertainty.
+X3 bounds both paths to 3 ns. VCU118 cuts the first stages and the ASIC
+SDC groups the clocks asynchronously, so neither checks that relative
+delay. For those NIC integrations, `nic_domain_reset` holds RX in reset
+for at least eight RX clocks. The first edge clears block lock and the
+next registers local fault. The reply stays low throughout reset and needs
+two more RX edges to rise. Thus even the minimum reset gives the fault
+at least eight RX periods of lead time, and reacquiring lock requires
+64 consecutive good headers. This assumes routing delay differences fit
+within that lead time. On a TX-only restart with RX already running,
+the fault source already holds a sample. A concurrent link change has
+the ordinary fault synchronization latency. A standalone integration
+requiring same-edge fault ordering should bound both paths as on X3.
 
 A TX reset edge discards the reconciliation word in the PCS and suppresses
 the interrupted frame until the MAC supplies an enabled full idle word.

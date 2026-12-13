@@ -26,7 +26,8 @@
 // except in reset. o_drop is a single i_clk-cycle event.
 //
 // Only an eligible buffer may start. A hold leaves active frames and AXIS
-// handshakes alone. Locally generated PAUSE packets can pass a held frame.
+// handshakes alone. Locally generated PAUSE packets can pass one or both
+// held frames. The last eight RAM words are reserved for the two-bank case.
 // /S/ always occupies lane zero; short packets are padded to 60 bytes, followed
 // by little-endian Ethernet FCS. One or two complete idle words follow /T/,
 // providing 12..19 idle bytes (conservative IFG; no deficit-idle counting).
@@ -37,13 +38,16 @@
 module eth10g_mac_tx #(
     parameter int unsigned MAX_FRAME_BYTES = 9216
 ) (
-    input logic i_clk,
-    input logic i_rst,
-    input logic i_enable,
+    input  logic i_clk,
+    input  logic i_rst,
+    input  logic i_enable,
     // A received PAUSE inhibits new data starts. Only the NIC's own PAUSE
-    // packets carry i_tx_pause, sampled with the last accepted beat.
-    input logic i_paused,
-    input logic i_tx_pause,
+    // packets carry i_tx_pause, asserted for every beat (18 bytes, or up
+    // to 60 with padding). They never need checksum insertion.
+    input  logic i_paused,
+    input  logic i_tx_pause,
+    // Inhibit staging the first beat of the next data frame upstream.
+    output logic o_tx_no_prefetch,
 
     input  logic [63:0] s_axis_tdata,
     input  logic [ 7:0] s_axis_tkeep,
@@ -68,7 +72,8 @@ module eth10g_mac_tx #(
     output logic        o_drop
 );
   localparam int unsigned FrameWords = (MAX_FRAME_BYTES + 7) / 8;
-  localparam int unsigned WordIndexWidth = (FrameWords > 1) ? $clog2(FrameWords) : 1;
+  // The extra eight words fit in the existing RAM at the default frame size.
+  localparam int unsigned WordIndexWidth = $clog2(FrameWords + 8);
   // A padded frame's first FCS byte is in word PaddedWords or earlier.
   localparam int unsigned PaddedWords = ((MAX_FRAME_BYTES > 60) ? MAX_FRAME_BYTES : 60) / 8;
   localparam int unsigned DataWordsWidth = $clog2(PaddedWords);
@@ -85,6 +90,8 @@ module eth10g_mac_tx #(
   // as its top address bit and prefetches during preamble and payload.
   logic [1:0] buffer_full;
   logic [1:0] buffer_pause;
+  logic slot_write_q, slot_full_q, slot_read_q;
+  logic [5:0] slot_length_q;
   // The two-state lengths start at zero (IEEE 1800 6.8). The NIC's sv2v
   // conversion and Vivado drop that implicit value; the initializers state it.
   int unsigned frame_length[2] = '{0, 0};
@@ -119,7 +126,13 @@ module eth10g_mac_tx #(
   logic bad_beat;
   logic [63:0] payload_word;
 
-  assign s_axis_tready = i_enable && !buffer_full[write_buffer];
+  // If neither bank can drain, admit the local PAUSE in the reserved
+  // slot. Keep its destination fixed even if the peer releases the hold
+  // between beats. A PAUSE already in a bank always goes first.
+  logic write_slot;
+  assign write_slot = slot_write_q || (i_tx_pause && i_paused && (&buffer_full) &&
+      !(|buffer_pause) && tx_state == TX_IDLE && !slot_full_q);
+  assign s_axis_tready = i_enable && (!buffer_full[write_buffer] || write_slot);
 
   always_comb begin
     input_bytes = 0;
@@ -129,7 +142,8 @@ module eth10g_mac_tx #(
     bad_beat = s_axis_tuser || (s_axis_tkeep == 0) ||
                ((s_axis_tkeep & (s_axis_tkeep + 8'd1)) != 0) ||
                (!s_axis_tlast && s_axis_tkeep != 8'hff) ||
-               (write_length + input_bytes > MAX_FRAME_BYTES);
+               (write_length + input_bytes > MAX_FRAME_BYTES) ||
+               (write_slot && write_length + input_bytes > 60);
   end
 
   // ---- transmit checksum offload ------------------------------------------------------
@@ -170,12 +184,13 @@ module eth10g_mac_tx #(
   logic [16:0] fold_one;
   logic [15:0] fold_two;
   logic [15:0] csum_final;
-  assign stored_beat = i_enable && s_axis_tvalid && s_axis_tready && !write_discard && !bad_beat;
-  assign first_beat  = (write_length == 0);
-  assign eff_en      = first_beat ? i_csum_en : csum_en_q;
-  assign eff_start   = first_beat ? i_csum_start : csum_start_q;
-  assign eff_offset  = first_beat ? i_csum_offset : csum_offset_q;
-  assign field_pos   = {1'b0, eff_start} + {1'b0, eff_offset};
+  assign stored_beat = i_enable && s_axis_tvalid && s_axis_tready && !write_discard &&
+      !bad_beat && !write_slot;
+  assign first_beat = (write_length == 0);
+  assign eff_en = first_beat ? i_csum_en : csum_en_q;
+  assign eff_start = first_beat ? i_csum_start : csum_start_q;
+  assign eff_offset = first_beat ? i_csum_offset : csum_offset_q;
+  assign field_pos = {1'b0, eff_start} + {1'b0, eff_offset};
   always_comb begin
     beat_sum = 20'd0;
     for (int w = 0; w < 4; w++) begin
@@ -245,7 +260,7 @@ module eth10g_mac_tx #(
   logic [               2:0] patch_lane;
   assign current_word = fetch_word - 1'b1;
   assign patch_lane = csum_pos_q[read_buffer][2:0];
-  assign patch_hit    = (tx_state == TX_DATA) && csum_valid_q[read_buffer] &&
+  assign patch_hit    = (tx_state == TX_DATA) && !slot_read_q && csum_valid_q[read_buffer] &&
       (current_word == WordIndexWidth'(csum_pos_q[read_buffer][8:3]));
   always_comb begin
     patched_word = payload_word;
@@ -259,10 +274,20 @@ module eth10g_mac_tx #(
   // A locally generated PAUSE may go around a held data frame in the
   // other bank. With both banks full there is no concurrent write.
   logic bypass, start_buffer, can_start;
-  assign bypass = i_paused && (&buffer_full) && !buffer_pause[read_buffer] &&
+  assign bypass = !slot_full_q && i_paused && (&buffer_full) && !buffer_pause[read_buffer] &&
       buffer_pause[!read_buffer];
   assign start_buffer = read_buffer ^ bypass;
-  assign can_start = buffer_full[read_buffer] && (!i_paused || buffer_pause[read_buffer] || bypass);
+  assign can_start = slot_full_q ||
+      (buffer_full[read_buffer] && (!i_paused || buffer_pause[read_buffer] || bypass));
+
+  // During the gap even a one-beat data frame can fill the last bank.
+  // Do not let the following data beat occupy the PAUSE generator's
+  // shared output register unless a bank is free or committed to drain.
+  logic draining_bank;
+  assign draining_bank = (tx_state == TX_DATA && !slot_read_q) ||
+      (tx_state == TX_IDLE && i_enable && can_start && !slot_full_q);
+  assign o_tx_no_prefetch = !draining_bank &&
+      ((&buffer_full) || ((|buffer_full) && s_axis_tvalid && s_axis_tlast));
 
   // A starting frame's buffer is full, so ingress cannot change its length
   // before its /T/ releases the buffer.
@@ -271,7 +296,7 @@ module eth10g_mac_tx #(
   logic [WordIndexWidth-1:0] start_payload_words;
   logic [7:0] start_last_payload_lanes;
   always_comb begin
-    start_length = frame_length[start_buffer];
+    start_length = slot_full_q ? int'(slot_length_q) : frame_length[start_buffer];
     start_padded = (start_length < 60) ? 60 : start_length;
     start_payload_words = WordIndexWidth'((start_length - 1) >> 3);
     start_last_payload_lanes = 8'hff >> (7 - ((start_length - 1) & 7));
@@ -374,16 +399,20 @@ module eth10g_mac_tx #(
   // then fetch each succeeding word one enabled clock before it is needed.
   // No reset on the data register, allowing FPGA block-RAM inference.
   logic read_enable;
-  logic [WordIndexWidth:0] read_address;
+  logic [WordIndexWidth:0] read_address, write_address;
+  // The slot occupies the last eight words of bank one, above its payload.
+  localparam logic [WordIndexWidth-3:0] SlotPage = '1;
+  assign write_address = write_slot ? {SlotPage, write_length[5:3]} :
+      {write_buffer, WordIndexWidth'(write_length >> 3)};
   always_comb begin
     read_enable  = 1'b0;
-    read_address = {start_buffer, WordIndexWidth'(0)};
+    read_address = slot_full_q ? {SlotPage, 3'b0} : {start_buffer, WordIndexWidth'(0)};
     if (i_enable) begin
       if (tx_state == TX_IDLE && can_start) begin
         read_enable = 1'b1;
       end else if (tx_state == TX_DATA && payload_words != 0) begin
         read_enable  = 1'b1;
-        read_address = {read_buffer, fetch_word};
+        read_address = slot_read_q ? {SlotPage, fetch_word[2:0]} : {read_buffer, fetch_word};
       end
     end
   end
@@ -395,7 +424,7 @@ module eth10g_mac_tx #(
       // The frame memory has no reset.
       .i_write_enable(!i_rst && i_enable && s_axis_tvalid && s_axis_tready && !write_discard &&
                       !bad_beat),
-      .i_write_address({write_buffer, WordIndexWidth'(write_length >> 3)}),
+      .i_write_address(write_address),
       .i_write_data(s_axis_tdata),
       .i_read_clock(i_clk),
       .i_read_enable(read_enable),
@@ -407,6 +436,10 @@ module eth10g_mac_tx #(
     if (i_rst) begin
       buffer_full <= 0;
       buffer_pause <= 0;
+      slot_write_q <= 0;
+      slot_full_q <= 0;
+      slot_read_q <= 0;
+      slot_length_q <= 0;
       frame_length[0] <= 0;
       frame_length[1] <= 0;
       write_buffer <= 0;
@@ -431,12 +464,16 @@ module eth10g_mac_tx #(
       o_drop <= 0;
       if (i_enable) begin
         if (s_axis_tvalid && s_axis_tready) begin
+          slot_write_q <= write_slot && !s_axis_tlast;
           if (!write_discard && !bad_beat) begin
             write_length <= write_length + input_bytes;
           end
           if (s_axis_tlast) begin
             if (write_discard || bad_beat) begin
               o_drop <= 1;
+            end else if (write_slot) begin
+              slot_length_q <= 6'(write_length + input_bytes);
+              slot_full_q   <= 1;
             end else begin
               frame_length[write_buffer] <= write_length + input_bytes;
               buffer_full[write_buffer] <= 1;
@@ -455,6 +492,7 @@ module eth10g_mac_tx #(
             o_xgmii_data <= IdleWord;
             o_xgmii_ctrl <= 8'hff;
             if (can_start) begin
+              slot_read_q <= slot_full_q;
               // After a bypass /T/ toggles back to the held frame and
               // ingress refills the vacated PAUSE bank.
               if (bypass) begin
@@ -486,8 +524,13 @@ module eth10g_mac_tx #(
             control_lanes <= next_control_lanes;
             fcs_start <= next_fcs_start;
             if (terminate_word) begin
-              buffer_full[read_buffer] <= 0;
-              read_buffer <= !read_buffer;
+              if (slot_read_q) begin
+                slot_full_q <= 0;
+                slot_read_q <= 0;
+              end else begin
+                buffer_full[read_buffer] <= 0;
+                read_buffer <= !read_buffer;
+              end
               // /T/ in lanes 0..3 leaves enough trailing idles that one
               // additional word gives >=12 idles. Later lanes need two.
               gap_remaining <= fcs_start[7:4] != 0;

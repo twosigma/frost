@@ -1509,6 +1509,79 @@ async def local_pause_passes_held_data(dut: Any) -> None:
     assert [body for _, body in log[3:]] == frames[1:]
 
 
+@cocotb.test()
+@cocotb.parametrize(gap=[False, True])
+async def local_pause_with_two_held_packets(dut: Any, gap: bool) -> None:
+    """Send a request, refresh and release while two data packets occupy the MAC."""
+    bench = Bench(dut)
+    await bench.start()
+    await bench.configure(CTRL_RX | CTRL_TX, 16, 8, 64, 64)
+    bench.ready = False
+    await FallingEdge(dut.i_tx_clk)
+    trace = WireTrace(bench, 1)
+    frames = [data_frame(size, tag) for tag, size in enumerate((1500, 60, 80, 93))]
+    if gap:
+        frames[2] = bytes(range(8))
+    for body in frames:
+        bench.send_tx(body)
+    # A is on the wire, B in the other bank and C already at the MAC input.
+    await trace.until(lambda: bool(trace.full) and bool(trace.starts))
+    await trace.until(lambda: bool(trace.cdc.t_valid.value))
+    assert int(dut.mac_tx_tdata.value) == int.from_bytes(frames[2][:8], "little")
+    if gap:
+        # Deliver the hold on the gap word that accepts all of C. A
+        # prefetched D would now stall the generator behind B and C.
+        end = trace.starts[0] + len(frames[0]) + 12
+        lead = 74 if _gmii() else 160
+        await trace.until(lambda: trace.now >= end - lead)
+    bench.link.send(pause_frame(256))
+    loaded = await trace.honour(256)
+    assert bool(trace.ends) == gap
+    await trace.until(lambda: len(trace.mac_last) == 3)
+    if gap:
+        dut._log.info(
+            "gap load=%d MAC last=%s next offered=%d",
+            loaded,
+            trace.mac_last,
+            int(trace.cdc.t_valid.value),
+        )
+        assert loaded == trace.mac_last[2] + trace.width
+    assert int(trace.mac.buffer_full.value) == 3 and len(trace.starts) == 1
+
+    log = bench.link.tx_log
+    for tag in range(4):
+        bench.link.send(data_frame(60, tag))
+    await trace.until(lambda: bool(trace.cdc.want_pause_s.value))
+    demand = trace.now
+    await trace.until(lambda: len(log) >= 3 or trace.now >= demand + 4096)
+    dut._log.info(
+        "demand=%d now=%d held=%d banks=%d starts=%s FCS=%s",
+        demand,
+        trace.now,
+        int(trace.cdc.tx_paused.value),
+        int(trace.mac.buffer_full.value),
+        trace.starts,
+        trace.ends,
+    )
+    assert len(log) == 3, "local request or refresh blocked by held data"
+    assert log[0][1] == frames[0]
+    for _, body in log[1:]:
+        _check_pause_body(body, 64)
+    assert trace.ends[2] - trace.ends[1] <= 64 * 64
+    bench.ready = True
+    await trace.until(lambda: len(log) >= 4, 2048)
+    _check_pause_body(log[3][1], 0)
+    assert int(trace.cdc.tx_paused.value) and int(trace.mac.buffer_full.value) == 3
+    expiry = await trace.expiry(loaded, 256)
+    assert expiry == max(loaded, trace.ends[0]) + 256 * 64
+    await trace.until(lambda: len(log) >= 7)
+    await trace.until(lambda: trace.now > trace.ends[-1] + 128)
+    dut._log.info("gap=%s expiry=%d starts=%s", gap, expiry, trace.starts)
+    assert trace.starts[4] >= expiry
+    assert [body for _, body in log[4:]] == [f.ljust(60, b"\0") for f in frames[1:]]
+    assert bench.total(TX_PAUSE) == 3 and bench.total(OVERFLOW) == 0
+
+
 async def _stall_refresh(trace: WireTrace) -> None:
     """Hold the second B2 offer for eight enabled ticks at the MAC input."""
     mac, cdc = trace.mac, trace.cdc

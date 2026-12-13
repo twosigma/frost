@@ -94,6 +94,7 @@ module nic_mac_cdc #(
     output logic [ 7:0] o_mac_tx_csum_offset,
     input  logic        i_tx_tick,
     input  logic        i_tx_busy,
+    input  logic        i_tx_no_prefetch,
 
     // MAC-domain RX AXI4-Stream slave (from MAC receiver) and wire snooper.
     input  logic        i_mac_rx_tvalid,
@@ -522,6 +523,7 @@ module nic_mac_cdc #(
       .i_rst           (tx_rst),
       .i_tick          (i_tx_tick),
       .i_tx_busy       (i_tx_busy),
+      .i_tx_no_prefetch(i_tx_no_prefetch),
       .i_mac           (mac_tx_s),
       .i_rx_en         (rx_en_s),
       .i_tx_en         (tx_en_s),

@@ -25,7 +25,8 @@
  * already on the wire to finish, then counts enabled ticks, skipping gearbox gaps. A new
  * interval replaces the old one. Zero quanta or clearing i_rx_en releases the hold immediately.
  * The MAC also checks o_paused before launching buffered data. The o_t_pause tag
- * exempts locally generated PAUSE frames from this hold.
+ * exempts locally generated PAUSE frames from this hold. If both banks
+ * could remain full, leave the output stage available for those frames.
  *
  * Generating pause. i_want_pause (a level from the receive half) while i_tx_en is set sends one
  * pause request frame (pause_time = i_interval_cfg) and then repeats it every pause_time / 2 while the level
@@ -47,6 +48,7 @@ module nic_pause_tx #(
     input logic i_rst,
     input logic i_tick,
     input logic i_tx_busy,
+    input logic i_tx_no_prefetch,
 
     input logic [47:0] i_mac,
     input logic        i_rx_en,
@@ -127,8 +129,9 @@ module nic_pause_tx #(
   logic sel_gen, blk, up_ready, m_valid, out_valid_q;
   logic [$bits(o_t_word)-1:0] m_word, out_word_q;
   assign sel_gen   = (gen_q != G_IDLE);
-  // A frame is held back at its first beat while paused or while a pause frame is due.
-  assign blk       = f_at_start_q && (paused || pending);
+  // A stalled first beat must never block a local PAUSE behind two held
+  // data frames. Finish staging an already admitted packet as usual.
+  assign blk       = f_at_start_q && (paused || pending || i_tx_no_prefetch);
   // The pipeline stage takes a beat when it is empty or the MAC takes its beat.
   assign up_ready  = !out_valid_q || i_t_ready;
   assign o_f_ready = !sel_gen && !blk && up_ready;

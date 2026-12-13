@@ -568,7 +568,12 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   The MAC can store two frames. Only a transmission already committed to the wire
   when the hold takes effect may finish. The MAC checks the hold before each new
   data start, including buffered frames and frames still arriving from the FIFO.
-  Locally generated PAUSE frames are tagged and may pass a held data frame.
+  Locally generated PAUSE requests, refreshes and releases can pass both
+  held data frames. With both banks occupied, a reserved eight-word slot
+  in the TX RAM carries the tagged control frame. The MAC warns the FIFO
+  stage against prefetching another data packet when neither bank can
+  drain, including during the interframe gap. A packet already being
+  collected can finish before a local PAUSE enters the MAC.
   The receive FCS to last-start tests use 64 byte times at 10/100 Mb/s, 128 at
   1 Gb/s and 3840 at 10 Gb/s at the GMII and XGMII boundaries. The 10/100 test
   uses the tighter exposed-MII limit (72 byte times at the MDI). Verifying the
@@ -586,14 +591,18 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   sends the release frame. Nothing is sent otherwise.
 - *Headroom.* The occupancy that counts is the FIFO's, measured against the runtime limit
   (RX_FIFO_LIMIT), but the receive MAC's 4096-word store-and-forward buffer sits behind a full
-  FIFO and absorbs frames before any is lost. After high-water crosses, the link can still deliver, at
-  1500-byte MTU (1538 bytes with preamble and gap): our pause frame waiting behind a frame in
-  transmission and one buffered in the MAC (2 x 1538 B), the pause frame itself (84 B), the PHY and
-  cable round trip (assumed 2 us: 2.5 KB at 10 Gb/s, 0.25 KB at 1 Gb/s), the peer finishing the
-  frame it was sending (1538 B) and its assumed response time (60 pause quanta, 3840 B). That is
-  about 11.0 KB (1380 words) at 10G and 8.8 KB (1100 words) at 1G. The FIFO above high-water
+  FIFO and absorbs frames before any is lost. At a 1500-byte MTU, allow two
+  data frames in the MAC (2 × 1538 bytes with preamble and gap) and a third
+  already staged. Budget the slower of filling and transmitting the third
+  frame (1538 byte times on GMII or up to 2304 at 10G), plus 512 byte times
+  for the control frame, pipeline delays and alignment. A received PAUSE
+  adds no wait for its timer. This assumes a working link and continuous
+  FIFO service once a packet starts. Add a 2 µs PHY and cable round trip
+  (2500 bytes at 10G or 250 at 1G), one 1538-byte peer frame and an assumed
+  peer response of 3840 byte times. Rounding up gives about 14 KB (1750
+  words) at 10G and 11 KB (1375 words) at 1G. The FIFO above high-water
   (128 words at the default limit of 512, 2048 words at 8192) plus the 4096-word MAC buffer is at
-  least 4224 words, over three times the 10G estimate. Raise PAUSE_HIGH_WATER toward the limit
+  least 4224 words, over twice the 10G estimate. Raise PAUSE_HIGH_WATER toward the limit
   for more buffering; do not set it so low that
   the link pauses at idle.
 

@@ -52,6 +52,7 @@ module eth10g_mac_pcs #(
     // One XGMII word time, including the PCS/gearbox enable gaps, for external protocol timers.
     output logic o_tx_word_tick,
     output logic o_tx_busy,
+    output logic o_tx_no_prefetch,
     input logic [63:0] i_rx_raw_data,
     input logic i_rx_raw_valid,
     input logic i_rx_signal_ok,
@@ -148,6 +149,7 @@ module eth10g_mac_pcs #(
       .i_enable(tx_enable),
       .i_paused(i_paused),
       .i_tx_pause(i_tx_pause),
+      .o_tx_no_prefetch(o_tx_no_prefetch),
       .s_axis_tdata(s_axis_tdata),
       .s_axis_tkeep(s_axis_tkeep),
       .s_axis_tvalid(s_axis_tvalid && o_tx_link_ready),

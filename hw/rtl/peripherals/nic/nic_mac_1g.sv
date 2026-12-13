@@ -101,7 +101,7 @@ module nic_mac_1g #(
   logic [63:0] xgmii_rx_data_q;
   logic [7:0] xgmii_rx_ctrl_q;
   logic xgmii_rx_en_q;
-  logic tx_tick, tx_busy, tx_link_ready, rx_signal_ok;
+  logic tx_tick, tx_busy, tx_no_prefetch, tx_link_ready, rx_signal_ok;
   logic tx_drop, rx_bad_frame, rx_bad_fcs, rx_overflow;
   logic gmii_preamble_drop, gmii_rx_er_event;
   logic gmii_er_preamble_event, gmii_er_ext_event, gmii_short_ifg_event, gmii_pre_accept_event;
@@ -163,6 +163,7 @@ module nic_mac_1g #(
       .o_mac_tx_csum_offset    (mac_tx_csum_offset),
       .i_tx_tick               (tx_tick),
       .i_tx_busy               (tx_busy),
+      .i_tx_no_prefetch        (tx_no_prefetch),
       .i_mac_rx_tvalid         (mac_rx_tvalid),
       .o_mac_rx_tready         (mac_rx_tready),
       .i_mac_rx_tdata          (mac_rx_tdata),
@@ -212,23 +213,24 @@ module nic_mac_1g #(
   eth10g_mac_tx #(
       .MAX_FRAME_BYTES(MAX_FRAME_BYTES)
   ) u_mac_tx (
-      .i_clk        (i_tx_clk),
-      .i_rst        (tx_rst),
-      .i_enable     (tx_xgmii_en),
-      .i_paused     (tx_paused),
-      .i_tx_pause   (mac_tx_pause),
-      .s_axis_tdata (mac_tx_tdata),
-      .s_axis_tkeep (mac_tx_tkeep),
-      .s_axis_tvalid(mac_tx_tvalid && tx_link_ready),
-      .s_axis_tready(eth_tx_ready),
-      .s_axis_tlast (mac_tx_tlast),
-      .s_axis_tuser (mac_tx_tuser),
-      .i_csum_en    (mac_tx_csum_en),
-      .i_csum_start (mac_tx_csum_start),
-      .i_csum_offset(mac_tx_csum_offset),
-      .o_xgmii_data (xgmii_tx_data),
-      .o_xgmii_ctrl (xgmii_tx_ctrl),
-      .o_drop       (tx_drop)
+      .i_clk           (i_tx_clk),
+      .i_rst           (tx_rst),
+      .i_enable        (tx_xgmii_en),
+      .i_paused        (tx_paused),
+      .i_tx_pause      (mac_tx_pause),
+      .o_tx_no_prefetch(tx_no_prefetch),
+      .s_axis_tdata    (mac_tx_tdata),
+      .s_axis_tkeep    (mac_tx_tkeep),
+      .s_axis_tvalid   (mac_tx_tvalid && tx_link_ready),
+      .s_axis_tready   (eth_tx_ready),
+      .s_axis_tlast    (mac_tx_tlast),
+      .s_axis_tuser    (mac_tx_tuser),
+      .i_csum_en       (mac_tx_csum_en),
+      .i_csum_start    (mac_tx_csum_start),
+      .i_csum_offset   (mac_tx_csum_offset),
+      .o_xgmii_data    (xgmii_tx_data),
+      .o_xgmii_ctrl    (xgmii_tx_ctrl),
+      .o_drop          (tx_drop)
   );
 
   assign cur_tx_byte = xgmii_tx_data[gmii_tx_lane_q*8+:8];
