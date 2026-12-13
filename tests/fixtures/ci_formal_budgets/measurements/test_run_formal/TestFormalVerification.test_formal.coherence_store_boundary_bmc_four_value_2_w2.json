@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_four_value_2_w2]": {
+    "seconds": 4844.449,
+    "source": "local-store-boundary-issue-windows",
+    "memory_peak_bytes": 1328687924,
+    "memory_source": "local-store-boundary-issue-windows"
+  }
+}

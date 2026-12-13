@@ -85,9 +85,8 @@ BASE_FLAGS = (
     "-funroll-loops",
     "-fno-strict-aliasing",
 )
-# The Makefile's COREMARK_BASE_TUNE and COREMARK_CPU_TUNE. The PGO build reads
-# the profiles with COREMARK_PGO_CPU_TUNE (-mtune=generic-ooo) instead; with the
-# pinned GCC, the -mtune used for training does not change the counts.
+# The Makefile's COREMARK_BASE_TUNE and COREMARK_CPU_TUNE. The PGO build
+# applies the profiles with COREMARK_PGO_CPU_TUNE (-mtune=generic-ooo).
 DEFAULT_TUNE_FLAGS = (
     "--param",
     "max-inline-insns-auto=200",
@@ -106,10 +105,10 @@ def build(work_dir: Path, tune_flags: list[str]) -> Path:
         f"-march=rv64{EXTENSIONS}",
         "-mabi=lp64d",
         *BASE_FLAGS,
+        "-Iiss",  # Use the training stub's UART declaration.
         "-I../../lib/include",
         "-I.",
         "-I./coremark",
-        "-Iiss",
         "-DITERATIONS=1",
         "-DMEM_METHOD=MEM_STACK",
         '-DMEM_LOCATION="STACK"',
