@@ -346,6 +346,12 @@ Run tests in the pinned repository container:
 
 The standalone bench executes real instructions while an external AXI model varies channel readiness and response latency. It checks every aligned byte, halfword, word and dword lane for uncached Normal memory and Device traffic, including retained RAM across reset and exact AXI sizes/attributes. Unit benches separately exercise ownership, reset draining, held responses, cache faults, narrow strobes, and precise uncached store completion. Fetch tests cover replay handoff between cached and uncached memory, including delivery of an instruction-page fault without issuing a memory read.
 
+In both `cpu_top_boundary` and `cpu_top_writethrough`,
+`instruction_bus_error_on_same_pc_retarget` delays a branch with a load
+and returns one SLVERR for its target as the branch redirects there.
+The bench checks response ownership, the first trap and the absence of
+a second read of the target.
+
 | Interface requirement | Directed coverage |
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |

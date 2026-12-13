@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run actual instructions against only cpu_top's documented external ports."""
+"""Run real instructions on cpu_top, driving only its documented external ports."""
 
 from typing import Any
 
@@ -72,6 +72,7 @@ class System:
         self.transactions: list[tuple[int, str, int, int, int, int]] = []
         self.completed_writes: list[tuple[int, int]] = []
         self.effects: list[tuple[int, int, int]] = []
+        self.read_latency: dict[int, int] = {}
         self.error_reads: set[int] = set()
         self.error_writes: set[int] = set()
         self.pops = 0
@@ -212,7 +213,8 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = 2 if addr in self.error_reads else 0
-                self.reads.append((self.cycle + 9 + ident % 11, ident, value, status))
+                latency = self.read_latency.get(addr, 9 + ident % 11)
+                self.reads.append((self.cycle + latency, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0
@@ -427,6 +429,260 @@ async def instruction_bus_error_is_instruction_access_fault(dut: Any) -> None:
     assert values[0x40000010] == 1
     assert values[0x40000018] == target
     assert 0x40000008 not in values
+
+
+DATA = 0x80000000
+MTVEC = 0x1400
+STVEC = 0x1600
+M_SEED = (5, 0x110, 0x220)
+S_SEED = (6, 0x330, 0x440)
+Trap = tuple[int, int, int]
+
+
+def write_csr(number: int, value: int) -> list[int]:
+    """Write a positive constant via x28."""
+    upper = (value + 0x800) >> 12
+    prefix = [(upper << 12) | (28 << 7) | 0x37] if upper else []
+    return prefix + [addi(28, 28 if upper else 0, value), csr(0, 28, number)]
+
+
+class FetchTrapBench(System):
+    """Drive only hart inputs and sample the ROB and trap CSRs at the first save edge."""
+
+    def __init__(self, dut: Any) -> None:
+        """Seed the trap CSRs and the value that determines branch direction."""
+        super().__init__(dut)
+        self.cpu = dut.hart.cpu_inst
+        self.rob = self.cpu.u_tomasulo.u_rob
+        self.file = self.cpu.csr_file_inst
+        self.trap = self.cpu.trap_unit_inst
+        self.retired: list[int] = []
+        self.saved: tuple[str, Trap, int] | None = None
+        self.trigger = 0
+        self.program([41, 0], DATA)
+        self.setup = [
+            0x400000B7,  # lui ra,0x40000 (MMIO)
+            0x00109513,  # slli a0,ra,1 (cached DDR)
+            addi(5, 0, 99),
+            addi(6, 0, 1),
+            *write_csr(0x305, MTVEC),
+            *write_csr(0x105, STVEC),
+        ]
+        for base, seed in ((0x340, M_SEED), (0x140, S_SEED)):
+            for offset, value in zip((2, 3, 1), seed, strict=True):
+                self.setup += write_csr(base + offset, value)
+
+    def reg(self, index: int) -> int:
+        """Read the committed register through its live value table."""
+        port = self.cpu.ooo_register_files_inst.regfile_inst.gen_read_port[
+            0
+        ].gen_multi_write.read_port_ram
+        bank = int(port.lvt[index].value)
+        return int(port.g_banks[bank].u_bank.ram[index].value)
+
+    def bank(self, mode: str) -> Trap:
+        """Read cause, tval and epc in that order."""
+        return (
+            int(getattr(self.file, mode + "cause").value),
+            int(getattr(self.file, mode + "tval").value),
+            int(getattr(self.file, mode + "epc").value),
+        )
+
+    async def start(self, body: list[int]) -> int:
+        """Boot the program and return the address of the load."""
+        self.program(self.setup + body)
+        await self.reset()
+        self.reset_cycle = self.cycle
+        return self.boot + 4 * len(self.setup)
+
+    async def wait_for(self, condition: Callable[[], bool], event: str) -> None:
+        """Bound setup from reset and distinguish an absent stimulus from a late trap."""
+        while not condition():
+            assert self.cycle - self.reset_cycle < 65535, f"setup missed {event}"
+            await self.step()
+
+    def arm(self) -> None:
+        """Validate and snapshot the CSR banks before the triggering request."""
+        self.snapshot = {"m": self.bank("m"), "s": self.bank("s")}
+        assert self.snapshot == {"m": M_SEED, "s": S_SEED}, self.snapshot
+        assert self.cycle - self.reset_cycle < 65536
+        self.trigger = self.cycle + 1
+        self.dut._log.info("trigger=%d banks=%s", self.trigger, self.snapshot)
+
+    def observe(self) -> None:
+        """Sample both retirement slots and the first trap before the rising edge."""
+        cpu, r, t = self.cpu, self.rob, self.trap
+        m, s = int(t.o_trap_save_m.value), int(t.o_trap_save_s.value)
+        if not self.trigger:
+            assert not (m or s), (
+                f"trap before stimulus at {self.cycle}: {int(t.o_trap_cause.value):#x}"
+            )
+            return
+        if cpu.rob_commit_valid_raw.value:
+            self.retired.append(int(r.head_pc.value))
+        if cpu.rob_commit_2_valid_raw.value:
+            self.retired.append(int(r.head_next_pc.value))
+        if m or s:
+            assert m + s == 1 and self.saved is None
+            mode = "m" if m else "s"
+            entry = (
+                int(t.o_trap_cause.value),
+                int(t.o_trap_value.value),
+                int(t.o_trap_pc.value),
+            )
+            self.saved = (mode, entry, int(t.o_trap_target.value))
+            self.before_edge = None
+
+    async def first_save(self, deadline: int) -> tuple[str, Trap, int]:
+        """Match the save request to its CSR writes and privilege transition."""
+        while self.saved is None:
+            assert self.cycle < deadline, "no trap after valid stimulus"
+            await self.step()
+        mode, entry, target = self.saved
+        other = "s" if mode == "m" else "m"
+        assert self.bank(mode) == entry
+        assert self.bank(other) == self.snapshot[other]
+        assert int(self.cpu.csr_priv.value) == (3 if mode == "m" else 1)
+        self.dut._log.info(
+            "c%d first %s (%#x, %#x, %#x) -> %#x", self.cycle, mode, *entry, target
+        )
+        return self.saved
+
+
+async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
+    """Score a coincident response or return the timing correction in clocks."""
+    b = FetchTrapBench(dut)
+    p = dut.hart.uncached_fetch
+    front = b.cpu.if_stage_inst.pc_controller_inst
+    # Give each reset a cold forward branch. Direction history can survive
+    # reset and redirect fetch before the load supplying t1 returns.
+    b.boot = 0x2000 + 0x100 * trial
+    target = b.boot + 0x80
+    b.setup += [addi(0, 0, 0)] * ((target - b.boot - 16) // 4 - len(b.setup))
+    b.read_latency[DATA] = 40
+    b.read_latency[target] = delay
+    b.error_reads.add(target)
+    ebreak = 0x00100073
+    pc = await b.start(
+        [
+            load(6, 10, 0, 3),
+            0x00031663,  # bne t1,zero,+12
+            addi(5, 0, 1),
+            addi(5, 0, 2),
+            ebreak,
+            0x6F,
+        ]
+    )
+    # P uses slot 0 and AXI ID 34 for both 8-byte and 32-byte lines.
+    assert pc + 16 == target and target % 64 == 0
+    line_bytes = 32 if NORMAL_CACHE else 8
+    tag_mask = (1 << (len(p.fill_line_q) // 2)) - 1
+    reads: list[int] = []
+    branch = retarget = error = retry = 0
+
+    def observe() -> None:
+        nonlocal branch, retarget, error, retry
+        b.observe()
+        if (
+            dut.o_axi_arvalid.value
+            and dut.i_axi_arready.value
+            and int(dut.o_axi_araddr.value) == target
+        ):
+            assert int(dut.o_axi_arid.value) == 34 and int(dut.o_axi_arprot.value) & 4
+            assert 1 << int(dut.o_axi_arsize.value) == line_bytes
+            reads.append(b.cycle)
+        if dut.i_axi_rvalid.value and dut.o_axi_rready.value and dut.i_axi_rresp.value:
+            assert int(dut.i_axi_rresp.value) == 2 and int(dut.i_axi_rid.value) == 34
+            assert len(reads) == 1 and b.cycle - reads[0] == delay
+            b.error_reads.remove(target)
+            b.read_latency.pop(target)
+            dut._log.info("c%d AXI SLVERR id=34", b.cycle)
+        if front.i_branch_taken.value:
+            assert int(front.i_branch_target.value) == target and not branch
+            assert len(reads) == 1 and reads[0] < b.cycle
+            branch = b.cycle
+        if p.i_retarget.value and int(p.i_pc.value) == target:
+            assert branch and b.cycle == branch + 1, "missed branch recovery"
+            retarget = b.cycle
+        if not p.i_line_resp_valid.value:
+            return
+        slot = int(p.resp_slot.value)
+        if p.i_line_resp_error.value:
+            assert not error and not b.error_reads and slot == 0
+            error = b.cycle
+            if error == retarget:
+                assert int(p.ask_q.value) == target and p.ask_pa_valid_q.value
+                assert p.i_pa_valid.value and not (
+                    p.i_fault0.value or p.ask_fault0_q.value
+                )
+                assert int(p.ask_pa0_q.value) == int(p.i_pa0.value) == target
+                assert (
+                    not dut.hart.provider_q.value and not dut.hart.fence_i_flush.value
+                )
+                assert int(p.fill_busy_q.value) & 1 and int(p.fill_sent_q.value) & 1
+                assert not int(p.fill_discard_q.value) & 1
+                assert int(p.fill_line_q.value) & tag_mask == target // line_bytes
+                assert int(p.fill_error_owned.value) & 1
+                invalidated = bool(dut.hart.normal_fetch_invalidate.value)
+                dut._log.info(
+                    "c%d owned SLVERR slot=%d P=%#x invalidate=%d slot_valid=%d",
+                    error,
+                    slot,
+                    target,
+                    invalidated,
+                    int(p.slot_valid_q.value) & 1,
+                )
+        elif len(reads) == 2 and slot == 0 and not retry:
+            assert int(p.fill_line_q.value) & tag_mask == target // line_bytes
+            assert int(p.i_line_resp_rdata.value) & 0xFFFFFFFF == ebreak
+            retry = b.cycle
+            dut._log.info("c%d retry returned EBREAK at %#x", retry, target)
+
+    b.before_edge = observe
+    await b.wait_for(
+        lambda: bool(b.rob.head_valid.value) and int(b.rob.head_pc.value) == pc,
+        "load supplying the branch",
+    )
+    assert int(b.file.satp.value) == 0 and int(b.cpu.csr_priv.value) == 3
+    assert b.reg(10) == DATA and int(b.cpu.csr_mie.value) == 0
+    b.arm()
+    await b.wait_for(
+        lambda: bool((error and retarget) or b.saved), "redirect and SLVERR"
+    )
+    assert not b.saved and error and retarget, "trap before response alignment"
+    dut._log.info(
+        "delay=%d first AR=%d branch=%d retarget=%d provider error=%d",
+        delay,
+        reads[0],
+        branch,
+        retarget,
+        error,
+    )
+    if error != retarget:
+        return retarget - error
+    valid = int(p.slot_valid_q.value) & 1
+    dut._log.info("slot after valid=%d error=%d", valid, int(p.slot_error_q.value) & 1)
+    saved = await b.first_save(error + 2048)
+    assert b.retired == [pc, pc + 4] and (b.reg(5), b.reg(6)) == (99, 41)
+    assert not b.effects
+    assert saved == ("m", (1, target, target), MTVEC)
+    assert len(reads) == 1, f"repeated fetch of {target:#x} at cycles {reads}"
+    return 0
+
+
+@cocotb.test()
+async def instruction_bus_error_on_same_pc_retarget(dut: Any) -> None:
+    """Return one fetch SLVERR on the registered redirect to the same PC."""
+    # Measure the provider delay with a late reply, start one clock early,
+    # then adjust by one clock per fresh trial until both edges coincide.
+    delay = 128
+    for trial in range(16):
+        assert 1 <= delay <= 256, "redirect outside the response delay range"
+        delta = await fetch_retarget_trial(dut, delay, trial)
+        if not delta:
+            return
+        delay += delta - 1 if trial == 0 else (1 if delta > 0 else -1)
+    raise AssertionError("no owned fetch error on the retarget edge in 16 trials")
 
 
 @cocotb.test()
