@@ -230,9 +230,11 @@ parallel-calibrated limits in `formal/coherence_l1d.sby`,
 
 `coh_l1d_perf_prove` uses depth 4 (timeout in `formal/coherence_l1d.sby`) to
 prove that the L1D performance event stream equals the direct serializer
-delayed by one cycle, including reset, miss context and both pre-debit credit
-sums. Its cutpoints admit arbitrary raw event bundles and newly captured slot
-masks; the controller and data paths are outside this serializer proof.
+delayed by one cycle, including reset and the pre-debit sums for hits,
+misses and the subset of hits resolved under a miss. The reference counts
+that subset from the new slot mask and the same lookup's miss count.
+Its cutpoints admit arbitrary raw event bundles and newly captured slot
+masks. The controller and data paths are outside this serializer proof.
 Equality of the pre-debit sums preserves the direct serializer's credit bound.
 
 The `fp_forward_wake:slot2_*` safety tasks each have assertion-enable

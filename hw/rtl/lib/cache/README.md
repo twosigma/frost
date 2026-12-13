@@ -826,11 +826,14 @@ first permission lookup; a read that the hit path answers counts as an access
 and a hit when it is answered, and its shadow lookup adds nothing. A merged
 load without an earlier lookup counts as an access at its merge: a hit when
 the row answers it, a miss when it attaches. Its events wait for a cycle
-without another access event. Merge identities, lookup arbitration and miss
-context pass through one observation stage before the event serializer. A
-captured identity is independent of later slot reuse; slot history is updated
-at capture, and reset clears both captured and owed events. The stage delays
-the whole event stream together, including hit-under-miss classification.
+without another access event. The serializer captures merge identities and
+the outstanding count together. It tracks how many deferred hits resolved
+under a miss at that lookup and emits those hits first among deferred hits.
+When hits from two lookups are pending, a counter read can include a newer
+hit under a miss while an older hit with no miss outstanding still waits.
+A later miss or completion leaves their classification unchanged. The
+outstanding count continues to sample each cycle independently. Slot reuse
+preserves captured events, and reset clears both captured and owed events.
 The first write in a record counts at its first permission lookup. Each
 additional write combined by the L1D counts as an access and a buffer hit
 on acceptance, even before permission arrives. With the post-commit
@@ -842,14 +845,20 @@ to S requires permission and counts as a miss. AMOs on Modified sectors count
 as hits; other AMOs count as permission misses. Repeated lookups, probes,
 speculative lookups and maintenance do not add demand events. Outstanding misses include unresolved
 read misses, acquired store records, the head store waiting to acquire after
-a miss, and an SC classified for home acquisition. L2 events
+a miss, and a home SC until its result is presented. A failed SC waiting
+for endpoint release has already resolved. L2 events
 count shared demand lookups, the L1D's speculative GetS lookups, prefetch
 lookups and non-maintenance PutM lookups. Private writeback events include
 speculative fills that evict dirty sectors. Its fill count, prefetch fills
-included, is at most `L2_NUM_MSHR`. A prefetch that allocates nothing is not
-a slot-full stall; a blocked one is a conflict stall. A DMA write miss
-contributes a write-fill event; probe data
-merges do not contribute another demand. Events are registered at their
+included, is at most `L2_NUM_MSHR`. The home counts a conflict when an
+owner blocks the requested line or keeps an otherwise eligible fill from
+replacing its victim. A PutM holding the victim can therefore count both
+a conflict and a slot-full stall on the same demand retry. A hit that can
+proceed beside a PutM to the other sector counts neither. Prefetch and
+maintenance lookups follow the same conflict rule but never count as
+demand slot-full stalls. A clean that retries solely because no writeback
+slot is free counts neither stall. A DMA write miss contributes a write-fill
+event. Probe data merges add no demand. Events are registered at their
 source and use the cache-counter ABI.
 
 The refill pulses count line reads rather than lookup misses. The L1I
