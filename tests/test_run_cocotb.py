@@ -7966,10 +7966,17 @@ TEST_REGISTRY["presenter_mixed_page_word1"] = replace(
     python_test_module="cocotb_tests.test_presenter_mixed_page_word1",
     app_name="presenter_mixed_page_word1",
     description=(
-        "BRAM-to-DDR split fetch word-1 readiness and alias check on the RVFI memory fixture"
+        "Cross-tier Sv39 fetch certificates and retirement on the RVFI memory fixture"
     ),
     include_in_pytest=False,
     rerun_after_reset=False,
+)
+
+TEST_REGISTRY["hart_mixed_page_word1"] = replace(
+    TEST_REGISTRY["presenter_mixed_page_word1"],
+    description="Cross-tier Sv39 fetch routing and retirement on the production hart",
+    verilator_extra_args=(),
+    nic_mac_clocks=False,
 )
 
 # Independent CPU clocks use each program's checks and peripheral settings.

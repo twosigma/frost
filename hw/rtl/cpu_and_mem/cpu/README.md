@@ -551,8 +551,17 @@ branches and invalidate on FENCE.I, reset, and debug GO requests. The
 [debug GO contract](../../cpu_top/README.md#optional-normal-read-caching-and-write-through-stores)
 orders invalidation before CPU acceptance. Next-line prefetches must remain
 executable under the configured PMA. The standalone
-CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presenter`
-serves only the positional TestRIG fixture and component tests.
+CPU defaults to strict uncached access. The `low_bram_fetch_presenter` serves
+the RVFI fixtures and component tests.
+
+At a translated page boundary, the two words may use different providers.
+Each fills its own physical line. The hart waits for both responses and
+selects the bytes, predecode sideband and access fault of each word from its
+owner. Word 0 supplies the virtual window tags. A translation fault needs
+no read for the faulted word, so the word-0 provider carries the fault.
+The real-memory RVFI fixture joins the low BRAM and cached responses the
+same way. The directed `hart_mixed_page_word1` and
+`presenter_mixed_page_word1` tests check both directions of the crossing.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
 boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
@@ -560,8 +569,8 @@ crossings and for non-spanning F0 predictions that need it.
 Cached return recovery suppresses optional predicted-word waits. The provider
 captures this requirement with the owed virtual PC, physical word pair and
 faults; a live predictor change cannot change a held request. Such a request
-waits for both words or an owned fault. Other boundary requests may publish word
-0 alone.
+waits for both words or an owned fault. Other same-tier boundary requests
+may publish word 0 alone.
 The registered `o_instr_word1_ready` certificate accompanies the response
 identity and denotes resident word-1 bytes or its fault. F1 can expand a
 short predicted window only with that certificate. A word-1 fault remains

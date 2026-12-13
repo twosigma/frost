@@ -14,8 +14,8 @@
  *    limitations under the License.
  */
 
-/* Exercise an Sv39 BRAM-to-DDR page-boundary instruction fetch and its
- * same-tier BRAM and DDR controls on the metadata-enabled RVFI platform. */
+/* Exercise Sv39 instruction fetch across BRAM and DDR pages in both
+ * directions, with same-tier controls on the hart and RVFI platform. */
 #include <stdint.h>
 
 #include "csr.h"
@@ -32,6 +32,7 @@
 #define SPLIT_VA 0x40000ffeul
 #define BRAM_CTRL_VA 0x40002ffeul
 #define DDR_CTRL_VA 0x40004ffeul
+#define REVERSE_VA 0x40008ffeul
 #define TRAMP_VA_BASE 0x40006000ul
 
 #define PTE_V (1ul << 0)
@@ -113,6 +114,7 @@ int main(void)
     ddr_tramp[0] = 0x00050067u;
     ddr_tramp[2] = 0x00050067u;
     ddr_tramp[4] = 0x00050067u;
+    ddr_tramp[6] = 0x00050067u;
 
     root[1] = PTE_PPN(PT_L1) | PTE_V;
     l1[0] = PTE_PPN(PT_L0) | PTE_V;
@@ -123,6 +125,8 @@ int main(void)
     l0[4] = PTE_PPN(DDR_CTRL0_PA) | PTE_V | PTE_R | PTE_X | PTE_A;
     l0[5] = PTE_PPN(DDR_PAGE1_PA) | PTE_V | PTE_R | PTE_X | PTE_A;
     l0[6] = PTE_PPN(DDR_TRAMP_PA) | PTE_V | PTE_R | PTE_X | PTE_A;
+    l0[8] = l0[4];
+    l0[9] = l0[3];
 
     __asm__ volatile("fence rw,rw\nfence.i\nsfence.vma" ::: "memory");
     __asm__ volatile("csrw satp, %0\nsfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)) : "memory");
@@ -136,13 +140,21 @@ int main(void)
     uart_printf("CTRL_DDR cause=%lu epc=%lx tval=%lx x1=%lu\n", g_cause, g_epc, g_tval, g_x1);
     ctrl_ok &= (g_cause == 9ul) && (g_epc == DDR_CTRL_VA + 6ul) && (g_x1 == 1ul);
 
+    /* Discard the controls' resident lines so each split must fetch both words. */
+    __asm__ volatile("fence.i" ::: "memory");
     run_protected(TRAMP_VA_BASE + 0x10ul, SPLIT_VA);
     uart_printf(
         "SPLIT_BRAM_TO_DDR cause=%lu epc=%lx tval=%lx x1=%lu\n", g_cause, g_epc, g_tval, g_x1);
-    int split_done = (g_cause == 9ul) && (g_epc == SPLIT_VA + 6ul);
+    int split_ok = (g_cause == 9ul) && (g_epc == SPLIT_VA + 6ul) && (g_x1 == 1ul);
+
+    __asm__ volatile("fence.i" ::: "memory");
+    run_protected(TRAMP_VA_BASE + 0x18ul, REVERSE_VA);
+    uart_printf(
+        "SPLIT_DDR_TO_BRAM cause=%lu epc=%lx tval=%lx x1=%lu\n", g_cause, g_epc, g_tval, g_x1);
+    split_ok &= (g_cause == 9ul) && (g_epc == REVERSE_VA + 6ul) && (g_x1 == 1ul);
 
     __asm__ volatile("csrw satp, zero\nsfence.vma" ::: "memory");
-    uart_printf((ctrl_ok && split_done) ? "<<PASS>>\n" : "<<FAIL>>\n");
+    uart_printf((ctrl_ok && split_ok) ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {
     }
 }

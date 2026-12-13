@@ -196,14 +196,19 @@ module frost_hart #(
   logic [riscv_pkg::XLEN-3:0] instruction_served_prev_word_high;
   logic instruction_served_prev_word_valid_high;
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
-  logic fetch_pa0_is_cached, fetch_pa_valid;
+  logic fetch_pa0_is_cached;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+  logic fetch_pa_valid;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high, instruction_pc_metadata_served_high;
   logic fetch_replay_consume, fetch_live_claim, pipeline_stall;
-  logic provider_q;
+  logic [1:0] provider_sel, provider_q;
+  assign provider_sel[0] = fetch_pa0_is_cached;
+  assign provider_sel[1] = riscv_pkg::fetch_word1_cached(
+      fetch_pa0_is_cached, fetch_pa1, fetch_pa_valid, fetch_fault0, fetch_fault1
+  );
   logic [1:0] fetch_word1_ready;
   logic fetch_need_word1;
   logic fence_i_sync_req, fence_i_sync_done, fence_i_flush;
@@ -430,7 +435,7 @@ module frost_hart #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
-      .i_instr_word1_ready(fetch_word1_ready[provider_q]),
+      .i_instr_word1_ready(fetch_word1_ready[provider_q[1]]),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
       .i_instr_fault1(instruction_fault1),
@@ -582,48 +587,55 @@ module frost_hart #(
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
   // Independent select copies keep drain and BTB validation input muxes local.
-  (* max_fanout = 16, keep = "true" *)logic provider_ctl_q;
-  (* max_fanout = 16, keep = "true" *)logic provider_btb_q;
+  (* max_fanout = 16, keep = "true" *)logic [1:0] provider_ctl_q;
+  (* max_fanout = 16, keep = "true" *)logic [1:0] provider_btb_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      provider_q <= 1'b0;
-      provider_ctl_q <= 1'b0;
-      provider_btb_q <= 1'b0;
+      provider_q <= '0;
+      provider_ctl_q <= '0;
+      provider_btb_q <= '0;
     end else begin
-      provider_q <= fetch_pa0_is_cached;
-      provider_ctl_q <= fetch_pa0_is_cached;
-      provider_btb_q <= fetch_pa0_is_cached;
+      provider_q <= provider_sel;
+      provider_ctl_q <= provider_sel;
+      provider_btb_q <= provider_sel;
     end
   end
-  assign instruction_valid = (provider_q == fetch_pa0_is_cached) &&
-      fetch_valid[provider_q] && !fetch_fatal_q[0];
+  // Entering or leaving a mixed window realigns both providers to the same
+  // request. Suppress the old response on the crossing cycle, then hold F0
+  // until each provider has the word it owns. Word 0 supplies the VA tags.
+  wire provider_change = provider_q != provider_sel;
+  wire split_retarget = provider_change && ((^provider_q) || (^provider_sel));
+  assign instruction_valid = !provider_change && !fetch_fatal_q[0] &&
+      fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
   for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
+    localparam int Word = bit_index / 32;
     if ((bit_index % 16) < 2) begin : gen_length
-      assign instruction[bit_index] = fetch_instr[provider_ctl_q][bit_index];
+      assign instruction[bit_index] = fetch_instr[provider_ctl_q[Word]][bit_index];
     end else if ((bit_index % 16) <= 6 || (bit_index % 16) >= 13) begin : gen_opcode
-      assign instruction[bit_index] = fetch_instr[provider_btb_q][bit_index];
+      assign instruction[bit_index] = fetch_instr[provider_btb_q[Word]][bit_index];
     end else begin : gen_payload
-      assign instruction[bit_index] = fetch_instr[provider_q][bit_index];
+      assign instruction[bit_index] = fetch_instr[provider_q[Word]][bit_index];
     end
   end
   assign instruction_high = fetch_instr[1];
-  assign instruction_window_high = provider_q;
+  assign instruction_window_high = provider_q[0];
   for (
       genvar bit_index = 0; bit_index < riscv_pkg::ImemFetchSidebandWidth; bit_index++
   ) begin : gen_sideband_select
+    localparam int Word = bit_index / riscv_pkg::ImemSidebandWidth;
     localparam int WordBit = bit_index % riscv_pkg::ImemSidebandWidth;
     if (WordBit == riscv_pkg::ImemSbAllowsSlot2AfterLo ||
         WordBit == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
         WordBit == riscv_pkg::ImemSbSlot2StartValidLo ||
         WordBit == riscv_pkg::ImemSbSlot2StartValidHi) begin : gen_drain
-      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q][bit_index];
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q[Word]][bit_index];
     end else if (WordBit == riscv_pkg::ImemSbIsCompressedLo ||
                  WordBit == riscv_pkg::ImemSbIsCompressedHi ||
                  WordBit == riscv_pkg::ImemSbIsIndirectLo ||
                  WordBit == riscv_pkg::ImemSbIsIndirectHi) begin : gen_validation
-      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q][bit_index];
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q[Word]][bit_index];
     end else begin : gen_payload
-      assign instruction_sideband[bit_index] = fetch_sideband[provider_q][bit_index];
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_q[Word]][bit_index];
     end
   end
   assign instruction_pc_metadata = {
@@ -643,18 +655,18 @@ module frost_hart #(
       fetch_pairability;
   assign {high_fetch_slot2_start_valid_lo_by_parity, bram_fetch_slot2_start_valid_lo_by_parity} =
       fetch_slot2_valid;
-  assign instruction_bank_sel_r = fetch_bank[provider_q];
-  assign instruction_pc_metadata_served_high = provider_q;
-  assign instruction_served_high = provider_q;
+  assign instruction_bank_sel_r = fetch_bank[provider_q[0]];
+  assign instruction_pc_metadata_served_high = provider_q[0];
+  assign instruction_served_high = provider_q[0];
   assign {instruction_served_word_high, instruction_served_word_low} = served_word;
   assign {instruction_served_last_word_high, instruction_served_last_word_low} = served_last;
   assign {instruction_served_prev_word_high, instruction_served_prev_word_low} = served_prev;
   assign {instruction_served_prev_word_valid_high, instruction_served_prev_word_valid_low} =
       served_prev_valid;
-  assign instruction_fault0 = served_fault0[provider_ctl_q];
-  assign instruction_fault1 = served_fault1[provider_ctl_q];
-  assign instruction_fault0_page = served_page0[provider_q];
-  assign instruction_fault1_page = served_page1[provider_q];
+  assign instruction_fault0 = served_fault0[provider_ctl_q[0]];
+  assign instruction_fault1 = served_fault1[provider_ctl_q[1]];
+  assign instruction_fault0_page = served_page0[provider_q[0]];
+  assign instruction_fault1_page = served_page1[provider_q[1]];
   wire normal_fetch_invalidate = fence_i_flush ||
       (CACHE_NORMAL_MEMORY ? debug_fetch_invalidate : fetch_cached_retarget);
   fetch_provider #(
@@ -663,6 +675,7 @@ module frost_hart #(
       .VICTIM_LINES(CACHE_NORMAL_MEMORY ? NORMAL_FETCH_LINES : 0),
       .DIRECT_LOOKUP(CACHE_NORMAL_MEMORY),
       .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
       .CACHED_PROVIDER(1'b0)
   ) uncached_fetch (
       .i_clk,
@@ -677,7 +690,7 @@ module frost_hart #(
       .i_fault1(fetch_fault1),
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(CACHE_NORMAL_MEMORY && fetch_line_after_ok),
-      .i_retarget(fetch_cached_retarget),
+      .i_retarget(fetch_cached_retarget || split_retarget),
       .i_xret_retarget(1'b0),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[1]),
@@ -719,6 +732,7 @@ module frost_hart #(
       .VICTIM_LINES(64),
       .DIRECT_LOOKUP(1'b1),
       .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
       .CACHED_PROVIDER(1'b1)
   ) cached_fetch (
       .i_clk,
@@ -733,7 +747,7 @@ module frost_hart #(
       .i_fault1(fetch_fault1),
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(fetch_line_after_ok),
-      .i_retarget(fetch_cached_retarget),
+      .i_retarget(fetch_cached_retarget || split_retarget),
       .i_xret_retarget(fetch_xret_retarget),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[2]),
@@ -1114,6 +1128,10 @@ module frost_hart #(
     if (check_reset_seen_q && i_rst)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
+    if (check_reset_seen_q && !i_rst && instruction_valid && (^provider_q)) begin
+      p_split_window_aligned :
+      assert (served_word[0] == served_word[1] && fetch_word1_ready[provider_q[1]]);
+    end
   end
 `endif
 endmodule

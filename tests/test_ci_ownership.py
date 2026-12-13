@@ -33,6 +33,12 @@ from test_run_cocotb import TEST_REGISTRY
 # Local configurations by reason. Enumerate the bases and widths explicitly so
 # neither a new variant nor an inherited include_in_pytest=False opts itself out.
 LOCAL = {
+    "Directed fetch probes with full internal signal visibility": [
+        "fetch_prefetch_physical_limit_carry",
+        "fetch_prefetch_physical_limit_carry_4g",
+        "hart_mixed_page_word1",
+        "presenter_mixed_page_word1",
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs

@@ -36,6 +36,11 @@
  * steering advances through ordinary progress; an unresolved ask follows the
  * live translation sample.
  *
+ * With PAIRED_PROVIDER, a fault-free page crossing may span two memory
+ * tiers. Each provider fills and presents only its own word in that case.
+ * The caller holds the PC until both parts are valid and joins their data,
+ * sideband and fault bits using the registered per-word provider selects.
+ *
  * Each slot has one fill engine. The window's two lines can fill concurrently;
  * a non-straddling window may prefetch the following line. A straddling
  * window can publish on word 0 alone when the request permits realignment.
@@ -84,7 +89,9 @@ module fetch_provider #(
     // The front end's realign boundary: a window at the last word of such a
     // line may publish word 0 alone unless i_need_word1 is set. Must match
     // fetch_pc_decoupled and if_stage.
-    parameter int unsigned FETCH_LINE_BYTES = 32
+    parameter int unsigned FETCH_LINE_BYTES = 32,
+    // The caller supplies a second provider for cross-tier fetch windows.
+    parameter bit PAIRED_PROVIDER = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -143,7 +150,7 @@ module fetch_provider #(
     output logic o_served_fault1,
     output logic o_served_fault1_page,
     // Registered with the payload and served identity. A set bit certifies
-    // resident word-1 bytes or a word-1 fault for this response. It is only
+    // resident word-1 bytes or a word-1 fault from this provider. It is only
     // consumed with o_instr_valid; a fault is never a usable instruction.
     output logic o_instr_word1_ready,
     output logic o_instr_valid,
@@ -207,6 +214,13 @@ module fetch_provider #(
   logic ask_fault0_q, ask_fault0_page_q, ask_fault1_q, ask_fault1_page_q;
   logic ask_after_ok_q;
   logic ask_need_word1_q;
+  logic load_split, ask_split_q, fetch_split;
+  wire load_cached0 = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(i_pa0));
+  wire owns_line0 = CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q));
+  assign load_split = PAIRED_PROVIDER && (load_cached0 != riscv_pkg::fetch_word1_cached(
+      load_cached0, i_pa1, i_pa_valid, i_fault0, i_fault1
+  ));
+  assign fetch_split = o_instr_valid ? load_split : ask_split_q;
   logic fetch_need_word1;
   assign fetch_need_word1 = o_instr_valid ? i_need_word1 : ask_need_word1_q;
   // PC movement after an unaccepted cycle is a redirect unless it follows
@@ -222,11 +236,7 @@ module fetch_provider #(
   // behind; it can never become publishable here. This includes a cached-page
   // boundary whose next page faults and is presented by the uncached provider.
   logic retarget_now, provider_handoff;
-  assign provider_handoff = i_pa_valid && (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(
-      riscv_pkg::XLEN'(i_pa0)
-  )) && (CACHED_PROVIDER != riscv_pkg::pma_cached_ok(
-      riscv_pkg::XLEN'(ask_pa0_q)
-  ));
+  assign provider_handoff = i_pa_valid && (CACHED_PROVIDER == load_cached0) && !owns_line0;
   assign retarget_now = (!accepted_prev_q && !i_fetch_replay_consume && (i_pc != pc_prev_q)) ||
       i_retarget || provider_handoff || (!o_instr_valid && ask_fault0_q && (i_pc != ask_q));
 
@@ -303,6 +313,7 @@ module fetch_provider #(
       ask_fault1_page_q <= 1'b0;
       ask_after_ok_q    <= 1'b1;
       ask_need_word1_q  <= 1'b0;
+      ask_split_q       <= 1'b0;
       cand_line_q[0]    <= '0;
       cand_line_q[1]    <= LineAddrBits'(1);
       ask_word1_pos_q   <= WordPosBits'(1);
@@ -318,6 +329,7 @@ module fetch_provider #(
       ask_fault1_page_q <= i_fault1_page;
       ask_after_ok_q    <= i_line_after_ok;
       ask_need_word1_q  <= i_need_word1;
+      ask_split_q       <= load_split;
       for (int p = 0; p < 2; p++) begin
         cand_line_q[p] <= load_cand_line[p];
       end
@@ -613,24 +625,28 @@ module fetch_provider #(
   // retain a predicted window when both words are already resident.
   // Prefetch still requests the next line for a straddling window.
   localparam int unsigned RealignOffsetBits = $clog2(FETCH_LINE_BYTES);
-  logic window_ready;
+  logic window_ready, same_tier_ready;
   logic window_fault0, window_fault1;
   logic window_short;
   assign window_short  = &fetch_pa0[RealignOffsetBits-1:2];
   assign window_fault0 = fetch_fault0 || error_present0;
   assign window_fault1 = fetch_fault1 || error_present1;
   if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned
-    assign window_ready = fetch_high && fetch_pa_valid &&
+    assign same_tier_ready = fetch_high && fetch_pa_valid &&
         (window_fault0 ||
          (clean_present0 &&
           (!fetch_need_word1 || fetch_fault1 || error_present1 || clean_present1)));
   end else begin : gen_ready_pair
-    assign window_ready = fetch_high && fetch_pa_valid &&
+    assign same_tier_ready = fetch_high && fetch_pa_valid &&
         (window_fault0 ||
          (clean_present0 &&
           ((window_short && !fetch_need_word1) ||
            fetch_fault1 || error_present1 || clean_present1)));
   end
+  // In a split window fetch_high identifies the word-0 owner. The other
+  // provider contributes word 1, including any bus error on that read.
+  assign window_ready = fetch_split ? fetch_pa_valid && (fetch_high ? present0 : present1) :
+      same_tier_ready;
 
 `ifndef SYNTHESIS
   // Line-aligned readiness relies on a non-short window's two words sharing
@@ -699,7 +715,8 @@ module fetch_provider #(
     served_last_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] + 1'b1;
     served_prev_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] - 1'b1;
     served_prev_word_valid_q <= |fetch_addr[riscv_pkg::XLEN-1:2];
-    o_instr_word1_ready <= fetch_pa_valid && (fetch_fault1 || error_present1 || clean_present1);
+    o_instr_word1_ready <= fetch_pa_valid && !(fetch_split && fetch_high) &&
+        (fetch_fault1 || error_present1 || clean_present1);
     served_fault0_q <= window_fault0;
     served_fault0_page_q <= fetch_fault0_page;
     served_fault1_q <= window_fault1;
@@ -765,11 +782,12 @@ module fetch_provider #(
       cand_is_line0[p] = (fill_line0[0] == 1'(p));
       cand_line[p] = cand_line_q[p];
       if (cand_is_line0[p]) begin
-        cand_fetchable[p] = !ask_fault0_q;
+        cand_fetchable[p] = owns_line0 && !ask_fault0_q;
+      end else if (fill_straddle) begin
+        cand_fetchable[p] = (owns_line0 ^ ask_split_q) && !ask_fault0_q && !ask_fault1_q;
       end else begin
-        cand_fetchable[p] = !ask_fault0_q && (fill_straddle ? !ask_fault1_q :
-            (ask_after_ok_q && riscv_pkg::pma_fetch_ok(
-            riscv_pkg::XLEN'({cand_line_q[p], {OffsetBits{1'b0}}}))));
+        cand_fetchable[p] = owns_line0 && !ask_fault0_q && ask_after_ok_q &&
+            riscv_pkg::pma_fetch_ok(riscv_pkg::XLEN'({cand_line_q[p], {OffsetBits{1'b0}}}));
       end
       // Include validity in the tag comparison, for timing.
       cand_present[p] = DIRECT_LOOKUP ?
@@ -898,7 +916,8 @@ module fetch_provider #(
     is_xret = instruction == 32'h30200073 || instruction == 32'h10200073 ||
         instruction == 32'h7b200073;
   endfunction
-  assign published_xret = o_instr_valid &&
+  // A partial window cannot classify a spanning instruction by itself.
+  assign published_xret = o_instr_valid && !ask_split_q &&
       (is_xret(ddr_instr_q[31:0]) ||
        (o_instr_word1_ready && (is_xret(ddr_instr_q[47:16]) || is_xret(ddr_instr_q[63:32]))));
   // A locally published xRET may redirect behind an unrelated fill. Remember
@@ -931,14 +950,12 @@ module fetch_provider #(
     end
     borrow_demand = CACHED_PROVIDER && DIRECT_LOOKUP && xret_refill_priority_q &&
         ask_pa_valid_q && !i_retarget && !i_invalidate &&
-        (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
         cand_fetchable[fill_line0[0]] && !cand_present[fill_line0[0]] &&
         !direct_cand_inflight[fill_line0[0]] && fill_busy_q[fill_line0[0]] &&
         !fill_busy_q[~fill_line0[0]];
 
     for (int p = 0; p < 2; p++) begin
       want_cand[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
-          (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !cand_present[p] && !fill_busy_q[p];
       want_fill[p] = want_cand[p] && !vs_hit[p] &&
           (!DIRECT_LOOKUP || !direct_cand_inflight[p]) &&
@@ -949,7 +966,6 @@ module fetch_provider #(
         fill_alloc_line[p] = fill_line0;
       end
       copy_reg_ok[p] = ask_pa_valid_q && !i_retarget && !i_invalidate &&
-          (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(ask_pa0_q))) &&
           cand_fetchable[p] && !fill_busy_q[p] && !ev_pending_q[p];
       copy_base[p] = copy_reg_ok[p] && vs_hit[p] && !cand_present[p];
     end
@@ -1262,12 +1278,14 @@ module fetch_provider #(
   end
 
   // Count cycles in which a confirmed L1I miss blocks a live cached fetch.
-  // Exclude backend stalls, low-BRAM progress, and discarded pre-fence fills.
+  // Either word may need L1I. Exclude backend stalls, BRAM-only windows
+  // and discarded pre-fence fills.
   always_ff @(posedge i_clk) begin
     if (i_rst || i_invalidate) begin
       perf_miss_stall_q <= 1'b0;
     end else begin
-      perf_miss_stall_q <= i_pa_valid && riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(i_pa0)) &&
+      perf_miss_stall_q <= i_pa_valid &&
+          (load_cached0 || load_split) &&
           i_l1i_miss_outstanding && !window_ready_q && !i_pipeline_stall && !pipeline_stall_q &&
           !(|fill_discard_q);
     end
