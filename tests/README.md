@@ -40,7 +40,10 @@ peer checks for withdrawn, changed and duplicate responses between accesses
 as well as during them.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
-backpressure, and subsystem reset during reads and writes. Both `soc_axil`
+backpressure, subsystem reset during reads and writes, and instruction-mirror
+coherence when a Debug-Mode store's write address is accepted during an
+instruction read and its write data arrives after a core reset clears Debug
+Mode (with no-reset and `soc_axil_async_7000` asynchronous-clock controls). Both `soc_axil`
 and `soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
@@ -624,9 +627,12 @@ executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror through programming-port backpressure and checks fence
 completion ordering. It also phases sibling partial stores to both halves of one
 BRAM code dword around `MirrorRead` in both orders across empty and queued slice
-writer FIFOs, marking colliding dual-clock RAM reads arbitrary. `debug_fence_async`
-runs the suite with an asynchronous CPU clock (`FROST_CPU_PERIOD_PS=7000`) to
-verify mirror response serialization before `FENCE.I` and sibling store ordering.
+writer FIFOs, marking colliding dual-clock RAM reads arbitrary, and tests a
+program-buffer word store whose write address is accepted while an instruction
+fetch holds the local port and whose write data arrives after `dmcontrol.ndmreset`
+clears Debug Mode (with a no-reset control). `debug_fence_async` runs the suite
+with an asynchronous CPU clock (`FROST_CPU_PERIOD_PS=7000`) to verify mirror
+response serialization before `FENCE.I` and sibling store ordering.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
@@ -3452,8 +3458,9 @@ DMA, NIC and coherence shard. `axi_cdc`, `cdc_mailbox` and `cdc_reset_pair`
 unit benches cover channel conservation, coherent snapshots, backpressure,
 reset cancellation and reset release with a stopped clock. The explicit
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
-targets check register mapping, subsystem reset and fabric reset across the
-CPU boundary at those CPU periods in ps, with a SoC period of 3000 ps. The
+targets check register mapping, subsystem reset, fabric reset, and
+AWUSER-tagged Debug-Mode store mirroring across core reset at those CPU
+periods in ps, with a SoC period of 3000 ps. The
 7000 ps configuration runs in the unit-test CI job.
 `soc_async_reset` checks retained writes and interrupted debug mirrors.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC

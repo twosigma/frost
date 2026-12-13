@@ -34,7 +34,16 @@ from encoders.instruction_encode import (
     enc_s,
 )
 from cocotb_tests.debug.jtag_dtm import (
+    DM_COMMAND,
+    DM_DMCONTROL,
+    DMCONTROL_ACKHAVERESET,
+    DMCONTROL_DMACTIVE,
+    DMCONTROL_HALTREQ,
+    DMCONTROL_NDMRESET,
+    DMI_OP_WRITE,
+    INSN_EBREAK,
     INSN_FENCE_I,
+    IR_DMI,
     DebugModule,
     Dtm,
     JtagDriver,
@@ -703,3 +712,404 @@ async def test_debug_mirror_sibling_store_phases_async(dut: Any) -> None:
             f"Store 2 bypassed MirrorRead in async mode: {t}"
         )
         assert t.result_x5 == 40, f"bad instruction result x5={t.result_x5} in {t}"
+
+
+class _NdmresetMonitor:
+    """Observe local AXI transactions, core resets, and slice-writer pushes."""
+
+    def __init__(self, dut: Any, target_addr: int, fetch_line_addr: int) -> None:
+        self.dut = dut
+        self.soc = dut.cpu_and_memory_subsystem.soc
+        self.target_addr = target_addr
+        self.target_word_addr = target_addr >> 2
+        self.fetch_line_addr = fetch_line_addr
+        self.cycle = 0
+        self.cmd_start_cycle: int | None = None
+        self.fetch_ar_cycles: list[tuple[int, int]] = []
+        self.local_busy_windows: list[tuple[int, int, int]] = []
+        self._busy_start: int | None = None
+        self._busy_is_insn = 0
+        self._idle_run = 0
+        self.work_fetch_cycle: int | None = None
+        self.aw_accept_cycle: int | None = None
+        self.aw_saw_debug_mode = False
+        self.aw_saw_local_busy = False
+        self.aw_saw_fetch_holding = False
+        self.aw_saw_wready_zero = False
+        self.aw_saw_user = 0
+        self.rst_core_cycle: int | None = None
+        self.dbg_drop_cycle: int | None = None
+        self.w_fire_cycle: int | None = None
+        self.w_debug_mode: int | None = None
+        self.w_local_debug_q: int | None = None
+        self.b_fire_cycle: int | None = None
+        self.bresp: int | None = None
+        self.saw_debug_soc_rst = False
+        self.saw_soc_axi_rst = False
+        self.mirror_pushes = 0
+        self.dbg_bram_store_hits = 0
+        self._running = False
+        self._task: Any = None
+
+    def start(self) -> None:
+        self._running = True
+        self._task = cocotb.start_soon(self._run())
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._task is not None:
+            await self._task
+            self._task = None
+            await RisingEdge(self.dut.i_clk)
+
+    async def _run(self) -> None:
+        soc = self.soc
+        slave = soc.bus_slave
+        writer = soc.u_slice_writer
+        dm_rtl = soc.u_debug_module
+        while self._running:
+            await RisingEdge(self.dut.i_clk)
+            await ReadOnly()
+            cyc = self.cycle
+            self.cycle += 1
+
+            if self.cmd_start_cycle is None and int(dm_rtl.cmd_busy.value) == 1:
+                self.cmd_start_cycle = cyc
+
+            if int(soc.axi_arvalid.value) == 1 and int(soc.axi_arready.value) == 1:
+                self.fetch_ar_cycles.append((cyc, int(soc.axi_araddr.value)))
+
+            busy_now = int(slave.local_busy_q.value) == 1
+            if busy_now:
+                if (
+                    self.cmd_start_cycle is not None
+                    and self.work_fetch_cycle is None
+                    and bool(self.local_busy_windows)
+                    and self._idle_run >= 40
+                ):
+                    self.work_fetch_cycle = cyc
+                self._idle_run = 0
+                if self._busy_start is None:
+                    self._busy_start = cyc
+                    self._busy_is_insn = int(soc.local_read_instruction_q.value)
+            else:
+                if self.cmd_start_cycle is not None:
+                    self._idle_run += 1
+                if self._busy_start is not None:
+                    self.local_busy_windows.append(
+                        (self._busy_start, cyc - 1, self._busy_is_insn)
+                    )
+                    self._busy_start = None
+
+            if (
+                self.aw_accept_cycle is None
+                and int(slave.i_axi_awvalid.value) == 1
+                and int(slave.o_axi_awready.value) == 1
+                and int(slave.i_axi_awaddr.value) == self.target_addr
+            ):
+                self.aw_accept_cycle = cyc
+                self.aw_saw_debug_mode = int(soc.dbg_debug_mode.value) == 1
+                self.aw_saw_local_busy = int(slave.local_busy_q.value) == 1
+                self.aw_saw_fetch_holding = int(soc.local_read_instruction_q.value) == 1
+                self.aw_saw_wready_zero = int(slave.o_axi_wready.value) == 0
+                self.aw_saw_user = int(slave.i_axi_awuser.value) & 1
+
+            if self.cmd_start_cycle is not None:
+                if int(soc.debug_soc_rst.value) == 1:
+                    self.saw_debug_soc_rst = True
+                if int(soc.soc_axi_rst.value) == 1:
+                    self.saw_soc_axi_rst = True
+                if self.rst_core_cycle is None and int(soc.rst_core.value) == 1:
+                    self.rst_core_cycle = cyc
+                if (
+                    self.rst_core_cycle is not None
+                    and self.dbg_drop_cycle is None
+                    and int(soc.dbg_debug_mode.value) == 0
+                ):
+                    self.dbg_drop_cycle = cyc
+
+            if self.aw_accept_cycle is not None:
+                if (
+                    self.w_fire_cycle is None
+                    and cyc >= self.aw_accept_cycle
+                    and int(slave.i_axi_wvalid.value) == 1
+                    and int(slave.o_axi_wready.value) == 1
+                ):
+                    self.w_fire_cycle = cyc
+                    self.w_debug_mode = int(soc.dbg_debug_mode.value)
+                    self.w_local_debug_q = int(soc.local_debug_q.value)
+
+                if (
+                    self.w_fire_cycle is not None
+                    and self.b_fire_cycle is None
+                    and cyc >= self.w_fire_cycle
+                    and int(slave.o_axi_bvalid.value) == 1
+                ):
+                    self.b_fire_cycle = cyc
+                    self.bresp = int(soc.o_axi_bresp.value)
+
+            if (
+                int(writer.i_req_valid.value) == 1
+                and int(writer.o_req_ready.value) == 1
+                and int(writer.i_req_word_addr.value) == self.target_word_addr
+                and int(writer.i_req_mirror.value) == 1
+            ):
+                self.mirror_pushes += 1
+
+            if (
+                int(soc.dbg_bram_store.value) == 1
+                and int(soc.dbg_bram_store_addr.value) == self.target_addr
+            ):
+                self.dbg_bram_store_hits += 1
+
+
+async def _preshift_dmcontrol_exit1_dr(dtm: Dtm, data: int) -> None:
+    """Shift a DMI write to DM_DMCONTROL and hold the TAP in Exit1-DR."""
+    await dtm.select_ir(IR_DMI)
+    jtag = dtm.jtag
+    width = dtm.abits + 34
+    value = (
+        ((DM_DMCONTROL & ((1 << dtm.abits) - 1)) << 34)
+        | ((data & 0xFFFFFFFF) << 2)
+        | DMI_OP_WRITE
+    )
+    await jtag.clock(1, 0)  # Select-DR
+    await jtag.clock(0, 0)  # Capture-DR
+    await jtag.clock(0, 0)  # Shift-DR
+    for bit_idx in range(width):
+        last = bit_idx == width - 1
+        await jtag.clock(1 if last else 0, (value >> bit_idx) & 1)
+
+
+async def _setup_progbuf_sw_stub(
+    dm: DebugModule,
+    loop_line: int,
+    work_line: int,
+    cold_line: int,
+) -> None:
+    """Install a countdown loop jumping to a work line followed sequentially by cold_line."""
+    loop_words = [
+        addi(7, 7, -1),
+        enc_b(0, 7, Funct3.BNE, -4),
+        enc_i_jalr(0, 19, 0),  # jalr x0, s3, 0 -> work_line
+    ]
+    work_words = [
+        enc_r(0x00, 7, 8, Funct3.ADD_SUB, 8),
+        store(9, 8, 4, 0),
+        addi(0, 0, 0),
+        addi(0, 0, 0),
+        addi(0, 0, 0),
+        addi(0, 0, 0),
+        addi(0, 0, 0),
+        addi(0, 0, 0),
+    ]
+    await _write_bram_words(dm, loop_line, loop_words)
+    await _write_bram_words(dm, work_line, work_words)
+    await _write_bram_words(dm, cold_line, [_INSN_RET, _INSN_RET])
+    await _write_bram_words(dm, cold_line + 0x20, [_INSN_RET, _INSN_RET])
+
+
+async def _run_progbuf_sw_case(
+    dut: Any,
+    *,
+    pulse_ndmreset: bool,
+    trigger_after_work: int = 15,
+    loop_line: int = 0x1E200,
+    work_line: int = 0x1E300,
+    cold_line: int = 0x1E320,
+    target_addr: int = 0x1E280,
+) -> None:
+    """Execute a program-buffer sw while fetch holds the local port."""
+    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+    start_cpu_clock(dut)
+    cocotb.start_soon(generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=1)
+    await jtag.reset()
+    dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
+    await dm.activate()
+    await dm.halt()
+
+    await _setup_progbuf_sw_stub(dm, loop_line, work_line, cold_line)
+    await _write_bram_words(dm, target_addr, [_INSN_OLD0, _INSN_RET])
+
+    await dm.write_gpr(dm.S0, target_addr)
+    await dm.write_gpr(dm.S1, _INSN_NEW0)
+    await dm.write_gpr(18, loop_line)
+    await dm.write_gpr(19, work_line)
+    await dm.write_gpr(7, 200)
+    await dm.write_progbuf([enc_i_jalr(0, 18, 1), INSN_EBREAK])
+
+    mon = _NdmresetMonitor(dut, target_addr, cold_line)
+    mon.start()
+    cmd_word = dm.access_register(0, write=False, transfer=False, postexec=True)
+    await dm.dtm.write(DM_COMMAND, cmd_word)
+
+    cmd_busy_at_ndmreset = False
+    if not pulse_ndmreset:
+        err = await dm.wait_command()
+        assert err == 0, f"control command failed with cmderr={err}"
+        await ClockCycles(dut.i_clk, 8)
+        await mon.stop()
+    else:
+        for _ in range(100):
+            if mon.cmd_start_cycle is not None:
+                break
+            await RisingEdge(dut.i_clk)
+        if mon.cmd_start_cycle is None:
+            await mon.stop()
+            raise RuntimeError("UNDECIDED: cmd_busy never asserted")
+
+        await _preshift_dmcontrol_exit1_dr(
+            dm.dtm, DMCONTROL_DMACTIVE | DMCONTROL_NDMRESET
+        )
+        for _ in range(1500):
+            if mon.work_fetch_cycle is not None:
+                break
+            await RisingEdge(dut.i_clk)
+        if mon.work_fetch_cycle is None:
+            await mon.stop()
+            raise RuntimeError("UNDECIDED: did not reach work fetch window")
+        target_trig_cycle = mon.work_fetch_cycle + trigger_after_work
+        if mon.cycle > target_trig_cycle:
+            await mon.stop()
+            raise RuntimeError(
+                f"UNDECIDED: Exit1-DR preshift finished too late: cyc={mon.cycle} target={target_trig_cycle}"
+            )
+        while mon.cycle < target_trig_cycle:
+            await RisingEdge(dut.i_clk)
+
+        cmd_busy_at_ndmreset = (
+            int(dut.cpu_and_memory_subsystem.soc.u_debug_module.cmd_busy.value) == 1
+        )
+        await jtag.clock(1, 0)  # Update-DR
+        await jtag.clock(0, 0)  # RTI
+        await ClockCycles(dut.i_clk, 32)
+        await mon.stop()
+
+        await dm.dtm.write(
+            DM_DMCONTROL,
+            DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ | DMCONTROL_ACKHAVERESET,
+        )
+        await dm.ack_havereset()
+        await dm.wait_command()
+        await dm.halt()
+        if await dm.cmderr():
+            await dm.clear_cmderr()
+
+    if not pulse_ndmreset:
+        await dm.fence_i()
+
+    data_val = await dm.read_mem(target_addr, 4)
+    await dm.write_gpr(dm.S0, target_addr)
+    await dm.write_gpr(5, 0)
+    await dm.exec_progbuf([enc_i_jalr(0, dm.S0, 1)])
+    insn_x5 = await dm.read_gpr(5)
+
+    cocotb.log.info(
+        "progbuf ndmreset=%s: cmd=%s work=%s trig=%s busy_wins=%s aw=%s rst=%s dbg_drop=%s w=%s b=%s "
+        "bresp=%s pushes=%s w_dbg=%s w_local_dbg=%s aw_user=%s data=0x%08x insn_x5=%s cmd_busy=%s",
+        pulse_ndmreset,
+        mon.cmd_start_cycle,
+        mon.work_fetch_cycle,
+        (
+            mon.work_fetch_cycle + trigger_after_work
+            if pulse_ndmreset and mon.work_fetch_cycle is not None
+            else None
+        ),
+        mon.local_busy_windows,
+        mon.aw_accept_cycle,
+        mon.rst_core_cycle,
+        mon.dbg_drop_cycle,
+        mon.w_fire_cycle,
+        mon.b_fire_cycle,
+        mon.bresp,
+        mon.mirror_pushes,
+        mon.w_debug_mode,
+        mon.w_local_debug_q,
+        mon.aw_saw_user,
+        data_val,
+        insn_x5,
+        cmd_busy_at_ndmreset,
+    )
+
+    if (
+        mon.aw_accept_cycle is None
+        or mon.w_fire_cycle is None
+        or mon.b_fire_cycle is None
+    ):
+        raise RuntimeError(
+            f"UNDECIDED: incomplete store handshake aw={mon.aw_accept_cycle} w={mon.w_fire_cycle} b={mon.b_fire_cycle}"
+        )
+    if not (
+        mon.aw_saw_debug_mode
+        and mon.aw_saw_local_busy
+        and mon.aw_saw_fetch_holding
+        and mon.aw_saw_wready_zero
+    ):
+        raise RuntimeError(
+            "UNDECIDED: store AW missed fetch-busy Debug-Mode window: "
+            f"dbg={mon.aw_saw_debug_mode} busy={mon.aw_saw_local_busy} "
+            f"fetch={mon.aw_saw_fetch_holding} wready0={mon.aw_saw_wready_zero}"
+        )
+    if pulse_ndmreset:
+        if not cmd_busy_at_ndmreset:
+            raise RuntimeError(
+                "UNDECIDED: dmcontrol.ndmreset was not issued while cmd_busy == 1"
+            )
+        if mon.rst_core_cycle is None or mon.dbg_drop_cycle is None:
+            raise RuntimeError("UNDECIDED: core reset did not clear Debug Mode")
+        if mon.saw_debug_soc_rst or mon.saw_soc_axi_rst:
+            raise RuntimeError(
+                "UNDECIDED: unexpected debug or AXI fabric reset during ndmreset"
+            )
+        if (
+            not (mon.aw_accept_cycle < mon.dbg_drop_cycle <= mon.w_fire_cycle)
+            or mon.w_debug_mode != 0
+        ):
+            raise RuntimeError(
+                f"UNDECIDED: W beat did not arrive after Debug Mode cleared: aw={mon.aw_accept_cycle} "
+                f"dbg_drop={mon.dbg_drop_cycle} w={mon.w_fire_cycle} w_dbg={mon.w_debug_mode}"
+            )
+    else:
+        assert mon.mirror_pushes == 1, (
+            f"expected 1 mirror push, got {mon.mirror_pushes}"
+        )
+        assert mon.w_debug_mode == 1
+
+    assert mon.bresp == 0, f"unexpected BRESP={mon.bresp}"
+    assert (data_val == _INSN_NEW0 and insn_x5 == 17) or (
+        data_val == _INSN_OLD0 and insn_x5 == 1
+    ), (
+        "program-buffer data and instruction copies diverged after ndmreset: "
+        f"pushes={mon.mirror_pushes} bresp={mon.bresp} data=0x{data_val:08x} insn_x5={insn_x5}"
+    )
+
+
+@cocotb.test(skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")))
+@takes_last_edge
+async def test_debug_progbuf_sw_no_reset(dut: Any) -> None:
+    """Control without ndmreset: Debug-Mode sw updates both data and instruction copies."""
+    await _run_progbuf_sw_case(
+        dut,
+        pulse_ndmreset=False,
+        loop_line=0x1E200,
+        work_line=0x1E300,
+        cold_line=0x1E320,
+        target_addr=0x1E280,
+    )
+
+
+@cocotb.test(expect_fail=True, skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")))
+@takes_last_edge
+async def test_debug_progbuf_sw_ndmreset_sync(dut: Any) -> None:
+    """Common-clock core reset between AW and W skips mirroring for a Debug-Mode sw."""
+    await _run_progbuf_sw_case(
+        dut,
+        pulse_ndmreset=True,
+        trigger_after_work=15,
+        loop_line=0x1E680,
+        work_line=0x1E780,
+        cold_line=0x1E7A0,
+        target_addr=0x1E800,
+    )
