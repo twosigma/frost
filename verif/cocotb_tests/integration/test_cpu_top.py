@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run actual instructions against only cpu_top's documented external ports."""
+"""Run real instructions on cpu_top, driving only its documented external ports."""
 
 from typing import Any
 
@@ -429,6 +429,157 @@ async def instruction_bus_error_is_instruction_access_fault(dut: Any) -> None:
     assert values[0x40000010] == 1
     assert values[0x40000018] == target
     assert 0x40000008 not in values
+
+
+class RetriedFetchError(AssertionError):
+    """A same-PC redirect discards the owned SLVERR and executes the retried EBREAK."""
+
+
+async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
+    """Score a coincident response or return the timing correction in clocks."""
+    # TrapBench derives from System in this module.
+    from cocotb_tests.integration.test_cpu_top_interrupts import DATA, MTVEC, TrapBench
+
+    b = TrapBench(dut)
+    p = dut.hart.uncached_fetch
+    front = b.cpu.if_stage_inst.pc_controller_inst
+    # Give each reset a cold forward branch. Direction history can survive
+    # reset and redirect fetch before the load supplying t1 returns.
+    b.boot = 0x2000 + 0x100 * trial
+    target = b.boot + 0x80
+    b.setup += [addi(0, 0, 0)] * ((target - b.boot - 16) // 4 - len(b.setup))
+    b.read_latency[DATA] = 40
+    b.read_latency[target] = delay
+    b.error_reads.add(target)
+    ebreak = 0x00100073
+    pc = await b.start(
+        [
+            load(6, 10, 0, 3),
+            0x00031663,  # bne t1,zero,+12
+            addi(5, 0, 1),
+            addi(5, 0, 2),
+            ebreak,
+            0x6F,
+        ]
+    )
+    # P uses slot 0 and AXI ID 34 for both 8-byte and 32-byte lines.
+    assert pc + 16 == target and target % 64 == 0
+    line_bytes = 32 if NORMAL_CACHE else 8
+    tag_mask = (1 << (len(p.fill_line_q) // 2)) - 1
+    reads: list[int] = []
+    branch = retarget = error = retry = 0
+    invalidated = False
+
+    def observe() -> None:
+        nonlocal branch, retarget, error, retry, invalidated
+        b.observe()
+        if (
+            dut.o_axi_arvalid.value
+            and dut.i_axi_arready.value
+            and int(dut.o_axi_araddr.value) == target
+        ):
+            assert int(dut.o_axi_arid.value) == 34 and int(dut.o_axi_arprot.value) & 4
+            assert 1 << int(dut.o_axi_arsize.value) == line_bytes
+            reads.append(b.cycle)
+        if dut.i_axi_rvalid.value and dut.o_axi_rready.value and dut.i_axi_rresp.value:
+            assert int(dut.i_axi_rresp.value) == 2 and int(dut.i_axi_rid.value) == 34
+            assert len(reads) == 1 and b.cycle - reads[0] == delay
+            b.error_reads.remove(target)
+            b.read_latency.pop(target)
+            dut._log.info("c%d AXI SLVERR id=34", b.cycle)
+        if front.i_branch_taken.value:
+            assert int(front.i_branch_target.value) == target and not branch
+            assert len(reads) == 1 and reads[0] < b.cycle
+            branch = b.cycle
+        if p.i_retarget.value and int(p.i_pc.value) == target:
+            assert branch and b.cycle == branch + 1, "missed branch recovery"
+            retarget = b.cycle
+        if not p.i_line_resp_valid.value:
+            return
+        slot = int(p.resp_slot.value)
+        if p.i_line_resp_error.value:
+            assert not error and not b.error_reads and slot == 0
+            error = b.cycle
+            if error == retarget:
+                assert int(p.ask_q.value) == target and p.ask_pa_valid_q.value
+                assert p.i_pa_valid.value and not (
+                    p.i_fault0.value or p.ask_fault0_q.value
+                )
+                assert int(p.ask_pa0_q.value) == int(p.i_pa0.value) == target
+                assert (
+                    not dut.hart.provider_q.value and not dut.hart.fence_i_flush.value
+                )
+                assert int(p.fill_busy_q.value) & 1 and int(p.fill_sent_q.value) & 1
+                assert not int(p.fill_discard_q.value) & 1
+                assert int(p.fill_line_q.value) & tag_mask == target // line_bytes
+                assert int(p.fill_error_owned.value) & 1
+                invalidated = bool(dut.hart.normal_fetch_invalidate.value)
+                dut._log.info(
+                    "c%d owned SLVERR slot=%d P=%#x invalidate=%d slot_valid=%d",
+                    error,
+                    slot,
+                    target,
+                    invalidated,
+                    int(p.slot_valid_q.value) & 1,
+                )
+        elif len(reads) == 2 and slot == 0 and not retry:
+            assert int(p.fill_line_q.value) & tag_mask == target // line_bytes
+            assert int(p.i_line_resp_rdata.value) & 0xFFFFFFFF == ebreak
+            retry = b.cycle
+            dut._log.info("c%d retry returned EBREAK at %#x", retry, target)
+
+    b.before_edge = observe
+    await b.wait_for(
+        lambda: bool(b.rob.head_valid.value) and int(b.rob.head_pc.value) == pc,
+        "load supplying the branch",
+    )
+    assert int(b.file.satp.value) == 0 and int(b.cpu.csr_priv.value) == 3
+    assert b.reg(10) == DATA and int(b.cpu.csr_mie.value) == 0
+    b.arm()
+    await b.wait_for(
+        lambda: bool((error and retarget) or b.saved), "redirect and SLVERR"
+    )
+    assert not b.saved and error and retarget, "trap before response alignment"
+    dut._log.info(
+        "delay=%d first AR=%d branch=%d retarget=%d provider error=%d",
+        delay,
+        reads[0],
+        branch,
+        retarget,
+        error,
+    )
+    if error != retarget:
+        return retarget - error
+    valid = int(p.slot_valid_q.value) & 1
+    dut._log.info("slot after valid=%d error=%d", valid, int(p.slot_error_q.value) & 1)
+    saved = await b.first_save(error + 2048 - b.trigger)
+    assert b.retired == [pc, pc + 4] and (b.reg(5), b.reg(6)) == (99, 41)
+    assert not b.effects
+    if (
+        not NORMAL_CACHE
+        and invalidated
+        and not valid
+        and retry
+        and saved == ("m", (3, target, target), MTVEC)
+    ):
+        raise RetriedFetchError("EBREAK executed after the failed fetch was repeated")
+    assert saved == ("m", (1, target, target), MTVEC)
+    return 0
+
+
+@cocotb.test(expect_error=() if NORMAL_CACHE else RetriedFetchError)
+async def instruction_bus_error_on_same_pc_retarget(dut: Any) -> None:
+    """Return one fetch SLVERR on the registered redirect to the same PC."""
+    # Measure the provider delay with a late reply, start one clock early,
+    # then adjust by one clock per fresh trial until both edges coincide.
+    delay = 128
+    for trial in range(16):
+        assert 1 <= delay <= 256, "redirect outside the response delay range"
+        delta = await fetch_retarget_trial(dut, delay, trial)
+        if not delta:
+            return
+        delay += delta - 1 if trial == 0 else (1 if delta > 0 else -1)
+    raise AssertionError("no owned fetch error on the retarget edge in 16 trials")
 
 
 @cocotb.test()

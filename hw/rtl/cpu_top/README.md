@@ -165,6 +165,15 @@ address in `xtval`, as Sstvala requires: the load, store or atomic's address
 failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
 
+The standalone default currently misses the same-address guarantee for a
+Normal fetch that returns SLVERR on the registered branch redirect. With
+`CACHE_NORMAL_MEMORY=0`, `frost_hart` invalidates the fetch slots and the
+provider reads the address again. The test
+`instruction_bus_error_on_same_pc_retarget` records execution of the retried
+EBREAK as an expected failure in `cpu_top_boundary`. With
+`CACHE_NORMAL_MEMORY=1`, `cpu_top_writethrough` observes the instruction
+access fault from the first response.
+
 Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
 
 Fetch delivery and frontend backpressure use local fatal-stop registers and
