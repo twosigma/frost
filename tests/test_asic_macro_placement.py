@@ -146,7 +146,21 @@ def test_placement_names_the_group_that_has_no_macros(
     assert len(inventory) < len(full)
     result, _ = _run_placement(inventory, tmp_path)
     assert result.returncode != 0
-    assert f"no {group} macros" in result.stdout + result.stderr
+    assert f"{group} macros, found 0" in result.stdout + result.stderr
+
+
+def test_placement_rejects_half_the_data_memory(
+    tmp_path: Path, platform_top_rams: dict[str, list[Any]]
+) -> None:
+    """The old 128 KiB inventory fits physically but misses the upper banks."""
+    inventory = [
+        entry
+        for entry in platform_top_rams["macros"]
+        if not re.search(r"data_memory\.u_sram\.gen_row\[[4-7]\]", entry[0])
+    ]
+    result, _ = _run_placement(inventory, tmp_path)
+    assert result.returncode != 0
+    assert "expected 8 data memory macros, found 4" in result.stderr
 
 
 def test_grid_sizing_names_an_empty_group() -> None:
@@ -167,7 +181,35 @@ def _wrapper_array(name: str, cell: dict[str, Any]) -> bool:
     return int(parameters["SIZE"], 2) * int(parameters["WIDTH"], 2) > 4096
 
 
-def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
+def _top_parameters(directory: Path, cpu_period: str) -> dict[str, str]:
+    """Ask Make for the effective parameters, including conditional additions."""
+    (directory / "sources.mk").touch()
+    config = ROOT / "asic/config.mk"
+    words = subprocess.check_output(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            str(config),
+            "-f",
+            "-",
+            f"DESIGN_CONFIG={config}",
+            f"WORK_HOME={directory}",
+            f"FROST_CPU_CLOCK_PERIOD={cpu_period}",
+            "parameters",
+        ],
+        input="parameters:\n\t@echo $(VERILOG_TOP_PARAMS)\n",
+        text=True,
+        timeout=30,
+    ).split()
+    params = dict(zip(words[0::2], words[1::2], strict=True))
+    assert params["MEM_SIZE_BYTES"] == "262144"
+    assert params["MAC_CLOCKS_SHARED"] == params["RAW_LOOPBACK"] == "0"
+    assert params.get("ASYNC_CPU_CLOCK", "0") == ("1" if cpu_period else "0")
+    return params
+
+
+def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[Any]]:
     """Elaborate platform_top as the ASIC flow's synthesis reads it.
 
     Return its SRAM macro instances, as (hierarchical name, macro), and the
@@ -191,10 +233,7 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
         str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
         str(ROOT / "asic/sram/frost_sram_2rw.sv"),
     ]
-    config = (ROOT / "asic/config.mk").read_text()
-    top_parameters = re.search(r"^export VERILOG_TOP_PARAMS = (.*)$", config, re.M)
-    assert top_parameters
-    words = top_parameters[1].split()
+    params = _top_parameters(directory, cpu_period)
     netlist = directory / "platform_top.json"
     # The one-row approximation must not collapse the eight word banks of
     # the cached fetch buffer and remove three of each L1I way's four tiles.
@@ -217,8 +256,7 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     # with its defaults, as the flow reads it.
     commands += [f"read_verilog -sv -defer {defines} {source}" for source in converted]
     commands += [
-        f"chparam -set {name} {value} platform_top"
-        for name, value in zip(words[0::2], words[1::2], strict=True)
+        f"chparam -set {name} {value} platform_top" for name, value in params.items()
     ]
     commands += [
         "hierarchy -check -top platform_top",
@@ -236,6 +274,21 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     )
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     modules = json.loads(netlist.read_text())["modules"]
+
+    # A single mocked fetch word can make 12 L1I macros disappear later.
+    # Check for 512 distinct rows before the ORFS memory-size cutoff.
+    for array, width in (
+        ("direct_data_q", 32),
+        ("direct_sb_q", 80),
+        ("packet_length", 14),
+    ):
+        (nets,) = [
+            module["netnames"]
+            for module in modules.values()
+            if f"{array}[0]" in module["netnames"]
+        ]
+        bits = {bit for row in range(512) for bit in nets[f"{array}[{row}]"]["bits"]}
+        assert len(bits) == 512 * width, array
 
     # Whether a module has a macro, or a wrapper's array, at or below it.
     below: dict[str, bool] = {}
@@ -277,17 +330,59 @@ def _elaborate_platform_top(directory: Path) -> dict[str, list[Any]]:
     }
 
 
-@pytest.fixture(scope="module")
-def platform_top_rams(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[Any]]:
-    """Elaborate platform_top once for the tests that follow."""
-    return _elaborate_platform_top(tmp_path_factory.mktemp("platform_top"))
+@pytest.fixture(scope="module", params=["", "2.5"], ids=["common", "separate"])
+def platform_top_rams(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[str, list[Any]]:
+    """Elaborate platform_top once per CPU clock configuration."""
+    return _elaborate_platform_top(
+        tmp_path_factory.mktemp("platform_top"), request.param
+    )
+
+
+def test_soc_rejects_short_data_memory() -> None:
+    """An instruction-sized data RAM must fail while deriving the SoC."""
+    yosys = shutil.which("yosys")
+    if yosys is None:
+        pytest.skip("yosys is missing")
+    rtl = ROOT / "hw/rtl"
+    script = (
+        f"read_verilog -sv -defer -DSYNTHESIS {rtl}/cpu_and_mem/cpu/riscv_pkg.sv "
+        f"{rtl}/soc_top/soc_top.sv; "
+        "hierarchy -top soc_top -chparam MEM_SIZE_BYTES 131072"
+    )
+    result = subprocess.run([yosys, "-p", script], capture_output=True, text=True)
+    assert result.returncode and "$fatal" in result.stderr, result.stderr
+
+
+def test_mac_rejects_loopback_with_independent_clocks(tmp_path: Path) -> None:
+    """The ASIC declares independent clocks. Switching on raw loopback must fail."""
+    from test_run_yosys import YosysRunner
+
+    yosys = shutil.which("yosys")
+    if yosys is None or shutil.which("sv2v") is None:
+        pytest.skip("yosys or sv2v is missing")
+    rtl = ROOT / "hw/rtl"
+    runner = YosysRunner(memory_images=False)
+    converted = runner.convert_nic_sources(
+        runner.parse_filelist(runner.filelist), tmp_path, orfs.SV2V_DEFINES, 300
+    )
+    script = (
+        f"read_verilog -sv -defer -DSYNTHESIS {converted[0]} "
+        f"{rtl}/cpu_and_mem/cpu/riscv_pkg.sv {rtl}/soc_top/soc_top.sv {rtl}/platform_top.sv; "
+        "hierarchy -top platform_top -chparam MAC_CLOCKS_SHARED 0 -chparam RAW_LOOPBACK 1"
+    )
+    result = subprocess.run([yosys, "-p", script], capture_output=True, text=True)
+    # sv2v lowers $fatal to $display and $finish. Yosys reports the latter.
+    assert result.returncode and "$finish" in result.stderr, result.stderr
+    assert "nic_mac_10g" in result.stdout.splitlines()[-1]
 
 
 def test_large_ram_wrapper_memories_are_sram_macros(
     platform_top_rams: dict[str, list[Any]],
 ) -> None:
     """No wrapper memory of more than 4,096 bits falls back to an unlisted array."""
-    exceptions = (ROOT / "asic/sram/array_exceptions.txt").read_text().splitlines()
+    exceptions = (ROOT / "asic/array_exceptions.txt").read_text().splitlines()
     assert sorted(exceptions) == sorted(
         f"{name} {rows} {width}" for name, rows, width in platform_top_rams["arrays"]
     )
@@ -327,6 +422,39 @@ def test_canonicalization_rejects_no_sram_macros(tmp_path: Path) -> None:
     assert not (tmp_path / orfs.SRAM_INVENTORY).exists()
 
 
+def test_array_exception_error_names_only_differences(tmp_path: Path) -> None:
+    """An unchanged array must not obscure a new one or a missing exception."""
+    hook = tmp_path / "canonicalize.tcl"
+    shutil.copyfile(ROOT / "asic/canonicalize.tcl", hook)
+    (tmp_path / "array_exceptions.txt").write_text(
+        "keep.gen_array.memory 512 62\nold.gen_array.memory 512 62\n"
+    )
+    script = tmp_path / "arrays.tcl"
+    script.write_text(
+        r"""proc tee {args} {
+    return {module \top
+  cell \sram_fixture \tile
+  cell \wrapper \keep
+  cell \wrapper \new
+module \wrapper
+  memory width 62 size 512 \gen_array.memory
+}
+}
+set ::env(DESIGN_NAME) top
+set ::env(RESULTS_DIR) .
+source canonicalize.tcl
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(script)], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode
+    assert "unexpected {new.gen_array.memory 512 62}" in result.stderr
+    assert "missing {old.gen_array.memory 512 62}" in result.stderr
+    assert "keep.gen_array.memory" not in result.stderr
+    assert not (tmp_path / orfs.SRAM_INVENTORY).exists()
+
+
 def test_elaborated_macros_match_the_readme_table(
     platform_top_rams: dict[str, list[Any]],
 ) -> None:
@@ -340,6 +468,7 @@ def test_elaborated_macros_match_the_readme_table(
     assert table
     assert dict(counted) == table
     assert set(counted) <= {macro.name for macro in openram.MACROS}
+    assert counted["sram_1w1r_256x36"] == 0
 
 
 def test_macro_placement_places_every_elaborated_macro(
@@ -353,6 +482,17 @@ def test_macro_placement_places_every_elaborated_macro(
     boxes = _placed_boxes(result, sizes)
     assert len(boxes) == len(macros)
     _assert_disjoint(boxes)
+    heights = {
+        macros[int(index)][0]: int(y)
+        for line in result.stdout.splitlines()
+        if line.startswith("LOCATION ")
+        for _, index, _, y in [line.split()]
+    }
+    data = [y for path, y in heights.items() if path.startswith("soc.data_memory.")]
+    assert [count for _, count in sorted(Counter(data).items())] == [2, 2, 4]
+    primary = {y for path, y in heights.items() if "l1d.array.gen_tag_block." in path}
+    copies = {y for path, y in heights.items() if "l1d.array.gen_hit_port." in path}
+    assert len(primary) == len(copies) == 1 and max(primary) < min(copies)
 
 
 def test_home_array_sram_macro_names_match_floorplan(tmp_path: Path) -> None:

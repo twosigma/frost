@@ -464,6 +464,17 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
         ("Dockerfile", "", True),
         ("tests/yosys_slang_equiv.py", "", True),
         ("tests/slang_frontend.py", "", True),
+        ("tests/test_run_yosys.py", "", True),
+        ("tests/ci_reuse.py", "", True),
+        ("tests/sby_config.py", "", True),
+        ("tests/slang/xilinx_primitives.sv", "", True),
+        ("scripts/frost.py", "", True),
+        ("docker_entrypoint.py", "", True),
+        (".dockerignore", "", True),
+        *[
+            (f".github/workflows/yosys-equivalence{suffix}.yml", "", True)
+            for suffix in ("", "-weekly", "-run", "-prove")
+        ],
         ("tests/test_yosys_equivalence.py", "", True),
         ("tests/yosys_equivalence_shards.py", "", True),
         ("tests/fixtures/ci_yosys_equivalence_shards.json", "", True),
@@ -486,7 +497,7 @@ def test_changed_sources_keeps_shared_file_and_no_rtl_rules(
         frontend_equiv.subprocess,
         "run",
         lambda args, **kwargs: frontend_equiv.subprocess.CompletedProcess(
-            args, 0, stdout=filename + "\n"
+            args, 0, stdout=filename + "\0"
         ),
     )
     expected = None if complete else {filename} if filename.endswith(".sv") else set()
@@ -505,9 +516,14 @@ def test_no_rtl_selection_skips_elaboration_and_stays_empty_when_replanned(
 
     monkeypatch.setattr(frontend_equiv, "YosysRunner", unexpected_runner)
     frontend_equiv.prepare(tmp_path, list(VIEWS), "base", [])
-    assert json.loads((tmp_path / "matrix.json").read_text()) == {"include": []}
+    frontend_equiv.verify_plan(tmp_path, "base")
     frontend_equiv.plan_existing(tmp_path)
-    assert json.loads((tmp_path / "matrix.json").read_text()) == {"include": []}
+    frontend_equiv.verify_plan(tmp_path, "base")
+    with pytest.raises(ValueError):
+        frontend_equiv.verify_plan(tmp_path, None)
+    (tmp_path / "matrix.json").write_text('{"include": []}')
+    with pytest.raises(ValueError):
+        frontend_equiv.verify_plan(tmp_path, "base")
 
 
 def test_replanning_preserves_only_the_saved_selection(tmp_path: Path) -> None:
@@ -648,9 +664,12 @@ def test_frontend_workflow_keeps_coverage_and_runner_budget() -> None:
     assert "needs.prepare.result == 'success'" in record["if"]
     assert "needs.cleanup.result == 'success'" in record["if"]
     assert (
-        "(needs.compare.result == 'success' || needs.compare.result == 'skipped')"
+        "needs.prepare.outputs.selected == 'true' && needs.compare.result == 'success'"
         in record["if"]
     )
+    assert "needs.prepare.outputs.reason == 'no-relevant-change'" in record["if"]
+    assert "needs.prepare.outputs.selected == 'false'" in record["if"]
+    assert "verify-plan" in preparation_script
     assert "github.event_name == 'workflow_run'" in record["if"]
     assert (
         "github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
@@ -2819,3 +2838,25 @@ def test_second_stage_rejects_mismatches_with_x_producing_cells(
     ]
     assert any(cell["type"] == f"${cell_kind}" for cell in gate_model["cells"].values())
     assert f"${cell_kind}" not in equivalence.UNDEFINED_OBSERVERS
+
+
+def test_frontend_artifacts_require_both_designs_and_all_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A matching selection file cannot substitute for a missing design."""
+    monkeypatch.setattr(frontend_equiv, "changed_sources", lambda base: None)
+    selections = {view: ["leaf"] for view in VIEWS}
+    for view in VIEWS:
+        work = tmp_path / view
+        for route in ("native", "slang"):
+            destination = work / route
+            destination.mkdir(parents=True)
+            for filename in ("boundaries.json", "design.il", "elaborate.log"):
+                (destination / filename).write_text("{}")
+        (work / "inventory.json").write_text('[{"id":"leaf"}]')
+    matrix = frontend_equiv.proof_matrix(selections, frontend_equiv.CASE_SECONDS)
+    (tmp_path / "matrix.json").write_text(json.dumps(matrix))
+    frontend_equiv.verify_plan(tmp_path, None)
+    (tmp_path / "vector/slang/design.il").unlink()
+    with pytest.raises(ValueError, match="Missing frontend input"):
+        frontend_equiv.verify_plan(tmp_path, None)

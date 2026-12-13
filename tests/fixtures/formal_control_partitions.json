@@ -2,7 +2,7 @@
   "source_commit": "e57c3c09855308c5160848b88993bdbb17213d97",
   "models": {
     "load_queue": {
-      "source_commit": "1c01e5b2345677edd1776059bff57a7726f0cb89",
+      "source_commit": "9cb77fb5f97c0cb041605adb4c22c3a737528d59",
       "original_task": "bmc_core_config",
       "original_config": {
         "[options]": [

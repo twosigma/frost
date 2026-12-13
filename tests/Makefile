@@ -738,8 +738,8 @@ endif
 
 export VERILOG_SOURCES
 
-# Add verification infrastructure to Python path so cocotb_tests modules are importable
-export PYTHONPATH := $(ROOT)/verif:$(ROOT)/tests:$(PYTHONPATH)
+# Make the testbench, its helpers and the shared software report parser importable.
+export PYTHONPATH := $(ROOT)/verif:$(ROOT)/tests:$(ROOT):$(PYTHONPATH)
 
 # Parallel compilation jobs: every core by default. Set NUMBER_OF_CPU_CORES in
 # the environment to share the host with other runs.

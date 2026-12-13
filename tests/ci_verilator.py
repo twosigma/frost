@@ -94,6 +94,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[csr_test] or [umode_test] or [pma_fault_test] or [vm_test] or "
                 "[itlb_test] or [satp_drain_test] or [ad_fault_test] or [smode_test] "
                 "or [csr_rmw_test] or [ptw_bus_fault_test] or [ptw_recovery_test] or "
+                "[ptw_fetch_bus_error_test] or [ptw_misaligned_bus_error_test] or "
                 "[sum_toggle_test] or [asid_test] or [svinval_test] or [svpbmt_test] "
                 "or [svpbmt_test_assert] or [svpbmt_test_2g] or [svpbmt_bus_error]"
             ),
@@ -276,7 +277,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[vec_state_test] or [vec_order_test_v256] or [vec_mem_test_v256] or "
-                "[vec_index_test_v256] or [vec_ff_test_v256] or "
+                "[vec_index_test_v256] or [vec_ff_test_v256] or [vec_ptw_bus_error_test_v256] or "
                 "[vec_segment_test_v256] or [vec_stride_test_v256] or "
                 "[vec_vstart_irq_test_v256] or [vec_debug_partial]"
             ),
@@ -296,6 +297,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": (
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
+                "or [vec_ptw_bus_error_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
                 "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
                 "[vec_csr_order_test_v256] or "
@@ -342,6 +344,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[probe_zero_twin] or "
                 "[cbo_mgmt_test] or [cbo_mgmt_test_assert] or [nic_cmo_loopback] or "
                 "[memerr_test] or [memerr_test_seeded] or [memerr_readback] or "
+                "[l2_prefetch_bus_error_test] or "
                 "[ecc_scrub_test] or [fatal_stop_irq] or [fatal_stop_irq_with_engine]"
             ),
         },
@@ -397,6 +400,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[nic_dma_stress] or [csr_test] or [umode_test] or [pma_fault_test] or "
                 "[vm_test] or [itlb_test] or [satp_drain_test] or [ad_fault_test] or "
                 "[smode_test] or [csr_rmw_test] or [ptw_bus_fault_test] or "
+                "[ptw_fetch_bus_error_test] or [ptw_misaligned_bus_error_test] or "
                 "[ptw_recovery_test] or [sum_toggle_test] or [asid_test] or "
                 "[svinval_test] or [svpbmt_test] or [svpbmt_test_assert] or "
                 "[svpbmt_test_2g] or [svpbmt_bus_error] or [imsic_csr_test] or "
@@ -456,6 +460,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[probe_zero_twin] or "
                 "[cbo_mgmt_test_assert] or [nic_cmo_loopback] or [misaligned_test] or "
                 "[memerr_test] or [memerr_test_seeded] or [memerr_readback] or "
+                "[l2_prefetch_bus_error_test] or "
                 "[ecc_scrub_test] or [fatal_stop_irq] or [fatal_stop_irq_with_engine] "
                 "or [sstvala_fault_test] or [ddr_reset_distribution] "
                 "or [ddr_reset_distribution_async] or [ddr_hpm_refill_test] or "

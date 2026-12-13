@@ -278,7 +278,7 @@ module ma_engine #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       fatal_error_q <= 1'b0;
-      o_fatal_addr <= '0;
+      o_fatal_addr  <= '0;
     end else if (store_write_failed) begin
       fatal_error_q <= 1'b1;
       // Either sector can answer first. Both translations are already saved.

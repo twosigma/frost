@@ -102,6 +102,22 @@
         "vector"
       ],
       "artifact_root": "tests/sim_build/feqfollow-ci"
+    },
+    "complete_hosted": {
+      "description": "Complete hosted pass covering 4,833 module variants in 128 proof shards. Durations use recorded wall time and sum the logged invocations in shared stages. Peak memory is the largest Yosys footer peak in the listed logs. Each named archive starts inside its view directory, which is included in the recorded paths.",
+      "workflow": ".github/workflows/yosys-equivalence.yml",
+      "run_id": 48935664500,
+      "workflow_head_sha": "564fa66c4fb050d775ef8ced665c6373cfb15104",
+      "checked_out_sha": "4ecfdbe2d23a870f23be01b4bc14b4260c91bc47",
+      "yosys": "0.70",
+      "views": [
+        "generic",
+        "pa37",
+        "xilinx",
+        "asic",
+        "vector"
+      ],
+      "artifact_root": "tests/sim_build/frontend-equivalence"
     }
   },
   "measurements": {
@@ -424,6 +440,120 @@
         "pa37/dtlb-8c646681f879c319/map_native.log"
       ],
       "yosys_peak_mb": 135.05
+    },
+    "hosted_nic_conversion": {
+      "seconds": 1.427,
+      "phase": "elaboration",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-designs-generic",
+      "artifact": "generic/conversion.json"
+    },
+    "hosted_sram_interfaces": {
+      "seconds": 0.03,
+      "phase": "elaboration",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-designs-asic",
+      "artifact": "asic/native/sram_interfaces.log",
+      "yosys_peak_mb": 331.34
+    },
+    "hosted_native_elaboration": {
+      "seconds": 140.25,
+      "phase": "elaboration",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-designs-xilinx",
+      "artifact": "xilinx/native/elaborate.log",
+      "yosys_peak_mb": 3329.39
+    },
+    "hosted_slang_elaboration": {
+      "seconds": 25.56,
+      "phase": "elaboration",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-designs-vector",
+      "artifact": "vector/slang/elaborate.log",
+      "yosys_peak_mb": 1274.90
+    },
+    "hosted_largest_extraction": {
+      "seconds": 18.42,
+      "phase": "lowering",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-pa37-89",
+      "artifact": "pa37/native/cut-axi_behavioral_memory-f7313e85e396cbf3.log",
+      "yosys_peak_mb": 981.11
+    },
+    "hosted_native_lowering": {
+      "seconds": 17.39,
+      "phase": "lowering",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-pa37-89",
+      "artifacts": [
+        "pa37/axi_behavioral_memory-f7313e85e396cbf3/collect_native.log",
+        "pa37/axi_behavioral_memory-f7313e85e396cbf3/map_native.log"
+      ],
+      "yosys_peak_mb": 2209.95
+    },
+    "hosted_slang_lowering": {
+      "seconds": 16.20,
+      "phase": "lowering",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-pa37-89",
+      "artifacts": [
+        "pa37/axi_behavioral_memory-f7313e85e396cbf3/collect_slang.log",
+        "pa37/axi_behavioral_memory-f7313e85e396cbf3/map_slang.log"
+      ],
+      "yosys_peak_mb": 2152.12
+    },
+    "hosted_memory_lowering": {
+      "seconds": 8.14,
+      "phase": "lowering",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-xilinx-56",
+      "artifact": "xilinx/nic_tx_segment-2dbae56145a51929/memory_slang.log",
+      "yosys_peak_mb": 1054.05
+    },
+    "hosted_equivalence": {
+      "seconds": 147.30,
+      "phase": "equivalence",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-vector-126",
+      "artifact": "vector/coherence_read_select-a82d4af299ca81db/prove.log",
+      "yosys_peak_mb": 103.71
+    },
+    "hosted_unproven_equivalence": {
+      "seconds": 179.76,
+      "phase": "equivalence",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-pa37-83",
+      "artifact": "pa37/sdp_ram_byte_en-ad58a6d575a97e09/prove.log"
+    },
+    "hosted_word_level_sat": {
+      "seconds": 559.91,
+      "phase": "proof",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-asic-117",
+      "artifact": "asic/coherence_home_completions-0f5c1ecde174c682/sat_fallback.log",
+      "yosys_peak_mb": 1458.70
+    },
+    "hosted_longest_second_stage": {
+      "seconds": 248.54,
+      "phase": "second_stage",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-vector-98",
+      "artifacts": [
+        "vector/sdp_ram_byte_en-e10270050c899894/sat_second.log",
+        "vector/sdp_ram_byte_en-e10270050c899894/sat_bitlevel.log"
+      ],
+      "yosys_peak_mb": 1461.48
+    },
+    "hosted_peak_memory": {
+      "seconds": 229.68,
+      "phase": "second_stage",
+      "source": "complete_hosted",
+      "artifact_name": "frontend-proof-generic-41",
+      "artifacts": [
+        "generic/coherence_home_completions-cd8d472126341588/sat_second.log",
+        "generic/coherence_home_completions-cd8d472126341588/sat_bitlevel.log"
+      ],
+      "yosys_peak_mb": 4073.81
     }
   },
   "regressions": {

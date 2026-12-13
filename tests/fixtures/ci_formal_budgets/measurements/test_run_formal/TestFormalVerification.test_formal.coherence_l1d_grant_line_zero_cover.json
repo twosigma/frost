@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_zero_cover]": {
     "seconds": 270,
-    "source": "local-grant-line-path-lemmas"
+    "source": "local-grant-line-path-lemmas",
+    "observations": [
+      {
+        "seconds": 182.66,
+        "source": "ci-48847619461"
+      }
+    ]
   }
 }

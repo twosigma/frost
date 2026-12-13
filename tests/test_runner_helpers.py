@@ -468,6 +468,7 @@ def test_cocotb_runner_removes_every_program_memory_symlink(
         None,
         "invalid XML",
         "<testsuites/>",
+        "<testsuites><testsuite><testcase><skipped/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase><failure/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase><error/></testcase></testsuite></testsuites>",
     ),
@@ -1101,7 +1102,7 @@ def test_real_programs_with_the_same_build_are_collected_together() -> None:
 
 
 def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> None:
-    """rerun_after_reset=False runs an application once; the default keeps two."""
+    """Both the rerun flag and an explicit run count can select one run."""
     monkeypatch.delenv("COCOTB_NUM_RUNS", raising=False)
     config = test_run_cocotb.CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1117,6 +1118,17 @@ def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "COCOTB_NUM_RUNS" not in dict(twice.extra_env)
     assert dict(once.extra_env)["COCOTB_NUM_RUNS"] == "1"
     assert "COCOTB_NUM_RUNS" not in os.environ
+
+    # DDR forces one run regardless of the entry's override.
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    monkeypatch.setenv("COCOTB_NUM_RUNS", "3")
+    explicit = test_run_cocotb.CocotbRunner.from_config(
+        replace(config, extra_env=(("COCOTB_NUM_RUNS", "1"),))
+    )
+    try:
+        assert explicit.setup_environment()["COCOTB_NUM_RUNS"] == "1"
+    finally:
+        explicit.restore_environment()
 
 
 def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
@@ -1244,7 +1256,15 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["test-riscv-benchmarks"]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
-    for entry in job["strategy"]["matrix"]["include"]:
+    entries = job["strategy"]["matrix"]["include"]
+    assert sorted(
+        (entry["mem_config"], name)
+        for entry in entries
+        for name in entry["benchmarks"].split()
+    ) == sorted(
+        (tier, name) for tier in ("bram", "ddr") for name in test_riscv_tests.BENCHMARKS
+    )
+    for entry in entries:
         names = entry["benchmarks"].split()
         longest = max(
             test_riscv_tests.BENCHMARK_TIMEOUT_SECONDS.get(
@@ -1256,3 +1276,26 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
         assert entry["timeout_minutes"] * 60 >= longest + 300, entry
         if len(names) > 1:
             assert "mm" not in names
+
+
+def test_failed_clean_cannot_reuse_stale_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A successful preceding build is no reason to proceed after a failed clean."""
+    monkeypatch.setattr(test_riscv_tests, "RISCV_TESTS_APP_DIR", tmp_path)
+    (tmp_path / "sw.elf").write_bytes(b"previous benchmark")
+    (tmp_path / "Makefile").write_text("clean:\n\tfalse\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        test_riscv_tests.compile_benchmark("multiply")
+
+
+def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
+    """A mixed bench can pass only with evidence of the applicable case."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="active"/><testcase name="inactive">'
+        "<skipped/></testcase></testsuite>"
+    )
+    test_run_cocotb.check_simulation_report(path, ("active",))
+    with pytest.raises(RuntimeError):
+        test_run_cocotb.check_simulation_report(path, ("inactive",))

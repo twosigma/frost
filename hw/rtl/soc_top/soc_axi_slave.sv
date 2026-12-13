@@ -210,13 +210,12 @@ module soc_axi_slave #(
   wire fresh_local_ar = ar_valid && !ar_valid_q && !ar_ddr_ok;
   wire fresh_local_aw = i_axi_awvalid && o_axi_awready && !aw_ddr_ok;
   wire local_aw_valid = (aw_valid_q && !aw_ddr_q) || fresh_local_aw;
-  assign ar_in.id = ar_id;
+  assign ar_in.id   = ar_id;
   assign ar_in.addr = ar_addr;
   assign ar_in.size = ar_size;
   assign ar_in.prot = ar_prot;
-  assign ar_in.bad = ar_ddr || ar_len != 0 || ar_lock ||
-      (ar_size > 3 && !normal_instruction_line);
-  assign local_ar = ar_valid_q ? ar_head_q : ar_in;
+  assign ar_in.bad  = ar_ddr || ar_len != 0 || ar_lock || (ar_size > 3 && !normal_instruction_line);
+  assign local_ar   = ar_valid_q ? ar_head_q : ar_in;
   wire [ID_BITS-1:0] local_aw_id = aw_valid_q ? aw_id_q : i_axi_awid;
   wire [ADDR_WIDTH-1:0] local_aw_addr = aw_valid_q ? aw_addr_q : i_axi_awaddr;
   wire [2:0] local_aw_size = aw_valid_q ? aw_size_q : i_axi_awsize;

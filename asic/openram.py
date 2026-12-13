@@ -137,7 +137,7 @@ MACROS = (
     Macro("1w1r", 1024, 18, None),
     # NIC FIFOs, 16 receive tiles and one transmit tile
     Macro("1w1r", 512, 68, None),
-    # Legacy BTB shape exercised by sram_macros_btb_payload
+    # Wrapper coverage in sram_macros_btb_payload only. No current memory uses it.
     Macro("1w1r", 256, 36, None),
     # L1I data: 1 row of 4 in each way's bank
     Macro("1w1r", 128, 64, 8),
@@ -151,7 +151,7 @@ MACROS = (
     # The NIC's receive packet buffer: one macro per independently addressed
     # byte lane
     Macro("1w1r", 4096, 8, None),
-    # Data memory: 4 rows of 1, with the program-loading port and the core's
+    # Data memory: 8 rows of 1, with the program-loading port and the core's
     Macro("2rw", 4096, 64, 8),
 )
 

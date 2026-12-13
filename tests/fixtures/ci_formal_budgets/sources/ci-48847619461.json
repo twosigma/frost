@@ -1,6 +1,7 @@
 {
   "ci-48847619461": {
+    "measurement": "Pytest call duration in seconds.",
     "url": "https://github.com/twosigma/frost/actions/runs/48847619461",
-    "description": "Completed pytest calls in the 2026-12-11 hosted Load queue formal job at 4ecfdbe2d. The timed-out core-configuration BMC is excluded."
+    "description": "Completed pytest calls in the hosted Load queue, Coherence grant line and Store boundary 2c formal jobs at 4ecfdbe2d. Excludes the timed-out core-configuration BMC and two probe-launch mutations. In job 150207785342 the 64-byte snapshot proof took 2950 seconds in SBY and 2951.65 seconds including the runner."
   }
 }

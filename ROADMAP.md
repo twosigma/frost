@@ -191,7 +191,8 @@ checked in simulation only, not proved of the ROB and cpu_ooo.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
-`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+`bmc_four_value_0_w3`, `bmc_four_value_1`, `bmc_four_value_2_w0` through
+`bmc_four_value_2_w3`, and `bmc_four_value_3`,
 currently at depth 114 with the L1D hit path) to depth 120, and further
 shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
@@ -271,9 +272,10 @@ To be ready for an ASIC, the RTL still needs:
    FreePDK45 is not a manufacturable process, so a foundry flow is still needed.
 4. Clock domains. An independent CPU clock adds crossing latency to cache
    misses.
-   Open: align `asic/constraint.sdc`'s JTAG debug-transport bounds with the X3
-   constraints (`0.8` on toggle synchronizer inputs and `1.5` on held DMI
-   payloads across `jtag_tck` and `core_clk` in both clock modes).
+   The [ASIC flow](asic/README.md#timing-constraints) bounds JTAG toggles
+   and held DMI payloads at `0.8` of the faster clock period in both CPU
+   clock modes. Matching the X3's separate `1.5` allowance for held
+   payloads would require distinguishing them from the toggles.
 
 ## Single-core performance
 
