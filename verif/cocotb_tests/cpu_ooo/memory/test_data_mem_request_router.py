@@ -1148,3 +1148,41 @@ async def test_cached_read_enable_not_spurious(dut: Any) -> None:
         dut.i_lq_mem_read_en.value = 0
         dut.i_lq_mem_addr_valid.value = 0
         await _advance_cycle(dut)
+
+
+class ParkedLoadStarvedError(AssertionError):
+    """The SQ can take every data-port turn while a disjoint load is parked."""
+
+
+@cocotb.test(expect_error=ParkedLoadStarvedError)
+async def test_disjoint_writes_over_parked_read(dut: Any) -> None:
+    """Pulse the LQ launch once and complete a BRAM store every clock."""
+    await _setup_test(dut)
+    dut.i_lq_mem_read_en.value = 1
+    dut.i_lq_mem_read_addr.value = FAST_ADDR
+    dut.i_lq_mem_addr_valid.value = 1
+    dut.i_sq_mem_write_en.value = 1
+    dut.i_sq_mem_write_addr.value = FAST_ADDR + 64
+    dut.i_sq_mem_write_byte_en.value = 255
+    for cycle in range(2048):
+        dut.i_sq_mem_write_data.value = cycle
+        await _settle()
+        assert int(dut.o_data_mem_bram_byte_wr_en.value) == 255
+        assert int(dut.o_data_mem_addr.value) == FAST_ADDR + 64
+        assert not dut.o_data_mem_read_enable.value
+        await _advance_cycle(dut)
+        dut.i_lq_mem_read_en.value = 0
+        dut.i_lq_mem_addr_valid.value = 0
+        assert dut.o_sq_mem_write_done.value and dut.o_lq_mem_request_valid.value
+    dut.i_sq_mem_write_en.value = 0
+    dut.i_sq_mem_write_byte_en.value = 0
+    dut.i_data_mem_rd_data.value = 0xCAFE
+    await _settle()
+    assert (
+        dut.o_data_mem_read_enable.value and int(dut.o_data_mem_addr.value) == FAST_ADDR
+    )
+    await _advance_cycle(dut)
+    assert dut.o_lq_mem_read_valid.value and int(dut.o_lq_mem_read_data.value) == 0xCAFE
+    await _advance_cycle(dut)
+    assert not dut.o_lq_mem_request_valid.value and not dut.o_lq_mem_read_valid.value
+    raise ParkedLoadStarvedError("2048 writes completed before the load launched")

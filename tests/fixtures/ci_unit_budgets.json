@@ -150,6 +150,7 @@
     "coherent_stream_order_probe_launch": 19,
     "commit_actions": 15,
     "cpu_axi_master": 15,
+    "cpu_cdb_progress": 379,
     "cpu_debug_slice_cross_page": 45,
     "cpu_memory_fabric": 18,
     "cpu_memory_fabric_line": 19,
@@ -171,6 +172,7 @@
     "ddr_dma_reset_stopped": 569,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
+    "debug_slice_writer": 30,
     "decoded_bundle_queue": 17,
     "decoded_bundle_queue_depth2": 17,
     "decoded_bundle_queue_split_stall": 17,
@@ -252,6 +254,7 @@
     "l2_stream_prefetcher_if": 17,
     "l2tlb": 22,
     "line_port_arbiter": 20,
+    "line_port_arbiter_fixed": 30,
     "line_port_arbiter_reorder": 20,
     "line_port_axi_bridge": 14,
     "line_port_axi_bridge_128g": 15,
@@ -287,6 +290,7 @@
     "nic_pause_10g": 48,
     "nic_pause_gmii": 94,
     "nic_pause_rx_wire": 16,
+    "nic_pause_tx": 25,
     "nic_reset": 17,
     "nic_rx_engine": 17,
     "nic_rx_fifo_limit": 198,
@@ -454,9 +458,11 @@
     "vec_vmu_v512": 19,
     "vec_vrf": 23,
     "vec_vrf_3w": 23,
+    "vec_vrf_read_arbiter": 25,
     "vec_vtype_tracker": 17,
     "vec_xbar": 19,
     "vec_xbar_512": 17,
+    "walk_request_select": 25,
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
@@ -654,9 +660,9 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9377,
+    "Unit Tests A": 9475,
     "Unit Tests B": 9733,
-    "Unit Tests C": 9153,
+    "Unit Tests C": 9575,
     "Unit Tests D": 4710,
     "Unit Tests E": 8036
   },
@@ -693,7 +699,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (142 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (146 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1064,6 +1070,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "debug_slice_writer": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "decoded_bundle_queue": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1261,6 +1271,10 @@
       "source": "assumed"
     },
     "nic_pause_rx_wire": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_pause_tx": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -1540,11 +1554,19 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "vec_vrf_read_arbiter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "vec_vtype_tracker": {
       "bytes": 1500000000,
       "source": "assumed"
     },
     "vec_xbar": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "walk_request_select": {
       "bytes": 1500000000,
       "source": "assumed"
     },

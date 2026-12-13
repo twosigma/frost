@@ -2771,7 +2771,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Program-buffer BRAM and cached patches, delayed mirror and fence completion"
+            "Program-buffer BRAM and cached patches, isolated mirror slots and fence completion"
         ),
     ),
     "debug_progbuf_btb_test": CocotbRunConfig(
@@ -2880,7 +2880,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="imsic_msi_test",
         nic_mac_clocks=False,
-        description="IMSIC MSI stores, access sizes, byte orders, translated access and trap claims",
+        description=(
+            "IMSIC MSI stores, access sizes, byte orders, fixed priority under "
+            "repeated claims, translated access and trap claims"
+        ),
     ),
     "timer_replay_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -4054,7 +4057,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="reservation_station",
         description=(
             "Reservation-station dispatch, wakeup, and issue with INT features at "
-            "eight-entry capacity"
+            "eight-entry capacity and sustained low-entry reuse"
         ),
         verilator_extra_args=(
             # The shipped INT station is dual-issue; build the directed suite
@@ -4096,7 +4099,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cdb_arbiter": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.cdb_arbiter.test_cdb_arbiter",
         hdl_toplevel_module="cdb_arbiter",
-        description="CDB arbitration priority and result delivery",
+        description="CDB priority and result delivery under sustained two-lane contention",
     ),
     "fu_cdb_adapter": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_cdb_adapter.test_fu_cdb_adapter",
@@ -4115,7 +4118,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description=(
-            "Load-queue ordering, completion, atomics, recovery, zero-block fill exclusion "
+            "Load-queue ordering, fault progress during cached replies, atomics, recovery, zero-block fill exclusion "
             "and older-vector NC/IO alias holds"
         ),
     ),
@@ -4190,7 +4193,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
         description="Post-commit write buffer merging, overlapping and delayed drains, "
-        "SQ cursor priority, forwarding and per-byte order against a byte model",
+        "aged drain under load pressure, SQ cursor priority, forwarding and per-byte "
+        "order against a byte model",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -4389,6 +4393,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Vector GHASH element group (vghsh, vgmul) against the Zvkg algorithm, itself "
             "checked against the GCM specification's multiplication"
         ),
+    ),
+    "vec_vrf_read_arbiter": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_vrf_read_arbiter",
+        hdl_toplevel_module="vec_vrf_read_arbiter",
+        description="Port 4 priority, synchronous capture and sustained gather requests",
     ),
     "vec_vrf": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
@@ -4667,7 +4676,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "VMU sector ordering, byte masks, writeback under slot reuse, two-context programs and "
             "copies whose stores read partly written registers or v0 windows below the "
             "register file, against in-order "
             "execution at VLEN 128"
@@ -4678,7 +4687,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "VMU sector ordering, byte masks, writeback under slot reuse, two-context programs and "
             "copies whose stores read partly written registers or v0 windows below the "
             "register file, against in-order "
             "execution at VLEN 256"
@@ -4689,7 +4698,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, stalled slots, two-context programs and "
+            "VMU sector ordering, byte masks, writeback under slot reuse, two-context programs and "
             "copies whose stores read partly written registers or v0 windows below the "
             "register file, against in-order "
             "execution at VLEN 512"
@@ -4940,7 +4949,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cached_tier_adapter",
         description=(
             "Shared line requests for reads of one line, store and LR/AMO ordering, "
-            "and out-of-order responses against a line-port model"
+            "sparse line grants and out-of-order responses against a line-port model"
         ),
     ),
     "cached_tier_adapter_split": CocotbRunConfig(
@@ -4957,7 +4966,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.memory.test_data_mem_request_router",
         hdl_toplevel_module="data_mem_request_router",
         description=(
-            "Memory-request arbitration, device staging, store draining, and flush "
+            "Memory-request arbitration under store pressure, device staging, store draining, and flush "
             "handling"
         ),
     ),
@@ -5240,7 +5249,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cache_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_errors",
         hdl_toplevel_module="frost_cache",
-        description="Refill faults reach all readers without cache poisoning; dirty failures retain data",
+        description="Refill progress under hit traffic, read errors without poisoning and dirty data retention",
         verilator_extra_args=(
             "-GENABLE_RESPONSE_ERRORS=1",
             "-GCACHE_SIZE_BYTES=1024",
@@ -5432,7 +5441,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, merged-hit counts across read ID reuse, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description="Buffered stores, masked hits, merged-hit counts across read ID reuse, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, lookup under store pressure, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -5943,7 +5952,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Independent completions, parallel way reads, dispatch-cycle lookup "
             "offers, dirty recalls across hashed collisions, way pins, victim locks, "
             "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, and streaming placement"
+            "readers, and streaming placement under overlapping sector pins"
         ),
         verilator_extra_args=(
             "--assert",
@@ -6349,6 +6358,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Debug go ordering, cancellation and stale fetch response rejection",
         verilator_extra_args=("--assert",),
     ),
+    "debug_slice_writer": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_slice_writer",
+        hdl_toplevel_module="debug_slice_writer",
+        description="Mirror capture, loader collisions, isolated write slots and delayed completion",
+        verilator_extra_args=("--assert",),
+    ),
     "debug_module": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
@@ -6501,6 +6516,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("-GGMII_MODE=1", "-GRX_PREAMBLE_ER_TOLERANT=1"),
         description="NIC GMII diagnostic counters 21-35 read back, PHY poll bus and RESET",
     ),
+    "nic_pause_tx": CocotbRunConfig(
+        python_test_module="cocotb_tests.nic.test_nic_pause_tx",
+        hdl_toplevel_module="nic_pause_tx",
+        description="First data beat under renewed receive pauses and alternating control frames",
+    ),
     "nic_pause_rx_wire": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause_rx_wire",
         hdl_toplevel_module="nic_pause_rx_wire",
@@ -6595,6 +6615,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "NIC reset drains traffic and clears state across missing or restarted "
             "clocks"
         ),
+    ),
+    "line_port_arbiter_fixed": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_line_port_arbiter_fixed",
+        hdl_toplevel_module="line_port_arbiter_test_harness",
+        description="Sparse parent grants to a fixed-priority pair of line clients",
+        verilator_extra_args=("-GSTARVATION_LIMIT=0",),
     ),
     "line_port_arbiter": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_line_port_arbiter",
@@ -6795,6 +6821,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert",),
     ),
+    "walk_request_select": CocotbRunConfig(
+        python_test_module="cocotb_tests.mmu.test_walk_request_select",
+        hdl_toplevel_module="walk_request_select",
+        description="Held instruction walk against repeated data walks and an idle selection",
+        verilator_extra_args=("--assert",),
+    ),
     "ptw_walk_cache": CocotbRunConfig(
         python_test_module="cocotb_tests.mmu.test_ptw_walk_cache",
         hdl_toplevel_module="ptw",
@@ -6937,7 +6969,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_uncached_adapter",
         description=(
             "Uncached CPU reads and stores: exact narrow byte lanes, two-store queue, "
-            "strict debug reads, variable response latency, errors, and side-effect-free backpressure"
+            "strict debug reads, write turnover, variable response latency, errors, and side-effect-free backpressure"
         ),
     ),
     "line_port_axi_bridge": CocotbRunConfig(
@@ -7160,7 +7192,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for name, description, shape in (
             (
                 "imsic",
-                "IMSIC registers, MSIs in both byte orders, claims, races and "
+                "IMSIC registers, MSIs in both byte orders, claims under fixed priority, races and "
                 "delivery with two harts and 191 identities",
                 (("NUM_HARTS", 2), ("NUM_IDS", 191), ("APLIC_DELIVERY", 1)),
             ),
@@ -7559,7 +7591,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="Tomasulo integration with single-bus dispatch and dispatch done "
+        description="Tomasulo integration with contended SC and FP results, single-bus dispatch and dispatch done "
         "repair enabled",
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -7671,6 +7703,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Precise trap and interrupt entry, WFI resume, and MRET in cpu_tb"
         ),
+    ),
+    "cpu_cdb_progress": CocotbRunConfig(
+        python_test_module="cocotb_tests.cpu_ooo.test_cdb_progress",
+        hdl_toplevel_module="cpu_tb",
+        description="Head square root and last INT row under younger result and issue "
+        "traffic, with and without early recovery",
     ),
     # CLI-only cpu_tb suites wait on commit events through DUTInterface.
     "directed_atomics": CocotbRunConfig(
@@ -8370,6 +8408,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "coherence_stale_line",
         "coherence_stale_line_prefetch_l2",
         "coherence_stale_line_pressure",
+        "cpu_cdb_progress",
         "cpu_top_boundary",
         "cpu_top_custom_map",
         "cpu_top_early_jal_ras_flush",

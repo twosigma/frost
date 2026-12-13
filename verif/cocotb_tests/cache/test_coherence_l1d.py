@@ -1962,3 +1962,166 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
     await getm(b, missing_store, 0)
     await b.wait("o_pending_store", 0)
     assert await collect_modified(b, missing_store) == 0xCAFEBABE12345678
+
+
+async def _lookup_pressure(dut: Any, depth: int, phase: int | None) -> int:
+    """Count clocks from accepting ID 7 until its first controller lookup."""
+    b = Private(dut)
+    await b.reset()
+    hot = 0x8000_0000
+    cold = hot + 128
+    for i in range(4):
+        await store(b, hot + i * 32, 100 + i)
+        await getm(b, hot + i * 32, 0)
+        await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    credit = bool(b.get("o_store_ready"))
+    writes = hits = pops = masked = continuations = peak = 0
+    live: set[int] = set()
+    waited = -1
+    for cycle in range(2100):
+        pressure = cycle < 2052 and waited < 0
+        write = pressure and credit and b.get("store_count") < depth and cycle != 3
+        # Store hits take six clocks. Present an earlier slot one or two
+        # clocks before the sample that controls the next continuation.
+        hit = pressure and not write and cycle > 3 and cycle % 6 == phase
+        rid = 7 if cycle == 3 else hits % 7
+        addr = hot + 32 * (1 + writes % 3) if write else cold if cycle == 3 else hot
+        await b.set(
+            i_address=addr,
+            i_write_mask=255 if write else 0,
+            i_write_data=writes + 1,
+            i_read_valid=int(hit or cycle == 3),
+            i_read_id=rid,
+            i_read_ready=1,
+        )
+        if hit:
+            assert rid not in live
+            live.add(rid)
+            hits += 1
+        writes += int(write)
+        if b.get("o_read_valid"):
+            live.remove(b.get("o_read_id"))
+            assert b.get("o_read_data") == 100 and not b.get("o_read_error")
+        if cycle > 3 and waited < 0:
+            assert b.get("rd_valid_q") & 128 and b.get("rd_rr_q") == 0
+            pops += b.get("store_pop")
+            if b.get("store_pop") and b.get("store_continue"):
+                assert not b.get("read_waiting_q")
+                continuations += 1
+            if (
+                b.get("rd_pick") < 7
+                and b.get("read_path_active")
+                and not b.get("path_store_defer")
+            ):
+                assert not b.get("read_service_waiting")
+                masked += 1
+            peak = max(peak, b.get("waiting_store_selections_q"))
+            if b.get("phase_q") == 1 and b.get("operation_q") == 0:
+                assert b.get("selected_read_q") == 7
+                waited = cycle - 4
+        if b.get("o_d_valid"):
+            break
+        credit = bool(b.get("o_store_ready"))
+        await b.tick()
+    assert waited >= 0 and not live
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    assert demand[0] == 0 and demand[2] == cold
+    await b.set(i_read_valid=0, i_write_mask=0, i_d_ready=1)
+    await b.tick()
+    await b.set(
+        i_d_ready=0,
+        i_g_valid=1,
+        i_g=pack((3, 1), (9, demand[1]), (6, 0), (b.p, cold), (256, 0xC01D), (1, 0)),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    await b.wait("o_read_valid")
+    assert (
+        b.get("o_read_id") == 7
+        and b.get("o_read_data") == 0xC01D
+        and not b.get("o_read_error")
+    )
+    await b.set(i_c_ready=1)
+    await b.wait("o_c_valid")
+    await b.tick()
+    await b.set(i_u_valid=1, i_u=pack((9, demand[1]), (6, 0), (b.p, cold)))
+    await b.wait("o_u_ready")
+    await b.tick()
+    await b.set(i_u_valid=0)
+    await b.wait("o_pending_store", 0)
+    assert b.installed == b.acknowledged == writes + 4
+    dut._log.info(
+        "depth=%d phase=%s wait=%d pops=%d hits=%d masked=%d continuations=%d peak=%d",
+        depth,
+        phase,
+        waited,
+        pops,
+        hits,
+        masked,
+        continuations,
+        peak,
+    )
+    if waited >= 2048:
+        assert continuations >= 300 and masked >= 300 and peak <= 2
+    return waited
+
+
+class LookupStarvedError(AssertionError):
+    """Earlier hits mask read demand at every store continuation decision."""
+
+
+@cocotb.test(expect_error=LookupStarvedError)
+@cocotb.parametrize(phase=[4, 5])
+async def test_lookup_behind_hit_traffic(dut: Any, phase: int) -> None:
+    """Align either hit stage with the store arbiter's demand sample."""
+    waited = await _lookup_pressure(dut, 3, phase)
+    if waited >= 2048:
+        raise LookupStarvedError(f"Read 7 waited {waited} clocks for lookup")
+
+
+@cocotb.test()
+async def test_lookup_pressure_controls(dut: Any) -> None:
+    """Remove the fresh hits or keep all four stores resident."""
+    assert await _lookup_pressure(dut, 3, None) < 32
+    assert await _lookup_pressure(dut, 4, 5) < 32
+
+
+@cocotb.test()
+async def test_eight_ready_replies_under_hits(dut: Any) -> None:
+    """All eight IDs must leave within eight openings even with fresh hits."""
+    b = Private(dut)
+    await b.reset()
+    base = 0x8000_0000
+    await store(b, base, 123)
+    await getm(b, base, 0)
+    await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    # The held output owns one of the eight IDs. Reuse only after handshake.
+    for rid in range(8):
+        await b.set(i_read_valid=1, i_read_id=rid, i_address=base)
+        await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_read_valid")
+    held = b.get("o_read_id")
+    for _ in range(31):
+        assert b.get("o_read_valid") and b.get("o_read_id") == held
+        assert b.get("o_read_data") == 123 and not b.get("o_read_error")
+        await b.tick()
+    assert b.get("rd_ready_q") == 255 ^ (1 << held)
+    returned: list[int] = []
+    for opening in range(16):
+        await b.set(
+            i_read_ready=1,
+            i_read_valid=int(1 <= opening <= 8),
+            i_read_id=returned[-1] if returned else 0,
+        )
+        assert b.get("o_read_valid") and not b.get("o_read_error")
+        assert b.get("o_read_data") == 123
+        returned.append(b.get("o_read_id"))
+        await b.tick()
+    assert sorted(returned[:8]) == sorted(returned[8:]) == list(range(8))
+    assert not b.get("o_read_valid") and not b.get("rd_valid_q")

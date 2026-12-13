@@ -3005,3 +3005,107 @@ async def service_counter_clean_recall(dut: Any) -> None:
     assert any(valid > frozen for sent, valid, frozen in recall_levels)
     assert sums[1] > sums[2] >= sums[0] == 0
     assert sums[3:] == [1, 0, 0, 0]
+
+
+class StreamingMissStarvedError(AssertionError):
+    """Overlapping sector hits keep the only streaming victim pinned across retries."""
+
+
+@cocotb.test(
+    expect_error=()
+    if "-GLINE_BYTES=32" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+    else StreamingMissStarvedError,
+)
+async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
+    """Release and reuse each sector in turn, never delaying both clients together."""
+    b = Home(dut)
+    await b.reset()
+    assert b.line in (32, 64)
+    base = 0x80000000
+    target = base + b.conflict_stride
+    assert b.set_index(base) == b.set_index(target)
+
+    granted_at = [0, 0]
+    delays: list[int] = []
+    fills: list[int] = []
+    retries: list[int] = []
+
+    def observe() -> None:
+        if b.get("i_c_valid") and b.get("o_c_ready"):
+            _, _, addr, _, _ = unpack(b.get("i_c"), (9, 6, b.p, 2, 1))
+            if addr in (base, base + 32):
+                delays.append(b.cycle + 1 - granted_at[(addr - base) // 32])
+        if fills or b.get("array_query") != target:
+            return
+        if dut.array.selecting.value:
+            # The array samples exclusions one cycle before its reply.
+            assert b.get("streaming_exclude") == (1 << len(dut.streaming_exclude)) - 2
+            assert b.get("array_exclude") & 1 == b.get("completion_exclude") & 1
+        if b.get("array_response"):
+            if b.get("decision_fill"):
+                fills.append(b.cycle + 1)
+            else:
+                assert b.get("retry_valid") and not b.get("retry_park")
+                assert b.get("fill_free") and not b.get("array_available")
+                retries.append(b.get("decision_tid"))
+
+    b.before_edge.append(observe)
+
+    async def read(slot: int) -> tuple[int, ...]:
+        addr = base + slot * 32
+        await b.submit(7, addr, slot=slot)
+        g = await b.take_grant()
+        assert g[1] == b.demand(7, addr, slot=slot)[0]
+        assert g[3:] == (addr, b.expected(addr), 0)
+        granted_at[slot] = b.cycle
+        return g
+
+    await b.complete(await read(0))
+    pins = [await read(slot) for slot in range(b.line // 32)]
+    assert b.allocations == [(base, 0)]
+    # An ordinary DMA miss can still allocate another way in the same set.
+    control = target + b.conflict_stride
+    assert b.set_index(control) == b.set_index(base)
+    await b.submit(7, control, slot=3)
+    grant = await b.take_grant()
+    assert grant[3:] == (control, b.expected(control), 0)
+    assert b.allocations[-1][0] == control and b.allocations[-1][1] != 0
+    await b.complete(grant)
+
+    await b.submit(7, target, slot=2, non_alloc=1)
+    start = b.cycle
+    turns = 0
+    if len(pins) == 1:
+        # No sibling sector can hold a second pin across this one's release.
+        await b.tick(32)
+        assert retries and not fills
+    while len(pins) == 2 and b.cycle - start < 2048:
+        slot = turns % 2
+        await b.complete(pins[slot])
+        pins[slot] = await read(slot)
+        turns += 1
+        if fills:
+            return
+    pressure = b.cycle - start
+    if len(pins) == 2:
+        assert turns >= 32 and len(retries) >= 32
+    assert len(set(retries)) == 1 and not b.get("o_fatal")
+    for pin in pins:
+        await b.complete(pin)
+    waiting = await b.take_grant()
+    assert len(delays) == turns + len(pins) + 1 and max(delays) < 128
+    assert waiting[1] == b.demand(7, target, slot=2, non_alloc=1)[0]
+    assert waiting[2] == retries[0] and waiting[3:] == (target, b.expected(target), 0)
+    assert b.allocations[2:] == [(target, 0)] and len(fills) == 1
+    grant_wait = b.cycle - start
+    await b.complete(waiting)
+    if len(pins) == 1:
+        dut._log.info(
+            "Single sector allocated at %d, grant at %d", fills[0] - start, grant_wait
+        )
+        assert fills[0] - start < 64
+        return
+    raise StreamingMissStarvedError(
+        f"TID {waiting[2]} waited {fills[0] - start} clocks to allocate, {grant_wait} to G, "
+        f"{len(retries)} retries, {turns} renewals in {pressure} clocks, max G to C {max(delays)}"
+    )

@@ -666,9 +666,10 @@ instruction through the misaligned-access engine, and checks that the same
 load from the program buffer, in Debug Mode, reports an exception.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
-case stalls the mirror through programming-port backpressure and checks fence
-completion ordering. With asynchronous clocks, it checks the store response
-held before fence entry.
+case stalls the mirror, then gives it isolated openings between loader
+writes to a different row. It checks that both words drain before fence
+completion. With asynchronous clocks, it checks the store response held
+before fence entry.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
@@ -738,6 +739,29 @@ A seed sweep gives each run its own build directory and prints the failing
 seeds in commands for the image's `tests/` directory. From the repository
 root, use `./scripts/frost.py cocotb <target> --random-seed=<seed>` with the
 same options as the failing run.
+
+The arbitration tests hold a request through sustained competition and
+check delivery during contention or after release. Reproduce a case with
+`./scripts/frost.py cocotb <target>`. Some tests expect a case-specific
+exception ending in `StarvedError` after the wait and drain checks. In those
+tests a different error or an unexpected pass fails the run.
+
+The result and issue tests compare a stream that recycles tags at the unit
+inputs with a single window of 32 distinct ROB tags. Only the former can
+keep both lanes busy for thousands of clocks. See the [CDB
+arbiter](../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/README.md) and
+[reservation station](../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/README.md)
+for the limits that retirement and recovery impose on a running program.
+
+| Contention | Targets |
+| --- | --- |
+| Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `coherence_home` |
+| Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
+| Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
+| Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
+| PAUSE and data frames | `nic_pause_tx` |
+| Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
+| Fixed interrupt priority and mirror copies in isolated openings | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
@@ -4119,11 +4143,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 442 benches, with 229 in A, 194 in B, 14 in C, two in D
+The five jobs run 448 benches, with 234 in A, 194 in B, 15 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
-`directed_traps` and `vec_integer_exec_v256`. D and E split
+`cpu_cdb_progress`, `directed_traps` and `vec_integer_exec_v256`. D and E split
 the four VLEN 256 and 512 vector FP executor benches, and E also runs
 `perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
@@ -4144,7 +4168,10 @@ benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
-pending hosted measurements. The table shows earlier shard plans. The
+pending hosted measurements. The CPU result-arbitration bench uses the
+379-second allowance of the existing `directed_traps` CPU build. The five
+smaller arbitration benches allow 25–30 seconds each until hosted timings
+are available. The table shows earlier shard plans. The
 current plan is in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 
@@ -4164,7 +4191,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (142 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (146 ceilings of
 1.5 GB or 2.0 GB). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal
 visibility. A bench-specific estimate takes precedence over its toplevel
