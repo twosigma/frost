@@ -475,3 +475,36 @@ def check_formal_shard_budgets(
                 f"must be below {minutes * 48}s (80%)"
             )
     assert not errors, "Formal CI budget violations:\n" + "\n".join(errors)
+
+
+def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[str, str]:
+    """Bind each host shortcut to the independently budgeted formal node IDs."""
+    from _pytest.mark.expression import Expression
+
+    from ci_reuse import roster_digest
+
+    rosters: dict[str, str] = {}
+    assigned: list[str] = []
+    for row in shards:
+        selector = Expression.compile(row["pytest_filter"])
+        selected = [
+            node
+            for node in nodes
+            if selector.evaluate(
+                lambda word, /, **kw: not kw and word.casefold() in node.casefold()
+            )
+        ]
+        if not selected or row["shard"] in rosters:
+            raise ValueError(f"Empty or duplicate formal shard: {row['shard']}")
+        rosters[row["shard"]] = roster_digest(selected)
+        assigned.extend(selected)
+    if sorted(assigned) != sorted(nodes):
+        raise ValueError("Formal shards do not partition the budgeted nodes")
+    return rosters
+
+
+if __name__ == "__main__":
+    from ci_matrix import workflow_jobs
+
+    rows = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
+    print(json.dumps(shard_rosters(rows, list(load_formal_budgets()["measurements"]))))

@@ -342,6 +342,9 @@ def test_assertion_controls_require_original_post_reset_failures(
     assert calls == [None, "bridge", "nic_reset", "bridge"]
     results = json.loads((output / "results.json").read_text())
     assert all(row["passed"] is (outcome == "fires") for row in results["controls"])
+    if outcome == "timeout":
+        for row in results["controls"]:
+            assert "startup process exceeded 120s" in row["errors"][0]
     assert all(row["passed"] for row in results["withheld_controls"])
 
 
@@ -479,7 +482,7 @@ def test_job_budget_is_shared_across_models(
 
 
 def test_job_deadline_limits_controls_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Time spent on seeds reduces the control allowance and expiry fails the sweep."""
     binary = tmp_path / "Vtop"
@@ -513,6 +516,9 @@ def test_job_deadline_limits_controls_too(
         row["returncode"] == 124
         for row in result["controls"] + result["withheld_controls"]
     )
+    output = capsys.readouterr().out
+    assert "Withheld control returned 124" in output
+    assert "cumulative startup budget" in output
 
 
 @pytest.mark.parametrize(
@@ -579,18 +585,19 @@ def test_withheld_control_requires_a_real_completed_violation(
 
 
 @pytest.mark.parametrize(
-    ("workers", "expected_regular", "expected_toggle"),
+    ("workers", "expected_regular", "expected_full", "expected_toggle"),
     [
-        (1, 300, 2400),
-        (2, 405, 3240),
-        (3, 525, 4200),
-        (4, 630, 5040),
+        (1, 300, 1800, 2400),
+        (2, 600, 2430, 3240),
+        (3, 900, 3150, 4200),
+        (4, 1200, 3780, 5040),
     ],
 )
 def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
     monkeypatch: pytest.MonkeyPatch,
     workers: int,
     expected_regular: int,
+    expected_full: int,
     expected_toggle: int,
 ) -> None:
     """Parallel workers scale the cumulative timeout while keeping seed counts."""
@@ -601,6 +608,9 @@ def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
     assert sweep.startup_count(2.5) == 69
     assert sweep.startup_count(4.25) == 39
 
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "201")
+    assert sweep.startup_limits() == (1800, expected_full)
+    monkeypatch.delenv("FROST_STARTUP_SEEDS")
     monkeypatch.setenv("FROST_STARTUP_TIMEOUT_SEC", "2400")
     assert sweep.startup_limits() == (180, expected_toggle)
     # Per-worker wall share stays below the 45-minute minimum toggle job timeout.
@@ -617,7 +627,7 @@ def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
 def test_parallel_startup_workers_validation_and_shared_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Invalid worker counts fail, and 4-worker jobs share the 630 s cumulative limit."""
+    """A four-worker debug job must fit its last control and still share a deadline."""
     monkeypatch.delenv("FROST_STARTUP_SEEDS", raising=False)
     monkeypatch.delenv("FROST_STARTUP_TIMEOUT_SEC", raising=False)
     for bad in ("0", "-2"):
@@ -637,36 +647,44 @@ def test_parallel_startup_workers_validation_and_shared_plan(
     monkeypatch.setenv("FROST_COVERAGE", "0")
     monkeypatch.setenv("FROST_RANDOM_START_SEED", "par-plan")
     sweep.plan_startup_sweeps(
-        ["nic_loopback", "async_nic_loopback"], parallel_workers=4
+        [
+            "debug_test",
+            "uart_burst",
+            "debug_fatal_stop",
+            "debug_fatal_stop_with_engine",
+        ],
+        parallel_workers=4,
     )
     plan = json.loads((tmp_path / "startup_sweep/plan.json").read_text())
     assert plan["parallel_workers"] == 4
-    assert plan["limit_seconds"] == 630
-    expected_count = plan["count"]
+    assert plan["count"] == 15
+    assert plan["estimated_seconds"] == 180
 
     binary = tmp_path / "Vtop"
-    binary.write_bytes(b"build-a")
     (tmp_path / "Vtop__verFiles.dat").write_text("FROST_RANDOM_START")
     clock = [0.0]
     monkeypatch.setattr(sweep.time, "monotonic", lambda: clock[0])
     seen: list[tuple[int, float]] = []
+    # Rounded elapsed times for four hosted builds including report generation.
+    # The last sweep needs about 62 s before the 3.6 s withheld control.
+    durations = iter([188, 171, 207, 66, plan["limit_seconds"]])
 
     def simulate(
         _binary: Path, _env: dict[str, str], output: Path, **kwargs: Any
     ) -> bool:
         seen.append((kwargs["count"], kwargs["budget_seconds"]))
         output.mkdir(parents=True, exist_ok=True)
-        clock[0] += 250.0
+        clock[0] += next(durations)
         return True
 
     monkeypatch.setattr(sweep, "run_startup_sweep", simulate)
     env = {"FROST_RANDOM_START_SEED": "par-plan", "FROST_PARALLEL_WORKERS": "4"}
-    sweep.check_built_model(binary, env)
-    binary.write_bytes(b"build-b")
-    sweep.check_built_model(binary, env)
-    assert seen == [(expected_count, 630), (expected_count, 380)]
+    for index in range(4):
+        binary.write_bytes(bytes([index]))
+        sweep.check_built_model(binary, env)
+    assert seen == [(15, 1200 - used) for used in (0, 188, 359, 566)]
 
-    binary.write_bytes(b"build-c")
+    binary.write_bytes(b"over budget")
     with pytest.raises(RuntimeError, match="startup check failed"):
         sweep.check_built_model(binary, env)
 
