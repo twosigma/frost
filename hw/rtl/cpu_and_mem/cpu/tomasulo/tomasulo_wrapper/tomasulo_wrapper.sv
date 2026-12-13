@@ -6653,6 +6653,189 @@ module tomasulo_wrapper #(
   end
 `endif
 
+`ifdef TOMASULO_WRAPPER_WBUF_PROOF
+  // -------------------------------------------------------------------------
+  // Post-commit write buffer and deferred L0 store write (STORE_WBUF=1,
+  // L0_STORE_DEFER=1; formal/tomasulo_wbuf.sby)
+  // -------------------------------------------------------------------------
+  // One symbolic byte of cached memory, f_wb_addr. f_wb_latest_q is its
+  // value as committed stores leave the SQ (absorbed into the buffer, or a
+  // pass-through write), and f_wb_mem_q its value as the router port has
+  // written it. Both start at the same unknown value. While they differ, an
+  // absorbed store of the byte has not been written yet: the buffer holds it,
+  // and the L1D and the L0 hold an older value. An AMO write of the byte's
+  // dword stops the value checks (f_wb_untracked_q).
+  //   - ordering: a load of the byte checked while it is stale matches the
+  //     store check, and a forward from the buffer carries the latest value;
+  //   - L0 coherence: no L0 hit returns the byte while it is stale, and no
+  //     L0 hit is for the dword (or zero block) of a drain beat on the port;
+  //     every drain beat drives the L0 store port with its address, block,
+  //     hashed index bits and write-through permission;
+  //   - drain: beats follow the L1D's store credit, pass-through writes find
+  //     the buffer empty with no beat outstanding, an empty buffer has
+  //     written the latest value, and a buffer with credit drains once
+  //     its gather window has passed without an absorb.
+  // The router acknowledges only outstanding writes. The program uses the
+  // memory station alone (no INT, MUL or FP dispatch).
+  if (STORE_WBUF) begin : gen_wbuf_proof
+    localparam int unsigned L0HashLsb = 3 + $clog2(L0_CACHE_DEPTH);
+    (* anyconst *) logic [riscv_pkg::XLEN-1:0] f_wb_addr;
+    (* anyconst *) logic [7:0] f_wb_init;
+
+    // Environment: the byte lies in cached memory; the router acknowledges a
+    // write only while one is outstanding; memory operations only.
+    logic [2:0] f_wb_out_q;
+    always_comb begin
+      assume (riscv_pkg::pma_cached_ok(f_wb_addr) &&
+              f_wb_addr == riscv_pkg::canonical_paddr(f_wb_addr));
+      if (i_sq_mem_write_done) assume (f_wb_out_q != 3'd0);
+      assume (!int_rs_dispatch_valid && !int_rs_dispatch_valid_2);
+      assume (!mul_rs_dispatch_valid && !mul_rs_dispatch_valid_2);
+      assume (!fp_rs_dispatch_valid && !fp_rs_dispatch_valid_2);
+      // No instruction that the ROB creates already done (JAL, FENCE,
+      // FENCE.I, WFI, MRET): every entry completes through its station, so an
+      // older load cannot retire before it runs.
+      assume (!i_alloc_req.is_jal && !i_alloc_req.is_fence && !i_alloc_req.is_fence_i &&
+              !i_alloc_req.is_wfi && !i_alloc_req.is_mret);
+      assume (!i_alloc_req_2.is_jal && !i_alloc_req_2.is_fence &&
+              !i_alloc_req_2.is_fence_i && !i_alloc_req_2.is_wfi && !i_alloc_req_2.is_mret);
+      // The core's early-recovery flush is the partial flush that is not a
+      // commit-time recovery (speculative_flush_en; checked in simulation).
+      assume (i_early_recovery_flush == (i_flush_en && !i_flush_after_head_commit));
+    end
+
+    wire wb_absorb = sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;
+    wire wb_sq_pass = sq_wr_en && !wb_absorb;
+    // A write covers the byte: its dword and byte enable, or a zero write's block.
+    wire wb_sq_hits = sq_wr_zero ?
+        sq_wr_addr[riscv_pkg::XLEN-1:6] == f_wb_addr[riscv_pkg::XLEN-1:6] :
+        sq_wr_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3] &&
+        sq_wr_byte_en[f_wb_addr[2:0]];
+    wire [7:0] wb_sq_val = sq_wr_zero ? 8'd0 : sq_wr_data[f_wb_addr[2:0]*8+:8];
+    wire wb_port_hits = o_coherent_write_zero ?
+        o_sq_mem_write_addr[riscv_pkg::XLEN-1:6] == f_wb_addr[riscv_pkg::XLEN-1:6] :
+        o_sq_mem_write_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3] &&
+        o_sq_mem_write_byte_en[f_wb_addr[2:0]];
+    wire [7:0] wb_port_val = o_coherent_write_zero ? 8'd0 :
+        o_sq_mem_write_data[f_wb_addr[2:0]*8+:8];
+    wire wb_amo_hits = o_amo_mem_write_en &&
+        o_amo_mem_write_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3];
+
+    logic [7:0] f_wb_latest_q, f_wb_mem_q;
+    logic f_wb_untracked_q, f_wb_credit_q, f_wb_absorbed_q;
+    logic [1:0] f_wb_drain_out_q;
+    always_ff @(posedge i_clk) begin
+      f_wb_credit_q <= i_coherent_store_ready;
+      if (!i_rst_n) begin
+        f_wb_latest_q <= f_wb_init;
+        f_wb_mem_q <= f_wb_init;
+        f_wb_untracked_q <= 1'b0;
+        f_wb_absorbed_q <= 1'b0;
+        f_wb_out_q <= '0;
+        f_wb_drain_out_q <= '0;
+      end else begin
+        if (sq_wr_en && wb_sq_hits) f_wb_latest_q <= wb_sq_val;
+        if (wb_absorb && wb_sq_hits) f_wb_absorbed_q <= 1'b1;
+        if (o_sq_mem_write_en && wb_port_hits) f_wb_mem_q <= wb_port_val;
+        if (wb_amo_hits) f_wb_untracked_q <= 1'b1;
+        f_wb_out_q <= f_wb_out_q + 3'(o_sq_mem_write_en) - 3'(i_sq_mem_write_done);
+        f_wb_drain_out_q <= f_wb_drain_out_q + 2'(wbuf_drain_write) -
+            2'(i_sq_mem_write_done && f_wb_drain_out_q != 2'd0);
+      end
+    end
+    wire f_wb_stale = !f_wb_untracked_q && f_wb_latest_q != f_wb_mem_q;
+
+    // The LQ's store check (and its L0 lookup) for a load whose bytes
+    // include the symbolic byte.
+    wire [7:0] wb_ld_mask = riscv_pkg::mem_strobe_for(2'(sq_check_size), sq_check_addr[2:0]);
+    wire wb_ld_hits = sq_check_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3] &&
+        wb_ld_mask[f_wb_addr[2:0]];
+    // The staged load's result still matters: its ROB entry is live (within
+    // head..head+count) and not done. The environment's free branch-update
+    // and CDB inputs can mark a load's entry done, and it can retire, while
+    // the LQ still holds the load; the ROB then ignores the L0 hit's result.
+    wire wb_ld_live = ({1'b0, sq_check_rob_tag - head_tag} < o_rob_count) &&
+        !rob_entry_done[sq_check_rob_tag];
+    logic f_wb_chk_q, f_wb_chk_stale_q;
+    logic [7:0] f_wb_chk_latest_q;
+    always_ff @(posedge i_clk) begin
+      f_wb_chk_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && !f_wb_untracked_q;
+      f_wb_chk_stale_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && f_wb_stale;
+      f_wb_chk_latest_q <= f_wb_latest_q;
+    end
+
+    // The dword (a zero beat: the 64-byte block) of the drain beat on the port.
+    wire wb_l0_in_beat = o_coherent_write_zero ?
+        sq_check_addr[riscv_pkg::XLEN-1:6] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:6] :
+        sq_check_addr[riscv_pkg::XLEN-1:3] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:3];
+
+    // Cycles since the last absorbed store, saturating at the buffer's
+    // gather window (store_wbuf's GATHER): the youngest entry stays open for
+    // merging until that many cycles pass without an absorb.
+    localparam int unsigned WbGather = 4;
+    logic [2:0] f_wb_quiet_q;
+    logic f_wb_blocked_q, f_wb_idle_q;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || wb_absorb) f_wb_quiet_q <= '0;
+      else if (f_wb_quiet_q != 3'(WbGather)) f_wb_quiet_q <= f_wb_quiet_q + 3'd1;
+      f_wb_blocked_q <= lq_mem_launch_blocked;
+      // Last cycle: entries held, credit, nothing outstanding or on the SQ
+      // port, no store absorbed for a full gather window, and no staged load
+      // found blocked the cycle before (the buffer yields to it).
+      f_wb_idle_q <= i_rst_n && f_past_valid && wbuf_count != 3'd0 && i_coherent_store_ready &&
+          f_wb_out_q == 3'd0 && !o_sq_mem_write_en && !sq_wr_en &&
+          f_wb_quiet_q == 3'(WbGather) && !f_wb_blocked_q;
+    end
+
+    always_comb
+      if (i_rst_n && f_past_valid) begin
+        // Ordering.
+        if (f_wb_chk_stale_q) p_wbuf_stale_load_matches : assert (sq_forward.match);
+        if (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match)
+          p_wbuf_forward_latest :
+          assert (sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
+        // L0 coherence.
+        if (lq_l0_hit && wb_ld_hits && wb_ld_live)
+          p_wbuf_l0_hit_not_stale : assert (!f_wb_stale);
+        if (lq_l0_hit && wbuf_drain_write) p_wbuf_l0_hit_not_drained : assert (!wb_l0_in_beat);
+        if (wbuf_drain_write)
+          p_wbuf_drain_l0_port :
+          assert (l0_inv_valid && l0_inv_addr == o_sq_mem_write_addr &&
+                  l0_inv_block == o_coherent_write_zero &&
+                  l0_inv_index_lo == (o_sq_mem_write_addr[5:3] ^
+                                      o_sq_mem_write_addr[L0HashLsb+:3]) &&
+                  l0_store_writethrough == riscv_pkg::pma_writethrough_ok(
+              o_sq_mem_write_addr
+          ));
+        // Drain.
+        if (wbuf_drain_write) p_wbuf_drain_after_credit : assert (f_wb_credit_q);
+        if (wb_sq_pass)
+          p_wbuf_pass_alone :
+          assert (wbuf_count == 3'd0 && !wbuf_drain_write && f_wb_drain_out_q == 2'd0);
+        if (wbuf_count == 3'd0 && !f_wb_untracked_q)
+          p_wbuf_no_loss : assert (f_wb_mem_q == f_wb_latest_q);
+        if (f_wb_idle_q) p_wbuf_drain_progress : assert (wbuf_drain_write);
+      end
+
+    // Non-vacuity.
+    always_comb
+      if (i_rst_n && f_past_valid) begin
+        cover_wbuf_stale_load : cover (f_wb_chk_stale_q);
+        cover_wbuf_forward :
+        cover (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match);
+        cover_wbuf_l0_hit_during_drain : cover (lq_l0_hit && wbuf_drain_write);
+        // A stale L0 hit for a load the ROB no longer waits on (unasserted).
+        cover_wbuf_l0_hit_stale_dead :
+        cover (lq_l0_hit && wb_ld_hits && !wb_ld_live && f_wb_stale);
+        cover_wbuf_l0_hit_after_drain :
+        cover (lq_l0_hit && wb_ld_hits && f_wb_absorbed_q && !f_wb_stale);
+        cover_wbuf_drained_empty :
+        cover (f_wb_absorbed_q && wbuf_count == 3'd0 && f_wb_mem_q != f_wb_init);
+        cover_wbuf_progress : cover (f_wb_idle_q);
+      end
+  end
+`endif
+
   // -------------------------------------------------------------------------
   // Cover properties
   // -------------------------------------------------------------------------
