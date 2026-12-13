@@ -174,6 +174,8 @@ class Programming:
     def sample(self, cycle: int, phase: int) -> None:
         """Sample handshakes before the edge, including both ports on phase zero."""
         soc, mem, writer = self.soc, self.mem, self.writer
+        if self.delay is not None:
+            assert int(self.dut.i_clk_div4.value) == int(phase < 2), (cycle, phase)
         if (
             soc.local_valid.value
             and soc.local_ready.value
@@ -201,10 +203,10 @@ class Programming:
             assert self.dut.i_clk_div4.value
             if writer.fifo_out_valid.value and self.dut.i_instr_mem_en.value:
                 self.blocked += 1
-                assert not writer.fifo_pop.value
+                assert not writer.fifo_pop.value and not self.dut.i_instr_mem_we.value
             a_mask = int(mem.i_port_a_byte_write_enable.value)
+            assert bool(a_mask) == bool(writer.fifo_pop.value)
             if a_mask:
-                assert writer.fifo_pop.value
                 self._write(
                     self.a,
                     cycle,
@@ -244,6 +246,7 @@ class Programming:
             (mem.u_odd_cold.ram, mem.u_odd_frontend_hot.ram),
         )
         closest: dict[int, int] = {}
+        writer_phases: set[int] = set()
         for i, word in enumerate(self.words):
             cold, hot = banks[i % 2]
             row = FSBL // 8 + i // 2
@@ -251,21 +254,25 @@ class Programming:
                 model.join_data_banks(int(cold[row].value), int(hot[row].value)) == word
             ), (row, i, word)
             phase = (self.requests[i] - 1) % 4
+            writer_phase = (self.accept[i] - 1) % 4
             distance = abs(self.a[i][0] - self.b[i][0])
             if i < len(self.words) - 1:
                 closest[phase] = min(closest.get(phase, distance), distance)
+                writer_phases.add(writer_phase)
             assert self.requests[i] < self.accept[i] <= self.a[i][0]
-            assert self.requests[i] < self.b[i][0]
+            assert self.requests[i] < self.responses[i] < self.b[i][0]
             if self.delay is not None:
                 cocotb.log.info(
-                    "delay=%d phase=%d request=%d writer=%d response=%d pop/A=%s B=%s",
+                    "delay=%d phase=%d request=%d writer=%d writer_phase=%d response=%d "
+                    "pop/A=(%d,%#x,%#x,%#018x) B=(%d,%#x,%#x,%#018x)",
                     self.delay,
                     phase,
                     self.requests[i],
                     self.accept[i],
+                    writer_phase,
                     self.responses[i],
-                    self.a[i],
-                    self.b[i],
+                    *self.a[i],
+                    *self.b[i],
                 )
         cocotb.log.info(
             "SRAM %d words, delay=%s, minimum separation by phase %s, drain=%d, held=%d",
@@ -279,7 +286,9 @@ class Programming:
             cover(
                 set(closest) == set(range(4)), f"delay {self.delay} reached {closest}"
             )
+            cover(writer_phases == set(range(4)), f"slice phases {writer_phases}")
             cover(self.blocked > 0 and self.tail_busy, "ROM polling delayed last write")
+            assert self.a[-1][0] >= self.requests[-1] + 128
 
 
 class Dram:
