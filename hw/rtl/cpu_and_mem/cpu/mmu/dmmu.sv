@@ -399,7 +399,8 @@ module dmmu (
   assign s1c_unc   = s1c_way_hit[0] ? s1c_way_unc[0] : s1c_way_unc[1];
   assign s1c_clean = s1c_way_hit[0] ? s1c_way_clean[0] : s1c_way_clean[1];
 
-  logic walk_unc, walk_device_page, walk_atomic_page;
+  logic walk_unc, walk_device_page, walk_atomic_page, walk_hi_nonzero;
+  assign walk_hi_nonzero = |(riscv_pkg::XLEN'(i_walk_resp.ppn) >> PpnBits);
   assign walk_unc = i_walk_resp.pbmt != riscv_pkg::PbmtPma;
   assign walk_device_page = riscv_pkg::pma_device_ok(
       walk_pa
@@ -435,11 +436,7 @@ module dmmu (
               i_walk_resp.perm_d
           )) begin
         walk_fault = riscv_pkg::DFAULT_PAGE;
-      end else if (riscv_pkg::pte_ppn_out_of_range(
-              i_walk_resp.ppn
-          ) || !leaf_pma_ok(
-              walk_atomic_page, walk_device_page
-          )) begin
+      end else if (walk_hi_nonzero || !leaf_pma_ok(walk_atomic_page, walk_device_page)) begin
         walk_fault = riscv_pkg::DFAULT_ACCESS;
       end
     end
@@ -462,9 +459,7 @@ module dmmu (
       i_walk_resp.perm_x,
       i_walk_resp.perm_u,
       i_walk_resp.perm_d
-  ) && !riscv_pkg::pte_ppn_out_of_range(
-      i_walk_resp.ppn
-  ) && !s1_q.atomic && walk_device_page;
+  ) && !walk_hi_nonzero && !s1_q.atomic && walk_device_page;
   logic resolve_is_mmio;
 
   // Resolution select, in architectural priority order:
@@ -1119,7 +1114,7 @@ module dmmu (
     s1c_cap_data.asid = i_asid;
     s1c_cap_data.tag = i_walk_resp.vpn[riscv_pkg::Sv39VpnBits-1:S1cIdxBits];
     s1c_cap_data.ppn = i_walk_resp.ppn[PpnBits-1:0];
-    s1c_cap_data.hi_nonzero = riscv_pkg::pte_ppn_out_of_range(i_walk_resp.ppn);
+    s1c_cap_data.hi_nonzero = walk_hi_nonzero;
     s1c_cap_data.pbmt = i_walk_resp.pbmt;
     s1c_cap_data.r = i_walk_resp.perm_r;
     s1c_cap_data.w = i_walk_resp.perm_w;

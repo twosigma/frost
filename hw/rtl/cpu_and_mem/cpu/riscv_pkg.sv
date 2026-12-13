@@ -2069,12 +2069,6 @@ package riscv_pkg;
     logic perm_g;
   } ptw_resp_t;
 
-  // At the Sv39 maximum all 44 PPN bits are implemented. A shift also
-  // handles this case, where there is no upper slice to select.
-  function automatic logic pte_ppn_out_of_range(input logic [PtePpnBits-1:0] ppn);
-    pte_ppn_out_of_range = (XLEN'(ppn) >> (PhysAddrBits - 12)) != '0;
-  endfunction
-
   // On maps with an alias, DDR and alias boundaries are 1 GiB aligned.
   // The base PPN therefore suffices to select the alias for any leaf size.
   function automatic logic pbmt_ddr_leaf(input logic [PtePpnBits-1:0] ppn);
