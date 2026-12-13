@@ -191,11 +191,14 @@ CoreMark's window runs from the return of `start_time` to the entry of `stop_tim
 
 ### Step 2: Validate the Trace and Run Correlation
 
-Validate trace integrity against the schema contract and compute correlation metrics against the model:
+Validate the CoreMark trace and its UART evidence before computing correlation
+metrics against the model. The manifest from the same capture retains the UART
+report and identifies the trace by its hash.
 
 ```bash
 python3 perf-modeling/tools/run_calibration.py \
     --trace perf-modeling/results/coremark/coremark_timed.jsonl \
+    --manifest perf-modeling/results/coremark/manifest.json \
     --out perf-modeling/results/coremark/calibration.json \
     --rtl-commit $(git rev-parse HEAD) \
     --model-run perf-modeling/results/coremark/model_coremark_output.json
@@ -320,13 +323,15 @@ The Fast Python Tests job also runs `tests/test_perf_memory.py`, `tests/test_per
 
 CI's BRAM CoreMark shard records aggregate events and a separate compressed
 instruction stream during its ordinary CoreMark run. `run_calibration.py`
-validates both contracts and their common binary, run and window identity,
-requires equal retirement counts, and checks current replay IPC within 10%
-of measured RTL IPC. Required dispatch, retirement and AXI events and the
+validates the benchmark's UART success line and reference CRCs before
+comparing figures. It checks both trace contracts and their common binary,
+run and window identity, requires equal retirement counts, and checks current
+replay IPC within 10% of measured RTL IPC. Required dispatch, retirement and AXI events and the
 pipeline counter cross-check remain in place. The baseline retains its
 measured ten-cycle dependent local-BRAM load path and production 512-entry L0.
-Two cycles occupy the local port; eight account for the remaining pipeline stages. Pass or fail,
-the check prints current and stored figures and deltas. To check a local capture:
+Two cycles occupy the local port and eight account for the remaining pipeline
+stages. For a validated capture the check prints current and stored figures
+and deltas with the IPC verdict. To check a local capture:
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
@@ -573,10 +578,11 @@ A model change that alters the stored results regenerates the corresponding JSON
 The report renderers reproduce `results/FROST_perf_model_report.md` and `results/coremark_optimization_report.md` from the corresponding sweep and exploration results. The model tests compare both documents with that output.
 
 CI captures the BRAM CoreMark timed region and its separate compressed
-instruction stream in the same simulation. The comparator verifies matching
-binary hashes, RTL commit, run, memory tier, window, and retirement count
-before accepting the replay's IPC. Missing instruction evidence fails the
-comparison. `calibration/ci_baseline.json` retains the measured figures and
+instruction stream in the same simulation. The comparator verifies UART
+validation, binary hashes, RTL commit, run, memory tier, window, and retirement
+count before accepting the replay's IPC. CoreMark comparisons require a
+manifest from a capture that retained the full UART report.
+`calibration/ci_baseline.json` retains the measured figures and
 stream identity with a 10% tolerance. `tools/refresh_baseline.py` recaptures
 and compares before updating any figures. A passing check calibrates only
 this workload and BRAM configuration.

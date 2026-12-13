@@ -66,6 +66,7 @@ sys.path.insert(0, str(SCRIPT_DIR / "common"))
 sys.path.insert(0, str(SCRIPT_DIR / "load_software"))
 sys.path.insert(0, str(REPO_DEFAULT / "sw" / "apps"))
 sys.path.insert(0, str(REPO_DEFAULT / "linux"))
+sys.path.insert(0, str(REPO_DEFAULT))
 from ddr_ecc.ddr_ecc_status import ECC_WINDOW_DESIGNS  # noqa: E402
 from debian_kernel import (  # noqa: E402
     INITRAMFS_COUNTER_TOKEN,
@@ -93,6 +94,7 @@ from load_software import (  # noqa: E402
     valid_apps_for_board,
 )
 from software_registry import COREMARK_PRO_APP_NAMES  # noqa: E402
+from sw.apps.coremark_report import parse_coremark_reports  # noqa: E402
 from sweep_coremark_pro import (  # noqa: E402
     LOAD_COMPLETE_SENTINEL,
     configure_serial,
@@ -485,10 +487,6 @@ LINUX_ISA_FAILURE_WAIT_S = 60.0
 # startup, and the commands the stage types, whose waits are all bounded.
 DEFAULT_LINUX_TIMEOUT = 1200.0
 
-# The FROST CoreMark port prints "Total 64-bit ticks : N" and the score formula
-# iterations * CPU clock / ticks, which coremark_judge applies.
-COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : (\d+)")
-
 
 def check_score(
     board: str,
@@ -507,7 +505,7 @@ def check_score(
     if board_clock_freq(board, vector=vector)[1]:
         return True, (
             f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override; "
-            "baseline check skipped for a divided-clock image"
+            "baseline check skipped"
         )
     baseline = BASELINE_SCORES.get(board, {}).get(key)
     if baseline is None:
@@ -675,23 +673,28 @@ def build_stage(
         )
 
     if app == "coremark":
-        board_config = BOARD_CONFIG[board]
+        seed_set = os.environ.get("COREMARK_SEED_SET", "performance")
 
         def coremark_judge(serial_buf: str) -> tuple[bool, str]:
-            """Apply the marker rule, then gate on the 64-bit-tick score."""
+            """Validate the selected data set and time before scoring performance."""
             ok, note = marker_verdict(serial_buf)
             if not ok:
                 return False, note
-            ticks_match = COREMARK_TICKS_RE.search(serial_buf)
-            if not ticks_match:
-                return False, (
-                    "<<PASS>> but 'Total 64-bit ticks' missing from the capture"
+            try:
+                (report,) = parse_coremark_reports(serial_buf, seed_set=seed_set)
+                clock_hz, _ = board_clock_freq(board, vector=vector)
+            except ValueError as error:
+                return False, str(error)
+            if report.clock_hz != clock_hz:
+                return (
+                    False,
+                    f"CoreMark image assumes {report.clock_hz} Hz, expected {clock_hz} Hz",
                 )
-            score = (
-                board_config["coremark_iterations"]
-                * board_clock_freq(board, vector=vector)[0]
-                / int(ticks_match.group(1))
-            )
+            if report.ticks < 10 * clock_hz:
+                return False, "CoreMark must execute for at least 10 seconds"
+            if report.seed_set == "validation":
+                return True, "CoreMark validation data set passed"
+            score = report.iterations * clock_hz / report.ticks
             return check_score(board, "coremark", score, tolerance_pct, vector=vector)
 
         return UartStage(
@@ -4096,11 +4099,9 @@ def _main() -> int:
 
     if board == "x3" and args.vector is False:
         parser.error("--no-vector is only supported for vcu118")
-    if args.vector is not None and _loader_extra_has_option(
-        args.loader_extra, ("--vector", "--no-vector")
-    ):
+    if _loader_extra_has_option(args.loader_extra, ("--vector", "--no-vector")):
         parser.error(
-            "--vector/--no-vector cannot also be passed through --loader-extra"
+            "pass --vector/--no-vector directly so the loader and judge use the same clock"
         )
     vcu118_vector = board == "vcu118" and bool(args.vector)
 

@@ -191,7 +191,8 @@ checked in simulation only, not proved of the ROB and cpu_ooo.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
-`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+`bmc_four_value_0_w3`, `bmc_four_value_1`, `bmc_four_value_2_w0` through
+`bmc_four_value_2_w3`, and `bmc_four_value_3`,
 currently at depth 114 with the L1D hit path) to depth 120, and further
 shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
