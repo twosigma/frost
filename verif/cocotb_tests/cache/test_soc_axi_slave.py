@@ -69,8 +69,10 @@ class Bench:
             prefix + field for prefix, fields in groups.items() for field in fields
         ]
         s = {name: int(getattr(self.dut, "o_" + name).value) for name in names}
+        # CPU and local offers sampled just before a synchronous reset edge
+        # are discarded on that edge, even when the receiver is stalled.
+        reset = int(self.dut.i_axi_rst.value)
         for prefix, fields in groups.items():
-            reset = int(self.dut.i_axi_rst.value)
             payload = tuple(s[prefix + field] for field in fields[1:])
             # Read requests have no meaningful write payload.
             if prefix == "local_" and not s["local_write"]:
@@ -78,11 +80,13 @@ class Bench:
             valid = s[prefix + "valid"]
             if prefix in self.held and not reset:
                 assert valid and payload == self.held[prefix], prefix
-            if valid and not int(getattr(self.dut, "i_" + prefix + "ready").value):
+            ready = int(getattr(self.dut, "i_" + prefix + "ready").value)
+            if not reset and valid and not ready:
                 self.held[prefix] = payload
             else:
                 self.held.pop(prefix, None)
-        self.local_count += s["local_valid"] * int(self.dut.i_local_ready.value)
+        if not reset:
+            self.local_count += s["local_valid"] * int(self.dut.i_local_ready.value)
         self.dut.i_clk.value = 1
         await Timer(5, unit="ns")
         return s
