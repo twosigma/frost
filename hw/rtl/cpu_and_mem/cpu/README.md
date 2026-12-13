@@ -56,7 +56,12 @@ walker (`mmu/ptw`), and these glue submodules from [`cpu_ooo/`](cpu_ooo/):
 | `perf_counter_aggregator` | `perf/` | Top-level and cache profiling counters and the counter read mux, present only with `PERF_COUNTERS=1` ([counter reference](cpu_ooo/perf/README.md)) |
 
 The tagged cached reads and stores connect directly to `coherent_hart_cache`
-in `frost_hart.sv`.
+in `frost_hart.sv`. In `data_mem_request_router`, committed store-queue writes
+(`i_sq_mem_write_en`) take priority over a parked load (`test_disjoint_writes_over_parked_read`
+drives 2,048 back-to-back standalone writes before releasing); in the CPU that
+queue holds only finite already-committed stores, so once they drain—and at
+latest when the blocked load reaches the 32-entry ROB head—no new committed
+stores can enter ahead of the load.
 
 `cpu_ooo.sv` itself keeps the logic that ties these blocks together:
 
