@@ -72,6 +72,7 @@ class System:
         self.transactions: list[tuple[int, str, int, int, int, int]] = []
         self.completed_writes: list[tuple[int, int]] = []
         self.effects: list[tuple[int, int, int]] = []
+        self.read_latency: dict[int, int] = {}
         self.error_reads: set[int] = set()
         self.error_writes: set[int] = set()
         self.pops = 0
@@ -212,7 +213,8 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = 2 if addr in self.error_reads else 0
-                self.reads.append((self.cycle + 9 + ident % 11, ident, value, status))
+                latency = self.read_latency.get(addr, 9 + ident % 11)
+                self.reads.append((self.cycle + latency, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0

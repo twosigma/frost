@@ -14,6 +14,7 @@
 
 """Interrupt entry at instruction boundaries on the standalone hart."""
 
+from collections.abc import Callable
 from typing import Any
 
 import cocotb
@@ -23,6 +24,8 @@ from cocotb_tests.integration.test_cpu_top_writethrough import atomic
 
 IRQ = 1 << 63
 MRET = 0x30200073
+SRET = 0x10200073
+USER = 0x1802
 WFI = 0x10500073
 FENCE_I = 0x0000100F
 DATA = 0x80000000
@@ -96,6 +99,12 @@ class TrapBench(System):
         self.before_edge = self.observe
         return self.boot + 4 * len(self.setup)
 
+    async def wait_for(self, condition: Callable[[], bool], event: str) -> None:
+        """Bound setup from reset and distinguish an absent stimulus from a late trap."""
+        while not condition():
+            assert self.cycle - self.reset_cycle < 65535, f"setup missed {event}"
+            await self.step()
+
     def arm(self, m: Trap = M_SEED, s: Trap = S_SEED) -> None:
         """Validate and snapshot the CSR banks before the triggering request."""
         self.snapshot = {"m": self.bank("m"), "s": self.bank("s")}
@@ -137,7 +146,7 @@ class TrapBench(System):
             )
         self.dut._log.info(
             "c%d head=%d@%#x valid=%d retire=%s hold=%d empty=%d shield=%d/%d "
-            "pending=%d/%d sel=%x/%x armed=%d/%d save=%d/%d",
+            "pending=%d/%d sel=%x/%x armed=%d/%d inhibit=%d save=%d/%d",
             self.cycle,
             int(r.head_idx.value),
             int(r.head_pc.value),
@@ -153,6 +162,7 @@ class TrapBench(System):
             int(t.s_int_sel.value),
             int(t.m_take_armed_q.value),
             int(t.s_take_armed_q.value),
+            int(t.mret_interrupt_inhibit.value),
             m,
             s,
         )
@@ -201,14 +211,10 @@ async def wake_with_successor(dut: Any, successor: int) -> None:
     b.setup += write_csr(0x304, 128) + write_csr(0x300, 8)
     pc = await b.start([WFI, successor, FENCE_I, 0x6F])
     r = b.rob
-    for _ in range(65535):
-        await b.step()
-        if (
-            int(r.serial_state.value) == 4 and r.head_next_valid.value
-        ):  # SERIAL_WFI_WAIT
-            break
-    else:
-        raise AssertionError("setup missed WFI wait with a queued successor")
+    await b.wait_for(
+        lambda: int(r.serial_state.value) == 4 and bool(r.head_next_valid.value),
+        "SERIAL_WFI_WAIT with a queued successor",
+    )
     assert r.head_valid.value and b.cpu.rob_head_is_wfi.value
     assert int(r.head_pc.value) == pc and int(r.head_next_pc.value) == pc + 4
     assert not b.cpu.interrupt_pending.value and not b.cpu.rob_commit_valid_raw.value
@@ -276,6 +282,7 @@ async def enable_ssi(dut: Any, warm: bool = False, amo: bool = False) -> None:
     # next fetch block. Return that block 64 clocks after its request.
     if warm:
         b.setup += [load(8, 10, 0, 3), load(9, 11, 0, 3), 0x0FF0000F]
+        b.read_latency[pc] = 64
     b.program(
         [
             *([] if amo else [atomic(2, 28, 10)]),
@@ -299,15 +306,9 @@ async def enable_ssi(dut: Any, warm: bool = False, amo: bool = False) -> None:
     )
     await b.start([MRET])
     r, cpu, t = b.rob, b.cpu, b.trap
-    for _ in range(65535):
-        await b.step()
-        if warm and b.transactions and b.transactions[-1][:3] == (b.cycle, "read", pc):
-            _, ident, value, status = b.reads[-1]
-            b.reads[-1] = (b.cycle + 64, ident, value, status)
-        if r.head_valid.value and int(r.head_pc.value) == pc:
-            break
-    else:
-        raise AssertionError("CSR did not reach the head")
+    await b.wait_for(
+        lambda: bool(r.head_valid.value) and int(r.head_pc.value) == pc, "sie at head"
+    )
     assert int(cpu.csr_priv.value) == 1 and cpu.csr_sstatus_sie_direct.value
     assert int(cpu.csr_mideleg_s.value) == int(cpu.csr_s_pending.value) == 1
     assert int(cpu.csr_mie.value) == int(b.file.satp.value) == 0
@@ -382,3 +383,146 @@ async def sie_enable_before_sc_drained(dut: Any) -> None:
 async def sie_enable_before_amoadd(dut: Any) -> None:
     """Take SSI before AMOADD.D with an older cold store."""
     await enable_ssi(dut, amo=True)
+
+
+def timer_setup(compare: int) -> list[int]:
+    """Select the registered Sstc comparison as the source of STIP."""
+    return [
+        *write_csr(0x14D, compare),
+        addi(28, 0, 1),
+        (63 << 20) | (28 << 15) | (1 << 12) | (28 << 7) | 0x13,  # slli t3,t3,63
+        csr(0, 28, 0x30A),
+    ]
+
+
+class RetainedExternalFirstError(AssertionError):
+    """A retained SEI enters S before a newly eligible M timer interrupt."""
+
+
+async def machine_before_supervisor(dut: Any, *, sret: bool, retained: bool) -> None:
+    """Make STI and SEI eligible together with or without a retained SEI."""
+    b = TrapBench(dut)
+    clear = 0x1200
+    pc = clear + 16
+    resume = USER if sret else pc + 4
+    b.setup += [
+        *write_csr(0x305, MTVEC | 1),
+        *write_csr(0x105, STVEC | 1),
+        *write_csr(0x303, 0x200),
+        *write_csr(0x304, 0x220),
+        *timer_setup(100),
+        *write_csr(0x141, USER),
+        *write_csr(0x341, clear),
+        *write_csr(0x300, 0x802),
+    ]
+    b.program(
+        [
+            csr(0, 2, 0x100, 7),
+            *[addi(8, 0, i) for i in range(3)],
+            SRET if sret else csr(0, 2, 0x100, 6),
+            addi(5, 0, 1),
+            0x6F,
+        ],
+        clear,
+    )
+    b.program([addi(5, 0, 1), 0x6F], USER)
+    b.read_latency[USER & ~31] = 16
+    await b.start([MRET])
+    r, t, cpu = b.rob, b.trap, b.cpu
+    # The IMSIC registers i_seip. Supply the level one edge before raw
+    # retirement of the sstatus clear, at the CSR completion handshake.
+    await b.wait_for(
+        lambda: (
+            int(r.head_pc.value) == clear
+            and bool(r.head_valid.value)
+            and bool(r.i_csr_done.value)
+        ),
+        "sstatus clear completion",
+    )
+    assert int(cpu.csr_priv.value) == 1 and cpu.csr_sstatus_sie_direct.value
+    assert not (int(cpu.csr_mstatus.value) & ((1 << 22) | (1 << 8)))
+    assert int(cpu.csr_mideleg_s.value) == 4 and int(cpu.csr_mie.value) == 0x220
+    assert b.file.menvcfg_stce.value and int(b.file.stimecmp.value) == 100
+    assert not b.file.seip_eff.value and not b.file.stip_eff.value
+    dut.i_seip.value = int(retained)
+    await b.step()
+    assert cpu.rob_commit_valid_raw.value and int(r.head_pc.value) == clear
+    assert bool(b.file.seip_eff.value) == retained
+    b.arm((*M_SEED[:2], clear), (*S_SEED[:2], USER))
+    await b.step()
+    assert cpu.csr_commit_fire.value and int(b.file.i_csr_address.value) == 0x100
+    await b.step()
+    assert not cpu.csr_sstatus_sie_direct.value and cpu.flush_all.value
+    dut.i_seip.value = 1
+    if sret:
+        await b.wait_for(lambda: bool(t.o_sret_taken.value), "SRET take")
+        assert int(t.o_trap_target.value) == USER
+    else:
+        await b.step()
+        await b.wait_for(lambda: bool(cpu.csr_commit_fire.value), "sstatus set")
+        assert int(b.file.i_csr_address.value) == 0x100
+    expected_retired = list(range(clear, pc if sret else pc + 4, 4))
+    assert b.retired == expected_retired
+    assert not cpu.csr_sstatus_sie_direct.value and b.file.seip_eff.value
+    assert not b.file.stip_eff.value and not t.m_int_pending.value
+    assert bool(t.s_int_pending.value) == retained
+    if retained:
+        assert int(t.s_int_cause.value) == IRQ | 9
+    assert not t.m_take_armed_q.value and not t.s_take_armed_q.value
+    assert cpu.sq_committed_empty_for_trap.value and not cpu.trap_amo_shield.value
+    assert not t.i_device_read_at_head.value
+    edge = b.cycle + 1
+    dut._log.info("timer edge c%d retained=%d sret=%d", edge, retained, sret)
+    dut.i_mtime.value = 100
+    await b.step()
+    assert int(cpu.csr_s_pending.value) == 6 and b.file.stip_eff.value
+    assert int(cpu.csr_priv.value) == (0 if sret else 1)
+    if sret:
+        assert t.mret_interrupt_inhibit.value
+        await b.step()
+        assert not t.mret_interrupt_inhibit.value
+    else:
+        assert (
+            cpu.csr_sstatus_sie_direct.value
+            and cpu.csr_irq_update_q.value
+            and cpu.flush_all.value
+        )
+    assert t.m_int_pending_comb.value and t.s_int_pending_comb.value
+    await b.step()
+    assert t.m_int_pending.value and t.s_int_pending.value
+    assert int(t.m_int_cause.value) == IRQ | 5 and int(t.s_int_cause.value) == IRQ | 9
+    if not retained:
+        assert not t.m_take_armed_q.value and not t.s_take_armed_q.value
+        await b.step()
+        assert t.m_take_armed_q.value and t.s_take_armed_q.value
+    saved = await b.first_save(edge + 256 - b.trigger)
+    assert b.retired == expected_retired
+    assert int(cpu.csr_s_pending.value) == 6
+    if retained and saved == ("s", (IRQ | 9, 0, resume), STVEC + 36):
+        raise RetainedExternalFirstError("SEI saved first while STI targeted M")
+    assert saved == ("m", (IRQ | 5, 0, resume), MTVEC + 20)
+    assert (int(cpu.csr_mstatus.value) >> 11) & 3 == (0 if sret else 1)
+
+
+@cocotb.test(expect_error=RetainedExternalFirstError)
+async def retained_sei_vs_sti_on_sret(dut: Any) -> None:
+    """Take the M timer interrupt before a retained SEI on return to U."""
+    await machine_before_supervisor(dut, sret=True, retained=True)
+
+
+@cocotb.test()
+async def fresh_sei_vs_sti_on_sret(dut: Any) -> None:
+    """Check M priority on SRET with no retained S request."""
+    await machine_before_supervisor(dut, sret=True, retained=False)
+
+
+@cocotb.test(expect_error=RetainedExternalFirstError)
+async def retained_sei_vs_sti_on_sie_set(dut: Any) -> None:
+    """Take the M timer interrupt before a retained SEI on enabling SIE."""
+    await machine_before_supervisor(dut, sret=False, retained=True)
+
+
+@cocotb.test()
+async def fresh_sei_vs_sti_on_sie_set(dut: Any) -> None:
+    """Check M priority on enabling SIE with no retained S request."""
+    await machine_before_supervisor(dut, sret=False, retained=False)
