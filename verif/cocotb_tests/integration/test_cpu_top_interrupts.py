@@ -617,3 +617,75 @@ async def mie_enable_before_misaligned_lr(dut: Any) -> None:
     if allocated and saved == ("m", (4, DATA + 1, pc + 4), MTVEC):
         raise LrFaultBeforeMsiError("misaligned LR.D reported cause 4 before MSI")
     assert saved == ("m", (IRQ | 3, 0, pc + 4), MTVEC)
+
+
+class SsiBeforeOverflowError(AssertionError):
+    """SSI enters S before a pending M counter overflow when STIP clears."""
+
+
+@cocotb.test(expect_error=SsiBeforeOverflowError)
+async def lcofi_before_ssi_on_timer_rollover(dut: Any) -> None:
+    """Keep M priority on return to U when STIP clears and LCOFIP stays set."""
+    b = TrapBench(dut)
+    b.setup += [
+        *write_csr(0x300, 0),  # MPP=U, MIE=0
+        *write_csr(0x341, USER),
+        *write_csr(0x303, 2),  # Delegate only SSI.
+        addi(28, 0, 1),
+        0x03FE1E13,  # slli t3,t3,63
+        csr(0, 28, 0x14D),  # stimecmp
+        csr(0, 28, 0x30A),  # menvcfg.STCE
+        *write_csr(0x344, 0x2002),  # LCOFIP and SSIP
+        *write_csr(0x304, 0x2022),
+    ]
+    b.program([addi(5, 0, 1), 0x6F], USER)
+    b.read_latency[USER & ~31] = 64
+    await b.start([MRET])
+    t, cpu, f = b.trap, b.cpu, b.file
+    wrap = 1 << 64
+    dut.i_mtime.value = wrap - 3
+    await b.wait_for(lambda: bool(t.o_mret_taken.value), "MRET to U")
+    assert int(t.o_trap_target.value) == USER and int(cpu.csr_priv.value) == 3
+    assert not (int(cpu.csr_mstatus.value) & 0x1808)
+    assert int(f.mideleg.value) == 2 and int(cpu.csr_mie.value) == 0x2022
+    assert f.menvcfg_stce.value and int(f.stimecmp.value) == 1 << 63
+    assert int(f.mip.value) == 0x2022 and cpu.sq_committed_empty_for_trap.value
+    b.arm(m=(*M_SEED[:2], USER))
+    await b.step()
+    assert int(cpu.csr_priv.value) == 0 and t.mret_interrupt_inhibit.value
+    dut.i_mtime.value = wrap - 2
+    await b.step()
+
+    # T is the first uninhibited sample. The registered Sstc comparison
+    # keeps STIP high through T+1, when both requests arm.
+    assert not t.mret_interrupt_inhibit.value
+    assert t.m_int_pending_comb.value and t.s_int_pending_comb.value
+    assert not t.m_int_pending.value and not t.s_int_pending.value
+    assert int(f.mip.value) == 0x2022
+    sample = b.cycle + 1
+    dut.i_mtime.value = wrap - 1
+    await b.step()  # T
+    assert t.m_int_pending.value and t.s_int_pending.value
+    assert int(t.m_int_cause.value) == IRQ | 5 and int(t.s_int_cause.value) == IRQ | 1
+    assert int(f.mip.value) == 0x2022
+    dut.i_mtime.value = 0
+    await b.step()  # T+1
+    assert t.m_take_armed_q.value and t.s_take_armed_q.value
+    assert (
+        int(f.mip.value) == 0x2002 and t.lcof_m_enabled.value and t.ssip_s_enabled.value
+    )
+    assert not b.rob.head_valid.value and cpu.sq_committed_empty_for_trap.value
+    dut._log.info(
+        "T=%d mip=%#x after wrap, M/S ready=%d/%d",
+        sample,
+        int(f.mip.value),
+        int(t.m_int_take_ready.value),
+        int(t.s_int_take_ready.value),
+    )
+    dut.i_mtime.value = 1
+    saved = await b.first_save()
+    assert not b.retired and b.reg(5) == 99
+    if b.cycle == sample + 2 and saved == ("s", (IRQ | 1, 0, USER), STVEC):
+        raise SsiBeforeOverflowError("SSI entered S while LCOFI targeted M")
+    assert saved == ("m", (IRQ | 13, 0, USER), MTVEC)
+    assert (int(cpu.csr_mstatus.value) >> 11) & 3 == 0
