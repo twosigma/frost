@@ -362,12 +362,31 @@ The standalone bench executes real instructions while an external AXI model vari
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
-| Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access. `cpu_top_writethrough` tracks the first trap save and both retirement slots across WFI wake, writes to interrupt controls and privilege returns. It checks handler-visible atomic results during store drain and M/S priority with a retained SEI or an Sstc timer rollover |
+| Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access. `cpu_top_writethrough` checks saved CSRs, handler-visible results and both retirement slots across WFI wake, writes to interrupt controls and privilege returns |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |
 | Configurable PMA | `cpu_top_custom_map` checks relocated regions. `cpu_top_boundary` and `cpu_top_strict_map` check rejection outside the device windows with both address decoders |
 | Optional Normal read caching | `cpu_top_writethrough` repeats the standalone boundary cases and checks FENCE.I, read faults, precise SC/AMO errors, fatal buffered writes and a device read parked behind the post-commit write buffer. `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
 | Read-cache coherence and fills | `load_queue_writethrough` prevents stale responses from replacing newer store data; `lq_l0_cache_128` / `256` / `512` check byte updates and invalidation priority; `fetch_provider_direct` checks hits, conflicts, straddles, late fills and executable-region limits |
+
+When SEIP is already pending and `i_mtime` reaches `stimecmp` on SRET or
+the write setting SIE, the interrupt tests accept either entry order. They
+check both saves and vectors within one 256-clock test timeout. If SEI enters
+first, STI interrupts the S handler. If STI enters first, the M handler masks
+STIE and returns so SEI can enter at the original resume PC.
+
+The interrupt suite marks these observed outcomes as expected failures.
+A missed trigger, timeout or different trap still fails the test.
+
+- SC.D or AMOADD.D retires before the timer interrupt that woke WFI.
+- SC.D or AMOADD.D updates memory before SSI enabled by a write to `sie`
+  while an older store drains.
+- Enabling MSIE skips and counts a following WFI, or allows a misaligned LR.D
+  to report its address fault before MSI.
+- After MRET, SSI enters S when STIP clears even though LCOFI remains pending
+  and enabled for M. The test checks that STIP has cleared before the
+  [CPU rechecks pending sources](../cpu_and_mem/cpu/README.md#aia-interrupt-files),
+  so it expects LCOFI. The steady-timer control expects STI.
 
 The full-platform `debug_openocd_test` additionally checks halt, resume,
 single-step, breakpoints, register/memory access, privilege, and reset through

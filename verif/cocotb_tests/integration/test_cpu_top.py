@@ -26,6 +26,12 @@ from cocotb.triggers import Timer
 
 
 NORMAL_CACHE = os.environ.get("FROST_TEST_NORMAL_CACHE") == "1"
+DATA = 0x80000000
+MTVEC = 0x1400
+STVEC = 0x1600
+M_SEED = (5, 0x110, 0x220)
+S_SEED = (6, 0x330, 0x440)
+Trap = tuple[int, int, int]
 
 
 def addi(rd: int, rs: int, imm: int) -> int:
@@ -48,6 +54,18 @@ def store(rs: int, base: int, offset: int, size: int) -> int:
         | ((offset & 31) << 7)
         | 0x23
     )
+
+
+def csr(rd: int, rs: int, number: int, operation: int = 1) -> int:
+    """Encode a CSR instruction."""
+    return (number << 20) | (rs << 15) | (operation << 12) | (rd << 7) | 0x73
+
+
+def write_csr(number: int, value: int) -> list[int]:
+    """Write a small nonnegative constant via x28."""
+    upper = (value + 0x800) >> 12
+    prefix = [(upper << 12) | (28 << 7) | 0x37] if upper else []
+    return prefix + [addi(28, 28 if upper else 0, value), csr(0, 28, number)]
 
 
 class System:
@@ -258,6 +276,172 @@ class System:
         )
 
 
+class TrapBench(System):
+    """Drive only hart inputs and sample the ROB and trap CSRs at the save edge."""
+
+    def __init__(self, dut: Any) -> None:
+        """Keep the setup separate from the handlers and their data."""
+        super().__init__(dut)
+        self.cpu = dut.hart.cpu_inst
+        self.rob = self.cpu.u_tomasulo.u_rob
+        self.file = self.cpu.csr_file_inst
+        self.trap = self.cpu.trap_unit_inst
+        self.retired: list[int] = []
+        self.saved: tuple[str, Trap, int] | None = None
+        self.trigger = 0
+        self.program([41, 0], DATA)
+        self.setup = [
+            0x400000B7,  # lui ra,0x40000 (MMIO)
+            0x00109513,  # slli a0,ra,1 (cached DDR)
+            addi(5, 0, 99),
+            addi(6, 0, 1),
+            *write_csr(0x305, MTVEC),
+            *write_csr(0x105, STVEC),
+        ]
+        for base, seed in ((0x340, M_SEED), (0x140, S_SEED)):
+            for offset, value in zip((2, 3, 1), seed, strict=True):
+                self.setup += write_csr(base + offset, value)
+        for handler in (MTVEC, STVEC):
+            self.program(
+                [load(8, 10, 0, 3), store(5, 1, 16, 3), store(8, 1, 24, 3), 0x6F],
+                handler,
+            )
+
+    def reg(self, index: int) -> int:
+        """Read the committed register through its live value table."""
+        port = self.cpu.ooo_register_files_inst.regfile_inst.gen_read_port[
+            0
+        ].gen_multi_write.read_port_ram
+        bank = int(port.lvt[index].value)
+        return int(port.g_banks[bank].u_bank.ram[index].value)
+
+    def bank(self, mode: str) -> Trap:
+        """Read cause, tval and epc in that order."""
+        return (
+            int(getattr(self.file, mode + "cause").value),
+            int(getattr(self.file, mode + "tval").value),
+            int(getattr(self.file, mode + "epc").value),
+        )
+
+    async def start(self, body: list[int]) -> int:
+        """Boot from reset with the first-save monitor already active."""
+        self.program(self.setup + body)
+        await self.reset()
+        self.reset_cycle = self.cycle
+        self.before_edge = self.observe
+        return self.boot + 4 * len(self.setup)
+
+    async def wait_for(self, condition: Callable[[], bool], event: str) -> None:
+        """Bound setup from reset and distinguish an absent stimulus from a late trap."""
+        while not condition():
+            assert self.cycle - self.reset_cycle < 65535, f"setup missed {event}"
+            await self.step()
+
+    def arm(self, m: Trap = M_SEED, s: Trap = S_SEED) -> None:
+        """Validate and snapshot the CSR banks before the triggering request."""
+        self.snapshot = {"m": self.bank("m"), "s": self.bank("s")}
+        assert self.snapshot == {"m": m, "s": s}, self.snapshot
+        assert self.cycle - self.reset_cycle < 65536
+        self.trigger = self.cycle + 1
+        self.dut._log.info("trigger=%d banks=%s", self.trigger, self.snapshot)
+
+    def observe(self) -> None:
+        """Sample both retirement slots and the first trap before the rising edge."""
+        cpu, r, t = self.cpu, self.rob, self.trap
+        m, s = int(t.o_trap_save_m.value), int(t.o_trap_save_s.value)
+        if self.dut.o_axi_arvalid.value and self.dut.i_axi_arready.value:
+            self.dut._log.info(
+                "c%d AR id=%d addr=%#x",
+                self.cycle,
+                int(self.dut.o_axi_arid.value),
+                int(self.dut.o_axi_araddr.value),
+            )
+        if not self.trigger:
+            assert not (m or s), (
+                f"trap before stimulus at {self.cycle}: {int(t.o_trap_cause.value):#x}"
+            )
+            return
+        commits = []
+        if cpu.rob_commit_valid_raw.value:
+            commits.append(int(r.head_pc.value))
+        if cpu.rob_commit_2_valid_raw.value:
+            commits.append(int(r.head_next_pc.value))
+        self.retired.extend(commits)
+        sc = cpu.u_tomasulo.sc_pending_unit_inst
+        if sc.coherent_selected_q.value or sc.sc_fire_now.value:
+            self.dut._log.info(
+                "c%d coherent_selected=%d sc_fire=%d result_zero=%d",
+                self.cycle,
+                int(sc.coherent_selected_q.value),
+                int(sc.sc_fire_now.value),
+                int(sc.o_sc_value_zero.value),
+            )
+        self.dut._log.info(
+            "c%d head=%d@%#x valid=%d retire=%s hold=%d empty=%d shield=%d/%d "
+            "pending=%d/%d sel=%x/%x armed=%d/%d inhibit=%d save=%d/%d",
+            self.cycle,
+            int(r.head_idx.value),
+            int(r.head_pc.value),
+            int(r.head_valid.value),
+            [hex(pc) for pc in commits],
+            int(r.i_commit_hold.value),
+            int(cpu.sq_committed_empty_for_trap.value),
+            int(cpu.amo_at_head_shield_q.value),
+            int(cpu.trap_amo_shield.value),
+            int(t.m_int_pending.value),
+            int(t.s_int_pending.value),
+            int(t.m_int_sel.value),
+            int(t.s_int_sel.value),
+            int(t.m_take_armed_q.value),
+            int(t.s_take_armed_q.value),
+            int(t.mret_interrupt_inhibit.value),
+            m,
+            s,
+        )
+        if m or s:
+            assert m + s == 1 and self.saved is None
+            mode = "m" if m else "s"
+            entry = (
+                int(t.o_trap_cause.value),
+                int(t.o_trap_value.value),
+                int(t.o_trap_pc.value),
+            )
+            self.saved = (mode, entry, int(t.o_trap_target.value))
+            self.before_edge = None
+
+    async def wait_for_save(self, limit: int = 256) -> tuple[str, Trap, int]:
+        """Match the save request to its CSR writes and privilege transition."""
+        while self.saved is None:
+            assert self.cycle < self.trigger + limit - 1, "no trap after valid stimulus"
+            await self.step()
+        mode, entry, target = self.saved
+        other = "s" if mode == "m" else "m"
+        assert self.bank(mode) == entry
+        assert self.bank(other) == self.snapshot[other]
+        assert int(self.cpu.csr_priv.value) == (3 if mode == "m" else 1)
+        self.dut._log.info(
+            "c%d save %s (%#x, %#x, %#x) -> %#x", self.cycle, mode, *entry, target
+        )
+        return self.saved
+
+    def rearm(self) -> None:
+        """Watch the next entry with the first save intact and the same deadline."""
+        assert self.saved is not None and self.before_edge is None
+        mode, entry, _ = self.saved
+        self.snapshot[mode] = entry
+        self.saved = None
+        self.retired.clear()
+        self.before_edge = self.observe
+
+    async def handler_data(self) -> tuple[int, int]:
+        """Let the handler report t0 and the doubleword at a0 via MMIO."""
+        value = await self.until_write(self.device_base + 24, 1024)
+        (t0,) = [v for _, a, v in self.effects if a == self.device_base + 16]
+        assert self.reg(5) == t0
+        self.dut._log.info("handler t0=%d A=%d writes=%s", t0, value, self.effects)
+        return t0, value
+
+
 @cocotb.test()
 async def boot_cache_narrow_mmio_fence_and_inactive_coherence(dut: Any) -> None:
     """Check boot cache narrow mmio fence and inactive coherence."""
@@ -310,11 +494,6 @@ async def boot_cache_narrow_mmio_fence_and_inactive_coherence(dut: Any) -> None:
         for _, kind, addr, size, cache, prot in s.transactions
         if kind == "read"
     )
-
-
-def csr(rd: int, rs: int, number: int, operation: int = 1) -> int:
-    """Encode a CSR instruction."""
-    return (number << 20) | (rs << 15) | (operation << 12) | (rd << 7) | 0x73
 
 
 def trap_program(s: System, body: list[int]) -> int:
@@ -437,9 +616,6 @@ class RetriedFetchError(AssertionError):
 
 async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
     """Score a coincident response or return the timing correction in clocks."""
-    # TrapBench derives from System in this module.
-    from cocotb_tests.integration.test_cpu_top_interrupts import DATA, MTVEC, TrapBench
-
     b = TrapBench(dut)
     p = dut.hart.uncached_fetch
     front = b.cpu.if_stage_inst.pc_controller_inst
@@ -552,7 +728,7 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
         return retarget - error
     valid = int(p.slot_valid_q.value) & 1
     dut._log.info("slot after valid=%d error=%d", valid, int(p.slot_error_q.value) & 1)
-    saved = await b.first_save(error + 2048 - b.trigger)
+    saved = await b.wait_for_save(error + 2048 - b.trigger)
     assert b.retired == [pc, pc + 4] and (b.reg(5), b.reg(6)) == (99, 41)
     assert not b.effects
     if (
@@ -564,6 +740,7 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
     ):
         raise RetriedFetchError("EBREAK executed after the failed fetch was repeated")
     assert saved == ("m", (1, target, target), MTVEC)
+    assert len(reads) == 1 and not retry, f"redundant fetch at {target:#x}: {reads}"
     return 0
 
 
