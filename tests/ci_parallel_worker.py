@@ -20,6 +20,8 @@ pytest's normal test protocol (fixtures, setup, call, teardown) for that node.
 When a memory budget is configured, tasks are only launched while the sum of
 concurrently running recorded memory peaks stays within the budget, and any
 task without a recorded peak (or with a peak above the budget) runs alone.
+Each task's maximum overlap is tracked from the claim through the release
+of its slot, regardless of the test outcome.
 """
 
 from __future__ import annotations
@@ -30,7 +32,6 @@ import os
 import threading
 import time
 from pathlib import Path
-from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -125,13 +126,10 @@ class _TaskMemorySampler:
         self,
         root_pid: int | None = None,
         interval_s: float = DEFAULT_MEMORY_SAMPLE_INTERVAL_S,
-        overlap_probe: Callable[[], int] | None = None,
     ) -> None:
         self.root_pid = os.getpid() if root_pid is None else root_pid
         self.interval_s = interval_s
-        self.overlap_probe = overlap_probe
         self.samples = 0
-        self.max_overlap = 1
         self.cgroup_peak_bytes: int | None = None
         self.rss_peak_bytes: int | None = None
         self._stop = threading.Event()
@@ -139,8 +137,6 @@ class _TaskMemorySampler:
 
     def _sample_once(self) -> None:
         self.samples += 1
-        if self.overlap_probe is not None:
-            self.max_overlap = max(self.max_overlap, self.overlap_probe())
         cg = _read_cgroup_current_bytes()
         if cg is not None and (
             self.cgroup_peak_bytes is None or cg > self.cgroup_peak_bytes
@@ -248,21 +244,23 @@ def _write_queue_state_atomic(queue_path: Path, state: dict[str, Any]) -> None:
     os.replace(tmp, queue_path)
 
 
-def release_worker_slot(queue_dir: Path, worker_id: str) -> None:
-    """Remove ``worker_id`` from ``running`` under the shared queue lock."""
+def release_worker_slot(queue_dir: Path, worker_id: str) -> int | None:
+    """Release a worker's slot under the queue lock and return its maximum overlap."""
     queue_path = queue_dir / "queue.json"
     queue_lock = queue_dir / "queue.lock"
     if not queue_path.exists():
-        return
+        return None
     with queue_lock.open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             if not queue_path.exists():
-                return
+                return None
             state = _normalize_queue_state(json.loads(queue_path.read_text()))
-            if worker_id in state["running"]:
-                state["running"].pop(worker_id, None)
-                _write_queue_state_atomic(queue_path, state)
+            entry = state["running"].pop(worker_id, None)
+            if entry is None:
+                return None
+            _write_queue_state_atomic(queue_path, state)
+            return int(entry.get("max_overlap", 1))
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
@@ -311,14 +309,6 @@ class _ParallelWorkerPlugin:
         self._current_outcome: str = "passed"
         self._current_error: str = ""
 
-    def _running_count(self) -> int:
-        """Return how many workers hold a task right now (0 if unreadable)."""
-        try:
-            raw = json.loads(self.queue_path.read_text())
-            return len(raw.get("running", {}))
-        except (OSError, ValueError, AttributeError):
-            return 0
-
     def _claim_next(self) -> tuple[str, int | None, bool] | None:
         wait_started = time.monotonic()
         while True:
@@ -354,6 +344,13 @@ class _ParallelWorkerPlugin:
                             "memory_bytes": peak,
                             "exclusive": exclusive,
                         }
+                        # A claim can raise the maximum for every active slot.
+                        # Releasing a slot only reduces the running count.
+                        running_count = len(running)
+                        for entry in running.values():
+                            entry["max_overlap"] = max(
+                                entry.get("max_overlap", 1), running_count
+                            )
                         cur_bytes = sum(
                             int(entry["memory_bytes"])
                             for entry in running.values()
@@ -365,7 +362,7 @@ class _ParallelWorkerPlugin:
                             state["max_scheduled_bytes"], cur_bytes
                         )
                         state["max_concurrent_workers"] = max(
-                            state["max_concurrent_workers"], len(running)
+                            state["max_concurrent_workers"], running_count
                         )
                         _write_queue_state_atomic(self.queue_path, state)
                         return nodeid, peak, exclusive
@@ -380,9 +377,6 @@ class _ParallelWorkerPlugin:
                     "a task slot that was never released"
                 )
             time.sleep(self.poll_interval_s)
-
-    def _release_current(self) -> None:
-        release_worker_slot(self.queue_dir, self.worker_id)
 
     def _record_result(self, record: dict[str, Any]) -> None:
         with self.results_lock.open("a+") as lock:
@@ -449,9 +443,7 @@ class _ParallelWorkerPlugin:
                 started = time.monotonic()
                 caught: BaseException | None = None
                 peak_before = _read_cgroup_peak_bytes()
-                with _TaskMemorySampler(
-                    overlap_probe=self._running_count
-                ) as mem_sampler:
+                with _TaskMemorySampler() as mem_sampler:
                     try:
                         item.ihook.pytest_runtest_protocol(item=item, nextitem=None)
                     except BaseException as exc:
@@ -464,69 +456,69 @@ class _ParallelWorkerPlugin:
                             else detail
                         )
                 elapsed = time.monotonic() - started
-                outcome = self._current_outcome
-                error = self._current_error
-                self._current_nodeid = None
-                record: dict[str, Any] = {
-                    "worker": self.worker_id,
-                    "nodeid": nodeid,
-                    "outcome": outcome,
-                    "seconds": round(elapsed, 3),
-                    "memory_bytes": memory_bytes,
-                    "exclusive": exclusive,
-                    "error": error,
-                }
-                if mem_sampler.cgroup_peak_bytes is not None:
-                    record["cgroup_peak_bytes"] = mem_sampler.cgroup_peak_bytes
-                if mem_sampler.rss_peak_bytes is not None:
-                    record["rss_peak_bytes"] = mem_sampler.rss_peak_bytes
-                self._record_result(record)
+                # Read the lifetime peak while this task still holds its slot.
                 peak_after = _read_cgroup_peak_bytes()
-                chosen = choose_peak(
-                    mem_sampler.rss_peak_bytes,
-                    mem_sampler.cgroup_peak_bytes,
-                    peak_before,
-                    peak_after,
-                    mem_sampler.max_overlap,
-                )
-                if (
-                    self.memory_records_path is not None
-                    and outcome == "passed"
-                    and chosen is not None
-                ):
-                    append_record(
-                        self.memory_records_path,
-                        make_record(
-                            nodeid,
-                            chosen[0],
-                            elapsed,
-                            chosen[1],
-                            samples=mem_sampler.samples,
-                            max_overlap=mem_sampler.max_overlap,
-                            exact=chosen[2],
-                            upper_bound_bytes=peak_after,
-                        ),
-                    )
-                mem_parts: list[str] = []
-                if mem_sampler.cgroup_peak_bytes is not None:
-                    mem_parts.append(
-                        f"cgroup_peak {mem_sampler.cgroup_peak_bytes / 1e9:.2f} GB"
-                    )
-                if mem_sampler.rss_peak_bytes is not None:
-                    mem_parts.append(
-                        f"rss_peak {mem_sampler.rss_peak_bytes / 1e9:.2f} GB"
-                    )
-                mem_note = f"  [{', '.join(mem_parts)}]" if mem_parts else ""
-                print(
-                    f"{outcome.upper():7s} {elapsed:7.2f}s{mem_note}  {nodeid}",
-                    flush=True,
-                )
-                if error:
-                    print(error, flush=True)
-                if caught is not None:
-                    raise caught
             finally:
-                self._release_current()
+                max_overlap = release_worker_slot(self.queue_dir, self.worker_id)
+            assert max_overlap is not None
+            outcome = self._current_outcome
+            error = self._current_error
+            self._current_nodeid = None
+            record: dict[str, Any] = {
+                "worker": self.worker_id,
+                "nodeid": nodeid,
+                "outcome": outcome,
+                "seconds": round(elapsed, 3),
+                "memory_bytes": memory_bytes,
+                "exclusive": exclusive,
+                "error": error,
+            }
+            if mem_sampler.cgroup_peak_bytes is not None:
+                record["cgroup_peak_bytes"] = mem_sampler.cgroup_peak_bytes
+            if mem_sampler.rss_peak_bytes is not None:
+                record["rss_peak_bytes"] = mem_sampler.rss_peak_bytes
+            self._record_result(record)
+            chosen = choose_peak(
+                mem_sampler.rss_peak_bytes,
+                mem_sampler.cgroup_peak_bytes,
+                peak_before,
+                peak_after,
+                max_overlap,
+            )
+            if (
+                self.memory_records_path is not None
+                and outcome == "passed"
+                and chosen is not None
+            ):
+                append_record(
+                    self.memory_records_path,
+                    make_record(
+                        nodeid,
+                        chosen[0],
+                        elapsed,
+                        chosen[1],
+                        samples=mem_sampler.samples,
+                        max_overlap=max_overlap,
+                        exact=chosen[2],
+                        upper_bound_bytes=peak_after,
+                    ),
+                )
+            mem_parts: list[str] = []
+            if mem_sampler.cgroup_peak_bytes is not None:
+                mem_parts.append(
+                    f"cgroup_peak {mem_sampler.cgroup_peak_bytes / 1e9:.2f} GB"
+                )
+            if mem_sampler.rss_peak_bytes is not None:
+                mem_parts.append(f"rss_peak {mem_sampler.rss_peak_bytes / 1e9:.2f} GB")
+            mem_note = f"  [{', '.join(mem_parts)}]" if mem_parts else ""
+            print(
+                f"{outcome.upper():7s} {elapsed:7.2f}s{mem_note}  {nodeid}",
+                flush=True,
+            )
+            if error:
+                print(error, flush=True)
+            if caught is not None:
+                raise caught
             if session.shouldfail or session.shouldstop:
                 break
         return True
