@@ -505,6 +505,18 @@ reader observes the younger store's data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
 
+`coherence_l1d` checks that a row hit with seven peers produces eight hits
+even when the CPU reuses each read ID immediately after its response.
+`coherence_l1d_stream_3`, `coherence_l1d_stream_4` and `coherence_l1d_stream_8`
+also check miss accounting when loads attach to a fill at acquisition or
+in stage 1. Both benches repeat the bursts with idle gaps and compare the
+drained hit and miss totals with the requests issued.
+
+`perf_csr_half` drives dispatch independently of CSR commit to check HPM3
+when it switches from disabled or dispatch to L1I access. With L1I idle,
+both the early and later counter reads must stay at zero. The control
+inhibits HPM3 across the switch and checks that the next L1I access counts.
+
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.
 Its probe service case supplies P after the home bytes are ready. It checks

@@ -548,6 +548,108 @@ async def test_hpm_profiling_event_codes(dut: Any) -> None:
     await s.access(0x328, 0, 1)
 
 
+async def switch_to_l1i(
+    s: CsrPathChecker, old: int, *, inhibited: bool
+) -> tuple[int, int]:
+    """Pulse dispatch at W-1 and commit an HPM3 switch to idle L1I access at W."""
+    dut = s.dut
+    await s.access(0x323, old, 1)
+    await s.access(0x320, int(inhibited) << 3, 1)
+    assert await s.access(0x320) == int(inhibited) << 3
+    assert await s.access(0xB03) == 0
+
+    # The raw commit and the two event sources register on the same edge.
+    await s.step(
+        raw_valid=1,
+        raw_is_csr=1,
+        raw_address=0x323,
+        raw_op=1,
+        raw_value=0x16A,
+        dispatch_event=1,
+        cache_access=0,
+    )
+    agg = dut.u_perf
+    sampled = int(agg.i_hpm_perf_event_select.value) & 0xFF
+    assert int(agg.perf_event_pulse.value) & (1 | (1 << 106)) == 1
+    assert await s.step(raw_valid=0, dispatch_event=0) == old  # W
+    selected = int(agg.i_hpm_perf_event_select.value) & 0xFF
+    routed = int(agg.o_hpm_perf_event_q.value) & 1
+    await s.idle()  # W+1, CSR samples the routed pulse.
+    # Launch a read of the read-only alias at W+2. Its data is the value
+    # just after that edge, captured before W+3 by step().
+    await s.step(raw_valid=1, raw_address=0xC03, raw_op=0, raw_value=0)
+    early = await s.step(raw_valid=0)
+    assert await s.access(0x323) == 0x16A
+    if inhibited:
+        await s.access(0x320, 0, 1)
+    late = await s.access(0xB03)
+    dut._log.info(
+        "HPM3 %#x -> 0x16a inhibit=%d W-1 dispatch=1 L1I=0 "
+        "W index=%d routed=%d W+1 index=%d W+2 count=%d later CSR=%d",
+        old,
+        inhibited,
+        sampled,
+        routed,
+        selected,
+        early,
+        late,
+    )
+    return early, late
+
+
+@cocotb.test()
+async def cache_hpm_selector_boundary(dut: Any) -> None:
+    """Count only L1I events after switching from disabled or dispatch."""
+    counts = []
+    for old in (0, 0x100):
+        s = await setup(dut)
+        counts.append(await switch_to_l1i(s, old, inhibited=False))
+    assert counts == [(0, 0), (0, 0)]
+
+
+@cocotb.test()
+async def cache_hpm_selector_boundary_inhibited(dut: Any) -> None:
+    """Hold mcountinhibit through the switch, then count a real L1I access."""
+    for old in (0, 0x100):
+        s = await setup(dut)
+        assert await switch_to_l1i(s, old, inhibited=True) == (0, 0)
+        await s.idle(cache_access=1)
+        await s.idle(4, cache_access=0)
+        assert await s.access(0xB03) == 1
+
+
+@cocotb.test()
+async def test_hpm_profiling_selector_boundary(dut: Any) -> None:
+    """Only a pulse routed for the current event can increment its counter."""
+    s = await setup(dut)
+    dispatch, l1i = 0x100, 0x100 + 106
+    await s.access(0x328, dispatch, 1)  # HPM8 keeps counting through HPM3 writes.
+    for old, new, expected in (
+        (0, dispatch, 1),  # The inactive mux also points at index zero.
+        (3, dispatch, 1),
+        (MINH | dispatch, l1i, 1),
+        (dispatch, l1i, 1),
+        (OF | dispatch, dispatch, 2),  # Clearing OF preserves the route.
+    ):
+        await s.access(0x323, old, 1)
+        await s.access(0xB03, 0, 1)
+        await s.access(0xB08, 0, 1)
+        # The aggregator routes this dispatch on the selector write edge.
+        await s.step(
+            raw_valid=1,
+            raw_is_csr=1,
+            raw_address=0x323,
+            raw_op=1,
+            raw_value=new,
+            dispatch_event=1,
+        )
+        # The first pulse routed with the new index must count immediately.
+        await s.idle(dispatch_event=int(new == dispatch), cache_access=int(new == l1i))
+        await s.idle(4, dispatch_event=0, cache_access=0)
+        assert await s.access(0xB03) == expected, (old, new)
+        assert await s.access(0xB08) == 1 + int(new == dispatch)
+
+
 @cocotb.test()
 async def test_hpm_cache_refill_events_take_cycle_privilege(dut: Any) -> None:
     """Refill events filter by the privilege of their cycle, counter 3's included."""

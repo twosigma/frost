@@ -5374,7 +5374,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="One speculative endpoint beside occupied demand IDs with three request endpoints",
+        description="One speculative endpoint beside occupied demand IDs and merged-load counts with three request endpoints",
     ),
     "coherence_l1d_stream_4": CocotbRunConfig(
         verilator_extra_args=(
@@ -5385,7 +5385,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative GetS ownership, read data isolation and demand attachment with 4 endpoints",
+        description="Speculative GetS ownership, read data isolation, demand attachment and merged-load counts with 4 endpoints",
     ),
     "coherence_l1d_stream_8": CocotbRunConfig(
         verilator_extra_args=(
@@ -5396,7 +5396,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Speculative ownership, attached data, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
+        description="Speculative ownership, attached data, merged-load counts, grant acceptance beside owned reads, response fairness and store/probe races with 8 endpoints",
     ),
     "coherence_stream_dirty": CocotbRunConfig(
         verilator_extra_args=(
@@ -5432,7 +5432,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description="Buffered stores, masked hits, merged-hit counts across read ID reuse, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -7363,7 +7363,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_csr_half",
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
-            "Performance CSR half reads, HPM selection and inhibition, Sscofpmf "
+            "Performance CSR half reads, HPM cache selector changes and inhibition, Sscofpmf "
             "overflow/filtering, SRET attribution and privilege masks"
         ),
     ),
@@ -7389,6 +7389,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_REORDER=0",
         ),
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
+    ),
+    "pmu_accounting": CocotbRunConfig(
+        include_in_pytest=False,
+        python_test_module="cocotb_tests.cpu_ooo.perf.test_pmu_accounting",
+        hdl_toplevel_module="cpu_top",
+        description="PMU selector changes, cache maintenance and two-edge reset snapshots (CLI only)",
+        verilator_extra_args=(
+            "--assert",
+            "-GPERF_COUNTERS=1",
+            "-GENABLE_COHERENCE=1",
+            "-GMEMORY_LINK_STAGES=2",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=256",
+            "-GL2_WAYS=1",
+            "-GL2_LINE_BYTES=64",
+            "-GL2_NUM_WB=2",
+            "-GL2_PREFETCH=0",
+        ),
     ),
     "ooo_pipeline_control": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.pipeline_control.test_ooo_pipeline_control",

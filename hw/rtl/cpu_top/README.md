@@ -75,7 +75,9 @@ cycles later (its request, its probe of the L1D and its response), and 2 more
 when it misses the L2. A put reaches
 the home 1 cycle later and holds its slot 2 cycles longer, and the W channel
 accepts one put per 2N+1 cycles for N stages. Fatal stops and L2 events arrive
-one cycle later per stage.
+one cycle later per stage. CPU reset clears the event link's valid bits.
+The hart sees zero L2 events and write statistics until the first valid
+sample arrives after reset, even if the link is deeper than the reset duration.
 
 ## Clock, reset and boot
 

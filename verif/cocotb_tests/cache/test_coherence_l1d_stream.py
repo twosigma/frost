@@ -600,6 +600,105 @@ async def same_sector_loads_share_a_lookup(dut: Any) -> None:
 
 
 @cocotb.test()
+async def l1d_merge_credit_drain_misses(dut: Any) -> None:
+    """Recycle one fill's responses into fresh lookups and a second live fill."""
+    if len(dut.o_d_valid) < 3:
+        return  # Two nonzero load endpoints are needed.
+    for gap in (True, False):
+        b = AttachedMemory(dut)
+        await b.reset()
+        await b.set(i_read_ready=1)
+        base = 0x80004000
+        # Hold off the hit port and the controller until all seven peers
+        # are available to merge on the owner's Acquire edge.
+        await b.probe(base - 128)
+        for slot in range(8):
+            await b.issue(slot, base + 8 * (slot % 4))
+        await b.set(i_r_ready=1)
+        await b.requests_at_least(1)
+        assert b.get("rd_wait_q").bit_count() == 7
+        assert b.perf_peak[1] == 7
+        hits, misses = 0, 8
+        paths = reused = 0
+        mixed = False
+
+        async def reuse(start: int, following: list[int]) -> None:
+            """Send a new load for each response on the next edge or after a gap."""
+            nonlocal misses, paths, reused, mixed
+            if gap and following:
+                await b.tick(24)
+                b.check_merge_drain(hits, misses)
+            for position, address in enumerate(following, start):
+                if len(b.responses) == position:
+                    await b.wait("o_read_valid")
+                    await b.tick()
+                slot = b.responses[position][0]
+                if not gap:
+                    assert len(b.responses) == position + 1
+                    reused += int(bool(b.perf_owed[1]))
+                await b.issue(slot, address + 8 * (slot % 4))
+                if b.get("path_attach"):
+                    paths += 1
+                    if b.get("perf_access") and all(b.perf_owed):
+                        mixed = True
+                misses += 1
+
+        async def refill(line: int, following: list[int]) -> None:
+            """Only grant once every peer has attached, so all reads are misses."""
+            index = next(i for i, (_, req) in enumerate(b.requests) if req[2] == line)
+            start = len(b.responses)
+            await b.send_grant(index)
+            await reuse(start, following)
+            await b.complete(index)
+
+        # Split each full wave across two cold sectors. Grant the seven
+        # loads first, so their IDs can attach to the eighth load's fill.
+        # The stride avoids training the stream prefetcher.
+        pairs = 12
+        for pair in range(pairs):
+            first, second = base + 128, base + 256
+            await refill(base, [first] * 7 + [second])
+            await b.requests_at_least(3 + 2 * pair)
+            assert b.get("rd_wait_q").bit_count() == 6
+            owner = b.responses[-1][0]
+            await refill(first, [second] * 7)
+            await b.wait("rd_wait_q", 0xFF ^ (1 << owner))
+            base = second
+        await refill(base, [])
+        await b.checked()
+        b.check_merge_drain(hits, misses)
+
+        # Recycle a resident row's seven answers into a pending miss.
+        # Stage 1 can now capture misses while hits still await emission.
+        cold = base + 128
+        await b.issue(7, cold)
+        misses += 1
+        await b.requests_at_least(2 * pairs + 2)
+        await b.set(i_r_ready=0)
+        await b.probe(base - 128)
+        for slot in range(7):
+            await b.issue(slot, base + 8 * (slot % 4))
+        hits += 7
+        await b.set(i_r_ready=1)
+        await b.wait("merge_hit")
+        assert b.get("merge_hit_slots").bit_count() == 6
+        await reuse(len(b.responses), [cold] * 7)
+        await b.wait("rd_wait_q", 0x7F)
+        await refill(cold, [])
+        await b.checked()
+        assert len(b.responses) == hits + misses and len(b.requests) == 2 * pairs + 2
+        b.check_merge_drain(hits, misses)
+        dut._log.info(
+            f"fill bursts gap={gap} hits={b.perf_hits} misses={b.perf_misses} "
+            f"pre-debit peak={b.perf_peak} stage1={paths} reuse while owed={reused} "
+            f"direct preemptions={b.perf_preemptions} mixed={mixed}"
+        )
+        assert paths and b.perf_preemptions
+        if not gap:
+            assert reused and mixed
+
+
+@cocotb.test()
 async def reset_discards_captured_merge_credits(dut: Any) -> None:
     """Reset between event capture and accumulation, then reuse the read IDs."""
     b = MergeCount(dut)
