@@ -301,6 +301,9 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   wire insert_promote = (BIMODAL_INSERT && WAYS > 1) ?
       (o_resp_hit || i_update_touch || insert_lfsr_q[6:0] == 7'd0) :
       (!BIMODAL_INSERT || i_update_touch || insert_lfsr_q[4:0] == 0);
+  // An explicit promotion of the last cold way must leave another victim.
+  // Keep the ordinary all-hot miss rule for sampled and cold insertions.
+  wire nru_clear = nru_clear_q || (i_update_touch && (&(nru_q | (WAYS'(1) << i_update_way))));
   assign plru_we = !i_rst && (phase_q == Init ||
       (update_fire && i_update_insert && insert_promote) ||
       plru_hit_q);
@@ -339,7 +342,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       logic [SetBits-1:0] way_waddr;
       assign ctrl_nru_we[way] = !i_rst && (phase_q == Init ||
           (update_fire && i_update_insert &&
-           ((nru_clear_q && i_update_way != WayBits'(way)) ||
+           ((nru_clear && i_update_way != WayBits'(way)) ||
             (i_update_way == WayBits'(way) && !(insert_promote && nru_q[way])))) ||
           (plru_hit_q && o_resp_way == WayBits'(way)));
       assign hp_nru_we[way] = !i_rst && replacement_touch &&
@@ -704,7 +707,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       end else if (BIMODAL_INSERT && WAYS > 1) begin
         if (plru_hit_q) nru_q[o_resp_way] <= 1'b1;
         else if (update_fire && i_update_insert) begin
-          if (nru_clear_q) nru_q <= insert_promote ? (WAYS'(1) << i_update_way) : '0;
+          if (nru_clear) nru_q <= insert_promote ? (WAYS'(1) << i_update_way) : '0;
           else nru_q[i_update_way] <= insert_promote;
         end
       end
@@ -861,8 +864,8 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     end
   end
   // The reference writes a hit's replacement bits on the tag-selection edge.
-  // Tree-PLRU touches change only the bits on the way's path; per-way NRU sets
-  // the hit way's bit and clears all ways on a full-set miss fill. A hit-port
+  // Tree-PLRU touches change only the bits on the way's path. Per-way NRU sets
+  // the hit way's bit and clears other ways on an insertion with nru_clear. A hit-port
   // touch writes on its own edge whenever its target RAM is not written by the
   // controller, and a controller hit of the same set applies after it.
   logic [PlruBits-1:0] f_after_port;
@@ -895,7 +898,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
           if (hp_nru_we[way]) f_nru_state[replacement_set][way] <= 1'b1;
         end
         if (update_fire && i_update_insert) begin
-          if (nru_clear_q) f_nru_state[set_q] <= insert_promote ? (WAYS'(1) << i_update_way) : '0;
+          if (nru_clear) f_nru_state[set_q] <= insert_promote ? (WAYS'(1) << i_update_way) : '0;
           else f_nru_state[set_q][i_update_way] <= insert_promote;
         end else if (select_valid && hit && !visit_q && !no_touch_q) begin
           f_nru_state[set_q][selected] <= 1'b1;

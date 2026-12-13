@@ -4286,7 +4286,7 @@ class GrantBench(AttachedMemory):
             way,
             victim,
             int(array.select_nru.value),
-            int(array.nru_clear_q.value),
+            int(array.nru_clear.value),
             g("grant_touch_q"),
             int(array.insert_promote.value),
         )
@@ -4540,10 +4540,6 @@ async def same_way_two_puts_before_wa(dut: Any) -> None:
         await b.readback(third)
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="Promoting the last cold way leaves all ones and the next victim falls back to way 0.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS != 8)
 async def same_set_promotion_last_zero_way0(dut: Any) -> None:
     """Distinguish a promotion write from actual next-victim protection."""
@@ -4562,13 +4558,11 @@ async def same_set_promotion_last_zero_way0(dut: Any) -> None:
         await b.finish()
         x, y = b.insertions[first], b.insertions[second]
         dut._log.info("Starting NRU %s, B %s, C %s", f"{recent:04b}", x, y)
-        assert x.nru == recent and not x.clear and x.way == 0
-        assert x.touch and x.promote and y.nru == recent | 1
-        assert second in b.rows.values() and not b.watch.puts
-        if first not in b.rows.values():
-            assert recent == 14 and y.way == 0 and y.victim == first and y.clear
-            raise GrantPolicyError("C immediately evicted the promoted fill in way 0")
-        assert y.way == 1
+        assert x.nru == recent and x.way == 0 and x.touch and x.promote
+        assert x.clear == (recent == 0b1110)
+        assert y.nru == (0b0001 if x.clear else 0b1101)
+        assert y.way == 1 and y.victim == base + 4096
+        assert b.rows[0, 0] == first and b.rows[0, 1] == second and not b.watch.puts
 
 
 @cocotb.xfail(

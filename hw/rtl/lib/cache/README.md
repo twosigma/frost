@@ -310,6 +310,9 @@ back to the lowest eligible way when all eligible ways are 1); an insertion
 sets the filled way's bit to 1 on an upgrade hit, `i_update_touch`, or 1 time
 in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise); a
 miss fill into a full set whose NRU bits are all 1 clears the other ways to 0.
+An explicit promotion (`i_update_touch`) also clears the other ways if
+setting the inserted way's bit would leave all bits at 1. This keeps a
+promoted way 0 out of the all-ones fallback on the next miss.
 Without `BIMODAL_INSERT` (or with one way), the array keeps tree pseudo-LRU state with
 one RAM per tree bit, and a touch writes only the bits on its way's path. A
 controller hit writes from the registered way during data service or the
@@ -1790,7 +1793,8 @@ insertion: hits set the accessed way's NRU bit to 1, an insertion sets the
 filled way's NRU bit to 1 only on an upgrade hit, `i_update_touch`, or 1 time
 in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise),
 and a miss fill into a full set whose NRU bits are all 1 clears the other ways
-to 0. An unpromoted line that is filled and not hit again keeps NRU bit 0 and
+to 0. An insertion with `i_update_touch` also clears the other ways when
+their bits are all 1. An unpromoted line that is filled and not hit again keeps NRU bit 0 and
 stays eligible as its set's next victim. A cyclic working set somewhat larger
 than the L1D then keeps part of itself resident, where promoting every fill
 would evict each line just before its next use. A miss slot owns its way from
@@ -1810,9 +1814,11 @@ meanwhile. In the 4-way coherent L1D (1-bit per-way NRU with 1/128 bimodal
 insertion), each evicting line must also be hit once it is installed so its NRU
 bit becomes 1 (`sw/lib/include/cache_evict.h` reads a line and then hits it),
 and up to seven (`2 * WAYS - 1`, `CACHE_EVICTING_LINES`) distinct touched lines
-evict any previously installed line (at most three fills reach an all-1 set,
-the fourth clears the remaining ways to 0, and up to three more sweep the
-cleared ways). A line whose own fill is still pending cannot be evicted until
+evict any previously installed line. If an old line survives, the first
+three fills and hits have filled any invalid ways and used the other cold
+ways. By the fourth fill the other ways have been cleared, possibly earlier
+by an explicit promotion. Up to three more fills sweep the cleared ways.
+A line whose own fill is still pending cannot be evicted until
 the fill completes. The test programs that force evictions rely on this.
 
 ### Requests and misses
