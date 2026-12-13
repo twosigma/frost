@@ -26,7 +26,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.axi.axi_models import (
     EXOKAY,
@@ -87,75 +87,111 @@ class _Bench:
         self.refs: list[dict[int, int]] = [{} for _ in range(PORTS)]
 
         self.grants: deque[int] = deque()
+        self.requests: dict[tuple[str, int], tuple[int, ...]] = {}
+        self.responses: dict[str, tuple[int, ...]] = {}
         self.monitor = cocotb.start_soon(self._monitor())
 
     async def _monitor(self) -> None:
-        """Check the combinational paths from the handshakes at their sources."""
+        """Match each accepted input to its output, including fall-through beats."""
 
         def sample(port: str, name: str) -> int:
             return int(getattr(self.dut, f"{port}_{name}").value)
 
+        addr_fields = (
+            "id",
+            "addr",
+            "len",
+            "size",
+            "burst",
+            "lock",
+            "cache",
+            "prot",
+            "qos",
+        )
+        fields = {
+            "aw": addr_fields,
+            "ar": addr_fields,
+            "w": ("data", "strb", "last"),
+            "b": ("id", "resp"),
+            "r": ("id", "resp", "data", "last"),
+        }
+
+        def payload(side: str, ch: str) -> tuple[int, ...]:
+            return tuple(sample(side, ch + field) for field in fields[ch])
+
+        stalled: dict[str, int] = {}
+        armed: bool | None = None
         while True:
             await FallingEdge(self.dut.i_clk)
             await ReadOnly()
             if int(self.dut.i_rst.value):
+                self.requests.clear()
+                self.responses.clear()
                 self.grants.clear()
+                stalled.clear()
+                armed = False
                 continue
-            for ch in ("w", "aw", "ar"):
-                sources = [
-                    p
-                    for p in range(PORTS)
-                    if sample(f"i_up{p}", ch + "valid")
-                    and sample(f"o_up{p}", ch + "ready")
-                ]
-                fire = sample("o_dn", ch + "valid") and sample("i_dn", ch + "ready")
-                assert len(sources) == fire, (ch, sources, fire)
-                if not fire:
+
+            # Each incoming channel can accept one beat independently. Record
+            # all handshakes first so a beat can also come out on this edge.
+            for ch in ("aw", "ar", "w"):
+                for port in range(PORTS):
+                    key = (ch, port)
+                    ready = sample(f"o_up{port}", ch + "ready")
+                    if armed is not None:
+                        assert ready == (armed and key not in self.requests), key
+                    if ready and sample(f"i_up{port}", ch + "valid"):
+                        assert key not in self.requests, key
+                        self.requests[key] = payload(f"i_up{port}", ch)
+
+            for ch in ("aw", "ar"):
+                if not sample("o_dn", ch + "valid"):
+                    assert ch not in stalled, ch
                     continue
-                port = sources[0]
-                up = f"i_up{port}"
-                fields: tuple[str, ...]
-                if ch == "w":
-                    assert self.grants, "W without an AW grant"
-                    expected_port = self.grants.popleft()
-                    assert expected_port == port, "W out of AW order"
-                    fields = ("data", "strb", "last")
+                tag, *rest = payload("o_dn", ch)
+                port, ident = divmod(tag, self.ids)
+                assert (ident, *rest) == self.requests[ch, port], (ch, port)
+                if ch in stalled:
+                    assert port == stalled[ch], ch
+                elif ch == "aw":
+                    # Reserve the burst on the first presentation. Its data
+                    # can finish while this same AW is still stalled.
+                    assert ("w", port) in self.requests, port
+                    self.grants.extend([port] * (1 + sample("o_dn", "awlen")))
+                if sample("i_dn", ch + "ready"):
+                    del self.requests[ch, port]
+                    stalled.pop(ch, None)
                 else:
-                    expected = port * self.ids + sample(up, ch + "id")
-                    assert sample("o_dn", ch + "id") == expected
-                    fields = (
-                        "addr",
-                        "len",
-                        "size",
-                        "burst",
-                        "lock",
-                        "cache",
-                        "prot",
-                        "qos",
-                    )
-                    if ch == "aw":
-                        self.grants.extend([port] * (1 + sample(up, "awlen")))
-                for field in fields:
-                    assert sample("o_dn", ch + field) == sample(up, ch + field), (
-                        port,
-                        ch,
-                        field,
-                    )
+                    stalled[ch] = port
+
+            owner = self.grants[0] if self.grants else None
+            w_valid = sample("o_dn", "wvalid")
+            assert w_valid == (owner is not None and ("w", owner) in self.requests)
+            if w_valid:
+                assert owner is not None
+                assert payload("o_dn", "w") == self.requests["w", owner], owner
+                if sample("i_dn", "wready"):
+                    del self.requests["w", owner]
+                    self.grants.popleft()
+
             for ch in ("b", "r"):
-                valid = sample("i_dn", ch + "valid")
+                ready = sample("o_dn", ch + "ready")
+                if armed is not None:
+                    assert ready == (armed and ch not in self.responses), ch
+                if ready and sample("i_dn", ch + "valid"):
+                    assert ch not in self.responses, ch
+                    self.responses[ch] = payload("i_dn", ch)
                 targets = [p for p in range(PORTS) if sample(f"o_up{p}", ch + "valid")]
-                assert len(targets) == valid
-                if valid:
-                    port, ident = divmod(sample("i_dn", ch + "id"), self.ids)
-                    assert targets == [port]
-                    assert sample(f"o_up{port}", ch + "id") == ident
-                    assert sample("o_dn", ch + "ready") == sample(
-                        f"i_up{port}", ch + "ready"
-                    )
-                    for field in ("resp",) if ch == "b" else ("resp", "data", "last"):
-                        assert sample(f"o_up{port}", ch + field) == sample(
-                            "i_dn", ch + field
-                        )
+                if ch not in self.responses:
+                    assert not targets, (ch, targets)
+                    continue
+                tag, *rest = self.responses[ch]
+                port, ident = divmod(tag, self.ids)
+                assert targets == [port], (ch, targets, port)
+                assert payload(f"o_up{port}", ch) == (ident, *rest), (ch, port)
+                if sample(f"i_up{port}", ch + "ready"):
+                    del self.responses[ch]
+            armed = True
 
     def page(self, port: int, n: int) -> int:
         """Return a page that only `port` uses."""
@@ -245,6 +281,7 @@ class _Bench:
         for _ in range(8):
             await RisingEdge(self.dut.i_clk)
             self.check_clean()
+            assert not self.requests and not self.responses
             assert not self.grants and not self.slave.busy()
             assert not any(master.busy() for master in self.masters)
         self.check_memory()
